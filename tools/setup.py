@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""rac3-native's setup: checks your disc image, links it, extracts what the game needs from it and builds the game.
+
+Usage (from the repository's root, through ./setup.sh):
+    ./setup.sh --iso <path-to-your-iso>          the first time (the disc is remembered in assets/setup-state.json)
+    ./setup.sh                                   again after a git pull
+    ./setup.sh --data-iso <path> [--data-iso ..] other discs, as sources of data only (another region's languages:
+                                                 not used by the game yet, see docs/setup.md)
+    ./setup.sh -j N                              build with N jobs (default 4)
+
+Everything it writes goes to assets/ (never committed) and build/.
+"""
+import argparse
+import json
+import os
+import struct
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ASSETS = os.path.join(ROOT, "assets")
+STATE = os.path.join(ASSETS, "setup-state.json")
+
+# The builds the port knows: the boot ELF SYSTEM.CNF names, and the link the game opens (runtime/kernel/disc.cpp).
+# The ports are written against the North American build (SCUS-97353).
+KNOWN = {
+    "SCUS_973.53": ("SCUS-97353", "North America (NTSC-U)", "rac3-ntsc-u.iso"),
+    "SCES_524.56": ("SCES-52456", "Europe (PAL)", "rac3-pal.iso"),
+}
+
+
+def iso_root_files(path):
+    """The ISO9660 root directory's files: {name: (lba, size)}."""
+    with open(path, "rb") as f:
+        f.seek(16 * 2048)
+        pvd = f.read(2048)
+        if pvd[1:6] != b"CD001":
+            raise ValueError("not an ISO9660 image")
+        lba, size = struct.unpack_from("<I", pvd, 158)[0], struct.unpack_from("<I", pvd, 166)[0]
+        f.seek(lba * 2048)
+        d = f.read(size)
+    out, o = {}, 0
+    while o < len(d):
+        n = d[o]
+        if n == 0:
+            o = (o // 2048 + 1) * 2048
+            continue
+        name = d[o + 33:o + 33 + d[o + 32]].decode("ascii", "replace").split(";")[0]
+        out[name] = (struct.unpack_from("<I", d, o + 2)[0], struct.unpack_from("<I", d, o + 10)[0])
+        o += n
+    return out
+
+
+def read_file(path, lba, size):
+    with open(path, "rb") as f:
+        f.seek(lba * 2048)
+        return f.read(size)
+
+
+def boot_elf_name(path):
+    files = iso_root_files(path)
+    if "SYSTEM.CNF" not in files:
+        raise ValueError("no SYSTEM.CNF: not a PS2 disc")
+    cnf = read_file(path, *files["SYSTEM.CNF"]).decode("ascii", "replace")
+    for line in cnf.splitlines():
+        if line.replace(" ", "").startswith("BOOT2=cdrom0:\\"):
+            return line.split("\\", 1)[1].split(";")[0].strip(), files
+    raise ValueError("SYSTEM.CNF names no boot ELF")
+
+
+def identify(path):
+    boot, files = boot_elf_name(path)
+    if boot not in KNOWN:
+        raise ValueError(f"this disc boots {boot}: not a Ratchet & Clank 3 disc the port knows "
+                         f"({', '.join(v[0] for v in KNOWN.values())})")
+    return boot, files
+
+
+def link(src, dst):
+    """A symbolic link to the image; where links cannot be made, its path in assets/iso/disc-path.txt."""
+    if os.path.lexists(dst):
+        os.remove(dst)
+    try:
+        os.symlink(os.path.abspath(src), dst)
+        return True
+    except OSError:
+        return False
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--iso", help="your disc image (the code disc)")
+    ap.add_argument("--data-iso", action="append", default=[], help="another disc, as a source of data only")
+    ap.add_argument("-j", type=int, default=4, help="build jobs (default 4)")
+    ap.add_argument("--no-build", action="store_true", help="only the disc's steps")
+    a = ap.parse_args()
+
+    os.chdir(ROOT)
+    os.makedirs(os.path.join(ASSETS, "iso"), exist_ok=True)
+    os.makedirs(os.path.join(ASSETS, "dumps"), exist_ok=True)
+    state = json.load(open(STATE)) if os.path.exists(STATE) else {}
+
+    iso = a.iso or state.get("iso")
+    if not iso:
+        sys.exit("Give your disc image the first time: ./setup.sh --iso <path-to-your-iso>")
+    if not os.path.isfile(iso):
+        sys.exit(f"Disc image not found: {iso}")
+    try:
+        boot, files = identify(iso)
+    except ValueError as e:
+        sys.exit(f"{iso}: {e}")
+    serial, region, link_name = KNOWN[boot]
+    print(f"[setup] disc: {serial}, {region} ({iso})")
+
+    # the link the game opens; the other region's link removed (the game opens the first one it finds)
+    for _, _, other in KNOWN.values():
+        p = os.path.join(ASSETS, "iso", other)
+        if other != link_name and os.path.islink(p):
+            os.remove(p)
+    path_file = os.path.join(ASSETS, "iso", "disc-path.txt")
+    if link(iso, os.path.join(ASSETS, "iso", link_name)):
+        if os.path.exists(path_file):
+            os.remove(path_file)
+    else:
+        with open(path_file, "w") as f:
+            f.write(os.path.abspath(iso) + "\n")
+
+    # the boot ELF, as the PS2's kernel loads it (runtime/kernel/ee_memory.cpp)
+    elf = read_file(iso, *files[boot + ";1" if boot + ";1" in files else boot])
+    with open(os.path.join(ASSETS, "dumps", boot), "wb") as f:
+        f.write(elf)
+    print(f"[setup] boot ELF: assets/dumps/{boot} ({len(elf)} bytes)")
+
+    # the data discs (none read by the game yet): their builds checked, listed for runtime/kernel/disc.cpp
+    data = list(dict.fromkeys(state.get("data_isos", []) + a.data_iso))
+    lines = []
+    for d in data:
+        try:
+            dboot, _ = identify(d)
+        except (OSError, ValueError) as e:
+            sys.exit(f"{d}: {e}")
+        if dboot == boot:
+            sys.exit(f"{d}: the same build as the code disc")
+        print(f"[setup] data disc: {KNOWN[dboot][0]}, {KNOWN[dboot][1]} ({d})")
+        lines.append(os.path.abspath(d))
+    with open(os.path.join(ASSETS, "iso", "data-discs.txt"), "w") as f:
+        f.write("# discs used as sources of data only (written by the setup)\n" + "".join(l + "\n" for l in lines))
+
+    state.update({"iso": os.path.abspath(iso), "boot_elf": boot, "data_isos": lines})
+    with open(STATE, "w") as f:
+        json.dump(state, f, indent=2)
+
+    if a.no_build:
+        return
+    subprocess.run(["cmake", "-B", "build"], check=True)
+    subprocess.run(["cmake", "--build", "build", "-j", str(a.j)], check=True)
+    print("[setup] done: play with ./build/rac3-native (from the repository's root)")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,85 @@
+cmake_minimum_required(VERSION 3.20)
+project(rac3-native VERSION 0.0.1 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# (a Debug build runs many times slower than the game needs)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    message(FATAL_ERROR "rac3-native builds with GCC or clang; this is ${CMAKE_CXX_COMPILER_ID}.")
+endif()
+
+add_compile_options(-Wall -Wextra -Wpedantic)
+# the game's code runs with the host FPU rounding toward zero (runtime/ee/ps2_fpu.h): no folding or
+# moving of float operations that assumes round-to-nearest, and no a * b + c fused into one rounding
+add_compile_options(-frounding-math -ffp-contract=off)
+# the emulated memory is read and written through several types (Vec4 floats, 32-bit words, bytes): no type-based
+# alias analysis, which lets the optimizer reorder or drop those accesses
+add_compile_options(-fno-strict-aliasing)
+
+if(WIN32)
+    enable_language(RC)  # (the program's manifest: src/platform/win32/)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        add_compile_options(-Wa,-mbig-obj)
+    endif()
+endif()
+
+find_package(OpenGL REQUIRED)
+
+# ---- third-party libraries (THIRD_PARTY_NOTICES.md) ----
+# kept in third_party/: glad (a generated loader), gamecontrollerdb (data)
+add_subdirectory(third_party/glad EXCLUDE_FROM_ALL)
+# downloaded at configure time: GLFW, GLM, Dear ImGui, miniaudio
+include(cmake/dependencies.cmake)
+
+# ---- src/platform/ : the operating system's calls, behind one interface (Linux: POSIX; Windows: Win32) ----
+if(WIN32)
+    add_library(rac3_platform STATIC src/platform/platform_win32.cpp)
+    target_link_libraries(rac3_platform PUBLIC winmm)
+else()
+    add_library(rac3_platform STATIC src/platform/platform_posix.cpp)
+endif()
+target_include_directories(rac3_platform PUBLIC src)
+
+add_library(rac3_io INTERFACE)
+target_include_directories(rac3_io INTERFACE src)
+target_link_libraries(rac3_io INTERFACE rac3_platform)
+
+# ---- runtime/ : the PS2 hardware layer only (EE / VU / GS), no game logic ----
+add_library(rac3_runtime STATIC
+    runtime/kernel/ee_memory.cpp
+    runtime/kernel/disc.cpp
+    runtime/ee/ee_interpreter.cpp
+    runtime/ee/ee_thread.cpp
+    runtime/ee/ee_timer.cpp
+    runtime/vu/vu_interpreter.cpp
+    runtime/vu/vif_unpack.cpp
+    runtime/vu/vu_xgkick.cpp
+    runtime/vu/vu0.cpp
+    runtime/vu/vu1.cpp
+    runtime/gs/gs_state.cpp
+    runtime/gs/gs_emu.cpp
+    runtime/gs/gs_draw.cpp
+)
+target_include_directories(rac3_runtime PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(rac3_runtime PUBLIC rac3_platform rac3_io glad glfw glm_headers OpenGL::GL)
+
+# ---- the program ----
+set(RAC3_HOST_SOURCES
+    src/host/main.cpp
+)
+if(WIN32)
+    list(APPEND RAC3_HOST_SOURCES src/platform/win32/rac3-native.rc)
+endif()
+add_executable(rac3-native ${RAC3_HOST_SOURCES})
+target_link_libraries(rac3-native PRIVATE rac3_runtime)
+if(WIN32)
+    # (the game's coroutine has its own 64 MB stack; the main thread's is the default)
+    target_link_options(rac3-native PRIVATE -static)
+endif()

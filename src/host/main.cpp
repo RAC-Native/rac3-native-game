@@ -1,0 +1,151 @@
+// rac3-native: the host program. It sets up the PS2 hardware layer (runtime/), loads the disc's boot ELF into
+// EE memory as the PS2's kernel does, and runs the game's frames on the game's coroutine (runtime/ee/ee_thread.h).
+//
+// The baseline (docs/status.md): nothing of the game is ported yet, so the game's entry is a TODO_PORT and the
+// screen stays black. That is the honest state, not a bug (docs/decisions.md, decision 3).
+//
+// Environment (testing; honoured only with --debug-tools / RAC3_DEBUG_TOOLS=1 or in a headless run):
+//   RAC3_HEADLESS=1   no visible window (automated runs)       RAC3_FRAMES=N   stop after N frames (headless default 300)
+//   RAC3_SHOTS=f1,..  screenshots shot_<f>.ppm at those frames  (a headless run also writes screenshot.ppm at its end)
+#include <game/port_stubs.h>
+#include <platform/platform.h>
+#include <runtime/ee/ee_thread.h>
+#include <runtime/ee/ps2_fpu.h>
+#include <runtime/kernel/disc.h>
+#include <runtime/kernel/ee_memory.h>
+
+#include <glad/glad.h>
+#include <GLFW/glfw3.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <string>
+#include <vector>
+
+using namespace rac3;
+
+namespace {
+
+// The debug tools gate. The debug menu and the testing switches (the RAC3_* environment variables) are there only
+// with --debug-tools or RAC3_DEBUG_TOOLS=1, or in a headless run (the tests). In a window without them the game runs
+// as shipped to the player; every RAC3_* variable but the player-facing ones below is removed from the environment
+// before anything reads it (this runs before the C++ static initialisers, which may read some of them).
+bool g_debug_tools = false;    // the debug tools asked for
+bool g_test_switches = false;  // the RAC3_* testing variables honoured (headless, or the debug tools)
+constexpr const char* PLAYER_ENV[] = {
+    "RAC3_DEBUG_TOOLS", "RAC3_HEADLESS", "RAC3_ISO", "RAC3_WINDOW", "RAC3_FULLSCREEN", "RAC3_VSYNC",
+};
+
+// orig: (host) the gate, from the ELF's .init_array before the static initialisers (glibc passes argc / argv; on Windows
+// the C runtime's __argc / __argv, already parsed when the constructors run)
+void debug_tools_gate_args(int argc, char** argv) {
+    const char* env = std::getenv("RAC3_DEBUG_TOOLS");
+    g_debug_tools = env != nullptr && std::atoi(env) != 0;
+    for (int i = 1; argv != nullptr && i < argc; ++i)
+        if (argv[i] != nullptr && std::strcmp(argv[i], "--debug-tools") == 0) g_debug_tools = true;
+    g_test_switches = g_debug_tools || std::getenv("RAC3_HEADLESS") != nullptr;
+    if (g_test_switches) return;
+    std::vector<std::string> drop;
+    for (const std::string& name : platform::environment_names("RAC3_"))
+        if (std::none_of(std::begin(PLAYER_ENV), std::end(PLAYER_ENV), [&name](const char* n) { return name == n; })) drop.push_back(name);
+    for (const std::string& n : drop) {
+        std::fprintf(stderr, "[host] %s ignored: testing switches need --debug-tools (or RAC3_DEBUG_TOOLS=1)\n", n.c_str());
+        platform::unset_environment(n.c_str());
+    }
+}
+#if defined(_WIN32)
+__attribute__((constructor(101))) void debug_tools_gate() { debug_tools_gate_args(__argc, __argv); }
+#else
+__attribute__((constructor(101))) void debug_tools_gate(int argc, char** argv, char** /*envp*/) { debug_tools_gate_args(argc, argv); }
+#endif
+
+// orig: (host) the boot ELF's entry point, as the PS2's kernel jumps to it (SCUS_973.53: 0x800008, the loader that
+// unpacks the game's executable: docs/reversing/loader_stub.md). Not ported yet.
+void game_entry() { TODO_PORT(0x00800008, "loader entry"); }
+
+void save_ppm(const char* path, int w, int h) {
+    std::vector<unsigned char> px(static_cast<size_t>(w) * h * 3);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+    std::ofstream out(path, std::ios::binary);
+    out << "P6\n" << w << " " << h << "\n255\n";
+    for (int y = h - 1; y >= 0; --y) out.write(reinterpret_cast<char*>(&px[static_cast<size_t>(y) * w * 3]), w * 3);
+}
+
+}  // namespace
+
+int main(int /*argc*/, char** /*argv*/) {
+    const bool have_disc = std::filesystem::exists(disc_path());
+    if (!have_disc || !std::filesystem::exists(disc_boot_elf_path())) {
+        std::fprintf(stderr, "\nrac3-native: %s\n"
+                             "Run the setup from the repository's root, with your disc image:\n"
+                             "  ./setup.sh --iso <path-to-your-iso>\n"
+                             "and start the game from the repository's root.\n\n",
+                     have_disc ? "the game's data is missing (assets/)."
+                               : "your disc image was not found (assets/iso/rac3-ntsc-u.iso or rac3-pal.iso, or $RAC3_ISO).");
+        return 1;
+    }
+    const bool headless = std::getenv("RAC3_HEADLESS") != nullptr;
+    const uint64_t max_frames = std::getenv("RAC3_FRAMES") ? std::strtoull(std::getenv("RAC3_FRAMES"), nullptr, 10) : (headless ? 300 : 0);
+    std::set<uint64_t> shots;
+    if (const char* s = std::getenv("RAC3_SHOTS")) {
+        for (const char* p = s; *p != '\0';) {
+            shots.insert(std::strtoull(p, nullptr, 10));
+            const char* c = std::strchr(p, ',');
+            if (c == nullptr) break;
+            p = c + 1;
+        }
+    }
+    std::printf("[host] rac3-native: disc %s (%s)%s\n", disc_path().c_str(), disc_boot_elf().c_str(),
+                disc_other_region() ? ", another region's build" : "");
+
+    // EE memory with the boot ELF's image, as the PS2's kernel loads it
+    init_memory();
+    g_ee_null_is_ram = true;
+
+    if (!glfwInit()) { std::fprintf(stderr, "rac3-native: GLFW init failed\n"); return 1; }
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    if (headless) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+    int win_w = 960, win_h = 720;
+    if (const char* ws = std::getenv("RAC3_WINDOW")) std::sscanf(ws, "%dx%d", &win_w, &win_h);
+    GLFWwindow* window = glfwCreateWindow(win_w, win_h, "Ratchet & Clank: Up Your Arsenal", nullptr, nullptr);
+    if (window == nullptr) { std::fprintf(stderr, "rac3-native: no OpenGL 4.6 window\n"); return 1; }
+    glfwMakeContextCurrent(window);
+    glfwSwapInterval(headless ? 0 : 1);
+    if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) { std::fprintf(stderr, "rac3-native: GL load failed\n"); return 1; }
+
+    // the game's thread runs the FPU as the EE does (docs/decisions.md, decision 11); the coroutine carries the mode
+    ps2fpu::enter_ee_rounding();
+
+    uint64_t frame = 0;
+    bool game_returned = false;
+    while (!glfwWindowShouldClose(window)) {
+        // one game frame: the game's coroutine runs until its next vsync wait (or its end)
+        if (!game_returned) game_returned = ee_thread_run(game_entry);
+        int fb_w = 0, fb_h = 0;
+        glfwGetFramebufferSize(window, &fb_w, &fb_h);
+        glViewport(0, 0, fb_w, fb_h);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        ++frame;
+        if (shots.count(frame) != 0) save_ppm(("shot_" + std::to_string(frame) + ".ppm").c_str(), fb_w, fb_h);
+        if (max_frames != 0 && frame >= max_frames) {
+            if (headless) save_ppm("screenshot.ppm", fb_w, fb_h);
+            break;
+        }
+        glfwSwapBuffers(window);
+        glfwPollEvents();
+    }
+    std::printf("[host] %llu frames%s\n", static_cast<unsigned long long>(frame), game_returned ? " (the game's entry returned)" : "");
+    glfwDestroyWindow(window);
+    glfwTerminate();
+    shutdown_memory();
+    return 0;
+}
