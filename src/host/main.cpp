@@ -7,12 +7,16 @@
 // Environment (testing; honoured only with --debug-tools / RAC3_DEBUG_TOOLS=1 or in a headless run):
 //   RAC3_HEADLESS=1   no visible window (automated runs)       RAC3_FRAMES=N   stop after N frames (headless default 300)
 //   RAC3_SHOTS=f1,..  screenshots shot_<f>.ppm at those frames  (a headless run also writes screenshot.ppm at its end)
-#include <game/port_stubs.h>
+//   RAC3_DEVMENU_SHOT=<tab>  the debug menu open on that tab (a headless screenshot of it)
+#include <game/loader/loader.h>
 #include <platform/platform.h>
 #include <runtime/ee/ee_thread.h>
 #include <runtime/ee/ps2_fpu.h>
 #include <runtime/kernel/disc.h>
 #include <runtime/kernel/ee_memory.h>
+#ifdef RAC3_DEVTOOLS
+#include <_devtools/dev_menu.h>
+#endif
 
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
@@ -64,9 +68,8 @@ __attribute__((constructor(101))) void debug_tools_gate() { debug_tools_gate_arg
 __attribute__((constructor(101))) void debug_tools_gate(int argc, char** argv, char** /*envp*/) { debug_tools_gate_args(argc, argv); }
 #endif
 
-// orig: (host) the boot ELF's entry point, as the PS2's kernel jumps to it (SCUS_973.53: 0x800008, the loader that
-// unpacks the game's executable: docs/reversing/loader_stub.md). Not ported yet.
-void game_entry() { TODO_PORT(0x00800008, "loader entry"); }
+// orig: (host) the PS2's kernel jumping to the boot ELF's entry point (SCUS_973.53: 0x800008, the loader)
+void game_entry() { loader_entry(); }
 
 void save_ppm(const char* path, int w, int h) {
     std::vector<unsigned char> px(static_cast<size_t>(w) * h * 3);
@@ -121,19 +124,40 @@ int main(int /*argc*/, char** /*argv*/) {
     glfwSwapInterval(headless ? 0 : 1);
     if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) { std::fprintf(stderr, "rac3-native: GL load failed\n"); return 1; }
 
+#ifdef RAC3_DEVTOOLS
+    const char* menu_shot = std::getenv("RAC3_DEVMENU_SHOT");
+    devtools::dev_menu_init(window, g_debug_tools || menu_shot != nullptr);
+    if (menu_shot != nullptr) devtools::dev_settings().open = true;
+#endif
+
     // the game's thread runs the FPU as the EE does (docs/decisions.md, decision 11); the coroutine carries the mode
     ps2fpu::enter_ee_rounding();
 
     uint64_t frame = 0;
     bool game_returned = false;
     while (!glfwWindowShouldClose(window)) {
-        // one game frame: the game's coroutine runs until its next vsync wait (or its end)
-        if (!game_returned) game_returned = ee_thread_run(game_entry);
+        int game_frames = 1;
+#ifdef RAC3_DEVTOOLS
+        devtools::dev_menu_poll(window);
+        game_frames = devtools::dev_menu_game_frames();  // (pause, single step, speed)
+#endif
+        const double t0 = glfwGetTime();
+        // a game frame: the game's coroutine runs until its next vsync wait (or its end)
+        for (int k = 0; k < game_frames && !game_returned; ++k) game_returned = ee_thread_run(game_entry);
+        const double update_ms = (glfwGetTime() - t0) * 1000.0;
         int fb_w = 0, fb_h = 0;
         glfwGetFramebufferSize(window, &fb_w, &fb_h);
         glViewport(0, 0, fb_w, fb_h);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+#ifdef RAC3_DEVTOOLS
+        static double last = glfwGetTime();
+        const double now = glfwGetTime();
+        devtools::dev_menu_draw(update_ms, (now - last) * 1000.0);
+        last = now;
+#else
+        (void)update_ms;
+#endif
         ++frame;
         if (shots.count(frame) != 0) save_ppm(("shot_" + std::to_string(frame) + ".ppm").c_str(), fb_w, fb_h);
         if (max_frames != 0 && frame >= max_frames) {
@@ -144,6 +168,9 @@ int main(int /*argc*/, char** /*argv*/) {
         glfwPollEvents();
     }
     std::printf("[host] %llu frames%s\n", static_cast<unsigned long long>(frame), game_returned ? " (the game's entry returned)" : "");
+#ifdef RAC3_DEVTOOLS
+    devtools::dev_menu_shutdown();
+#endif
     glfwDestroyWindow(window);
     glfwTerminate();
     shutdown_memory();

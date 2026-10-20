@@ -70,6 +70,19 @@ add_library(rac3_runtime STATIC
 target_include_directories(rac3_runtime PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(rac3_runtime PUBLIC rac3_platform rac3_io glad glfw glm_headers OpenGL::GL)
 
+# ---- src/game/ : the game's code, ported (`// orig: 0xADDR`) ----
+add_subdirectory(src/game)
+
+# ---- src/_devtools/ : the debug menu, openly invented (decision 3); opens only with --debug-tools ----
+option(RAC3_DEVTOOLS "Compile src/_devtools/ (the debug menu)" ON)
+add_subdirectory(src/_devtools)
+
+# ---- tests/oracle/ : the oracle (docs/oracle.md), for developers ----
+option(RAC3_ORACLE "Build the oracle (tests/oracle: build/tests/ovl_oracle)" OFF)
+if(RAC3_ORACLE)
+    add_subdirectory(tests/oracle)
+endif()
+
 # ---- the program ----
 set(RAC3_HOST_SOURCES
     src/host/main.cpp
@@ -78,7 +91,11 @@ if(WIN32)
     list(APPEND RAC3_HOST_SOURCES src/platform/win32/rac3-native.rc)
 endif()
 add_executable(rac3-native ${RAC3_HOST_SOURCES})
-target_link_libraries(rac3-native PRIVATE rac3_runtime)
+target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game)
+if(RAC3_DEVTOOLS)
+    target_link_libraries(rac3-native PRIVATE rac3_devtools)
+    target_compile_definitions(rac3-native PRIVATE RAC3_DEVTOOLS=1)
+endif()
 if(WIN32)
     # (the game's coroutine has its own 64 MB stack; the main thread's is the default)
     target_link_options(rac3-native PRIVATE -static)

@@ -1,0 +1,11 @@
+# src/_devtools/ — openly-invented dev tools (decision 3), gated by the top-level RAC3_DEVTOOLS option.
+# No header from here may be included by src/game/ or runtime/.
+if(NOT RAC3_DEVTOOLS)
+    return()
+endif()
+
+add_library(rac3_devtools STATIC
+    dev_menu.cpp
+)
+target_include_directories(rac3_devtools PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(rac3_devtools PUBLIC rac3_runtime glfw imgui)
