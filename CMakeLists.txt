@@ -55,6 +55,7 @@ target_link_libraries(rac3_io INTERFACE rac3_platform)
 add_library(rac3_runtime STATIC
     runtime/kernel/ee_memory.cpp
     runtime/kernel/disc.cpp
+    runtime/kernel/ee_hw.cpp
     runtime/ee/ee_interpreter.cpp
     runtime/ee/ee_thread.cpp
     runtime/ee/ee_timer.cpp

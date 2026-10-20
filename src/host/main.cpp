@@ -7,6 +7,7 @@
 // Environment (testing; honoured only with --debug-tools / RAC3_DEBUG_TOOLS=1 or in a headless run):
 //   RAC3_HEADLESS=1   no visible window (automated runs)       RAC3_FRAMES=N   stop after N frames (headless default 300)
 //   RAC3_SHOTS=f1,..  screenshots shot_<f>.ppm at those frames  (a headless run also writes screenshot.ppm at its end)
+//   RAC3_RAMDUMP=<frame>,<file>  the 32 MB of EE RAM and the 16 KB scratchpad written at that frame's end (the oracle's dumps)
 //   RAC3_DEVMENU_SHOT=<tab>  the debug menu open on that tab (a headless screenshot of it)
 #include <game/loader/loader.h>
 #include <platform/platform.h>
@@ -133,6 +134,13 @@ int main(int /*argc*/, char** /*argv*/) {
     // the game's thread runs the FPU as the EE does (docs/decisions.md, decision 11); the coroutine carries the mode
     ps2fpu::enter_ee_rounding();
 
+    uint64_t dump_frame = 0;
+    std::string dump_file;
+    if (const char* d = std::getenv("RAC3_RAMDUMP")) {
+        dump_frame = std::strtoull(d, nullptr, 10);
+        if (const char* c = std::strchr(d, ',')) dump_file = c + 1;
+    }
+
     uint64_t frame = 0;
     bool game_returned = false;
     while (!glfwWindowShouldClose(window)) {
@@ -159,6 +167,12 @@ int main(int /*argc*/, char** /*argv*/) {
         (void)update_ms;
 #endif
         ++frame;
+        if (frame == dump_frame && !dump_file.empty()) {
+            std::ofstream out(dump_file, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(ee_get_ram_base()), 32 * 1024 * 1024);
+            out.write(reinterpret_cast<const char*>(ee_get_scratchpad_base()), 16 * 1024);
+            std::printf("[host] RAM dump at frame %llu: %s\n", static_cast<unsigned long long>(frame), dump_file.c_str());
+        }
         if (shots.count(frame) != 0) save_ppm(("shot_" + std::to_string(frame) + ".ppm").c_str(), fb_w, fb_h);
         if (max_frames != 0 && frame >= max_frames) {
             if (headless) save_ppm("screenshot.ppm", fb_w, fb_h);

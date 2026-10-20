@@ -1,14 +1,20 @@
 # Status
 
-**Phase 0: the skeleton.** Nothing of the game is ported yet.
+**Phases 0 to 2 under way.** The skeleton is in place, and the first code of the disc is ported and proved:
+the boot ELF's loader, which unpacks the game.
 
 - The hardware layer (`runtime/`: EE memory, the coroutine, the EE's float rounding, timer 1, the
   R5900 and VU interpreters, the GS replica for the 2D) is carried over from rac1-native-game and builds.
 - The setup checks the disc (North American `SCUS-97353` or European `SCES-52456`), links it, extracts
   the boot ELF and builds the game. Other discs can be listed as data discs ([Decisions](decisions.md#14-several-discs-one-code-disc-other-discs-as-data)).
-- `rac3-native` loads the boot ELF into EE memory, runs the game's entry on the game's coroutine, and
-  shows a black screen: the entry is a `TODO_PORT`. This is the honest baseline
-  ([Decisions](decisions.md), 3).
+- `rac3-native` loads the boot ELF into EE memory and runs it on the game's coroutine. The loader is
+  ported (`src/game/loader/`): its WAD decompressor and the copy of the game's sections to their
+  addresses, proved by [oracle](oracle.md) batch 1 against the original code, and byte for byte the same
+  image as an independent decoder. It then jumps to the game's own entry (0x13ada8, the crt0), which is a
+  `TODO_PORT`: the screen stays black. This is the honest baseline ([Decisions](decisions.md), 3).
+- The debug menu (`--debug-tools`, F1 / R3) has its Game and Engine tabs.
+- Reverse engineering notes: [`docs/reversing/`](reversing/) (the loader, the memory map, the boot to the
+  main loop, the level table, the languages).
 
 ## The plan
 
@@ -30,5 +36,5 @@ Qwark vidcomics and the rest come after.
 RAC3_HEADLESS=1 RAC3_FRAMES=120 ./build/rac3-native
 ```
 
-It must not crash; today it logs the `TODO_PORT` of the loader's entry and writes a black
-`screenshot.ppm`.
+It must not crash; today it logs the `TODO_PORT` of the game's entry (0x13ada8) and writes a black
+`screenshot.ppm`. The oracle: `build/tests/ovl_oracle` (all batches) must print `PASS`.
