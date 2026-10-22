@@ -154,6 +154,10 @@ def main():
         return
     subprocess.run(["cmake", "-B", "build"], check=True)
     subprocess.run(["cmake", "--build", "build", "-j", str(a.j)], check=True)
+    # the game's executable, unpacked by the ported loader (for the tools that read the game's code)
+    if boot == "SCUS_973.53":
+        exe = os.path.join("build", "rac3-native.exe" if os.name == "nt" else "rac3-native")
+        subprocess.run([exe, "--unpack-game", os.path.join(ASSETS, "dumps")], check=True)
     print("[setup] done: play with ./build/rac3-native (from the repository's root)")
 
 

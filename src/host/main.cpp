@@ -83,7 +83,42 @@ void save_ppm(const char* path, int w, int h) {
 
 }  // namespace
 
-int main(int /*argc*/, char** /*argv*/) {
+// The setup's step (tools/setup.py): the game's executable unpacked by the ported loader, as the stub leaves it in EE
+// memory, written for the tools that read the game's code (Ghidra, tools/codegen): <dir>/rac3_main.bin (from 0x100000,
+// the core and the boot module) and <dir>/rac3_main_hi.bin (from 0x1800000), each to the end of its last record (the
+// word the stub's inclusive copy adds included), and <dir>/rac3_main.records.txt (each record: dest, size, type).
+// orig: (host) the setup's use of the ported loader 0x800488
+int unpack_game(const std::string& dir) {
+    init_memory();
+    stub_unpack();
+    uint32_t end_lo = 0, end_hi = 0;
+    std::ofstream list(dir + "/rac3_main.records.txt");
+    list << "# the records of the game's executable, as the boot ELF's loader copies them: dest size type\n";
+    for (uint32_t p = 0x008bc700u, entry = 0;;) {  // the record walk of 0x800488
+        const uint32_t dest = ee_read<uint32_t>(p), size = ee_read<uint32_t>(p + 4), e = ee_read<uint32_t>(p + 0xc);
+        if (entry == 0) entry = e;
+        else if (e != entry) break;
+        char line[64];
+        std::snprintf(line, sizeof line, "0x%08x 0x%08x 0x%x\n", dest, size, ee_read<uint32_t>(p + 8));
+        list << line;
+        uint32_t& end = dest >= 0x01800000u ? end_hi : end_lo;
+        const bool by_doublewords = (size & 7) == 0 && ((p + 0x10) & 7) == 0 && (dest & 7) == 0;
+        end = std::max(end, dest + size + (by_doublewords ? 0u : 4u));  // (the word copy runs one word past)
+        p += 0x10 + size;
+    }
+    auto write = [&](const char* name, uint32_t from, uint32_t to) {
+        std::ofstream out(dir + "/" + name, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(ee_get_ram_base() + from), to - from);
+        std::printf("[setup] %s/%s: 0x%08x..0x%08x\n", dir.c_str(), name, from, to);
+        return static_cast<bool>(out);
+    };
+    const bool ok = write("rac3_main.bin", 0x00100000u, end_lo) && (end_hi == 0 || write("rac3_main_hi.bin", 0x01800000u, end_hi));
+    shutdown_memory();
+    return ok ? 0 : 1;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 3 && std::strcmp(argv[1], "--unpack-game") == 0) return unpack_game(argv[2]);
     const bool have_disc = std::filesystem::exists(disc_path());
     if (!have_disc || !std::filesystem::exists(disc_boot_elf_path())) {
         std::fprintf(stderr, "\nrac3-native: %s\n"
