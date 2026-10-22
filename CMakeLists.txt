@@ -101,3 +101,11 @@ if(WIN32)
     # (the game's coroutine has its own 64 MB stack; the main thread's is the default)
     target_link_options(rac3-native PRIVATE -static)
 endif()
+
+# ---- the setup's unpacker: the game's executable unpacked by the ported loader, for the code generators ----
+# (tools/setup.py builds it first, configured with RAC3_NO_GENERATED, src/game/CMakeLists.txt: it links the loader only)
+add_executable(rac3-unpack src/setup/unpack_game.cpp)
+target_link_libraries(rac3-unpack PRIVATE rac3_runtime rac3_game)
+if(WIN32)
+    target_link_options(rac3-unpack PRIVATE -static)
+endif()

@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+# usage: gen_mkall.py list | gen <unit> [--out ROOT] [--no-insn-comments] [--tmp DIR]
+#
+# The whole-function transliterations of tools/codegen/mkall.py + mips2cpp.py, generated from the player's game image
+# (tools/codegen/image.py) and the unit's committed, hand-written inputs (nothing is read from the generated files):
+#   tools/codegen/gen/mkall/<unit>.json   the run: the image, the entries (address:name, each declared in a header of
+#                                         src/game/), the helpers' prefix, the stubs, and the files it writes
+#   tools/codegen/gen/mkall/<unit>.glue   (optional) the unit's call-site glue (callee address: C++ statement): the calls
+#                                         the generator cannot build from a declaration
+#   tools/codegen/gen/skel/<path>.skel    each output file with every generated function replaced by a `//@gen <name>`
+#                                         line, and the helpers' declarations by a `//@decls` line: the file's head
+#                                         (comment, includes), its function order and any hand-written text around them
+# `gen` runs the closure and fills the skeletons: every `//@gen` line must be produced by the run and every function of
+# the run placed, and no function may hold an `#error` (an instruction the generator does not translate), else it fails,
+# naming them. --no-insn-comments: the trailing comments carrying the original instruction (`// lw a1,0xf0(sp)`) are
+# left out (tools/codegen/gen_common.py); the `// orig:` lines and the code stay, so the result compiles the same.
+import json
+import os
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+W = os.path.abspath(os.path.join(HERE, '..', '..'))
+sys.path.insert(0, HERE)
+import gen_common  # noqa: E402
+import mkall  # noqa: E402
+
+SPEC = os.path.join(HERE, 'gen', 'mkall')
+SKEL = os.path.join(HERE, 'gen', 'skel')
+MARK = '//@gen '
+DECLS = '//@decls'
+
+
+def units():
+    return sorted(os.path.splitext(f)[0] for f in os.listdir(SPEC) if f.endswith('.json'))
+
+
+def load(name):
+    d = json.load(open(os.path.join(SPEC, name + '.json')))
+    d['_glue'] = os.path.join(SPEC, name + '.glue')
+    return d
+
+
+def skel_path(rel):
+    return os.path.join(SKEL, rel[len('src/'):] + '.skel')
+
+
+def run(name, tmp):
+    """{function name: [lines]} in the run's order, and the helpers' declarations."""
+    gen, hdecls, log = mkall.run(load(name), tmp)
+    open(os.path.join(tmp, name + '.log'), 'w').write('\n'.join(log) + '\n')
+    t = '\n\n'.join(gen)
+    L = t.split('\n')
+    res = {}
+    for s, e, nm in gen_common.blocks(t):
+        res[nm] = L[s:e]
+    bad = [nm for nm, body in res.items() if any(x.lstrip().startswith('#error') for x in body)]
+    if bad:
+        errs = [x.strip() for nm in bad for x in res[nm] if x.lstrip().startswith('#error')]
+        sys.exit('%s: not translated: %s' % (name, ' / '.join(errs[:5])))
+    return res, hdecls
+
+
+def cmd_gen(name, out_root, strip, tmp):
+    d = load(name)
+    fns, hdecls = run(name, tmp)
+    used = set()
+    written = []
+    for rel in d['files']:
+        out = []
+        for l in open(skel_path(rel)).read().split('\n'):
+            if l.startswith(MARK):
+                nm = l[len(MARK):].strip()
+                if nm not in fns:
+                    sys.exit('%s: %s: the run does not produce %s (remove it from the skeleton or fix the run)' % (name, rel, nm))
+                out.extend(fns[nm])
+                used.add(nm)
+            elif l.strip() == DECLS:
+                out.extend(hdecls)
+            else:
+                out.append(l)
+        text = '\n'.join(out)
+        if strip:
+            text = gen_common.strip_insn_comments(text)
+        p = os.path.join(out_root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        gen_common.write_if_changed(p, text)
+        written.append(rel)
+    extra = [nm for nm in fns if nm not in used]
+    if extra:
+        sys.exit('%s: the run produces functions no skeleton places: %s (add `%s<name>` lines to a skeleton)' % (name, ' '.join(extra[:12]), MARK))
+    return written
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] == 'list':
+        print('\n'.join(units()))
+        return
+    opt = lambda k, dflt=None: a[a.index(k) + 1] if k in a else dflt
+    if a[0] == 'gen':
+        tmp = opt('--tmp') or tempfile.mkdtemp(prefix='gen_mkall_')
+        os.makedirs(tmp, exist_ok=True)
+        for f in cmd_gen(a[1], opt('--out', os.path.join(W, 'assets', 'generated')), '--no-insn-comments' in a, tmp):
+            print(f)
+
+
+if __name__ == '__main__':
+    main()

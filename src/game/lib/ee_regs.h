@@ -1,0 +1,329 @@
+// The EE's registers and instructions as the generated code runs them (tools/codegen/mips2cpp.py: a function of the
+// game transliterated instruction by instruction, docs/architecture.md "The generated code"): the 128-bit GPRs, the
+// loads and stores on EE memory (hardware registers through runtime/kernel/ee_hw.h), the MMI (parallel) operations,
+// the FPU's PS2 rules, the R5900's division results, and the EE stack frames. Hand-written; the generators emit calls
+// to these helpers only. Brought from rac1-native-game (src/game/ovl/ee_regs.h, ovl_common.h) without the VU0 macro
+// mode and the COP2 transfers (nothing generated here uses them yet).
+#ifndef RAC3_GAME_LIB_EE_REGS_H
+#define RAC3_GAME_LIB_EE_REGS_H
+
+#include <runtime/ee/ps2_fpu.h>
+#include <runtime/kernel/ee_hw.h>
+#include <runtime/kernel/ee_memory.h>
+
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+
+namespace rac3::eer {
+
+// orig: (helper) a 128-bit GPR (lo: the 64 bits the ordinary instructions use; hi: the upper half the MMI ops and lq / sq
+// reach)
+struct Q128 {
+    uint64_t lo = 0, hi = 0;
+    uint32_t w() const { return static_cast<uint32_t>(lo); }
+};
+// orig: (helper) a 32-bit result as the register holds it (sign-extended to 64 bits, the upper half kept)
+inline void set32(Q128& d, uint32_t v) { d.lo = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(v))); }
+// orig: (helper) BLTZ / BGEZ: the register's sign (of its 64 bits)
+inline bool neg(const Q128& r) { return static_cast<int64_t>(r.lo) < 0; }
+
+// The result of a generated helper in the uniform ABI (tools/codegen/mkall.py): what its callers can read back.
+struct TrRet {
+    uint32_t v0;
+    float f0;
+};
+
+inline float u2f(uint32_t u) { float f; std::memcpy(&f, &u, 4); return f; }
+inline uint32_t f2u(float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; }
+
+// orig: (helper) loads / stores on EE memory; a hardware register's address (0x1000xxxx, or its kseg1 0xb000xxxx) goes to
+// runtime/kernel/ee_hw.h, as the interpreter's does
+inline bool is_hw(uint32_t a) { return (a >> 16) == 0x1000u || (a >> 16) == 0xb000u; }
+inline uint32_t lw_(uint32_t a) { return is_hw(a) ? hw_read32(a) : ee_read<uint32_t>(a); }
+inline uint32_t lbu_(uint32_t a) { return ee_read<uint8_t>(a); }
+inline uint32_t lhu_(uint32_t a) { return ee_read<uint16_t>(a); }
+inline uint64_t ld_(uint32_t a) { return ee_read<uint64_t>(a); }
+inline void sw_(uint32_t a, uint32_t v) {
+    if (is_hw(a)) hw_write32(a, v);
+    else ee_write<uint32_t>(a, v);
+}
+inline void sh_(uint32_t a, uint32_t v) { ee_write<uint16_t>(a, static_cast<uint16_t>(v)); }
+inline void sb_(uint32_t a, uint32_t v) { ee_write<uint8_t>(a, static_cast<uint8_t>(v)); }
+inline void sd_(uint32_t a, uint64_t v) { ee_write<uint64_t>(a, v); }
+// orig: (helper) LQ / SQ: the address's low 4 bits are ignored
+inline Q128 lq(uint32_t a) {
+    Q128 r;
+    r.lo = ee_read<uint64_t>(a & ~15u);
+    r.hi = ee_read<uint64_t>((a & ~15u) + 8);
+    return r;
+}
+inline void sq(uint32_t a, const Q128& v) {
+    ee_write<uint64_t>(a & ~15u, v.lo);
+    ee_write<uint64_t>((a & ~15u) + 8, v.hi);
+}
+// orig: (helper) SDL / SDR (little-endian: the doubleword's high / low part at an unaligned address)
+inline void sdl(uint32_t a, const Q128& r) {
+    const uint32_t s = (a & 7) * 8;
+    uint64_t m = ee_read<uint64_t>(a & ~7u);
+    m = (s == 56) ? r.lo : ((m & ~(~0ull >> (56 - s))) | (r.lo >> (56 - s)));
+    ee_write<uint64_t>(a & ~7u, m);
+}
+inline void sdr(uint32_t a, const Q128& r) {
+    const uint32_t s = (a & 7) * 8;
+    uint64_t m = ee_read<uint64_t>(a & ~7u);
+    m = (s == 0) ? r.lo : ((m & ((1ull << s) - 1)) | (r.lo << s));
+    ee_write<uint64_t>(a & ~7u, m);
+}
+// orig: (helper) LDL / LDR (little-endian): the bytes up to / from an unaligned address of its doubleword into the
+// high / low part of the register, the rest kept
+inline void ldl_(Q128& r, uint32_t a) {
+    const uint32_t k = (a & 7) + 1;
+    const uint64_t m = ee_read<uint64_t>(a & ~7u) << ((8 - k) * 8);
+    const uint64_t keep = k == 8 ? 0 : (~0ull >> (k * 8));
+    r.lo = (r.lo & keep) | m;
+}
+inline void ldr_(Q128& r, uint32_t a) {
+    const uint32_t n = 8 - (a & 7);
+    const uint64_t m = ee_read<uint64_t>(a & ~7u) >> ((a & 7) * 8);
+    const uint64_t keep = n == 8 ? 0 : (~0ull << (n * 8));
+    r.lo = (r.lo & keep) | m;
+}
+
+// orig: (helper) the MMI lanes
+inline uint32_t wd(const Q128& v, int i) { return static_cast<uint32_t>((i < 2 ? v.lo : v.hi) >> ((i & 1) * 32)); }
+inline uint16_t hw(const Q128& v, int i) { return static_cast<uint16_t>((i < 4 ? v.lo : v.hi) >> ((i & 3) * 16)); }
+inline uint8_t by(const Q128& v, int i) { return static_cast<uint8_t>((i < 8 ? v.lo : v.hi) >> ((i & 7) * 8)); }
+inline Q128 mkw(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    Q128 r;
+    r.lo = (static_cast<uint64_t>(b) << 32) | a;
+    r.hi = (static_cast<uint64_t>(d) << 32) | c;
+    return r;
+}
+inline Q128 mkh(const uint16_t h[8]) {
+    Q128 r;
+    for (int i = 0; i < 8; ++i) (i < 4 ? r.lo : r.hi) |= static_cast<uint64_t>(h[i]) << ((i & 3) * 16);
+    return r;
+}
+inline Q128 mkb(const uint8_t b[16]) {
+    Q128 r;
+    for (int i = 0; i < 16; ++i) (i < 8 ? r.lo : r.hi) |= static_cast<uint64_t>(b[i]) << ((i & 7) * 8);
+    return r;
+}
+// orig: (helper) PADDW / PSUBW: the four words added / subtracted (wrapping)
+inline Q128 paddw(const Q128& s, const Q128& t) { return mkw(wd(s, 0) + wd(t, 0), wd(s, 1) + wd(t, 1), wd(s, 2) + wd(t, 2), wd(s, 3) + wd(t, 3)); }
+inline Q128 psubw(const Q128& s, const Q128& t) { return mkw(wd(s, 0) - wd(t, 0), wd(s, 1) - wd(t, 1), wd(s, 2) - wd(t, 2), wd(s, 3) - wd(t, 3)); }
+// orig: (helper) PADDB / PSUBB: the sixteen bytes added / subtracted (wrapping)
+inline Q128 paddb(const Q128& s, const Q128& t) {
+    uint8_t b[16];
+    for (int i = 0; i < 16; ++i) b[i] = static_cast<uint8_t>(by(s, i) + by(t, i));
+    return mkb(b);
+}
+inline Q128 psubb(const Q128& s, const Q128& t) {
+    uint8_t b[16];
+    for (int i = 0; i < 16; ++i) b[i] = static_cast<uint8_t>(by(s, i) - by(t, i));
+    return mkb(b);
+}
+// orig: (helper) PAND / POR / PXOR / PNOR: the 128 bits
+inline Q128 pand(const Q128& s, const Q128& t) {
+    Q128 r;
+    r.lo = s.lo & t.lo;
+    r.hi = s.hi & t.hi;
+    return r;
+}
+inline Q128 por(const Q128& s, const Q128& t) {
+    Q128 r;
+    r.lo = s.lo | t.lo;
+    r.hi = s.hi | t.hi;
+    return r;
+}
+inline Q128 pxor(const Q128& s, const Q128& t) {
+    Q128 r;
+    r.lo = s.lo ^ t.lo;
+    r.hi = s.hi ^ t.hi;
+    return r;
+}
+inline Q128 pnor(const Q128& s, const Q128& t) {
+    Q128 r;
+    r.lo = ~(s.lo | t.lo);
+    r.hi = ~(s.hi | t.hi);
+    return r;
+}
+// orig: (helper) PEXTLB / PEXTUB: the low / high 8 bytes of t and s interleaved
+inline Q128 pextlb(const Q128& s, const Q128& t) {
+    uint8_t b[16];
+    for (int i = 0; i < 8; ++i) b[2 * i] = by(t, i), b[2 * i + 1] = by(s, i);
+    return mkb(b);
+}
+inline Q128 pextub(const Q128& s, const Q128& t) {
+    uint8_t b[16];
+    for (int i = 0; i < 8; ++i) b[2 * i] = by(t, i + 8), b[2 * i + 1] = by(s, i + 8);
+    return mkb(b);
+}
+// orig: (helper) PEXTLH / PEXTUH: the low / high 4 halfwords interleaved
+inline Q128 pextlh(const Q128& s, const Q128& t) {
+    uint16_t h[8];
+    for (int i = 0; i < 4; ++i) h[2 * i] = hw(t, i), h[2 * i + 1] = hw(s, i);
+    return mkh(h);
+}
+inline Q128 pextuh(const Q128& s, const Q128& t) {
+    uint16_t h[8];
+    for (int i = 0; i < 4; ++i) h[2 * i] = hw(t, i + 4), h[2 * i + 1] = hw(s, i + 4);
+    return mkh(h);
+}
+// orig: (helper) PEXTLW / PEXTUW
+inline Q128 pextlw(const Q128& s, const Q128& t) { return mkw(wd(t, 0), wd(s, 0), wd(t, 1), wd(s, 1)); }
+inline Q128 pextuw(const Q128& s, const Q128& t) { return mkw(wd(t, 2), wd(s, 2), wd(t, 3), wd(s, 3)); }
+// orig: (helper) PPACW: the even words of t, then of s
+inline Q128 ppacw(const Q128& s, const Q128& t) { return mkw(wd(t, 0), wd(t, 2), wd(s, 0), wd(s, 2)); }
+// orig: (helper) PPACH / PPACB: the even halfwords / bytes of t, then of s
+inline Q128 ppach(const Q128& s, const Q128& t) {
+    uint16_t h[8];
+    for (int i = 0; i < 4; ++i) h[i] = hw(t, 2 * i), h[i + 4] = hw(s, 2 * i);
+    return mkh(h);
+}
+inline Q128 ppacb(const Q128& s, const Q128& t) {
+    uint8_t b[16];
+    for (int i = 0; i < 8; ++i) b[i] = by(t, 2 * i), b[i + 8] = by(s, 2 * i);
+    return mkb(b);
+}
+// orig: (helper) PMAXW / PMINW (signed words)
+inline Q128 pmaxw(const Q128& s, const Q128& t) {
+    uint32_t r[4];
+    for (int i = 0; i < 4; ++i) r[i] = static_cast<uint32_t>(std::max(static_cast<int32_t>(wd(s, i)), static_cast<int32_t>(wd(t, i))));
+    return mkw(r[0], r[1], r[2], r[3]);
+}
+inline Q128 pminw(const Q128& s, const Q128& t) {
+    uint32_t r[4];
+    for (int i = 0; i < 4; ++i) r[i] = static_cast<uint32_t>(std::min(static_cast<int32_t>(wd(s, i)), static_cast<int32_t>(wd(t, i))));
+    return mkw(r[0], r[1], r[2], r[3]);
+}
+// orig: (helper) PCPYLD / PCPYUD: the low / high doublewords of s and t; PCPYH: halfwords 0 and 4 spread
+inline Q128 pcpyld(const Q128& s, const Q128& t) {
+    Q128 r;
+    r.lo = t.lo;
+    r.hi = s.lo;
+    return r;
+}
+inline Q128 pcpyud(const Q128& s, const Q128& t) {
+    Q128 r;
+    r.lo = s.hi;
+    r.hi = t.hi;
+    return r;
+}
+inline Q128 pcpyh(const Q128& t) {
+    uint16_t h[8];
+    for (int i = 0; i < 4; ++i) h[i] = hw(t, 0), h[i + 4] = hw(t, 4);
+    return mkh(h);
+}
+// orig: (helper) PSLLW / PSRLW / PSRAW (words), PSLLH / PSRLH / PSRAH (halfwords)
+inline Q128 psllw(const Q128& t, int n) { return mkw(wd(t, 0) << n, wd(t, 1) << n, wd(t, 2) << n, wd(t, 3) << n); }
+inline Q128 psrlw(const Q128& t, int n) { return mkw(wd(t, 0) >> n, wd(t, 1) >> n, wd(t, 2) >> n, wd(t, 3) >> n); }
+inline Q128 psraw(const Q128& t, int n) {
+    uint32_t r[4];
+    for (int i = 0; i < 4; ++i) r[i] = static_cast<uint32_t>(static_cast<int32_t>(wd(t, i)) >> n);
+    return mkw(r[0], r[1], r[2], r[3]);
+}
+inline Q128 psllh(const Q128& t, int n) {
+    uint16_t h[8];
+    for (int i = 0; i < 8; ++i) h[i] = static_cast<uint16_t>(hw(t, i) << n);
+    return mkh(h);
+}
+inline Q128 psrlh(const Q128& t, int n) {
+    uint16_t h[8];
+    for (int i = 0; i < 8; ++i) h[i] = static_cast<uint16_t>(hw(t, i) >> n);
+    return mkh(h);
+}
+inline Q128 psrah(const Q128& t, int n) {
+    uint16_t h[8];
+    for (int i = 0; i < 8; ++i) h[i] = static_cast<uint16_t>(static_cast<int16_t>(hw(t, i)) >> n);
+    return mkh(h);
+}
+// orig: (helper) PROT3W: the three low words rotated (w1, w2, w0), w3 kept; PEXCH: halfwords 1 and 2 of each doubleword
+// exchanged
+inline Q128 prot3w(const Q128& t) { return mkw(wd(t, 1), wd(t, 2), wd(t, 0), wd(t, 3)); }
+inline Q128 pexch(const Q128& t) {
+    const uint16_t h[8] = {hw(t, 0), hw(t, 2), hw(t, 1), hw(t, 3), hw(t, 4), hw(t, 6), hw(t, 5), hw(t, 7)};
+    return mkh(h);
+}
+
+// orig: (helper) R5900 DIV quotient (LO): x / 0 gives -1 (x >= 0) or 1, INT_MIN / -1 gives INT_MIN; no trap
+inline int32_t ee_div(int32_t a, int32_t b) {
+    return b == 0 ? (a >= 0 ? -1 : 1) : (b == -1 ? static_cast<int32_t>(0u - static_cast<uint32_t>(a)) : a / b);
+}
+// orig: (helper) R5900 DIV remainder (HI): x / 0 leaves HI = x, INT_MIN / -1 gives 0
+inline int32_t ee_rem(int32_t a, int32_t b) { return b == 0 ? a : (b == -1 ? 0 : a % b); }
+// orig: (helper) MULT rd, rs, rt (the R5900's three-operand form): LO / HI and rd
+inline void mult3(Q128& d, const Q128& s, const Q128& t, Q128& lo, Q128& hi) {
+    const int64_t p = static_cast<int64_t>(static_cast<int32_t>(s.w())) * static_cast<int32_t>(t.w());
+    set32(lo, static_cast<uint32_t>(p));
+    set32(hi, static_cast<uint32_t>(static_cast<uint64_t>(p) >> 32));
+    d.lo = lo.lo;
+}
+
+// Floating point: the generated code runs with the host FPU rounding toward zero, the EE's mode (runtime/ee/ps2_fpu.h),
+// so fpu_add / fpu_sub / fpu_mul round as the PS2 does; outside the normal range the PS2 rules apply (denormal results
+// flush to 0, overflow clamps to +-FLT_MAX, no Inf / NaN). Divisions round to nearest (fpu_div, decision 11).
+// orig: (helper) an EE FPU operand: exponent 255 is an ordinary number (up to 2^129), denormals read as signed zero
+inline double fpu_in(float f) {
+    const uint32_t u = f2u(f);
+    const uint32_t m = u & 0x7fffffffu;
+    if (__builtin_expect(m >= 0x7f800000u || (m - 1u < 0x007fffffu), 0)) {
+        if (m >= 0x7f800000u) {
+            const double v = std::ldexp(1.0 + static_cast<double>(u & 0x7fffffu) / 8388608.0, 128);
+            return (u >> 31) != 0 ? -v : v;
+        }
+        return (u >> 31) != 0 ? -0.0 : 0.0;
+    }
+    return static_cast<double>(f);
+}
+// orig: (helper) an EE FPU result: beyond the range clamps to +-FLT_MAX, denormals flush
+inline float fpu_out(double r) {
+    if (__builtin_expect(std::fabs(r) > static_cast<double>(FLT_MAX), 0)) return std::signbit(r) ? -FLT_MAX : FLT_MAX;
+    const float f = static_cast<float>(r);
+    const uint32_t u = f2u(f), m = u & 0x7fffffffu;
+    if (__builtin_expect(m >= 0x7f800000u || (m - 1u < 0x007fffffu), 0)) return u2f((u & 0x80000000u) | (m >= 0x7f800000u ? 0x7f7fffffu : 0u));
+    return f;
+}
+// orig: (helper) DIV.S (rounded to nearest): x / 0 gives +-FLT_MAX
+inline float fpu_div(float s, float t) {
+    const double a = fpu_in(s), b = fpu_in(t);
+    if (b == 0.0) return (std::signbit(a) != std::signbit(b)) ? -FLT_MAX : FLT_MAX;
+    return fpu_out(ps2fpu::div_nearest(a, b));
+}
+// orig: (helper) MUL.S / ADD.S / SUB.S with the PS2's operand and result rules
+inline float fpu_mul(float s, float t) { return fpu_out(fpu_in(s) * fpu_in(t)); }
+inline float fpu_add(float s, float t) { return fpu_out(fpu_in(s) + fpu_in(t)); }
+inline float fpu_sub(float s, float t) { return fpu_out(fpu_in(s) - fpu_in(t)); }
+// orig: (helper) SQRT.S: the square root of the magnitude (a negative operand sets a flag, no trap)
+inline float fpu_sqrt(float f) { return fpu_out(std::sqrt(std::fabs(fpu_in(f)))); }
+// orig: (helper) CVT.W.S: truncated toward zero, saturating
+inline float cvt_w(float f) {
+    const uint32_t u = f2u(f);
+    if ((u & 0x7f800000u) >= 0x4f000000u) return u2f((u & 0x80000000u) != 0 ? 0x80000000u : 0x7fffffffu);
+    return u2f(static_cast<uint32_t>(static_cast<int32_t>(f)));
+}
+
+// orig: (helper) a generated function's stack frame (its prologue's addiu sp,sp,-N), in EE memory so that the addresses it
+// hands to its callees are EE addresses: taken from the top of EE RAM, below the original's stack top (32 MB less
+// 0x1000), freed in reverse order, its bytes cleared (no leftovers for an uninitialised read)
+inline uint32_t& ee_stack_ptr() {
+    static uint32_t sp = 0x02000000u - 0x1000u;
+    return sp;
+}
+inline uint32_t ee_stack_alloc(uint32_t n) { return ee_stack_ptr() -= (n + 15u) & ~15u; }
+inline void ee_stack_free(uint32_t n) {
+    const uint32_t m = (n + 15u) & ~15u;
+    for (uint32_t i = 0; i < m;) {  // (a page's part at a time through one write pointer)
+        const uint32_t a = ee_stack_ptr() + i, k = std::min(m - i, 0x1000u - (a & 0xfffu));
+        std::memset(ee_ram_ptr_write(a, k), 0, k);
+        i += k;
+    }
+    ee_stack_ptr() += m;
+}
+
+}  // namespace rac3::eer
+
+#endif

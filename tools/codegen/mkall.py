@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+# usage: mkall.py <unit.json> [--tmp DIR] > functions.cpp
+#
+# A unit's functions, transliterated (tools/codegen/mips2cpp.py): its entry functions and every function they call that
+# has no port, leaves first. The unit (tools/codegen/gen/mkall/<unit>.json, read by tools/codegen/gen_mkall.py) names
+#   image       the code it reads (tools/codegen/image.py: `main`, the core and the boot module)
+#   entries     ["<addr hex>:<name>", ...]: each declared in a hand-written header of src/game/ (`// orig: 0x...` on the
+#               declaration or on the comment above it); the declaration gives the entry's signature
+#   helper_prefix (optional) the closure's helpers are `<prefix><addr>_tr` (default `<image>_`)
+#   stubs       (optional) ["<addr hex>", ...]: callees left as TODO_PORT stubs (the port's rule 5), on both sides of the
+#               oracle (the batch no-ops them in the interpreter)
+# and its glue, tools/codegen/gen/mkall/<unit>.glue (optional): `0xADDR: <C++ statement>`, the calls the generator cannot
+# build from a declaration.
+#
+# A callee is called, in this order, through: the unit's glue; an entry of the unit or any other declared port (glue
+# built from its declaration: integer and float parameters only); a stub; else it is transliterated too, as a helper in
+# the uniform ABI (every argument register in, TrRet {v0, f0} out). Jump tables of `jr rX` are found from the code
+# (sltiu bound, lui / addiu table address) and read from the image.
+#
+# Output: the functions' C++ (each from its `// orig:` line to its closing brace) and, after a `//@decls` line, the
+# helpers' declarations; on stderr, one line per function.
+import json
+import os
+import re
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+W = os.path.abspath(os.path.join(HERE, '..', '..'))
+sys.path.insert(0, HERE)
+import image  # noqa: E402
+import mips2cpp  # noqa: E402
+
+DECL_LINE = re.compile(r'^\s*([\w:<>&\* ]+?)\s+(\w+)\s*\(([^;{]*)\)\s*;(.*)$')
+ORIG = re.compile(r'orig:\s*0x0*([0-9a-fA-F]+)\b')
+
+
+def header_files():
+    out = []
+    for root, _dirs, files in os.walk(os.path.join(W, 'src', 'game')):
+        out += [os.path.join(root, f) for f in files if f.endswith('.h')]
+    return sorted(out)
+
+
+def declarations():
+    """{address: (declaration text, name, header)} of the ports declared in src/game/**/*.h: a declaration line whose
+    trailing comment, or the `//` comment block right above it, names its original (`orig: 0x...`)."""
+    out = {}
+    for h in header_files():
+        comment = []
+        for line in open(h):
+            s = line.strip()
+            if s.startswith('//'):
+                comment.append(s)
+                continue
+            m = DECL_LINE.match(line)
+            if m and not m.group(1).strip().startswith(('return', 'typedef', 'using')):
+                o = ORIG.search(m.group(4)) or next((ORIG.search(c) for c in comment if c.startswith('// orig:')), None)
+                if o:
+                    decl = '%s %s(%s)' % (m.group(1).strip(), m.group(2), m.group(3).strip())
+                    out.setdefault(int(o.group(1), 16), (decl, m.group(2), os.path.relpath(h, W)))
+            comment = []
+    return out
+
+
+def decl_glue(decl):
+    """The glue statement calling a declared port with the registers, or None (a parameter or result the registers
+    cannot carry: a pointer to host memory, a struct)."""
+    ret, params = mips2cpp.parse_decl(decl)
+    regs = mips2cpp.decl_regs(params)
+    if regs is None:
+        return None
+    name = re.match(r'^\s*.+?\s+(\w+)\s*\(', decl).group(1)
+    args = []
+    for t, r in zip(params, regs):
+        if r.startswith('f'):
+            args.append('fr[%s]' % r[1:])
+        elif t in mips2cpp.INT64:
+            args.append('static_cast<%s>(%s.lo)' % (t, r))
+        elif t == 'bool':
+            args.append('(%s.w() != 0)' % r)
+        elif t == 'uint32_t':
+            args.append('%s.w()' % r)
+        else:
+            args.append('static_cast<%s>(%s.w())' % (t, r))
+    c = '%s(%s)' % (name, ', '.join(args))
+    if ret == 'void':
+        return c + ';'
+    if ret == 'float':
+        return 'fr[0] = %s;' % c
+    if ret in mips2cpp.INT64:
+        return 'v0.lo = static_cast<uint64_t>(%s);' % c
+    if ret in mips2cpp.INT32 or ret == 'bool':  # (a 32-bit result sign-extended in v0, as the EE's lw / addu leave it)
+        return 'set32(v0, static_cast<uint32_t>(%s));' % c
+    return None
+
+
+def uniform_glue(name):
+    return ('{ const TrRet r = %s(%s, %s); v0.lo = r.v0; fr[0] = r.f0; }'
+            % (name, ', '.join('%s.lo' % r for r in mips2cpp.IREGS), ', '.join('fr[%d]' % k for k in mips2cpp.FREGS)))
+
+
+def uniform_decl(name, ad):
+    return 'TrRet %s(%s, %s);  // orig: 0x%08x' % (name, ', '.join('uint64_t ' + r for r in mips2cpp.IREGS),
+                                                 ', '.join('float f%d' % k for k in mips2cpp.FREGS), ad)
+
+
+def words(lst):
+    return [(int(l[0:8], 16), int(l[9:17], 16)) for l in lst]
+
+
+def callees(lst, lo, hi):
+    """The call targets of a listing: jal, bltzal / bgezal, and the `j` out of the function (tail calls)."""
+    t = []
+    for a, w in words(lst):
+        op = w >> 26
+        if op == 3 or (op == 2 and not (lo <= (((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2)) <= hi)):
+            t.append(((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2))
+        elif op == 1 and ((w >> 16) & 31) in (0x10, 0x11):  # bltzal / bgezal (bal: bgezal zero, always taken)
+            t.append((a + 4 + 4 * mips2cpp.sx16(w & 0xffff)) & 0xffffffff)
+    return list(dict.fromkeys(t))
+
+
+def run(spec, tmp):
+    """(the functions' C++ in the run's order, the helpers' declarations, the log lines)."""
+    img = image.image(spec['image'])
+    prefix = spec.get('helper_prefix', spec['image'] + '_')
+    decls = declarations()
+    glue = {}
+    gpath = spec.get('_glue')
+    if gpath and os.path.exists(gpath):
+        glue.update(mips2cpp.load_glue(gpath))
+    entries = []
+    for e in spec['entries']:
+        ad, nm = e.split(':')
+        ad = int(ad, 16)
+        if ad not in decls:
+            sys.exit('mkall: the entry 0x%08x (%s) has no declaration: declare it in a header of src/game/ with `// orig: 0x%08x`' % (ad, nm, ad))
+        if decls[ad][1] != nm:
+            sys.exit('mkall: the entry 0x%08x is declared as %s (%s), not %s' % (ad, decls[ad][1], decls[ad][2], nm))
+        entries.append((ad, nm))
+    entry_names = dict(entries)
+    stubs = {int(x, 16) for x in spec.get('stubs', [])}
+    log = []
+    order = []
+    seen = set()
+    lists = {}
+
+    def visit(ad):
+        if ad in seen:
+            return
+        seen.add(ad)
+        lst = image.listing(spec['image'], ad)
+        lists[ad] = lst
+        lo, hi = ad, int(lst[-1][:8], 16)
+        for t in callees(lst, lo, hi):
+            if t in glue or t in entry_names:
+                continue
+            if t in decls:
+                g = decl_glue(decls[t][0])
+                if g is None:
+                    sys.exit('mkall: NO GLUE for 0x%08x: its declaration (%s, %s) has a type the registers cannot carry; '
+                             'write its call in the unit\'s .glue' % (t, decls[t][0], decls[t][2]))
+                glue[t] = g
+                continue
+            if t in stubs:
+                glue[t] = '{ TODO_PORT(0x%08x, "not ported yet")(); set32(v0, 0); }' % t
+                continue
+            visit(t)
+        order.append(ad)
+
+    for ad, _nm in entries:
+        glue.setdefault(ad, decl_glue(decls[ad][0]) or '#error the entry 0x%08x cannot be called through its declaration' % ad)
+        visit(ad)
+    names = {ad: entry_names.get(ad, '%s%06x_tr' % (prefix, ad)) for ad in order}
+    for ad in order:  # (the helpers' glue is known before they are generated: they may call each other)
+        if ad not in entry_names:
+            glue[ad] = uniform_glue(names[ad])
+    gl_file = os.path.join(tmp, 'mkall.glue')
+    with open(gl_file, 'w') as gf:
+        for t, s in glue.items():
+            gf.write('0x%08x: %s\n' % (t, s))
+    gen = []
+    hdecls = []
+    for ad in order:
+        nm = names[ad]
+        lf = os.path.join(tmp, '%08x.s' % ad)
+        with open(lf, 'w') as f:
+            f.write('\n'.join(lists[ad]) + '\n')
+        cmd = [sys.executable, os.path.join(HERE, 'mips2cpp.py'), lf, '--name', nm, '--callees', gl_file, '--gp', '0x%x' % img.gp]
+        if ad in entry_names:
+            cmd += ['--decl', decls[ad][0]]
+        else:
+            cmd += ['--uniform']
+            hdecls.append(uniform_decl(nm, ad))
+        for a, w in words(lists[ad]):
+            if (w >> 26) == 0 and (w & 0x3f) == 8 and ((w >> 21) & 31) != 31:  # jr <reg>: its jump table
+                k = (a - ad) // 4
+                tl = image.jump_table(img, [x for _a, x in words(lists[ad])[max(0, k - 40):k]])
+                if tl and None not in tl:
+                    cmd += ['--jt', '%x=%s' % (a, ','.join('%x' % x for x in tl))]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.exit('mkall: mips2cpp FAILED on 0x%08x (%s): %s' % (ad, nm, r.stderr[-800:]))
+        code = r.stdout.rstrip('\n')
+        errs = re.findall(r'#error.*', code)
+        log.append('%08x %-28s %5d lines, %d errors' % (ad, nm, code.count('\n') + 1, len(errs)))
+        log += ['    ' + e for e in errs[:6]]
+        gen.append(code)
+    return gen, hdecls, log
+
+
+def main():
+    a = sys.argv[1:]
+    spec = json.load(open(a[0]))
+    spec['_glue'] = os.path.splitext(a[0])[0] + '.glue'
+    tmp = a[a.index('--tmp') + 1] if '--tmp' in a else os.path.join('/tmp', 'rac3_mkall')
+    os.makedirs(tmp, exist_ok=True)
+    gen, hdecls, log = run(spec, tmp)
+    print('\n\n'.join(gen))
+    print('//@decls')
+    print('\n'.join(hdecls))
+    sys.stderr.write('\n'.join(log) + '\n')
+
+
+if __name__ == '__main__':
+    main()

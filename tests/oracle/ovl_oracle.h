@@ -55,6 +55,7 @@ using A = const Args&;
 
 // The batches (one file each, batch_<N>.cpp), in order.
 void batch_1();
+void batch_2();
 
 }  // namespace rac3::oracle
 
