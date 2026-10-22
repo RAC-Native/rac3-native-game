@@ -207,7 +207,43 @@ def run(spec, tmp):
         log.append('%08x %-28s %5d lines, %d errors' % (ad, nm, code.count('\n') + 1, len(errs)))
         log += ['    ' + e for e in errs[:6]]
         gen.append(code)
-    return gen, hdecls, log
+    return gen, hdecls, log, registration(spec, order, names, entry_names, decls)
+
+
+def registration(spec, order, names, entry_names, decls):
+    """The unit's functions registered with the dispatcher (src/game/dispatch.h) under their original addresses, for the
+    game's indirect calls (jalr): the helpers as they are (the uniform ABI), each entry through an adapter from the
+    uniform ABI to its declaration."""
+    out = []
+    regs = []
+    for ad in order:
+        nm = names[ad]
+        if ad in entry_names:
+            g = decl_glue(decls[ad][0])
+            if g is None:
+                continue
+            out.append('// orig: (helper) %s in the uniform ABI, for the dispatcher' % nm)
+            out.append('static TrRet %s_dispatch(%s, %s) {' % (nm, ', '.join('uint64_t %s_in' % r for r in mips2cpp.IREGS),
+                                                             ', '.join('float f%d_in' % k for k in mips2cpp.FREGS)))
+            out.append('    Q128 %s, v0;' % ', '.join(mips2cpp.IREGS))
+            out.append('    float fr[32] = {};')
+            out.append('    ' + ' '.join('%s.lo = %s_in;' % (r, r) for r in mips2cpp.IREGS))
+            out.append('    ' + ' '.join('fr[%d] = f%d_in;' % (k, k) for k in mips2cpp.FREGS))
+            out.append('    ' + ' '.join('(void)%s;' % r for r in mips2cpp.IREGS))
+            out.append('    ' + g)
+            out.append('    return TrRet{v0.lo, fr[0]};')
+            out.append('}')
+            regs.append((ad, nm + '_dispatch'))
+        else:
+            regs.append((ad, nm))
+    unit = re.sub(r'\W', '_', spec.get('helper_prefix', spec['image']))
+    out.append('// orig: (helper) the unit\'s functions for the dispatcher (the original\'s jalr)')
+    out.append('[[maybe_unused]] static const bool k_dispatch_%s = [] {' % unit.strip('_'))
+    for ad, fn in regs:
+        out.append('    dispatch_register_tr(0x%08xu, &%s);' % (ad, fn))
+    out.append('    return true;')
+    out.append('}();')
+    return out
 
 
 def main():

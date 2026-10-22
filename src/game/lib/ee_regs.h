@@ -31,8 +31,9 @@ inline void set32(Q128& d, uint32_t v) { d.lo = static_cast<uint64_t>(static_cas
 inline bool neg(const Q128& r) { return static_cast<int64_t>(r.lo) < 0; }
 
 // The result of a generated helper in the uniform ABI (tools/codegen/mkall.py): what its callers can read back.
+// v0 whole (64 bits): a 32-bit result is kept sign-extended, as the caller's 64-bit compares (bltz, blez, slt) read it
 struct TrRet {
-    uint32_t v0;
+    uint64_t v0;
     float f0;
 };
 

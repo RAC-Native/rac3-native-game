@@ -47,7 +47,7 @@ def skel_path(rel):
 
 def run(name, tmp):
     """{function name: [lines]} in the run's order, and the helpers' declarations."""
-    gen, hdecls, log = mkall.run(load(name), tmp)
+    gen, hdecls, log, reg = mkall.run(load(name), tmp)
     open(os.path.join(tmp, name + '.log'), 'w').write('\n'.join(log) + '\n')
     t = '\n\n'.join(gen)
     L = t.split('\n')
@@ -58,12 +58,12 @@ def run(name, tmp):
     if bad:
         errs = [x.strip() for nm in bad for x in res[nm] if x.lstrip().startswith('#error')]
         sys.exit('%s: not translated: %s' % (name, ' / '.join(errs[:5])))
-    return res, hdecls
+    return res, hdecls, reg
 
 
 def cmd_gen(name, out_root, strip, tmp):
     d = load(name)
-    fns, hdecls = run(name, tmp)
+    fns, hdecls, reg = run(name, tmp)
     used = set()
     written = []
     for rel in d['files']:
@@ -79,6 +79,12 @@ def cmd_gen(name, out_root, strip, tmp):
                 out.extend(hdecls)
             else:
                 out.append(l)
+        if rel == d['files'][-1]:  # the dispatcher's registration, at the end of the unit's last file (inside its namespace)
+            close = max(i for i, l in enumerate(out) if l.startswith('}  // namespace'))
+            out[close:close] = reg + ['']
+            if not any(l.startswith('#include <game/dispatch.h>') for l in out):
+                first = next(i for i, l in enumerate(out) if l.startswith('#include'))
+                out.insert(first, '#include <game/dispatch.h>')
         text = '\n'.join(out)
         if strip:
             text = gen_common.strip_insn_comments(text)

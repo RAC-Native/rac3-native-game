@@ -148,6 +148,8 @@ def _tr(a, w, mn, ops, cx):
             return '', ('jr', s, None)
         if fn == 0x09:
             kill(*CALLER_SAVED)
+            if ((w >> 11) & 31) != 31:
+                return f'#error {a:08x}: {mn} {ops} (a jalr that links to another register than ra)', None
             return '', ('jalr', s, None)
         if fn in (0x0c, 0x0d):
             return f'#error {a:08x}: {mn} {ops} (not translated)', None
@@ -501,8 +503,17 @@ def main():
                     out.append(f'    case 0x{tv:x}u: goto L_{tv:06x};')
                 out.append(f'    default: {ret_stmt()}  // (a target outside the table)')
                 out.append('    }')
-        elif kind == 'jalr':
-            out.append(f'#error jalr {cond} at {a:08x}: an indirect call (no dispatcher of the game\'s function pointers yet)')
+        elif kind == 'jalr':  # the target read before the delay slot; the callee through the dispatcher (src/game/dispatch.h)
+            out.append(f'    {{  // jalr {cond}')
+            out.append(f'        const uint32_t target = {cond}.w();')
+            if dst:
+                out.append(f'        {dst}{dcomment}')
+            out.append(f'        set32(ra, {lit(a + 8)});')
+            out.append('        const TrRet r = dispatch_tr(target, ' + ', '.join('%s.lo' % x for x in IREGS) + ', '
+                       + ', '.join('fr[%d]' % k for k in FREGS) + ');')
+            out.append('        v0.lo = r.v0;')
+            out.append('        fr[0] = r.f0;')
+            out.append('    }')
         elif kind == 'bal':  # bltzal / bgezal: the condition (read before the delay slot), the slot, ra, the call when it holds
             out.append(f'    {{  // {mn} {ops}')
             out.append(f'        const bool c = {cond};')
