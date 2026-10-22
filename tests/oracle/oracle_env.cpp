@@ -1,6 +1,7 @@
 #include "oracle_env.h"
 
 #include <game/lib/libhw.h>
+#include <game/lib/libmc.h>
 #include <game/lib/libkernel.h>
 #include <runtime/kernel/ee_hw.h>
 #include <runtime/kernel/ee_callback.h>
@@ -72,7 +73,23 @@ OrigResult call_original(uint32_t addr, const std::vector<uint32_t>& args, const
         ee.set_hook(0x00124a80u, [](EeCpu&) { lib_kernel_patches_hyp(); });
         ee.set_hook(0x0038ce78u, [](EeCpu& c) { lib_delay_hyp(static_cast<int32_t>(c.r32(4))); });
         ee.set_hook(0x0011fc78u, [](EeCpu& c) { c.set32(2, lib_delay_thread_hyp(c.r32(4))); });
+        ee.set_probe(0x0013ce68u, [](EeCpu&) { lib_time_passes_hyp(); });  // (the time points, libhw.h)
         ee.set_hook(0x0012c908u, [](EeCpu& c) { c.set32(2, lib_gs_sync_v_hyp(static_cast<int32_t>(c.r32(4)))); });
+        // libmc: the host's virtual card, as the port's (src/game/lib/libmc.h)
+        auto i = [](EeCpu& c, int r) { return static_cast<int32_t>(c.r32(r)); };
+        ee.set_hook(0x0012da60u, [](EeCpu& c) { c.set32(2, mc_init()); });
+        ee.set_hook(0x0012e400u, [i](EeCpu& c) { c.set32(2, mc_get_info(i(c, 4), i(c, 5), c.r32(6), c.r32(7), c.r32(8))); });
+        ee.set_hook(0x0012dca0u, [i](EeCpu& c) { c.set32(2, mc_open(i(c, 4), i(c, 5), c.r32(6), i(c, 7))); });
+        ee.set_hook(0x0012ddc8u, [i](EeCpu& c) { c.set32(2, mc_mkdir(i(c, 4), i(c, 5), c.r32(6))); });
+        ee.set_hook(0x0012de00u, [i](EeCpu& c) { c.set32(2, mc_close(i(c, 4))); });
+        ee.set_hook(0x0012dec0u, [i](EeCpu& c) { c.set32(2, mc_seek(i(c, 4), i(c, 5), i(c, 6))); });
+        ee.set_hook(0x0012e050u, [i](EeCpu& c) { c.set32(2, mc_read(i(c, 4), c.r32(5), i(c, 6))); });
+        ee.set_hook(0x0012e168u, [i](EeCpu& c) { c.set32(2, mc_write(i(c, 4), c.r32(5), i(c, 6))); });
+        ee.set_hook(0x0012e580u, [i](EeCpu& c) { c.set32(2, mc_get_dir(i(c, 4), i(c, 5), c.r32(6), i(c, 7), i(c, 8), c.r32(9))); });
+        ee.set_hook(0x0012e6d8u, [i](EeCpu& c) { c.set32(2, mc_format(i(c, 4), i(c, 5))); });
+        ee.set_hook(0x0012e7a8u, [i](EeCpu& c) { c.set32(2, mc_delete(i(c, 4), i(c, 5), c.r32(6))); });
+        ee.set_hook(0x0012e8d8u, [i](EeCpu& c) { c.set32(2, mc_unformat(i(c, 4), i(c, 5))); });
+        ee.set_hook(0x0012e2e0u, [i](EeCpu& c) { c.set32(2, mc_sync(i(c, 4), c.r32(5), c.r32(6))); });
         if (const char* t = std::getenv("ORACLE_MEMTRACE")) {  // pc:reg:nwords,... (reg a number: 4 = a0): the words at *reg printed when the pc is reached
             for (const char* p = t; *p != 0;) {
                 char* e;
@@ -242,11 +259,13 @@ bool check_fn(const char* name, uint32_t orig, int iters, Ret ret, const std::fu
         const auto hw_before = hw_state_save();
         const auto sif_before = sif_rpc_state_save();
         const auto iop_before = iop_state_save();
+        mc_snapshot_take();
         const OrigResult o = call_original(orig, args.i, args.f);
         kernel_state_restore(kernel_before);
         hw_state_restore(hw_before);
         sif_rpc_state_restore(sif_before);
         iop_state_restore(iop_before);
+        mc_snapshot_restore();
         if (!o.ok) {
             std::printf("  [%s] interpreter: %s (case %d, a0..a3 %08x %08x %08x %08x)\n", name, o.error.c_str(), it,
                         args.i.size() > 0 ? args.i[0] : 0u, args.i.size() > 1 ? args.i[1] : 0u, args.i.size() > 2 ? args.i[2] : 0u, args.i.size() > 3 ? args.i[3] : 0u);

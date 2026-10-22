@@ -2,12 +2,15 @@
 
 #include <runtime/gs/gs_draw.h>
 #include <runtime/gs/gs_emu.h>
+#include <runtime/ipu/movie_hw.h>
 #include <runtime/kernel/ee_hw.h>
 
 #include <glad/glad.h>
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <vector>
 
 namespace rac3::host {
 
@@ -37,7 +40,12 @@ Display display() {
 
 // the frame's picture an IMAGE transfer put back (a type-7 primitive): a full-frame textured quad
 GLuint g_pic_prog = 0, g_pic_tex = 0, g_pic_vao = 0;
+void picture_scaled(const gs::TexImage& img, const gs::Viewport& vp, float sx, float sy);
 void picture(const gs::TexImage& img, const gs::Viewport& vp) {
+    const Display d = display();
+    picture_scaled(img, vp, static_cast<float>(d.w) / static_cast<float>(img.w), static_cast<float>(d.h) / static_cast<float>(img.h));
+}
+void picture_scaled(const gs::TexImage& img, const gs::Viewport& vp, float sx, float sy) {
     if (g_pic_prog == 0) {
         const char* vs = "#version 330 core\nout vec2 uv;\nvoid main(){vec2 p=vec2((gl_VertexID&1)*2-1,(gl_VertexID>>1)*2-1);"
                          "uv=vec2(p.x*0.5+0.5,0.5-p.y*0.5);gl_Position=vec4(p,0,1);}";
@@ -56,7 +64,6 @@ void picture(const gs::TexImage& img, const gs::Viewport& vp) {
         glGenTextures(1, &g_pic_tex);
         glGenVertexArrays(1, &g_pic_vao);
     }
-    const Display d = display();
     glBindTexture(GL_TEXTURE_2D, g_pic_tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -68,8 +75,7 @@ void picture(const gs::TexImage& img, const gs::Viewport& vp) {
     glDisable(GL_DEPTH_TEST);
     glUseProgram(g_pic_prog);
     glUniform1i(glGetUniformLocation(g_pic_prog, "t"), 0);
-    glUniform2f(glGetUniformLocation(g_pic_prog, "s"), static_cast<float>(d.w) / static_cast<float>(img.w),
-                static_cast<float>(d.h) / static_cast<float>(img.h));
+    glUniform2f(glGetUniformLocation(g_pic_prog, "s"), sx, sy);
     glActiveTexture(GL_TEXTURE0);
     glBindVertexArray(g_pic_vao);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -98,14 +104,16 @@ void gs_display_frame(int win_w, int win_h) {
     if (trace) {
         std::fprintf(stderr, "[gs] display fbp %u fbw %u %dx%d, %zu primitives\n", d.fbp, d.fbw, d.w, d.h, gs.primitives().size());
         static int shown = 0;
-        if (shown++ == 100)
+        // (RAC3_GS_DUMP_FRAME=<n>: the primitives of the n-th frame shown, default 100)
+        static const int dump_at = std::getenv("RAC3_GS_DUMP_FRAME") ? std::atoi(std::getenv("RAC3_GS_DUMP_FRAME")) : 100;
+        if (shown++ == dump_at)
             for (const gs::Primitive& p : gs.primitives())
                 std::fprintf(stderr, "  prim %d v%zu (%.0f,%.0f)-(%.0f,%.0f) rgba %d %d %d %d tex %s frame %llx alpha %llx test %llx\n", p.type, p.v.size(),
                              p.v.empty() ? 0.f : p.v[0].x, p.v.empty() ? 0.f : p.v[0].y, p.v.size() < 2 ? 0.f : p.v[1].x, p.v.size() < 2 ? 0.f : p.v[1].y,
                              p.v.empty() ? 0 : p.v[0].r, p.v.empty() ? 0 : p.v[0].g, p.v.empty() ? 0 : p.v[0].b, p.v.empty() ? 0 : p.v[0].a,
                              p.tex ? "yes" : "no", static_cast<unsigned long long>(p.st.frame), static_cast<unsigned long long>(p.st.alpha),
                              static_cast<unsigned long long>(p.st.test));
-        if (shown == 101)
+        if (shown == dump_at + 1)
             for (const gs::Primitive& p : gs.primitives())
                 if (p.tex) {
                     uint64_t sum = 0;
@@ -127,7 +135,17 @@ void gs_display_frame(int win_w, int win_h) {
     vp.h = vh;
     vp.screen_fbp = static_cast<int>(d.fbp);
     vp.screen_picture = picture;
-    gs::draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
+    int mw = 0, mh = 0;
+    if (const std::vector<uint8_t>* movie = movie_hw_shown(mw, mh)) {  // a movie playing: its picture (libmovie.h)
+        gs::TexImage img;
+        img.w = mw;
+        img.h = mh;
+        img.px.resize(static_cast<size_t>(mw) * static_cast<size_t>(mh));
+        std::memcpy(img.px.data(), movie->data(), img.px.size() * 4);
+        picture_scaled(img, vp, 1.0f, 1.0f);
+    } else {
+        gs::draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
+    }
     gs.reset_frame();
     gs.set_screen_area(d.fbp * 32, d.fbw, static_cast<uint32_t>(d.h));  // (an IMAGE transfer into it: the next frame's picture)
 }

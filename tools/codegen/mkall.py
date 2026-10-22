@@ -13,6 +13,9 @@
 #               handler): transliterated as helpers too, and registered with the dispatcher like every function of the unit
 #   stubs       (optional) ["<addr hex>", ...]: callees left as TODO_PORT stubs (the port's rule 5), on both sides of the
 #               oracle (the batch no-ops them in the interpreter)
+# The time points (decision 15): `// time point: 0x...` lines in a header of src/game/ name addresses inside the game's
+# functions where the EE waits on the IOP (a poll loop's head); a function containing one calls lib_time_passes_hyp()
+# there, before the instruction at that address (the oracle's interpreter runs the same host code at that address).
 # and its glue, tools/codegen/gen/mkall/<unit>.glue (optional): `0xADDR: <C++ statement>`, the calls the generator cannot
 # build from a declaration.
 #
@@ -64,6 +67,20 @@ def declarations():
                     decl = '%s %s(%s)' % (m.group(1).strip(), m.group(2), m.group(3).strip())
                     out.setdefault(int(o.group(1), 16), (decl, m.group(2), os.path.relpath(h, W)))
             comment = []
+    return out
+
+
+TIME_POINT = re.compile(r'//\s*time point:\s*0x0*([0-9a-fA-F]+)\b')
+
+
+def time_points():
+    """{address: header} of the time points declared in src/game/**/*.h (`// time point: 0x...`)."""
+    out = {}
+    for h in header_files():
+        for line in open(h):
+            m = TIME_POINT.search(line)
+            if m:
+                out.setdefault(int(m.group(1), 16), os.path.relpath(h, W))
     return out
 
 
@@ -150,6 +167,7 @@ def run(spec, tmp):
     img = image.image(spec['image'])
     prefix = spec.get('helper_prefix', spec['image'] + '_')
     decls = declarations()
+    tpoints = time_points()
     glue = {}
     gpath = spec.get('_glue')
     if gpath and os.path.exists(gpath):
@@ -254,6 +272,11 @@ def run(spec, tmp):
         cmd = [sys.executable, os.path.join(HERE, 'mips2cpp.py'), lf, '--name', nm, '--callees', gl_file, '--gp', '0x%x' % img.gp]
         if ad in starts:
             cmd += ['--entry', '%x' % ad]
+        ws = words(lists[ad])
+        for tp, th in tpoints.items():
+            if ws and ws[0][0] <= tp <= ws[-1][0]:
+                cmd += ['--time-point', '%x' % tp]
+                headers.add(th)
         if ad in entry_names:
             cmd += ['--decl', decls[ad][0]]
         else:

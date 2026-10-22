@@ -71,7 +71,11 @@ the callback saw nothing to finish, and the boot waited forever. On the PS2 the 
 
 **Decision.** What the EE asks of the IOP that takes time on the PS2 is queued (`runtime/iop/iop_modules.h`), and done
 when the IOP's time moves on, which is when the EE lets time pass: its delay loops (0x38ce78) and DelayThread
-(0x11fc78), host code in `src/game/lib/libhw.h`, and later the vsyncs. Never inside the call that asked for it. The
+(0x11fc78), the vsyncs (0x12c908), host code in `src/game/lib/libhw.h`; and the **time points**, addresses inside the
+game's functions where it waits on the IOP with nothing else letting time pass (the loop of 0x13cdf0(0) at 0x13ce68, the
+movie's reads), declared in that header (`// time point: 0x...`): the generators call the same host code there, the
+oracle's interpreter runs it at that address. A poll that only looks once is not a time point: done there, a read the
+EE has just asked for would be over before it looks again (0x13cd28 checks the driver is free with a poll, then asks). Never inside the call that asked for it. The
 oracle runs the same host code on both sides, so the original and the port see the same answers at the same points.
 
 **Consequence.** The order the EE sees is the PS2's (asked, in flight, done), and it stays deterministic: the IOP's

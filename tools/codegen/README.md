@@ -23,7 +23,7 @@ assets/dumps/rac3_main.bin           (the setup: build/rac3-unpack, the ported l
 |---|---|
 | `generate_all.py` | the entry point: `--out assets/generated --no-insn-comments` (the setup's), `--files` (the paths `tools/git-hooks/pre-commit` refuses), `--list`, `--check`, `--verify-strip`, `--code-inputs` (the fingerprint CMake checks) |
 | `gen_mkall.py` | a unit (`gen/mkall/<unit>.json`, its optional `.glue`) into its files, through their skeletons (`gen/skel/<path>.skel`: `//@gen <name>` and `//@decls` lines) |
-| `mkall.py` | the closure: entries (declared in a header of `src/game/` with `// orig: 0x...`, which gives each its signature), callees glued from their declarations, stubs, the rest transliterated as helpers in the uniform ABI |
+| `mkall.py` | the closure: entries (declared in a header of `src/game/` with `// orig: 0x...`, which gives each its signature), callees glued from their declarations, stubs, the rest transliterated as helpers in the uniform ABI; the time points (`// time point: 0x...` in a header: `lib_time_passes_hyp()` before that instruction, decision 15) |
 | `mips2cpp.py` | one function: the EE core and its 64-bit ops, the MMI ops of `ee_regs.h`, the FPU, loads / stores, branches and delay slots, jump tables, tail calls; anything else is an `#error` that fails the generation |
 | `image.py` | the game's code by image name (`main`: the core and the boot module at their own addresses, `$gp` 0x1dc8b0) |
 | `r5900dis.py` | the instructions' text, for the comments only |

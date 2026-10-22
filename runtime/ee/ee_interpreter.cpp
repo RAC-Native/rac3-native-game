@@ -245,6 +245,10 @@ bool EeInterpreter::step() {
         return true;
     }
     const uint32_t pc = cpu_.pc;
+    if (!probes_.empty()) {
+        const auto pr = probes_.find(pc);
+        if (pr != probes_.end()) pr->second(cpu_);
+    }
     pc_ring_[pc_ring_pos_++ & 63] = pc;
     if (cover_) cover_->insert(pc);
     for (uint32_t t : trace_pcs_) {

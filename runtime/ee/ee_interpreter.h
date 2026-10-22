@@ -66,6 +66,9 @@ public:
     using CondHook = std::function<bool(EeCpu&)>;
     void set_cond_hook(uint32_t addr, CondHook hook) { cond_hooks_[addr] = std::move(hook); }
     void remove_cond_hook(uint32_t addr) { cond_hooks_.erase(addr); }
+    // A probe: when the PC reaches `addr` (anywhere in a function), host code runs, then the instruction there
+    // (the oracle's time points: the same host code the generated code calls before that instruction).
+    void set_probe(uint32_t addr, Hook probe) { probes_[addr] = std::move(probe); }
 
     // Call the original function at `addr` with $a0..$a3 = args, $gp = gp (the game's $gp: to be found for RAC3),
     // $sp = sp (a private stack is used when 0). Returns false on an
@@ -129,6 +132,7 @@ private:
     void vu0_drain();  // the EE waits for the running program's end
     std::unordered_map<uint32_t, Hook> hooks_;
     std::unordered_map<uint32_t, CondHook> cond_hooks_;
+    std::unordered_map<uint32_t, Hook> probes_;
     uint32_t watch_ = 0;
     std::vector<uint32_t> trace_pcs_;
     uint32_t pctrace_lo_ = 0, pctrace_hi_ = 0;

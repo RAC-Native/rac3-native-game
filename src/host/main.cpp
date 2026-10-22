@@ -12,10 +12,12 @@
 //   RAC3_DEVMENU_SHOT=<tab>  the debug menu open on that tab (a headless screenshot of it)
 #include <game/loader/loader.h>
 #include <host/gs_display.h>
+#include <game/lib/libmc.h>
 #include <platform/platform.h>
 #include <runtime/ee/ee_thread.h>
 #include <runtime/ee/ps2_fpu.h>
 #include <runtime/iop/iop_modules.h>
+#include <runtime/ipu/movie_hw.h>
 #include <runtime/kernel/disc.h>
 #include <runtime/kernel/ee_memory.h>
 #ifdef RAC3_DEVTOOLS
@@ -122,6 +124,10 @@ int main(int /*argc*/, char** /*argv*/) {
     init_memory();
     g_ee_null_is_ram = true;
     iop_modules_start();
+    // the memory card in port 0: the player's (its directory: $RAC3_MEMCARD_DIR, else ~/.local/share/rac3-native/memcard);
+    // a headless run's in memory only, empty (deterministic), unless RAC3_MEMCARD_DIR names one
+    if (const char* md = std::getenv("RAC3_MEMCARD_DIR"); md != nullptr || !headless) mc_card_insert(mc_default_card_dir());
+    else mc_card_insert("");
 
     if (!glfwInit()) { std::fprintf(stderr, "rac3-native: GLFW init failed\n"); return 1; }
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
@@ -199,6 +205,7 @@ int main(int /*argc*/, char** /*argv*/) {
 #ifdef RAC3_DEVTOOLS
     devtools::dev_menu_shutdown();
 #endif
+    movie_hw_close();  // (a movie still playing: its file's loader stopped)
     glfwDestroyWindow(window);
     glfwTerminate();
     shutdown_memory();

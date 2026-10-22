@@ -48,7 +48,8 @@ far are rac1's (0x0b SetPlaybackMode, 0x4e SetGroupVoiceRange, 0x09 SetMasterVol
   *Hypothesis*: 1.
 - **0x38** a read of the disc for the EE {sector, sectors, EE address}: done in the IOP's time (decision 15), then the
   status block's busy word cleared; the EE's poll (0x13b620 → 0x13cdf0) runs the callback set by 0x13cf40 (the
-  front end's 0x3a2ab8).
+  front end's 0x3a2ab8). The movie's reads (0x3a8d80) wait in 0x13cdf0(0)'s loop instead, with no delay in it: its head
+  0x13ce68 is a time point (decision 15).
 
 ### The stash (0x11)
 

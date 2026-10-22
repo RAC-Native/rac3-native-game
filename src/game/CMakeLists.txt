@@ -8,6 +8,8 @@ add_library(rac3_game STATIC
     lib/libkernel.cpp
     lib/libhw.cpp
     lib/libsif.cpp
+    lib/libmc.cpp
+    lib/libmovie.cpp
     lib/wad.cpp
 )
 target_include_directories(rac3_game PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)

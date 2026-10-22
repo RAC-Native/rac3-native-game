@@ -30,6 +30,12 @@ void lib_delay_hyp(int32_t n);
 // orig: 0x0011fc78 — DelayThread_hyp(microseconds): the thread sleeps on an alarm (with interrupts off it returns
 // 0x80008008 at once, as the host's kernel has them). The IOP's time moves on.
 int32_t lib_delay_thread_hyp(uint32_t usec);
+// The points inside the game's functions where the EE waits on the IOP and nothing else lets time pass there (decision
+// 15): the generators call lib_time_passes_hyp() before the instruction at each one (tools/codegen/mkall.py), the oracle
+// runs it at that address. The IOP's time moves on.
+// time point: 0x0013ce68 — the loop of 0x13cdf0(0), waiting for 989snd's disc read: 0x13b620, then InvalidDCache 0x11f7c8
+//             over its status block 0x1d4980 and its busy word read (the movie's reads, 0x3a8d80)
+void lib_time_passes_hyp();
 
 // orig: 0x0012c908 — sceGsSyncV_hyp: waits for the next vsync (0x11f2b0: INTC_STAT's vsync bit, or 0x11f340 through
 // SetVSyncFlag) and returns the field (GS_CSR bit 13) when interlaced (libgraph's parameters 0x1414d0: +0 interlace),

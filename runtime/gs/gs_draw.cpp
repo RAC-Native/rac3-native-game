@@ -378,6 +378,7 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
     const GLint lMipLcm = g_loc.mip_lcm, lMipMxl = g_loc.mip_mxl;
     const GLint lMipK = g_loc.mip_k, lMipL = g_loc.mip_l;
     glUniform2f(lFb, FB_W, FB_H);
+    glUniform1i(lRt, 0);  // (the screen: cur_rt below starts there, and the last frame may have ended in a render target)
     glUniform1f(lScaleX, v.xscale);
     glViewport(v.x, v.y, v.w, v.h);
     GLint screen_fbo = 0;

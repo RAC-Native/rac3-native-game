@@ -13,9 +13,13 @@ the boot ELF's loader, which unpacks the game.
   - the front end's start `boot_init` 0x3982e0 and its ~300 callees (the unit `front_init`, generated from the game's
     code by `tools/codegen`): proved by batch 4 against the original over the whole of EE memory. It reads SYSTEM.CNF
     and the TOC, sends the IOP its modules, starts the CD, the pad, the memory card, the sound driver, the stash.
-  - The game then stops at the front end's own loop (`boot_main` 0x381280), a `PORT_FRONTIER`: the screen stays black.
+  - the front end's loop `boot_main` 0x381280 (the unit `front_main`, generated; not proved yet: it needs a batch per
+    frame): the splash text and the two opening movies (decoded by the host's stand-in for the movie player,
+    `src/game/lib/libmovie.h`, with FFmpeg), then the attract demo, drawn by the GS replica from the game's own DMA.
+    No pad, no sound yet.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`), the SIF and the
-  IOP's modules ([`docs/reversing/iop.md`](reversing/iop.md), decision 15), the DMA channels, the GS's registers.
+  IOP's modules ([`docs/reversing/iop.md`](reversing/iop.md), decision 15), the DMA channels, the GS's registers, the
+  memory card (`src/game/lib/libmc.h`, a virtual card, in memory unless `RAC3_MEMCARD_DIR` names a folder).
 - The debug menu (`--debug-tools`, F1 / R3) has its Game and Engine tabs.
 - Reverse engineering notes: [`docs/reversing/`](reversing/) (the loader, the memory map, the boot to the
   main loop, the level table, the languages).
@@ -37,8 +41,7 @@ Qwark vidcomics and the rest come after.
 ## The reference run
 
 ```bash
-RAC3_HEADLESS=1 RAC3_FRAMES=120 ./build/rac3-native
+RAC3_HEADLESS=1 RAC3_FRAMES=1500 RAC3_SHOTS=300,600,1200 ./build/rac3-native
 ```
 
-It must not crash; today it stops at the front end's loop (`PORT_FRONTIER` 0x381280) and writes a black
-`screenshot.ppm`. The oracle: `build/tests/ovl_oracle` (all batches) must print `PASS`.
+It must not crash; frame 300 is the splash text, 600 the second movie, 1200 the attract demo. The oracle: `build/tests/ovl_oracle` (all batches) must print `PASS`.

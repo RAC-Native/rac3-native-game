@@ -425,6 +425,7 @@ def main():
     ap.add_argument('--uniform', action='store_true', help='the uniform helper ABI: (a0..a3, t0..t3 whole, f12..f19) -> TrRet {v0, f0}')
     ap.add_argument('--callees', default=None)
     ap.add_argument('--jt', action='append', default=[])
+    ap.add_argument('--time-point', action='append', default=[], help='an address where the EE waits on the IOP: lib_time_passes_hyp() before it (hex)')
     ap.add_argument('--entry', default=None, help='the entry, when the listing starts before it (hex)')
     ap.add_argument('--gp', default=None, help='the image\'s $gp (its loads and stores folded to addresses)')
     o = ap.parse_args()
@@ -458,6 +459,7 @@ def main():
             break
     if entry != fn_lo:
         targets.add(entry)
+    tpoints = {int(x, 16) for x in o.time_point}
     out = [f'// orig: 0x{entry:08x}']
     if o.uniform:
         args = IREGS + ['f%d' % k for k in FREGS]
@@ -535,6 +537,8 @@ def main():
         if a in targets and a not in emitted:
             emitted.add(a)
             out.append(f'L_{a:06x}:')
+        if a in tpoints:
+            out.append('    lib_time_passes_hyp();  // a time point: the EE waits on the IOP here (decision 15)')
         if br is None:
             if st:
                 out.append(f'    {st}  // {mn} {ops}'.rstrip())

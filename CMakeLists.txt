@@ -61,6 +61,7 @@ add_library(rac3_runtime STATIC
     runtime/sif/sif_rpc.cpp
     runtime/iop/iop_ram.cpp
     runtime/iop/iop_modules.cpp
+    runtime/ipu/movie_hw.cpp
     runtime/ee/ee_interpreter.cpp
     runtime/ee/ee_thread.cpp
     runtime/ee/ee_timer.cpp
@@ -75,6 +76,28 @@ add_library(rac3_runtime STATIC
 )
 target_include_directories(rac3_runtime PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(rac3_runtime PUBLIC rac3_platform rac3_io glad glfw glm_headers OpenGL::GL)
+
+# The movies' MPEG-2 pictures (runtime/ipu/movie_hw.cpp, standing in for the game's movie player): FFmpeg's libavcodec
+# when pkg-config finds it (optional). Without it the game's player finds a movie that cannot be opened.
+option(RAC3_MOVIES "Decode the game's movies with libavcodec when found" ON)
+if(RAC3_MOVIES)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(RAC3_AVCODEC QUIET IMPORTED_TARGET libavcodec libavutil)
+        # (a Homebrew FFmpeg when the system has no development files for it)
+        if(NOT RAC3_AVCODEC_FOUND AND NOT CMAKE_CROSSCOMPILING AND EXISTS "/home/linuxbrew/.linuxbrew/lib/pkgconfig/libavcodec.pc")
+            set(ENV{PKG_CONFIG_PATH} "/home/linuxbrew/.linuxbrew/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
+            pkg_check_modules(RAC3_AVCODEC QUIET IMPORTED_TARGET libavcodec libavutil)
+        endif()
+    endif()
+    if(RAC3_AVCODEC_FOUND)
+        message(STATUS "Movies: libavcodec ${RAC3_AVCODEC_libavcodec_VERSION}")
+        target_link_libraries(rac3_runtime PUBLIC PkgConfig::RAC3_AVCODEC)
+        target_compile_definitions(rac3_runtime PRIVATE RAC3_HAVE_AVCODEC=1)
+    else()
+        message(STATUS "Movies: libavcodec not found (pkg-config): the game's movies cannot be opened")
+    endif()
+endif()
 
 # ---- src/game/ : the game's code, ported (`// orig: 0xADDR`) ----
 add_subdirectory(src/game)

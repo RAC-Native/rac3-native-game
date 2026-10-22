@@ -44,6 +44,9 @@ int32_t lib_delay_thread_hyp(uint32_t) {
     return static_cast<int32_t>(0x80008008u);  // (interrupts off: the alarm cannot be set, as the generated code had it)
 }
 
+// (the time points, libhw.h)
+void lib_time_passes_hyp() { time_passes(); }
+
 // orig: 0x0012c908
 int32_t lib_gs_sync_v_hyp(int32_t) {
     time_passes();
