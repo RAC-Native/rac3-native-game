@@ -11,5 +11,8 @@ using PortedFn = void (*)();
 void dispatch_register(uint32_t addr, PortedFn fn);
 // The original's jalr to `addr`.
 void dispatch_call(uint32_t addr);
+// The same where what follows depends on the call having run (the front end, a level's code): an unported target is a
+// PORT_FRONTIER, the game's thread stops there.
+void dispatch_call_ported(uint32_t addr);
 
 }  // namespace rac3

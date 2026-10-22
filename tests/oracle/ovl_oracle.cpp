@@ -19,6 +19,7 @@ int main(int argc, char** argv) {
     set_baseline_current();
 
     batch_1();
+    batch_2();
     batch_3();
 
     std::printf("%s: %d failing function(s)\n", g_fail ? "FAIL" : "PASS", g_fail);

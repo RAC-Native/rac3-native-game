@@ -1,0 +1,562 @@
+#!/usr/bin/env python3
+# usage: mips2cpp.py <listing.s> --name <fn> (--decl "<C++ declaration>" | --uniform) [--callees glue.txt]
+#                    [--jt <jr addr>=<target>,<target>...] [--gp 0x...] > out.cpp
+#
+# Transliterates one EE function (a listing of tools/codegen/image.py: lines `addr word mnemonic operands`, decoded from
+# the word; the text is only a comment) into C++ on the 128-bit registers of src/game/lib/ee_regs.h, instruction by
+# instruction: the EE core with its 64-bit ops, the MMI ops the ee_regs.h helpers cover, the FPU and the loads / stores.
+# The result is the original's control flow and integer / float semantics by construction (the PS2's FPU rules through
+# fpu_*), proved by the oracle like every port; it is never edited by hand (fix this generator instead).
+#
+#  - branches become gotos to address labels, delay slots are placed as the R5900 runs them (the condition read before
+#    the slot; a branch-likely runs its slot only when taken);
+#  - `jal` calls go through a glue table (--callees): `0xADDR: <C++ statement>` on the registers (a0.w(), fr[12], ...)
+#    writing the results (set32(v0, ...), fr[0] = ...); a `j` out of the function is a tail call through the same table;
+#  - `jr ra` returns (freeing the frame of the prologue's `addiu sp,sp,-N`); an indirect `jr rX` is a switch over the
+#    targets given with --jt;
+#  - the stack frame is a real EE stack block (ee_stack_alloc), so the addresses of its slots are EE addresses;
+#  - constant addresses (lui + addiu, the loads' offsets from a known register, $gp) are folded into literals: the core
+#    and the boot module run at their own addresses (no relocation; decision 8 decides it for the levels' code);
+#  - anything it does not translate is an `#error` line (tools/codegen/gen_mkall.py refuses such a file): an indirect
+#    call (jalr), syscall, COP0 / COP2 (the VU0 macro mode), lwl / lwr / swl / swr, the MMI ops ee_regs.h lacks.
+#
+# --decl: an entry with the signature of its hand-written declaration (src/game/**/*.h, `// orig: 0x...`): integer
+# parameters in a0..a3, t0..t3, float ones in f12..f19, the result from v0 or f0. --uniform: a helper of tools/codegen/
+# mkall.py's closure, in the uniform ABI: every argument register (the GPRs whole, 64 bits) -> TrRet {v0, f0}.
+import os
+import re
+import sys
+
+REG = ['zero', 'at', 'v0', 'v1', 'a0', 'a1', 'a2', 'a3', 't0', 't1', 't2', 't3', 't4', 't5', 't6', 't7',
+       's0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 't8', 't9', 'k0', 'k1', 'gp', 'sp', 's8', 'ra']
+IREGS = ['a0', 'a1', 'a2', 'a3', 't0', 't1', 't2', 't3']  # the EE ABI's integer argument registers
+FREGS = list(range(12, 20))                                # and its float ones, f12..f19
+CALLER_SAVED = ('at', 'v0', 'v1', 'a0', 'a1', 'a2', 'a3', 't0', 't1', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9')
+# ints the declarations use, by width (the generated glue's casts)
+INT32 = {'uint32_t', 'int32_t', 'uint16_t', 'int16_t', 'uint8_t', 'int8_t', 'int', 'unsigned'}
+INT64 = {'uint64_t', 'int64_t'}
+
+
+def sx16(x):
+    return x - 0x10000 if x & 0x8000 else x
+
+
+def off(o):
+    return f'0x{o:x}' if o >= 0 else f'-0x{-o:x}'
+
+
+def lit(v):
+    return f'0x{v & 0xFFFFFFFF:x}u'
+
+
+def parse(path):
+    """[(addr, word, mnemonic, operands)] of a listing's lines (`addr word mnemonic operands`)."""
+    out = []
+    for line in open(path):
+        m = re.match(r'^([0-9a-f]{8})\s+([0-9a-f]{8})\s+(\S+)\s*(.*)$', line.strip())
+        if m:
+            out.append((int(m.group(1), 16), int(m.group(2), 16), m.group(3), m.group(4)))
+    return out
+
+
+def parse_decl(decl):
+    """(return type, [parameter types]) of a C++ declaration `T name(T1 p1, T2 p2)` (const dropped)."""
+    m = re.match(r'^\s*(.+?)\s+(\w+)\s*\(([^)]*)\)\s*;?\s*$', decl)
+    if not m:
+        raise SystemExit('mips2cpp: not a declaration: ' + decl)
+    ret = m.group(1).replace('const ', '').strip()
+    params = []
+    for p in [x.strip() for x in m.group(3).split(',') if x.strip() and x.strip() != 'void']:
+        p = p.replace('const ', '').strip()
+        mm = re.match(r'^(.*?[\w*&])\s+(\w+)$', p)
+        params.append((mm.group(1) if mm else p).replace(' ', ''))
+    return ret, params
+
+
+def decl_regs(params):
+    """The argument register of each parameter type (integers a0.., floats f12..); None when one does not fit."""
+    out, ni, nf = [], 0, 0
+    for t in params:
+        if t == 'float':
+            if nf >= len(FREGS):
+                return None
+            out.append('f%d' % FREGS[nf])
+            nf += 1
+        elif t in INT32 or t in INT64 or t == 'bool':
+            if ni >= len(IREGS):
+                return None
+            out.append(IREGS[ni])
+            ni += 1
+        else:
+            return None
+    return out
+
+
+class Ctx:
+    def __init__(self, gp):
+        self.consts = {}
+        self.gp = gp
+
+    def reset(self):
+        self.consts = {}
+
+    def ea(self, base, imm):
+        """C++ expression of the address base + imm (folded when the base is a known constant)."""
+        o = sx16(imm)
+        if base == 'gp' and self.gp is not None:
+            return lit(self.gp + o)
+        if base in self.consts:
+            return lit(self.consts[base] + o)
+        return f'{base}.w() + {off(o)}'
+
+
+# MMI ops of two operands (rd = op(rs, rt)) and of one (rd = op(rt)), by (function field, sa field): ee_regs.h's helpers
+MMI2 = {(0x08, 0x00): 'paddw', (0x08, 0x01): 'psubw', (0x08, 0x03): 'pmaxw', (0x08, 0x08): 'paddb', (0x08, 0x09): 'psubb',
+        (0x08, 0x12): 'pextlw', (0x08, 0x13): 'ppacw', (0x08, 0x16): 'pextlh', (0x08, 0x17): 'ppach', (0x08, 0x1a): 'pextlb',
+        (0x08, 0x1b): 'ppacb', (0x28, 0x03): 'pminw', (0x28, 0x12): 'pextuw', (0x28, 0x16): 'pextuh', (0x28, 0x1a): 'pextub',
+        (0x09, 0x0e): 'pcpyld', (0x09, 0x12): 'pand', (0x09, 0x13): 'pxor', (0x29, 0x0e): 'pcpyud', (0x29, 0x12): 'por',
+        (0x29, 0x13): 'pnor'}
+MMI1 = {(0x09, 0x1f): 'prot3w', (0x29, 0x1a): 'pexch', (0x29, 0x1b): 'pcpyh'}
+MMI_SHIFT = {0x34: 'psllh', 0x36: 'psrlh', 0x37: 'psrah', 0x3c: 'psllw', 0x3e: 'psrlw', 0x3f: 'psraw'}
+
+
+def tr(a, w, mn, ops, cx):
+    """(statement, branch) for one instruction; branch = (kind, cond, target)."""
+    st, br = _tr(a, w, mn, ops, cx)
+    # (an instruction that writes $zero changes nothing: its C++ would overwrite the variable that reads as 0)
+    if st and re.match(r'^(?:set32\(zero,|zero(?:\.lo)? = )', st):
+        return '', br
+    return st, br
+
+
+def _tr(a, w, mn, ops, cx):
+    op, rs, rt, rd, sa, fn = w >> 26, (w >> 21) & 31, (w >> 16) & 31, (w >> 11) & 31, (w >> 6) & 31, w & 63
+    imm = w & 0xffff
+    s, t, d = REG[rs], REG[rt], REG[rd]
+    tgt = (a + 4 + (sx16(imm) << 2)) & 0xffffffff
+    ea = cx.ea(s, imm)
+    c = cx.consts
+
+    def kill(*rr):
+        for r in rr:
+            c.pop(r, None)
+
+    if w == 0:
+        return '', None
+    if op == 0:  # SPECIAL
+        if fn == 0x08:
+            return '', ('jr', s, None)
+        if fn == 0x09:
+            kill(*CALLER_SAVED)
+            return '', ('jalr', s, None)
+        if fn in (0x0c, 0x0d):
+            return f'#error {a:08x}: {mn} {ops} (not translated)', None
+        if fn == 0x0f:  # SYNC
+            return '', None
+        if fn == 0x11:
+            return f'hi.lo = {s}.lo;', None
+        if fn == 0x13:
+            return f'lo.lo = {s}.lo;', None
+        if fn in (0x18, 0x19, 0x1a, 0x1b):
+            if fn == 0x18:
+                st = (f'{{ const int64_t p = static_cast<int64_t>(static_cast<int32_t>({s}.w())) * static_cast<int32_t>({t}.w()); '
+                      'set32(lo, static_cast<uint32_t>(p)); set32(hi, static_cast<uint32_t>(static_cast<uint64_t>(p) >> 32)); }')
+            elif fn == 0x19:
+                st = (f'{{ const uint64_t p = static_cast<uint64_t>({s}.w()) * {t}.w(); set32(lo, static_cast<uint32_t>(p)); '
+                      'set32(hi, static_cast<uint32_t>(p >> 32)); }')
+            elif fn == 0x1a:
+                st = (f'{{ const int32_t x = static_cast<int32_t>({s}.w()), y = static_cast<int32_t>({t}.w()); '
+                      'set32(lo, static_cast<uint32_t>(ee_div(x, y))); set32(hi, static_cast<uint32_t>(ee_rem(x, y))); }')
+            else:
+                st = (f'{{ const uint32_t x = {s}.w(), y = {t}.w(); set32(lo, y == 0 ? 0xffffffffu : x / y); '
+                      'set32(hi, y == 0 ? x : x % y); }')
+            if fn in (0x18, 0x19) and rd:  # (the R5900's three-operand MULT / MULTU: rd = LO)
+                kill(d)
+                st += f' {d}.lo = lo.lo;'
+            return st, None
+        kill(d)
+        if fn == 0x00:
+            return f'set32({d}, {t}.w() << {sa});', None
+        if fn == 0x02:
+            return f'set32({d}, {t}.w() >> {sa});', None
+        if fn == 0x03:
+            return f'set32({d}, static_cast<uint32_t>(static_cast<int32_t>({t}.w()) >> {sa}));', None
+        if fn == 0x04:
+            return f'set32({d}, {t}.w() << ({s}.w() & 31));', None
+        if fn == 0x06:
+            return f'set32({d}, {t}.w() >> ({s}.w() & 31));', None
+        if fn == 0x07:
+            return f'set32({d}, static_cast<uint32_t>(static_cast<int32_t>({t}.w()) >> ({s}.w() & 31)));', None
+        if fn == 0x0a:  # MOVZ / MOVN (write d on one path only: its known constant is gone either way)
+            return f'if ({t}.lo == 0) {d}.lo = {s}.lo;', None
+        if fn == 0x0b:
+            return f'if ({t}.lo != 0) {d}.lo = {s}.lo;', None
+        if fn == 0x10:
+            return f'{d}.lo = hi.lo;', None
+        if fn == 0x12:
+            return f'{d}.lo = lo.lo;', None
+        if fn == 0x14:
+            return f'{d}.lo = {t}.lo << ({s}.lo & 63);', None
+        if fn == 0x16:
+            return f'{d}.lo = {t}.lo >> ({s}.lo & 63);', None
+        if fn == 0x17:
+            return f'{d}.lo = static_cast<uint64_t>(static_cast<int64_t>({t}.lo) >> ({s}.lo & 63));', None
+        if fn in (0x20, 0x21):
+            return f'set32({d}, {s}.w() + {t}.w());', None
+        if fn in (0x22, 0x23):
+            return f'set32({d}, {s}.w() - {t}.w());', None
+        if fn == 0x24:
+            return f'{d}.lo = {s}.lo & {t}.lo;', None
+        if fn in (0x25, 0x2c, 0x2d):  # OR / DADD / DADDU (`move rd, rs` keeps a known constant)
+            if rt == 0 and rs in c:
+                c[d] = c[s]
+            return f'{d}.lo = {s}.lo {"|" if fn == 0x25 else "+"} {t}.lo;', None
+        if fn == 0x26:
+            return f'{d}.lo = {s}.lo ^ {t}.lo;', None
+        if fn == 0x27:
+            return f'{d}.lo = ~({s}.lo | {t}.lo);', None
+        if fn == 0x2a:
+            return f'{d}.lo = static_cast<int64_t>({s}.lo) < static_cast<int64_t>({t}.lo) ? 1 : 0;', None
+        if fn == 0x2b:
+            return f'{d}.lo = {s}.lo < {t}.lo ? 1 : 0;', None
+        if fn in (0x2e, 0x2f):
+            return f'{d}.lo = {s}.lo - {t}.lo;', None
+        if fn == 0x38:
+            return f'{d}.lo = {t}.lo << {sa};', None
+        if fn == 0x3a:
+            return f'{d}.lo = {t}.lo >> {sa};', None
+        if fn == 0x3b:
+            return f'{d}.lo = static_cast<uint64_t>(static_cast<int64_t>({t}.lo) >> {sa});', None
+        if fn == 0x3c:
+            return f'{d}.lo = {t}.lo << {32 + sa};', None
+        if fn == 0x3e:
+            return f'{d}.lo = {t}.lo >> {32 + sa};', None
+        if fn == 0x3f:
+            return f'{d}.lo = static_cast<uint64_t>(static_cast<int64_t>({t}.lo) >> {32 + sa});', None
+    if op == 1:  # REGIMM
+        cc = {0: f'neg({s})', 1: f'!neg({s})', 2: f'neg({s})', 3: f'!neg({s})'}.get(rt)
+        if cc:
+            return '', ('likely' if rt in (2, 3) else 'b', cc, tgt)
+        if rt in (0x10, 0x11):  # BLTZAL / BGEZAL: a conditional call (ra is written whether or not it is taken)
+            kill(*CALLER_SAVED)
+            return '', ('bal', f'neg({s})' if rt == 0x10 else f'!neg({s})', tgt)
+    if op == 2:
+        return '', ('j', 'true', ((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2))
+    if op == 3:
+        kill(*CALLER_SAVED)
+        return '', ('jal', None, ((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2))
+    if op in (4, 5, 0x14, 0x15):
+        if op in (4, 0x14) and rs == 0 and rt == 0:
+            cc = 'true'
+        elif op in (5, 0x15) and rs == rt:
+            cc = 'false'
+        else:
+            cc = f'{s}.lo {"==" if op in (4, 0x14) else "!="} {t}.lo'
+        return '', ('likely' if op >= 0x14 else 'b', cc, tgt)
+    if op in (6, 7, 0x16, 0x17):
+        return '', ('likely' if op >= 0x16 else 'b', f'static_cast<int64_t>({s}.lo) {"<=" if op in (6, 0x16) else ">"} 0', tgt)
+    if op in (8, 9):  # ADDI / ADDIU (no overflow trap in the game's code)
+        if s == 'zero':
+            c[t] = sx16(imm) & 0xffffffff
+        elif s == 'gp' and cx.gp is not None:
+            c[t] = (cx.gp + sx16(imm)) & 0xffffffff
+        elif s in c:
+            c[t] = (c[s] + sx16(imm)) & 0xffffffff
+        else:
+            kill(t)
+        if t in c and s != 'zero':
+            return f'set32({t}, {lit(c[t])});', None
+        return f'set32({t}, {s}.w() + {off(sx16(imm))});', None
+    if op in (0x18, 0x19):  # DADDI / DADDIU
+        kill(t)
+        return f'{t}.lo = {s}.lo + static_cast<uint64_t>(static_cast<int64_t>({sx16(imm)}));', None
+    if op == 0x0a:
+        kill(t)
+        return f'{t}.lo = static_cast<int64_t>({s}.lo) < {sx16(imm)} ? 1 : 0;', None
+    if op == 0x0b:
+        kill(t)
+        return f'{t}.lo = {s}.lo < static_cast<uint64_t>(static_cast<int64_t>({sx16(imm)})) ? 1 : 0;', None
+    if op == 0x0c:
+        kill(t)
+        return f'{t}.lo = {s}.lo & 0x{imm:x};', None
+    if op == 0x0d:
+        if s in c:  # (lui + ori builds a 32-bit value: a mask, a colour, an address)
+            c[t] = c[s] | imm
+            return f'set32({t}, {lit(c[t])});', None
+        kill(t)
+        return f'{t}.lo = {s}.lo | 0x{imm:x};', None
+    if op == 0x0e:
+        kill(t)
+        return f'{t}.lo = {s}.lo ^ 0x{imm:x};', None
+    if op == 0x0f:
+        c[t] = (imm << 16) & 0xffffffff
+        return f'set32({t}, {lit(imm << 16)});', None
+    if op == 0x10 and rs == 0x08:  # BC0F / BC0T (/ L): CPCOND0, the DMA channels done: 1, as the interpreter has it
+        return '', ('likely' if rt & 2 else 'b', 'true' if rt & 1 else 'false', tgt)
+    if op == 0x11:  # COP1
+        fs_, ft_, fd_ = rd, rt, sa
+        if rs == 0x00:
+            kill(t)
+            return f'set32({t}, f2u(fr[{fs_}]));', None
+        if rs == 0x04:
+            return f'fr[{fs_}] = u2f({t}.w());', None
+        if rs == 0x14 and fn == 0x20:
+            return f'fr[{fd_}] = static_cast<float>(static_cast<int32_t>(f2u(fr[{fs_}])));', None
+        if rs == 0x10:
+            ops2 = {0x00: 'fpu_add', 0x01: 'fpu_sub', 0x02: 'fpu_mul', 0x03: 'fpu_div'}
+            if fn in ops2:
+                return f'fr[{fd_}] = {ops2[fn]}(fr[{fs_}], fr[{ft_}]);', None
+            one = {0x04: f'fpu_sqrt(fr[{ft_}])', 0x05: f'std::fabs(fr[{fs_}])', 0x06: f'fr[{fs_}]', 0x07: f'-fr[{fs_}]',
+                   0x24: f'cvt_w(fr[{fs_}])'}
+            if fn in one:
+                return f'fr[{fd_}] = {one[fn]};', None
+            acc = {0x18: f'acc = fpu_add(fr[{fs_}], fr[{ft_}]);', 0x19: f'acc = fpu_sub(fr[{fs_}], fr[{ft_}]);',
+                   0x1a: f'acc = fpu_mul(fr[{fs_}], fr[{ft_}]);', 0x1c: f'fr[{fd_}] = fpu_add(acc, fpu_mul(fr[{fs_}], fr[{ft_}]));',
+                   0x1d: f'fr[{fd_}] = fpu_sub(acc, fpu_mul(fr[{fs_}], fr[{ft_}]));',
+                   0x1e: f'acc = fpu_add(acc, fpu_mul(fr[{fs_}], fr[{ft_}]));', 0x1f: f'acc = fpu_sub(acc, fpu_mul(fr[{fs_}], fr[{ft_}]));',
+                   0x32: f'fcc = fr[{fs_}] == fr[{ft_}];', 0x34: f'fcc = fr[{fs_}] < fr[{ft_}];', 0x36: f'fcc = fr[{fs_}] <= fr[{ft_}];'}
+            if fn in acc:
+                return acc[fn], None
+        if rs == 0x08:
+            cc = {0: '!fcc', 1: 'fcc', 2: '!fcc', 3: 'fcc'}[rt & 3]
+            return '', ('likely' if rt & 2 else 'b', cc, tgt)
+    if op == 0x1c:  # MMI
+        if fn == 0x00:  # MADD rd, rs, rt
+            kill(d)
+            return (f'{{ const int64_t m = static_cast<int64_t>((static_cast<uint64_t>(hi.w()) << 32) | lo.w()) + '
+                    f'static_cast<int64_t>(static_cast<int32_t>({s}.w())) * static_cast<int32_t>({t}.w()); set32(lo, static_cast<uint32_t>(m)); '
+                    f'set32(hi, static_cast<uint32_t>(static_cast<uint64_t>(m) >> 32));' + (f' {d}.lo = lo.lo;' if rd else '') + ' }'), None
+        if fn == 0x18:  # MULT1 is not MULT: (the pipeline 1 LO1 / HI1) not translated
+            return f'#error {a:08x}: {mn} {ops} (not translated)', None
+        if (fn, sa) in MMI2:
+            kill(d)
+            return f'{d} = {MMI2[(fn, sa)]}({s}, {t});', None
+        if (fn, sa) in MMI1:
+            kill(d)
+            return f'{d} = {MMI1[(fn, sa)]}({t});', None
+        if fn in MMI_SHIFT:
+            kill(d)
+            return f'{d} = {MMI_SHIFT[fn]}({t}, {sa});', None
+    # loads and stores
+    loads = {0x20: f'set32({t}, static_cast<uint32_t>(static_cast<int8_t>(lbu_({ea}))));',
+             0x21: f'set32({t}, static_cast<uint32_t>(static_cast<int16_t>(lhu_({ea}))));',
+             0x23: f'set32({t}, lw_({ea}));', 0x24: f'{t}.lo = lbu_({ea});', 0x25: f'{t}.lo = lhu_({ea});',
+             0x27: f'{t}.lo = lw_({ea});', 0x37: f'{t}.lo = ld_({ea});', 0x1e: f'{t} = lq({ea});',
+             0x1a: f'ldl_({t}, {ea});', 0x1b: f'ldr_({t}, {ea});'}
+    if op in loads:
+        kill(t)
+        return loads[op], None
+    stores = {0x28: f'sb_({ea}, {t}.w());', 0x29: f'sh_({ea}, {t}.w());', 0x2b: f'sw_({ea}, {t}.w());',
+              0x3f: f'sd_({ea}, {t}.lo);', 0x1f: f'sq({ea}, {t});', 0x2c: f'sdl({ea}, {t});', 0x2d: f'sdr({ea}, {t});',
+              0x31: f'fr[{rt}] = u2f(lw_({ea}));', 0x39: f'sw_({ea}, f2u(fr[{rt}]));'}
+    if op in stores:
+        return stores[op], None
+    if op in (0x2f, 0x33):  # CACHE / PREF
+        return '', None
+    return f'#error {a:08x}: {mn} {ops} (not translated)', None
+
+
+def load_glue(path):
+    g = {}
+    if path:
+        for line in open(path):
+            line = line.split('//')[0].strip()
+            m = re.match(r'(0x[0-9a-fA-F]+)\s*:\s*(.*)$', line)
+            if m:
+                g[int(m.group(1), 16)] = m.group(2)
+    return g
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument('listing')
+    ap.add_argument('--name', required=True)
+    ap.add_argument('--decl', default=None, help='the entry\'s C++ declaration (its signature: the parameters\' registers, the result)')
+    ap.add_argument('--uniform', action='store_true', help='the uniform helper ABI: (a0..a3, t0..t3 whole, f12..f19) -> TrRet {v0, f0}')
+    ap.add_argument('--callees', default=None)
+    ap.add_argument('--jt', action='append', default=[])
+    ap.add_argument('--gp', default=None, help='the image\'s $gp (its loads and stores folded to addresses)')
+    o = ap.parse_args()
+    if bool(o.decl) == o.uniform:
+        sys.exit('mips2cpp: give --decl or --uniform')
+    gp = int(o.gp, 0) if o.gp else None
+    glue = load_glue(o.callees)
+    jts = {}
+    for j in o.jt:
+        k, v = j.split('=')
+        jts[int(k, 16)] = [int(x, 16) for x in v.split(',') if x]
+    ins = parse(o.listing)
+    fn_lo, fn_hi = ins[0][0], ins[-1][0]
+    cx = Ctx(gp)
+    targets = set()
+    for tl in jts.values():
+        targets.update(tl)
+    tmp = Ctx(gp)
+    for a, w, mn, ops in ins:  # first pass: the branch targets
+        _, br = tr(a, w, mn, ops, tmp)
+        if br and br[0] in ('b', 'likely', 'j') and br[2] is not None and fn_lo <= br[2] <= fn_hi:
+            targets.add(br[2])
+    frame = 0
+    for _a, first, _m, _o in ins[:16]:  # the prologue's addiu sp,sp,-N (the scheduler may move loads before it)
+        if (first >> 26) == 9 and ((first >> 21) & 31) == 29 and ((first >> 16) & 31) == 29 and sx16(first & 0xffff) < 0:
+            frame = -sx16(first & 0xffff)
+            break
+    out = [f'// orig: 0x{fn_lo:08x}']
+    if o.uniform:
+        args = IREGS + ['f%d' % k for k in FREGS]
+        out.append(f'TrRet {o.name}(' + ', '.join(('float ' if x.startswith('f') else 'uint64_t ') + x + '_in' for x in args) + ') {')
+        retexpr = 'TrRet{v0.lo, fr[0]}'
+        init = [f'    fr[{x[1:]}] = {x}_in;' if x.startswith('f') else f'    {x}.lo = {x}_in;' for x in args]
+    else:
+        ret, params = parse_decl(o.decl)
+        regs = decl_regs(params)
+        if regs is None:
+            sys.exit('mips2cpp: %s: a parameter type the generator cannot place in a register: %s' % (o.name, o.decl))
+        out.append(f'{ret} {o.name}(' + ', '.join(f'{t} {r}_in' for t, r in zip(params, regs)) + ') {')
+        init = []
+        for t, r in zip(params, regs):
+            if r.startswith('f'):
+                init.append(f'    fr[{r[1:]}] = {r}_in;')
+            elif t in INT64:
+                init.append(f'    {r}.lo = static_cast<uint64_t>({r}_in);')
+            else:
+                init.append(f'    set32({r}, static_cast<uint32_t>({r}_in));')
+        if ret == 'void':
+            retexpr = ''
+        elif ret == 'float':
+            retexpr = 'fr[0]'
+        elif ret == 'bool':
+            retexpr = 'v0.lo != 0'
+        elif ret in INT64:
+            retexpr = f'static_cast<{ret}>(v0.lo)'
+        elif ret in INT32:
+            retexpr = f'static_cast<{ret}>(v0.w())'
+        else:
+            sys.exit('mips2cpp: %s: a result type the generator cannot take from v0 / f0: %s' % (o.name, o.decl))
+    out.append('    Q128 zero, at, v0, v1, a0, a1, a2, a3, t0, t1, t2, t3, t4, t5, t6, t7, s0, s1, s2, s3, s4, s5, s6, s7, t8, t9, k0, k1, gp, sp, s8, ra, lo, hi;')
+    out.append('    float fr[32] = {};')
+    out.append('    float acc = 0.0f;')
+    out.append('    bool fcc = false;')
+    out.append('    (void)zero; (void)at; (void)v0; (void)v1; (void)a0; (void)a1; (void)a2; (void)a3; (void)t0; (void)t1; (void)t2; (void)t3; '
+               '(void)t4; (void)t5; (void)t6; (void)t7; (void)s0; (void)s1; (void)s2; (void)s3; (void)s4; (void)s5; (void)s6; (void)s7; '
+               '(void)t8; (void)t9; (void)k0; (void)k1; (void)gp; (void)sp; (void)s8; (void)ra; (void)lo; (void)hi; (void)fr; (void)acc; (void)fcc;')
+    out.extend(init)
+    if gp is not None:
+        out.append(f'    set32(gp, {lit(gp)});  // the image\'s $gp (crt0)')
+    if frame:
+        out.append(f'    set32(sp, ee_stack_alloc({frame}) + {frame});  // the frame of the prologue\'s addiu sp,sp,-{frame}')
+
+    def ret_stmt():
+        r = f'ee_stack_free({frame}); ' if frame else ''
+        return r + (f'return {retexpr};' if retexpr else 'return;')
+
+    items = []
+    saved = None  # the constants before a branch-likely's delay slot (it runs only when the branch is taken)
+    for a, w, mn, ops in ins:
+        if a in targets:
+            cx.reset()
+        st, br = tr(a, w, mn, ops, cx)
+        if saved is not None:
+            cx.consts = saved
+            saved = None
+        if br is not None and br[0] == 'likely':
+            saved = dict(cx.consts)
+        items.append((a, w, mn, ops, st, br))
+
+    def call(tgt):
+        g = glue.get(tgt)
+        return f'#error call 0x{tgt:08x}: no glue for the callee' if g is None else g
+
+    i = 0
+    emitted = set()
+    while i < len(items):
+        a, w, mn, ops, st, br = items[i]
+        if a in targets and a not in emitted:
+            emitted.add(a)
+            out.append(f'L_{a:06x}:')
+        if br is None:
+            if st:
+                out.append(f'    {st}  // {mn} {ops}'.rstrip())
+            i += 1
+            continue
+        kind, cond, tgt = br
+        ds = items[i + 1] if i + 1 < len(items) else None
+        dst = ds[4] if ds else ''
+        dcomment = f'  // (delay) {ds[2]} {ds[3]}'.rstrip() if ds else ''
+        ds_target = bool(ds and ds[0] in targets)
+        if kind == 'jr' and cond == 'ra':
+            if dst:
+                out.append(f'    {dst}{dcomment}')
+            out.append(f'    {ret_stmt()}  // jr ra')
+        elif kind == 'jr':
+            tl = jts.get(a)
+            if tl is None:
+                out.append(f'#error jr {cond} at {a:08x}: no jump table found (give --jt {a:x}=<targets>)')
+            else:
+                if dst:
+                    out.append(f'    {dst}{dcomment}')
+                out.append(f'    switch ({cond}.w()) {{  // jr {cond}')
+                for tv in dict.fromkeys(tl):
+                    out.append(f'    case 0x{tv:x}u: goto L_{tv:06x};')
+                out.append(f'    default: {ret_stmt()}  // (a target outside the table)')
+                out.append('    }')
+        elif kind == 'jalr':
+            out.append(f'#error jalr {cond} at {a:08x}: an indirect call (no dispatcher of the game\'s function pointers yet)')
+        elif kind == 'bal':  # bltzal / bgezal: the condition (read before the delay slot), the slot, ra, the call when it holds
+            out.append(f'    {{  // {mn} {ops}')
+            out.append(f'        const bool c = {cond};')
+            if dst:
+                out.append(f'        {dst}{dcomment}')
+            out.append(f'        set32(ra, {lit(a + 8)});')
+            out.append(f'        if (c) {{ {call(tgt)} }}  // call 0x{tgt:08x}')
+            out.append('    }')
+        elif kind == 'jal':
+            if dst:
+                out.append(f'    {dst}{dcomment}')
+            out.append(f'    set32(ra, {lit(a + 8)});')
+            out.append(f'    {call(tgt)}  // jal 0x{tgt:08x}')
+        elif kind == 'j' and not (fn_lo <= tgt <= fn_hi):  # a tail call: the callee returns to this function's caller
+            if dst:
+                out.append(f'    {dst}{dcomment}')
+            out.append(f'    {call(tgt)}  // j 0x{tgt:08x} (a tail call)')
+            out.append(f'    {ret_stmt()}')
+        elif kind == 'j' or cond == 'true':
+            if dst:
+                out.append(f'    {dst}{dcomment}')
+            out.append(f'    goto L_{tgt:06x};  // {mn} {ops}')
+        elif cond == 'false':
+            if dst and kind != 'likely':  # (a branch-likely never taken nullifies its delay slot)
+                out.append(f'    {dst}{dcomment}')
+        elif kind == 'likely':
+            out.append(f'    if ({cond}) {{  // {mn} {ops}')
+            if dst:
+                out.append(f'        {dst}{dcomment}')
+            out.append(f'        goto L_{tgt:06x};')
+            out.append('    }')
+        elif dst:
+            out.append(f'    {{  // {mn} {ops}')
+            out.append(f'        const bool c = {cond};')
+            out.append(f'        {dst}{dcomment}')
+            out.append(f'        if (c) goto L_{tgt:06x};')
+            out.append('    }')
+        else:
+            out.append(f'    if ({cond}) goto L_{tgt:06x};  // {mn} {ops}')
+        if ds_target:  # the delay slot is also a branch target: reached on its own from there
+            nxt = ds[0] + 4
+            out.append(f'    goto L_{nxt:06x};')
+            out.append(f'L_{ds[0]:06x}:')
+            emitted.add(ds[0])
+            if dst:
+                out.append(f'    {dst}  // {ds[2]} {ds[3]}'.rstrip())
+            out.append(f'L_{nxt:06x}:')
+            emitted.add(nxt)
+            if nxt > fn_hi:
+                out.append(f'#error {ds[0]:08x}: a branch target in the last delay slot')
+        i += 2
+    out.append('}')
+    print('\n'.join(out))
+
+
+if __name__ == '__main__':
+    main()

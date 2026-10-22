@@ -1,0 +1,11 @@
+{
+ "image": "main",
+ "entries": [
+  "11b610:libc_strcmp",
+  "11b9a0:libc_strncmp"
+ ],
+ "helper_prefix": "libc_",
+ "files": [
+  "src/game/lib/libc_string.cpp"
+ ]
+}

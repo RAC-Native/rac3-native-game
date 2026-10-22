@@ -1,0 +1,20 @@
+// The C library's string compares (newlib's R5900 build, linked into the game's core), declared in
+// src/game/lib/libc.h. Generated from the game's own code by tools/codegen (the unit libc_string:
+// tools/codegen/gen/mkall/libc_string.json and this skeleton), proved by the oracle (batch 2). Do not edit: fix the
+// generator, then run ./setup.sh (or tools/codegen/generate_all.py --out assets/generated).
+#include <game/lib/libc.h>
+
+#include <game/lib/ee_regs.h>
+#include <game/port_stubs.h>
+
+namespace rac3 {
+
+using namespace eer;
+
+//@decls
+
+//@gen libc_strcmp
+
+//@gen libc_strncmp
+
+}  // namespace rac3

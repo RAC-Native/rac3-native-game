@@ -21,7 +21,7 @@
 namespace rac3::oracle {
 
 constexpr int SKIP_CODE = 77;
-constexpr uint32_t GP = 0;                   // the game's $gp: to be found (docs/reversing/memory_map.md)
+constexpr uint32_t GP = 0x001dc8b0;          // the game's $gp (the first record's REGINFO, docs/reversing/memory_map.md)
 constexpr uint32_t TEST_AREA = 0x01E00000;   // scratch EE RAM used by tests (to be checked against RAC3's memory map)
 constexpr uint32_t TEST_AREA_SIZE = 0x10000;
 

@@ -1,0 +1,73 @@
+# tools/codegen: the code generated from the game's own code
+
+Some ports are not written by hand: a generator transliterates the game's MIPS code instruction by instruction into
+C++ (the original's control flow and its integer and float semantics by construction), and the oracle proves the
+result like any other port. Because such a file is a mechanical rewrite of the game's code, it is never committed:
+`./setup.sh` generates it from the player's own disc into `assets/generated/src/` (the same tree as `src/`). See
+[docs/architecture.md, "The generated code"](../../docs/architecture.md#the-generated-code).
+
+The mechanism is rac1-native-game's (its `tools/codegen/`), cut down to whole-function MIPS translation.
+
+## The pipeline
+
+```
+assets/dumps/rac3_main.bin           (the setup: build/rac3-unpack, the ported loader 0x800488)
+  -> image.py        a function's listing: from its entry to the `jr ra` no branch jumps beyond
+  -> mkall.py        a unit's entries and the closure of their callees without a port; the glue of every call
+  -> mips2cpp.py     one function -> C++ on src/game/lib/ee_regs.h
+  -> gen_mkall.py    the functions placed in the unit's skeletons -> assets/generated/src/game/...
+  -> generate_all.py every unit, and assets/generated/src/generated_sources.cmake (the files, the fingerprint)
+```
+
+| File | What |
+|---|---|
+| `generate_all.py` | the entry point: `--out assets/generated --no-insn-comments` (the setup's), `--files` (the paths `tools/git-hooks/pre-commit` refuses), `--list`, `--check`, `--verify-strip`, `--code-inputs` (the fingerprint CMake checks) |
+| `gen_mkall.py` | a unit (`gen/mkall/<unit>.json`, its optional `.glue`) into its files, through their skeletons (`gen/skel/<path>.skel`: `//@gen <name>` and `//@decls` lines) |
+| `mkall.py` | the closure: entries (declared in a header of `src/game/` with `// orig: 0x...`, which gives each its signature), callees glued from their declarations, stubs, the rest transliterated as helpers in the uniform ABI |
+| `mips2cpp.py` | one function: the EE core and its 64-bit ops, the MMI ops of `ee_regs.h`, the FPU, loads / stores, branches and delay slots, jump tables, tail calls; anything else is an `#error` that fails the generation |
+| `image.py` | the game's code by image name (`main`: the core and the boot module at their own addresses, `$gp` 0x1dc8b0) |
+| `r5900dis.py` | the instructions' text, for the comments only |
+| `gen_common.py` | the function blocks of a generated file, the removal of the instruction comments, writes only when changed |
+
+The generators read only the game image, their committed inputs here (addresses, names, glue, skeletons: no bytes of
+the game) and the headers of `src/game/`. The fingerprint in `generated_sources.cmake` covers `tools/codegen/**` and
+`src/game/**/*.h`: when one changes, configuring asks for `./setup.sh`.
+
+## Adding a unit
+
+1. Identify the functions (evidence: the code, the callers) and declare each in a header of `src/game/` with
+   `// orig: 0xADDR` on the declaration or on the comment above it. Integer and float parameters only: they are the
+   registers (a0..a3, t0..t3, f12..f19); the result comes from v0 or f0.
+2. Write `gen/mkall/<unit>.json` (`image`, `entries` `"addr:name"`, `files`, optionally `helper_prefix` and `stubs`) and
+   the skeleton of each file, `gen/skel/game/<dir>/<file>.cpp.skel`.
+3. `python3 tools/codegen/generate_all.py --out assets/generated` (with the instruction comments, for reading), build,
+   and prove the entries in an oracle batch (`docs/oracle.md`).
+
+A callee without a declaration is transliterated as a helper of the unit (`<prefix><addr>_tr`). Two units must not
+both transliterate the same callee (the link would see it twice): declare it, as an entry of one of them, and the other
+calls it through its declaration.
+
+## Brought over from rac1-native-game, and what was left out
+
+Brought over: `r5900dis.py` (unchanged), `gen_common.py` (without the region-proofing), `generate_all.py` and
+`gen_mkall.py` (the mkall units only), `mkall.py` and `mips2cpp.py`, rewritten around what RAC3 has today:
+
+- entries take their signatures from their declarations (rac1: `addr:name:ret:args` in the unit); callees are glued
+  from any declaration in `src/game/**/*.h`, not through R&C1's Veldin address maps;
+- the uniform ABI passes the argument registers whole (64 bits) and returns v0 whole (rac1: 32 bits, with
+  `MKALL_WIDE_GPR` for the exceptions);
+- the MMI ops are translated by `mips2cpp.py` itself (rac1 fell back on `asm2cpp.py`), with `psubw`, `psubb`, `pand`,
+  `pxor`, `pnor`, `paddw`, `paddb`, `psllh`, `psrlh` added for newlib's string functions;
+- a `j` out of the function is a tail call; `jalr` and the VU0 macro mode are `#error`s for now;
+- `image.py` replaces `ovlist.py` (R&C1's overlays, read through `tools/overlay_match/`).
+
+Left out, and why:
+
+| Left out | Why |
+|---|---|
+| `mkall_l<n>.py`, the per-level groups, `ovlist.py`, `tools/overlay_match/` | R&C1's level overlays and its Veldin-to-level address maps. RAC3's level code is not reached yet; an image per level (`level<N>` in `image.py`) is the place for it, once decision 8 is settled |
+| `reloc_level.py`, `reloc_rewrite.py`, `reloc_asm.py`, `hi_flow.py`, the `L<n>_ADDR` / `OV` wrapping | the relocation of R&C1's ports between levels (decision 8): to be confirmed by the RE of RAC3's level code. The core and the boot module run at their own addresses, so the constants are plain |
+| the region view, the PAL stand-ins | the code disc is the NTSC-U one (decision 14); there is no region table yet |
+| `vu2cpp*.py`, `vu_micro.py`, `gen_moby_vu_fast.py`, `gen_world_vu.py`, `gen_light_vu0.py` | the VU microprograms: not reached yet |
+| `asm2fn.py`, `asm2fn_batch.py`, `asm2cpp.py`, `gen_asm*.py`, `asm2fn_specs/`, `gen/asm2cpp/` | hand-scheduled routines with reviewed patches (R&C1's skinning, culling, the VU0 pipelines): nothing of that kind here yet |
+| `hooks.glue`, `common_v.glue`, `vendor_v.glue` and the other `*.glue` | R&C1's enhancement hook points and call-site glue |

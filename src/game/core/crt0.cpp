@@ -4,6 +4,7 @@
 
 #include <game/common.h>
 #include <game/dispatch.h>
+#include <game/lib/libc.h>
 #include <game/port_stubs.h>
 #include <runtime/kernel/ee_kernel.h>
 
@@ -110,11 +111,22 @@ void parse_bopt(uint32_t a0) {
 int32_t game_main(int32_t argc, uint32_t argv) {
     lib_main_init();
     sb(GP - 0x7393, 0);  // 0x1d551d: the boot options recognised
-    (void)argc;
-    (void)argv;
-    // the arguments' loop (strncmp 0x11b9a0 against "BOPT=", strcmp 0x11b610 against "gooey"): those two are not ported
-    // yet, and what they return decides what main does next
-    PORT_FRONTIER(0x0011b9a0, "strncmp_hyp");
+    // the arguments: "BOPT=<hex>" (the boot options) and "gooey", each counted in 0x1d551d
+    for (int32_t s1 = argc; s1 > 0; --s1, argv += 4) {
+        if (libc_strncmp(lw(argv), 0x001d4d90u, 5) == 0) {  // "BOPT="
+            parse_bopt(lw(argv) + 5);
+        } else if (libc_strcmp(lw(argv), 0x001d4d98u) != 0) {  // not "gooey"
+            continue;
+        }
+        sb(GP - 0x7393, lbu(GP - 0x7393) + 1);
+    }
+    // forever: the front end (0x381280) or a level's code, then the next one loaded by load_overlay 0x13aff8
+    for (uint32_t s0 = 0x00381280u;;) {
+        dispatch_call_ported(s0);
+        s0 = TODO_PORT(0x0013aff8, "load_overlay");
+        lib_flush_cache(0);
+        lib_flush_cache(2);
+    }
 }
 
 // orig: 0x0013ada8

@@ -8,7 +8,9 @@ Usage (from the repository's root, through ./setup.sh):
                                                  not used by the game yet, see docs/setup.md)
     ./setup.sh -j N                              build with N jobs (default 4)
 
-Everything it writes goes to assets/ (never committed) and build/.
+Everything it writes goes to assets/ (never committed) and build/: the disc's link and its boot ELF, the game's
+executable unpacked by the ported loader (build/rac3-unpack), the code generated from it (tools/codegen/generate_all.py:
+assets/generated/src/), then the build.
 """
 import argparse
 import json
@@ -78,10 +80,11 @@ def identify(path):
 
 def link(src, dst):
     """A symbolic link to the image; where links cannot be made, its path in assets/iso/disc-path.txt."""
+    target = os.path.realpath(src)  # (the image itself: given the link it replaces, the link must not point at itself)
     if os.path.lexists(dst):
         os.remove(dst)
     try:
-        os.symlink(os.path.abspath(src), dst)
+        os.symlink(target, dst)
         return True
     except OSError:
         return False
@@ -152,12 +155,24 @@ def main():
 
     if a.no_build:
         return
-    subprocess.run(["cmake", "-B", "build"], check=True)
-    subprocess.run(["cmake", "--build", "build", "-j", str(a.j)], check=True)
+    if boot != "SCUS_973.53":
+        sys.exit("[setup] the game's code is generated from the North American disc (SCUS-97353) only, for now: give it "
+                 "with --iso (this disc can be added with --data-iso)")
+    exe = lambda name: os.path.join("build", name + (".exe" if os.name == "nt" else ""))
+    build = lambda *target: subprocess.run(["cmake", "--build", "build", "-j", str(a.j), *target], check=True)
+    # The order: the generated code (tools/codegen) is read from the game's executable, which the ported loader unpacks
+    # from the disc; and the game links that code. So: first rac3-unpack alone (the loader and the hardware layer,
+    # configured without the generated sources), the unpacking, the generation, then the whole build.
+    subprocess.run(["cmake", "-B", "build", "-DRAC3_NO_GENERATED=ON"], check=True)
+    build("--target", "rac3-unpack")
     # the game's executable, unpacked by the ported loader (for the tools that read the game's code)
-    if boot == "SCUS_973.53":
-        exe = os.path.join("build", "rac3-native.exe" if os.name == "nt" else "rac3-native")
-        subprocess.run([exe, "--unpack-game", os.path.join(ASSETS, "dumps")], check=True)
+    subprocess.run([exe("rac3-unpack"), os.path.join(ASSETS, "dumps")], check=True)
+    # the code generated from it (docs/architecture.md, "The generated code"): assets/generated/src/
+    print("[setup] generating the code from the game's own")
+    subprocess.run([sys.executable, os.path.join(ROOT, "tools", "codegen", "generate_all.py"),
+                    "--out", os.path.join(ASSETS, "generated"), "--no-insn-comments"], check=True)
+    subprocess.run(["cmake", "-B", "build", "-DRAC3_NO_GENERATED=OFF"], check=True)
+    build()
     print("[setup] done: play with ./build/rac3-native (from the repository's root)")
 
 

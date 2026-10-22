@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+# usage: image.py <image> <addr hex> [--maxwords N]  > listing.s
+#
+# The game's code as the generators read it, by image name, and a function's listing from it: lines
+# `addr word mnemonic operands`, the input of tools/codegen/mips2cpp.py (which decodes the word itself; the text,
+# tools/codegen/r5900dis.py's, is for the reader only). Nothing here is committed game data: the images are the
+# player's own, made by the setup.
+#
+# The images:
+#   main   assets/dumps/rac3_main.bin, loaded at 0x100000: the core (0x100000..0x1d5640) and the boot module
+#          (0x1d5680..0x3f2618), as the boot ELF's loader unpacks them (the setup's `rac3-unpack`, the ported loader
+#          0x800488; docs/reversing/memory_map.md section 2). Both are at their own addresses: no overlay map.
+# The level overlays will be images of their own (`level<N>`: the records of the level's primary file, laid out from
+# 0x1d5680 or 0x241b80, docs/reversing/memory_map.md section 3), once decision 8 (per-level code) is settled for RAC3: a
+# unit names its image, so a level's unit reads that level's code at the same addresses as the boot module's.
+#
+# The end of a function: there is no list of function starts (no symbol table, no matcher), so a function runs from
+# its entry to the first `jr ra` (and its delay slot) that no branch of the function jumps beyond. A `j` counts as a
+# branch inside the function when its target is not before the entry and not far ahead (JUMP_REACH); any other `j` is a
+# tail call (tools/codegen/mips2cpp.py calls it through its glue and returns).
+import os
+import struct
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+W = os.path.abspath(os.path.join(HERE, '..', '..'))
+sys.path.insert(0, HERE)
+import r5900dis  # noqa: E402
+
+ASSETS = os.environ.get('RAC3_ASSETS') or os.path.join(W, 'assets')
+# name: (file under assets/, load address, $gp of its code: crt0's SetupThread, `move gp,a0` 0x13af60)
+IMAGES = {
+    'main': ('dumps/rac3_main.bin', 0x00100000, 0x001dc8b0),
+}
+JUMP_REACH = 0x800  # a `j` this far ahead of the instruction (or back to the entry) stays in the function
+
+_cache = {}
+
+
+class Image:
+    def __init__(self, name):
+        if name not in IMAGES:
+            raise SystemExit('[image] unknown image %r (known: %s)' % (name, ', '.join(sorted(IMAGES))))
+        rel, self.base, self.gp = IMAGES[name]
+        path = os.path.join(ASSETS, rel)
+        if not os.path.isfile(path):
+            raise SystemExit('[image] %s is missing: run ./setup.sh (it unpacks the game from your disc)' % path)
+        self.name = name
+        self.data = open(path, 'rb').read()
+        self.end = self.base + len(self.data)
+
+    def has(self, a, n=4):
+        return self.base <= a and a + n <= self.end
+
+    def word(self, a):
+        """The 32-bit word at a, or None outside the image."""
+        if not self.has(a) or a & 3:
+            return None
+        return struct.unpack_from('<I', self.data, a - self.base)[0]
+
+
+def image(name):
+    if name not in _cache:
+        _cache[name] = Image(name)
+    return _cache[name]
+
+
+def _branch_target(w, a):
+    """The target of a conditional branch (not bltzal / bgezal: calls), or None."""
+    op = w >> 26
+    if op in (4, 5, 6, 7, 0x14, 0x15, 0x16, 0x17) or (op == 1 and ((w >> 16) & 0x1f) in (0, 1, 2, 3)) or \
+            (op in (0x11, 0x12) and ((w >> 21) & 0x1f) == 8):  # (bc1t / bc1f / ..l, bc2t / bc2f: the COP rs field 8)
+        imm = (w & 0xffff) - ((w & 0x8000) << 1)
+        return (a + 4 + 4 * imm) & 0xffffffff
+    return None
+
+
+def jump_in_function(entry, a, t):
+    """Whether `j t` at a stays inside the function that starts at entry (else: a tail call)."""
+    return entry <= t <= a + JUMP_REACH
+
+
+def jump_table(img, win):
+    """The targets of the jump table a `jr` reads (the idiom: sltiu bound; lui / addiu base; sll 2; addu; lw; jr), from
+    the words before it; [] when the idiom is not found."""
+    bound = None
+    for w in reversed(win):
+        if (w >> 26) == 0xb and bound is None:  # sltiu
+            bound = w & 0xffff
+    base = None
+    hi = None
+    for w in win:
+        op = w >> 26
+        if op == 0xf:  # lui
+            hi = (((w >> 16) & 31), (w & 0xffff) << 16)
+        elif op == 9 and hi and ((w >> 21) & 31) == hi[0]:  # addiu rt,<the lui register>,imm
+            imm = (w & 0xffff) - ((w & 0x8000) << 1)
+            base = (hi[1] + imm) & 0xffffffff
+    if not bound or base is None:
+        return []
+    return [img.word(base + 4 * k) for k in range(bound)]
+
+
+def listing(name, addr, maxwords=40000):
+    img = image(name)
+    if not img.has(addr):
+        raise SystemExit('[image] 0x%08x is not in the %s image' % (addr, name))
+    out = []
+    maxt = addr
+    for k in range(maxwords):
+        a = addr + 4 * k
+        w = img.word(a)
+        if w is None:
+            raise SystemExit('[image] 0x%08x: the function runs past the end of the %s image' % (addr, name))
+        t = _branch_target(w, a)
+        if t is not None:
+            maxt = max(maxt, t)
+        if (w >> 26) == 2:  # j
+            t = ((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2)
+            if jump_in_function(addr, a, t):
+                maxt = max(maxt, t)
+        if (w >> 26) == 0 and (w & 0x3f) == 8 and ((w >> 21) & 31) != 31:  # jr <reg>: a jump table (its cases may lie beyond)
+            for t in jump_table(img, [img.word(addr + 4 * j) for j in range(max(0, k - 40), k)]):
+                if t is not None:
+                    maxt = max(maxt, t)
+        mn, ops = r5900dis.text(w, a)
+        out.append('%08x %08x %s %s' % (a, w, mn, ops))
+        ends = w == 0x03E00008 or ((w >> 26) == 2 and not jump_in_function(addr, a, ((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2)))
+        if ends and a + 4 >= maxt:  # jr ra (or a tail call): the end unless a later branch target lies beyond
+            dw = img.word(a + 4)
+            dmn, dops = r5900dis.text(dw, a + 4)
+            out.append('%08x %08x %s %s' % (a + 4, dw, dmn, dops))
+            return out
+    raise SystemExit('[image] 0x%08x: no end found in %d words' % (addr, maxwords))
+
+
+if __name__ == '__main__':
+    mw = int(sys.argv[sys.argv.index('--maxwords') + 1]) if '--maxwords' in sys.argv else 40000
+    print('\n'.join(listing(sys.argv[1], int(sys.argv[2], 16), mw)))

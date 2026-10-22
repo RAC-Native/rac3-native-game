@@ -11,7 +11,7 @@ src/
   io/              memory-mapped files, byte readers
   platform/        the operating system's calls (Linux, Windows) behind one small interface
   host/            main, the frame loop, window and input, audio output
-  setup/           the setup mode: asset generation                           (later)
+  setup/           the setup's programs: rac3-unpack (the game's executable unpacked by the ported loader)
   _devtools/       the debug menu (openly invented, never part of the port)   (later)
 runtime/           the PS2 hardware layer, no game logic
   ee/              EE: the coroutine, timer 1, float rounding, the R5900 interpreter
@@ -21,10 +21,13 @@ runtime/           the PS2 hardware layer, no game logic
 third_party/       glad, gamecontrollerdb
 tools/
   setup.py         the setup (run through setup.sh)
+  codegen/         the code generators and their inputs (see "The generated code" below)
   git-hooks/       the pre-commit hook that keeps the game out of the repository
   ghidra_scripts/  headless Ghidra scripts used for the reverse engineering
 tests/oracle/      the oracle: each port checked against the original code     (later)
 docs/reversing/    notes on how the game works, with the evidence for each claim
+assets/generated/src/
+                   the generated code, written by the setup from the player's disc (not in the repository)
 ```
 
 ## The rules
@@ -45,6 +48,37 @@ docs/reversing/    notes on how the game works, with the evidence for each claim
   ```bash
   git config core.hooksPath tools/git-hooks
   ```
+
+## The generated code
+
+Some ports are machine-translated: `tools/codegen/` transliterates a function of the game instruction by instruction
+into C++ (`mips2cpp.py`: the original's control flow and its integer and float rules by construction, on the
+128-bit registers of `src/game/lib/ee_regs.h`), with the closure of its callees that have no port (`mkall.py`). They
+are proved by the oracle like every port and never edited by hand: a fix goes into the generator. Because they are a
+mechanical rewrite of the game's code they are not in the repository; the setup generates them from the player's disc,
+as in rac1-native-game ([its Architecture page](https://github.com/RAC-Native/rac1-native-game/blob/main/docs/architecture.md),
+"The generated code"). The generators, and what was brought over from rac1, are in `tools/codegen/README.md`.
+
+- **Inputs.** The game's executable as the ported loader unpacks it, `assets/dumps/rac3_main.bin` (load 0x100000:
+  the core and the boot module, at their own addresses), and the committed inputs in `tools/codegen/`, which hold no
+  game data: each unit's entries (addresses and names), its glue and the skeleton of each file it writes.
+- **The headers stay in `src/game/`**, hand-written: a generated function is declared there with `// orig: 0x...`
+  (for example `src/game/lib/libc.h`); the declaration gives the generator its signature, and hand-written code calls
+  it through it.
+- **The setup's order** (`tools/setup.py`): the generated code is read from the unpacked executable, and the game links
+  it. So the setup first builds `rac3-unpack` alone (`src/setup/`: the loader and the hardware layer, configured with
+  `RAC3_NO_GENERATED`), unpacks the game, runs `tools/codegen/generate_all.py --out assets/generated
+  --no-insn-comments`, then configures and builds everything.
+- **The build.** `generate_all.py` also writes `assets/generated/src/generated_sources.cmake`: the list of the files and
+  a fingerprint of the generators and of the headers they read. `src/game/CMakeLists.txt` adds the files to
+  `rac3_game` (`RAC3_GENERATED_SRC` points elsewhere if needed); configuring fails with a message asking for
+  `./setup.sh` when the list or a file is missing, or when the fingerprint no longer matches (a pull that changed a
+  generator or a header).
+- **Never committed.** `tools/codegen/generate_all.py --files` lists the generated files' paths (`src/game/...`), and
+  `tools/git-hooks/pre-commit` refuses them.
+
+The first unit is `libc_string`: newlib's `strcmp` (0x11b610) and `strncmp` (0x11b9a0), which `main` 0x13b330 uses on
+its arguments; oracle batch 2 proves them.
 
 ## How the game starts here
 
