@@ -4,6 +4,7 @@
 
 #include <game/common.h>
 #include <game/dispatch.h>
+#include <game/lib/libkernel.h>
 #include <game/lib/libc.h>
 #include <game/port_stubs.h>
 #include <runtime/kernel/ee_kernel.h>
@@ -26,9 +27,6 @@ void lib_init() {}
 
 // orig: 0x0012a948
 void lib_fini() {}
-
-// orig: 0x0011f0a0
-void lib_flush_cache(int32_t mode) { kernel_flush_cache(mode); }  // (syscall 0x64)
 
 // orig: 0x00116fd0
 int32_t lib_atexit(uint32_t fn) {
@@ -124,8 +122,8 @@ int32_t game_main(int32_t argc, uint32_t argv) {
     for (uint32_t s0 = 0x00381280u;;) {
         dispatch_call_ported(s0);
         s0 = TODO_PORT(0x0013aff8, "load_overlay");
-        lib_flush_cache(0);
-        lib_flush_cache(2);
+        sys_flush_cache(0, 0, 0, 0, 0);
+        sys_flush_cache(2, 0, 0, 0, 0);
     }
 }
 
@@ -149,10 +147,10 @@ void crt0_entry() {
         v0 += 1;
     }
     // SetupThread (gp, the stack 0x1ffc000 / 0x4000, the arguments' block 0x15c040, the root 0x13aff0); sp = its result
-    kernel_setup_thread(GP, 0x01ffc000u, 0x4000, 0x0015c040u, 0x0013aff0u);
-    kernel_setup_heap(0x01ff8000u, 0x4000);  // SetupHeap
+    kernel_syscall(60, GP, 0x01ffc000u, 0x4000, 0x0015c040u, 0x0013aff0u);
+    kernel_syscall(61, 0x01ff8000u, 0x4000, 0, 0, 0);  // SetupHeap
     lib_init_sys();
-    lib_flush_cache(0);
+    sys_flush_cache(0, 0, 0, 0, 0);
     lib_init();             // (jalr 0x12a940, the address non-zero)
     lib_atexit(0x0012a948u);
     // ei: the host models no interrupts

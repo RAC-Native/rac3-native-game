@@ -1,5 +1,9 @@
 #include "oracle_env.h"
 
+#include <game/lib/libkernel.h>
+#include <runtime/kernel/ee_hw.h>
+#include <runtime/kernel/ee_kernel.h>
+
 #include <runtime/kernel/disc.h>
 
 #include <cstdio>
@@ -42,6 +46,13 @@ OrigResult call_original(uint32_t addr, const std::vector<uint32_t>& args, const
     static EeInterpreter ee;
     static bool hooked = false;
     if (!hooked) {  // the hooks every check needs (the kernel's calls, the vsync wait...): RAC3's, as they are found
+        // the kernel's calls: the wrappers of libkernel run the host's kernel, as the port's do (src/game/lib/libkernel.h)
+        size_t nw = 0;
+        const KernelWrapper* kw = libkernel_wrappers(&nw);
+        for (size_t k = 0; k < nw; ++k) {
+            const int32_t sc = kw[k].syscall;
+            ee.set_hook(kw[k].addr, [sc](EeCpu& c) { c.set32(2, kernel_syscall(sc, c.r32(4), c.r32(5), c.r32(6), c.r32(7), c.r32(8))); });
+        }
         if (const char* t = std::getenv("ORACLE_MEMTRACE")) {  // pc:reg:nwords,... (reg a number: 4 = a0): the words at *reg printed when the pc is reached
             for (const char* p = t; *p != 0;) {
                 char* e;
@@ -197,7 +208,12 @@ bool check_fn(const char* name, uint32_t orig, int iters, Ret ret, const std::fu
         static Full before_f, a_f, b_f;
         if (scope == Scope::TestArea) before_t = save_range(TEST_AREA, TEST_AREA_SIZE);
         else save_full(before_f);
+        // the host's kernel and hardware registers as the case starts: both sides start from them
+        const auto kernel_before = kernel_state_save();
+        const auto hw_before = hw_state_save();
         const OrigResult o = call_original(orig, args.i, args.f);
+        kernel_state_restore(kernel_before);
+        hw_state_restore(hw_before);
         if (!o.ok) {
             std::printf("  [%s] interpreter: %s (case %d, a0..a3 %08x %08x %08x %08x)\n", name, o.error.c_str(), it,
                         args.i.size() > 0 ? args.i[0] : 0u, args.i.size() > 1 ? args.i[1] : 0u, args.i.size() > 2 ? args.i[2] : 0u, args.i.size() > 3 ? args.i[3] : 0u);

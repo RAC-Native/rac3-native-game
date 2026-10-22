@@ -19,8 +19,6 @@ int32_t lib_atexit(uint32_t fn);
 void lib_main_init();
 // orig: 0x00126020 — the global constructors of the list at 0x1d48c8, last to first
 void lib_do_global_ctors();
-// orig: 0x0011f0a0 — FlushCache(mode), the kernel's call
-void lib_flush_cache(int32_t mode);
 // orig: 0x0012a940 — _init (empty)
 void lib_init();
 // orig: 0x0012a948 — _fini (empty; atexit'ed by the crt0)

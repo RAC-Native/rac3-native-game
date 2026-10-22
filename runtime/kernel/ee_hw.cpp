@@ -50,4 +50,8 @@ void hw_write32(uint32_t addr, uint32_t value) {
 
 void hw_reset() { g_regs.clear(); }
 
+std::unordered_map<uint32_t, uint32_t> hw_state_save() { return g_regs; }
+
+void hw_state_restore(const std::unordered_map<uint32_t, uint32_t>& s) { g_regs = s; }
+
 }  // namespace rac3

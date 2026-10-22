@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <unordered_map>
 
 namespace rac3 {
 
@@ -15,5 +16,8 @@ uint32_t hw_read32(uint32_t addr);
 void hw_write32(uint32_t addr, uint32_t value);
 // Forgets every register written (a new run: the oracle's cases, a new boot).
 void hw_reset();
+// The registers as a whole (the oracle puts them back before each run of a case).
+std::unordered_map<uint32_t, uint32_t> hw_state_save();
+void hw_state_restore(const std::unordered_map<uint32_t, uint32_t>& s);
 
 }  // namespace rac3

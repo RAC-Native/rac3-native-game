@@ -3,14 +3,78 @@
 #include <runtime/kernel/disc.h>
 #include <runtime/kernel/ee_memory.h>
 
+#include <cstdio>
+#include <map>
+#include <set>
+
 namespace rac3 {
 
+struct KernelState {
+    struct Sema {
+        int32_t count = 0, max = 0, init = 0;
+        uint32_t attr = 0, option = 0;
+        bool live = false;
+    };
+    struct Thread {
+        uint32_t entry = 0, stack = 0, stack_size = 0, gp = 0, attr = 0, option = 0;
+        int32_t priority = 0;
+        bool started = false, live = false;
+        uint32_t arg = 0;
+    };
+    struct Handler {
+        int32_t cause = 0;
+        uint32_t fn = 0, arg = 0;
+        bool live = false;
+    };
+    std::vector<Sema> semas;          // id = index + 1
+    std::vector<Thread> threads;      // id = index + 2 (1 is the main thread)
+    std::vector<Handler> intc, dmac;  // id = index + 1
+    uint32_t intc_mask = 0, dmac_mask = 0;
+    uint32_t heap_start = 0, heap_size = 0;
+    uint32_t gs_imr = 0x7f00;
+    int32_t crt_interlace = 0, crt_mode = 0, crt_field = 0;
+    std::map<uint32_t, uint32_t> sif_regs;
+};
+
 namespace {
+KernelState g_k;
 std::vector<std::string> g_extra_args;
-uint32_t g_heap_start = 0, g_heap_size = 0;
+int g_osd_language = 1, g_osd_screen = 0;
+
+void log_once(int32_t n, const char* what) {
+    static std::set<std::pair<int32_t, std::string>> seen;
+    if (seen.insert({n, what}).second) std::fprintf(stderr, "[kernel] syscall %d: %s\n", n, what);
+}
+
+int32_t create_sema(uint32_t p) {
+    KernelState::Sema s;
+    s.max = ee_read<int32_t>(p + 4);
+    s.init = ee_read<int32_t>(p + 8);
+    s.count = s.init;
+    s.attr = ee_read<uint32_t>(p + 0x10);
+    s.option = ee_read<uint32_t>(p + 0x14);
+    s.live = true;
+    g_k.semas.push_back(s);
+    return static_cast<int32_t>(g_k.semas.size());
+}
+
+KernelState::Sema* sema(uint32_t id) {
+    if (id == 0 || id > g_k.semas.size() || !g_k.semas[id - 1].live) return nullptr;
+    return &g_k.semas[id - 1];
+}
+
+int32_t add_handler(std::vector<KernelState::Handler>& v, uint32_t cause, uint32_t fn, uint32_t arg) {
+    v.push_back({static_cast<int32_t>(cause), fn, arg, true});
+    return static_cast<int32_t>(v.size());
+}
 }  // namespace
 
 void kernel_set_boot_args(std::vector<std::string> args) { g_extra_args = std::move(args); }
+
+void kernel_set_osd(int language, int screen_type) {
+    g_osd_language = language;
+    g_osd_screen = screen_type;
+}
 
 uint32_t kernel_setup_thread(uint32_t /*gp*/, uint32_t stack, uint32_t stack_size, uint32_t args, uint32_t /*root*/) {
     if (args != 0) {
@@ -33,11 +97,160 @@ uint32_t kernel_setup_thread(uint32_t /*gp*/, uint32_t stack, uint32_t stack_siz
 }
 
 uint32_t kernel_setup_heap(uint32_t heap, uint32_t heap_size) {
-    g_heap_start = heap;
-    g_heap_size = heap_size;
+    g_k.heap_start = heap;
+    g_k.heap_size = heap_size;
     return heap;
 }
 
 void kernel_flush_cache(int32_t /*mode*/) {}
+
+int32_t kernel_syscall(int32_t n, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t t0) {
+    switch (n) {
+    case 2:  // SetGsCrt(interlace, mode, field)
+        g_k.crt_interlace = static_cast<int32_t>(a0);
+        g_k.crt_mode = static_cast<int32_t>(a1);
+        g_k.crt_field = static_cast<int32_t>(a2);
+        return 0;
+    case 16:  // AddIntcHandler(cause, handler, next, arg)
+        return add_handler(g_k.intc, a0, a1, a3);
+    case 17:  // RemoveIntcHandler(cause, id)
+        if (a1 != 0 && a1 <= g_k.intc.size()) g_k.intc[a1 - 1].live = false;
+        return 0;
+    case 18:  // AddDmacHandler(channel, handler, next, arg)
+        return add_handler(g_k.dmac, a0, a1, a3);
+    case 19:
+        if (a1 != 0 && a1 <= g_k.dmac.size()) g_k.dmac[a1 - 1].live = false;
+        return 0;
+    case 20: case -26: {  // EnableIntc(cause): 1 if it changed
+        const uint32_t b = 1u << (a0 & 31), was = g_k.intc_mask & b;
+        g_k.intc_mask |= b;
+        return was ? 0 : 1;
+    }
+    case 21: case -27: {  // DisableIntc
+        const uint32_t b = 1u << (a0 & 31), was = g_k.intc_mask & b;
+        g_k.intc_mask &= ~b;
+        return was ? 1 : 0;
+    }
+    case 22: case -28: {  // EnableDmac
+        const uint32_t b = 1u << (a0 & 31), was = g_k.dmac_mask & b;
+        g_k.dmac_mask |= b;
+        return was ? 0 : 1;
+    }
+    case 23: case -29: {  // DisableDmac
+        const uint32_t b = 1u << (a0 & 31), was = g_k.dmac_mask & b;
+        g_k.dmac_mask &= ~b;
+        return was ? 1 : 0;
+    }
+    case 32: {  // CreateThread(param): recorded, never run by the kernel here
+        KernelState::Thread t;
+        t.attr = ee_read<uint32_t>(a0 + 4);
+        t.entry = ee_read<uint32_t>(a0 + 8);
+        t.stack = ee_read<uint32_t>(a0 + 0xc);
+        t.stack_size = ee_read<uint32_t>(a0 + 0x10);
+        t.gp = ee_read<uint32_t>(a0 + 0x14);
+        t.priority = ee_read<int32_t>(a0 + 0x18);
+        t.option = ee_read<uint32_t>(a0 + 0x1c);
+        t.live = true;
+        g_k.threads.push_back(t);
+        return static_cast<int32_t>(g_k.threads.size() + 1);
+    }
+    case 33: case 36: case 37: case -38:  // DeleteThread, ExitDeleteThread, TerminateThread
+        if (a0 >= 2 && a0 - 2 < g_k.threads.size()) g_k.threads[a0 - 2].live = n == 37 || n == -38;
+        return static_cast<int32_t>(a0);
+    case 34:  // StartThread(id, arg)
+        if (a0 >= 2 && a0 - 2 < g_k.threads.size()) {
+            g_k.threads[a0 - 2].started = true;
+            g_k.threads[a0 - 2].arg = a1;
+            log_once(n, "StartThread: a thread of the game's libraries, not run by the host");
+        }
+        return static_cast<int32_t>(a0);
+    case 41: case -42: {  // ChangeThreadPriority(id, priority): the old priority
+        if (a0 >= 2 && a0 - 2 < g_k.threads.size()) {
+            const int32_t old = g_k.threads[a0 - 2].priority;
+            g_k.threads[a0 - 2].priority = static_cast<int32_t>(a1);
+            return old;
+        }
+        return 0;
+    }
+    case 47:  // GetThreadId: the main thread
+        return 1;
+    case 60:
+        return static_cast<int32_t>(kernel_setup_thread(a0, a1, a2, a3, t0));
+    case 61:
+        return static_cast<int32_t>(kernel_setup_heap(a0, a1));
+    case 62:  // EndOfHeap
+        return static_cast<int32_t>(g_k.heap_start + g_k.heap_size);
+    case 64:  // CreateSema(param)
+        return create_sema(a0);
+    case 65:  // DeleteSema
+        if (auto* s = sema(a0)) {
+            s->live = false;
+            return static_cast<int32_t>(a0);
+        }
+        return -1;
+    case 66: case -67:  // SignalSema
+        if (auto* s = sema(a0)) {
+            if (s->count < s->max || s->max <= 0) s->count += 1;
+            return static_cast<int32_t>(a0);
+        }
+        return -1;
+    case 68:  // WaitSema
+        if (auto* s = sema(a0)) {
+            if (s->count > 0) s->count -= 1;
+            else log_once(n, "WaitSema on a semaphore at 0: it would block (one thread on the host): returns");
+            return static_cast<int32_t>(a0);
+        }
+        return -1;
+    case 69: case -70:  // PollSema
+        if (auto* s = sema(a0)) {
+            if (s->count > 0) {
+                s->count -= 1;
+                return static_cast<int32_t>(a0);
+            }
+        }
+        return -1;
+    case 71: case -72:  // ReferSemaStatus(id, info)
+        if (auto* s = sema(a0)) {
+            ee_write<int32_t>(a1, s->count);
+            ee_write<int32_t>(a1 + 4, s->max);
+            ee_write<int32_t>(a1 + 8, s->init);
+            ee_write<int32_t>(a1 + 0xc, 0);
+            ee_write<uint32_t>(a1 + 0x10, s->attr);
+            ee_write<uint32_t>(a1 + 0x14, s->option);
+            return static_cast<int32_t>(a0);
+        }
+        return -1;
+    case 75: {  // GetOsdConfigParam(config): spdif:1, screen type:2, video output:1, japanese:1, ps1drv:8, version:3, language:5
+        const uint32_t v = (static_cast<uint32_t>(g_osd_screen & 3) << 1) | (static_cast<uint32_t>(g_osd_language & 0x1f) << 16);
+        ee_write<uint32_t>(a0, v);
+        return 0;
+    }
+    case 100:
+        kernel_flush_cache(static_cast<int32_t>(a0));
+        return 0;
+    case 112: case -112:  // GsGetIMR
+        return static_cast<int32_t>(g_k.gs_imr);
+    case 113: case -113: {  // GsPutIMR
+        g_k.gs_imr = a0;
+        return 0;
+    }
+    case 121:  // SifSetReg(reg, value)
+        g_k.sif_regs[a0] = a1;
+        return 0;
+    case 122:  // SifGetReg(reg)
+        return static_cast<int32_t>(g_k.sif_regs.count(a0) != 0 ? g_k.sif_regs[a0] : 0u);
+    case 127:  // GetMemorySize
+        return 0x02000000;
+    default:
+        log_once(n, "not modelled (returns 0)");
+        return 0;
+    }
+}
+
+std::shared_ptr<KernelState> kernel_state_save() { return std::make_shared<KernelState>(g_k); }
+
+void kernel_state_restore(const std::shared_ptr<KernelState>& s) { g_k = s ? *s : KernelState{}; }
+
+void kernel_reset() { g_k = KernelState{}; }
 
 }  // namespace rac3
