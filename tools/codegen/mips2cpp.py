@@ -151,8 +151,10 @@ def _tr(a, w, mn, ops, cx):
             if ((w >> 11) & 31) != 31:
                 return f'#error {a:08x}: {mn} {ops} (a jalr that links to another register than ra)', None
             return '', ('jalr', s, None)
-        if fn in (0x0c, 0x0d):
+        if fn == 0x0c:
             return f'#error {a:08x}: {mn} {ops} (not translated)', None
+        if fn == 0x0d or 0x30 <= fn <= 0x36:  # BREAK, the TEQ / TGE ... traps: the kernel's trap handler, not modelled (the interpreter runs on)
+            return '/* a trap: the kernel\'s handler, not modelled */', None
         if fn == 0x0f:  # SYNC
             return '', None
         if fn == 0x11:
@@ -293,6 +295,13 @@ def _tr(a, w, mn, ops, cx):
     if op == 0x0f:
         c[t] = (imm << 16) & 0xffffffff
         return f'set32({t}, {lit(imm << 16)});', None
+    if op == 0x10 and rs in (0x00, 0x04):  # MFC0 / MTC0: the host models no COP0 state; MFC0 reads 0 (Status: interrupts off), as the interpreter
+        if rs == 0x00:
+            kill(t)
+            return f'{t}.lo = 0;  /* COP0 register {rd}: 0 */', None
+        return '/* MTC0: no COP0 state on the host */', None
+    if op == 0x10 and rs == 0x10 and fn in (0x38, 0x39):  # EI / DI: no interrupts on the host
+        return '/* EI / DI: no interrupts on the host */', None
     if op == 0x10 and rs == 0x08:  # BC0F / BC0T (/ L): CPCOND0, the DMA channels done: 1, as the interpreter has it
         return '', ('likely' if rt & 2 else 'b', 'true' if rt & 1 else 'false', tgt)
     if op == 0x11:  # COP1
@@ -328,8 +337,21 @@ def _tr(a, w, mn, ops, cx):
             return (f'{{ const int64_t m = static_cast<int64_t>((static_cast<uint64_t>(hi.w()) << 32) | lo.w()) + '
                     f'static_cast<int64_t>(static_cast<int32_t>({s}.w())) * static_cast<int32_t>({t}.w()); set32(lo, static_cast<uint32_t>(m)); '
                     f'set32(hi, static_cast<uint32_t>(static_cast<uint64_t>(m) >> 32));' + (f' {d}.lo = lo.lo;' if rd else '') + ' }'), None
-        if fn == 0x18:  # MULT1 is not MULT: (the pipeline 1 LO1 / HI1) not translated
-            return f'#error {a:08x}: {mn} {ops} (not translated)', None
+        if fn in (0x18, 0x19):  # MULT1 / MULTU1: pipeline 1, LO1 / HI1 (the upper halves of LO / HI)
+            kill(d)
+            p = (f'static_cast<int64_t>(static_cast<int32_t>({s}.w())) * static_cast<int32_t>({t}.w())' if fn == 0x18
+                 else f'static_cast<int64_t>(static_cast<uint64_t>({s}.w()) * {t}.w())')
+            return (f'{{ const int64_t p = {p}; lo.hi = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(p)))); '
+                    f'hi.hi = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(static_cast<uint64_t>(p) >> 32))));'
+                    + (f' {d}.lo = lo.hi;' if rd else '') + ' }'), None
+        if fn in (0x10, 0x12):  # MFHI1 / MFLO1
+            kill(d)
+            return f'{d}.lo = {"hi" if fn == 0x10 else "lo"}.hi;', None
+        if fn in (0x11, 0x13):  # MTHI1 / MTLO1
+            return f'{"hi" if fn == 0x11 else "lo"}.hi = {s}.lo;', None
+        if fn == 0x04:  # PLZCW
+            kill(d)
+            return f'{d}.lo = plzcw_({s}.lo);', None
         if (fn, sa) in MMI2:
             kill(d)
             return f'{d} = {MMI2[(fn, sa)]}({s}, {t});', None
@@ -340,6 +362,11 @@ def _tr(a, w, mn, ops, cx):
             kill(d)
             return f'{d} = {MMI_SHIFT[fn]}({t}, {sa});', None
     # loads and stores
+    if op in (0x22, 0x26):  # LWL / LWR
+        kill(t)
+        return f'{"lwl_" if op == 0x22 else "lwr_"}({t}, {ea});', None
+    if op in (0x2a, 0x2e):  # SWL / SWR
+        return f'{"swl_" if op == 0x2a else "swr_"}({ea}, {t}.w());', None
     loads = {0x20: f'set32({t}, static_cast<uint32_t>(static_cast<int8_t>(lbu_({ea}))));',
              0x21: f'set32({t}, static_cast<uint32_t>(static_cast<int16_t>(lhu_({ea}))));',
              0x23: f'set32({t}, lw_({ea}));', 0x24: f'{t}.lo = lbu_({ea});', 0x25: f'{t}.lo = lhu_({ea});',

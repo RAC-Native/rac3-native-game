@@ -80,6 +80,41 @@ inline void sdr(uint32_t a, const Q128& r) {
 }
 // orig: (helper) LDL / LDR (little-endian): the bytes up to / from an unaligned address of its doubleword into the
 // high / low part of the register, the rest kept
+// orig: (helper) LWL / LWR / SWL / SWR, the unaligned word halves (little-endian), as the oracle's interpreter has them
+// (runtime/ee/ee_interpreter.cpp): the loaded word sign-extended to 64 bits in both
+inline void lwl_(Q128& r, uint32_t a) {
+    const uint32_t sh = (a & 3) * 8, mem = ee_read<uint32_t>(a & ~3u);
+    const uint32_t v = sh == 24 ? mem : ((r.w() & ((1u << (24 - sh)) - 1)) | (mem << (24 - sh)));
+    set32(r, v);
+}
+inline void lwr_(Q128& r, uint32_t a) {
+    const uint32_t sh = (a & 3) * 8, mem = ee_read<uint32_t>(a & ~3u);
+    const uint32_t v = sh == 0 ? mem : ((r.w() & ~(~0u >> sh)) | (mem >> sh));
+    set32(r, v);
+}
+inline void swl_(uint32_t a, uint32_t v) {
+    const uint32_t sh = (a & 3) * 8;
+    uint32_t mem = ee_read<uint32_t>(a & ~3u);
+    mem = sh == 24 ? v : ((mem & ~(~0u >> (24 - sh))) | (v >> (24 - sh)));
+    ee_write<uint32_t>(a & ~3u, mem);
+}
+inline void swr_(uint32_t a, uint32_t v) {
+    const uint32_t sh = (a & 3) * 8;
+    uint32_t mem = ee_read<uint32_t>(a & ~3u);
+    mem = sh == 0 ? v : ((mem & ((1u << sh) - 1)) | (v << sh));
+    ee_write<uint32_t>(a & ~3u, mem);
+}
+// orig: (helper) PLZCW: per word of the low 64 bits, the leading bits equal to the sign, less one
+inline uint64_t plzcw_(uint64_t v) {
+    auto cnt = [](uint32_t x) {
+        uint32_t n = 0;
+        const uint32_t sgn = x >> 31;
+        for (int i = 30; i >= 0 && ((x >> i) & 1) == sgn; --i) ++n;
+        return n;
+    };
+    return (static_cast<uint64_t>(cnt(static_cast<uint32_t>(v >> 32))) << 32) | cnt(static_cast<uint32_t>(v));
+}
+
 inline void ldl_(Q128& r, uint32_t a) {
     const uint32_t k = (a & 7) + 1;
     const uint64_t m = ee_read<uint64_t>(a & ~7u) << ((8 - k) * 8);

@@ -252,7 +252,7 @@ def main():
     spec['_glue'] = os.path.splitext(a[0])[0] + '.glue'
     tmp = a[a.index('--tmp') + 1] if '--tmp' in a else os.path.join('/tmp', 'rac3_mkall')
     os.makedirs(tmp, exist_ok=True)
-    gen, hdecls, log = run(spec, tmp)
+    gen, hdecls, log, _reg = run(spec, tmp)
     print('\n\n'.join(gen))
     print('//@decls')
     print('\n'.join(hdecls))

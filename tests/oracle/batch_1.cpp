@@ -15,19 +15,10 @@
 
 namespace rac3::oracle {
 
-namespace {
-
-constexpr uint32_t SRC = 0x01c00000u;  // the random streams (free RAM while the stub runs)
-constexpr uint32_t DST = 0x01d00000u;  // their output
-
+// (shared with batch 3: ovl_oracle.h)
 // A WAD stream of random tokens, and the bytes it decodes to. The grammar is the decompressor's
 // (docs/reversing/loader_stub.md §3): literal runs only after a match without trailing literals (state A), matches
 // after anything, no token across an 8 KB block's end (a block switch, 12 00 00, jumps to the next block).
-struct Stream {
-    std::vector<uint8_t> bytes;  // header included
-    std::vector<uint8_t> plain;
-};
-
 Stream make_stream(uint32_t plain_target) {
     Stream s;
     std::vector<uint8_t> body;
@@ -129,8 +120,6 @@ Stream make_stream(uint32_t plain_target) {
     s.bytes.insert(s.bytes.end(), body.begin(), body.end());
     return s;
 }
-
-}  // namespace
 
 void batch_1() {
     if (g_only_batch != 0 && g_only_batch != 1) return;

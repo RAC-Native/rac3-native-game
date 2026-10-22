@@ -647,6 +647,13 @@ bool EeInterpreter::exec(uint32_t pc, uint32_t in, uint32_t& target, bool& taken
         case 0x12: c.set64(rd, c.lo.hi); return true;                                           // MFLO1
         case 0x18: { int64_t p = static_cast<int64_t>(c.s32(rs)) * c.s32(rt);                    // MULT1
                      c.lo.hi = sx32(static_cast<uint32_t>(p)); c.hi.hi = sx32(static_cast<uint32_t>(p >> 32)); c.set64(rd, c.lo.hi); return true; }
+        case 0x19: { uint64_t p = static_cast<uint64_t>(c.r32(rs)) * c.r32(rt);                  // MULTU1
+                     c.lo.hi = sx32(static_cast<uint32_t>(p)); c.hi.hi = sx32(static_cast<uint32_t>(p >> 32)); c.set64(rd, c.lo.hi); return true; }
+        case 0x11: c.hi.hi = R(rs); return true;                                                  // MTHI1
+        case 0x13: c.lo.hi = R(rs); return true;                                                  // MTLO1
+        case 0x1b: { uint32_t a = c.r32(rs), bb = c.r32(rt);                                      // DIVU1
+                     if (bb != 0) { c.lo.hi = sx32(a / bb); c.hi.hi = sx32(a % bb); }
+                     return true; }
         case 0x1a: { int32_t a = c.s32(rs), bb = c.s32(rt);                                      // DIV1
                      if (bb != 0 && !(a == INT32_MIN && bb == -1)) { c.lo.hi = sx32(static_cast<uint32_t>(a / bb)); c.hi.hi = sx32(static_cast<uint32_t>(a % bb)); }
                      return true; }

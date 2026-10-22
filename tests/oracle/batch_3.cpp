@@ -1,5 +1,6 @@
 // Batch 3: the core's start (src/game/core/crt0.cpp, docs/reversing/boot_sequence.md).
 //
+//   wad_decompress      0x3a0a20: the game's own copy of the loader's decompressor, on batch 1's random streams
 //   lib_atexit          0x116fd0: the exit list (the static block and a chained one, 0..31 entries; a full list needs
 //                       malloc 0x1194e8, not ported: not exercised)
 //   parse_bopt          0x13b208: BOPT= hex strings of 16 digits, digits / A-F / other characters (fewer digits leave
@@ -15,6 +16,7 @@
 #include "ovl_oracle.h"
 
 #include <game/core/crt0.h>
+#include <game/lib/wad.h>
 #include <game/loader/loader.h>
 #include <runtime/kernel/ee_hw.h>
 
@@ -33,6 +35,15 @@ void batch_3() {
     hw_reset();
     stub_unpack();
     set_baseline_current();
+
+    check("wad_decompress", 0x003a0a20, 6, Ret::Int32,
+          []() {
+              hw_reset();
+              const Stream st = make_stream(static_cast<uint32_t>(ri(10, 70000)));
+              for (size_t i = 0; i < st.bytes.size(); ++i) w8(SRC + static_cast<uint32_t>(i), st.bytes[i]);
+              return Args{{SRC, DST}, {}};
+          },
+          [](A a) { return r32(wad_decompress(a.i[0], a.i[1])); });
 
     check("lib_atexit", 0x00116fd0, N, Ret::Int32,
           []() {

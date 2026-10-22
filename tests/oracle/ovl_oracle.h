@@ -13,6 +13,7 @@
 #include <cstring>
 #include <functional>
 #include <random>
+#include <vector>
 
 namespace rac3::oracle {
 
@@ -54,6 +55,15 @@ inline void skip_check(const char* name, uint32_t orig, const char* why) {
 
 inline constexpr int N = 40;
 using A = const Args&;
+
+// A random WAD stream (batch 1's encoder: every token kind, several 8 KB blocks) and the bytes it decodes to.
+struct Stream {
+    std::vector<uint8_t> bytes;  // header included
+    std::vector<uint8_t> plain;
+};
+Stream make_stream(uint32_t plain_target);
+constexpr uint32_t SRC = 0x01c00000u;  // where the batches put a random stream (free RAM)
+constexpr uint32_t DST = 0x01d00000u;  // and its output
 
 // The batches (one file each, batch_<N>.cpp), in order.
 void batch_1();

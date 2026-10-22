@@ -6,6 +6,8 @@ add_library(rac3_game STATIC
     core/crt0.cpp
     dispatch.cpp
     lib/libkernel.cpp
+    lib/libhw.cpp
+    lib/wad.cpp
 )
 target_include_directories(rac3_game PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(rac3_game PUBLIC rac3_runtime)

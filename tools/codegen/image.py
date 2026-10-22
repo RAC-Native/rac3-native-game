@@ -81,8 +81,8 @@ def jump_in_function(entry, a, t):
 
 
 def jump_table(img, win):
-    """The targets of the jump table a `jr` reads (the idiom: sltiu bound; lui / addiu base; sll 2; addu; lw; jr), from
-    the words before it; [] when the idiom is not found."""
+    """The targets of the jump table a `jr` reads (the idioms: sltiu bound; lui / addiu base; sll 2; addu; lw; jr, or
+    sltiu bound; sll 2; lui; addu; lw imm(base); jr), from the words before it; [] when the idiom is not found."""
     bound = None
     for w in reversed(win):
         if (w >> 26) == 0xb and bound is None:  # sltiu
@@ -94,6 +94,9 @@ def jump_table(img, win):
         if op == 0xf:  # lui
             hi = (((w >> 16) & 31), (w & 0xffff) << 16)
         elif op == 9 and hi and ((w >> 21) & 31) == hi[0]:  # addiu rt,<the lui register>,imm
+            imm = (w & 0xffff) - ((w & 0x8000) << 1)
+            base = (hi[1] + imm) & 0xffffffff
+        elif op == 0x23 and hi and base is None and ((w >> 21) & 31) == hi[0]:  # (lui r; addu r,r,index;) lw rt,imm(r)
             imm = (w & 0xffff) - ((w & 0x8000) << 1)
             base = (hi[1] + imm) & 0xffffffff
     if not bound or base is None:
