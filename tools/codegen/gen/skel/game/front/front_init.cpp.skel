@@ -1,0 +1,647 @@
+// The boot module's start-up, boot_init 0x3982e0, and the closure of its callees without a port (the libraries' start,
+// the disc's reads, the C library, the IOP's modules, the memory layout, the frame buffers), declared in
+// src/game/front/front.h. Generated from the game's own code by tools/codegen (the unit front_init:
+// tools/codegen/gen/mkall/front_init.json and this skeleton), proved by the oracle. Do not edit: fix the generator, then
+// run ./setup.sh (or tools/codegen/generate_all.py --out assets/generated).
+#include <game/front/front.h>
+
+#include <game/lib/ee_regs.h>
+#include <game/lib/libc.h>
+#include <game/lib/libhw.h>
+#include <game/lib/libkernel.h>
+#include <game/lib/wad.h>
+#include <game/port_stubs.h>
+
+namespace rac3 {
+
+using namespace eer;
+
+//@decls
+
+//@gen front_12d618_tr
+
+//@gen front_12d758_tr
+
+//@gen front_12d678_tr
+
+//@gen front_12c078_tr
+
+//@gen front_124920_tr
+
+//@gen front_124970_tr
+
+//@gen front_11f870_tr
+
+//@gen front_12bee8_tr
+
+//@gen front_391648_tr
+
+//@gen front_3a0518_tr
+
+//@gen front_123080_tr
+
+//@gen front_1230d8_tr
+
+//@gen front_11f9a8_tr
+
+//@gen front_11f940_tr
+
+//@gen front_121f38_tr
+
+//@gen front_121c38_tr
+
+//@gen front_1218b8_tr
+
+//@gen front_121b70_tr
+
+//@gen front_121d70_tr
+
+//@gen front_121890_tr
+
+//@gen front_121fe8_tr
+
+//@gen front_1221b0_tr
+
+//@gen front_122258_tr
+
+//@gen front_122630_tr
+
+//@gen front_122a68_tr
+
+//@gen front_122810_tr
+
+//@gen front_127fb0_tr
+
+//@gen front_125be8_tr
+
+//@gen front_125878_tr
+
+//@gen front_1258e8_tr
+
+//@gen front_125540_tr
+
+//@gen front_1254b8_tr
+
+//@gen front_125820_tr
+
+//@gen front_125120_tr
+
+//@gen front_125110_tr
+
+//@gen front_125328_tr
+
+//@gen front_125a70_tr
+
+//@gen front_125b68_tr
+
+//@gen front_125940_tr
+
+//@gen front_1259f0_tr
+
+//@gen front_125d18_tr
+
+//@gen front_11fc78_tr
+
+//@gen front_122b68_tr
+
+//@gen front_123160_tr
+
+//@gen front_11a01c_tr
+
+//@gen front_123368_tr
+
+//@gen front_123108_tr
+
+//@gen front_122ae0_tr
+
+//@gen front_123430_tr
+
+//@gen front_122c58_tr
+
+//@gen front_123840_tr
+
+//@gen front_1236c0_tr
+
+//@gen front_128580_tr
+
+//@gen front_127f48_tr
+
+//@gen front_11bda0_tr
+
+//@gen front_11bfd8_tr
+
+//@gen front_117070_tr
+
+//@gen front_12c088_tr
+
+//@gen front_1278e0_tr
+
+//@gen front_1260f0_tr
+
+//@gen front_128bf0_tr
+
+//@gen front_129780_tr
+
+//@gen front_1299e8_tr
+
+//@gen front_129728_tr
+
+//@gen front_129890_tr
+
+//@gen front_128ac0_tr
+
+//@gen front_1296f8_tr
+
+//@gen front_129a18_tr
+
+//@gen front_1293a0_tr
+
+//@gen front_1294b8_tr
+
+//@gen front_128c90_tr
+
+//@gen front_128f28_tr
+
+//@gen front_128f90_tr
+
+//@gen front_129238_tr
+
+//@gen front_129658_tr
+
+//@gen front_129508_tr
+
+//@gen front_128ed0_tr
+
+//@gen front_127848_tr
+
+//@gen front_127750_tr
+
+//@gen front_1206a0_tr
+
+//@gen front_1216c8_tr
+
+//@gen front_120730_tr
+
+//@gen front_120908_tr
+
+//@gen front_121760_tr
+
+//@gen front_12c138_tr
+
+//@gen front_3916b8_tr
+
+//@gen front_12c570_tr
+
+//@gen front_12c638_tr
+
+//@gen front_3917c0_tr
+
+//@gen front_38cfb0_tr
+
+//@gen front_391998_tr
+
+//@gen front_12c820_tr
+
+//@gen front_3925d8_tr
+
+//@gen front_392670_tr
+
+//@gen front_12c4b0_tr
+
+//@gen front_3925b0_tr
+
+//@gen front_38cea0_tr
+
+//@gen front_12c9a0_tr
+
+//@gen front_12ccc8_tr
+
+//@gen front_3d6c70_tr
+
+//@gen front_3d6c90_tr
+
+//@gen front_3d6d30_tr
+
+//@gen front_3d7628_tr
+
+//@gen front_3d7aa0_tr
+
+//@gen front_3d72d0_tr
+
+//@gen front_3d7500_tr
+
+//@gen front_3d7ac8_tr
+
+//@gen front_3d7af0_tr
+
+//@gen front_3d7138_tr
+
+//@gen front_3d7b30_tr
+
+//@gen front_3d8038_tr
+
+//@gen front_3d6e10_tr
+
+//@gen front_3d8750_tr
+
+//@gen front_3d7f80_tr
+
+//@gen front_3d9210_tr
+
+//@gen front_3d8908_tr
+
+//@gen front_3d8be8_tr
+
+//@gen front_3d8f40_tr
+
+//@gen front_3d9350_tr
+
+//@gen front_3d9440_tr
+
+//@gen front_3d9588_tr
+
+//@gen front_387ed0_tr
+
+//@gen front_11f8d8_tr
+
+//@gen front_12d4d8_tr
+
+//@gen front_3a9310_tr
+
+//@gen front_3a92c0_tr
+
+//@gen front_11a264_tr
+
+//@gen front_3981a0_tr
+
+//@gen front_3a9378_tr
+
+//@gen front_3a9cb0_tr
+
+//@gen front_3a96b0_tr
+
+//@gen front_388320_tr
+
+//@gen front_122a10_tr
+
+//@gen front_12b138_tr
+
+//@gen front_121be8_tr
+
+//@gen front_12ad28_tr
+
+//@gen front_12ac40_tr
+
+//@gen front_12ae20_tr
+
+//@gen front_12b300_tr
+
+//@gen front_12b5e8_tr
+
+//@gen front_12b800_tr
+
+//@gen front_121b38_tr
+
+//@gen front_122188_tr
+
+//@gen front_125f70_tr
+
+//@gen front_124138_tr
+
+//@gen front_124308_tr
+
+//@gen front_11f2a0_tr
+
+//@gen front_1242b8_tr
+
+//@gen front_123b10_tr
+
+//@gen front_123ea0_tr
+
+//@gen front_12b1a8_tr
+
+//@gen front_12bd50_tr
+
+//@gen front_3982c0_tr
+
+//@gen front_1233f8_tr
+
+//@gen front_12b098_tr
+
+//@gen front_12aea8_tr
+
+//@gen front_12b000_tr
+
+//@gen front_12ba20_tr
+
+//@gen front_11f720_tr
+
+//@gen front_11f7c8_tr
+
+//@gen front_118838_tr
+
+//@gen front_1188c0_tr
+
+//@gen front_1192f8_tr
+
+//@gen front_119310_tr
+
+//@gen front_11a328_tr
+
+//@gen front_118660_tr
+
+//@gen front_11f4f0_tr
+
+//@gen front_11b0a0_tr
+
+//@gen front_11a3a8_tr
+
+//@gen front_118ca8_tr
+
+//@gen front_1189b0_tr
+
+//@gen front_11f5a8_tr
+
+//@gen front_118e18_tr
+
+//@gen front_119588_tr
+
+//@gen front_1197e0_tr
+
+//@gen front_11f5a0_tr
+
+//@gen front_119390_tr
+
+//@gen front_11e8c0_tr
+
+//@gen front_119258_tr
+
+//@gen front_118720_tr
+
+//@gen front_11cdc0_tr
+
+//@gen front_119f08_tr
+
+//@gen front_11a160_tr
+
+//@gen front_119f3c_tr
+
+//@gen front_118e78_tr
+
+//@gen front_11cd78_tr
+
+//@gen front_11b018_tr
+
+//@gen front_11b060_tr
+
+//@gen front_11a4a0_tr
+
+//@gen front_1170b8_tr
+
+//@gen front_11a3f8_tr
+
+//@gen front_11a658_tr
+
+//@gen front_11a5d8_tr
+
+//@gen front_11adb0_tr
+
+//@gen front_1295c0_tr
+
+//@gen front_11a718_tr
+
+//@gen front_11a0b0_tr
+
+//@gen front_11a4d0_tr
+
+//@gen front_11a750_tr
+
+//@gen front_11a960_tr
+
+//@gen front_11aa60_tr
+
+//@gen front_11abb8_tr
+
+//@gen front_1171c8_tr
+
+//@gen front_11ac20_tr
+
+//@gen front_1173f8_tr
+
+//@gen front_11e560_tr
+
+//@gen front_11e720_tr
+
+//@gen front_11b868_tr
+
+//@gen front_11ce78_tr
+
+//@gen front_11af48_tr
+
+//@gen front_13b818_tr
+
+//@gen front_11f5f0_tr
+
+//@gen front_11f698_tr
+
+//@gen front_13b8b0_tr
+
+//@gen front_13c908_tr
+
+//@gen front_13b620_tr
+
+//@gen front_13cdf0_tr
+
+//@gen front_13c8d0_tr
+
+//@gen front_13c578_tr
+
+//@gen front_13cd28_tr
+
+//@gen front_13ca28_tr
+
+//@gen front_13d290_tr
+
+//@gen front_11bb58_tr
+
+//@gen front_39c340_tr
+
+//@gen front_38ce78_tr
+
+//@gen front_3a9200_tr
+
+//@gen front_13d2e0_tr
+
+//@gen front_123b98_tr
+
+//@gen front_123d10_tr
+
+//@gen front_123e10_tr
+
+//@gen front_123ed8_tr
+
+//@gen front_1240e0_tr
+
+//@gen front_123c90_tr
+
+//@gen front_123c20_tr
+
+//@gen front_3980c8_tr
+
+//@gen front_3980f0_tr
+
+//@gen front_3a87b8_tr
+
+//@gen front_12e9b0_tr
+
+//@gen front_12ec28_tr
+
+//@gen front_12e9d8_tr
+
+//@gen front_12ea38_tr
+
+//@gen front_12fce8_tr
+
+//@gen front_12ee18_tr
+
+//@gen front_12ec90_tr
+
+//@gen front_12eb40_tr
+
+//@gen front_12ebb8_tr
+
+//@gen front_3a2f98_tr
+
+//@gen front_12f0b8_tr
+
+//@gen front_3a2e80_tr
+
+//@gen front_12e2e0_tr
+
+//@gen front_12da60_tr
+
+//@gen front_39e950_tr
+
+//@gen front_387620_tr
+
+//@gen front_38cec8_tr
+
+//@gen front_3cf048_tr
+
+//@gen front_387778_tr
+
+//@gen front_13c348_tr
+
+//@gen front_13b3f8_tr
+
+//@gen front_13bfe0_tr
+
+//@gen front_13c068_tr
+
+//@gen front_13c028_tr
+
+//@gen front_38d050_tr
+
+//@gen front_3a42a0_tr
+
+//@gen front_13bf30_tr
+
+//@gen front_13bf68_tr
+
+//@gen front_3a58e0_tr
+
+//@gen front_3a4390_tr
+
+//@gen front_13ca30_tr
+
+//@gen front_3a1418_tr
+
+//@gen front_12aa78_tr
+
+//@gen front_13cf40_tr
+
+//@gen front_3a15f0_tr
+
+//@gen front_3a1590_tr
+
+//@gen front_39a9a8_tr
+
+//@gen front_13a7d0_tr
+
+//@gen front_13a840_tr
+
+//@gen front_13a880_tr
+
+//@gen front_13a8e8_tr
+
+//@gen front_13cb20_tr
+
+//@gen front_3a1bf0_tr
+
+//@gen front_3a1ce8_tr
+
+//@gen front_38cdf8_tr
+
+//@gen front_3a1e00_tr
+
+//@gen front_3a1630_tr
+
+//@gen front_3a1610_tr
+
+//@gen front_3a5240_tr
+
+//@gen front_3a1890_tr
+
+//@gen front_13c2c0_tr
+
+//@gen front_3a1af8_tr
+
+//@gen front_13cc40_tr
+
+//@gen front_13c2a0_tr
+
+//@gen front_3a56a8_tr
+
+//@gen front_13c118_tr
+
+//@gen front_13cc10_tr
+
+//@gen front_38ce28_tr
+
+//@gen front_13cc70_tr
+
+//@gen front_13cca0_tr
+
+//@gen front_13c200_tr
+
+//@gen front_13ccd0_tr
+
+//@gen front_3a1fe0_tr
+
+//@gen front_3a2858_tr
+
+//@gen front_3a21f0_tr
+
+//@gen front_13ca20_tr
+
+//@gen front_3a2a10_tr
+
+//@gen front_3a29b0_tr
+
+//@gen front_3824f0_tr
+
+//@gen front_3826c8_tr
+
+//@gen front_38e140_tr
+
+//@gen front_38e478_tr
+
+//@gen front_38e410_tr
+
+//@gen front_398738_tr
+
+//@gen front_392d58_tr
+
+//@gen boot_init
+
+}  // namespace rac3

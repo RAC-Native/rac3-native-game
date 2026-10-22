@@ -1,0 +1,14 @@
+{
+ "image": "main",
+ "entries": [
+  "3982e0:boot_init"
+ ],
+ "helper_prefix": "front_",
+ "files": [
+  "src/game/front/front_init.cpp"
+ ],
+ "stubs": [
+  "38d3c0",
+  "38d488"
+ ]
+}
