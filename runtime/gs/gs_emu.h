@@ -84,6 +84,9 @@ public:
     void write_reg(uint32_t reg, uint64_t value);
     // GIF packets (path 2 / 3) of `qwc` quadwords at `p` (EE memory, host pointer).
     void gif(const uint8_t* p, uint32_t qwc);
+    // A VIF1 stream of `bytes` (its VIF codes and their data, the DMA's tags already taken off): DIRECT / DIRECTHL to the
+    // GIF, the rest to the VU1 (runtime/kernel/ee_hw.h's DMA sink hands it a transfer's stream)
+    void vif1_stream(const uint8_t* p, uint32_t bytes) { vif_stream(p, bytes, false); }
     // The VIF1 DMA chain (source chain mode, tags with VIF codes) from `tag` (EE address), up
     // to `end` (its last tag + 1) when the chain has no END.
     void vif1_chain(uint32_t tag, uint32_t end);

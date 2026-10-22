@@ -13,6 +13,7 @@
 // same for the original code, so a port and its original leave the same memory.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <unordered_map>
 
@@ -24,9 +25,9 @@ void hw_write32(uint32_t addr, uint32_t value);
 // written (for the host's display); they read 0, as the interpreter has them (CSR's waits are host code).
 uint64_t hw_read64(uint32_t addr);
 void hw_write64(uint32_t addr, uint64_t value);
-// The data a VIF1 / GIF DMA transfer carries (channel 1 or 2, the EE address of `qwc` quadwords; tte: a tag's upper
-// 64 bits for the VIF): handed to the sink the host's VIF1 / GS set (nothing set: not read).
-using DmaSink = void (*)(int channel, uint32_t addr, uint32_t qwc, bool tag);
+// The data a VIF1 / GIF DMA transfer carries (channel 1 or 2): the transfer's whole stream, in order (for VIF1 with TTE,
+// each tag's upper 64 bits, its VIF codes, before its data), handed to the sink the host's VIF1 / GS set (none: not read)
+using DmaSink = void (*)(int channel, const uint8_t* bytes, size_t n);
 void hw_set_dma_sink(DmaSink sink);
 // The last value written to a GS privileged register (0x12000000 + offset), for the host's display.
 uint64_t hw_gs_priv(uint32_t offset);

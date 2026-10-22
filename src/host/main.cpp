@@ -11,6 +11,7 @@
 //   RAC3_ALARM=<seconds>  SIGALRM then (a hang: under gdb, `bt` shows where)
 //   RAC3_DEVMENU_SHOT=<tab>  the debug menu open on that tab (a headless screenshot of it)
 #include <game/loader/loader.h>
+#include <host/gs_display.h>
 #include <platform/platform.h>
 #include <runtime/ee/ee_thread.h>
 #include <runtime/ee/ps2_fpu.h>
@@ -135,6 +136,8 @@ int main(int /*argc*/, char** /*argv*/) {
     glfwSwapInterval(headless ? 0 : 1);
     if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) { std::fprintf(stderr, "rac3-native: GL load failed\n"); return 1; }
 
+    host::gs_display_init();  // the GS replica fed by the game's DMA, drawn each frame
+
 #ifdef RAC3_DEVTOOLS
     const char* menu_shot = std::getenv("RAC3_DEVMENU_SHOT");
     devtools::dev_menu_init(window, g_debug_tools || menu_shot != nullptr);
@@ -168,6 +171,7 @@ int main(int /*argc*/, char** /*argv*/) {
         glViewport(0, 0, fb_w, fb_h);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        host::gs_display_frame(fb_w, fb_h);  // the frame the game drew
 #ifdef RAC3_DEVTOOLS
         static double last = glfwGetTime();
         const double now = glfwGetTime();

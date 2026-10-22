@@ -1,0 +1,135 @@
+#include <host/gs_display.h>
+
+#include <runtime/gs/gs_draw.h>
+#include <runtime/gs/gs_emu.h>
+#include <runtime/kernel/ee_hw.h>
+
+#include <glad/glad.h>
+
+#include <cstdio>
+#include <cstdlib>
+
+namespace rac3::host {
+
+namespace {
+
+uint32_t bits(uint64_t v, int lo, int n) { return static_cast<uint32_t>((v >> lo) & ((1ull << n) - 1)); }
+
+// the frame shown: the circuit PMODE enables (2 before 1, as the game's libgraph sets them), its frame buffer and size
+struct Display {
+    uint32_t fbp = 0, fbw = 0;
+    int w = 640, h = 448;
+};
+Display display() {
+    const uint64_t pmode = hw_gs_priv(0x0000);
+    const bool en2 = (pmode & 2) != 0;
+    const uint64_t dispfb = hw_gs_priv(en2 ? 0x0090 : 0x0070), disp = hw_gs_priv(en2 ? 0x00a0 : 0x0080);
+    Display d;
+    d.fbp = bits(dispfb, 0, 9);
+    d.fbw = bits(dispfb, 9, 6);
+    const uint32_t magh = bits(disp, 23, 4) + 1, dw = bits(disp, 32, 12) + 1, dh = bits(disp, 44, 11) + 1;
+    if (disp != 0) {
+        d.w = static_cast<int>(dw / magh);
+        d.h = static_cast<int>(dh);
+    }
+    return d;
+}
+
+// the frame's picture an IMAGE transfer put back (a type-7 primitive): a full-frame textured quad
+GLuint g_pic_prog = 0, g_pic_tex = 0, g_pic_vao = 0;
+void picture(const gs::TexImage& img, const gs::Viewport& vp) {
+    if (g_pic_prog == 0) {
+        const char* vs = "#version 330 core\nout vec2 uv;\nvoid main(){vec2 p=vec2((gl_VertexID&1)*2-1,(gl_VertexID>>1)*2-1);"
+                         "uv=vec2(p.x*0.5+0.5,0.5-p.y*0.5);gl_Position=vec4(p,0,1);}";
+        const char* fs = "#version 330 core\nin vec2 uv;\nuniform sampler2D t;\nuniform vec2 s;\nout vec4 c;\n"
+                         "void main(){c=vec4(texture(t,uv*s).rgb,1.0);}";
+        auto sh = [](GLenum k, const char* src) {
+            const GLuint o = glCreateShader(k);
+            glShaderSource(o, 1, &src, nullptr);
+            glCompileShader(o);
+            return o;
+        };
+        g_pic_prog = glCreateProgram();
+        glAttachShader(g_pic_prog, sh(GL_VERTEX_SHADER, vs));
+        glAttachShader(g_pic_prog, sh(GL_FRAGMENT_SHADER, fs));
+        glLinkProgram(g_pic_prog);
+        glGenTextures(1, &g_pic_tex);
+        glGenVertexArrays(1, &g_pic_vao);
+    }
+    const Display d = display();
+    glBindTexture(GL_TEXTURE_2D, g_pic_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, img.w, img.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.px.data());
+    glViewport(vp.x, vp.y, vp.w, vp.h);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(g_pic_prog);
+    glUniform1i(glGetUniformLocation(g_pic_prog, "t"), 0);
+    glUniform2f(glGetUniformLocation(g_pic_prog, "s"), static_cast<float>(d.w) / static_cast<float>(img.w),
+                static_cast<float>(d.h) / static_cast<float>(img.h));
+    glActiveTexture(GL_TEXTURE0);
+    glBindVertexArray(g_pic_vao);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glBindVertexArray(0);
+}
+
+void sink(int channel, const uint8_t* bytes, size_t n) {
+    gs::Gs& gs = gs::gs_global();
+    static const bool trace = std::getenv("RAC3_GS_DISPLAY") != nullptr;
+    if (trace) std::fprintf(stderr, "[gs] DMA ch%d: %zu bytes\n", channel, n);
+    if (channel == 1) gs.vif1_stream(bytes, static_cast<uint32_t>(n));
+    else if (channel == 2) gs.gif(bytes, static_cast<uint32_t>(n / 16));
+}
+
+}  // namespace
+
+void gs_display_init() {
+    gs::draw_init();
+    hw_set_dma_sink(sink);
+}
+
+void gs_display_frame(int win_w, int win_h) {
+    gs::Gs& gs = gs::gs_global();
+    const Display d = display();
+    static const bool trace = std::getenv("RAC3_GS_DISPLAY") != nullptr;  // testing: the display's registers
+    if (trace) {
+        std::fprintf(stderr, "[gs] display fbp %u fbw %u %dx%d, %zu primitives\n", d.fbp, d.fbw, d.w, d.h, gs.primitives().size());
+        static int shown = 0;
+        if (shown++ == 100)
+            for (const gs::Primitive& p : gs.primitives())
+                std::fprintf(stderr, "  prim %d v%zu (%.0f,%.0f)-(%.0f,%.0f) rgba %d %d %d %d tex %s frame %llx alpha %llx test %llx\n", p.type, p.v.size(),
+                             p.v.empty() ? 0.f : p.v[0].x, p.v.empty() ? 0.f : p.v[0].y, p.v.size() < 2 ? 0.f : p.v[1].x, p.v.size() < 2 ? 0.f : p.v[1].y,
+                             p.v.empty() ? 0 : p.v[0].r, p.v.empty() ? 0 : p.v[0].g, p.v.empty() ? 0 : p.v[0].b, p.v.empty() ? 0 : p.v[0].a,
+                             p.tex ? "yes" : "no", static_cast<unsigned long long>(p.st.frame), static_cast<unsigned long long>(p.st.alpha),
+                             static_cast<unsigned long long>(p.st.test));
+        if (shown == 101)
+            for (const gs::Primitive& p : gs.primitives())
+                if (p.tex) {
+                    uint64_t sum = 0;
+                    for (uint32_t px : p.tex->px) sum += (px & 0xff) + ((px >> 8) & 0xff) + ((px >> 16) & 0xff);
+                    std::fprintf(stderr, "  tex0 %llx tfx %u %dx%d mean %.1f\n", static_cast<unsigned long long>(p.st.tex0),
+                                 static_cast<unsigned>((p.st.tex0 >> 35) & 3), p.tex->w, p.tex->h,
+                                 static_cast<double>(sum) / (3.0 * static_cast<double>(p.tex->px.size() + 1)));
+                    break;
+                }
+    }
+    // the frame's 4:3 area in the window
+    int vw = win_w, vh = win_h;
+    if (vw * 3 > vh * 4) vw = vh * 4 / 3;
+    else vh = vw * 3 / 4;
+    gs::Viewport vp;
+    vp.x = (win_w - vw) / 2;
+    vp.y = (win_h - vh) / 2;
+    vp.w = vw;
+    vp.h = vh;
+    vp.screen_fbp = static_cast<int>(d.fbp);
+    vp.screen_picture = picture;
+    gs::draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
+    gs.reset_frame();
+    gs.set_screen_area(d.fbp * 32, d.fbw, static_cast<uint32_t>(d.h));  // (an IMAGE transfer into it: the next frame's picture)
+}
+
+}  // namespace rac3::host

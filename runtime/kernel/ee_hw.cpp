@@ -5,6 +5,8 @@
 #include <runtime/vu/vu0.h>
 
 #include <algorithm>
+#include <cstring>
+#include <vector>
 
 #include <cstdio>
 #include <cstring>
@@ -28,9 +30,26 @@ void dma_chain(int ch, uint32_t base) {
     uint32_t chcr = reg(base);
     const uint32_t mode = (chcr >> 2) & 3;
     const bool tte = (chcr & 0x40u) != 0, tie = (chcr & 0x80u) != 0;
-    auto data = [&](uint32_t addr, uint32_t qwc) {
-        if (qwc != 0 && g_sink != nullptr && ch != 0) g_sink(ch, addr & 0x7ffffff0u, qwc, false);
+    std::vector<uint8_t> stream;  // the transfer's data, in order, for the sink
+    auto copy = [&](uint32_t addr, uint32_t bytes) {
+        if (g_sink == nullptr || ch == 0) return;
+        const size_t at = stream.size();
+        stream.resize(at + bytes);
+        for (uint32_t k = 0; k < bytes; k += 4) {
+            const uint32_t w = ee_read<uint32_t>((addr + k) & 0x01fffffcu);
+            std::memcpy(stream.data() + at + k, &w, 4);
+        }
     };
+    auto data = [&](uint32_t addr, uint32_t qwc) {
+        if (qwc != 0) copy(addr & 0x7ffffff0u, qwc * 16);
+    };
+    struct Flush {  // (the stream handed on as the transfer stops, whatever path it stops by)
+        std::vector<uint8_t>& s;
+        int ch;
+        ~Flush() {
+            if (g_sink != nullptr && !s.empty()) g_sink(ch, s.data(), s.size());
+        }
+    } flush{stream, ch};
     if (mode == 0) {  // normal: QWC quadwords from MADR
         data(reg(base + 0x10), reg(base + 0x20) & 0xffffu);
         g_regs[base + 0x10] = reg(base + 0x10) + 16 * (reg(base + 0x20) & 0xffffu);
@@ -54,7 +73,10 @@ void dma_chain(int ch, uint32_t base) {
         const uint32_t qwc = static_cast<uint32_t>(tag & 0xffff), id = static_cast<uint32_t>(tag >> 28) & 7;
         const bool irq = (tag >> 31) & 1;
         const uint32_t addr = static_cast<uint32_t>(tag >> 32) & 0x7ffffff0u;
-        if (tte && g_sink != nullptr && ch != 0) g_sink(ch, tadr + 8, 0, true);
+        if (tte && ch == 1) {  // the tag's quadword: its lower half as VIF NOPs, its upper half the VIF codes (the data stays aligned)
+            stream.resize(stream.size() + 8, 0);
+            copy(tadr + 8, 8);
+        }
         chcr = (chcr & 0xffffu) | (static_cast<uint32_t>(tag) & 0xffff0000u);  // the TAG field: the tag's upper half
         bool end = false;
         uint32_t next = tadr + 16;
