@@ -1,0 +1,2 @@
+// sceSifCallRpc 0x122810: its ninth argument (the end function's argument) is on the caller's stack, at sp + 0
+0x00122810: set32(v0, static_cast<uint32_t>(lib_sif_call_rpc(a0.w(), a1.w(), a2.w(), a3.w(), t0.w(), t1.w(), t2.w(), t3.w(), lw_(sp.w()))));

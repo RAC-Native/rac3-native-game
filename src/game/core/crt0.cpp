@@ -12,9 +12,6 @@
 namespace rac3 {
 
 namespace {
-// orig: 0x00124b90 — the libraries' start-up (_InitSys_hyp: eight library initialisers, then 0x125f38): not ported yet
-void lib_init_sys() { TODO_PORT(0x00124b90, "_InitSys_hyp"); }
-
 [[maybe_unused]] const bool registered = [] {
     dispatch_register(0x0012a940u, lib_init);
     dispatch_register(0x0012a948u, lib_fini);

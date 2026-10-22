@@ -475,6 +475,8 @@ def main():
         out.append(f'    set32(gp, {lit(gp)});  // the image\'s $gp (crt0)')
     if frame:
         out.append(f'    set32(sp, ee_stack_alloc({frame}) + {frame});  // the frame of the prologue\'s addiu sp,sp,-{frame}')
+    else:  # (no frame: sp is the caller's, which reads the arguments past the eighth from it)
+        out.append('    set32(sp, ee_stack_ptr());  // the caller\'s sp')
 
     def ret_stmt():
         r = f'ee_stack_free({frame}); ' if frame else ''

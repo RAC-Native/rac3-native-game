@@ -2,8 +2,10 @@
 
 #include <runtime/kernel/disc.h>
 #include <runtime/kernel/ee_memory.h>
+#include <runtime/sif/sif_rpc.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <set>
 
@@ -143,15 +145,19 @@ int32_t kernel_syscall(int32_t n, uint32_t a0, uint32_t a1, uint32_t a2, uint32_
     }
     case 32: {  // CreateThread(param): recorded, never run by the kernel here
         KernelState::Thread t;
-        t.attr = ee_read<uint32_t>(a0 + 4);
-        t.entry = ee_read<uint32_t>(a0 + 8);
-        t.stack = ee_read<uint32_t>(a0 + 0xc);
-        t.stack_size = ee_read<uint32_t>(a0 + 0x10);
-        t.gp = ee_read<uint32_t>(a0 + 0x14);
-        t.priority = ee_read<int32_t>(a0 + 0x18);
-        t.option = ee_read<uint32_t>(a0 + 0x1c);
+        // the thread's parameters: status, entry, stack, stack size, gp, initial priority, current priority, attr, option
+        t.entry = ee_read<uint32_t>(a0 + 4);
+        t.stack = ee_read<uint32_t>(a0 + 8);
+        t.stack_size = ee_read<uint32_t>(a0 + 0xc);
+        t.gp = ee_read<uint32_t>(a0 + 0x10);
+        t.priority = ee_read<int32_t>(a0 + 0x14);
+        t.attr = ee_read<uint32_t>(a0 + 0x1c);
+        t.option = ee_read<uint32_t>(a0 + 0x20);
         t.live = true;
         g_k.threads.push_back(t);
+        if (std::getenv("RAC3_KERNEL_LOG") != nullptr)
+            std::fprintf(stderr, "[kernel] CreateThread %zu: entry 0x%08x stack 0x%08x size 0x%x gp 0x%08x priority %d\n",
+                         g_k.threads.size() + 1, t.entry, t.stack, t.stack_size, t.gp, t.priority);
         return static_cast<int32_t>(g_k.threads.size() + 1);
     }
     case 33: case 36: case 37: case -38:  // DeleteThread, ExitDeleteThread, TerminateThread
@@ -180,8 +186,12 @@ int32_t kernel_syscall(int32_t n, uint32_t a0, uint32_t a1, uint32_t a2, uint32_
         return static_cast<int32_t>(kernel_setup_heap(a0, a1));
     case 62:  // EndOfHeap
         return static_cast<int32_t>(g_k.heap_start + g_k.heap_size);
-    case 64:  // CreateSema(param)
-        return create_sema(a0);
+    case 64: {  // CreateSema(param)
+        const int32_t id = create_sema(a0);
+        if (std::getenv("RAC3_KERNEL_LOG") != nullptr)
+            std::fprintf(stderr, "[kernel] CreateSema %d: count %d max %d\n", id, g_k.semas.back().count, g_k.semas.back().max);
+        return id;
+    }
     case 65:  // DeleteSema
         if (auto* s = sema(a0)) {
             s->live = false;
@@ -238,7 +248,23 @@ int32_t kernel_syscall(int32_t n, uint32_t a0, uint32_t a1, uint32_t a2, uint32_
         g_k.sif_regs[a0] = a1;
         return 0;
     case 122:  // SifGetReg(reg)
+        // SMFLAG, the IOP's: booted, its SIF and its command layer up, as the IOP sets them at its start. The EE clears bits
+        // there before an IOP reboot (sceSifRebootIop 0x124308) and waits for the IOP to set them again (sceSifSyncIop
+        // 0x1242b8): the host's IOP reboots at once, so they read set
+        if (a0 == 4) return 0x00070000;
+        // SIF_SYSREG_RPCINIT: the RPC layer's handshake with the IOP (sceSifInitRpc 0x121fe8 sends command 0x80000002
+        // and waits for the IOP's answer when it reads 0) taken as done: the host's IOP has no command layer to answer it.
+        // *Hypothesis*: the EE's state after a real handshake differs only in what the answer's handler writes; to check
+        // on a PCSX2 dump.
+        // (also after an IOP reboot, which clears it: the host's IOP's RPC layer is up at once)
+        if (a0 == 0x80000002u) return 1;
         return static_cast<int32_t>(g_k.sif_regs.count(a0) != 0 ? g_k.sif_regs[a0] : 0u);
+    case 119: case -119:  // SifSetDma(transfers, count): into the host's IOP RAM, at once
+        return static_cast<int32_t>(sif_set_dma(a0, static_cast<int32_t>(a1)));
+    case 118: case -118:  // SifDmaStat: complete
+        return -1;
+    case 120: case -120:  // SifSetDChain: the EE's SIF0 receive channel set up; the host's IOP answers through host code
+        return 0;
     case 127:  // GetMemorySize
         return 0x02000000;
     default:

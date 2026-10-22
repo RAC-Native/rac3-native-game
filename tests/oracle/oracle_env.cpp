@@ -1,8 +1,11 @@
 #include "oracle_env.h"
 
+#include <game/lib/libhw.h>
 #include <game/lib/libkernel.h>
 #include <runtime/kernel/ee_hw.h>
 #include <runtime/kernel/ee_kernel.h>
+#include <runtime/iop/iop_modules.h>
+#include <runtime/sif/sif_rpc.h>
 
 #include <runtime/kernel/disc.h>
 
@@ -53,6 +56,21 @@ OrigResult call_original(uint32_t addr, const std::vector<uint32_t>& args, const
             const int32_t sc = kw[k].syscall;
             ee.set_hook(kw[k].addr, [sc](EeCpu& c) { c.set32(2, kernel_syscall(sc, c.r32(4), c.r32(5), c.r32(6), c.r32(7), c.r32(8))); });
         }
+        // the SIF calls that talk to the IOP: the host's IOP, as the port's (src/game/lib/libsif.h); sceSifCallRpc's ninth
+        // argument is at the caller's sp
+        ee.set_hook(0x00122630u, [](EeCpu& c) { c.set32(2, sif_bind_rpc(c.r32(4), c.r32(5), c.r32(6))); });
+        ee.set_hook(0x00122810u, [](EeCpu& c) {
+            c.set32(2, sif_call_rpc(c.r32(4), c.r32(5), c.r32(6), c.r32(7), c.r32(8), c.r32(9), c.r32(10), c.r32(11),
+                                    ee_read<uint32_t>(c.r32(29))));
+        });
+        ee.set_hook(0x00122a10u, [](EeCpu& c) { c.set32(2, sif_check_stat_rpc(c.r32(4))); });
+        // the libraries' hardware routines: the same host code as the port's (src/game/lib/libhw.h)
+        ee.set_hook(0x0012a950u, [](EeCpu&) { lib_reset_paths_hyp(); });
+        ee.set_hook(0x0012a9f0u, [](EeCpu& c) { c.set32(2, lib_sync_paths_hyp()); });
+        ee.set_hook(0x00125090u, [](EeCpu& c) { lib_kernel_store_hyp(c.r32(4), c.r32(5)); });
+        ee.set_hook(0x00124a80u, [](EeCpu&) { lib_kernel_patches_hyp(); });
+        ee.set_hook(0x0038ce78u, [](EeCpu& c) { lib_delay_hyp(static_cast<int32_t>(c.r32(4))); });
+        ee.set_hook(0x0011fc78u, [](EeCpu& c) { c.set32(2, lib_delay_thread_hyp(c.r32(4))); });
         if (const char* t = std::getenv("ORACLE_MEMTRACE")) {  // pc:reg:nwords,... (reg a number: 4 = a0): the words at *reg printed when the pc is reached
             for (const char* p = t; *p != 0;) {
                 char* e;
@@ -111,7 +129,16 @@ OrigResult call_original(uint32_t addr, const std::vector<uint32_t>& args, const
     if (g_pre_call) g_pre_call(ee);
     if (const char* w = std::getenv("ORACLE_WATCH")) ee.set_watch(static_cast<uint32_t>(std::strtoul(w, nullptr, 0)));  // who writes this word
     static const uint64_t max_steps = std::getenv("ORACLE_MAXSTEPS") != nullptr ? std::strtoull(std::getenv("ORACLE_MAXSTEPS"), nullptr, 0) : 2'000'000'000;
+    // an RPC's end function, while the original runs: the original's own, in the interpreter (its state put back after)
+    const SifEndRunner port_runner = sif_end_runner();
+    sif_set_end_runner([](uint32_t fn, uint32_t arg) {
+        const EeCpu saved = ee.cpu();
+        ee.cpu().set32(29, static_cast<int32_t>(saved.r32(29) - 0x100));
+        ee.call(fn, {arg}, GP, 100'000'000);
+        ee.cpu() = saved;
+    });
     r.ok = ee.call(addr, {}, GP, max_steps);
+    sif_set_end_runner(port_runner);
     r.error = ee.error();
     if (!r.ok && std::getenv("ORACLE_STACK") != nullptr) {  // where the original was when it failed
         std::printf("  call stack:");
@@ -211,9 +238,13 @@ bool check_fn(const char* name, uint32_t orig, int iters, Ret ret, const std::fu
         // the host's kernel and hardware registers as the case starts: both sides start from them
         const auto kernel_before = kernel_state_save();
         const auto hw_before = hw_state_save();
+        const auto sif_before = sif_rpc_state_save();
+        const auto iop_before = iop_state_save();
         const OrigResult o = call_original(orig, args.i, args.f);
         kernel_state_restore(kernel_before);
         hw_state_restore(hw_before);
+        sif_rpc_state_restore(sif_before);
+        iop_state_restore(iop_before);
         if (!o.ok) {
             std::printf("  [%s] interpreter: %s (case %d, a0..a3 %08x %08x %08x %08x)\n", name, o.error.c_str(), it,
                         args.i.size() > 0 ? args.i[0] : 0u, args.i.size() > 1 ? args.i[1] : 0u, args.i.size() > 2 ? args.i[2] : 0u, args.i.size() > 3 ? args.i[3] : 0u);

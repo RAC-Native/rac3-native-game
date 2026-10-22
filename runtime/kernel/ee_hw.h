@@ -14,6 +14,12 @@ namespace rac3 {
 
 uint32_t hw_read32(uint32_t addr);
 void hw_write32(uint32_t addr, uint32_t value);
+// 64-bit accesses (ld / sd): the GS's privileged registers (0x12000000..0x12001fff) are 64 bits wide. They keep what was
+// written (for the host's display); they read 0, as the interpreter has them (CSR's waits are host code).
+uint64_t hw_read64(uint32_t addr);
+void hw_write64(uint32_t addr, uint64_t value);
+// The last value written to a GS privileged register (0x12000000 + offset), for the host's display.
+uint64_t hw_gs_priv(uint32_t offset);
 // Forgets every register written (a new run: the oracle's cases, a new boot).
 void hw_reset();
 // The registers as a whole (the oracle puts them back before each run of a case).

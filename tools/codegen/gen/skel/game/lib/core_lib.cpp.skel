@@ -1,0 +1,34 @@
+// The core's library functions several units call (src/game/lib/libcore.h), and the closure of their callees without a
+// port. Generated from the game's own code by tools/codegen (the unit core_lib: tools/codegen/gen/mkall/core_lib.json
+// and this skeleton), proved by the oracle. Do not edit: fix the generator, then run ./setup.sh (or
+// tools/codegen/generate_all.py --out assets/generated).
+#include <game/lib/libcore.h>
+
+#include <game/lib/ee_regs.h>
+#include <game/lib/libhw.h>
+#include <game/lib/libkernel.h>
+#include <game/port_stubs.h>
+
+namespace rac3 {
+
+using namespace eer;
+
+//@decls
+
+//@gen libc_memset
+
+//@gen lib_dcache_line_hyp
+
+//@gen lib_di_hyp
+
+//@gen lib_ei_hyp
+
+//@gen lib_alarm_timer_mode_hyp
+
+//@gen lib_alarm_timer_compare_hyp
+
+//@gen lib_alarm_reschedule_hyp
+
+//@gen lib_alarm_clock_hyp
+
+}  // namespace rac3

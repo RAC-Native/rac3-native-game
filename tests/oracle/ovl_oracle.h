@@ -69,6 +69,7 @@ constexpr uint32_t DST = 0x01d00000u;  // and its output
 void batch_1();
 void batch_2();
 void batch_3();
+void batch_4();
 
 }  // namespace rac3::oracle
 

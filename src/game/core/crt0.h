@@ -19,6 +19,9 @@ int32_t lib_atexit(uint32_t fn);
 void lib_main_init();
 // orig: 0x00126020 — the global constructors of the list at 0x1d48c8, last to first
 void lib_do_global_ctors();
+// orig: 0x00124b90 — _InitSys_hyp: the libraries' start-up (eight initialisers, then 0x125f38): the kernel's patches,
+// the alarms, the threads and semaphores of libkernel and libcdvd (0x11fae8 creates a thread)
+void lib_init_sys();
 // orig: 0x0012a940 — _init (empty)
 void lib_init();
 // orig: 0x0012a948 — _fini (empty; atexit'ed by the crt0)

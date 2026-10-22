@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# usage: gen_mkall.py list | gen <unit> [--out ROOT] [--no-insn-comments] [--tmp DIR]
+# usage: gen_mkall.py list | gen <unit> [--out ROOT] [--no-insn-comments] [--tmp DIR] | sync-skel <unit>
 #
 # The whole-function transliterations of tools/codegen/mkall.py + mips2cpp.py, generated from the player's game image
 # (tools/codegen/image.py) and the unit's committed, hand-written inputs (nothing is read from the generated files):
@@ -104,6 +104,23 @@ def main():
         print('\n'.join(units()))
         return
     opt = lambda k, dflt=None: a[a.index(k) + 1] if k in a else dflt
+    if a[0] == 'sync-skel':  # a one-file unit's skeleton: its //@gen lines rewritten to the run's functions, in order
+        tmp = opt('--tmp') or tempfile.mkdtemp(prefix='gen_mkall_')
+        d = load(a[1])
+        if len(d['files']) != 1:
+            sys.exit('sync-skel: %s writes %d files: place its functions by hand' % (a[1], len(d['files'])))
+        fns, _hdecls, _reg = run(a[1], tmp)
+        path = skel_path(d['files'][0])
+        lines = open(path).read().split('\n')
+        gen_at = [i for i, l in enumerate(lines) if l.startswith(MARK)]
+        head = lines[:gen_at[0]] if gen_at else lines[:-1]
+        tail = lines[gen_at[-1] + 1:] if gen_at else lines[-1:]
+        body = []
+        for nm in fns:
+            body += [MARK + nm, '']
+        open(path, 'w').write('\n'.join(head + body[:-1] + tail))
+        print('%s: %d functions' % (path, len(fns)))
+        return
     if a[0] == 'gen':
         tmp = opt('--tmp') or tempfile.mkdtemp(prefix='gen_mkall_')
         os.makedirs(tmp, exist_ok=True)

@@ -19,6 +19,18 @@ int32_t lib_sync_paths_hyp();
 // 0xb0001000.. through it, 0x125100 / 0x125110 / 0x125120).
 void lib_kernel_store_hyp(uint32_t addr, uint32_t value);
 
+// orig: 0x00124a80 — libkernel's patches of the PS2's kernel (_InitSys 0x124b90's second step): finds code in kernel
+// memory (syscall 131 over 0x80000000..0x80080000, the patterns at 0x124a28 / 0x1249f0) and rewrites it. The host's
+// kernel has nothing to patch: nothing done.
+void lib_kernel_patches_hyp();
+
+// orig: 0x0038ce78 — a delay: a busy loop of n / 2 passes. The time the EE lets pass: the host's IOP moves on (its work in
+// flight done, runtime/iop/iop_modules.h)
+void lib_delay_hyp(int32_t n);
+// orig: 0x0011fc78 — DelayThread_hyp(microseconds): the thread sleeps on an alarm (with interrupts off it returns
+// 0x80008008 at once, as the host's kernel has them). The IOP's time moves on.
+int32_t lib_delay_thread_hyp(uint32_t usec);
+
 }  // namespace rac3
 
 #endif

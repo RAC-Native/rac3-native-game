@@ -57,6 +57,9 @@ add_library(rac3_runtime STATIC
     runtime/kernel/disc.cpp
     runtime/kernel/ee_hw.cpp
     runtime/kernel/ee_kernel.cpp
+    runtime/sif/sif_rpc.cpp
+    runtime/iop/iop_ram.cpp
+    runtime/iop/iop_modules.cpp
     runtime/ee/ee_interpreter.cpp
     runtime/ee/ee_thread.cpp
     runtime/ee/ee_timer.cpp

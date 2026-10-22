@@ -1,0 +1,49 @@
+// The libraries' start-up, _InitSys_hyp 0x124b90 (called by the crt0), and the closure of its callees without a port,
+// declared in src/game/core/crt0.h. Generated from the game's own code by tools/codegen (the unit core_init:
+// tools/codegen/gen/mkall/core_init.json and this skeleton), proved by the oracle. Do not edit: fix the generator, then
+// run ./setup.sh (or tools/codegen/generate_all.py --out assets/generated).
+#include <game/core/crt0.h>
+
+#include <game/lib/ee_regs.h>
+#include <game/lib/libc.h>
+#include <game/lib/libcore.h>
+#include <game/lib/libhw.h>
+#include <game/lib/libkernel.h>
+#include <game/lib/libsif.h>
+#include <game/port_stubs.h>
+
+namespace rac3 {
+
+using namespace eer;
+
+//@decls
+
+//@gen core_124988_tr
+
+//@gen core_124fb8_tr
+
+//@gen core_125c68_tr
+
+//@gen core_125100_tr
+
+//@gen core_125130_tr
+
+//@gen core_125290_tr
+
+//@gen core_11f860_tr
+
+//@gen core_11fd40_tr
+
+//@gen core_11fae8_tr
+
+//@gen core_124c50_tr
+
+//@gen core_124cb8_tr
+
+//@gen core_124488_tr
+
+//@gen core_125f38_tr
+
+//@gen lib_init_sys
+
+}  // namespace rac3

@@ -7,6 +7,7 @@
 #ifndef RAC3_GAME_LIB_EE_REGS_H
 #define RAC3_GAME_LIB_EE_REGS_H
 
+#include <game/common.h>
 #include <runtime/ee/ps2_fpu.h>
 #include <runtime/kernel/ee_hw.h>
 #include <runtime/kernel/ee_memory.h>
@@ -40,20 +41,26 @@ struct TrRet {
 inline float u2f(uint32_t u) { float f; std::memcpy(&f, &u, 4); return f; }
 inline uint32_t f2u(float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; }
 
-// orig: (helper) loads / stores on EE memory; a hardware register's address (0x1000xxxx, or its kseg1 0xb000xxxx) goes to
-// runtime/kernel/ee_hw.h, as the interpreter's does
-inline bool is_hw(uint32_t a) { return (a >> 16) == 0x1000u || (a >> 16) == 0xb000u; }
+// orig: (helper) loads / stores on EE memory; a hardware register's address (the EE's 0x1000xxxx, the GS's privileged
+// 0x1200xxxx, or their kseg1 0xb000xxxx / 0xb200xxxx) goes to runtime/kernel/ee_hw.h, as the interpreter's does
+inline bool is_hw(uint32_t a) {
+    const uint32_t p = (a & 0x1fffffffu) >> 16;
+    return ((a >> 29) == 0 || (a >> 29) == 5) && (p == 0x1000u || p == 0x1200u);
+}
 inline uint32_t lw_(uint32_t a) { return is_hw(a) ? hw_read32(a) : ee_read<uint32_t>(a); }
 inline uint32_t lbu_(uint32_t a) { return ee_read<uint8_t>(a); }
 inline uint32_t lhu_(uint32_t a) { return ee_read<uint16_t>(a); }
-inline uint64_t ld_(uint32_t a) { return ee_read<uint64_t>(a); }
+inline uint64_t ld_(uint32_t a) { return is_hw(a) ? hw_read64(a) : ee_read<uint64_t>(a); }
 inline void sw_(uint32_t a, uint32_t v) {
     if (is_hw(a)) hw_write32(a, v);
     else ee_write<uint32_t>(a, v);
 }
 inline void sh_(uint32_t a, uint32_t v) { ee_write<uint16_t>(a, static_cast<uint16_t>(v)); }
 inline void sb_(uint32_t a, uint32_t v) { ee_write<uint8_t>(a, static_cast<uint8_t>(v)); }
-inline void sd_(uint32_t a, uint64_t v) { ee_write<uint64_t>(a, v); }
+inline void sd_(uint32_t a, uint64_t v) {
+    if (is_hw(a)) hw_write64(a, v);
+    else ee_write<uint64_t>(a, v);
+}
 // orig: (helper) LQ / SQ: the address's low 4 bits are ignored
 inline Q128 lq(uint32_t a) {
     Q128 r;
@@ -342,23 +349,8 @@ inline float cvt_w(float f) {
     return u2f(static_cast<uint32_t>(static_cast<int32_t>(f)));
 }
 
-// orig: (helper) a generated function's stack frame (its prologue's addiu sp,sp,-N), in EE memory so that the addresses it
-// hands to its callees are EE addresses: taken from the top of EE RAM, below the original's stack top (32 MB less
-// 0x1000), freed in reverse order, its bytes cleared (no leftovers for an uninitialised read)
-inline uint32_t& ee_stack_ptr() {
-    static uint32_t sp = 0x02000000u - 0x1000u;
-    return sp;
-}
-inline uint32_t ee_stack_alloc(uint32_t n) { return ee_stack_ptr() -= (n + 15u) & ~15u; }
-inline void ee_stack_free(uint32_t n) {
-    const uint32_t m = (n + 15u) & ~15u;
-    for (uint32_t i = 0; i < m;) {  // (a page's part at a time through one write pointer)
-        const uint32_t a = ee_stack_ptr() + i, k = std::min(m - i, 0x1000u - (a & 0xfffu));
-        std::memset(ee_ram_ptr_write(a, k), 0, k);
-        i += k;
-    }
-    ee_stack_ptr() += m;
-}
+// (a generated function's stack frame, its prologue's addiu sp,sp,-N, is a block of the EE stack src/game/common.h keeps:
+// ee_stack_alloc / ee_stack_free, the same stack the hand-written ports use)
 
 }  // namespace rac3::eer
 

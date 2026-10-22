@@ -186,7 +186,7 @@ void EeInterpreter::hw_write(uint32_t addr, uint32_t value) {
     // sceDmaSend-like 0x1221b0 spins on CHCR.STR before each kick; with STR left set, every send after the first one
     // of the process (0x200f40 without a packet: hero_lost's screen fade) spun 0x1000000 times, until the instruction
     // budget (or its timeout's printf), and the check stopped at that case.
-    if (addr == 0x1000a000u && (value & 0x100u)) hwregs_[addr] = value & ~0x100u;
+    if ((value & 0x100u) && (addr == 0x10009000u || addr == 0x1000a000u || addr == 0x1000b000u || addr == 0x1000b400u || addr == 0x1000c000u || addr == 0x1000c400u || addr == 0x1000c800u)) hwregs_[addr] = value & ~0x100u;
 }
 
 void EeInterpreter::dma_spr(int ch) {

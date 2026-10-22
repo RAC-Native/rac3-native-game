@@ -23,6 +23,7 @@ taken here start at 14.
 | 12 | The game's frame on a coroutine (`runtime/ee/ee_thread.cpp`) | accepted |
 | 13 | The IOP's sound runs twice | proposed in rac1; decided here when the sound is reached |
 | 14 | [Several discs: one code disc, other discs as data](#14-several-discs-one-code-disc-other-discs-as-data) | accepted (the hooks only) |
+| 15 | [The IOP's time: work in flight, done when the EE lets time pass](#15-the-iops-time-work-in-flight-done-when-the-ee-lets-time-pass) | accepted |
 
 What the first months of rac1 taught, and why the order here is different:
 
@@ -59,3 +60,20 @@ not built.
 its language and finds its text and dialogue per language (`docs/reversing/languages.md`), and of
 what differs between the builds' data (dialogue lengths against the cutscenes' timing, the fonts'
 glyphs, the language value in the saves).
+
+## 15. The IOP's time: work in flight, done when the EE lets time pass
+
+**Problem.** The IOP is not emulated: its modules are host servers that answer the EE's SIF calls (as in rac1). In
+rac1 every answer was immediate. In RAC3 the boot reads the disc through the sound driver (989snd's command 0x38): the
+EE asks for the read, marks it in flight, and later finds it done in a status block the IOP writes, which runs a
+callback. Done at once, inside the call that asked for it, the read finished before the EE had marked it in flight:
+the callback saw nothing to finish, and the boot waited forever. On the PS2 the IOP takes its time.
+
+**Decision.** What the EE asks of the IOP that takes time on the PS2 is queued (`runtime/iop/iop_modules.h`), and done
+when the IOP's time moves on, which is when the EE lets time pass: its delay loops (0x38ce78) and DelayThread
+(0x11fc78), host code in `src/game/lib/libhw.h`, and later the vsyncs. Never inside the call that asked for it. The
+oracle runs the same host code on both sides, so the original and the port see the same answers at the same points.
+
+**Consequence.** The order the EE sees is the PS2's (asked, in flight, done), and it stays deterministic: the IOP's
+time is a function of the EE's own waits, not of the host's clock. A wait the game does without one of those points
+would wait forever; each one found is added to the list of points where the IOP's time moves on.

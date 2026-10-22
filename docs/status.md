@@ -7,11 +7,15 @@ the boot ELF's loader, which unpacks the game.
   R5900 and VU interpreters, the GS replica for the 2D) is carried over from rac1-native-game and builds.
 - The setup checks the disc (North American `SCUS-97353` or European `SCES-52456`), links it, extracts
   the boot ELF and builds the game. Other discs can be listed as data discs ([Decisions](decisions.md#14-several-discs-one-code-disc-other-discs-as-data)).
-- `rac3-native` loads the boot ELF into EE memory and runs it on the game's coroutine. The loader is
-  ported (`src/game/loader/`): its WAD decompressor and the copy of the game's sections to their
-  addresses, proved by [oracle](oracle.md) batch 1 against the original code, and byte for byte the same
-  image as an independent decoder. It then jumps to the game's own entry (0x13ada8, the crt0), which is a
-  `TODO_PORT`: the screen stays black. This is the honest baseline ([Decisions](decisions.md), 3).
+- `rac3-native` loads the boot ELF into EE memory and runs it on the game's coroutine:
+  - the loader (`src/game/loader/`), proved by [oracle](oracle.md) batch 1;
+  - the crt0, `_InitSys` and `main` (`src/game/core/`, the unit `core_init` generated), batches 3 and 4;
+  - the front end's start `boot_init` 0x3982e0 and its ~300 callees (the unit `front_init`, generated from the game's
+    code by `tools/codegen`): proved by batch 4 against the original over the whole of EE memory. It reads SYSTEM.CNF
+    and the TOC, sends the IOP its modules, starts the CD, the pad, the memory card, the sound driver, the stash.
+  - The game then stops at the front end's own loop (`boot_main` 0x381280), a `PORT_FRONTIER`: the screen stays black.
+- The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`), the SIF and the
+  IOP's modules ([`docs/reversing/iop.md`](reversing/iop.md), decision 15), the DMA channels, the GS's registers.
 - The debug menu (`--debug-tools`, F1 / R3) has its Game and Engine tabs.
 - Reverse engineering notes: [`docs/reversing/`](reversing/) (the loader, the memory map, the boot to the
   main loop, the level table, the languages).
@@ -36,5 +40,5 @@ Qwark vidcomics and the rest come after.
 RAC3_HEADLESS=1 RAC3_FRAMES=120 ./build/rac3-native
 ```
 
-It must not crash; today it logs the `TODO_PORT` of the game's entry (0x13ada8) and writes a black
+It must not crash; today it stops at the front end's loop (`PORT_FRONTIER` 0x381280) and writes a black
 `screenshot.ppm`. The oracle: `build/tests/ovl_oracle` (all batches) must print `PASS`.

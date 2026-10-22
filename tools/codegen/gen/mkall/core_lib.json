@@ -1,0 +1,17 @@
+{
+ "image": "main",
+ "entries": [
+  "11a264:libc_memset",
+  "11f8d8:lib_dcache_line_hyp",
+  "124920:lib_di_hyp",
+  "124970:lib_ei_hyp",
+  "125110:lib_alarm_timer_mode_hyp",
+  "125120:lib_alarm_timer_compare_hyp",
+  "125328:lib_alarm_reschedule_hyp",
+  "125820:lib_alarm_clock_hyp"
+ ],
+ "helper_prefix": "corelib_",
+ "files": [
+  "src/game/lib/core_lib.cpp"
+ ]
+}

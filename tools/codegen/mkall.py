@@ -7,6 +7,8 @@
 #   entries     ["<addr hex>:<name>", ...]: each declared in a hand-written header of src/game/ (`// orig: 0x...` on the
 #               declaration or on the comment above it); the declaration gives the entry's signature
 #   helper_prefix (optional) the closure's helpers are `<prefix><addr>_tr` (default `<image>_`)
+#   callbacks   (optional) ["<addr hex>", ...]: functions the unit's code passes by address (an RPC's end function, a
+#               handler): transliterated as helpers too, and registered with the dispatcher like every function of the unit
 #   stubs       (optional) ["<addr hex>", ...]: callees left as TODO_PORT stubs (the port's rule 5), on both sides of the
 #               oracle (the batch no-ops them in the interpreter)
 # and its glue, tools/codegen/gen/mkall/<unit>.glue (optional): `0xADDR: <C++ statement>`, the calls the generator cannot
@@ -172,6 +174,10 @@ def run(spec, tmp):
     for ad, _nm in entries:
         glue.setdefault(ad, decl_glue(decls[ad][0]) or '#error the entry 0x%08x cannot be called through its declaration' % ad)
         visit(ad)
+    for cb in spec.get('callbacks', []):  # functions the code reaches only by address (end functions, handlers): helpers too
+        ad = int(cb, 16)
+        if ad not in decls and ad not in glue:
+            visit(ad)
     names = {ad: entry_names.get(ad, '%s%06x_tr' % (prefix, ad)) for ad in order}
     for ad in order:  # (the helpers' glue is known before they are generated: they may call each other)
         if ad not in entry_names:

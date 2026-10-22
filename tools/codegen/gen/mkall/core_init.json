@@ -1,0 +1,10 @@
+{
+ "image": "main",
+ "entries": [
+  "124b90:lib_init_sys"
+ ],
+ "helper_prefix": "core_",
+ "files": [
+  "src/game/core/core_init.cpp"
+ ]
+}

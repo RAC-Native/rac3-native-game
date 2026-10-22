@@ -24,9 +24,10 @@ inline void sh(uint32_t a, uint32_t v) { ee_write<uint16_t>(a, static_cast<uint1
 inline void sw(uint32_t a, uint32_t v) { ee_write<uint32_t>(a, v); }
 inline void sd(uint32_t a, uint64_t v) { ee_write<uint64_t>(a, v); }
 
-// orig: (helper) a function's stack frame for the buffers it keeps on its stack and reads or hands on by EE address:
-// bytes taken from the top of EE RAM (the game's thread's stack, below 32 MB), freed in reverse order and cleared, as
-// in rac1-native-game
+// orig: (helper) the EE stack: a function's stack frame (a generated function's prologue, a hand-written port's buffers
+// it hands on by EE address) is a block taken from the top of EE RAM (the game's thread's stack, below 32 MB), freed in
+// reverse order and cleared (no leftovers for an uninitialised read); ee_stack_ptr() is the current sp. One stack for
+// the generated and the hand-written code: a generated callee's sp is its caller's.
 inline uint32_t& ee_stack_ptr() {
     static uint32_t sp = 0x02000000u - 0x1000u;
     return sp;

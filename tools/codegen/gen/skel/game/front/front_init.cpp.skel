@@ -7,8 +7,11 @@
 
 #include <game/lib/ee_regs.h>
 #include <game/lib/libc.h>
+#include <game/lib/libcore.h>
+#include <game/lib/libcore.h>
 #include <game/lib/libhw.h>
 #include <game/lib/libkernel.h>
+#include <game/lib/libsif.h>
 #include <game/lib/wad.h>
 #include <game/port_stubs.h>
 
@@ -25,10 +28,6 @@ using namespace eer;
 //@gen front_12d678_tr
 
 //@gen front_12c078_tr
-
-//@gen front_124920_tr
-
-//@gen front_124970_tr
 
 //@gen front_11f870_tr
 
@@ -60,47 +59,7 @@ using namespace eer;
 
 //@gen front_121fe8_tr
 
-//@gen front_1221b0_tr
-
-//@gen front_122258_tr
-
-//@gen front_122630_tr
-
 //@gen front_122a68_tr
-
-//@gen front_122810_tr
-
-//@gen front_127fb0_tr
-
-//@gen front_125be8_tr
-
-//@gen front_125878_tr
-
-//@gen front_1258e8_tr
-
-//@gen front_125540_tr
-
-//@gen front_1254b8_tr
-
-//@gen front_125820_tr
-
-//@gen front_125120_tr
-
-//@gen front_125110_tr
-
-//@gen front_125328_tr
-
-//@gen front_125a70_tr
-
-//@gen front_125b68_tr
-
-//@gen front_125940_tr
-
-//@gen front_1259f0_tr
-
-//@gen front_125d18_tr
-
-//@gen front_11fc78_tr
 
 //@gen front_122b68_tr
 
@@ -123,6 +82,8 @@ using namespace eer;
 //@gen front_1236c0_tr
 
 //@gen front_128580_tr
+
+//@gen front_127fb0_tr
 
 //@gen front_127f48_tr
 
@@ -262,15 +223,11 @@ using namespace eer;
 
 //@gen front_387ed0_tr
 
-//@gen front_11f8d8_tr
-
 //@gen front_12d4d8_tr
 
 //@gen front_3a9310_tr
 
 //@gen front_3a92c0_tr
-
-//@gen front_11a264_tr
 
 //@gen front_3981a0_tr
 
@@ -281,8 +238,6 @@ using namespace eer;
 //@gen front_3a96b0_tr
 
 //@gen front_388320_tr
-
-//@gen front_122a10_tr
 
 //@gen front_12b138_tr
 
@@ -466,8 +421,6 @@ using namespace eer;
 
 //@gen front_39c340_tr
 
-//@gen front_38ce78_tr
-
 //@gen front_3a9200_tr
 
 //@gen front_13d2e0_tr
@@ -643,5 +596,21 @@ using namespace eer;
 //@gen front_392d58_tr
 
 //@gen boot_init
+
+//@gen front_12aae0_tr
+
+//@gen front_12ab88_tr
+
+//@gen front_12bc00_tr
+
+//@gen front_13cef8_tr
+
+//@gen front_3a2ab8_tr
+
+//@gen front_120010_tr
+
+//@gen front_1205b8_tr
+
+//@gen front_121678_tr
 
 }  // namespace rac3
