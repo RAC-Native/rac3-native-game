@@ -77,4 +77,15 @@ struct PortStubHelper {
 
 #define TODO_PORT(addr, name) (::rac3::PortStubHelper(addr, name, __func__))
 
+namespace rac3 {
+// A call the game cannot go on without (what it returns decides what the game does next) that is not ported yet: logged
+// as a TODO_PORT, then the game's thread stops there for good. On the game's coroutine it waits for vsyncs forever (the
+// host runs on, the screen held); elsewhere (the oracle) it throws PortFrontier.
+struct PortFrontier {
+    std::uint32_t addr;
+};
+[[noreturn]] void port_frontier(std::uint32_t addr, const char* name, const char* caller);
+}  // namespace rac3
+#define PORT_FRONTIER(addr, name) (::rac3::port_frontier(addr, name, __func__))
+
 #endif // RAC3_GAME_PORT_STUBS_H

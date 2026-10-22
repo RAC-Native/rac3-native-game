@@ -5,6 +5,8 @@
 
 #include "oracle_env.h"
 
+#include <game/common.h>
+
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -55,6 +57,7 @@ using A = const Args&;
 
 // The batches (one file each, batch_<N>.cpp), in order.
 void batch_1();
+void batch_3();
 
 }  // namespace rac3::oracle
 

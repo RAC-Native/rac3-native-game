@@ -1,0 +1,29 @@
+// The game's own start (the resident core's crt0 and main) and the C runtime pieces it calls.
+// docs/reversing/boot_sequence.md §1, §2.
+#pragma once
+
+#include <cstdint>
+
+namespace rac3 {
+
+// orig: 0x0013ada8 — the game's entry (the boot ELF's loader jumps here)
+void crt0_entry();
+// orig: 0x0013b330 — main(argc, argv): the boot options, then forever: the front end / a level's code, and the next
+// level's code loaded
+int32_t game_main(int32_t argc, uint32_t argv);
+// orig: 0x0013b208 — the BOPT= boot options: hex digits into 8 bytes, scattered into the game's settings
+void parse_bopt(uint32_t text);
+// orig: 0x00116fd0 — atexit(fn): fn appended to the C library's exit list (*(0x13d770) + 0x148)
+int32_t lib_atexit(uint32_t fn);
+// orig: 0x001260d0 — __main: the global constructors, once (guard 0x15a0c8)
+void lib_main_init();
+// orig: 0x00126020 — the global constructors of the list at 0x1d48c8, last to first
+void lib_do_global_ctors();
+// orig: 0x0011f0a0 — FlushCache(mode), the kernel's call
+void lib_flush_cache(int32_t mode);
+// orig: 0x0012a940 — _init (empty)
+void lib_init();
+// orig: 0x0012a948 — _fini (empty; atexit'ed by the crt0)
+void lib_fini();
+
+}  // namespace rac3

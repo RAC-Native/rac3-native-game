@@ -56,6 +56,7 @@ add_library(rac3_runtime STATIC
     runtime/kernel/ee_memory.cpp
     runtime/kernel/disc.cpp
     runtime/kernel/ee_hw.cpp
+    runtime/kernel/ee_kernel.cpp
     runtime/ee/ee_interpreter.cpp
     runtime/ee/ee_thread.cpp
     runtime/ee/ee_timer.cpp

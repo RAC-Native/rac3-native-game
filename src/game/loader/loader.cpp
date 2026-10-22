@@ -2,6 +2,7 @@
 // the original's registers as variable names, so that each step can be read against the listing.
 #include <game/loader/loader.h>
 
+#include <game/core/crt0.h>
 #include <game/port_stubs.h>
 #include <runtime/kernel/ee_hw.h>
 #include <runtime/kernel/ee_memory.h>
@@ -251,7 +252,7 @@ void loader_entry() {
     // jr v0 (0x800134): the game's own entry
     switch (v0) {
     case 0x0013ada8u:
-        TODO_PORT(0x0013ada8, "the game's entry (crt0)");
+        crt0_entry();
         break;
     default:
         std::fprintf(stderr, "[loader] unknown entry 0x%08x\n", v0);
