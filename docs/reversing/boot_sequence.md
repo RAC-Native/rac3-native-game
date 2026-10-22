@@ -142,4 +142,4 @@ In order (only the identified steps; the others are listed in `scratch/decomp/al
 - The level overlay's own entry and frame loop (the RC1 analogue is the overlay's `main`, 0x245c28 on
   Veldin): next step, from level 1's entry 0x3ee988 (import its primary's records).
 - The many unnamed set-up calls of §3 and §4.
-- Levels 39..54 (another overlay base, 0x241b80): who loads them and how.
+- Levels 39..55 (another overlay base, 0x241b80): who loads them and how.

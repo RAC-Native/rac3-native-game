@@ -42,7 +42,7 @@ carries; names are not in the stream, the roles are ours):
 As in RC1 (`rac1-native/docs/reversing/boot_sequence.md` §1) the image is two programs: the core,
 always resident, and a **boot module** (the front end) linked at the addresses every level overlay
 uses. The core is 0x100000..0x1d5640; a level's overlay is written from 0x1d5680 on (levels 1..36) or from
-0x241b80 on (levels 39..54), see §3.
+0x241b80 on (levels 39..55), see §3.
 
 ## 3. Level overlays
 
@@ -54,11 +54,11 @@ entry:
 | levels | records span | entries |
 |---|---|---|
 | 1..36 | from **0x1d5680** to 0x4e5460..0x53d6c0 | 0x3bb288..0x40d588 |
-| 39..54 | from **0x241b80** to 0x53cc08..0x6debb8 | 0x434988..0x574f88 |
+| 39..55 | from **0x241b80** to 0x53cc08..0x6debb8 | 0x434988..0x574f88 |
 
 Level 1's records, for example: 0x1d5680 data (0xa120), 0x1df800 NOBITS (0xc4c40), 0x2a4480 data,
 three small tables at 0x2f6880 / 0x2f7700 / 0x2f7800, code 0x2f7880 (0x2263f8 bytes).
-*Hypothesis:* levels 39..54 are the multiplayer maps (another layout, another `main`?), not checked.
+*Hypothesis:* levels 39..55 are the multiplayer maps; their entries are not the single-player main loop ([`main_loop.md`](main_loop.md) §6).
 
 ## 4. The run-time layout block 0x227600
 

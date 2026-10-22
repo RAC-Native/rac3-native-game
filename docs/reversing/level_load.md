@@ -91,7 +91,7 @@ below 0x1f0c000, primary first.
 
 The primary's word 0 is the offset of the code records (0x80 on every level checked). The records
 have the stub's format and end with a zero record. `load_overlay` 0x13aff8 copies them in place
-(`p = *(0x1d4b50)`, records at `p + *p`). Levels 1..36 load from 0x1d5680, 39..54 from 0x241b80; the
+(`p = *(0x1d4b50)`, records at `p + *p`). Levels 1..36 load from 0x1d5680, 39..55 from 0x241b80; the
 entries are listed per range in [`memory_map.md`](memory_map.md) §3 (level 1: entry 0x3ee988).
 
 The front end's code takes the same path when it is read back: `front_reload_read` 0x39a418 puts
@@ -100,9 +100,10 @@ The front end's code takes the same path when it is read back: `front_reload_rea
 
 ## 6. Open
 
-- The overlay's own boot (level 1's entry 0x3ee988) and its use of the gameplay file.
+- ~~The overlay's own boot~~: level 1's entry 0x3ee988 is its main loop, see [`main_loop.md`](main_loop.md);
+  the gameplay file holds the level's eight text banks ([`languages.md`](languages.md) §5), the rest is unread.
 - Global headers 0, 2, 4, 6, 7; LEVEL header fields `+0xc`, `+0x18`, `+0x28` on; the AUDIO and SCENE
   headers beyond the lookups in [`languages.md`](languages.md).
-- Levels 39..54 (multiplayer?) and their loader.
+- Levels 39..55 (multiplayer?; 55 also has a TOC entry; on NTSC their AUDIO sector is 0) and their loader.
 - How the level number 0x1d9d84 is chosen outside the title's "new game" state (0x3bd088, 0x3bd310,
   0x39eef0, 0x39c5c8 write 0x1d545c).
