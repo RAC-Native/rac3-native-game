@@ -16,6 +16,8 @@
 #include "ovl_oracle.h"
 
 #include <game/core/crt0.h>
+#include <game/dispatch.h>
+#include <game/front/front.h>
 #include <game/lib/wad.h>
 #include <game/loader/loader.h>
 #include <runtime/kernel/ee_hw.h>
@@ -75,6 +77,7 @@ void batch_3() {
           });
 
     g_extra_hooks = {{0x00381280u, [](EeCpu& c) { c.set32(31, static_cast<int32_t>(0xfffffff0u)); }}};  // (the end of the call)
+    dispatch_register(0x00381280u, [] { throw PortFrontier{0x00381280u}; });  // (the port's: its frontier, there)
     check("game_main", 0x0013b330, N, Ret::None,
           []() {
               w32(0x0015a0c8u, 1);  // (the constructors done: checked above)
@@ -100,10 +103,11 @@ void batch_3() {
           [](A a) {
               try {
                   game_main(static_cast<int32_t>(a.i[0]), a.i[1]);
-              } catch (const PortFrontier&) {  // (0x381280, the front end: not ported yet)
+              } catch (const PortFrontier&) {  // (0x381280, the front end: the end of the check)
               }
               return 0;
           });
+    dispatch_register(0x00381280u, boot_main);
     g_extra_hooks.clear();
 
     check("lib_main_init", 0x001260d0, N, Ret::None,

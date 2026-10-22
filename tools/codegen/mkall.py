@@ -7,6 +7,8 @@
 #   entries     ["<addr hex>:<name>", ...]: each declared in a hand-written header of src/game/ (`// orig: 0x...` on the
 #               declaration or on the comment above it); the declaration gives the entry's signature
 #   helper_prefix (optional) the closure's helpers are `<prefix><addr>_tr` (default `<image>_`)
+#   address_taken (optional, default true): the functions the unit's code takes the address of (lui / addiu of a function's
+#               start: a handler, a callback, a state function) are in its closure too, registered with the dispatcher
 #   callbacks   (optional) ["<addr hex>", ...]: functions the unit's code passes by address (an RPC's end function, a
 #               handler): transliterated as helpers too, and registered with the dispatcher like every function of the unit
 #   stubs       (optional) ["<addr hex>", ...]: callees left as TODO_PORT stubs (the port's rule 5), on both sides of the
@@ -103,7 +105,7 @@ def uniform_glue(name):
 
 
 def uniform_decl(name, ad):
-    return 'TrRet %s(%s, %s);  // orig: 0x%08x' % (name, ', '.join('uint64_t ' + r for r in mips2cpp.IREGS),
+    return 'static TrRet %s(%s, %s);  // orig: 0x%08x' % (name, ', '.join('uint64_t ' + r for r in mips2cpp.IREGS),
                                                  ', '.join('float f%d' % k for k in mips2cpp.FREGS), ad)
 
 
@@ -121,6 +123,26 @@ def callees(lst, lo, hi):
         elif op == 1 and ((w >> 16) & 31) in (0x10, 0x11):  # bltzal / bgezal (bal: bgezal zero, always taken)
             t.append((a + 4 + 4 * mips2cpp.sx16(w & 0xffff)) & 0xffffffff)
     return list(dict.fromkeys(t))
+
+
+def address_taken(img, lst, lo, hi):
+    """The functions a listing takes the address of (lui r,hi; addiu / ori r,r,lo; a function's start in the image's code,
+    not inside the listing itself): its callbacks, handlers, state functions."""
+    out = []
+    hi_of = {}
+    for a, w in words(lst):
+        op, rs, rt = w >> 26, (w >> 21) & 31, (w >> 16) & 31
+        if op == 0xf:
+            hi_of[rt] = (w & 0xffff) << 16
+            continue
+        if op in (9, 0xd) and rs in hi_of:
+            imm = w & 0xffff
+            t = (hi_of[rs] + (imm - ((imm & 0x8000) << 1) if op == 9 else imm)) & 0xffffffff
+            if not (lo <= t <= hi) and t & 3 == 0 and img.is_function_start(t) and t not in out:
+                out.append(t)
+        if op not in (0x2b, 0x28, 0x29):  # (a store keeps the register's value)
+            hi_of.pop(rt, None)
+    return out
 
 
 def run(spec, tmp):
@@ -143,22 +165,58 @@ def run(spec, tmp):
         entries.append((ad, nm))
     entry_names = dict(entries)
     stubs = {int(x, 16) for x in spec.get('stubs', [])}
+    headers = {decls[ad][2] for ad, _nm in entries}  # the headers of the declared functions the unit defines or calls
     log = []
     order = []
     seen = set()
     lists = {}
+
+    def inner_entry(t):
+        """An address-taken candidate that is no function: its code branches back before it (the middle of another)."""
+        if t in img.jal_targets():
+            return False
+        lst2 = image.listing(spec['image'], t)
+        hi2 = int(lst2[-1][:8], 16)
+        for a, w in words(lst2):
+            op = w >> 26
+            if op in (4, 5, 6, 7, 0x14, 0x15, 0x16, 0x17) or (op == 1 and ((w >> 16) & 31) in (0, 1, 2, 3)):
+                tg = (a + 4 + 4 * mips2cpp.sx16(w & 0xffff)) & 0xffffffff
+                if not (t <= tg <= hi2 + 4):
+                    return True
+        return False
+
+    starts = {}  # the functions whose listing starts before their entry (a later loop branches back there)
+
+    def lower_start(ad, lst):
+        """The lowest branch target before ad of a listing (the function's code its loop goes back to), or None."""
+        low = None
+        for a, w in words(lst):
+            op = w >> 26
+            if op in (4, 5, 6, 7, 0x14, 0x15, 0x16, 0x17) or (op == 1 and ((w >> 16) & 31) in (0, 1, 2, 3)):
+                tg = (a + 4 + 4 * mips2cpp.sx16(w & 0xffff)) & 0xffffffff
+                if tg < ad and ad - tg < 0x1000:
+                    low = tg if low is None else min(low, tg)
+        return low
 
     def visit(ad):
         if ad in seen:
             return
         seen.add(ad)
         lst = image.listing(spec['image'], ad)
+        low = lower_start(ad, lst)
+        if low is not None:  # the listing from there, the entry a label in it
+            starts[ad] = low
+            lst = image.listing(spec['image'], low)
         lists[ad] = lst
-        lo, hi = ad, int(lst[-1][:8], 16)
-        for t in callees(lst, lo, hi):
+        lo, hi = int(lst[0][:8], 16), int(lst[-1][:8], 16)
+        found = callees(lst, lo, hi)
+        if spec.get('address_taken', True):
+            found += [t for t in address_taken(img, lst, lo, hi) if t not in found and not inner_entry(t)]
+        for t in found:
             if t in glue or t in entry_names:
                 continue
             if t in decls:
+                headers.add(decls[t][2])
                 g = decl_glue(decls[t][0])
                 if g is None:
                     sys.exit('mkall: NO GLUE for 0x%08x: its declaration (%s, %s) has a type the registers cannot carry; '
@@ -194,6 +252,8 @@ def run(spec, tmp):
         with open(lf, 'w') as f:
             f.write('\n'.join(lists[ad]) + '\n')
         cmd = [sys.executable, os.path.join(HERE, 'mips2cpp.py'), lf, '--name', nm, '--callees', gl_file, '--gp', '0x%x' % img.gp]
+        if ad in starts:
+            cmd += ['--entry', '%x' % ad]
         if ad in entry_names:
             cmd += ['--decl', decls[ad][0]]
         else:
@@ -201,7 +261,7 @@ def run(spec, tmp):
             hdecls.append(uniform_decl(nm, ad))
         for a, w in words(lists[ad]):
             if (w >> 26) == 0 and (w & 0x3f) == 8 and ((w >> 21) & 31) != 31:  # jr <reg>: its jump table
-                k = (a - ad) // 4
+                k = (a - int(lists[ad][0][:8], 16)) // 4
                 tl = image.jump_table(img, [x for _a, x in words(lists[ad])[max(0, k - 40):k]])
                 if tl and None not in tl:
                     cmd += ['--jt', '%x=%s' % (a, ','.join('%x' % x for x in tl))]
@@ -213,7 +273,7 @@ def run(spec, tmp):
         log.append('%08x %-28s %5d lines, %d errors' % (ad, nm, code.count('\n') + 1, len(errs)))
         log += ['    ' + e for e in errs[:6]]
         gen.append(code)
-    return gen, hdecls, log, registration(spec, order, names, entry_names, decls)
+    return gen, hdecls, log, registration(spec, order, names, entry_names, decls), sorted(headers)
 
 
 def registration(spec, order, names, entry_names, decls):
@@ -258,7 +318,7 @@ def main():
     spec['_glue'] = os.path.splitext(a[0])[0] + '.glue'
     tmp = a[a.index('--tmp') + 1] if '--tmp' in a else os.path.join('/tmp', 'rac3_mkall')
     os.makedirs(tmp, exist_ok=True)
-    gen, hdecls, log, _reg = run(spec, tmp)
+    gen, hdecls, log, _reg, _headers = run(spec, tmp)
     print('\n\n'.join(gen))
     print('//@decls')
     print('\n'.join(hdecls))

@@ -1,6 +1,10 @@
 #include <runtime/kernel/ee_hw.h>
 
+#include <runtime/kernel/ee_kernel.h>
 #include <runtime/kernel/ee_memory.h>
+#include <runtime/vu/vu0.h>
+
+#include <algorithm>
 
 #include <cstdio>
 #include <cstring>
@@ -15,6 +19,78 @@ std::unordered_map<uint32_t, uint64_t> g_gs_priv;
 uint32_t reg(uint32_t a) {
     const auto it = g_regs.find(a);
     return it == g_regs.end() ? 0u : it->second;
+}
+
+DmaSink g_sink = nullptr;
+
+// a source-chain or normal transfer on channel `ch` (0 VIF0, 1 VIF1, 2 GIF), the DMAC's walk of the tags
+void dma_chain(int ch, uint32_t base) {
+    uint32_t chcr = reg(base);
+    const uint32_t mode = (chcr >> 2) & 3;
+    const bool tte = (chcr & 0x40u) != 0, tie = (chcr & 0x80u) != 0;
+    auto data = [&](uint32_t addr, uint32_t qwc) {
+        if (qwc != 0 && g_sink != nullptr && ch != 0) g_sink(ch, addr & 0x7ffffff0u, qwc, false);
+    };
+    if (mode == 0) {  // normal: QWC quadwords from MADR
+        data(reg(base + 0x10), reg(base + 0x20) & 0xffffu);
+        g_regs[base + 0x10] = reg(base + 0x10) + 16 * (reg(base + 0x20) & 0xffffu);
+        g_regs[base + 0x20] = 0;
+        g_regs[base] = chcr & ~0x100u;
+        return;
+    }
+    if (mode != 1) {
+        std::fprintf(stderr, "[ee_hw] DMA ch%d mode %u not modelled\n", ch, mode);
+        g_regs[base] = chcr & ~0x100u;
+        return;
+    }
+    uint32_t tadr = reg(base + 0x30);
+    uint32_t asr0 = reg(base + 0x40), asr1 = reg(base + 0x50);
+    int asp = static_cast<int>((chcr >> 4) & 3);
+    if (ch == 0) {  // VIF0: VU0's micro programs (the VIF codes MPG), the whole chain
+        vu0::vif0_send_chain(tadr, tte);
+    }
+    for (int guard = 0; guard < 0x100000; ++guard) {
+        const uint64_t tag = ee_read<uint64_t>(tadr & 0x01fffff0u);
+        const uint32_t qwc = static_cast<uint32_t>(tag & 0xffff), id = static_cast<uint32_t>(tag >> 28) & 7;
+        const bool irq = (tag >> 31) & 1;
+        const uint32_t addr = static_cast<uint32_t>(tag >> 32) & 0x7ffffff0u;
+        if (tte && g_sink != nullptr && ch != 0) g_sink(ch, tadr + 8, 0, true);
+        chcr = (chcr & 0xffffu) | (static_cast<uint32_t>(tag) & 0xffff0000u);  // the TAG field: the tag's upper half
+        bool end = false;
+        uint32_t next = tadr + 16;
+        switch (id) {
+        case 0: data(addr, qwc); end = true; break;                                     // refe
+        case 1: data(tadr + 16, qwc); next = tadr + 16 + qwc * 16; break;              // cnt
+        case 2: data(tadr + 16, qwc); next = addr; break;                               // next
+        case 3: case 4: data(addr, qwc); break;                                         // ref / refs
+        case 5:                                                                          // call
+            data(tadr + 16, qwc);
+            if (asp == 0) asr0 = tadr + 16 + qwc * 16;
+            else asr1 = tadr + 16 + qwc * 16;
+            asp = std::min(asp + 1, 2);
+            next = addr;
+            break;
+        case 6:                                                                          // ret
+            data(tadr + 16, qwc);
+            if (asp > 0) {
+                --asp;
+                next = asp == 1 ? asr1 : asr0;
+            } else {
+                end = true;
+            }
+            break;
+        default: data(tadr + 16, qwc); end = true; break;                               // end
+        }
+        g_regs[base + 0x10] = (id == 0 || id == 3 || id == 4 ? addr : tadr + 16) + qwc * 16;  // MADR past the data
+        g_regs[base + 0x20] = 0;
+        tadr = next;
+        if (end || (irq && tie)) break;
+    }
+    g_regs[base + 0x30] = tadr;
+    g_regs[base + 0x40] = asr0;
+    g_regs[base + 0x50] = asr1;
+    chcr = (chcr & ~0x30u) | (static_cast<uint32_t>(asp) << 4);
+    g_regs[base] = chcr & ~0x100u;
 }
 
 // a scratchpad channel's transfer, normal mode (ch 9: RAM -> SPR, ch 8: SPR -> RAM), whole at once
@@ -60,6 +136,8 @@ void hw_write64(uint32_t addr, uint64_t value) {
     hw_write32(addr + 4, static_cast<uint32_t>(value >> 32));
 }
 
+void hw_set_dma_sink(DmaSink sink) { g_sink = sink; }
+
 uint64_t hw_gs_priv(uint32_t offset) {
     const auto it = g_gs_priv.find(offset);
     return it == g_gs_priv.end() ? 0 : it->second;
@@ -75,14 +153,24 @@ void hw_write32(uint32_t addr, uint32_t value) {
     if ((addr == 0x1000d000u || addr == 0x1000d400u) && (value & 0x100u) != 0) {
         dma_spr(addr == 0x1000d000u ? 8 : 9);
         g_regs[addr] = value & ~0x100u;  // STR cleared: the transfer is complete
+        kernel_raise_dmac(addr == 0x1000d000u ? 8 : 9);
         return;
     }
     // the other DMA channels' CHCR (VIF0 0x10008000, VIF1 0x10009000, GIF 0x1000a000, IPU 0x1000b000 / b400, SIF
     // 0x1000c000 / c400 / c800): complete at once, as the interpreter has them (what they carry is not read yet:
     // the GS replica and the VIFs take it once their parts of the game are ported)
-    if ((value & 0x100u) != 0 && (addr == 0x10008000u || addr == 0x10009000u || addr == 0x1000a000u || addr == 0x1000b000u ||
-                                  addr == 0x1000b400u || addr == 0x1000c000u || addr == 0x1000c400u || addr == 0x1000c800u))
+    if ((value & 0x100u) != 0 && (addr == 0x10008000u || addr == 0x10009000u || addr == 0x1000a000u)) {
+        dma_chain(addr == 0x10008000u ? 0 : addr == 0x10009000u ? 1 : 2, addr);
+        kernel_raise_dmac(addr == 0x10008000u ? 0 : addr == 0x10009000u ? 1 : 2);
+        return;
+    }
+    if ((value & 0x100u) != 0 && (addr == 0x1000b000u || addr == 0x1000b400u || addr == 0x1000c000u || addr == 0x1000c400u ||
+                                  addr == 0x1000c800u)) {
         g_regs[addr] = value & ~0x100u;
+        static const uint32_t base[] = {0x10008000u, 0x10009000u, 0x1000a000u, 0x1000b000u, 0x1000b400u, 0x1000c000u, 0x1000c400u, 0x1000c800u};
+        for (int ch = 0; ch < 8; ++ch)
+            if (base[ch] == addr) kernel_raise_dmac(ch);  // its end's interrupt, delivered when time passes
+    }
 }
 
 void hw_reset() {
@@ -90,8 +178,16 @@ void hw_reset() {
     g_gs_priv.clear();
 }
 
-std::unordered_map<uint32_t, uint32_t> hw_state_save() { return g_regs; }
+uint32_t hw_vsync_field_flip() {
+    g_gs_priv[0x1000] ^= 0x2000u;
+    return static_cast<uint32_t>(g_gs_priv[0x1000] >> 13) & 1;
+}
 
-void hw_state_restore(const std::unordered_map<uint32_t, uint32_t>& s) { g_regs = s; }
+HwState hw_state_save() { return HwState{g_regs, g_gs_priv}; }
+
+void hw_state_restore(const HwState& s) {
+    g_regs = s.regs;
+    g_gs_priv = s.gs_priv;
+}
 
 }  // namespace rac3

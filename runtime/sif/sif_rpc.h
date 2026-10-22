@@ -26,11 +26,8 @@ int32_t sif_bind_rpc(uint32_t client, uint32_t sid, uint32_t mode);
 // sceSifCallRpc(client, fno, mode, send, ssize, recv, rsize, end, end_param): runs the server.
 int32_t sif_call_rpc(uint32_t client, uint32_t fno, uint32_t mode, uint32_t send, uint32_t ssize, uint32_t recv, uint32_t rsize, uint32_t end,
                      uint32_t end_param);
-// The end function of a call (an EE function of the game, run by the EE when the IOP's answer comes, with its argument):
-// the runner the game's side sets (src/game/lib/libsif.cpp: through the dispatcher; the oracle: in its interpreter).
-using SifEndRunner = std::function<void(uint32_t fn, uint32_t arg)>;
-void sif_set_end_runner(SifEndRunner runner);
-const SifEndRunner& sif_end_runner();
+// (A call's end function, an EE function of the game run when the IOP's answer comes, is called back through
+// runtime/kernel/ee_callback.h with its argument in a0.)
 // The bound clients as a whole (the oracle puts them back before each run of a case).
 std::map<uint32_t, uint32_t> sif_rpc_state_save();
 void sif_rpc_state_restore(const std::map<uint32_t, uint32_t>& s);

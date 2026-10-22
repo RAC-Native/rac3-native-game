@@ -1,6 +1,7 @@
 #include <runtime/sif/sif_rpc.h>
 
 #include <runtime/iop/iop_ram.h>
+#include <runtime/kernel/ee_callback.h>
 #include <runtime/kernel/ee_memory.h>
 
 #include <cstdio>
@@ -20,16 +21,7 @@ std::map<uint32_t, uint32_t>& clients() {  // client address -> server id
 }
 }  // namespace
 
-SifEndRunner& end_runner() {
-    static SifEndRunner r;
-    return r;
-}
-
 void sif_rpc_register(uint32_t sid, SifRpcServer server) { servers()[sid] = std::move(server); }
-
-void sif_set_end_runner(SifEndRunner runner) { end_runner() = std::move(runner); }
-
-const SifEndRunner& sif_end_runner() { return end_runner(); }
 
 std::map<uint32_t, uint32_t> sif_rpc_state_save() { return clients(); }
 
@@ -68,10 +60,7 @@ int32_t sif_call_rpc(uint32_t client, uint32_t fno, uint32_t mode, uint32_t send
     const auto s = servers().find(c->second);
     if (s == servers().end()) return -1;
     s->second(fno, send, ssize, recv, rsize);
-    if (end != 0) {  // the answer is there at once: the EE runs the end function now
-        if (end_runner()) end_runner()(end, end_param);
-        else std::fprintf(stderr, "[sif] end function 0x%08x not run (no runner)\n", end);
-    }
+    if (end != 0) ee_call_back(end, end_param);  // the answer is there at once: the EE runs the end function now
     return 0;
 }
 

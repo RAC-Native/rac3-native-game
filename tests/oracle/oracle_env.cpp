@@ -3,6 +3,7 @@
 #include <game/lib/libhw.h>
 #include <game/lib/libkernel.h>
 #include <runtime/kernel/ee_hw.h>
+#include <runtime/kernel/ee_callback.h>
 #include <runtime/kernel/ee_kernel.h>
 #include <runtime/iop/iop_modules.h>
 #include <runtime/sif/sif_rpc.h>
@@ -71,6 +72,7 @@ OrigResult call_original(uint32_t addr, const std::vector<uint32_t>& args, const
         ee.set_hook(0x00124a80u, [](EeCpu&) { lib_kernel_patches_hyp(); });
         ee.set_hook(0x0038ce78u, [](EeCpu& c) { lib_delay_hyp(static_cast<int32_t>(c.r32(4))); });
         ee.set_hook(0x0011fc78u, [](EeCpu& c) { c.set32(2, lib_delay_thread_hyp(c.r32(4))); });
+        ee.set_hook(0x0012c908u, [](EeCpu& c) { c.set32(2, lib_gs_sync_v_hyp(static_cast<int32_t>(c.r32(4)))); });
         if (const char* t = std::getenv("ORACLE_MEMTRACE")) {  // pc:reg:nwords,... (reg a number: 4 = a0): the words at *reg printed when the pc is reached
             for (const char* p = t; *p != 0;) {
                 char* e;
@@ -130,15 +132,15 @@ OrigResult call_original(uint32_t addr, const std::vector<uint32_t>& args, const
     if (const char* w = std::getenv("ORACLE_WATCH")) ee.set_watch(static_cast<uint32_t>(std::strtoul(w, nullptr, 0)));  // who writes this word
     static const uint64_t max_steps = std::getenv("ORACLE_MAXSTEPS") != nullptr ? std::strtoull(std::getenv("ORACLE_MAXSTEPS"), nullptr, 0) : 2'000'000'000;
     // an RPC's end function, while the original runs: the original's own, in the interpreter (its state put back after)
-    const SifEndRunner port_runner = sif_end_runner();
-    sif_set_end_runner([](uint32_t fn, uint32_t arg) {
+    const EeCallRunner port_runner = ee_call_runner();
+    ee_set_call_runner([](uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2) {
         const EeCpu saved = ee.cpu();
         ee.cpu().set32(29, static_cast<int32_t>(saved.r32(29) - 0x100));
-        ee.call(fn, {arg}, GP, 100'000'000);
+        ee.call(fn, {a0, a1, a2}, GP, 100'000'000);
         ee.cpu() = saved;
     });
     r.ok = ee.call(addr, {}, GP, max_steps);
-    sif_set_end_runner(port_runner);
+    ee_set_call_runner(port_runner);
     r.error = ee.error();
     if (!r.ok && std::getenv("ORACLE_STACK") != nullptr) {  // where the original was when it failed
         std::printf("  call stack:");

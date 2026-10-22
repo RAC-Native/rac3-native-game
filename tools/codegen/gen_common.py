@@ -8,7 +8,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import r5900dis  # noqa: E402
 
-DEF = re.compile(r'^(\w+) (\w+)\(([^)]*)\) \{$')
+DEF = re.compile(r'^(?:static )?(\w+) (\w+)\(([^)]*)\) \{$')
 
 
 def blocks(text):

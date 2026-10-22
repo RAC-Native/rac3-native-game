@@ -43,9 +43,12 @@ the game) and the headers of `src/game/`. The fingerprint in `generated_sources.
 3. `python3 tools/codegen/generate_all.py --out assets/generated` (with the instruction comments, for reading), build,
    and prove the entries in an oracle batch (`docs/oracle.md`).
 
-A callee without a declaration is transliterated as a helper of the unit (`<prefix><addr>_tr`). Two units must not
-both transliterate the same callee (the link would see it twice): declare it, as an entry of one of them, and the other
-calls it through its declaration.
+A callee without a declaration is transliterated as a helper of the unit (`<prefix><addr>_tr`), internal to its file
+(`static`): two units may both transliterate the same callee, each its own copy of the same code (the dispatcher keeps
+one of them for the game's indirect calls). A function several units call can still be declared once, as an entry of one
+unit (`core_lib`), for the code's size. Functions the unit's code reaches only by address (an RPC's end function, a
+callback) are listed in its `callbacks`. The COP2 instructions (VU0's macro mode) run through the VU interpreter's own
+routine (`ee_regs.h`: `cop2_`, `lqc2_`, `sqc2_`, `vcallms_`), the oracle's semantics by construction.
 
 ## Brought over from rac1-native-game, and what was left out
 

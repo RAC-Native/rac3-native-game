@@ -1,7 +1,13 @@
 // The EE's hardware registers (0x10000000..0x1000ffff) as the port reads and writes them: only the parts the
 // ported code reaches are modelled; every other register keeps what was written and reads it back (0 until written).
 //
-// Modelled: the scratchpad DMA channels (fromSPR ch 8 at 0x1000d000, toSPR ch 9 at 0x1000d400) in normal mode,
+// Modelled: the DMA channels' transfers run to their end (or, in source chain mode, to a tag with IRQ set when the
+// channel's TIE is), at the write that sets CHCR.STR: the chain's tags walked as the DMAC does (refe / cnt / next / ref /
+// refs / call / ret / end, the two-level call stack), CHCR's TAG field (bits 16..31: the last tag's) and its MADR / TADR /
+// QWC left as the DMAC leaves them; the channel's end raised as an interrupt (runtime/kernel/ee_kernel.h), delivered
+// when the EE lets time pass. VIF0 (channel 0) gives VU0 its micro programs (runtime/vu/vu0.h). The scratchpad channels'
+// data is copied; VIF1's and the GIF's goes to a sink (hw_set_dma_sink).
+// Before: the scratchpad DMA channels (fromSPR ch 8 at 0x1000d000, toSPR ch 9 at 0x1000d400) in normal mode,
 // run to their end at the write that sets CHCR.STR, which is then cleared (the EE User's Manual, DMAC chapter:
 // +0x00 CHCR, +0x10 MADR, +0x20 QWC, +0x80 SADR). The R5900 interpreter (runtime/ee/ee_interpreter.cpp) does the
 // same for the original code, so a port and its original leave the same memory.
@@ -18,12 +24,22 @@ void hw_write32(uint32_t addr, uint32_t value);
 // written (for the host's display); they read 0, as the interpreter has them (CSR's waits are host code).
 uint64_t hw_read64(uint32_t addr);
 void hw_write64(uint32_t addr, uint64_t value);
+// The data a VIF1 / GIF DMA transfer carries (channel 1 or 2, the EE address of `qwc` quadwords; tte: a tag's upper
+// 64 bits for the VIF): handed to the sink the host's VIF1 / GS set (nothing set: not read).
+using DmaSink = void (*)(int channel, uint32_t addr, uint32_t qwc, bool tag);
+void hw_set_dma_sink(DmaSink sink);
 // The last value written to a GS privileged register (0x12000000 + offset), for the host's display.
 uint64_t hw_gs_priv(uint32_t offset);
 // Forgets every register written (a new run: the oracle's cases, a new boot).
 void hw_reset();
+// A vsync: GS_CSR's FIELD (bit 13) flips. Returns the new field.
+uint32_t hw_vsync_field_flip();
 // The registers as a whole (the oracle puts them back before each run of a case).
-std::unordered_map<uint32_t, uint32_t> hw_state_save();
-void hw_state_restore(const std::unordered_map<uint32_t, uint32_t>& s);
+struct HwState {
+    std::unordered_map<uint32_t, uint32_t> regs;
+    std::unordered_map<uint32_t, uint64_t> gs_priv;
+};
+HwState hw_state_save();
+void hw_state_restore(const HwState& s);
 
 }  // namespace rac3

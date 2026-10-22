@@ -2,10 +2,21 @@
 
 #include <game/port_stubs.h>
 #include <runtime/ee/ee_thread.h>
+#include <runtime/kernel/ee_callback.h>
 
 #include <unordered_map>
 
 namespace rac3 {
+
+namespace {
+// the hardware layer's calls back into the game (an RPC's end function, an interrupt handler): through the dispatcher
+[[maybe_unused]] const bool k_runner = [] {
+    ee_set_call_runner([](uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2) {
+        dispatch_tr(fn, a0, a1, a2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    });
+    return true;
+}();
+}  // namespace
 
 namespace {
 std::unordered_map<uint32_t, PortedFn>& registry() {
@@ -51,9 +62,15 @@ void dispatch_call(uint32_t addr) {
 
 // orig: (helper) a jalr whose effects the code after it needs
 void dispatch_call_ported(uint32_t addr) {
-    const auto it = registry().find(addr);
-    if (it == registry().end()) port_frontier(addr, "an indirect call (its port is needed to go on)", __func__);
-    it->second();
+    if (const auto it = registry().find(addr); it != registry().end()) {
+        it->second();
+        return;
+    }
+    if (const auto t = tr_registry().find(addr); t != tr_registry().end()) {
+        t->second(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        return;
+    }
+    port_frontier(addr, "an indirect call (its port is needed to go on)", __func__);
 }
 
 // orig: (helper) the port's frontier: the game stops at a call that decides what follows and is not ported

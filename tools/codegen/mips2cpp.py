@@ -111,7 +111,8 @@ class Ctx:
 
 
 # MMI ops of two operands (rd = op(rs, rt)) and of one (rd = op(rt)), by (function field, sa field): ee_regs.h's helpers
-MMI2 = {(0x08, 0x00): 'paddw', (0x08, 0x01): 'psubw', (0x08, 0x03): 'pmaxw', (0x08, 0x08): 'paddb', (0x08, 0x09): 'psubb',
+MMI2 = {(0x08, 0x00): 'paddw', (0x08, 0x01): 'psubw', (0x08, 0x04): 'paddh', (0x08, 0x05): 'psubh', (0x08, 0x19): 'psubsb',
+        (0x28, 0x02): 'pceqw', (0x08, 0x03): 'pmaxw', (0x08, 0x08): 'paddb', (0x08, 0x09): 'psubb',
         (0x08, 0x12): 'pextlw', (0x08, 0x13): 'ppacw', (0x08, 0x16): 'pextlh', (0x08, 0x17): 'ppach', (0x08, 0x1a): 'pextlb',
         (0x08, 0x1b): 'ppacb', (0x28, 0x03): 'pminw', (0x28, 0x12): 'pextuw', (0x28, 0x16): 'pextuh', (0x28, 0x1a): 'pextub',
         (0x09, 0x0e): 'pcpyld', (0x09, 0x12): 'pand', (0x09, 0x13): 'pxor', (0x29, 0x0e): 'pcpyud', (0x29, 0x12): 'por',
@@ -302,6 +303,22 @@ def _tr(a, w, mn, ops, cx):
         return '/* MTC0: no COP0 state on the host */', None
     if op == 0x10 and rs == 0x10 and fn in (0x38, 0x39):  # EI / DI: no interrupts on the host
         return '/* EI / DI: no interrupts on the host */', None
+    if op == 1 and rt in (0x18, 0x19):  # MTSAB / MTSAH: the SA register, by the interpreter's own code (ee_regs.h alu_)
+        return f'{{ Q128 unused; alu_(0x{w:08x}u, {s}, {s}, unused, lo, hi); }}', None
+    if op == 0x12:  # COP2 (VU0 macro mode): through the VU interpreter's own routine (ee_regs.h cop2_)
+        if rs == 0x08:
+            return f'#error {a:08x}: {mn} {ops} (BC2: not translated)', None
+        if rs >= 0x10 and fn in (0x38, 0x39):  # VCALLMS / VCALLMSR (the latter: CMSAR0, read as vi[11] as the interpreter has it)
+            if fn == 0x38:
+                return f'vcallms_(0x{(w >> 6) & 0x7fff:x});', None
+            return 'vcallms_(static_cast<uint32_t>(static_cast<uint16_t>(vu0::global().st.vi[11])));', None
+        if rs in (0x01, 0x02):  # QMFC2 / CFC2: rt written
+            kill(t)
+        return f'cop2_(0x{w:08x}u, {rt}, {t});', None
+    if op == 0x36:  # LQC2
+        return f'lqc2_({rt}, {ea});', None
+    if op == 0x3e:  # SQC2
+        return f'sqc2_({ea}, {rt});', None
     if op == 0x10 and rs == 0x08:  # BC0F / BC0T (/ L): CPCOND0, the DMA channels done: 1, as the interpreter has it
         return '', ('likely' if rt & 2 else 'b', 'true' if rt & 1 else 'false', tgt)
     if op == 0x11:  # COP1
@@ -361,6 +378,9 @@ def _tr(a, w, mn, ops, cx):
         if fn in MMI_SHIFT:
             kill(d)
             return f'{d} = {MMI_SHIFT[fn]}({t}, {sa});', None
+        # any other MMI instruction: the interpreter's own code on its registers (ee_regs.h alu_)
+        kill(d)
+        return f'alu_(0x{w:08x}u, {s}, {t}, {d}, lo, hi);', None
     # loads and stores
     if op in (0x22, 0x26):  # LWL / LWR
         kill(t)
@@ -405,6 +425,7 @@ def main():
     ap.add_argument('--uniform', action='store_true', help='the uniform helper ABI: (a0..a3, t0..t3 whole, f12..f19) -> TrRet {v0, f0}')
     ap.add_argument('--callees', default=None)
     ap.add_argument('--jt', action='append', default=[])
+    ap.add_argument('--entry', default=None, help='the entry, when the listing starts before it (hex)')
     ap.add_argument('--gp', default=None, help='the image\'s $gp (its loads and stores folded to addresses)')
     o = ap.parse_args()
     if bool(o.decl) == o.uniform:
@@ -417,6 +438,7 @@ def main():
         jts[int(k, 16)] = [int(x, 16) for x in v.split(',') if x]
     ins = parse(o.listing)
     fn_lo, fn_hi = ins[0][0], ins[-1][0]
+    entry = int(o.entry, 16) if o.entry else fn_lo  # (a listing that starts before the entry: the code a later loop branches back to)
     cx = Ctx(gp)
     targets = set()
     for tl in jts.values():
@@ -426,15 +448,20 @@ def main():
         _, br = tr(a, w, mn, ops, tmp)
         if br and br[0] in ('b', 'likely', 'j') and br[2] is not None and fn_lo <= br[2] <= fn_hi:
             targets.add(br[2])
+        elif br and br[0] in ('b', 'likely') and br[2] is not None:
+            print(f'// orig: 0x{entry:08x}\n#error {a:08x}: a branch to 0x{br[2]:08x}, outside the function (give mkall a lower --start)')
+            sys.exit(0)
     frame = 0
     for _a, first, _m, _o in ins[:16]:  # the prologue's addiu sp,sp,-N (the scheduler may move loads before it)
         if (first >> 26) == 9 and ((first >> 21) & 31) == 29 and ((first >> 16) & 31) == 29 and sx16(first & 0xffff) < 0:
             frame = -sx16(first & 0xffff)
             break
-    out = [f'// orig: 0x{fn_lo:08x}']
+    if entry != fn_lo:
+        targets.add(entry)
+    out = [f'// orig: 0x{entry:08x}']
     if o.uniform:
         args = IREGS + ['f%d' % k for k in FREGS]
-        out.append(f'TrRet {o.name}(' + ', '.join(('float ' if x.startswith('f') else 'uint64_t ') + x + '_in' for x in args) + ') {')
+        out.append(f'static TrRet {o.name}(' + ', '.join(('float ' if x.startswith('f') else 'uint64_t ') + x + '_in' for x in args) + ') {')
         retexpr = 'TrRet{v0.lo, fr[0]}'
         init = [f'    fr[{x[1:]}] = {x}_in;' if x.startswith('f') else f'    {x}.lo = {x}_in;' for x in args]
     else:
@@ -477,6 +504,8 @@ def main():
         out.append(f'    set32(sp, ee_stack_alloc({frame}) + {frame});  // the frame of the prologue\'s addiu sp,sp,-{frame}')
     else:  # (no frame: sp is the caller's, which reads the arguments past the eighth from it)
         out.append('    set32(sp, ee_stack_ptr());  // the caller\'s sp')
+    if entry != fn_lo:
+        out.append(f'    goto L_{entry:06x};  // the entry (the code before it: a loop\'s start the function branches back to)')
 
     def ret_stmt():
         r = f'ee_stack_free({frame}); ' if frame else ''

@@ -1,0 +1,29 @@
+{
+ "image": "main",
+ "entries": [
+  "381280:boot_main"
+ ],
+ "helper_prefix": "frontm_",
+ "files": [
+  "src/game/front/front_main.cpp"
+ ],
+ "callbacks": [
+  "13d208",
+  "3a9db0",
+  "3a9eb0",
+  "121df0",
+  "125578",
+  "3a1440",
+  "39b1b8",
+  "12ab88",
+  "3a2ab8",
+  "121678",
+  "39b378",
+  "39b3c8"
+ ],
+ "stubs": [
+  "3d2300",
+  "3d24c8",
+  "3d2a10"
+ ]
+}

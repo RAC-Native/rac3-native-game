@@ -1,7 +1,10 @@
 #include <game/lib/libhw.h>
 
 #include <runtime/iop/iop_modules.h>
+#include <runtime/ee/ee_thread.h>
 #include <runtime/kernel/ee_hw.h>
+#include <runtime/kernel/ee_kernel.h>
+#include <runtime/kernel/ee_memory.h>
 
 namespace rac3 {
 
@@ -24,13 +27,32 @@ void lib_kernel_store_hyp(uint32_t addr, uint32_t value) {
 // orig: 0x00124a80
 void lib_kernel_patches_hyp() {}
 
+namespace {
+// orig: (helper) the EE lets time pass (decision 15): the IOP's work in flight done, the interrupts raised delivered
+void time_passes() {
+    iop_advance();
+    kernel_deliver_interrupts();
+}
+}  // namespace
+
 // orig: 0x0038ce78
-void lib_delay_hyp(int32_t) { iop_advance(); }
+void lib_delay_hyp(int32_t) { time_passes(); }
 
 // orig: 0x0011fc78
 int32_t lib_delay_thread_hyp(uint32_t) {
-    iop_advance();
+    time_passes();
     return static_cast<int32_t>(0x80008008u);  // (interrupts off: the alarm cannot be set, as the generated code had it)
+}
+
+// orig: 0x0012c908
+int32_t lib_gs_sync_v_hyp(int32_t) {
+    time_passes();
+    ee_thread_vsync(EeVsyncFrame::Kicked);
+    const uint32_t field = hw_vsync_field_flip();
+    kernel_raise_intc(2);  // VBLANK start
+    kernel_raise_intc(3);  // VBLANK end
+    kernel_deliver_interrupts();
+    return ee_read<int16_t>(0x001414d0u) == 1 ? static_cast<int32_t>(field) : 1;
 }
 
 }  // namespace rac3

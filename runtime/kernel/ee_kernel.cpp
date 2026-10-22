@@ -1,6 +1,7 @@
 #include <runtime/kernel/ee_kernel.h>
 
 #include <runtime/kernel/disc.h>
+#include <runtime/kernel/ee_callback.h>
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/sif/sif_rpc.h>
 
@@ -36,6 +37,8 @@ struct KernelState {
     uint32_t gs_imr = 0x7f00;
     int32_t crt_interlace = 0, crt_mode = 0, crt_field = 0;
     std::map<uint32_t, uint32_t> sif_regs;
+    uint32_t pending_intc = 0, pending_dmac = 0;  // the interrupts raised, not delivered yet (a bit per cause / channel)
+    bool delivering = false;
 };
 
 namespace {
@@ -70,6 +73,32 @@ int32_t add_handler(std::vector<KernelState::Handler>& v, uint32_t cause, uint32
     return static_cast<int32_t>(v.size());
 }
 }  // namespace
+
+void kernel_raise_dmac(int channel) { g_k.pending_dmac |= 1u << (channel & 31); }
+
+void kernel_raise_intc(int cause) { g_k.pending_intc |= 1u << (cause & 31); }
+
+void kernel_deliver_interrupts() {
+    if (g_k.delivering) return;  // (a handler that lets time pass: no nesting)
+    g_k.delivering = true;
+    auto run = [](std::vector<KernelState::Handler>& hs, uint32_t& pending, uint32_t mask) {
+        for (int c = 0; c < 32; ++c) {
+            const uint32_t b = 1u << c;
+            if ((pending & b) == 0 || (mask & b) == 0) continue;
+            pending &= ~b;
+            for (size_t i = 0; i < hs.size(); ++i) {  // (a copy of each: a handler may add or remove handlers)
+                const KernelState::Handler h = hs[i];
+                if (!h.live || h.cause != c) continue;
+                static const bool log = std::getenv("RAC3_KERNEL_LOG") != nullptr && std::getenv("RAC3_KERNEL_LOG")[0] == '2';
+                if (log) std::fprintf(stderr, "[kernel] interrupt %d: handler 0x%08x\n", c, h.fn);
+                ee_call_back(h.fn, static_cast<uint32_t>(c), h.arg);
+            }
+        }
+    };
+    run(g_k.intc, g_k.pending_intc, g_k.intc_mask);
+    run(g_k.dmac, g_k.pending_dmac, g_k.dmac_mask);
+    g_k.delivering = false;
+}
 
 void kernel_set_boot_args(std::vector<std::string> args) { g_extra_args = std::move(args); }
 
@@ -114,16 +143,19 @@ int32_t kernel_syscall(int32_t n, uint32_t a0, uint32_t a1, uint32_t a2, uint32_
         g_k.crt_field = static_cast<int32_t>(a2);
         return 0;
     case 16:  // AddIntcHandler(cause, handler, next, arg)
+        if (std::getenv("RAC3_KERNEL_LOG") != nullptr) std::fprintf(stderr, "[kernel] AddIntcHandler cause %u: 0x%08x arg 0x%08x\n", a0, a1, a3);
         return add_handler(g_k.intc, a0, a1, a3);
     case 17:  // RemoveIntcHandler(cause, id)
         if (a1 != 0 && a1 <= g_k.intc.size()) g_k.intc[a1 - 1].live = false;
         return 0;
     case 18:  // AddDmacHandler(channel, handler, next, arg)
+        if (std::getenv("RAC3_KERNEL_LOG") != nullptr) std::fprintf(stderr, "[kernel] AddDmacHandler channel %u: 0x%08x arg 0x%08x\n", a0, a1, a3);
         return add_handler(g_k.dmac, a0, a1, a3);
     case 19:
         if (a1 != 0 && a1 <= g_k.dmac.size()) g_k.dmac[a1 - 1].live = false;
         return 0;
     case 20: case -26: {  // EnableIntc(cause): 1 if it changed
+        if (std::getenv("RAC3_KERNEL_LOG") != nullptr) std::fprintf(stderr, "[kernel] EnableIntc %u\n", a0);
         const uint32_t b = 1u << (a0 & 31), was = g_k.intc_mask & b;
         g_k.intc_mask |= b;
         return was ? 0 : 1;
@@ -134,6 +166,7 @@ int32_t kernel_syscall(int32_t n, uint32_t a0, uint32_t a1, uint32_t a2, uint32_
         return was ? 1 : 0;
     }
     case 22: case -28: {  // EnableDmac
+        if (std::getenv("RAC3_KERNEL_LOG") != nullptr) std::fprintf(stderr, "[kernel] EnableDmac %u\n", a0);
         const uint32_t b = 1u << (a0 & 31), was = g_k.dmac_mask & b;
         g_k.dmac_mask |= b;
         return was ? 0 : 1;

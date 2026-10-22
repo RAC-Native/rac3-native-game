@@ -8,11 +8,13 @@
 //   RAC3_HEADLESS=1   no visible window (automated runs)       RAC3_FRAMES=N   stop after N frames (headless default 300)
 //   RAC3_SHOTS=f1,..  screenshots shot_<f>.ppm at those frames  (a headless run also writes screenshot.ppm at its end)
 //   RAC3_RAMDUMP=<frame>,<file>  the 32 MB of EE RAM and the 16 KB scratchpad written at that frame's end (the oracle's dumps)
+//   RAC3_ALARM=<seconds>  SIGALRM then (a hang: under gdb, `bt` shows where)
 //   RAC3_DEVMENU_SHOT=<tab>  the debug menu open on that tab (a headless screenshot of it)
 #include <game/loader/loader.h>
 #include <platform/platform.h>
 #include <runtime/ee/ee_thread.h>
 #include <runtime/ee/ps2_fpu.h>
+#include <runtime/iop/iop_modules.h>
 #include <runtime/kernel/disc.h>
 #include <runtime/kernel/ee_memory.h>
 #ifdef RAC3_DEVTOOLS
@@ -31,6 +33,10 @@
 #include <set>
 #include <string>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 using namespace rac3;
 
@@ -95,6 +101,9 @@ int main(int /*argc*/, char** /*argv*/) {
         return 1;
     }
     const bool headless = std::getenv("RAC3_HEADLESS") != nullptr;
+#if !defined(_WIN32)
+    if (const char* al = std::getenv("RAC3_ALARM")) alarm(static_cast<unsigned>(std::atoi(al)));
+#endif
     const uint64_t max_frames = std::getenv("RAC3_FRAMES") ? std::strtoull(std::getenv("RAC3_FRAMES"), nullptr, 10) : (headless ? 300 : 0);
     std::set<uint64_t> shots;
     if (const char* s = std::getenv("RAC3_SHOTS")) {
@@ -108,9 +117,10 @@ int main(int /*argc*/, char** /*argv*/) {
     std::printf("[host] rac3-native: disc %s (%s)%s\n", disc_path().c_str(), disc_boot_elf().c_str(),
                 disc_other_region() ? ", another region's build" : "");
 
-    // EE memory with the boot ELF's image, as the PS2's kernel loads it
+    // EE memory with the boot ELF's image, as the PS2's kernel loads it; the IOP's modules up (runtime/iop/iop_modules.h)
     init_memory();
     g_ee_null_is_ram = true;
+    iop_modules_start();
 
     if (!glfwInit()) { std::fprintf(stderr, "rac3-native: GLFW init failed\n"); return 1; }
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);

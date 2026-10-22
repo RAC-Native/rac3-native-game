@@ -47,7 +47,7 @@ def skel_path(rel):
 
 def run(name, tmp):
     """{function name: [lines]} in the run's order, and the helpers' declarations."""
-    gen, hdecls, log, reg = mkall.run(load(name), tmp)
+    gen, hdecls, log, reg, headers = mkall.run(load(name), tmp)
     open(os.path.join(tmp, name + '.log'), 'w').write('\n'.join(log) + '\n')
     t = '\n\n'.join(gen)
     L = t.split('\n')
@@ -58,12 +58,12 @@ def run(name, tmp):
     if bad:
         errs = [x.strip() for nm in bad for x in res[nm] if x.lstrip().startswith('#error')]
         sys.exit('%s: not translated: %s' % (name, ' / '.join(errs[:5])))
-    return res, hdecls, reg
+    return res, hdecls, reg, headers
 
 
 def cmd_gen(name, out_root, strip, tmp):
     d = load(name)
-    fns, hdecls, reg = run(name, tmp)
+    fns, hdecls, reg, headers = run(name, tmp)
     used = set()
     written = []
     for rel in d['files']:
@@ -85,6 +85,13 @@ def cmd_gen(name, out_root, strip, tmp):
             if not any(l.startswith('#include <game/dispatch.h>') for l in out):
                 first = next(i for i, l in enumerate(out) if l.startswith('#include'))
                 out.insert(first, '#include <game/dispatch.h>')
+        # the headers of every declared function the unit's code calls (src/game/...: #include <game/...>)
+        have = {l.strip() for l in out if l.startswith('#include')}
+        first = next(i for i, l in enumerate(out) if l.startswith('#include'))
+        for h in reversed(headers):
+            inc = '#include <%s>' % h[len('src/'):]
+            if inc not in have:
+                out.insert(first, inc)
         text = '\n'.join(out)
         if strip:
             text = gen_common.strip_insn_comments(text)
@@ -109,7 +116,7 @@ def main():
         d = load(a[1])
         if len(d['files']) != 1:
             sys.exit('sync-skel: %s writes %d files: place its functions by hand' % (a[1], len(d['files'])))
-        fns, _hdecls, _reg = run(a[1], tmp)
+        fns, _hdecls, _reg, _headers = run(a[1], tmp)
         path = skel_path(d['files'][0])
         lines = open(path).read().split('\n')
         gen_at = [i for i, l in enumerate(lines) if l.startswith(MARK)]

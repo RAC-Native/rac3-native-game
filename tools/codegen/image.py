@@ -32,6 +32,11 @@ ASSETS = os.environ.get('RAC3_ASSETS') or os.path.join(W, 'assets')
 IMAGES = {
     'main': ('dumps/rac3_main.bin', 0x00100000, 0x001dc8b0),
 }
+# the images' code (their sections of EE code, docs/reversing/memory_map.md section 2): the core's 0x116f80..0x13d420 and
+# the boot module's 0x381180..0x3f25b8
+CODE = {
+    'main': [(0x00116f80, 0x0013d420), (0x00381180, 0x003f25b8)],
+}
 JUMP_REACH = 0x800  # a `j` this far ahead of the instruction (or back to the entry) stays in the function
 
 _cache = {}
@@ -46,6 +51,7 @@ class Image:
         if not os.path.isfile(path):
             raise SystemExit('[image] %s is missing: run ./setup.sh (it unpacks the game from your disc)' % path)
         self.name = name
+        self.code = CODE.get(name, [(self.base, self.base + os.path.getsize(path))])
         self.data = open(path, 'rb').read()
         self.end = self.base + len(self.data)
 
@@ -57,6 +63,27 @@ class Image:
         if not self.has(a) or a & 3:
             return None
         return struct.unpack_from('<I', self.data, a - self.base)[0]
+
+    def jal_targets(self):
+        """Every jal target of the image (the functions the code calls by name), computed once."""
+        if not hasattr(self, '_jal'):
+            n = len(self.data) // 4
+            words = struct.unpack_from('<%dI' % n, self.data, 0)
+            self._jal = {((self.base + 4 * i + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2) for i, w in enumerate(words)
+                         if (w >> 26) == 3 and self.in_code(self.base + 4 * i)}
+        return self._jal
+
+    def in_code(self, a):
+        return any(lo <= a < hi for lo, hi in self.code)
+
+    def is_function_start(self, a):
+        """A code address the code calls (a jal target), or one that opens with a stack frame (addiu sp,sp,-N)."""
+        w = self.word(a)
+        if w is None or not self.in_code(a):
+            return False
+        if a in self.jal_targets():
+            return True
+        return (w >> 16) == 0x27bd and (w & 0x8000) != 0
 
 
 def image(name):

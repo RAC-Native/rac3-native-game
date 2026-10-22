@@ -8,9 +8,12 @@
 #define RAC3_GAME_LIB_EE_REGS_H
 
 #include <game/common.h>
+#include <runtime/ee/ee_interpreter.h>
 #include <runtime/ee/ps2_fpu.h>
 #include <runtime/kernel/ee_hw.h>
 #include <runtime/kernel/ee_memory.h>
+#include <runtime/vu/vu0.h>
+#include <runtime/vu/vu_interpreter.h>
 
 #include <algorithm>
 #include <cfloat>
@@ -158,6 +161,33 @@ inline Q128 mkb(const uint8_t b[16]) {
 // orig: (helper) PADDW / PSUBW: the four words added / subtracted (wrapping)
 inline Q128 paddw(const Q128& s, const Q128& t) { return mkw(wd(s, 0) + wd(t, 0), wd(s, 1) + wd(t, 1), wd(s, 2) + wd(t, 2), wd(s, 3) + wd(t, 3)); }
 inline Q128 psubw(const Q128& s, const Q128& t) { return mkw(wd(s, 0) - wd(t, 0), wd(s, 1) - wd(t, 1), wd(s, 2) - wd(t, 2), wd(s, 3) - wd(t, 3)); }
+// orig: (helper) PADDH / PSUBH: the eight halfwords added / subtracted (wrapping)
+inline Q128 paddsub_h(const Q128& s, const Q128& t, bool sub) {
+    Q128 r;
+    for (int i = 0; i < 8; ++i) {
+        const uint64_t a = static_cast<uint16_t>((i < 4 ? s.lo : s.hi) >> ((i & 3) * 16));
+        const uint64_t b = static_cast<uint16_t>((i < 4 ? t.lo : t.hi) >> ((i & 3) * 16));
+        const uint64_t v = static_cast<uint16_t>(sub ? a - b : a + b);
+        (i < 4 ? r.lo : r.hi) |= v << ((i & 3) * 16);
+    }
+    return r;
+}
+inline Q128 paddh(const Q128& s, const Q128& t) { return paddsub_h(s, t, false); }
+inline Q128 psubh(const Q128& s, const Q128& t) { return paddsub_h(s, t, true); }
+// orig: (helper) PCEQW: each word, all ones where equal
+inline Q128 pceqw(const Q128& s, const Q128& t) {
+    return mkw(wd(s, 0) == wd(t, 0) ? ~0u : 0u, wd(s, 1) == wd(t, 1) ? ~0u : 0u, wd(s, 2) == wd(t, 2) ? ~0u : 0u, wd(s, 3) == wd(t, 3) ? ~0u : 0u);
+}
+// orig: (helper) PSUBSB: the sixteen bytes subtracted, saturated to -128..127
+inline Q128 psubsb(const Q128& s, const Q128& t) {
+    Q128 r;
+    for (int i = 0; i < 16; ++i) {
+        const int v = static_cast<int8_t>((i < 8 ? s.lo : s.hi) >> ((i & 7) * 8)) - static_cast<int8_t>((i < 8 ? t.lo : t.hi) >> ((i & 7) * 8));
+        const uint64_t q = static_cast<uint8_t>(v > 127 ? 127 : v < -128 ? -128 : v);
+        (i < 8 ? r.lo : r.hi) |= q << ((i & 7) * 8);
+    }
+    return r;
+}
 // orig: (helper) PADDB / PSUBB: the sixteen bytes added / subtracted (wrapping)
 inline Q128 paddb(const Q128& s, const Q128& t) {
     uint8_t b[16];
@@ -347,6 +377,55 @@ inline float cvt_w(float f) {
     const uint32_t u = f2u(f);
     if ((u & 0x7f800000u) >= 0x4f000000u) return u2f((u & 0x80000000u) != 0 ? 0x80000000u : 0x7fffffffu);
     return u2f(static_cast<uint32_t>(static_cast<int32_t>(f)));
+}
+
+// orig: (helper) the SA register (QFSRV's shift), one for the game's thread
+inline uint64_t& sa_reg() {
+    static uint64_t sa = 0;
+    return sa;
+}
+// orig: (helper) an ALU / MMI instruction the generator does not write out, run by the R5900 interpreter's own code on
+// the registers it names (runtime/ee/ee_interpreter.h, ee_exec_alu): the oracle's semantics by construction
+inline void alu_(uint32_t insn, const Q128& rs, const Q128& rt, Q128& rd, Q128& lo, Q128& hi) {
+    u128 d{rd.lo, rd.hi}, l{lo.lo, lo.hi}, h{hi.lo, hi.hi};
+    ee_exec_alu(insn, u128{rs.lo, rs.hi}, u128{rt.lo, rt.hi}, d, l, h, sa_reg());
+    if (((insn >> 11) & 31) != 0) {
+        rd.lo = d.lo;
+        rd.hi = d.hi;
+    }
+    lo.lo = l.lo;
+    lo.hi = l.hi;
+    hi.lo = h.lo;
+    hi.hi = h.hi;
+}
+
+// orig: (helper) COP2 in macro mode (VU0): one instruction on the game's VU0 (runtime/vu/vu0.h), by the VU interpreter's
+// own routine, as the oracle's R5900 interpreter runs it (execute_cop2_instruction): the same results by construction.
+// `rt_index` / `rt` the instruction's GPR (QMFC2 / QMTC2 / CFC2 / CTC2 move it).
+inline void cop2_(uint32_t insn, int rt_index, Q128& rt) {
+    if (vu0::running()) vu0::drain();  // (a program still running: the EE waits for it)
+    u128 g[32] = {};
+    g[rt_index] = u128{rt.lo, rt.hi};
+    execute_cop2_instruction(vu0::global().st, insn, g, true);
+    if (rt_index != 0) {
+        rt.lo = g[rt_index].lo;
+        rt.hi = g[rt_index].hi;
+    }
+}
+// orig: (helper) VCALLMS / VCALLMSR: the VU0 micro program at `addr` runs to its end (as in the oracle's interpreter)
+inline void vcallms_(uint32_t addr) {
+    vu0::call(addr);
+    vu0::drain();
+}
+// orig: (helper) LQC2 / SQC2: a VU0 VF register from / to EE memory (the address's low 4 bits ignored)
+inline void lqc2_(int vf, uint32_t a) {
+    if (vf == 0) return;
+    auto& v = vu0::global().st.vf[static_cast<size_t>(vf)];
+    for (int k = 0; k < 4; ++k) v.u[k] = ee_read<uint32_t>((a & ~15u) + 4u * static_cast<uint32_t>(k));
+}
+inline void sqc2_(uint32_t a, int vf) {
+    const auto& v = vu0::global().st.vf[static_cast<size_t>(vf)];
+    for (int k = 0; k < 4; ++k) ee_write<uint32_t>((a & ~15u) + 4u * static_cast<uint32_t>(k), v.u[k]);
 }
 
 // (a generated function's stack frame, its prologue's addiu sp,sp,-N, is a block of the EE stack src/game/common.h keeps:

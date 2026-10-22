@@ -40,6 +40,11 @@ struct EeCpu {
     void set64(int r, uint64_t v) { if (r != 0) gpr[r].lo = v; }
 };
 
+// One ALU / MMI instruction (no branch, no load or store) on the registers given, by the interpreter's own code: the
+// generated code's way for an instruction its generator does not write out (tools/codegen/mips2cpp.py), with the
+// oracle's semantics by construction. rs / rt / rd are read and rd written; lo / hi / sa read and written.
+void ee_exec_alu(uint32_t insn, const u128& rs, const u128& rt, u128& rd, u128& lo, u128& hi, uint64_t& sa);
+
 // The VU0 micro memory filled from a VIF0 source chain at tadr (tte: the tags carry VIF codes),
 // as the game's VIF0 DMA kicks do (the oracle sets up states with it).
 void ee_vif0_chain(uint32_t tadr, bool tte);
@@ -69,6 +74,12 @@ public:
               uint64_t max_instructions = 50'000'000);
 
     EeCpu& cpu() { return cpu_; }
+    // One instruction at no particular pc, its branch ignored (ee_exec_alu)
+    bool exec_one(uint32_t insn) {
+        uint32_t t = 0;
+        bool tk = false, ls = false;
+        return exec(0, insn, t, tk, ls);
+    }
     VUState& vu0() { return vu0_; }
     // VU0 micro programs run beside the EE (num VU0 instructions per den EE instructions) instead
     // of to their end at the VCALLMS: for the routines that hand data to a running program.
@@ -104,7 +115,6 @@ private:
     template <typename T> T load(uint32_t addr);
     uint32_t hw_read(uint32_t addr);
     void hw_write(uint32_t addr, uint32_t value);
-    void dma_spr(int channel);
     template <typename T> void store(uint32_t addr, T v);
     void load128(uint32_t addr, u128& out);
     void store128(uint32_t addr, const u128& v);
@@ -132,7 +142,6 @@ private:
     uint32_t read_lo_ = 0, read_hi_ = 0;
     std::string error_;
     uint64_t executed_ = 0;
-    std::unordered_map<uint32_t, uint32_t> hwregs_;  // 0x1000xxxx register file (DMA only is modelled)
     std::vector<uint32_t> call_stack_;
     uint32_t pc_ring_[64]{};
     uint32_t pc_ring_pos_ = 0;

@@ -5,6 +5,7 @@
 
 #include <runtime/ee/ee_interpreter.h>
 #include <runtime/ee/ps2_fpu.h>
+#include <runtime/kernel/ee_hw.h>
 #include <runtime/kernel/ee_memory.h>
 
 #include <algorithm>
@@ -124,11 +125,27 @@ template <typename T> void EeInterpreter::store(uint32_t addr, T v) {
 // and then spins on a sentinel word the transfer overwrites, so these must
 // complete. Register layout: +0x00 CHCR, +0x10 MADR, +0x20 QWC, +0x30 TADR,
 // +0x80 SADR (EE User's Manual, DMAC chapter).
-uint32_t EeInterpreter::hw_read(uint32_t addr) {
-    addr &= 0x1FFFFFFFu;
-    auto it = hwregs_.find(addr);
-    return it == hwregs_.end() ? 0u : it->second;
+void ee_exec_alu(uint32_t insn, const u128& rs, const u128& rt, u128& rd, u128& lo, u128& hi, uint64_t& sa) {
+    thread_local EeInterpreter x;
+    EeCpu& c = x.cpu();
+    const int s = static_cast<int>((insn >> 21) & 31), t = static_cast<int>((insn >> 16) & 31), d = static_cast<int>((insn >> 11) & 31);
+    c.gpr[d] = rd;
+    c.gpr[t] = rt;
+    c.gpr[s] = rs;
+    c.gpr[0] = u128{0, 0};
+    c.lo = lo;
+    c.hi = hi;
+    c.sa = sa;
+    if (!x.exec_one(insn)) std::fprintf(stderr, "[ee_exec_alu] %08x: %s\n", insn, x.error().c_str());
+    rd = c.gpr[d];
+    lo = c.lo;
+    hi = c.hi;
+    sa = c.sa;
 }
+
+// The hardware registers are the host's (runtime/kernel/ee_hw.h): the same model of the DMA channels, the timers and
+// the GS's registers as the port's, so that an original function and its port see the same hardware.
+uint32_t EeInterpreter::hw_read(uint32_t addr) { return rac3::hw_read32(addr & 0x1FFFFFFFu); }
 
 // VIF0 (DMA ch0, 0x10008000) in source chain mode: the VIF codes it carries are run here as
 // far as the game uses them for VU0 micro programs (MPG; NOP / STCYCL / FLUSH* ignored).
@@ -171,65 +188,11 @@ void ee_vif0_chain(uint32_t tadr, bool tte) {
 
 void EeInterpreter::hw_write(uint32_t addr, uint32_t value) {
     addr &= 0x1FFFFFFFu;
-    hwregs_[addr] = value;
-    if (addr == 0x10008000u && (value & 0x100u)) {  // VIF0 DMA kicked
-        if (((value >> 2) & 3) == 1) ee_vif0_chain(hwregs_[0x10008030u], (value & 0x40u) != 0);
-        else std::cerr << "[ee_interpreter] VIF0 DMA mode " << ((value >> 2) & 3) << " not handled\n";
-        hwregs_[addr] = value & ~0x100u;
-        return;
-    }
-    if ((addr == 0x1000d000u || addr == 0x1000d400u) && (value & 0x100u)) {
-        dma_spr(addr == 0x1000d000u ? 8 : 9);
-        hwregs_[addr] = value & ~0x100u;  // STR cleared: transfer complete
-    }
-    // GIF (DMA ch2, 0x1000a000): the GS is not modelled, the transfer completes at once. The base ELF's
-    // sceDmaSend-like 0x1221b0 spins on CHCR.STR before each kick; with STR left set, every send after the first one
-    // of the process (0x200f40 without a packet: hero_lost's screen fade) spun 0x1000000 times, until the instruction
-    // budget (or its timeout's printf), and the check stopped at that case.
-    if ((value & 0x100u) && (addr == 0x10009000u || addr == 0x1000a000u || addr == 0x1000b000u || addr == 0x1000b400u || addr == 0x1000c000u || addr == 0x1000c400u || addr == 0x1000c800u)) hwregs_[addr] = value & ~0x100u;
+    if (addr == 0x10008000u && (value & 0x100u) && ((value >> 2) & 3) == 1)  // VIF0: the interpreter's own VU0 its programs too
+        ee_vif0_chain(rac3::hw_read32(0x10008030u), (value & 0x40u) != 0);
+    rac3::hw_write32(addr, value);
 }
 
-void EeInterpreter::dma_spr(int ch) {
-    const uint32_t base = ch == 8 ? 0x1000d000u : 0x1000d400u;
-    const uint32_t chcr = hwregs_[base];
-    uint32_t madr = hwregs_[base + 0x10], qwc = hwregs_[base + 0x20] & 0xffff, tadr = hwregs_[base + 0x30];
-    uint32_t sadr = hwregs_[base + 0x80] & 0x3ff0u;
-    uint8_t* spr = ee_get_scratchpad_base();
-    auto copy_q = [&](uint32_t ram, uint32_t n) {
-        for (uint32_t q = 0; q < n; ++q) {
-            uint8_t* r = static_cast<uint8_t*>(ee_interp_ptr((ram + q * 16) & ~15u));
-            if (!r) break;
-            uint8_t* s = spr + ((sadr + q * 16) & 0x3ff0u);
-            if (ch == 9) std::memcpy(s, r, 16);
-            else { std::memcpy(r, s, 16); if (write_log_) write_log_->push_back({(ram + q * 16) & ~15u, 16}); }
-        }
-        sadr = (sadr + n * 16) & 0x3ff0u;
-    };
-    const uint32_t mode = (chcr >> 2) & 3;
-    if (mode == 0) {  // normal
-        copy_q(madr, qwc);
-        hwregs_[base + 0x20] = 0;
-    } else if (mode == 1 && ch == 9) {  // source chain (toSPR)
-        for (int guard = 0; guard < 65536; ++guard) {
-            const uint64_t tag = load<uint64_t>(tadr);
-            const uint32_t tq = static_cast<uint32_t>(tag & 0xffff), id = static_cast<uint32_t>(tag >> 28) & 7;
-            const uint32_t ta = static_cast<uint32_t>(tag >> 32) & 0x7FFFFFF0u;
-            bool end = false;
-            switch (id) {
-            case 0: copy_q(ta, tq); end = true; break;                         // refe
-            case 1: copy_q(tadr + 16, tq); tadr += 16 + tq * 16; break;         // cnt
-            case 2: copy_q(tadr + 16, tq); tadr = ta; break;                    // next
-            case 3: case 4: copy_q(ta, tq); tadr += 16; break;                  // ref / refs
-            case 7: copy_q(tadr + 16, tq); end = true; break;                   // end
-            default: end = true; break;                                        // call/ret: not used here
-            }
-            if (end || ((tag >> 31) & 1 && (chcr & 0x80u))) break;              // IRQ + TIE stops the chain
-        }
-    } else {
-        std::cerr << "[ee_interpreter] unsupported SPR DMA ch" << ch << " mode " << mode << "\n";
-    }
-    hwregs_[base + 0x80] = sadr;
-}
 void EeInterpreter::load128(uint32_t addr, u128& out) {
     addr &= ~15u;
     out.lo = load<uint64_t>(addr);

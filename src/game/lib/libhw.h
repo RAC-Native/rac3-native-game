@@ -31,6 +31,12 @@ void lib_delay_hyp(int32_t n);
 // 0x80008008 at once, as the host's kernel has them). The IOP's time moves on.
 int32_t lib_delay_thread_hyp(uint32_t usec);
 
+// orig: 0x0012c908 — sceGsSyncV_hyp: waits for the next vsync (0x11f2b0: INTC_STAT's vsync bit, or 0x11f340 through
+// SetVSyncFlag) and returns the field (GS_CSR bit 13) when interlaced (libgraph's parameters 0x1414d0: +0 interlace),
+// else 1. The host: the frame of the game's coroutine ends there (runtime/ee/ee_thread.h, decision 12), the IOP's time
+// moves on (decision 15), the field alternates.
+int32_t lib_gs_sync_v_hyp(int32_t mode);
+
 }  // namespace rac3
 
 #endif

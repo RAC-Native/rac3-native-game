@@ -7,10 +7,6 @@
  "files": [
   "src/game/front/front_init.cpp"
  ],
- "stubs": [
-  "38d3c0",
-  "38d488"
- ],
  "callbacks": [
   "12ab88",
   "3a2ab8",

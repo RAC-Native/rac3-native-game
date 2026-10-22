@@ -35,6 +35,15 @@ uint32_t kernel_setup_heap(uint32_t heap, uint32_t heap_size);
 // FlushCache (syscall 0x64): the host has no caches to flush.
 void kernel_flush_cache(int32_t mode);
 
+// Interrupts (decision 15): a DMA channel's end (runtime/kernel/ee_hw.cpp, at the transfer) and the vsync's
+// (VBLANK start 2, end 3: the host's vsync) are made pending; kernel_deliver_interrupts runs the handlers the game
+// registered (AddIntcHandler / AddDmacHandler) for those enabled (EnableIntc / EnableDmac), in their order, with
+// (cause, arg), through runtime/kernel/ee_callback.h. Delivered when the EE lets time pass, never inside the access that
+// raised them.
+void kernel_raise_dmac(int channel);
+void kernel_raise_intc(int cause);
+void kernel_deliver_interrupts();
+
 // The kernel's state as a whole (the oracle puts it back before each run of a case, as it does the memory).
 struct KernelState;
 std::shared_ptr<KernelState> kernel_state_save();
