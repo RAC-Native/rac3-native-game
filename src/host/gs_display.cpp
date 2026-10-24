@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <vector>
 
 namespace rac3::host {
@@ -108,21 +109,24 @@ void gs_display_frame(int win_w, int win_h) {
         static const int dump_at = std::getenv("RAC3_GS_DUMP_FRAME") ? std::atoi(std::getenv("RAC3_GS_DUMP_FRAME")) : 100;
         if (shown++ == dump_at)
             for (const gs::Primitive& p : gs.primitives())
-                std::fprintf(stderr, "  prim %d v%zu (%.0f,%.0f)-(%.0f,%.0f) rgba %d %d %d %d tex %s frame %llx alpha %llx test %llx\n", p.type, p.v.size(),
+                std::fprintf(stderr, "  prim %d v%zu (%.0f,%.0f)-(%.0f,%.0f) rgba %d %d %d %d tex %s frame %llx alpha %llx test %llx tex0 %llx clamp %llx\n", p.type, p.v.size(),
                              p.v.empty() ? 0.f : p.v[0].x, p.v.empty() ? 0.f : p.v[0].y, p.v.size() < 2 ? 0.f : p.v[1].x, p.v.size() < 2 ? 0.f : p.v[1].y,
                              p.v.empty() ? 0 : p.v[0].r, p.v.empty() ? 0 : p.v[0].g, p.v.empty() ? 0 : p.v[0].b, p.v.empty() ? 0 : p.v[0].a,
                              p.tex ? "yes" : "no", static_cast<unsigned long long>(p.st.frame), static_cast<unsigned long long>(p.st.alpha),
-                             static_cast<unsigned long long>(p.st.test));
-        if (shown == dump_at + 1)
+                             static_cast<unsigned long long>(p.st.test), static_cast<unsigned long long>(p.st.tex0),
+                             static_cast<unsigned long long>(p.st.clamp));
+        if (shown == dump_at + 1) {
+            std::set<uint64_t> seen;
             for (const gs::Primitive& p : gs.primitives())
-                if (p.tex) {
-                    uint64_t sum = 0;
-                    for (uint32_t px : p.tex->px) sum += (px & 0xff) + ((px >> 8) & 0xff) + ((px >> 16) & 0xff);
-                    std::fprintf(stderr, "  tex0 %llx tfx %u %dx%d mean %.1f\n", static_cast<unsigned long long>(p.st.tex0),
+                if (p.tex && seen.insert(p.st.tex0).second) {
+                    uint64_t sum = 0, alpha = 0;
+                    for (uint32_t px : p.tex->px) sum += (px & 0xff) + ((px >> 8) & 0xff) + ((px >> 16) & 0xff), alpha += px >> 24;
+                    std::fprintf(stderr, "  tex0 %llx tfx %u %dx%d mean %.1f alpha %.1f\n", static_cast<unsigned long long>(p.st.tex0),
                                  static_cast<unsigned>((p.st.tex0 >> 35) & 3), p.tex->w, p.tex->h,
-                                 static_cast<double>(sum) / (3.0 * static_cast<double>(p.tex->px.size() + 1)));
-                    break;
+                                 static_cast<double>(sum) / (3.0 * static_cast<double>(p.tex->px.size() + 1)),
+                                 static_cast<double>(alpha) / static_cast<double>(p.tex->px.size() + 1));
                 }
+        }
     }
     // the frame's 4:3 area in the window
     int vw = win_w, vh = win_h;

@@ -10,9 +10,10 @@
 #   main   assets/dumps/rac3_main.bin, loaded at 0x100000: the core (0x100000..0x1d5640) and the boot module
 #          (0x1d5680..0x3f2618), as the boot ELF's loader unpacks them (the setup's `rac3-unpack`, the ported loader
 #          0x800488; docs/reversing/memory_map.md section 2). Both are at their own addresses: no overlay map.
-# The level overlays will be images of their own (`level<N>`: the records of the level's primary file, laid out from
-# 0x1d5680 or 0x241b80, docs/reversing/memory_map.md section 3), once decision 8 (per-level code) is settled for RAC3: a
-# unit names its image, so a level's unit reads that level's code at the same addresses as the boot module's.
+#   level<N>  assets/dumps/rac3_level<N>.bin, loaded at 0x100000: the same core, and level N's overlay above it as the game
+#          lays it out (tools/codegen/level_image.py, from the disc; docs/reversing/memory_map.md section 3). Its code
+#          sits at the addresses the boot module's has: a unit names its image, and its functions are registered with
+#          the dispatcher under that level's overlay (src/game/dispatch.h).
 #
 # The end of a function: there is no list of function starts (no symbol table, no matcher), so a function runs from
 # its entry to the first `jr ra` (and its delay slot) that no branch of the function jumps beyond. A `j` counts as a
@@ -31,11 +32,18 @@ ASSETS = os.environ.get('RAC3_ASSETS') or os.path.join(W, 'assets')
 # name: (file under assets/, load address, $gp of its code: crt0's SetupThread, `move gp,a0` 0x13af60)
 IMAGES = {
     'main': ('dumps/rac3_main.bin', 0x00100000, 0x001dc8b0),
+    'level1': ('dumps/rac3_level1.bin', 0x00100000, 0x001dc8b0),
 }
 # the images' code (their sections of EE code, docs/reversing/memory_map.md section 2): the core's 0x116f80..0x13d420 and
 # the boot module's 0x381180..0x3f25b8
 CODE = {
     'main': [(0x00116f80, 0x0013d420), (0x00381180, 0x003f25b8)],
+    'level1': [(0x00116f80, 0x0013d420), (0x002f7880, 0x0051dc78)],  # (level 1's code record)
+}
+# the overlay each image's code above the core is (src/game/dispatch.h): 0 the boot module, N level N
+OVERLAY = {
+    'main': 0,
+    'level1': 1,
 }
 JUMP_REACH = 0x800  # a `j` this far ahead of the instruction (or back to the entry) stays in the function
 
@@ -129,6 +137,56 @@ def jump_table(img, win):
     if not bound or base is None:
         return []
     return [img.word(base + 4 * k) for k in range(bound)]
+
+
+def computed_jump(img, a):
+    """The targets of a computed `jr` at `a` into an unrolled block after it (the VU0 code's idiom: lui / addiu r, the
+    block's start A just past the jr; add rt, r, offset; jr rt): every instruction from A up to the block's own `jr`
+    (the next one after A); [] when the idiom is not found."""
+    regs = {}
+    start = None
+    for k in range(24, 0, -1):
+        w = img.word(a - 4 * k)
+        if w is None:
+            continue
+        op = w >> 26
+        if op == 0xf:  # lui
+            regs[(w >> 16) & 31] = (w & 0xffff) << 16
+        elif op == 9 and ((w >> 21) & 31) in regs and ((w >> 16) & 31) == ((w >> 21) & 31):  # addiu r,r,imm
+            v = (regs[(w >> 21) & 31] + (w & 0xffff) - ((w & 0x8000) << 1)) & 0xffffffff
+            if a < v <= a + 0x200:
+                start = v
+    if start is None:
+        return []
+    end = start
+    while end < start + 0x400:
+        w = img.word(end)
+        if w is None:
+            return []
+        if (w >> 26) == 0 and (w & 0x3f) == 8:  # the block's jr
+            return list(range(start, end + 4, 4))
+        end += 4
+    return []
+
+
+def code_constants(img, lo, hi):
+    """The addresses inside [lo, hi] the code between lo and hi builds with lui / addiu (or ori): the continuations a
+    hand-written routine keeps in memory and later jumps to (`lw rt, ..; jr rt`), the targets of such a jr."""
+    regs = {}
+    out = []
+    for a in range(lo, hi + 4, 4):
+        w = img.word(a)
+        if w is None:
+            continue
+        op = w >> 26
+        if op == 0xf:
+            regs[(w >> 16) & 31] = (w & 0xffff) << 16
+        elif op in (9, 0xd) and ((w >> 21) & 31) in regs:
+            imm = (w & 0xffff) - ((w & 0x8000) << 1) if op == 9 else (w & 0xffff)
+            v = (regs[(w >> 21) & 31] + imm) & 0xffffffff if op == 9 else regs[(w >> 21) & 31] | imm
+            if lo <= v <= hi and v % 4 == 0 and v not in out:
+                out.append(v)
+    return out
 
 
 def listing(name, addr, maxwords=40000):

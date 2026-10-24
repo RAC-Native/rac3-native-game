@@ -37,9 +37,11 @@ W = os.path.abspath(os.path.join(HERE, '..', '..'))
 sys.path.insert(0, HERE)
 import image  # noqa: E402
 import mips2cpp  # noqa: E402
+import regflow  # noqa: E402
 
 DECL_LINE = re.compile(r'^\s*([\w:<>&\* ]+?)\s+(\w+)\s*\(([^;{]*)\)\s*;(.*)$')
-ORIG = re.compile(r'orig:\s*0x0*([0-9a-fA-F]+)\b')
+ORIG = re.compile(r'orig(?:\((\w+)\))?:\s*0x0*([0-9a-fA-F]+)\b')
+CORE_END = 0x001d5680  # the core: the same code at the same addresses in the boot module's image and every level's
 
 
 def header_files():
@@ -49,9 +51,12 @@ def header_files():
     return sorted(out)
 
 
-def declarations():
-    """{address: (declaration text, name, header)} of the ports declared in src/game/**/*.h: a declaration line whose
-    trailing comment, or the `//` comment block right above it, names its original (`orig: 0x...`)."""
+def declarations(image_name='main'):
+    """{address: (declaration text, name, header)} of the ports declared in src/game/**/*.h for an image: a declaration
+    line whose trailing comment, or the `//` comment block right above it, names its original (`orig: 0x...`). Above the
+    core the boot module and each level have their own code at the same addresses: an untagged `orig:` there is the boot
+    module's (image `main`), `orig(<image>): 0x...` names the address in that image (a host routine of the boot module
+    found again in a level's code, at its own address there)."""
     out = {}
     for h in header_files():
         comment = []
@@ -62,10 +67,16 @@ def declarations():
                 continue
             m = DECL_LINE.match(line)
             if m and not m.group(1).strip().startswith(('return', 'typedef', 'using')):
-                o = ORIG.search(m.group(4)) or next((ORIG.search(c) for c in comment if c.startswith('// orig:')), None)
-                if o:
-                    decl = '%s %s(%s)' % (m.group(1).strip(), m.group(2), m.group(3).strip())
-                    out.setdefault(int(o.group(1), 16), (decl, m.group(2), os.path.relpath(h, W)))
+                found = [ORIG.search(m.group(4))] + [ORIG.search(c) for c in comment if c.startswith('// orig')]
+                for o in found:
+                    if not o:
+                        continue
+                    ad = int(o.group(2), 16)
+                    tag = o.group(1)
+                    if (tag is None and (ad < CORE_END or image_name == 'main')) or tag == image_name:
+                        decl = '%s %s(%s)' % (m.group(1).strip(), m.group(2), m.group(3).strip())
+                        out.setdefault(ad, (decl, m.group(2), os.path.relpath(h, W)))
+                        break
             comment = []
     return out
 
@@ -118,12 +129,12 @@ def decl_glue(decl):
 
 def uniform_glue(name):
     return ('{ const TrRet r = %s(%s, %s); v0.lo = r.v0; fr[0] = r.f0; }'
-            % (name, ', '.join('%s.lo' % r for r in mips2cpp.IREGS), ', '.join('fr[%d]' % k for k in mips2cpp.FREGS)))
+            % (name, ', '.join('%s.lo' % r for r in mips2cpp.IREGS), ', '.join('fr[%d]' % k for k in mips2cpp.UFREGS)))
 
 
 def uniform_decl(name, ad):
     return 'static TrRet %s(%s, %s);  // orig: 0x%08x' % (name, ', '.join('uint64_t ' + r for r in mips2cpp.IREGS),
-                                                 ', '.join('float f%d' % k for k in mips2cpp.FREGS), ad)
+                                                 ', '.join('float f%d' % k for k in mips2cpp.UFREGS), ad)
 
 
 def words(lst):
@@ -166,7 +177,7 @@ def run(spec, tmp):
     """(the functions' C++ in the run's order, the helpers' declarations, the log lines)."""
     img = image.image(spec['image'])
     prefix = spec.get('helper_prefix', spec['image'] + '_')
-    decls = declarations()
+    decls = declarations(spec['image'])
     tpoints = time_points()
     glue = {}
     gpath = spec.get('_glue')
@@ -262,14 +273,34 @@ def run(spec, tmp):
     with open(gl_file, 'w') as gf:
         for t, s in glue.items():
             gf.write('0x%08x: %s\n' % (t, s))
+    jts = {}  # the jr's targets of each function (its jump tables, computed jumps, kept continuations)
+    for ad in order:
+        ws = words(lists[ad])
+        jts[ad] = {}
+        for k, (a, w) in enumerate(ws):
+            if (w >> 26) == 0 and (w & 0x3f) == 8 and ((w >> 21) & 31) != 31:  # jr <reg>
+                tl = (image.jump_table(img, [x for _a, x in ws[max(0, k - 40):k]]) or image.computed_jump(img, a)
+                      or image.code_constants(img, ws[0][0], ws[-1][0]))
+                if tl and None not in tl:
+                    jts[ad][a] = tl
+    # the registers the hand-written routines pass outside the uniform ABI (tools/codegen/regflow.py)
+    fns = {ad: regflow.Fn(words(lists[ad]), ad, jts[ad]) for ad in order}
+    xin, export, back = regflow.exchange(fns, {ad for ad in order if ad not in entry_names})
     gen = []
     hdecls = []
     for ad in order:
         nm = names[ad]
+        xf = os.path.join(tmp, '%08x.x.json' % ad)
+        with open(xf, 'w') as f:
+            json.dump({'xin': sorted(xin[ad]), 'export': sorted(export[ad]),
+                       'sites': {'%x' % a: {'in': sorted(xin[fns[ad].calls[a][0]]), 'back': sorted(back[ad].get(a, ()))}
+                                 for a in fns[ad].calls if fns[ad].calls[a][0] in xin and
+                                 (xin[fns[ad].calls[a][0]] or back[ad].get(a))}}, f)
         lf = os.path.join(tmp, '%08x.s' % ad)
         with open(lf, 'w') as f:
             f.write('\n'.join(lists[ad]) + '\n')
-        cmd = [sys.executable, os.path.join(HERE, 'mips2cpp.py'), lf, '--name', nm, '--callees', gl_file, '--gp', '0x%x' % img.gp]
+        cmd = [sys.executable, os.path.join(HERE, 'mips2cpp.py'), lf, '--name', nm, '--callees', gl_file, '--gp', '0x%x' % img.gp,
+               '--xregs', xf]
         if ad in starts:
             cmd += ['--entry', '%x' % ad]
         ws = words(lists[ad])
@@ -282,12 +313,8 @@ def run(spec, tmp):
         else:
             cmd += ['--uniform']
             hdecls.append(uniform_decl(nm, ad))
-        for a, w in words(lists[ad]):
-            if (w >> 26) == 0 and (w & 0x3f) == 8 and ((w >> 21) & 31) != 31:  # jr <reg>: its jump table
-                k = (a - int(lists[ad][0][:8], 16)) // 4
-                tl = image.jump_table(img, [x for _a, x in words(lists[ad])[max(0, k - 40):k]])
-                if tl and None not in tl:
-                    cmd += ['--jt', '%x=%s' % (a, ','.join('%x' % x for x in tl))]
+        for a, tl in jts[ad].items():
+            cmd += ['--jt', '%x=%s' % (a, ','.join('%x' % x for x in tl))]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             sys.exit('mkall: mips2cpp FAILED on 0x%08x (%s): %s' % (ad, nm, r.stderr[-800:]))
@@ -313,11 +340,11 @@ def registration(spec, order, names, entry_names, decls):
                 continue
             out.append('// orig: (helper) %s in the uniform ABI, for the dispatcher' % nm)
             out.append('static TrRet %s_dispatch(%s, %s) {' % (nm, ', '.join('uint64_t %s_in' % r for r in mips2cpp.IREGS),
-                                                             ', '.join('float f%d_in' % k for k in mips2cpp.FREGS)))
+                                                             ', '.join('float f%d_in' % k for k in mips2cpp.UFREGS)))
             out.append('    Q128 %s, v0;' % ', '.join(mips2cpp.IREGS))
             out.append('    float fr[32] = {};')
             out.append('    ' + ' '.join('%s.lo = %s_in;' % (r, r) for r in mips2cpp.IREGS))
-            out.append('    ' + ' '.join('fr[%d] = f%d_in;' % (k, k) for k in mips2cpp.FREGS))
+            out.append('    ' + ' '.join('fr[%d] = f%d_in;' % (k, k) for k in mips2cpp.UFREGS))
             out.append('    ' + ' '.join('(void)%s;' % r for r in mips2cpp.IREGS))
             out.append('    ' + g)
             out.append('    return TrRet{v0.lo, fr[0]};')
@@ -328,8 +355,9 @@ def registration(spec, order, names, entry_names, decls):
     unit = re.sub(r'\W', '_', spec.get('helper_prefix', spec['image']))
     out.append('// orig: (helper) the unit\'s functions for the dispatcher (the original\'s jalr)')
     out.append('[[maybe_unused]] static const bool k_dispatch_%s = [] {' % unit.strip('_'))
-    for ad, fn in regs:
-        out.append('    dispatch_register_tr(0x%08xu, &%s);' % (ad, fn))
+    overlay = image.OVERLAY[spec['image']]
+    for ad, fn in regs:  # (the core's for every overlay: kAnyOverlay)
+        out.append('    dispatch_register_tr(0x%08xu, &%s, %s);' % (ad, fn, 'kAnyOverlay' if ad < CORE_END else str(overlay)))
     out.append('    return true;')
     out.append('}();')
     return out

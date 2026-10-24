@@ -453,9 +453,20 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
             const std::uint32_t m = applied.fbmsk;
             glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, (m & 0xff000000u) != 0xff000000u);
             glDepthMask(GL_FALSE);
-            if (applied.ztst != 0) glDepthFunc(GL_LEQUAL);
+            if (applied.ztst >= 2) glDepthFunc(GL_LEQUAL);  // (ALWAYS stays ALWAYS: the text over a panel whatever the Z under it)
+        }
+        // RGB_ONLY with the test NEVER: every pixel fails, the colour is written and the frame's alpha kept (the text drawn
+        // over the menus' panels in their render target keeps the panel's alpha, which the panel's copy to the screen blends with)
+        const bool rgb_only = applied.ate != 0 && applied.atst == 0 && applied.afail == 3;
+        if (rgb_only) {
+            const std::uint32_t m = applied.fbmsk;
+            glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, GL_FALSE);
         }
         glDrawArrays(batch_mode, static_cast<GLint>(vbo_off / sizeof(V)), static_cast<GLsizei>(batch.size()));
+        if (rgb_only) {
+            const std::uint32_t m = applied.fbmsk;
+            glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, (m & 0xff000000u) != 0xff000000u);
+        }
         if (split) {
             glDepthMask(GL_TRUE);
             glDepthFunc(applied.ztst == 0 ? GL_NEVER : applied.ztst == 1 ? GL_ALWAYS : applied.ztst == 2 ? GL_LEQUAL : GL_LESS);

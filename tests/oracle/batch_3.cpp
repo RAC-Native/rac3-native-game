@@ -77,7 +77,7 @@ void batch_3() {
           });
 
     g_extra_hooks = {{0x00381280u, [](EeCpu& c) { c.set32(31, static_cast<int32_t>(0xfffffff0u)); }}};  // (the end of the call)
-    dispatch_register(0x00381280u, [] { throw PortFrontier{0x00381280u}; });  // (the port's: its frontier, there)
+    dispatch_register(0x00381280u, [] { throw PortFrontier{0x00381280u}; }, 0);  // (the port's: its frontier, there)
     check("game_main", 0x0013b330, N, Ret::None,
           []() {
               w32(0x0015a0c8u, 1);  // (the constructors done: checked above)
@@ -107,7 +107,7 @@ void batch_3() {
               }
               return 0;
           });
-    dispatch_register(0x00381280u, boot_main);
+    dispatch_register(0x00381280u, boot_main, 0);
     g_extra_hooks.clear();
 
     check("lib_main_init", 0x001260d0, N, Ret::None,

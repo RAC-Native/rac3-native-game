@@ -16,7 +16,7 @@ namespace {
 [[maybe_unused]] const bool registered = [] {
     dispatch_register(0x0012a940u, lib_init);
     dispatch_register(0x0012a948u, lib_fini);
-    dispatch_register(0x00381280u, boot_main);  // (main's first jalr: the front end)
+    dispatch_register(0x00381280u, boot_main, 0);  // (main's first jalr: the front end, in the boot module)
     return true;
 }();
 }  // namespace
@@ -104,6 +104,24 @@ void parse_bopt(uint32_t a0) {
     ee_stack_free(0x10);
 }
 
+// orig: 0x0013aff8
+uint32_t load_overlay() {
+    const uint32_t file = lw(0x001d4b50u);
+    uint32_t rec = lw(file) + file;  // t0
+    uint32_t entry = 0;              // t1
+    for (;;) {
+        const uint32_t data = rec + 0x10, dest = lw(rec), size = lw(rec + 4);
+        if (entry == 0) entry = lw(rec + 0xc);
+        else if (entry != lw(rec + 0xc)) return entry;
+        if ((size & 7) == 0 && (data & 7) == 0 && (dest & 7) == 0) {
+            for (uint32_t s = data, d = dest; d != dest + size; s += 8, d += 8) ee_write<uint64_t>(d, ee_read<uint64_t>(s));
+        } else {
+            for (uint32_t s = data, d = dest; d != dest + size; s += 4, d += 4) sw(d, lw(s));
+        }
+        rec = data + size;
+    }
+}
+
 // orig: 0x0013b330
 int32_t game_main(int32_t argc, uint32_t argv) {
     lib_main_init();
@@ -119,8 +137,10 @@ int32_t game_main(int32_t argc, uint32_t argv) {
     }
     // forever: the front end (0x381280) or a level's code, then the next one loaded by load_overlay 0x13aff8
     for (uint32_t s0 = 0x00381280u;;) {
+        // (the host: the code now in EE memory, for the indirect calls: the boot module's entry, else the level 0x1d545c's)
+        dispatch_set_overlay(s0 == 0x00381280u ? 0 : static_cast<int>(lw(0x001d545cu)));
         dispatch_call_ported(s0);
-        s0 = TODO_PORT(0x0013aff8, "load_overlay");
+        s0 = load_overlay();
         sys_flush_cache(0, 0, 0, 0, 0);
         sys_flush_cache(2, 0, 0, 0, 0);
     }

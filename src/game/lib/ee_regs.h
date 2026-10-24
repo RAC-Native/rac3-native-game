@@ -399,11 +399,27 @@ inline void alu_(uint32_t insn, const Q128& rs, const Q128& rt, Q128& rd, Q128& 
     hi.hi = h.hi;
 }
 
+// orig: (helper) the registers the generated functions hand over beyond the uniform ABI's (tools/codegen/regflow.py): a
+// hand-written routine's registers kept across a call or passed in other registers, as the EE's one register file has them
+inline Q128 g_xr[32];
+
 // orig: (helper) COP2 in macro mode (VU0): one instruction on the game's VU0 (runtime/vu/vu0.h), by the VU interpreter's
 // own routine, as the oracle's R5900 interpreter runs it (execute_cop2_instruction): the same results by construction.
 // `rt_index` / `rt` the instruction's GPR (QMFC2 / QMTC2 / CFC2 / CTC2 move it).
 inline void cop2_(uint32_t insn, int rt_index, Q128& rt) {
-    if (vu0::running()) vu0::drain();  // (a program still running: the EE waits for it)
+    // a program still running: the EE waits for it to end, except for the transfers (rs 1 QMFC2, 2 CFC2, 5 QMTC2,
+    // 6 CTC2): without the interlock bit (bit 0) they see or set its registers as they are while it runs, with it they
+    // wait for its next M bit; after a CTC2 or QMTC2 the program goes on (VU0's code that the EE feeds: 0x3d58b8's vcallms 0)
+    const uint32_t rs = (insn >> 21) & 31;
+    const bool moves = (insn >> 26) == 0x12 && (rs == 1 || rs == 2 || rs == 5 || rs == 6);
+    const bool transfer = moves && (insn & 1) == 0;
+    if (vu0::running() && moves && !transfer) vu0::run_to_mbit();  // (the interlock: up to the program's M bit)
+    else if (vu0::running() && !transfer) vu0::drain();
+    if (moves && ((insn >> 11) & 31) == 27 && (rs == 2 || rs == 6)) {  // CMSAR0 (VCALLMSR's start): the EE's side of VU0
+        if (rs == 6) vu0::global().cmsar0 = rt.w() & 0xffff;
+        else rt = mkw(vu0::global().cmsar0, 0, 0, 0);
+        return;
+    }
     u128 g[32] = {};
     g[rt_index] = u128{rt.lo, rt.hi};
     execute_cop2_instruction(vu0::global().st, insn, g, true);
@@ -411,12 +427,11 @@ inline void cop2_(uint32_t insn, int rt_index, Q128& rt) {
         rt.lo = g[rt_index].lo;
         rt.hi = g[rt_index].hi;
     }
+    if (moves && (rs == 5 || rs == 6) && vu0::running()) vu0::run_until_blocked();
 }
-// orig: (helper) VCALLMS / VCALLMSR: the VU0 micro program at `addr` runs to its end (as in the oracle's interpreter)
-inline void vcallms_(uint32_t addr) {
-    vu0::call(addr);
-    vu0::drain();
-}
+// orig: (helper) VCALLMS / VCALLMSR: the VU0 micro program at `addr` starts, and runs until it ends or waits on the EE
+// (runtime/vu/vu0.h: a backward jump that finds its registers unchanged); the EE's next COP2 operations meet it
+inline void vcallms_(uint32_t addr) { vu0::call(addr); }
 // orig: (helper) LQC2 / SQC2: a VU0 VF register from / to EE memory (the address's low 4 bits ignored)
 inline void lqc2_(int vf, uint32_t a) {
     if (vf == 0) return;

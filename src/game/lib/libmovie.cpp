@@ -33,7 +33,7 @@ int32_t movie_loop_hyp(uint32_t, uint32_t, uint32_t) {
         // buttons. Armed once 10 pictures were shown (s1) while playing (s8: the host plays from its first picture) and nothing
         // is held; then, unless the front end's mode word (gp - 0x7b70) has 0x80 or is 2 (bits 6 and 7 aside), START pressed
         // skips; in mode 0 also any button held with nothing newly pressed
-        dispatch_tr(0x003a3e30u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        dispatch_tr(0x003a3e30u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         const uint32_t pad = ee_read<uint32_t>(0x001d52fcu);
         const uint32_t held = ee_read<uint32_t>(pad + 0x1a0), pressed = ee_read<uint32_t>(pad + 0x1a4);
         const bool shown = pictures > 9;

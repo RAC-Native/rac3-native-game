@@ -31,6 +31,9 @@ REG = ['zero', 'at', 'v0', 'v1', 'a0', 'a1', 'a2', 'a3', 't0', 't1', 't2', 't3',
        's0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 't8', 't9', 'k0', 'k1', 'gp', 'sp', 's8', 'ra']
 IREGS = ['a0', 'a1', 'a2', 'a3', 't0', 't1', 't2', 't3']  # the EE ABI's integer argument registers
 FREGS = list(range(12, 20))                                # and its float ones, f12..f19
+# the uniform ABI's float registers: f0 too, in and out (a hand-written caller may keep a value in f0 across a call to a
+# callee that leaves it alone, as 0x3cb550 does across 0x3c8070: the callee's f0 is the caller's until it writes it)
+UFREGS = [0] + FREGS
 CALLER_SAVED = ('at', 'v0', 'v1', 'a0', 'a1', 'a2', 'a3', 't0', 't1', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9')
 # ints the declarations use, by width (the generated glue's casts)
 INT32 = {'uint32_t', 'int32_t', 'uint16_t', 'int16_t', 'uint8_t', 'int8_t', 'int', 'unsigned'}
@@ -308,10 +311,10 @@ def _tr(a, w, mn, ops, cx):
     if op == 0x12:  # COP2 (VU0 macro mode): through the VU interpreter's own routine (ee_regs.h cop2_)
         if rs == 0x08:
             return f'#error {a:08x}: {mn} {ops} (BC2: not translated)', None
-        if rs >= 0x10 and fn in (0x38, 0x39):  # VCALLMS / VCALLMSR (the latter: CMSAR0, read as vi[11] as the interpreter has it)
+        if rs >= 0x10 and fn in (0x38, 0x39):  # VCALLMS / VCALLMSR (the latter: the address in CMSAR0, ctc2 r,vi27)
             if fn == 0x38:
                 return f'vcallms_(0x{(w >> 6) & 0x7fff:x});', None
-            return 'vcallms_(static_cast<uint32_t>(static_cast<uint16_t>(vu0::global().st.vi[11])));', None
+            return 'vcallms_(vu0::global().cmsar0);', None
         if rs in (0x01, 0x02):  # QMFC2 / CFC2: rt written
             kill(t)
         return f'cop2_(0x{w:08x}u, {rt}, {t});', None
@@ -425,6 +428,7 @@ def main():
     ap.add_argument('--uniform', action='store_true', help='the uniform helper ABI: (a0..a3, t0..t3 whole, f12..f19) -> TrRet {v0, f0}')
     ap.add_argument('--callees', default=None)
     ap.add_argument('--jt', action='append', default=[])
+    ap.add_argument('--xregs', default=None, help='the register exchange (tools/codegen/regflow.py): a JSON file')
     ap.add_argument('--time-point', action='append', default=[], help='an address where the EE waits on the IOP: lib_time_passes_hyp() before it (hex)')
     ap.add_argument('--entry', default=None, help='the entry, when the listing starts before it (hex)')
     ap.add_argument('--gp', default=None, help='the image\'s $gp (its loads and stores folded to addresses)')
@@ -462,7 +466,7 @@ def main():
     tpoints = {int(x, 16) for x in o.time_point}
     out = [f'// orig: 0x{entry:08x}']
     if o.uniform:
-        args = IREGS + ['f%d' % k for k in FREGS]
+        args = IREGS + ['f%d' % k for k in UFREGS]
         out.append(f'static TrRet {o.name}(' + ', '.join(('float ' if x.startswith('f') else 'uint64_t ') + x + '_in' for x in args) + ') {')
         retexpr = 'TrRet{v0.lo, fr[0]}'
         init = [f'    fr[{x[1:]}] = {x}_in;' if x.startswith('f') else f'    {x}.lo = {x}_in;' for x in args]
@@ -500,6 +504,19 @@ def main():
                '(void)t4; (void)t5; (void)t6; (void)t7; (void)s0; (void)s1; (void)s2; (void)s3; (void)s4; (void)s5; (void)s6; (void)s7; '
                '(void)t8; (void)t9; (void)k0; (void)k1; (void)gp; (void)sp; (void)s8; (void)ra; (void)lo; (void)hi; (void)fr; (void)acc; (void)fcc;')
     out.extend(init)
+    import json as _json
+    import r5900dis as _dis
+    xr = _json.load(open(o.xregs)) if o.xregs else {'xin': [], 'export': [], 'sites': {}}
+    for r in xr['xin']:  # (the registers the caller hands over beyond the arguments)
+        out.append(f'    {_dis.GPR[r]} = g_xr[{r}];')
+    exports = ' '.join(f'g_xr[{r}] = {_dis.GPR[r]};' for r in xr['export'])
+    def site(ds_addr):
+        """(before, after) a call whose delay slot is at ds_addr: the callee's registers handed over and taken back."""
+        e = xr['sites'].get('%x' % ds_addr)
+        if not e:
+            return '', ''
+        return (''.join(f'g_xr[{r}] = {_dis.GPR[r]}; ' for r in e['in']),
+                ''.join(f' {_dis.GPR[r]} = g_xr[{r}];' for r in e['back']))
     if gp is not None:
         out.append(f'    set32(gp, {lit(gp)});  // the image\'s $gp (crt0)')
     if frame:
@@ -511,6 +528,8 @@ def main():
 
     def ret_stmt():
         r = f'ee_stack_free({frame}); ' if frame else ''
+        if exports:
+            r = exports + ' ' + r
         return r + (f'return {retexpr};' if retexpr else 'return;')
 
     items = []
@@ -572,7 +591,7 @@ def main():
                 out.append(f'        {dst}{dcomment}')
             out.append(f'        set32(ra, {lit(a + 8)});')
             out.append('        const TrRet r = dispatch_tr(target, ' + ', '.join('%s.lo' % x for x in IREGS) + ', '
-                       + ', '.join('fr[%d]' % k for k in FREGS) + ');')
+                       + ', '.join('fr[%d]' % k for k in UFREGS) + ');')
             out.append('        v0.lo = r.v0;')
             out.append('        fr[0] = r.f0;')
             out.append('    }')
@@ -582,17 +601,20 @@ def main():
             if dst:
                 out.append(f'        {dst}{dcomment}')
             out.append(f'        set32(ra, {lit(a + 8)});')
-            out.append(f'        if (c) {{ {call(tgt)} }}  // call 0x{tgt:08x}')
+            pre, post = site(a + 4)
+            out.append(f'        if (c) {{ {pre}{call(tgt)}{post} }}  // call 0x{tgt:08x}')
             out.append('    }')
         elif kind == 'jal':
             if dst:
                 out.append(f'    {dst}{dcomment}')
             out.append(f'    set32(ra, {lit(a + 8)});')
-            out.append(f'    {call(tgt)}  // jal 0x{tgt:08x}')
+            pre, post = site(a + 4)
+            out.append(f'    {pre}{call(tgt)}{post}  // jal 0x{tgt:08x}')
         elif kind == 'j' and not (fn_lo <= tgt <= fn_hi):  # a tail call: the callee returns to this function's caller
             if dst:
                 out.append(f'    {dst}{dcomment}')
-            out.append(f'    {call(tgt)}  // j 0x{tgt:08x} (a tail call)')
+            pre, post = site(a + 4)
+            out.append(f'    {pre}{call(tgt)}{post}  // j 0x{tgt:08x} (a tail call)')
             out.append(f'    {ret_stmt()}')
         elif kind == 'j' or cond == 'true':
             if dst:

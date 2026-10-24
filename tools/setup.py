@@ -167,6 +167,10 @@ def main():
     build("--target", "rac3-unpack")
     # the game's executable, unpacked by the ported loader (for the tools that read the game's code)
     subprocess.run([exe("rac3-unpack"), os.path.join(ASSETS, "dumps")], check=True)
+    # the levels' code, laid out above the core as the game loads it (tools/codegen/level_image.py): the generators' images
+    for level in (1,):
+        subprocess.run([sys.executable, os.path.join(ROOT, "tools", "codegen", "level_image.py"), iso,
+                        str(level), "--out", os.path.join(ASSETS, "dumps")], check=True)
     # the code generated from it (docs/architecture.md, "The generated code"): assets/generated/src/
     print("[setup] generating the code from the game's own")
     subprocess.run([sys.executable, os.path.join(ROOT, "tools", "codegen", "generate_all.py"),

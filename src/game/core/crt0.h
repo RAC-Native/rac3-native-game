@@ -11,6 +11,10 @@ void crt0_entry();
 // orig: 0x0013b330 — main(argc, argv): the boot options, then forever: the front end / a level's code, and the next
 // level's code loaded
 int32_t game_main(int32_t argc, uint32_t argv);
+// orig: 0x0013aff8 — load_overlay: the code records of the file at *(0x1d4b50) (its word 0 the records' offset;
+// {dest, size, type, entry} then size bytes, copied exactly, by doublewords when size, data and dest are 8-aligned) up to
+// the first record whose entry differs from the first one's; returns that entry (docs/reversing/level_load.md section 5)
+uint32_t load_overlay();
 // orig: 0x0013b208 — the BOPT= boot options: hex digits into 8 bytes, scattered into the game's settings
 void parse_bopt(uint32_t text);
 // orig: 0x00116fd0 — atexit(fn): fn appended to the C library's exit list (*(0x13d770) + 0x148)

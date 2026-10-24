@@ -26,6 +26,7 @@ void lib_kernel_patches_hyp();
 
 // orig: 0x0038ce78 — a delay: a busy loop of n / 2 passes. The time the EE lets pass: the host's IOP moves on (its work in
 // flight done, runtime/iop/iop_modules.h)
+// orig(level1): 0x0040bb80 — the same, in level 1's code (docs/reversing/overlay_layout.md)
 void lib_delay_hyp(int32_t n);
 // orig: 0x0011fc78 — DelayThread_hyp(microseconds): the thread sleeps on an alarm (with interrupts off it returns
 // 0x80008008 at once, as the host's kernel has them). The IOP's time moves on.

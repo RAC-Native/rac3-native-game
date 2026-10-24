@@ -165,6 +165,10 @@ void vif0_send_chain(uint32_t tadr, bool tte) {
         for (uint32_t k = 0; k < qwc * 4; ++k) words.push_back(ee_read<uint32_t>(from + 4 * k));
         if (end) break;
     }
+    vif0_send(words);
+}
+
+void vif0_send(const std::vector<uint32_t>& words) {
     auto& mm = global().micro;
     for (size_t i = 0; i < words.size();) {
         const uint32_t code = words[i++];
@@ -262,6 +266,25 @@ void drain() {
     for (uint64_t n = 0; n < 50'000'000 && v.run.step(); ++n) {
     }
     v.run.finish();
+    prof.insns = v.run.pipe().issued - i0;
+    fb.done(v.run);
+}
+
+void run_to_mbit() {
+    Vu0& v = global();
+    if (!v.run.running()) return;
+    vuprof::Scope prof(0);
+    FbScope fb(v.run);
+    const uint64_t i0 = v.run.pipe().issued;
+    for (uint64_t n = 0; n < 50'000'000; ++n) {
+        const uint32_t pc = v.run.pc();
+        const bool m = pc < v.micro.size() && ((v.micro[pc] >> 32) & 0x20000000u) != 0;
+        if (!v.run.step()) {
+            v.run.finish();
+            break;
+        }
+        if (m) break;
+    }
     prof.insns = v.run.pipe().issued - i0;
     fb.done(v.run);
 }

@@ -37,13 +37,13 @@ void batch_4() {
     restore_baseline();
     kernel_reset();
     // the crt0 and main as the game runs them, up to the front end's entry (main's jalr 0x381280, a PORT_FRONTIER)
-    dispatch_register(0x00381280u, [] { throw PortFrontier{0x00381280u}; });  // (the setup stops at the front end's entry)
+    dispatch_register(0x00381280u, [] { throw PortFrontier{0x00381280u}; }, 0);  // (the setup stops at the front end's entry)
     try {
         crt0_entry();
     } catch (const PortFrontier& f) {
         std::printf("the crt0 and main reach 0x%08x\n", f.addr);
     }
-    dispatch_register(0x00381280u, boot_main);
+    dispatch_register(0x00381280u, boot_main, 0);
     sb(0x001d5bdcu, 1);  // (boot_main 0x381280 before its call of boot_init)
     if (const char* ex = std::getenv("ORACLE_EXPLORE"); ex != nullptr && std::atoi(ex) == 2) {  // the original, in the interpreter
         const OrigResult o = call_original(0x003982e0u, {});

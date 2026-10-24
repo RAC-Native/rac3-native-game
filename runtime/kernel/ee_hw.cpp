@@ -51,6 +51,11 @@ void dma_chain(int ch, uint32_t base) {
         }
     } flush{stream, ch};
     if (mode == 0) {  // normal: QWC quadwords from MADR
+        if (ch == 0) {  // VIF0: its codes (the micro programs' MPG)
+            std::vector<uint32_t> words((reg(base + 0x20) & 0xffffu) * 4);
+            for (size_t k = 0; k < words.size(); ++k) words[k] = ee_read<uint32_t>(((reg(base + 0x10) & 0x7ffffff0u) + 4 * static_cast<uint32_t>(k)) & 0x01fffffcu);
+            vu0::vif0_send(words);
+        }
         data(reg(base + 0x10), reg(base + 0x20) & 0xffffu);
         g_regs[base + 0x10] = reg(base + 0x10) + 16 * (reg(base + 0x20) & 0xffffu);
         g_regs[base + 0x20] = 0;
@@ -115,23 +120,51 @@ void dma_chain(int ch, uint32_t base) {
     g_regs[base] = chcr & ~0x100u;
 }
 
-// a scratchpad channel's transfer, normal mode (ch 9: RAM -> SPR, ch 8: SPR -> RAM), whole at once
+// a scratchpad channel's transfer, whole at once (ch 9: RAM -> SPR, normal or source chain; ch 8: SPR -> RAM, normal)
 void dma_spr(int ch) {
     const uint32_t base = ch == 8 ? 0x1000d000u : 0x1000d400u;
-    const uint32_t chcr = reg(base), madr = reg(base + 0x10), qwc = reg(base + 0x20) & 0xffffu;
+    const uint32_t chcr = reg(base), mode = (chcr >> 2) & 3;
     uint32_t sadr = reg(base + 0x80) & 0x3ff0u;
-    if (((chcr >> 2) & 3) != 0) {
-        std::fprintf(stderr, "[ee_hw] SPR DMA ch%d mode %u not modelled\n", ch, (chcr >> 2) & 3);
+    uint8_t* spr = ee_get_scratchpad_base();
+    // qwc quadwords between RAM at `madr` and the scratchpad at sadr (which wraps at 16 KB)
+    auto move = [&](uint32_t madr, uint32_t qwc) {
+        for (uint32_t q = 0; q < qwc; ++q) {
+            const uint32_t ram = ((madr + q * 16) & ~15u) & 0x01ffffffu;
+            uint8_t* sp = spr + ((sadr + q * 16) & 0x3ff0u);
+            if (ch == 9) std::memcpy(sp, ee_get_ram_base() + ram, 16);
+            else std::memcpy(ee_ram_ptr_write(ram, 16), sp, 16);
+        }
+        sadr = (sadr + qwc * 16) & 0x3ff0u;
+    };
+    if (mode == 0) {
+        move(reg(base + 0x10), reg(base + 0x20) & 0xffffu);
+    } else if (mode == 1 && ch == 9) {  // source chain: the tags in RAM from TADR
+        const bool tte = (chcr & 0x40u) != 0;
+        uint32_t tadr = reg(base + 0x30);
+        for (int guard = 0; guard < 0x100000; ++guard) {
+            const uint64_t tag = ee_read<uint64_t>(tadr & 0x01fffff0u);
+            const uint32_t qwc = static_cast<uint32_t>(tag & 0xffff), id = static_cast<uint32_t>(tag >> 28) & 7;
+            const uint32_t addr = static_cast<uint32_t>(tag >> 32) & 0x7ffffff0u;
+            if (tte) move(tadr, 1);  // (the tag's quadword itself)
+            bool end = false;
+            uint32_t next = tadr + 16;
+            switch (id) {
+            case 0: move(addr, qwc); end = true; break;                                // refe
+            case 1: move(tadr + 16, qwc); next = tadr + 16 + qwc * 16; break;         // cnt
+            case 2: move(tadr + 16, qwc); next = addr; break;                          // next
+            case 3: case 4: move(addr, qwc); break;                                    // ref / refs
+            default: move(tadr + 16, qwc); end = true; break;                          // end (call / ret: not met)
+            }
+            g_regs[base + 0x10] = (id == 0 || id == 3 || id == 4 ? addr : tadr + 16) + qwc * 16;
+            tadr = next;
+            if (end || (((tag >> 31) & 1) != 0 && (chcr & 0x80u) != 0)) break;
+        }
+        g_regs[base + 0x30] = tadr;
+    } else {
+        std::fprintf(stderr, "[ee_hw] SPR DMA ch%d mode %u not modelled\n", ch, mode);
         return;
     }
-    uint8_t* spr = ee_get_scratchpad_base();
-    for (uint32_t q = 0; q < qwc; ++q) {
-        const uint32_t ram = ((madr + q * 16) & ~15u) & 0x01ffffffu;
-        uint8_t* s = spr + ((sadr + q * 16) & 0x3ff0u);
-        if (ch == 9) std::memcpy(s, ee_get_ram_base() + ram, 16);
-        else std::memcpy(ee_ram_ptr_write(ram, 16), s, 16);
-    }
-    sadr = (sadr + qwc * 16) & 0x3ff0u;
+    g_regs[base + 0x80] = sadr;
     g_regs[base + 0x20] = 0;
 }
 }  // namespace

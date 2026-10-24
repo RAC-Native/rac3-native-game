@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace rac3::vu0 {
 
@@ -29,11 +30,16 @@ inline Vu0& global() { return detail::g_instance; }
 // VIF0 DMA in source chain mode from `tadr` (tte: the tags carry VIF codes): MPG into the micro
 // memory; NOP / STCYCL / FLUSH* without effect here.
 void vif0_send_chain(uint32_t tadr, bool tte);
+// VIF0's codes in a transfer's data (a normal-mode DMA, or a chain's), in order: MPG into the micro memory
+void vif0_send(const std::vector<uint32_t>& words);
 // VCALLMS / VCALLMSR: a program still running goes to its end first, then this one starts at
 // micro address `addr` (and runs until it waits or ends).
 void call(uint32_t addr);
 // The running program up to its next wait on the EE or its end.
 void run_until_blocked();
+// The EE's interlocked COP2 transfer (QMFC2.I / CFC2.I / QMTC2.I / CTC2.I) meets a running program: it runs up to and
+// through its next instruction with the M bit (the synchronisation point), or to its end
+void run_to_mbit();
 // The EE waits for the program's end (interlocked transfers, macro ops while it runs).
 void drain();
 bool running();
