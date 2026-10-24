@@ -2,6 +2,7 @@
 
 #include <game/lib/libhw.h>
 #include <game/lib/libmc.h>
+#include <game/lib/libpad.h>
 #include <game/lib/libkernel.h>
 #include <runtime/kernel/ee_hw.h>
 #include <runtime/kernel/ee_callback.h>
@@ -75,6 +76,23 @@ OrigResult call_original(uint32_t addr, const std::vector<uint32_t>& args, const
         ee.set_hook(0x0011fc78u, [](EeCpu& c) { c.set32(2, lib_delay_thread_hyp(c.r32(4))); });
         ee.set_probe(0x0013ce68u, [](EeCpu&) { lib_time_passes_hyp(); });  // (the time points, libhw.h)
         ee.set_hook(0x0012c908u, [](EeCpu& c) { c.set32(2, lib_gs_sync_v_hyp(static_cast<int32_t>(c.r32(4)))); });
+        // libpad / libmtap: the host's pad, as the port's (src/game/lib/libpad.h)
+        auto s32 = [](EeCpu& c, int r) { return static_cast<int32_t>(c.r32(r)); };
+        ee.set_hook(0x0012ea38u, [](EeCpu& c) { c.set32(2, mtap_init()); });
+        ee.set_hook(0x0012eb40u, [s32](EeCpu& c) { c.set32(2, mtap_port_open(s32(c, 4))); });
+        ee.set_hook(0x0012ebb8u, [s32](EeCpu& c) { c.set32(2, mtap_get_connection(s32(c, 4))); });
+        ee.set_hook(0x0012ec90u, [s32](EeCpu& c) { c.set32(2, pad_init(s32(c, 4))); });
+        ee.set_hook(0x0012f0b8u, [s32](EeCpu& c) { c.set32(2, pad_port_open(s32(c, 4), s32(c, 5), c.r32(6))); });
+        ee.set_hook(0x0012f470u, [s32](EeCpu& c) { c.set32(2, pad_get_state(s32(c, 4), s32(c, 5))); });
+        ee.set_hook(0x0012f5a8u, [s32](EeCpu& c) { c.set32(2, pad_get_req_state(s32(c, 4), s32(c, 5))); });
+        ee.set_hook(0x0012f728u, [s32](EeCpu& c) { c.set32(2, pad_info_mode(s32(c, 4), s32(c, 5), s32(c, 6), s32(c, 7))); });
+        ee.set_hook(0x0012f860u, [s32](EeCpu& c) { c.set32(2, pad_set_main_mode(s32(c, 4), s32(c, 5), s32(c, 6), s32(c, 7))); });
+        ee.set_hook(0x0012f608u, [s32](EeCpu& c) { c.set32(2, pad_info_act(s32(c, 4), s32(c, 5), s32(c, 6), s32(c, 7))); });
+        ee.set_hook(0x0012f9e0u, [s32](EeCpu& c) { c.set32(2, pad_set_act_align(s32(c, 4), s32(c, 5), c.r32(6))); });
+        ee.set_hook(0x0012fc18u, [s32](EeCpu& c) { c.set32(2, pad_info_press_mode(s32(c, 4), s32(c, 5))); });
+        ee.set_hook(0x0012fc78u, [s32](EeCpu& c) { c.set32(2, pad_enter_press_mode(s32(c, 4), s32(c, 5))); });
+        ee.set_hook(0x0012f3f8u, [s32](EeCpu& c) { c.set32(2, pad_read(s32(c, 4), s32(c, 5), c.r32(6))); });
+        ee.set_hook(0x0012f918u, [s32](EeCpu& c) { c.set32(2, pad_set_act_direct(s32(c, 4), s32(c, 5), c.r32(6))); });
         // libmc: the host's virtual card, as the port's (src/game/lib/libmc.h)
         auto i = [](EeCpu& c, int r) { return static_cast<int32_t>(c.r32(r)); };
         ee.set_hook(0x0012da60u, [](EeCpu& c) { c.set32(2, mc_init()); });

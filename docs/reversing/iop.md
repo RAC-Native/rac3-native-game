@@ -27,9 +27,9 @@ SifGetReg). RAC3_SIF_LOG=1 prints every call.
 | 0x8000059a | cdvdfsv | | not called yet |
 | 0x8000059c | cdvdfsv: disk ready | sceCdDiskReady 0x12b800 | answers 2 (ready) |
 | 0x80000001 / 0x80000003 / 0x80000006 | fileio / iopheap / loadfile | the module package's load (boot_init step 8) | logged, answers left as they are |
-| 0x80000100 / 0x80000101 | padman | | logged |
-| 0x80000400 | mcserv | | logged |
-| 0x80000900 | | | logged |
+| 0x80000100 / 0x80000101 | padman | libpad (0x12ec90..) | not reached: libpad's calls are host code ([pad.md](pad.md)); 0x12ef10 still sends function 1 |
+| 0x80000400 | mcserv | libmc (0x12da60..) | not reached: libmc's calls are host code (`src/game/lib/libmc.h`) |
+| 0x80000900 | mtapman | libmtap (0x12ea38..) | not reached: host code ([pad.md](pad.md)) |
 | 0x123456 | 989snd's commands | the client 0x13c578 (batches, function 0x4d) | the framing; 0x00, 0x2a, 0x38 |
 | 0x123457 | 989snd's loader | | a bank handle, nothing loaded |
 | 0x11 | the game's IOP_stash_daemon | 0x3a87b8 | function 2 |

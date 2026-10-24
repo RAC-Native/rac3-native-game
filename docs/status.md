@@ -15,11 +15,13 @@ the boot ELF's loader, which unpacks the game.
     and the TOC, sends the IOP its modules, starts the CD, the pad, the memory card, the sound driver, the stash.
   - the front end's loop `boot_main` 0x381280 (the unit `front_main`, generated; not proved yet: it needs a batch per
     frame): the splash text and the two opening movies (decoded by the host's stand-in for the movie player,
-    `src/game/lib/libmovie.h`, with FFmpeg), then the attract demo, drawn by the GS replica from the game's own DMA.
-    No pad, no sound yet.
+    `src/game/lib/libmovie.h`, with FFmpeg; START skips them, as the game's own test), then the main menu (its 2D;
+    the 3D behind it is not drawn yet), driven by the pad. No sound yet.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`), the SIF and the
   IOP's modules ([`docs/reversing/iop.md`](reversing/iop.md), decision 15), the DMA channels, the GS's registers, the
-  memory card (`src/game/lib/libmc.h`, a virtual card, in memory unless `RAC3_MEMCARD_DIR` names a folder).
+  memory card (`src/game/lib/libmc.h`, a virtual card, in memory unless `RAC3_MEMCARD_DIR` names a folder), the pad
+  (`src/game/lib/libpad.h`, [`docs/reversing/pad.md`](reversing/pad.md): the keyboard and the first gamepad through
+  the bindings in `~/.config/rac3-native/controls.txt`, rac1-native-game's).
 - The debug menu (`--debug-tools`, F1 / R3) has its Game and Engine tabs.
 - Reverse engineering notes: [`docs/reversing/`](reversing/) (the loader, the memory map, the boot to the
   main loop, the level table, the languages).
@@ -41,7 +43,8 @@ Qwark vidcomics and the rest come after.
 ## The reference run
 
 ```bash
-RAC3_HEADLESS=1 RAC3_FRAMES=1500 RAC3_SHOTS=300,600,1200 ./build/rac3-native
+RAC3_PAD_SCRIPT="900:start,906:-,1100:down,1106:-" RAC3_HEADLESS=1 RAC3_FRAMES=1200 RAC3_SHOTS=300,1199 ./build/rac3-native
 ```
 
-It must not crash; frame 300 is the splash text, 600 the second movie, 1200 the attract demo. The oracle: `build/tests/ovl_oracle` (all batches) must print `PASS`.
+It must not crash; frame 300 is the splash text, 1199 the main menu with NEW GAME selected (START skipped the opening
+movie at frame 900, down moved the selection). The oracle: `build/tests/ovl_oracle` (all batches) must print `PASS`.

@@ -9,6 +9,7 @@ add_library(rac3_game STATIC
     lib/libhw.cpp
     lib/libsif.cpp
     lib/libmc.cpp
+    lib/libpad.cpp
     lib/libmovie.cpp
     lib/wad.cpp
 )

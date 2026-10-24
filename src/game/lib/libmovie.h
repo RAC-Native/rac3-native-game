@@ -13,8 +13,9 @@ namespace rac3 {
 // orig: 0x003affe8 — the player opened on the PSS at sector `lsn`, `size` bytes, its sound track `track` (0x3b2798's
 // third argument; *hypothesis*: the language, as in R&C1)
 void movie_open_hyp(uint32_t lsn, uint32_t size, uint32_t track);
-// orig: 0x003afc70 — the player's loop: a picture a frame until the stream ends or the player skips it (START, 0x800 of the
-// pad's +0x1a4); 1 when skipped, else 0
+// orig: 0x003afc70 — the player's loop: a picture a frame until the stream ends or the player skips it (its pad test as
+// the original's: the pads read each frame, 0x3a3e30; START pressed, once 10 pictures were shown with nothing held);
+// 1 when skipped, else 0
 int32_t movie_loop_hyp(uint32_t player, uint32_t ring, uint32_t pss);
 // orig: 0x003b01c0 — the player closed
 void movie_close_hyp();

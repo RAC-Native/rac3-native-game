@@ -10,8 +10,10 @@
 //   RAC3_RAMDUMP=<frame>,<file>  the 32 MB of EE RAM and the 16 KB scratchpad written at that frame's end (the oracle's dumps)
 //   RAC3_ALARM=<seconds>  SIGALRM then (a hang: under gdb, `bt` shows where)
 //   RAC3_DEVMENU_SHOT=<tab>  the debug menu open on that tab (a headless screenshot of it)
+//   RAC3_PAD_SCRIPT=<frame>:<buttons>,..  presses port 0's buttons from those frames on (src/game/lib/libpad.h)
 #include <game/loader/loader.h>
 #include <host/gs_display.h>
+#include <host/host_pad.h>
 #include <game/lib/libmc.h>
 #include <platform/platform.h>
 #include <runtime/ee/ee_thread.h>
@@ -143,6 +145,7 @@ int main(int /*argc*/, char** /*argv*/) {
     if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) { std::fprintf(stderr, "rac3-native: GL load failed\n"); return 1; }
 
     host::gs_display_init();  // the GS replica fed by the game's DMA, drawn each frame
+    host::host_pad_init(window, headless);  // the keyboard and gamepads as port 0's DualShock 2 (src/game/lib/libpad.h)
 
 #ifdef RAC3_DEVTOOLS
     const char* menu_shot = std::getenv("RAC3_DEVMENU_SHOT");
@@ -168,6 +171,11 @@ int main(int /*argc*/, char** /*argv*/) {
         devtools::dev_menu_poll(window);
         game_frames = devtools::dev_menu_game_frames();  // (pause, single step, speed)
 #endif
+        bool menu_input = false;
+#ifdef RAC3_DEVTOOLS
+        menu_input = devtools::dev_settings().open;
+#endif
+        host::host_pad_frame(window, frame, menu_input);
         const double t0 = glfwGetTime();
         // a game frame: the game's coroutine runs until its next vsync wait (or its end)
         for (int k = 0; k < game_frames && !game_returned; ++k) game_returned = ee_thread_run(game_entry);

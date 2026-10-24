@@ -116,6 +116,8 @@ endif()
 set(RAC3_HOST_SOURCES
     src/host/main.cpp
     src/host/gs_display.cpp
+    src/host/host_input.cpp
+    src/host/host_pad.cpp
 )
 if(WIN32)
     list(APPEND RAC3_HOST_SOURCES src/platform/win32/rac3-native.rc)

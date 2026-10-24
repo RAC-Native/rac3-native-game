@@ -1,5 +1,6 @@
 #include <game/lib/libmovie.h>
 
+#include <game/dispatch.h>
 #include <game/lib/libhw.h>
 #include <runtime/ipu/movie_hw.h>
 #include <runtime/kernel/ee_memory.h>
@@ -23,11 +24,27 @@ void movie_open_hyp(uint32_t lsn, uint32_t size, uint32_t track) {
 int32_t movie_loop_hyp(uint32_t, uint32_t, uint32_t) {
     std::vector<uint8_t> rgba;
     int32_t skipped = 0;
+    int pictures = 0;    // (0x1da14c: the pictures shown, counted by the display handler 0x3b0f78)
+    bool armed = false;  // s6: nothing held on the pad since the movie showed its pictures
     while (g_open && movie_hw_next_picture(rgba)) {
         movie_hw_show(rgba, movie_hw_width(), movie_hw_height());
-        // START on the pad skips it, as the original's test (the pad's buttons at *(0x1d52fc) + 0x1a4)
+        ++pictures;
+        // the loop's pad test (0x3afce0..0x3afd58): the pads read (0x3a3e30); the first pad's held (+0x1a0) and pressed (+0x1a4)
+        // buttons. Armed once 10 pictures were shown (s1) while playing (s8: the host plays from its first picture) and nothing
+        // is held; then, unless the front end's mode word (gp - 0x7b70) has 0x80 or is 2 (bits 6 and 7 aside), START pressed
+        // skips; in mode 0 also any button held with nothing newly pressed
+        dispatch_tr(0x003a3e30u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         const uint32_t pad = ee_read<uint32_t>(0x001d52fcu);
-        if (pad != 0 && (ee_read<uint32_t>(pad + 0x1a4) & 0x800u) != 0) {
+        const uint32_t held = ee_read<uint32_t>(pad + 0x1a0), pressed = ee_read<uint32_t>(pad + 0x1a4);
+        const bool shown = pictures > 9;
+        if (held == 0 && shown) armed = true;
+        bool skip = false;
+        const uint32_t mode = ee_read<uint32_t>(0x001d4d40u);
+        if (armed && (mode & 0x80u) == 0 && (mode & ~0xc0u) != 2) {
+            if ((mode & ~0xc0u) == 0 && held != 0 && pressed == 0) skip = true;
+            else skip = (pressed & 0x800u) != 0;
+        }
+        if (skip) {
             skipped = 1;
             break;
         }
