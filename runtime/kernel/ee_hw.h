@@ -28,6 +28,9 @@ void hw_write64(uint32_t addr, uint64_t value);
 // The data a VIF1 / GIF DMA transfer carries (channel 1 or 2): the transfer's whole stream, in order (for VIF1 with TTE,
 // each tag's upper 64 bits, its VIF codes, before its data), handed to the sink the host's VIF1 / GS set (none: not read)
 using DmaSink = void (*)(int channel, const uint8_t* bytes, size_t n);
+// A quadword stored into a FIFO (sq to 0x10004000 VIF0, 0x10005000 VIF1, 0x10006000 GIF): handed on as its DMA channel's
+// data would be (VIF0: VU0's codes; VIF1 / GIF: the sink). false: not a FIFO address.
+bool hw_write128(uint32_t addr, uint64_t lo, uint64_t hi);
 void hw_set_dma_sink(DmaSink sink);
 // The last value written to a GS privileged register (0x12000000 + offset), for the host's display.
 uint64_t hw_gs_priv(uint32_t offset);

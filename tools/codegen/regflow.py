@@ -137,10 +137,25 @@ class Fn:
                 # (a likely branch's delay slot runs only when it is taken)
                 self.succ[a + 4] = ([t] if t in self.idx else []) + ([a + 8] if a + 8 in self.idx and not likely else [])
             elif a not in self.succ or not self.succ[a]:
-                if a - 4 not in self.calls and not (i > 0 and self._is_ctl(ws[i - 1][1])):
+                if not (i > 0 and self._is_ctl(ws[i - 1][1])):  # (not a delay slot: those the branch has set)
                     self.succ[a] = [nxt] if nxt is not None else []
         for a, _w in ws:
             self.succ[a] = [s for s in self.succ.get(a, []) if s in self.idx]
+        # returning through a link register it never writes (a hand-written caller's `jalr t7, ..`): such a function is
+        # reached by a call that hands the whole register file over and takes it back (mips2cpp's jalrx)
+        written = set()
+        for a, w in ws:
+            written |= rw(w, a)[1]
+        self.link_return = any((w >> 26) == 0 and (w & 0x3f) == 8 and ((w >> 21) & 31) not in written | {RA} and a not in jts
+                               for a, w in ws)
+        # sp used as data (written otherwise than addiu / daddiu sp,sp,imm): it takes the caller's sp, not the host's stack
+        # (the compiled code's frame pointer restoring sp, move sp,s8, is a stack operation too)
+        self.spdata = any(SP in rw(w, a)[1] and not ((w >> 26) in (9, 0x19) and ((w >> 21) & 31) == SP)
+                          and not ((w >> 26) == 0 and (w & 0x3f) in (0x21, 0x25, 0x2d) and ((w >> 21) & 31) == S8 and ((w >> 16) & 31) == ZERO)
+                          for a, w in ws)
+        # ra written otherwise than by a call (a hand-written routine's base register, or handed back changed)
+        self.ra_data = any(RA in rw(w, a)[1] and (w >> 26) != 3 and not ((w >> 26) == 0 and (w & 0x3f) == 9)
+                           for a, w in ws)
 
     @staticmethod
     def _is_ctl(w):
@@ -200,7 +215,7 @@ def analyse(fns, helpers, extra=None):
             w_new = w_all - saved[f] - NEVER
             # reads before writes: backward liveness to the entry
             live_in = liveness(fn, saved[f], xin, wr, helpers)
-            x_new = live_in.get(fn.entry, set()) - ARGS - NEVER
+            x_new = (live_in.get(fn.entry, set()) - ARGS - NEVER) | ({SP} & live_in.get(fn.entry, set()) if fn.spdata else set())
             if w_new != wr[f] or not x_new <= xin[f]:
                 wr[f] = w_new
                 xin[f] |= x_new
@@ -249,6 +264,11 @@ def exchange(fns, helpers):
         for f in fns:
             for a, regs in back[f].items():
                 export[fns[f].calls[a][0]] |= regs
+            # a hand-written routine (reached by a jalr that takes every register back, or handing registers over
+            # outside the ABI): it hands back all it writes
+            nonabi = fns[f].link_return or fns[f].spdata or fns[f].ra_data or bool(xin[f] - ARGS - {SP})
+            if nonabi and f in helpers:
+                export[f] |= wr[f] - {V0}
         if all(export[f] <= extra[f] for f in fns):
             return xin, export, back
         for f in fns:

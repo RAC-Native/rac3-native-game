@@ -120,8 +120,11 @@ def main():
         path = skel_path(d['files'][0])
         lines = open(path).read().split('\n')
         gen_at = [i for i, l in enumerate(lines) if l.startswith(MARK)]
-        head = lines[:gen_at[0]] if gen_at else lines[:-1]
-        tail = lines[gen_at[-1] + 1:] if gen_at else lines[-1:]
+        if gen_at:
+            head, tail = lines[:gen_at[0]], lines[gen_at[-1] + 1:]
+        else:  # (none yet: before the namespace's closing line)
+            close = max(i for i, l in enumerate(lines) if l.startswith('}  // namespace'))
+            head, tail = lines[:close] + [''], lines[close:]
         body = []
         for nm in fns:
             body += [MARK + nm, '']

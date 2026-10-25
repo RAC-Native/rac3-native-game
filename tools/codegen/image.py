@@ -189,12 +189,15 @@ def code_constants(img, lo, hi):
     return out
 
 
-def listing(name, addr, maxwords=40000):
+def listing(name, addr, maxwords=40000, min_end=0):
+    """`min_end`: the listing runs at least to that address (a function whose code branches back into the one before it:
+    its listing from there includes that one's end)."""
     img = image(name)
     if not img.has(addr):
         raise SystemExit('[image] 0x%08x is not in the %s image' % (addr, name))
     out = []
     maxt = addr
+    maxwords = max(maxwords, (min_end - addr) // 4 + 2)
     for k in range(maxwords):
         a = addr + 4 * k
         w = img.word(a)
@@ -214,7 +217,7 @@ def listing(name, addr, maxwords=40000):
         mn, ops = r5900dis.text(w, a)
         out.append('%08x %08x %s %s' % (a, w, mn, ops))
         ends = w == 0x03E00008 or ((w >> 26) == 2 and not jump_in_function(addr, a, ((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2)))
-        if ends and a + 4 >= maxt:  # jr ra (or a tail call): the end unless a later branch target lies beyond
+        if ends and a + 4 >= maxt and a + 4 >= min_end:  # jr ra (or a tail call): the end unless a later branch target lies beyond
             dw = img.word(a + 4)
             dmn, dops = r5900dis.text(dw, a + 4)
             out.append('%08x %08x %s %s' % (a + 4, dw, dmn, dops))

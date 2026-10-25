@@ -16,7 +16,7 @@ taken here start at 14.
 | 5 | A VU interpreter for the microprograms not yet translated | accepted |
 | 6 | An R5900 interpreter as the porting oracle (never as a runtime bridge) | accepted, **from the start** |
 | 7 | Mobys drawn through their ported VU1 pass, kept as the reference path | accepted, when the mobys are reached |
-| 8 | Every level runs on its own code, the ports relocatable (`OV` macros) | to be confirmed by the RE of RAC3's level code |
+| 8 | Every level runs on its own code, the ports relocatable (`OV` macros) | accepted: each level's code generated from its own image, the dispatcher keeping each overlay's functions apart (`src/game/dispatch.h`) |
 | 9 | A GPU moby renderer | not taken (replaced by 10 in rac1) |
 | 10 | The Modern Rendering Pipeline: assets generated offline from the disc, per frame only what the ported code produces | accepted, adapted to RAC3's formats |
 | 11 | The EE's float rounding on the game's thread; an FPU divide is `fpu_div` | accepted (`runtime/ee/ps2_fpu.h`) |

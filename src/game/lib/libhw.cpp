@@ -50,6 +50,7 @@ void lib_time_passes_hyp() { time_passes(); }
 // orig: 0x0012c908
 int32_t lib_gs_sync_v_hyp(int32_t) {
     time_passes();
+    iop_vsync();
     ee_thread_vsync(EeVsyncFrame::Kicked);
     const uint32_t field = hw_vsync_field_flip();
     kernel_raise_intc(2);  // VBLANK start

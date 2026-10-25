@@ -25,7 +25,10 @@ using TrFn = eer::TrRet (*)(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, 
 // Registers a function in the uniform ABI under the original's address (the generated units register theirs). `overlay`:
 // the code it belongs to (docs/reversing/overlay_layout.md: the boot module and each level put their own code at the same
 // addresses): 0 the boot module, N level N, kAnyOverlay the core (0x100000..0x1d5680, the same in every one).
-void dispatch_register_tr(uint32_t addr, TrFn fn, int overlay = kAnyOverlay);
+// `xmask`: the registers (bit n: register n) the function hands back through the register exchange (eer::g_xr,
+// tools/codegen/regflow.py); an indirect call gives the caller its own values back for the others, as the EE's one
+// register file has them after a callee that leaves them alone.
+void dispatch_register_tr(uint32_t addr, TrFn fn, int overlay = kAnyOverlay, uint32_t xmask = 0);
 // The overlay in EE memory now (0 the boot module, N level N): its functions are the ones an address calls.
 void dispatch_set_overlay(int overlay);
 int dispatch_overlay();

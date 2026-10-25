@@ -72,6 +72,7 @@ inline Q128 lq(uint32_t a) {
     return r;
 }
 inline void sq(uint32_t a, const Q128& v) {
+    if (is_hw(a) && hw_write128(a, v.lo, v.hi)) return;  // (a FIFO: VIF0 / VIF1 / GIF)
     ee_write<uint64_t>(a & ~15u, v.lo);
     ee_write<uint64_t>((a & ~15u) + 8, v.hi);
 }

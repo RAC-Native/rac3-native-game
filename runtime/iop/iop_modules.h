@@ -20,6 +20,8 @@ void iop_modules_start();
 // sees it in flight, as on the PS2.
 void iop_advance();
 bool iop_busy();  // work queued
+// A vsync of the game: the IOP's 1/60 s (the sound driver's streams play on)
+void iop_vsync();
 
 // The modules' state as a whole (the oracle puts it back before each run of a case).
 struct IopState;

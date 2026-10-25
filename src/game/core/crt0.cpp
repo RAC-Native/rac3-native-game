@@ -5,6 +5,7 @@
 #include <game/common.h>
 #include <game/dispatch.h>
 #include <game/front/front.h>
+#include <game/level/level.h>
 #include <game/lib/libkernel.h>
 #include <game/lib/libc.h>
 #include <game/port_stubs.h>
@@ -17,6 +18,7 @@ namespace {
     dispatch_register(0x0012a940u, lib_init);
     dispatch_register(0x0012a948u, lib_fini);
     dispatch_register(0x00381280u, boot_main, 0);  // (main's first jalr: the front end, in the boot module)
+    dispatch_register(0x003ee988u, level1_main, 1);  // (level 1's entry, which load_overlay returns)
     return true;
 }();
 }  // namespace

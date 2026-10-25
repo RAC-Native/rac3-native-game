@@ -152,8 +152,8 @@ def _tr(a, w, mn, ops, cx):
             return '', ('jr', s, None)
         if fn == 0x09:
             kill(*CALLER_SAVED)
-            if ((w >> 11) & 31) != 31:
-                return f'#error {a:08x}: {mn} {ops} (a jalr that links to another register than ra)', None
+            if ((w >> 11) & 31) != 31:  # linking into another register: a hand-written routine's call (its callee returns by jr <it>)
+                return '', ('jalrx', s, ((w >> 11) & 31))
             return '', ('jalr', s, None)
         if fn == 0x0c:
             return f'#error {a:08x}: {mn} {ops} (not translated)', None
@@ -338,7 +338,7 @@ def _tr(a, w, mn, ops, cx):
             if fn in ops2:
                 return f'fr[{fd_}] = {ops2[fn]}(fr[{fs_}], fr[{ft_}]);', None
             one = {0x04: f'fpu_sqrt(fr[{ft_}])', 0x05: f'std::fabs(fr[{fs_}])', 0x06: f'fr[{fs_}]', 0x07: f'-fr[{fs_}]',
-                   0x24: f'cvt_w(fr[{fs_}])'}
+                   0x24: f'cvt_w(fr[{fs_}])', 0x28: f'std::max(fr[{fs_}], fr[{ft_}])', 0x29: f'std::min(fr[{fs_}], fr[{ft_}])'}
             if fn in one:
                 return f'fr[{fd_}] = {one[fn]};', None
             acc = {0x18: f'acc = fpu_add(fr[{fs_}], fr[{ft_}]);', 0x19: f'acc = fpu_sub(fr[{fs_}], fr[{ft_}]);',
@@ -444,6 +444,12 @@ def main():
     ins = parse(o.listing)
     fn_lo, fn_hi = ins[0][0], ins[-1][0]
     entry = int(o.entry, 16) if o.entry else fn_lo  # (a listing that starts before the entry: the code a later loop branches back to)
+    # a hand-written routine that uses $gp as a register of its own (0x3f6ff0: lui gp,0x1001 .. addi v0,gp,0): its
+    # gp-relative accesses read the register as it is, none folded
+    import regflow as _rf0
+    gp_const = gp
+    if gp is not None and any(28 in _rf0.rw(w_, a_)[1] for a_, w_, _m, _o in ins):
+        gp = None
     cx = Ctx(gp)
     targets = set()
     for tl in jts.values():
@@ -507,19 +513,22 @@ def main():
     import json as _json
     import r5900dis as _dis
     xr = _json.load(open(o.xregs)) if o.xregs else {'xin': [], 'export': [], 'sites': {}}
-    for r in xr['xin']:  # (the registers the caller hands over beyond the arguments)
-        out.append(f'    {_dis.GPR[r]} = g_xr[{r}];')
+    for r in xr['xin']:  # (the registers the caller hands over beyond the arguments: those come as the parameters)
+        if not 4 <= r <= 11:
+            out.append(f'    {_dis.GPR[r]} = g_xr[{r}];')
     exports = ' '.join(f'g_xr[{r}] = {_dis.GPR[r]};' for r in xr['export'])
     def site(ds_addr):
         """(before, after) a call whose delay slot is at ds_addr: the callee's registers handed over and taken back."""
         e = xr['sites'].get('%x' % ds_addr)
         if not e:
             return '', ''
-        return (''.join(f'g_xr[{r}] = {_dis.GPR[r]}; ' for r in e['in']),
+        return (''.join(f'g_xr[{r}] = {_dis.GPR[r]}; ' for r in e['in'] if not 4 <= r <= 11),
                 ''.join(f' {_dis.GPR[r]} = g_xr[{r}];' for r in e['back']))
-    if gp is not None:
-        out.append(f'    set32(gp, {lit(gp)});  // the image\'s $gp (crt0)')
-    if frame:
+    if gp_const is not None:
+        out.append(f'    set32(gp, {lit(gp_const)});  // the image\'s $gp (crt0)')
+    if 29 in xr['xin']:  # (sp used as data: the caller's, from the exchange, already loaded)
+        frame = 0
+    elif frame:
         out.append(f'    set32(sp, ee_stack_alloc({frame}) + {frame});  // the frame of the prologue\'s addiu sp,sp,-{frame}')
     else:  # (no frame: sp is the caller's, which reads the arguments past the eighth from it)
         out.append('    set32(sp, ee_stack_ptr());  // the caller\'s sp')
@@ -532,6 +541,21 @@ def main():
             r = exports + ' ' + r
         return r + (f'return {retexpr};' if retexpr else 'return;')
 
+    # the registers the function copies ra into (move / or / addu / daddu r,ra,zero): a jr through one returns
+    ra_copies = set()
+    for _a, w_, _m, _o in ins:
+        import r5900dis as _d2
+        if (w_ >> 26) == 0 and (w_ & 0x3f) in (0x21, 0x25, 0x2d) and ((w_ >> 21) & 31) == 31 and ((w_ >> 16) & 31) == 0:
+            ra_copies.add(_d2.GPR[(w_ >> 11) & 31])
+        elif (w_ >> 26) in (8, 9, 0x18, 0x19) and ((w_ >> 21) & 31) == 31 and (w_ & 0xffff) == 0:  # addi / addiu / daddi(u) r,ra,0
+            ra_copies.add(_d2.GPR[(w_ >> 16) & 31])
+    # the registers the function never writes: a jr through one returns to a caller that linked into it
+    import regflow as _rf
+    import r5900dis as _d4
+    _written = set()
+    for _a, w_, _m, _o in ins:
+        _written |= _rf.rw(w_, _a)[1]
+    link_regs = {_d4.GPR[r] for r in range(1, 32) if r not in _written and r != 31}
     items = []
     saved = None  # the constants before a branch-likely's delay slot (it runs only when the branch is taken)
     for a, w, mn, ops in ins:
@@ -572,10 +596,27 @@ def main():
             if dst:
                 out.append(f'    {dst}{dcomment}')
             out.append(f'    {ret_stmt()}  // jr ra')
+        elif kind == 'jr' and (cond in ra_copies or cond in link_regs) and a not in jts:  # (a copy of ra: `move t9,ra` .. `jr t9`, or the link
+            # register a hand-written caller's `jalr t7,..` set, which the function never writes: a return)
+            if dst:
+                out.append(f'    {dst}{dcomment}')
+            out.append(f'    {ret_stmt()}  // jr {cond} (ra\'s copy)')
         elif kind == 'jr':
             tl = jts.get(a)
-            if tl is None:
-                out.append(f'#error jr {cond} at {a:08x}: no jump table found (give --jt {a:x}=<targets>)')
+            if tl is None:  # no table: a tail call through a function pointer (lw v0,0x3c(a0); jr v0), by the dispatcher
+                import r5900dis as _d6
+                out.append(f'    {{  // jr {cond}: an indirect tail call')
+                out.append(f'        const uint32_t target = {cond}.w();')
+                if dst:
+                    out.append(f'        {dst}{dcomment}')
+                out.append('        ' + ' '.join(f'g_xr[{r}] = {_d6.GPR[r]};' for r in range(1, 32) if r != 28))
+                out.append('        const TrRet r = dispatch_tr(target, ' + ', '.join('%s.lo' % x for x in IREGS) + ', '
+                           + ', '.join('fr[%d]' % k for k in UFREGS) + ');')
+                out.append('        ' + ' '.join(f'{_d6.GPR[r]} = g_xr[{r}];' for r in range(1, 32) if r not in (2, 28, 29)))
+                out.append('        v0.lo = r.v0;')
+                out.append('        fr[0] = r.f0;')
+                out.append('    }')
+                out.append(f'    {ret_stmt()}')
             else:
                 if dst:
                     out.append(f'    {dst}{dcomment}')
@@ -584,14 +625,35 @@ def main():
                     out.append(f'    case 0x{tv:x}u: goto L_{tv:06x};')
                 out.append(f'    default: {ret_stmt()}  // (a target outside the table)')
                 out.append('    }')
-        elif kind == 'jalr':  # the target read before the delay slot; the callee through the dispatcher (src/game/dispatch.h)
+        elif kind == 'jalrx':  # jalr rd,rs: the whole register file handed over and taken back (the callee's are unknown here)
+            import r5900dis as _d3
+            link = _d3.GPR[tgt]
+            allr = [r for r in range(1, 32) if r not in (28, 29)]
+            out.append(f'    {{  // jalr {link},{cond}')
+            out.append('        g_xr[29] = sp;')
+            out.append(f'        const uint32_t target = {cond}.w();')
+            if dst:
+                out.append(f'        {dst}{dcomment}')
+            out.append(f'        set32({link}, {lit(a + 8)});')
+            out.append('        ' + ' '.join(f'g_xr[{r}] = {_d3.GPR[r]};' for r in allr))
+            out.append('        const TrRet r = dispatch_tr(target, ' + ', '.join('%s.lo' % x for x in IREGS) + ', '
+                       + ', '.join('fr[%d]' % k for k in UFREGS) + ');')
+            out.append('        ' + ' '.join(f'{_d3.GPR[r]} = g_xr[{r}];' for r in allr if r != 2))
+            out.append('        v0.lo = r.v0;')
+            out.append('        fr[0] = r.f0;')
+            out.append('    }')
+        elif kind == 'jalr':  # the target read before the delay slot; the callee through the dispatcher (src/game/dispatch.h),
+            # the register file handed over and taken back (a hand-written callee's registers: tools/codegen/regflow.py)
+            import r5900dis as _d5
             out.append(f'    {{  // jalr {cond}')
             out.append(f'        const uint32_t target = {cond}.w();')
             if dst:
                 out.append(f'        {dst}{dcomment}')
             out.append(f'        set32(ra, {lit(a + 8)});')
+            out.append('        ' + ' '.join(f'g_xr[{r}] = {_d5.GPR[r]};' for r in range(1, 32) if r != 28))
             out.append('        const TrRet r = dispatch_tr(target, ' + ', '.join('%s.lo' % x for x in IREGS) + ', '
                        + ', '.join('fr[%d]' % k for k in UFREGS) + ');')
+            out.append('        ' + ' '.join(f'{_d5.GPR[r]} = g_xr[{r}];' for r in range(1, 32) if r not in (2, 28, 29)))
             out.append('        v0.lo = r.v0;')
             out.append('        fr[0] = r.f0;')
             out.append('    }')

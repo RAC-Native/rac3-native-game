@@ -553,6 +553,8 @@ bool EeInterpreter::exec(uint32_t pc, uint32_t in, uint32_t& target, bool& taken
         }
         case 0x28: {  // MMI1
             switch (sa) {
+            case 0x01: { uint32_t r[4]; for (int i = 0; i < 4; ++i) { const int32_t v = static_cast<int32_t>(w(t,i)); r[i] = v == INT32_MIN ? 0x7fffffffu : static_cast<uint32_t>(v < 0 ? -v : v); } set(mkw(r[0],r[1],r[2],r[3])); return true; }  // PABSW
+            case 0x05: { u128 r{}; for (int i = 0; i < 8; ++i) { const int16_t v = static_cast<int16_t>(h(t,i)); const uint64_t a = v == INT16_MIN ? 0x7fffu : static_cast<uint16_t>(v < 0 ? -v : v); (i < 4 ? r.lo : r.hi) |= a << ((i & 3) * 16); } set(r); return true; }  // PABSH
             case 0x02: { uint32_t r[4]; for (int i = 0; i < 4; ++i) r[i] = w(s,i) == w(t,i) ? 0xffffffffu : 0; set(mkw(r[0],r[1],r[2],r[3])); return true; }  // PCEQW
             case 0x03: { uint32_t r[4]; for (int i = 0; i < 4; ++i) r[i] = std::min<int32_t>(static_cast<int32_t>(w(s,i)), static_cast<int32_t>(w(t,i))); set(mkw(r[0],r[1],r[2],r[3])); return true; }  // PMINW
             case 0x12: set(mkw(w(t,2), w(s,2), w(t,3), w(s,3))); return true;                   // PEXTUW
@@ -560,6 +562,13 @@ bool EeInterpreter::exec(uint32_t pc, uint32_t in, uint32_t& target, bool& taken
             case 0x18: { u128 r{}; for (int i = 0; i < 16; ++i) { uint32_t v = b(s,i) + b(t,i); if (v > 0xff) v = 0xff; (i < 8 ? r.lo : r.hi) |= static_cast<uint64_t>(v) << ((i & 7) * 8); } set(r); return true; }  // PADDUB
             case 0x1a: { u128 r{}; for (int i = 0; i < 8; ++i) { uint64_t lo = b(t,i+8), hi = b(s,i+8); (i < 4 ? r.lo : r.hi) |= (lo | (hi << 8)) << ((i & 3) * 16); } set(r); return true; }  // PEXTUB
             case 0x10: { uint32_t r[4]; for (int i = 0; i < 4; ++i) { const uint64_t v = static_cast<uint64_t>(w(s,i)) + w(t,i); r[i] = v > 0xffffffffull ? 0xffffffffu : static_cast<uint32_t>(v); } set(mkw(r[0],r[1],r[2],r[3])); return true; }  // PADDUW
+            case 0x1b: {  // QFSRV: rs:rt (256 bits) shifted right by SA bytes, the low 128 bits
+                const unsigned __int128 hi128 = (static_cast<unsigned __int128>(s.hi) << 64) | s.lo, lo128 = (static_cast<unsigned __int128>(t.hi) << 64) | t.lo;
+                const unsigned n = static_cast<unsigned>(c.sa & 15) * 8;
+                const unsigned __int128 r = n == 0 ? lo128 : (lo128 >> n) | (hi128 << (128 - n));
+                set(u128{static_cast<uint64_t>(r), static_cast<uint64_t>(r >> 64)});
+                return true;
+            }
             default: return unsupported("MMI1");
             }
         }

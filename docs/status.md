@@ -14,9 +14,14 @@ the boot ELF's loader, which unpacks the game.
     code by `tools/codegen`): proved by batch 4 against the original over the whole of EE memory. It reads SYSTEM.CNF
     and the TOC, sends the IOP its modules, starts the CD, the pad, the memory card, the sound driver, the stash.
   - the front end's loop `boot_main` 0x381280 (the unit `front_main`, generated; not proved yet: it needs a batch per
-    frame): the splash text and the two opening movies (decoded by the host's stand-in for the movie player,
-    `src/game/lib/libmovie.h`, with FFmpeg; START skips them, as the game's own test), then the main menu (its 2D;
-    the 3D behind it is not drawn yet), driven by the pad. No sound yet.
+    frame): the splash text, the opening movies (the host's stand-in for the movie player, `src/game/lib/libmovie.h`,
+    FFmpeg; START skips them, as the game's own test), the main menu, NEW GAME with its save prompts, the new game's
+    cinematics, the level's read;
+  - level 1's code (the unit `level1`, generated from the level's own image, `tools/codegen/level_image.py`): loaded
+    by `load_overlay` 0x13aff8, its functions apart from the boot module's in the dispatcher (overlay 1). It loads and
+    runs its frame loop; its 3D reaches the GS replica only through the VU1 interpreter (`RAC3_VU1_INTERP=1`, garbled:
+    the 3D is the MRP's, not the replica's, decision 4). No sound is heard yet (the driver's streams are kept on the
+    host, silent).
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`), the SIF and the
   IOP's modules ([`docs/reversing/iop.md`](reversing/iop.md), decision 15), the DMA channels, the GS's registers, the
   memory card (`src/game/lib/libmc.h`, a virtual card, in memory unless `RAC3_MEMCARD_DIR` names a folder), the pad
@@ -43,8 +48,8 @@ Qwark vidcomics and the rest come after.
 ## The reference run
 
 ```bash
-RAC3_PAD_SCRIPT="900:start,906:-,1100:down,1106:-" RAC3_HEADLESS=1 RAC3_FRAMES=1200 RAC3_SHOTS=300,1199 ./build/rac3-native
+RAC3_PAD_SCRIPT="900:start,906:-,1100:down,1106:-,1200:cross,1206:-,1300:triangle,1306:-,1500:cross,1506:-,1600:start,1606:-,1700:start,1706:-,1800:start,1806:-,1900:start,1906:-,2000:start,2006:-,2100:start,2106:-" RAC3_VU1_INTERP=1 RAC3_HEADLESS=1 RAC3_FRAMES=3000 RAC3_SHOTS=300,1199,2500 ./build/rac3-native
 ```
 
-It must not crash; frame 300 is the splash text, 1199 the main menu with NEW GAME selected (START skipped the opening
-movie at frame 900, down moved the selection). The oracle: `build/tests/ovl_oracle` (all batches) must print `PASS`.
+It must not crash; frame 300 is the splash text, 1199 the main menu with NEW GAME selected, 2500 level 1 (NEW GAME,
+"No" to the save file, "Continue anyway", START through the cinematics). The oracle: `build/tests/ovl_oracle` (all batches) must print `PASS`.

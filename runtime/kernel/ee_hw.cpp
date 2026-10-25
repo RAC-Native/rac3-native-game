@@ -193,6 +193,22 @@ void hw_write64(uint32_t addr, uint64_t value) {
 
 void hw_set_dma_sink(DmaSink sink) { g_sink = sink; }
 
+bool hw_write128(uint32_t addr, uint64_t lo, uint64_t hi) {
+    const uint32_t a = addr & 0x1ffffff0u;
+    if (a != 0x10004000u && a != 0x10005000u && a != 0x10006000u) return false;
+    uint8_t q[16];
+    std::memcpy(q, &lo, 8);
+    std::memcpy(q + 8, &hi, 8);
+    if (a == 0x10004000u) {  // VIF0's FIFO: its codes (MPG)
+        std::vector<uint32_t> words(4);
+        std::memcpy(words.data(), q, 16);
+        vu0::vif0_send(words);
+    } else if (g_sink != nullptr) {
+        g_sink(a == 0x10005000u ? 1 : 2, q, 16);
+    }
+    return true;
+}
+
 uint64_t hw_gs_priv(uint32_t offset) {
     const auto it = g_gs_priv.find(offset);
     return it == g_gs_priv.end() ? 0 : it->second;

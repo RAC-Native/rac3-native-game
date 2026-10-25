@@ -25,21 +25,35 @@ std::unordered_map<int, std::unordered_map<uint32_t, PortedFn>>& registries() {
 }
 PortedFn ported_find(uint32_t addr);
 // the functions by overlay (kAnyOverlay: the core's), then by address
-std::unordered_map<int, std::unordered_map<uint32_t, TrFn>>& tr_registries() {
-    static std::unordered_map<int, std::unordered_map<uint32_t, TrFn>> r;
+struct TrEntry {
+    TrFn fn;
+    uint32_t xmask;
+};
+std::unordered_map<int, std::unordered_map<uint32_t, TrEntry>>& tr_registries() {
+    static std::unordered_map<int, std::unordered_map<uint32_t, TrEntry>> r;
     return r;
 }
 int g_overlay = 0;
 
 // the function at `addr` in the overlay in memory, else the core's (nullptr: none)
-TrFn tr_find(uint32_t addr) {
+const TrEntry* tr_find(uint32_t addr) {
     auto& all = tr_registries();
     for (int o : {g_overlay, kAnyOverlay}) {
         const auto t = all.find(o);
         if (t == all.end()) continue;
-        if (const auto it = t->second.find(addr); it != t->second.end()) return it->second;
+        if (const auto it = t->second.find(addr); it != t->second.end()) return &it->second;
     }
     return nullptr;
+}
+// the call, the registers it does not hand back restored in the exchange (its own calls may have used it)
+eer::TrRet tr_call(const TrEntry& e, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2,
+                   uint64_t t3, float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
+    eer::Q128 saved[32];
+    for (int r = 0; r < 32; ++r) saved[r] = eer::g_xr[r];
+    const eer::TrRet ret = e.fn(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
+    for (int r = 0; r < 32; ++r)
+        if ((e.xmask >> r & 1u) == 0) eer::g_xr[r] = saved[r];
+    return ret;
 }
 PortedFn ported_find(uint32_t addr) {
     auto& all = registries();
@@ -54,7 +68,7 @@ PortedFn ported_find(uint32_t addr) {
 
 void dispatch_register(uint32_t addr, PortedFn fn, int overlay) { registries()[overlay][addr] = fn; }
 
-void dispatch_register_tr(uint32_t addr, TrFn fn, int overlay) { tr_registries()[overlay][addr] = fn; }
+void dispatch_register_tr(uint32_t addr, TrFn fn, int overlay, uint32_t xmask) { tr_registries()[overlay][addr] = TrEntry{fn, xmask}; }
 
 void dispatch_set_overlay(int overlay) { g_overlay = overlay; }
 
@@ -63,12 +77,15 @@ int dispatch_overlay() { return g_overlay; }
 // orig: (helper) a jalr of the original, from generated code
 eer::TrRet dispatch_tr(uint32_t addr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2,
                        uint64_t t3, float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
-    if (const TrFn f = tr_find(addr)) return f(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
-    if (const PortedFn p = ported_find(addr)) {
+    if (const TrEntry* e = tr_find(addr)) return tr_call(*e, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
+    if (const PortedFn p = ported_find(addr)) {  // (a port of no arguments: it hands no register back)
+        eer::Q128 saved[32];
+        for (int r = 0; r < 32; ++r) saved[r] = eer::g_xr[r];
         p();
+        for (int r = 0; r < 32; ++r) eer::g_xr[r] = saved[r];
         return {0, 0.0f};
     }
-    TODO_PORT(addr, "an indirect call");
+    TODO_PORT(addr, g_overlay == 0 ? "an indirect call" : "an indirect call in a level");
     return {0, 0.0f};
 }
 
@@ -78,8 +95,8 @@ void dispatch_call(uint32_t addr) {
         p();
         return;
     }
-    if (const TrFn f = tr_find(addr)) {
-        f(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    if (const TrEntry* e = tr_find(addr)) {
+        tr_call(*e, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         return;
     }
     TODO_PORT(addr, "an indirect call");
@@ -91,8 +108,8 @@ void dispatch_call_ported(uint32_t addr) {
         p();
         return;
     }
-    if (const TrFn f = tr_find(addr)) {
-        f(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    if (const TrEntry* e = tr_find(addr)) {
+        tr_call(*e, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         return;
     }
     port_frontier(addr, "an indirect call (its port is needed to go on)", __func__);

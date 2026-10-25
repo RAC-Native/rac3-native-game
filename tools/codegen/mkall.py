@@ -233,9 +233,9 @@ def run(spec, tmp):
         seen.add(ad)
         lst = image.listing(spec['image'], ad)
         low = lower_start(ad, lst)
-        if low is not None:  # the listing from there, the entry a label in it
+        if low is not None:  # the listing from there, the entry a label in it (and the whole of the entry's code)
             starts[ad] = low
-            lst = image.listing(spec['image'], low)
+            lst = image.listing(spec['image'], low, min_end=int(lst[-1][:8], 16))
         lists[ad] = lst
         lo, hi = int(lst[0][:8], 16), int(lst[-1][:8], 16)
         found = callees(lst, lo, hi)
@@ -323,10 +323,10 @@ def run(spec, tmp):
         log.append('%08x %-28s %5d lines, %d errors' % (ad, nm, code.count('\n') + 1, len(errs)))
         log += ['    ' + e for e in errs[:6]]
         gen.append(code)
-    return gen, hdecls, log, registration(spec, order, names, entry_names, decls), sorted(headers)
+    return gen, hdecls, log, registration(spec, order, names, entry_names, decls, export), sorted(headers)
 
 
-def registration(spec, order, names, entry_names, decls):
+def registration(spec, order, names, entry_names, decls, exports=None):
     """The unit's functions registered with the dispatcher (src/game/dispatch.h) under their original addresses, for the
     game's indirect calls (jalr): the helpers as they are (the uniform ABI), each entry through an adapter from the
     uniform ABI to its declaration."""
@@ -356,8 +356,9 @@ def registration(spec, order, names, entry_names, decls):
     out.append('// orig: (helper) the unit\'s functions for the dispatcher (the original\'s jalr)')
     out.append('[[maybe_unused]] static const bool k_dispatch_%s = [] {' % unit.strip('_'))
     overlay = image.OVERLAY[spec['image']]
-    for ad, fn in regs:  # (the core's for every overlay: kAnyOverlay)
-        out.append('    dispatch_register_tr(0x%08xu, &%s, %s);' % (ad, fn, 'kAnyOverlay' if ad < CORE_END else str(overlay)))
+    for ad, fn in regs:  # (the core's for every overlay: kAnyOverlay; the registers each hands back)
+        mask = sum(1 << r for r in (exports or {}).get(ad, ()))
+        out.append('    dispatch_register_tr(0x%08xu, &%s, %s, 0x%08xu);' % (ad, fn, 'kAnyOverlay' if ad < CORE_END else str(overlay), mask))
     out.append('    return true;')
     out.append('}();')
     return out
