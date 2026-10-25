@@ -12,6 +12,7 @@ add_library(rac3_game STATIC
     lib/libpad.cpp
     lib/libmovie.cpp
     lib/wad.cpp
+    vu/vu1_programs.cpp
 )
 target_include_directories(rac3_game PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(rac3_game PUBLIC rac3_runtime)

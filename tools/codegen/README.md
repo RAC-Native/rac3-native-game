@@ -65,6 +65,9 @@ Brought over: `r5900dis.py` (unchanged), `gen_common.py` (without the region-pro
   `pxor`, `pnor`, `paddw`, `paddb`, `psllh`, `psrlh` added for newlib's string functions;
 - a `j` out of the function is a tail call; `jalr` and the VU0 macro mode are `#error`s for now;
 - `image.py` replaces `ovlist.py` (R&C1's overlays, read through `tools/overlay_match/`).
+- `vu2cpp.py` and `vu2cpp_fast.py` (unchanged), `vu_micro.py` (the MPGs read from the game image instead of the ELF)
+  and `gen_world_vu.py` (the unit `vu:world`: every VU1 program of the 3D, the mobys' and the particles' with the
+  world's, into `src/game/vu/vu1_<name>{,_fast}.cpp`, registered by `src/game/vu/vu1_programs.cpp`).
 
 Left out, and why:
 
@@ -73,6 +76,6 @@ Left out, and why:
 | `mkall_l<n>.py`, the per-level groups, `ovlist.py`, `tools/overlay_match/` | R&C1's level overlays and its Veldin-to-level address maps. RAC3's level code is not reached yet; an image per level (`level<N>` in `image.py`) is the place for it, once decision 8 is settled |
 | `reloc_level.py`, `reloc_rewrite.py`, `reloc_asm.py`, `hi_flow.py`, the `L<n>_ADDR` / `OV` wrapping | the relocation of R&C1's ports between levels (decision 8): to be confirmed by the RE of RAC3's level code. The core and the boot module run at their own addresses, so the constants are plain |
 | the region view, the PAL stand-ins | the code disc is the NTSC-U one (decision 14); there is no region table yet |
-| `vu2cpp*.py`, `vu_micro.py`, `gen_moby_vu_fast.py`, `gen_world_vu.py`, `gen_light_vu0.py` | the VU microprograms: not reached yet |
+| `gen_moby_vu_fast.py`, `gen_light_vu0.py`, the VU0 programs | the VU0 microprograms: not ported yet (the VU1 ones are, below) |
 | `asm2fn.py`, `asm2fn_batch.py`, `asm2cpp.py`, `gen_asm*.py`, `asm2fn_specs/`, `gen/asm2cpp/` | hand-scheduled routines with reviewed patches (R&C1's skinning, culling, the VU0 pipelines): nothing of that kind here yet |
 | `hooks.glue`, `common_v.glue`, `vendor_v.glue` and the other `*.glue` | R&C1's enhancement hook points and call-site glue |

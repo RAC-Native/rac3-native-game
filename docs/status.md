@@ -19,9 +19,15 @@ the boot ELF's loader, which unpacks the game.
     cinematics, the level's read;
   - level 1's code (the unit `level1`, generated from the level's own image, `tools/codegen/level_image.py`): loaded
     by `load_overlay` 0x13aff8, its functions apart from the boot module's in the dispatcher (overlay 1). It loads and
-    runs its frame loop; its 3D reaches the GS replica only through the VU1 interpreter (`RAC3_VU1_INTERP=1`: the
-    level, Ratchet and the fight drawn whole, slowly; the reference for the MRP, decision 4, which is to draw it). The
-    pause menu is black. No sound is heard yet (the driver's streams are kept on the host, silent).
+    runs its frame loop; its 3D reaches the GS replica through the VU1 programs ported (decision 5,
+    `src/game/vu/vu1_programs.h`: the level, Ratchet and the fight drawn whole; the reference for the MRP, decision 4,
+    which is to draw it). The pause menu is black. No sound is heard yet (the driver's streams are kept on the host,
+    silent).
+  - the VU1 programs of the 3D (tfrag, tie, shrub, mobys, particles) are generated from the core's MPG data
+    (`tools/codegen/gen_world_vu.py`, rac1-native-game's vu2cpp): tfrag A and B and shrub B are Ratchet & Clank 1's,
+    word for word; shrub A and the mobys' differ by a few instructions; the ties' are RAC3's own. `RAC3_VU_SELFCHECK=1`
+    runs every start on the VU interpreter as well: about a million starts of level 1, none different. The VU0 programs
+    (the mobys' skinning first) still run on the interpreter, the frame's largest cost.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`), the SIF and the
   IOP's modules ([`docs/reversing/iop.md`](reversing/iop.md), decision 15), the DMA channels, the GS's registers, the
   memory card (`src/game/lib/libmc.h`, a virtual card, in memory unless `RAC3_MEMCARD_DIR` names a folder), the pad
@@ -48,7 +54,7 @@ Qwark vidcomics and the rest come after.
 ## The reference run
 
 ```bash
-RAC3_PAD_SCRIPT="900:start,906:-,1100:down,1106:-,1200:cross,1206:-,1300:triangle,1306:-,1500:cross,1506:-,1600:start,1606:-,1700:start,1706:-,1800:start,1806:-,1900:start,1906:-,2000:start,2006:-,2100:start,2106:-" RAC3_VU1_INTERP=1 RAC3_HEADLESS=1 RAC3_FRAMES=3000 RAC3_SHOTS=300,1199,2500 ./build/rac3-native
+RAC3_PAD_SCRIPT="900:start,906:-,1100:down,1106:-,1200:cross,1206:-,1300:triangle,1306:-,1500:cross,1506:-,1600:start,1606:-,1700:start,1706:-,1800:start,1806:-,1900:start,1906:-,2000:start,2006:-,2100:start,2106:-" RAC3_HEADLESS=1 RAC3_FRAMES=3000 RAC3_SHOTS=300,1199,2500 ./build/rac3-native
 ```
 
 It must not crash; frame 300 is the splash text, 1199 the main menu with NEW GAME selected, 2500 level 1 (NEW GAME,

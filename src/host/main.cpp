@@ -15,6 +15,7 @@
 #include <host/gs_display.h>
 #include <host/host_pad.h>
 #include <game/lib/libmc.h>
+#include <game/vu/vu1_programs.h>
 #include <platform/platform.h>
 #include <runtime/ee/ee_thread.h>
 #include <runtime/ee/ps2_fpu.h>
@@ -22,6 +23,8 @@
 #include <runtime/ipu/movie_hw.h>
 #include <runtime/kernel/disc.h>
 #include <runtime/kernel/ee_memory.h>
+#include <runtime/vu/vu0.h>
+#include <runtime/vu/vu1.h>
 #ifdef RAC3_DEVTOOLS
 #include <_devtools/dev_menu.h>
 #endif
@@ -125,6 +128,7 @@ int main(int /*argc*/, char** /*argv*/) {
     // EE memory with the boot ELF's image, as the PS2's kernel loads it; the IOP's modules up (runtime/iop/iop_modules.h)
     init_memory();
     g_ee_null_is_ram = true;
+    vu1_programs_register();  // (the 3D's VU1 programs as C++: src/game/vu/vu1_programs.h)
     iop_modules_start();
     // the memory card in port 0: the player's (its directory: $RAC3_MEMCARD_DIR, else ~/.local/share/rac3-native/memcard);
     // a headless run's in memory only, empty (deterministic), unless RAC3_MEMCARD_DIR names one
@@ -210,6 +214,8 @@ int main(int /*argc*/, char** /*argv*/) {
         glfwPollEvents();
     }
     std::printf("[host] %llu frames%s\n", static_cast<unsigned long long>(frame), game_returned ? " (the game's entry returned)" : "");
+    rac3::vu0::fallback_report();  // (testing, RAC3_VU_FALLBACK=1: the VU starts no port ran)
+    rac3::vu1::fallback_report();
 #ifdef RAC3_DEVTOOLS
     devtools::dev_menu_shutdown();
 #endif

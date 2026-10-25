@@ -6,6 +6,7 @@
 # every machine-transliterated port, written whole from the player's game image (assets/dumps/rac3_main.bin, which the
 # setup unpacks from the disc) and the committed, hand-written generator inputs (no generated file is read). The units:
 #   mkall:<unit>    tools/codegen/gen_mkall.py   mips2cpp / mkall transliterations (tools/codegen/gen/mkall/<unit>.json, .glue, gen/skel/)
+#   vu:world        tools/codegen/gen_world_vu.py  the 3D's VU1 micro programs (vu2cpp / vu2cpp_fast, from the core's MPG data)
 #
 # --out ROOT          write ROOT/src/... (default assets/generated: the generated files are never in the repository), and
 #                     ROOT/src/generated_sources.cmake: the list of the files and the fingerprint of the generators and of
@@ -46,6 +47,9 @@ def units():
     out = {}
     for p in sorted(glob.glob(os.path.join(HERE, 'gen', 'mkall', '*.json'))):
         out['mkall:' + os.path.splitext(os.path.basename(p))[0]] = json.load(open(p))['files']
+    sys.path.insert(0, HERE)
+    import gen_world_vu
+    out['vu:world'] = gen_world_vu.files()
     return out
 
 
@@ -84,6 +88,8 @@ def command(unit, root, strip, tmp):
     kind, name = unit.split(':', 1)
     if kind == 'mkall':
         return [sys.executable, os.path.join(HERE, 'gen_mkall.py'), 'gen', name, '--out', root, '--tmp', tmp] + (['--no-insn-comments'] if strip else [])
+    if kind == 'vu':
+        return [sys.executable, os.path.join(HERE, 'gen_world_vu.py'), 'gen', '--out', root]
     raise SystemExit('unknown unit ' + unit)
 
 
