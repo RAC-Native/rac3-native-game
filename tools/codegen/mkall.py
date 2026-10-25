@@ -292,7 +292,7 @@ def run(spec, tmp):
         nm = names[ad]
         xf = os.path.join(tmp, '%08x.x.json' % ad)
         with open(xf, 'w') as f:
-            json.dump({'xin': sorted(xin[ad]), 'export': sorted(export[ad]),
+            json.dump({'xin': sorted(xin[ad]), 'export': sorted(export[ad]), 'spdata': fns[ad].spdata,
                        'sites': {'%x' % a: {'in': sorted(xin[fns[ad].calls[a][0]]), 'back': sorted(back[ad].get(a, ()))}
                                  for a in fns[ad].calls if fns[ad].calls[a][0] in xin and
                                  (xin[fns[ad].calls[a][0]] or back[ad].get(a))}}, f)

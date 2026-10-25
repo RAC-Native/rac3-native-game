@@ -4,6 +4,7 @@
 #include <runtime/ee/ee_thread.h>
 #include <runtime/kernel/ee_callback.h>
 
+#include <cstdio>
 #include <unordered_map>
 
 namespace rac3 {
@@ -70,7 +71,10 @@ void dispatch_register(uint32_t addr, PortedFn fn, int overlay) { registries()[o
 
 void dispatch_register_tr(uint32_t addr, TrFn fn, int overlay, uint32_t xmask) { tr_registries()[overlay][addr] = TrEntry{fn, xmask}; }
 
-void dispatch_set_overlay(int overlay) { g_overlay = overlay; }
+void dispatch_set_overlay(int overlay) {
+    if (overlay != g_overlay) std::fprintf(stderr, "[dispatch] the code in memory: %s %d\n", overlay == 0 ? "the boot module" : "level", overlay);
+    g_overlay = overlay;
+}
 
 int dispatch_overlay() { return g_overlay; }
 

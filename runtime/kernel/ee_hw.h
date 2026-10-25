@@ -42,7 +42,12 @@ uint32_t hw_vsync_field_flip();
 struct HwState {
     std::unordered_map<uint32_t, uint32_t> regs;
     std::unordered_map<uint32_t, uint64_t> gs_priv;
+    uint32_t dma_pending = 0;  // (bit ch: a VIF0 / VIF1 / GIF transfer started and not run yet)
 };
+// The VIF0 / VIF1 / GIF transfers started and not run yet, run now (the DMAC worked on them while the EE ran on: their
+// chains read as the EE has written them by now). Called when the EE looks at the DMAC (its registers read), lets time
+// pass (the delays, the vsync, a path sync), or starts the same channel again.
+void hw_dma_flush();
 HwState hw_state_save();
 void hw_state_restore(const HwState& s);
 

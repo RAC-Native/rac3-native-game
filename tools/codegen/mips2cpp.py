@@ -517,6 +517,7 @@ def main():
         if not 4 <= r <= 11:
             out.append(f'    {_dis.GPR[r]} = g_xr[{r}];')
     exports = ' '.join(f'g_xr[{r}] = {_dis.GPR[r]};' for r in xr['export'])
+    sp_data = bool(xr.get('spdata'))  # (sp as data: a jalr's callee hands it back moved)
     def site(ds_addr):
         """(before, after) a call whose delay slot is at ds_addr: the callee's registers handed over and taken back."""
         e = xr['sites'].get('%x' % ds_addr)
@@ -638,7 +639,7 @@ def main():
             out.append('        ' + ' '.join(f'g_xr[{r}] = {_d3.GPR[r]};' for r in allr))
             out.append('        const TrRet r = dispatch_tr(target, ' + ', '.join('%s.lo' % x for x in IREGS) + ', '
                        + ', '.join('fr[%d]' % k for k in UFREGS) + ');')
-            out.append('        ' + ' '.join(f'{_d3.GPR[r]} = g_xr[{r}];' for r in allr if r != 2))
+            out.append('        ' + ' '.join(f'{_d3.GPR[r]} = g_xr[{r}];' for r in allr + ([29] if sp_data else []) if r != 2))
             out.append('        v0.lo = r.v0;')
             out.append('        fr[0] = r.f0;')
             out.append('    }')
@@ -653,7 +654,7 @@ def main():
             out.append('        ' + ' '.join(f'g_xr[{r}] = {_d5.GPR[r]};' for r in range(1, 32) if r != 28))
             out.append('        const TrRet r = dispatch_tr(target, ' + ', '.join('%s.lo' % x for x in IREGS) + ', '
                        + ', '.join('fr[%d]' % k for k in UFREGS) + ');')
-            out.append('        ' + ' '.join(f'{_d5.GPR[r]} = g_xr[{r}];' for r in range(1, 32) if r not in (2, 28, 29)))
+            out.append('        ' + ' '.join(f'{_d5.GPR[r]} = g_xr[{r}];' for r in range(1, 32) if r not in (2, 28) and (r != 29 or sp_data)))
             out.append('        v0.lo = r.v0;')
             out.append('        fr[0] = r.f0;')
             out.append('    }')

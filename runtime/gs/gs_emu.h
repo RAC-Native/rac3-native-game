@@ -86,7 +86,9 @@ public:
     void gif(const uint8_t* p, uint32_t qwc);
     // A VIF1 stream of `bytes` (its VIF codes and their data, the DMA's tags already taken off): DIRECT / DIRECTHL to the
     // GIF, the rest to the VU1 (runtime/kernel/ee_hw.h's DMA sink hands it a transfer's stream)
-    void vif1_stream(const uint8_t* p, uint32_t bytes) { vif_stream(p, bytes, false); }
+    // VIF1's data as it comes (a DMA transfer, a quadword stored into its FIFO): a stream, a command whose data has not
+    // all come yet kept until it has (the VIF waits for it)
+    void vif1_stream(const uint8_t* p, uint32_t bytes);
     // The VIF1 DMA chain (source chain mode, tags with VIF codes) from `tag` (EE address), up
     // to `end` (its last tag + 1) when the chain has no END.
     void vif1_chain(uint32_t tag, uint32_t end);
@@ -177,7 +179,11 @@ private:
     void vertex_kick(const Vertex& v, bool draw);
     void packed(const uint8_t* q, uint32_t reg);
     void image_data(const uint8_t* p, uint32_t bytes);
-    void vif_stream(const uint8_t* p, uint32_t bytes, bool tag_codes);
+    // the codes from `from` (a 4-byte position, p 16-byte aligned); returns where it stopped: n, or the start of a
+    // command whose data goes past n
+    uint32_t vif_stream(const uint8_t* p, uint32_t bytes, bool tag_codes, uint32_t from = 0);
+    std::vector<uint8_t> vif1_pending_;  // (vif1_stream) the stream's bytes not used yet, from a quadword boundary
+    uint32_t vif1_from_ = 0;             // where in them the next code is
 
     std::vector<uint8_t> vram_;
     uint64_t regs_[0x80] = {};

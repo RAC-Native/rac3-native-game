@@ -19,9 +19,9 @@ the boot ELF's loader, which unpacks the game.
     cinematics, the level's read;
   - level 1's code (the unit `level1`, generated from the level's own image, `tools/codegen/level_image.py`): loaded
     by `load_overlay` 0x13aff8, its functions apart from the boot module's in the dispatcher (overlay 1). It loads and
-    runs its frame loop; its 3D reaches the GS replica only through the VU1 interpreter (`RAC3_VU1_INTERP=1`, garbled:
-    the 3D is the MRP's, not the replica's, decision 4). No sound is heard yet (the driver's streams are kept on the
-    host, silent).
+    runs its frame loop; its 3D reaches the GS replica only through the VU1 interpreter (`RAC3_VU1_INTERP=1`: the
+    level, Ratchet and the fight drawn whole, slowly; the reference for the MRP, decision 4, which is to draw it). The
+    pause menu is black. No sound is heard yet (the driver's streams are kept on the host, silent).
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`), the SIF and the
   IOP's modules ([`docs/reversing/iop.md`](reversing/iop.md), decision 15), the DMA channels, the GS's registers, the
   memory card (`src/game/lib/libmc.h`, a virtual card, in memory unless `RAC3_MEMCARD_DIR` names a folder), the pad

@@ -599,9 +599,31 @@ void Gs::gif(const uint8_t* p, uint32_t qwc) {
     }
 }
 
-void Gs::vif_stream(const uint8_t* p, uint32_t n, bool) {
-    uint32_t i = 0;
+void Gs::vif1_stream(const uint8_t* p, uint32_t bytes) {
+    if (vif1_pending_.empty()) {  // (the usual case: a whole transfer, nothing pending)
+        const uint32_t stop = vif_stream(p, bytes, false, 0);
+        if (stop < bytes) {
+            vif1_pending_.assign(p + (stop & ~15u), p + bytes);
+            vif1_from_ = stop & 15u;
+        }
+        return;
+    }
+    vif1_pending_.insert(vif1_pending_.end(), p, p + bytes);
+    const uint32_t n = static_cast<uint32_t>(vif1_pending_.size());
+    const uint32_t stop = vif_stream(vif1_pending_.data(), n, false, vif1_from_);
+    if (stop >= n) {
+        vif1_pending_.clear();
+        vif1_from_ = 0;
+    } else {
+        vif1_pending_.erase(vif1_pending_.begin(), vif1_pending_.begin() + (stop & ~15u));
+        vif1_from_ = stop & 15u;
+    }
+}
+
+uint32_t Gs::vif_stream(const uint8_t* p, uint32_t n, bool, uint32_t from) {
+    uint32_t i = from;
     while (i + 4 <= n) {
+        const uint32_t at = i;
         const uint32_t code = r32(p + i);
         i += 4;
         const uint32_t cmd = (code >> 24) & 0x7f, imm = code & 0xffff;
@@ -609,17 +631,18 @@ void Gs::vif_stream(const uint8_t* p, uint32_t n, bool) {
         if (vif_trace) std::fprintf(stderr, "[VIF1] %08x\n", code);
         static const bool mark_trace = std::getenv("RAC3_VU1_TRACE") != nullptr;  // testing: the passes' MARKs in the VU1 trace
         if (mark_trace && cmd == 0x07) std::fprintf(stderr, "[VU1] MARK %04x\n", imm);
-        if (dry_) return;  // (host, a skipped tag: its VIF codes and data are not processed)
+        if (dry_) return n;  // (host, a skipped tag: its VIF codes and data are not processed)
         if (cmd == 0x50 || cmd == 0x51) {  // DIRECT / DIRECTHL: GIF data (qwords)
             const uint32_t q = imm == 0 ? 65536 : imm;
             i = (i + 15) & ~15u;
-            const uint32_t take = std::min(q * 16, n - std::min(n, i));
-            gif(p + i, take / 16);
+            if (i + q * 16 > n) return at;  // (its data not all here yet)
+            gif(p + i, q);
             i += q * 16;
         } else {  // the VU1 side (cycle, masks, UNPACK, MPG, double buffer, program starts)
             vu1::Vu1& vu = vu1::vu1_global();
             const uint32_t nb = vu1::vif_data_bytes(vu, code);
-            if (nb == 0 || i + nb <= n) vu1::vif1_command(vu, code, p + i, [this](const uint8_t* d, uint32_t q) {
+            if (nb != 0 && i + nb > n) return at;  // (its data not all here yet)
+            vu1::vif1_command(vu, code, p + i, [this](const uint8_t* d, uint32_t q) {
                 vu_kick_ = true;
                 gif(d, q);
                 vu_kick_ = false;
@@ -628,6 +651,7 @@ void Gs::vif_stream(const uint8_t* p, uint32_t n, bool) {
         }
         // NOP, MSKPATH3, MARK, FLUSH*: nothing to do
     }
+    return n;
 }
 
 void Gs::add_chain_substitute(uint32_t first, uint32_t end, std::vector<uint8_t> chain) {

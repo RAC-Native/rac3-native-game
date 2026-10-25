@@ -5,6 +5,7 @@
 #include <runtime/vu/vu0.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -24,6 +25,7 @@ uint32_t reg(uint32_t a) {
 }
 
 DmaSink g_sink = nullptr;
+uint32_t g_dma_pending = 0;  // (hw_dma_flush)
 
 // a source-chain or normal transfer on channel `ch` (0 VIF0, 1 VIF1, 2 GIF), the DMAC's walk of the tags
 void dma_chain(int ch, uint32_t base) {
@@ -31,17 +33,27 @@ void dma_chain(int ch, uint32_t base) {
     const uint32_t mode = (chcr >> 2) & 3;
     const bool tte = (chcr & 0x40u) != 0, tie = (chcr & 0x80u) != 0;
     std::vector<uint8_t> stream;  // the transfer's data, in order, for the sink
+    // an address of the DMAC: bit 31 set, the scratchpad (its 16 KB), else main memory
+    auto word_at = [](uint32_t a) -> uint32_t {
+        if ((a & 0x80000000u) != 0) {
+            uint32_t w;
+            std::memcpy(&w, ee_get_scratchpad_base() + (a & 0x3ffcu), 4);
+            return w;
+        }
+        return ee_read<uint32_t>(a & 0x01fffffcu);
+    };
+    auto tag_at = [&](uint32_t a) { return static_cast<uint64_t>(word_at(a)) | static_cast<uint64_t>(word_at(a + 4)) << 32; };
     auto copy = [&](uint32_t addr, uint32_t bytes) {
         if (g_sink == nullptr || ch == 0) return;
         const size_t at = stream.size();
         stream.resize(at + bytes);
         for (uint32_t k = 0; k < bytes; k += 4) {
-            const uint32_t w = ee_read<uint32_t>((addr + k) & 0x01fffffcu);
+            const uint32_t w = word_at((addr & 0x80000000u) | ((addr + k) & 0x7ffffffcu));
             std::memcpy(stream.data() + at + k, &w, 4);
         }
     };
     auto data = [&](uint32_t addr, uint32_t qwc) {
-        if (qwc != 0) copy(addr & 0x7ffffff0u, qwc * 16);
+        if (qwc != 0) copy(addr & 0xfffffff0u, qwc * 16);
     };
     struct Flush {  // (the stream handed on as the transfer stops, whatever path it stops by)
         std::vector<uint8_t>& s;
@@ -68,25 +80,44 @@ void dma_chain(int ch, uint32_t base) {
         return;
     }
     uint32_t tadr = reg(base + 0x30);
+    static const bool seg_trace = std::getenv("RAC3_DMA_SEGS") != nullptr;  // testing: each VIF1 chain run, where it starts and stops
+    struct SegLog {
+        bool on;
+        int ch;
+        uint32_t start, chcr;
+        uint32_t* tadr_end;
+        uint64_t* last_tag;
+        ~SegLog() {
+            if (on && ch == 1)
+                std::fprintf(stderr, "[seg] start %08x chcr %03x -> stop at %08x, last tag %016llx\n", start, chcr & 0x1ff, *tadr_end,
+                             static_cast<unsigned long long>(*last_tag));
+        }
+    };
+    uint64_t seg_last_tag = 0;
+    SegLog seg_log{seg_trace, ch, tadr, chcr, &tadr, &seg_last_tag};
     uint32_t asr0 = reg(base + 0x40), asr1 = reg(base + 0x50);
     int asp = static_cast<int>((chcr >> 4) & 3);
     if (ch == 0) {  // VIF0: VU0's micro programs (the VIF codes MPG), the whole chain
         vu0::vif0_send_chain(tadr, tte);
     }
     for (int guard = 0; guard < 0x100000; ++guard) {
-        const uint64_t tag = ee_read<uint64_t>(tadr & 0x01fffff0u);
+        const uint64_t tag = tag_at(tadr & 0xfffffff0u);
+        seg_last_tag = tag;
         const uint32_t qwc = static_cast<uint32_t>(tag & 0xffff), id = static_cast<uint32_t>(tag >> 28) & 7;
         const bool irq = (tag >> 31) & 1;
-        const uint32_t addr = static_cast<uint32_t>(tag >> 32) & 0x7ffffff0u;
+        const uint32_t addr = static_cast<uint32_t>(tag >> 32) & 0xfffffff0u;
         if (tte && ch == 1) {  // the tag's quadword: its lower half as VIF NOPs, its upper half the VIF codes (the data stays aligned)
             stream.resize(stream.size() + 8, 0);
             copy(tadr + 8, 8);
         }
+        static const bool tag_trace = std::getenv("RAC3_DMA_TAGS") != nullptr;  // testing: each tag of the VIF1 / GIF chains
+        if (tag_trace && ch != 0)
+            std::fprintf(stderr, "[dma] ch%d stream %zu: tag @%08x %016llx\n", ch, stream.size(), tadr, static_cast<unsigned long long>(tag));
         chcr = (chcr & 0xffffu) | (static_cast<uint32_t>(tag) & 0xffff0000u);  // the TAG field: the tag's upper half
         bool end = false;
         uint32_t next = tadr + 16;
         switch (id) {
-        case 0: data(addr, qwc); end = true; break;                                     // refe
+        case 0: data(addr, qwc); end = true; break;                                     // refe (TADR + 16)
         case 1: data(tadr + 16, qwc); next = tadr + 16 + qwc * 16; break;              // cnt
         case 2: data(tadr + 16, qwc); next = addr; break;                               // next
         case 3: case 4: data(addr, qwc); break;                                         // ref / refs
@@ -113,6 +144,9 @@ void dma_chain(int ch, uint32_t base) {
         tadr = next;
         if (end || (irq && tie)) break;
     }
+    // testing: RAC3_SKIP_SEG=<marker hex> drops the VIF1 runs that stop on a tag with that marker (bits 16-25: a pass)
+    static const uint32_t skip_seg = std::getenv("RAC3_SKIP_SEG") ? static_cast<uint32_t>(std::strtoul(std::getenv("RAC3_SKIP_SEG"), nullptr, 16)) : 0;
+    if (skip_seg != 0 && ch == 1 && ((static_cast<uint32_t>(seg_last_tag) >> 16) & 0x3ff) == skip_seg) stream.clear();
     g_regs[base + 0x30] = tadr;
     g_regs[base + 0x40] = asr0;
     g_regs[base + 0x50] = asr1;
@@ -171,12 +205,15 @@ void dma_spr(int ch) {
 
 uint32_t hw_read32(uint32_t addr) {
     addr &= 0x1ffffffcu;
+    if (g_dma_pending != 0 && ((addr >= 0x10008000u && addr < 0x1000b000u) || (addr >= 0x1000e000u && addr < 0x1000f000u)))
+        hw_dma_flush();  // (the EE looks at the DMAC: the transfers it started are done by now)
     if ((addr >> 16) == 0x1200u) return 0;  // (the GS's privileged registers read 0, as in the interpreter)
     return reg(addr);
 }
 
 uint64_t hw_read64(uint32_t addr) {
     addr &= 0x1ffffff8u;
+    if (g_dma_pending != 0 && ((addr >= 0x10008000u && addr < 0x1000b000u) || (addr >= 0x1000e000u && addr < 0x1000f000u))) hw_dma_flush();
     if ((addr >> 16) == 0x1200u) return 0;
     return static_cast<uint64_t>(reg(addr)) | (static_cast<uint64_t>(reg(addr + 4)) << 32);
 }
@@ -214,11 +251,26 @@ uint64_t hw_gs_priv(uint32_t offset) {
     return it == g_gs_priv.end() ? 0 : it->second;
 }
 
+void hw_dma_flush() {
+    while (g_dma_pending != 0) {
+        const int ch = __builtin_ctz(g_dma_pending);
+        g_dma_pending &= ~(1u << ch);
+        const uint32_t base = ch == 0 ? 0x10008000u : ch == 1 ? 0x10009000u : 0x1000a000u;
+        if ((reg(base) & 0x100u) == 0) continue;
+        dma_chain(ch, base);
+        kernel_raise_dmac(ch);
+    }
+}
+
 void hw_write32(uint32_t addr, uint32_t value) {
     addr &= 0x1ffffffcu;
     if ((addr >> 16) == 0x1200u) {
         g_gs_priv[addr & 0xffffu] = value;
         return;
+    }
+    if (g_dma_pending != 0 && addr >= 0x10008000u && addr < 0x1000b000u) {
+        const int ch = static_cast<int>((addr - 0x10008000u) >> 12);
+        if ((g_dma_pending >> ch & 1u) != 0) hw_dma_flush();  // (that channel's transfer done before the EE changes it)
     }
     g_regs[addr] = value;
     if ((addr == 0x1000d000u || addr == 0x1000d400u) && (value & 0x100u) != 0) {
@@ -227,12 +279,11 @@ void hw_write32(uint32_t addr, uint32_t value) {
         kernel_raise_dmac(addr == 0x1000d000u ? 8 : 9);
         return;
     }
-    // the other DMA channels' CHCR (VIF0 0x10008000, VIF1 0x10009000, GIF 0x1000a000, IPU 0x1000b000 / b400, SIF
-    // 0x1000c000 / c400 / c800): complete at once, as the interpreter has them (what they carry is not read yet:
-    // the GS replica and the VIFs take it once their parts of the game are ported)
+    // VIF0 0x10008000, VIF1 0x10009000, GIF 0x1000a000: the transfer runs later (hw_dma_flush): on the PS2 the DMAC
+    // walks the chain while the EE goes on, and the game writes the chain's later tags after starting it
     if ((value & 0x100u) != 0 && (addr == 0x10008000u || addr == 0x10009000u || addr == 0x1000a000u)) {
-        dma_chain(addr == 0x10008000u ? 0 : addr == 0x10009000u ? 1 : 2, addr);
-        kernel_raise_dmac(addr == 0x10008000u ? 0 : addr == 0x10009000u ? 1 : 2);
+        const int ch = addr == 0x10008000u ? 0 : addr == 0x10009000u ? 1 : 2;
+        g_dma_pending |= 1u << ch;
         return;
     }
     if ((value & 0x100u) != 0 && (addr == 0x1000b000u || addr == 0x1000b400u || addr == 0x1000c000u || addr == 0x1000c400u ||
@@ -245,6 +296,7 @@ void hw_write32(uint32_t addr, uint32_t value) {
 }
 
 void hw_reset() {
+    g_dma_pending = 0;
     g_regs.clear();
     g_gs_priv.clear();
 }
@@ -254,11 +306,12 @@ uint32_t hw_vsync_field_flip() {
     return static_cast<uint32_t>(g_gs_priv[0x1000] >> 13) & 1;
 }
 
-HwState hw_state_save() { return HwState{g_regs, g_gs_priv}; }
+HwState hw_state_save() { return HwState{g_regs, g_gs_priv, g_dma_pending}; }
 
 void hw_state_restore(const HwState& s) {
     g_regs = s.regs;
     g_gs_priv = s.gs_priv;
+    g_dma_pending = s.dma_pending;
 }
 
 }  // namespace rac3

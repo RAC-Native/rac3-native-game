@@ -168,8 +168,8 @@ class Fn:
         op = w >> 26
         if op in (0x2b, 0x3f, 0x1f, 0x3d) and ((w >> 21) & 31) == SP and ((w >> 16) & 31) in saved:
             r = r - {(w >> 16) & 31}
-        if op == 0 and (w & 0x3f) == 8 and ((w >> 21) & 31) == RA:  # jr ra: the generated code returns by itself
-            r = r - {RA}
+        if op == 0 and (w & 0x3f) == 8 and ((w >> 21) & 31) == RA:  # jr ra: the generated code returns by itself, v0
+            r = (r - {RA}) | {V0}  # (a path that leaves v0 alone returns the caller's: a hand-written routine's v0 kept)
         return r, wr
 
 
@@ -213,6 +213,8 @@ def analyse(fns, helpers, extra=None):
                 elif c:
                     w_all |= {V0, V1}
             w_new = w_all - saved[f] - NEVER
+            if fn.spdata and SP in w_all:  # (sp as data, moved: handed back like any register)
+                w_new.add(SP)
             # reads before writes: backward liveness to the entry
             live_in = liveness(fn, saved[f], xin, wr, helpers)
             x_new = (live_in.get(fn.entry, set()) - ARGS - NEVER) | ({SP} & live_in.get(fn.entry, set()) if fn.spdata else set())
@@ -288,7 +290,7 @@ def site_back(fn, f, xin, wr, helpers):
             after = set(wr[t])
         else:
             after = set(live.get(a + 4, set())) if a + 4 in fn.idx else set()
-        back = (wr[t] & after) - {V0} - NEVER
+        back = (wr[t] & after) - {V0} - (NEVER - ({SP} if fn.spdata else set()))
         if back:
             out[a] = back
     return out

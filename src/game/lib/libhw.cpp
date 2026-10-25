@@ -1,5 +1,8 @@
 #include <game/lib/libhw.h>
 
+#include <cstdio>
+#include <cstdlib>
+
 #include <runtime/iop/iop_modules.h>
 #include <runtime/ee/ee_thread.h>
 #include <runtime/kernel/ee_hw.h>
@@ -16,7 +19,10 @@ void lib_reset_paths_hyp() {
 }
 
 // orig: 0x0012a9f0
-int32_t lib_sync_paths_hyp() { return 0; }
+int32_t lib_sync_paths_hyp() {
+    hw_dma_flush();
+    return 0;
+}
 
 // orig: 0x00125090
 void lib_kernel_store_hyp(uint32_t addr, uint32_t value) {
@@ -30,6 +36,7 @@ void lib_kernel_patches_hyp() {}
 namespace {
 // orig: (helper) the EE lets time pass (decision 15): the IOP's work in flight done, the interrupts raised delivered
 void time_passes() {
+    hw_dma_flush();
     iop_advance();
     kernel_deliver_interrupts();
 }
