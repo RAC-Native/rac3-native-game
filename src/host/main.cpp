@@ -20,6 +20,7 @@
 #include <game/vu/vu_programs.h>
 #include <mrp/moby_mrp.h>
 #include <mrp/mrp_world_check.h>
+#include <mrp/shrub_mrp.h>
 #include <platform/platform.h>
 #include <runtime/ee/ee_thread.h>
 #include <runtime/ee/ps2_fpu.h>
@@ -156,6 +157,7 @@ int main(int /*argc*/, char** /*argv*/) {
     if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) { std::fprintf(stderr, "rac3-native: GL load failed\n"); return 1; }
 
     host::gs_display_init();  // the GS replica fed by the game's DMA, drawn each frame
+    mrps::shrub_mrp_install();  // (the MRP's shrubs: RAC3_MRP_SHRUB, after the other start hooks, with the GL context)
     host::host_pad_init(window, headless);  // the keyboard and gamepads as port 0's DualShock 2 (src/game/lib/libpad.h)
 
 #ifdef RAC3_DEVTOOLS
@@ -244,6 +246,7 @@ int main(int /*argc*/, char** /*argv*/) {
     rac3::vu1::fallback_report();
     rac3::mrpw::world_check_report();
     rac3::mrpm::moby_check_report();
+    rac3::mrps::shrub_mrp_report();
 #ifdef RAC3_DEVTOOLS
     devtools::sample_prof_stop();
     devtools::dev_menu_shutdown();

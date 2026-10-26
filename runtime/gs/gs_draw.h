@@ -5,6 +5,9 @@
 
 #include <runtime/gs/gs_emu.h>
 
+#include <map>
+#include <vector>
+
 namespace rac3::gs {
 
 void draw_init();
@@ -51,13 +54,52 @@ struct Viewport {
     // (the modern view; off for the faithful reference) a font's glyph samples only the texels of its own cell: its bilinear
     // filtering, scaled up, no longer blends in the texels beyond it, the neighbouring glyphs (issue #76; see draw())
     bool sprite_clamp = false;
+    // (testing: the MRP's dual check, g_mrp_dual) 1: the batches drawn, their twins (the kicks' primitives) not; 2: the twins, not
+    // the batches; 4: the twins alone; 5: the batches alone; 0: all
+    int twins = 0;
 };
+// (testing: the dual check) the render targets' pictures kept (`restore` false) or put back as kept (true): the second drawing of
+// a frame starts from the targets the first started from
+void rt_snapshot(bool restore);
+// (testing: the dual check) the render targets' pictures (RGBA, rows from the target's row 0) by frame page, with their sizes
+struct RtPicture {
+    int w = 0, h = 0;
+    std::vector<uint8_t> px;
+};
+void rt_read(std::map<uint32_t, RtPicture>& out);
+// (testing) set by the MRP when its batches come with their kicks' primitives (Primitive::twin): the host draws the frame
+// both ways and compares the pictures
+extern bool g_mrp_dual;
 // The primitives over the current frame, the game's fb_w x fb_h frame onto the viewport
 // (`vp`, else the whole win_w x win_h); with `depth`, the Z-tested ones against the host's
 // depth buffer (GEQUAL / GREATER as the host's LEQUAL / LESS, Z written unless ZMSK).
 // only the primitives [from, to) of the list; those the MRP draws (Primitive::fx with Gs::fx_external()) never.
 void draw(const Gs& gs, int win_w, int win_h, float fb_w, float fb_h, const DepthMap* depth = nullptr, const Viewport* vp = nullptr, int prim_filter = 0,
           size_t from = 0, size_t to = SIZE_MAX);
+
+// (host) The MRP's batches (Primitive type 9, gs_emu.h HostBatch). A drawer per HostBatch::kind: its program (batch_program:
+// its vertex shader with the GS's fragment shader) and `draw`, called for each segment of a
+// batch in the primitives' order with its group's GS state set as for the replica's own triangles of that state (the
+// textures bound, the blend, the alpha test, the depth, the scissor and the viewport, the uniforms of the GS state on the
+// program `program`, which is in use; the segments of a run of one state drawn together with the replica's triangles of that
+// state, as the replica draws a run: the AFAIL split's Z pass for all of them, then the colour). It binds its own vertex array
+// and buffers and draws the segment's triangles;
+// it must leave the textures and the rest of the GL state as they are. Not supported (the MRP does not batch them): a
+// state that reads the frame (DATE, the frame sampled as a texture); the 2D's full-span stretching (a narrowed frame).
+struct BatchDrawer {
+    unsigned program = 0;
+    void (*draw)(const HostBatch& b, size_t seg, unsigned program) = nullptr;
+};
+void set_batch_drawer(uint32_t kind, const BatchDrawer& d);
+// A program of `vs` (GLSL 4.30 or later) and the GS's fragment shader (the replica's, the same source): the vertex shader writes
+// what the replica's does (out vec4 vColor: the colour, bytes / 255, 0x80 = 0.5, a flat triangle's (PRIM IIP 0) its last
+// vertex's at all three; out vec3 vTex: s, t, q; out float vFog: the F byte; flat out vec4 vClamp: (1, 1, 0, 0), no clamp;
+// vClamp not a constant the compiler could fold into the fragment shader, which must stay the replica's code) and gl_Position from the GS pixel position as the replica's vertex shader does
+// (uniform vec2 uFb, int uRt, float uScaleX; invariant gl_Position, as the replica's), its window depth as the replica's from
+// the vertex's GS Z (uniform int uDepthMode, vec4 uDepthAB): 0, 0.5 (no Z test); 1, the screen's a + b Z clamped to [0, 1]
+// (uDepthAB: a's high and low float parts, b's); 2, a render target's 1 - Z s (s = uDepthAB.x, 2^-32 / 2^-24 / 2^-16), the
+// float toward zero as the drawing's thread rounds. 0 when it does not link.
+unsigned batch_program(const char* vs);
 
 uint32_t field(uint64_t v, int lo, int n);
 uint32_t texture_for(const Gs& gs, uint64_t tex0, uint64_t texa, const TexImage* img);

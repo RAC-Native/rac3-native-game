@@ -118,11 +118,14 @@ set(RAC3_HOST_SOURCES
     src/host/gs_display.cpp
     src/host/host_input.cpp
     src/host/host_pad.cpp
-    # src/mrp/ : the Modern Rendering Pipeline's host code (decision 10; for now the world's and the mobys' skinning's CPU
-    # references and their in-game checks, RAC3_WORLD_MRP_CHECK=1, RAC3_MRP_MOBY=2). Outside src/game/ (no original function; its headers are not the generators')
+    # src/mrp/ : the Modern Rendering Pipeline's host code (decision 10: the world's and the mobys' skinning's CPU
+    # references and their in-game checks, RAC3_WORLD_MRP_CHECK=1, RAC3_MRP_MOBY=2; the batches the GPU draws inside the GS
+    # replica's order, mrp_batch.h, and the shrubs drawn so, RAC3_MRP_SHRUB). Outside src/game/ (no original function; its headers are not the generators')
     src/mrp/world_mrp.cpp
     src/mrp/mrp_world_check.cpp
     src/mrp/moby_mrp.cpp
+    src/mrp/mrp_batch.cpp
+    src/mrp/shrub_mrp.cpp
 )
 if(WIN32)
     list(APPEND RAC3_HOST_SOURCES src/platform/win32/rac3-native.rc)

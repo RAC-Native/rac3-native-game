@@ -11,6 +11,7 @@
 #include <cstring>
 #include <map>
 #include <set>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -33,6 +34,8 @@ out vec4 vColor;
 out vec3 vTex;
 out float vFog;
 flat out vec4 vClamp;
+// (the same position from the same values in another program: the MRP's batch programs, gs_draw.h batch_program)
+invariant gl_Position;
 void main() {
     vColor = aColor;
     vFog = aFog;
@@ -46,7 +49,7 @@ void main() {
 
 // the GS's texture functions (colours as bytes / 255, 0x80 = 1.0) and alpha test
 const char* FS = R"(
-#version 330 core
+#version 430 core
 in vec4 vColor;
 in vec3 vTex;
 in float vFog;
@@ -196,6 +199,144 @@ GLuint compile(GLenum type, const char* src) {
 
 }  // namespace
 
+bool g_mrp_dual = false;
+
+namespace {
+// A render target's copy, read by the primitives that sample the target they draw into (draw(): feedback)
+struct RtRead {
+    GLuint fbo = 0, tex = 0;
+    int w = 0, h = 0;
+};
+std::map<uint32_t, RtRead> g_rt_read;
+const RtRead& rt_read_copy(uint32_t page, const RenderTarget& r) {
+    RtRead& c = g_rt_read[page];
+    if (c.fbo == 0 || c.w != r.w || c.h != r.h) {
+        if (c.fbo == 0) {
+            glGenFramebuffers(1, &c.fbo);
+            glGenTextures(1, &c.tex);
+        }
+        GLint fb = 0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
+        glBindTexture(GL_TEXTURE_2D, c.tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, r.w, r.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glBindFramebuffer(GL_FRAMEBUFFER, c.fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c.tex, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(fb));
+        c.w = r.w;
+        c.h = r.h;
+    }
+    return c;
+}
+}  // namespace
+
+namespace {
+struct RtCopy {
+    GLuint fbo = 0, tex = 0, depth = 0;
+    int w = 0, h = 0;
+    int dw = 0, dh = 0;
+};
+std::map<uint32_t, RtCopy> g_rt_copy;
+}  // namespace
+
+void rt_read(std::map<uint32_t, RtPicture>& out) {
+    GLint fb = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &fb);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    for (const auto& [page, r] : g_rt) {
+        if (r.fbo == 0) continue;
+        RtPicture& p = out[page];
+        p.w = r.w;
+        p.h = r.h;
+        p.px.resize(static_cast<size_t>(r.w) * static_cast<size_t>(r.h) * 4);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, r.fbo);
+        glReadPixels(0, 0, r.w, r.h, GL_RGBA, GL_UNSIGNED_BYTE, p.px.data());
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(fb));
+}
+
+void rt_snapshot(bool restore) {
+    GLint fb = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
+    glDisable(GL_SCISSOR_TEST);
+    // (the screen's copy too: the parts of it a primitive's copy does not cover are what an earlier one left)
+    static RenderTarget scr;
+    std::map<uint32_t, RenderTarget> all = g_rt;
+    if (g_screen_copy != 0) {
+        if (scr.fbo == 0) glGenFramebuffers(1, &scr.fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, scr.fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_screen_copy, 0);
+        scr.w = g_screen_w;
+        scr.h = g_screen_h;
+        all[0xffffffffu] = scr;
+    }
+    struct Kept {
+        int w = 0, h = 0;
+        bool depth = false;
+    };
+    static std::map<uint32_t, Kept> kept;  // (the targets kept: their sizes, a depth buffer of theirs)
+    if (!restore) kept.clear();
+    for (auto& [page, r] : all) {
+        if (r.fbo == 0) continue;
+        RtCopy& c = g_rt_copy[page];
+        if (restore) {
+            const auto k = kept.find(page);
+            if (page != 0xffffffffu && (k == kept.end() || k->second.w != r.w || k->second.h != r.h)) {  // (made, or made again, since: made anew)
+                RenderTarget& t = g_rt[page];
+                glDeleteFramebuffers(1, &t.fbo);
+                glDeleteTextures(1, &t.tex);
+                if (t.depth != 0) glDeleteRenderbuffers(1, &t.depth);
+                g_rt.erase(page);
+                continue;
+            }
+            if (page != 0xffffffffu && !k->second.depth && r.depth != 0) {  // (its depth buffer made since: made anew)
+                RenderTarget& t = g_rt[page];
+                glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+                glDeleteRenderbuffers(1, &t.depth);
+                t.depth = 0;
+                t.depth_w = t.depth_h = 0;
+                r.depth = 0;
+            }
+        } else {
+            kept[page] = {r.w, r.h, r.depth != 0 && r.depth_w == r.w && r.depth_h == r.h};
+        }
+        if (c.fbo == 0 || c.w != r.w || c.h != r.h) {
+            if (restore) continue;
+            if (c.fbo == 0) {
+                glGenFramebuffers(1, &c.fbo);
+                glGenTextures(1, &c.tex);
+            }
+            glBindTexture(GL_TEXTURE_2D, c.tex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, r.w, r.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            glBindFramebuffer(GL_FRAMEBUFFER, c.fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, c.tex, 0);
+            c.w = r.w;
+            c.h = r.h;
+        }
+        // (and the depth buffer of a target that has one: the 3D drawn into it is Z-tested)
+        GLbitfield what = GL_COLOR_BUFFER_BIT;
+        if (r.depth != 0 && r.depth_w == r.w && r.depth_h == r.h) {
+            if (c.depth == 0 || c.dw != r.w || c.dh != r.h) {
+                if (restore) goto blit;
+                if (c.depth == 0) glGenRenderbuffers(1, &c.depth);
+                glBindRenderbuffer(GL_RENDERBUFFER, c.depth);
+                glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT32F, r.w, r.h);
+                glBindRenderbuffer(GL_RENDERBUFFER, 0);
+                glBindFramebuffer(GL_FRAMEBUFFER, c.fbo);
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, c.depth);
+                c.dw = r.w;
+                c.dh = r.h;
+            }
+            what |= GL_DEPTH_BUFFER_BIT;
+        }
+    blit:
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, restore ? c.fbo : r.fbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, restore ? r.fbo : c.fbo);
+        glBlitFramebuffer(0, 0, r.w, r.h, 0, 0, r.w, r.h, what, GL_NEAREST);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(fb));
+}
+
 uint32_t field(uint64_t v, int lo, int n) { return static_cast<uint32_t>((v >> lo) & ((1ull << n) - 1)); }
 
 uint32_t texture_for(const Gs& gs, uint64_t tex0, uint64_t texa, const TexImage* img) {
@@ -242,8 +383,68 @@ struct DrawLocs {
     GLint tme = -1, tfx = -1, tcc = -1, ate = -1, atst = -1, aref = -1, afail = -1, pass = -1;
     GLint scr_tex = -1, date = -1, datm = -1, scr_map = -1;
     GLint mip_n = -1, mip_lo = -1, mip_lcm = -1, mip_mxl = -1, mip_k = -1, mip_l = -1;
+    GLint depth_mode = -1, depth_ab = -1;  // (a batch program's: the window depth of the GS's Z, mode 0 none: 0.5)
 } g_loc;
+// (host) the MRP's batch programs (batch_program): their uniforms' locations; the drawers by kind
+std::map<GLuint, DrawLocs> g_prog_locs;
+std::map<uint32_t, BatchDrawer> g_drawers;
+uint64_t g_stat_segs = 0, g_stat_seg_skip = 0;
+void find_locs(GLuint prog, DrawLocs& l) {
+    l.fb = glGetUniformLocation(prog, "uFb");
+    l.rt = glGetUniformLocation(prog, "uRt");
+    l.scale_x = glGetUniformLocation(prog, "uScaleX");
+    l.fge = glGetUniformLocation(prog, "uFge");
+    l.fog_col = glGetUniformLocation(prog, "uFogCol");
+    l.tme = glGetUniformLocation(prog, "uTme");
+    l.tfx = glGetUniformLocation(prog, "uTfx");
+    l.tcc = glGetUniformLocation(prog, "uTcc");
+    l.ate = glGetUniformLocation(prog, "uAte");
+    l.atst = glGetUniformLocation(prog, "uAtst");
+    l.aref = glGetUniformLocation(prog, "uAref");
+    l.afail = glGetUniformLocation(prog, "uAfail");
+    l.pass = glGetUniformLocation(prog, "uPass");
+    l.scr_tex = glGetUniformLocation(prog, "uScrTex");
+    l.date = glGetUniformLocation(prog, "uDate");
+    l.datm = glGetUniformLocation(prog, "uDatm");
+    l.scr_map = glGetUniformLocation(prog, "uScrMap");
+    l.mip_n = glGetUniformLocation(prog, "uMipN");
+    l.mip_lo = glGetUniformLocation(prog, "uMipLo");
+    l.mip_lcm = glGetUniformLocation(prog, "uMipLcm");
+    l.mip_mxl = glGetUniformLocation(prog, "uMipMxl");
+    l.mip_k = glGetUniformLocation(prog, "uMipK");
+    l.mip_l = glGetUniformLocation(prog, "uMipL");
+    l.depth_mode = glGetUniformLocation(prog, "uDepthMode");
+    l.depth_ab = glGetUniformLocation(prog, "uDepthAB");
+    glUseProgram(prog);
+    glUniform1i(glGetUniformLocation(prog, "uTexture"), 0);
+    glUniform1i(glGetUniformLocation(prog, "uScreen"), 1);
+    glUniform1i(glGetUniformLocation(prog, "uMip1"), 2);
+    glUniform1i(glGetUniformLocation(prog, "uMip2"), 3);
+    glUniform1i(glGetUniformLocation(prog, "uMip3"), 4);
+}
 }  // namespace
+
+unsigned batch_program(const char* vs) {
+    draw_init();
+    // (the replica's fragment shader, the same source: the same code)
+    const GLuint prog = glCreateProgram();
+    glAttachShader(prog, compile(GL_VERTEX_SHADER, vs));
+    glAttachShader(prog, compile(GL_FRAGMENT_SHADER, FS));
+    glLinkProgram(prog);
+    GLint ok = 0;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[1024];
+        glGetProgramInfoLog(prog, sizeof log, nullptr, log);
+        std::fprintf(stderr, "[gs_draw] batch program: %s\n", log);
+        return 0;
+    }
+    find_locs(prog, g_prog_locs[prog]);
+    glUseProgram(g_prog);
+    return prog;
+}
+
+void set_batch_drawer(uint32_t kind, const BatchDrawer& d) { g_drawers[kind] = d; }
 
 void blend_state(const DrawState& st, bool to_rt) {
     if (!field(st.prim, 6, 1)) {
@@ -304,35 +505,8 @@ void draw_init() {
     glAttachShader(g_prog, compile(GL_VERTEX_SHADER, VS));
     glAttachShader(g_prog, compile(GL_FRAGMENT_SHADER, FS));
     glLinkProgram(g_prog);
-    g_loc.fb = glGetUniformLocation(g_prog, "uFb");
-    g_loc.rt = glGetUniformLocation(g_prog, "uRt");
-    g_loc.scale_x = glGetUniformLocation(g_prog, "uScaleX");
-    g_loc.fge = glGetUniformLocation(g_prog, "uFge");
-    g_loc.fog_col = glGetUniformLocation(g_prog, "uFogCol");
-    g_loc.tme = glGetUniformLocation(g_prog, "uTme");
-    g_loc.tfx = glGetUniformLocation(g_prog, "uTfx");
-    g_loc.tcc = glGetUniformLocation(g_prog, "uTcc");
-    g_loc.ate = glGetUniformLocation(g_prog, "uAte");
-    g_loc.atst = glGetUniformLocation(g_prog, "uAtst");
-    g_loc.aref = glGetUniformLocation(g_prog, "uAref");
-    g_loc.afail = glGetUniformLocation(g_prog, "uAfail");
-    g_loc.pass = glGetUniformLocation(g_prog, "uPass");
-    g_loc.scr_tex = glGetUniformLocation(g_prog, "uScrTex");
-    g_loc.date = glGetUniformLocation(g_prog, "uDate");
-    g_loc.datm = glGetUniformLocation(g_prog, "uDatm");
-    g_loc.scr_map = glGetUniformLocation(g_prog, "uScrMap");
-    g_loc.mip_n = glGetUniformLocation(g_prog, "uMipN");
-    g_loc.mip_lo = glGetUniformLocation(g_prog, "uMipLo");
-    g_loc.mip_lcm = glGetUniformLocation(g_prog, "uMipLcm");
-    g_loc.mip_mxl = glGetUniformLocation(g_prog, "uMipMxl");
-    g_loc.mip_k = glGetUniformLocation(g_prog, "uMipK");
-    g_loc.mip_l = glGetUniformLocation(g_prog, "uMipL");
-    glUseProgram(g_prog);
-    glUniform1i(glGetUniformLocation(g_prog, "uTexture"), 0);
-    glUniform1i(glGetUniformLocation(g_prog, "uScreen"), 1);
-    glUniform1i(glGetUniformLocation(g_prog, "uMip1"), 2);
-    glUniform1i(glGetUniformLocation(g_prog, "uMip2"), 3);
-    glUniform1i(glGetUniformLocation(g_prog, "uMip3"), 4);
+    find_locs(g_prog, g_loc);
+    g_prog_locs[g_prog] = g_loc;
     glGenVertexArrays(1, &g_vao);
     glGenBuffers(1, &g_vbo);
     glBindVertexArray(g_vao);
@@ -368,25 +542,24 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
     glDisable(GL_CULL_FACE);
     glEnable(GL_SCISSOR_TEST);
     glActiveTexture(GL_TEXTURE0);
-    const GLint lTme = g_loc.tme, lTfx = g_loc.tfx, lTcc = g_loc.tcc;
-    const GLint lAte = g_loc.ate, lAtst = g_loc.atst, lAref = g_loc.aref;
-    const GLint lAfail = g_loc.afail, lRt = g_loc.rt, lFb = g_loc.fb;
-    const GLint lScaleX = g_loc.scale_x;
-    const GLint lScrTex = g_loc.scr_tex, lDate = g_loc.date, lDatm = g_loc.datm;
-    const GLint lScrMap = g_loc.scr_map;
-    const GLint lMipN = g_loc.mip_n, lMipLo = g_loc.mip_lo;
-    const GLint lMipLcm = g_loc.mip_lcm, lMipMxl = g_loc.mip_mxl;
-    const GLint lMipK = g_loc.mip_k, lMipL = g_loc.mip_l;
-    glUniform2f(lFb, FB_W, FB_H);
-    glUniform1i(lRt, 0);  // (the screen: cur_rt below starts there, and the last frame may have ended in a render target)
-    glUniform1f(lScaleX, v.xscale);
+    // the program in use (the replica's, or an MRP batch's: Primitive type 9). The uniforms of the GS state are set on a program
+    // when it draws (sync below): a run of one state may draw with both (a batch's triangles between the replica's)
+    GLuint cur_prog = g_prog;
+    float cur_fbw = FB_W, cur_fbh = FB_H;  // (uFb, uRt: the target bound)
+    int cur_rtflag = 0;
+    int cur_pass = 0;  // (uPass)
+    float scr_map[4] = {0, 0, 0, 0};  // (uScrMap: the frame's copy, of the primitive drawn alone)
     glViewport(v.x, v.y, v.w, v.h);
     GLint screen_fbo = 0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &screen_fbo);
     // the frame pages drawn into and then sampled (TEX0's base = FRAME's page * 32): render targets
     std::set<uint32_t> sampled;
-    for (const Primitive& p : gs.primitives())
+    for (const Primitive& p : gs.primitives()) {
         if (field(p.st.prim, 4, 1) != 0 && field(p.st.tex0, 20, 6) == 0) sampled.insert(field(p.st.tex0, 0, 14));
+        if (p.type == 9 && p.batch)  // (a batch: its groups' textures, as its triangles' would be)
+            for (const HostBatch::Group& g : p.batch->groups)
+                if (field(g.st.prim, 4, 1) != 0 && field(g.st.tex0, 20, 6) == 0) sampled.insert(field(g.st.tex0, 0, 14));
+    }
     int cur_rt = -1;  // the target bound: -1 the screen (-2: not known, set again)
     std::vector<V> verts;
     // Consecutive primitives with the same GL state are one buffer upload and one draw: `key` holds
@@ -417,6 +590,79 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
     };
     std::vector<V> batch;
     Key cur, applied;  // the last primitive's key, and the one the GL state was last set to
+    struct ProgState {
+        GLuint prog = 0;
+        const DrawLocs* L = nullptr;
+        bool valid = false;
+        Key key;
+        float fbw = 0, fbh = 0;
+        int rt = -1, pass = -1;
+    };
+    std::vector<ProgState> prog_states;  // (this call's: the uniforms each program was given)
+    // the GS state `applied` (and the target's size, the pass) as uniforms of `prog`, made the program in use: what differs from
+    // what it was last given
+    auto sync = [&](GLuint prog) {
+        if (prog != cur_prog) {
+            glUseProgram(prog);
+            cur_prog = prog;
+        }
+        ProgState* ps = nullptr;
+        for (ProgState& x : prog_states)
+            if (x.prog == prog) ps = &x;
+        if (ps == nullptr) {
+            prog_states.push_back(ProgState{});
+            ps = &prog_states.back();
+            ps->prog = prog;
+            ps->L = prog == g_prog ? &g_loc : &g_prog_locs[prog];
+        }
+        const DrawLocs& d = *ps->L;
+        const Key& k = applied;
+        const bool all = !ps->valid;
+        auto c = [&](auto m) { return all || k.*m != ps->key.*m; };
+        if (all || ps->fbw != cur_fbw || ps->fbh != cur_fbh) glUniform2f(d.fb, cur_fbw, cur_fbh);
+        if (all || ps->rt != cur_rtflag) glUniform1i(d.rt, cur_rtflag);
+        if (all || ps->pass != cur_pass) glUniform1i(d.pass, cur_pass);
+        if (c(&Key::sx)) glUniform1f(d.scale_x, k.sx);
+        if (c(&Key::tme)) glUniform1i(d.tme, k.tme);
+        if (c(&Key::fge)) glUniform1i(d.fge, k.fge);
+        if (c(&Key::fogcol)) glUniform3f(d.fog_col, static_cast<float>(k.fogcol & 0xff) / 255.0f, static_cast<float>((k.fogcol >> 8) & 0xff) / 255.0f, static_cast<float>((k.fogcol >> 16) & 0xff) / 255.0f);
+        if (c(&Key::tfx)) glUniform1i(d.tfx, k.tfx);
+        if (c(&Key::tcc)) glUniform1i(d.tcc, k.tcc);
+        if (c(&Key::ate)) glUniform1i(d.ate, k.ate);
+        if (c(&Key::atst)) glUniform1i(d.atst, k.atst);
+        if (c(&Key::aref)) glUniform1i(d.aref, k.aref);
+        if (c(&Key::afail)) glUniform1i(d.afail, k.afail);
+        if (c(&Key::scr)) glUniform1i(d.scr_tex, k.scr);
+        if (c(&Key::dt)) glUniform1i(d.date, k.dt);
+        if (c(&Key::datm)) glUniform1i(d.datm, k.datm);
+        if (k.scr != 0 || k.dt != 0) glUniform4f(d.scr_map, scr_map[0], scr_map[1], scr_map[2], scr_map[3]);
+        if (c(&Key::mip_n)) glUniform1i(d.mip_n, k.mip_n);
+        if (c(&Key::mip_lo)) glUniform1i(d.mip_lo, k.mip_lo);
+        if (c(&Key::lcm)) glUniform1i(d.mip_lcm, k.lcm);
+        if (c(&Key::mxl)) glUniform1i(d.mip_mxl, k.mxl);
+        if (c(&Key::mip_k)) glUniform1f(d.mip_k, k.mip_k);
+        if (c(&Key::mip_l)) glUniform1f(d.mip_l, k.mip_l);
+        ps->key = k;
+        ps->valid = true;
+        ps->fbw = cur_fbw;
+        ps->fbh = cur_fbh;
+        ps->rt = cur_rtflag;
+        ps->pass = cur_pass;
+        return ps->L;
+    };
+    // what waits to be drawn with the state `applied`, in order: runs of the replica's triangles (`batch`'s vertices from
+    // `first`) and segments of MRP batches
+    struct Item {
+        bool host = false;
+        size_t first = 0, count = 0;
+        const HostBatch* hb = nullptr;
+        size_t seg = 0;
+        const BatchDrawer* drawer = nullptr;
+        GLuint prog = 0;
+        int depth_mode = 0;
+        float dab[4] = {0, 0, 0, 0};
+    };
+    std::vector<Item> items;
     bool have = false;
     bool dirty = true;         // the GL state is not `applied`'s (set all of it)
     bool screen_bound = false;  // the screen copy is bound on texture unit 1
@@ -429,16 +675,8 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
     GLenum batch_mode = GL_TRIANGLES;
     constexpr size_t kVboBytes = sizeof(V) * 131072;
     size_t vbo_off = kVboBytes;  // (a new buffer at the first draw)
-    auto flush = [&] {
-        if (batch.empty()) return;
-        ++g_stat_draws;
-        // the vertices appended to one big buffer (a new one when it is full), drawn from their offset
-        const size_t bytes = batch.size() * sizeof(V);
-        if (vbo_off + bytes > kVboBytes) {
-            glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(std::max(kVboBytes, bytes)), nullptr, GL_STREAM_DRAW);
-            vbo_off = 0;
-        }
-        glBufferSubData(GL_ARRAY_BUFFER, static_cast<GLintptr>(vbo_off), static_cast<GLsizeiptr>(bytes), batch.data());
+    // a draw call `dc` of the state `applied`: the alpha test's fail modes that write the colour and the Z of different pixels
+    auto issue = [&](auto&& dc) {
         // the alpha test's fail mode FB_ONLY / RGB_ONLY / ZB_ONLY with Z writes: the GS writes the colour and the Z of different
         // pixels (a failed pixel: the colour only, or the Z only), so the colour pass writes no Z and the Z pass no colour
         static const bool no_split = std::getenv("RAC3_GS_AFAIL_SPLIT") != nullptr && std::atoi(std::getenv("RAC3_GS_AFAIL_SPLIT")) == 0;  // (testing: the old way)
@@ -447,9 +685,9 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
         // writes hide them; a pixel failing the test writes no Z, so what is drawn after it inside a translucent shell still shows)
         if (split) {
             glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-            glUniform1i(g_loc.pass, 1);
-            glDrawArrays(batch_mode, static_cast<GLint>(vbo_off / sizeof(V)), static_cast<GLsizei>(batch.size()));
-            glUniform1i(g_loc.pass, 0);
+            cur_pass = 1;
+            dc();
+            cur_pass = 0;
             const std::uint32_t m = applied.fbmsk;
             glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, (m & 0xff000000u) != 0xff000000u);
             glDepthMask(GL_FALSE);
@@ -462,7 +700,7 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
             const std::uint32_t m = applied.fbmsk;
             glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, GL_FALSE);
         }
-        glDrawArrays(batch_mode, static_cast<GLint>(vbo_off / sizeof(V)), static_cast<GLsizei>(batch.size()));
+        dc();
         if (rgb_only) {
             const std::uint32_t m = applied.fbmsk;
             glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, (m & 0xff000000u) != 0xff000000u);
@@ -471,8 +709,38 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
             glDepthMask(GL_TRUE);
             glDepthFunc(applied.ztst == 0 ? GL_NEVER : applied.ztst == 1 ? GL_ALWAYS : applied.ztst == 2 ? GL_LEQUAL : GL_LESS);
         }
+    };
+    auto flush = [&] {
+        if (items.empty()) return;
+        ++g_stat_draws;
+        // the vertices appended to one big buffer (a new one when it is full), drawn from their offset
+        const size_t bytes = batch.size() * sizeof(V);
+        if (bytes != 0) {
+            if (vbo_off + bytes > kVboBytes) {
+                glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(std::max(kVboBytes, bytes)), nullptr, GL_STREAM_DRAW);
+                vbo_off = 0;
+            }
+            glBufferSubData(GL_ARRAY_BUFFER, static_cast<GLintptr>(vbo_off), static_cast<GLsizeiptr>(bytes), batch.data());
+        }
+        const GLint base = static_cast<GLint>(vbo_off / sizeof(V));
+        issue([&] {
+            for (const Item& it : items) {
+                if (!it.host) {
+                    sync(g_prog);
+                    glDrawArrays(batch_mode, base + static_cast<GLint>(it.first), static_cast<GLsizei>(it.count));
+                    continue;
+                }
+                const DrawLocs* d = sync(it.prog);
+                glUniform1i(d->depth_mode, it.depth_mode);
+                if (it.depth_mode != 0) glUniform4f(d->depth_ab, it.dab[0], it.dab[1], it.dab[2], it.dab[3]);
+                it.drawer->draw(*it.hb, it.seg, it.prog);
+                glBindVertexArray(g_vao);
+                glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
+            }
+        });
         vbo_off += bytes;
         batch.clear();
+        items.clear();
     };
     // the batch drawn and the state forgotten (what follows sets all of it again)
     auto close_batch = [&] {
@@ -500,31 +768,35 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
     }
     const size_t prim_end = std::min(to, gs.primitives().size());
     int host_run_fbp = -1;  // the target of the run of type-8 primitives the last primitive belonged to (-1: none)
+    std::vector<Primitive> fakes;  // (a batch's groups as primitives of their state)
+    std::vector<uint8_t> fake_made;
     for (size_t pi = from; pi < prim_end; ++pi) {
-        const Primitive& p = gs.primitives()[pi];
-        if (p.fx && gs.fx_external()) continue;  // (the MRP's)
-        if (p.type == 7) {  // the frame's picture put back: drawn by the host, the GL state set again after it
-            if (prim_filter == 1 || v.screen_picture == nullptr || p.tex == nullptr) continue;
+        const Primitive& pr = gs.primitives()[pi];
+        if ((v.twins == 1 && pr.twin == 2) || (v.twins == 2 && pr.twin == 1) || (v.twins == 4 && pr.twin != 2) || (v.twins == 5 && pr.twin != 1)) continue;  // (the dual check's other picture)
+        if (pr.fx && gs.fx_external()) continue;  // (the MRP's)
+        if (pr.type == 7) {  // the frame's picture put back: drawn by the host, the GL state set again after it
+            if (prim_filter == 1 || v.screen_picture == nullptr || pr.tex == nullptr) continue;
             close_batch();
             glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(screen_fbo));
             glDisable(GL_SCISSOR_TEST);
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-            v.screen_picture(*p.tex, v);
+            v.screen_picture(*pr.tex, v);
             glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(screen_fbo));
             glEnable(GL_SCISSOR_TEST);
             glUseProgram(g_prog);
+            cur_prog = g_prog;
             cur_rt = -2;
             dirty = true;
             continue;
         }
-        if (p.type == 8) {  // the host's 3D here (the MRP's mobys drawn into a render target: the menus' item models)
-            const uint32_t tfbp = field(p.st.frame, 0, 9);
+        if (pr.type == 8) {  // the host's 3D here (the MRP's mobys drawn into a render target: the menus' item models)
+            const uint32_t tfbp = field(pr.st.frame, 0, 9);
             if (v.host_3d == nullptr || static_cast<int>(tfbp) == v.screen_fbp || sampled.count(tfbp * 32) == 0) {
                 host_run_fbp = -1;
                 continue;
             }
             close_batch();
-            const int rw = std::max(64, static_cast<int>(field(p.st.frame, 16, 6)) * 64), rh = std::max(rw, 512);
+            const int rw = std::max(64, static_cast<int>(field(pr.st.frame, 16, 6)) * 64), rh = std::max(rw, 512);
             RenderTarget& r = render_target(tfbp, rw, rh);
             render_target_depth(r);
             glViewport(0, 0, r.w, r.h);
@@ -536,9 +808,10 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
                 glClearDepth(1.0);
                 glClear(GL_DEPTH_BUFFER_BIT);
             }
-            v.host_3d(p, r.w, r.h, first);
+            v.host_3d(pr, r.w, r.h, first);
             host_run_fbp = static_cast<int>(tfbp);
             glUseProgram(g_prog);
+            cur_prog = g_prog;
             glBindVertexArray(g_vao);
             glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
             glActiveTexture(GL_TEXTURE0);
@@ -553,275 +826,312 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
             continue;
         }
         host_run_fbp = -1;
-        if (prim_filter == 1 && !p.moby) continue;
-        if (prim_filter == 2 && p.moby) continue;
-        const DrawState& st = p.st;
-        const bool tme = field(st.prim, 4, 1) != 0, fst = field(st.prim, 8, 1) != 0;
-        // the Z test (TEST ZTE / ZTST, ZBUF ZMSK) on the host's depth
-        const uint32_t ztst = field(st.test, 17, 2);
-        const uint32_t fbp = field(st.frame, 0, 9);
-        if (v.skip_fbp >= 0 && static_cast<int>(fbp) == v.skip_fbp) continue;
-        // (the frame's own page is the screen even when it is sampled: the drop shadows' alpha)
-        // also a page at or above Viewport::rt_min_fbp that this frame does not sample: the GS draws there, unseen (a menu
-        // widget's texture whose draw shows nothing, e.g. the item panel of an item not owned: its clearing sprites went to the screen,
-        // a dark box at its top left)
-        const bool to_rt = static_cast<int>(fbp) != v.screen_fbp &&
-                           (sampled.count(fbp * 32) != 0 || (v.rt_min_fbp >= 0 && static_cast<int>(fbp) >= v.rt_min_fbp));
-        const bool scr_tex = tme && !to_rt && v.screen_fbp >= 0 && field(st.tex0, 0, 14) == static_cast<uint32_t>(v.screen_fbp) * 32 && field(st.tex0, 20, 6) == 0;
-        const bool date = !to_rt && field(st.test, 14, 1) != 0;
-        // a render target's Z test (ALWAYS too: the clear of its Z) on its own depth buffer: window depth = 1 - Z / 2^bits of ZBUF's
-        // format (Z32 / Z24 / Z16), the GS's GEQUAL / GREATER as LEQUAL / LESS (the menus' item models drawn into their panels' textures)
-        const bool rt_z = to_rt && field(st.test, 16, 1) != 0;
-        const double rt_zs = field(st.zbuf, 24, 4) == 0 ? 1.0 / 4294967296.0 : field(st.zbuf, 24, 4) == 1 ? 1.0 / 16777216.0 : 1.0 / 65536.0;
-        const bool ztest = rt_z || (depth != nullptr && !to_rt && field(st.test, 16, 1) != 0 && ztst != 1);
-        const float tw = static_cast<float>(1 << std::min(10u, field(st.tex0, 26, 4))), th = static_cast<float>(1 << std::min(10u, field(st.tex0, 30, 4)));
-        const auto src_rt = tme ? g_rt.find(field(st.tex0, 0, 14) / 32) : g_rt.end();
-        const bool from_rt = tme && !scr_tex && field(st.tex0, 0, 14) % 32 == 0 && src_rt != g_rt.end() && sampled.count(field(st.tex0, 0, 14)) != 0;
-        // texel units of the sampled texture: a render target is larger than the TEX0 size
-        const float sw = from_rt ? static_cast<float>(src_rt->second.w) : tw, sh = from_rt ? static_cast<float>(src_rt->second.h) : th;
-        auto mk = [&](const Vertex& v) {
-            V o{v.x, v.y, v.r / 255.0f, v.g / 255.0f, v.b / 255.0f, v.a / 255.0f, 0, 0, 1, 0.5f, static_cast<float>(v.fog)};
-            if (rt_z) o.d = static_cast<float>(std::clamp(1.0 - rt_zs * static_cast<double>(v.z), 0.0, 1.0));
-            else if (ztest) o.d = static_cast<float>(std::clamp(depth->a + depth->b * static_cast<double>(v.z), 0.0, 1.0));
-            if (fst) { o.s = v.u / sw; o.t = v.v / sh; o.q = 1.0f; }
-            else { o.s = v.s * tw / sw; o.t = v.t * th / sh; o.q = v.q != 0.0f ? v.q : 1.0f; }
-            return o;
-        };
-        const int want = to_rt ? static_cast<int>(fbp) : -1;
-        int rw = 0, rh = 0;
-        if (to_rt) {
-            rw = std::max(64, static_cast<int>(field(st.frame, 16, 6)) * 64);
-            rh = std::max(rw, 512);
-            const auto it = g_rt.find(fbp);
-            if (it == g_rt.end() || it->second.fbo == 0 || it->second.w != rw || it->second.h != rh) {
-                close_batch();  // (re)creating the target: it binds and clears it
-                cur_rt = -2;
-                dirty = true;
+        // a batch (type 9): its segments in order, each with its group's drawing state as the replica's triangles of that
+        // state would be drawn, by the drawer of its kind
+        const HostBatch* hb = nullptr;
+        const BatchDrawer* drawer = nullptr;
+        size_t nseg = 1;
+        if (pr.type == 9) {
+            hb = pr.batch.get();
+            const auto it = hb != nullptr ? g_drawers.find(hb->kind) : g_drawers.end();
+            if (it == g_drawers.end() || it->second.draw == nullptr) continue;
+            drawer = &it->second;
+            nseg = hb->segs.size();
+            fakes.assign(hb->groups.size(), Primitive{});
+            fake_made.assign(hb->groups.size(), 0);
+        }
+        for (size_t si = 0; si < nseg; ++si) {
+            const Primitive* pp = &pr;
+            if (hb != nullptr) {
+                const uint32_t gi = hb->segs[si].group;
+                if (gi >= hb->groups.size()) continue;
+                if (fake_made[gi] == 0) {
+                    const HostBatch::Group& g = hb->groups[gi];
+                    Primitive& f = fakes[gi];
+                    f.type = 9;
+                    f.st = g.st;
+                    f.tex = g.tex;
+                    f.mip_lo = 0;
+                    f.mip_n = g.mip_n;
+                    for (int m = 0; m < 3; ++m) {
+                        f.mip_tex0[m] = g.mip_tex0[m];
+                        f.mip_tex[m] = g.mip_tex[m];
+                    }
+                    f.vu = true;
+                    f.moby = pr.moby;
+                    f.wide = pr.wide;
+                    f.sub = pr.sub;
+                    f.vu_start = pr.vu_start;
+                    f.fx = pr.fx;
+                    f.fx_id = pr.fx_id;
+                    fake_made[gi] = 1;
+                }
+                pp = &fakes[gi];
             }
-            render_target(fbp, rw, rh);
-            if (rt_z) {  // its depth buffer
-                RenderTarget& r = g_rt[fbp];
-                if (r.depth == 0 || r.depth_w != r.w || r.depth_h != r.h) {
-                    close_batch();
-                    render_target_depth(r);
+            const Primitive& p = *pp;
+            if (prim_filter == 1 && !p.moby) continue;
+            if (prim_filter == 2 && p.moby) continue;
+            const DrawState& st = p.st;
+            const bool tme = field(st.prim, 4, 1) != 0, fst = field(st.prim, 8, 1) != 0;
+            // the Z test (TEST ZTE / ZTST, ZBUF ZMSK) on the host's depth
+            const uint32_t ztst = field(st.test, 17, 2);
+            const uint32_t fbp = field(st.frame, 0, 9);
+            if (v.skip_fbp >= 0 && static_cast<int>(fbp) == v.skip_fbp) continue;
+            // (the frame's own page is the screen even when it is sampled: the drop shadows' alpha)
+            // also a page at or above Viewport::rt_min_fbp that this frame does not sample: the GS draws there, unseen (a menu
+            // widget's texture whose draw shows nothing, e.g. the item panel of an item not owned: its clearing sprites went to the screen,
+            // a dark box at its top left)
+            const bool to_rt = static_cast<int>(fbp) != v.screen_fbp &&
+                               (sampled.count(fbp * 32) != 0 || (v.rt_min_fbp >= 0 && static_cast<int>(fbp) >= v.rt_min_fbp));
+            const bool scr_tex = tme && !to_rt && v.screen_fbp >= 0 && field(st.tex0, 0, 14) == static_cast<uint32_t>(v.screen_fbp) * 32 && field(st.tex0, 20, 6) == 0;
+            const bool date = !to_rt && field(st.test, 14, 1) != 0;
+            // a render target's Z test (ALWAYS too: the clear of its Z) on its own depth buffer: window depth = 1 - Z / 2^bits of ZBUF's
+            // format (Z32 / Z24 / Z16), the GS's GEQUAL / GREATER as LEQUAL / LESS (the menus' item models drawn into their panels' textures)
+            const bool rt_z = to_rt && field(st.test, 16, 1) != 0;
+            const double rt_zs = field(st.zbuf, 24, 4) == 0 ? 1.0 / 4294967296.0 : field(st.zbuf, 24, 4) == 1 ? 1.0 / 16777216.0 : 1.0 / 65536.0;
+            const bool ztest = rt_z || (depth != nullptr && !to_rt && field(st.test, 16, 1) != 0 && ztst != 1);
+            const float tw = static_cast<float>(1 << std::min(10u, field(st.tex0, 26, 4))), th = static_cast<float>(1 << std::min(10u, field(st.tex0, 30, 4)));
+            const auto src_rt = tme ? g_rt.find(field(st.tex0, 0, 14) / 32) : g_rt.end();
+            const bool from_rt = tme && !scr_tex && field(st.tex0, 0, 14) % 32 == 0 && src_rt != g_rt.end() && sampled.count(field(st.tex0, 0, 14)) != 0;
+            // sampling the target it draws into: GL leaves the result undefined (a texel the draw itself wrote may or may not be
+            // seen, as the GPU's caches go: it changed with the draws before it). The GS reads its memory as it is; here a run of
+            // such primitives reads a copy of the target made when the run begins (rt_read_copy, below), the same each time
+            const bool feedback = from_rt && to_rt && field(st.tex0, 0, 14) / 32 == fbp;
+            // texel units of the sampled texture: a render target is larger than the TEX0 size
+            const float sw = from_rt ? static_cast<float>(src_rt->second.w) : tw, sh = from_rt ? static_cast<float>(src_rt->second.h) : th;
+            auto mk = [&](const Vertex& v) {
+                V o{v.x, v.y, v.r / 255.0f, v.g / 255.0f, v.b / 255.0f, v.a / 255.0f, 0, 0, 1, 0.5f, static_cast<float>(v.fog)};
+                if (rt_z) o.d = static_cast<float>(std::clamp(1.0 - rt_zs * static_cast<double>(v.z), 0.0, 1.0));
+                else if (ztest) o.d = static_cast<float>(std::clamp(depth->a + depth->b * static_cast<double>(v.z), 0.0, 1.0));
+                if (fst) { o.s = v.u / sw; o.t = v.v / sh; o.q = 1.0f; }
+                else { o.s = v.s * tw / sw; o.t = v.t * th / sh; o.q = v.q != 0.0f ? v.q : 1.0f; }
+                return o;
+            };
+            const int want = to_rt ? static_cast<int>(fbp) : -1;
+            int rw = 0, rh = 0;
+            if (to_rt) {
+                rw = std::max(64, static_cast<int>(field(st.frame, 16, 6)) * 64);
+                rh = std::max(rw, 512);
+                const auto it = g_rt.find(fbp);
+                if (it == g_rt.end() || it->second.fbo == 0 || it->second.w != rw || it->second.h != rh) {
+                    close_batch();  // (re)creating the target: it binds and clears it
                     cur_rt = -2;
                     dirty = true;
                 }
-            }
-        }
-        // widescreen: the game's projected 3D over the window, the 2D at the frame's 4:3
-        // the overscan crop asked: the projected 3D found in 4:3 too (it is not cut, only the 2D is)
-        const bool crop_on = !to_rt && (v.crop[0] | v.crop[1] | v.crop[2] | v.crop[3]) != 0;
-        bool proj3d = false;
-        if (!to_rt && (v.xscale_3d != v.xscale || v.xscale < 1.0f || crop_on || v.hide_edge_slivers)) {  // (also to let the 3D past the frame's sides)
-            proj3d = p.vu;
-            if (!proj3d && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
-                for (const Vertex& q : p.v) {
-                    const double d = depth->a + depth->b * static_cast<double>(q.z);
-                    if (q.z != 0 && d > 0.0 && d < 1.0) proj3d = true;
-                }
-        }
-        const bool crop_3d = proj3d;  // (the 3D the crop leaves alone)
-        if (!(v.xscale_3d != v.xscale || v.xscale < 1.0f)) proj3d = false;  // (the widescreen's 3D scale: as before the crop)
-        if (p.sub != 0) {  // (a substituted range, see Primitive::sub: the substitute's projected 3D, the real range's 2D)
-            // (the 2D the game draws Z-tested sits at Z 0xfffff0, in front of everything: "projected" above, but 2D here)
-            bool sub3d = p.vu;
-            if (!sub3d && !to_rt && field(st.test, 16, 1) != 0 && ztst >= 2)
-                for (const Vertex& q : p.v) sub3d = sub3d || (q.z != 0 && q.z < 0xff0000u);
-            if ((p.sub == 1) != sub3d) continue;
-        }
-        const float sx = to_rt ? 1.0f : proj3d ? v.xscale_3d : v.xscale;
-        verts.clear();
-        if (p.type == 6) {
-            const V a = mk(p.v[0]), b = mk(p.v[1]);
-            V c0 = b, c1 = b, c2 = b, c3 = b;  // sprite: the second vertex's colour
-            c0.x = a.x; c0.y = a.y; c0.s = a.s / a.q * b.q; c0.t = a.t / a.q * b.q;
-            c1.y = a.y; c1.t = c0.t;
-            c2.x = a.x; c2.s = c0.s;
-            verts = {c0, c1, c2, c1, c3, c2};
-        } else if (p.type == 3) {
-            verts = {mk(p.v[0]), mk(p.v[1]), mk(p.v[2])};
-        } else if (p.type == 1) {
-            verts = {mk(p.v[0]), mk(p.v[1])};
-        }
-        if (verts.empty()) continue;
-        // (the modern view, Viewport::sprite_clamp) a glyph's bilinear sampling kept inside its own cell of the font's texture. At the
-        // GS's own resolution a glyph drawn 1:1 samples its texels' centres and never reads past its cell; scaled up, its outer half
-        // texel blends with the texels beyond it, the neighbouring glyphs' edges in the atlas: thin lines under, over and through the
-        // letters (issue #76; the CLAMP region 0x1fa648 sets includes the row and the column past the cell, and 0x1fa290 sets none).
-        // The glyphs are triangle strips (two triangles, each with the cell's texture box) or sprites: a rectangle on the screen whose
-        // texture coordinates follow x and y apart (u from x, v from y), so its texture box is the cell it shows, kept whole.
-        if (v.sprite_clamp && tme && !scr_tex && p.mip_n == 0 && !p.vu && (p.type == 6 || (p.type == 3 && fst))) {
-            bool rect = p.type == 6;
-            if (!rect) {  // a triangle: its corners on its screen box's corners, u the same where x is, v where y is (half of a rectangle)
-                const auto& q = p.v;
-                float bx0 = q[0].x, bx1 = bx0, by0 = q[0].y, by1 = by0;
-                for (int i = 1; i < 3; ++i) {
-                    bx0 = std::min(bx0, q[i].x);
-                    bx1 = std::max(bx1, q[i].x);
-                    by0 = std::min(by0, q[i].y);
-                    by1 = std::max(by1, q[i].y);
-                }
-                rect = bx1 > bx0 && by1 > by0;
-                for (int i = 0; i < 3 && rect; ++i) {
-                    rect = (q[i].x == bx0 || q[i].x == bx1) && (q[i].y == by0 || q[i].y == by1);
-                    for (int j = i + 1; j < 3 && rect; ++j) rect = (q[i].x == q[j].x) == (q[i].u == q[j].u) && (q[i].y == q[j].y) == (q[i].v == q[j].v);
+                render_target(fbp, rw, rh);
+                if (rt_z) {  // its depth buffer
+                    RenderTarget& r = g_rt[fbp];
+                    if (r.depth == 0 || r.depth_w != r.w || r.depth_h != r.h) {
+                        close_batch();
+                        render_target_depth(r);
+                        cur_rt = -2;
+                        dirty = true;
+                    }
                 }
             }
-            // the box in texels (s / q of the sampled texture)
-            float s0 = 1e30f, s1 = -1e30f, t0 = 1e30f, t1 = -1e30f;
-            for (const V& q : verts) {
-                s0 = std::min(s0, q.s / q.q * sw);
-                s1 = std::max(s1, q.s / q.q * sw);
-                t0 = std::min(t0, q.t / q.q * sh);
-                t1 = std::max(t1, q.t / q.q * sh);
+            // widescreen: the game's projected 3D over the window, the 2D at the frame's 4:3
+            // the overscan crop asked: the projected 3D found in 4:3 too (it is not cut, only the 2D is)
+            const bool crop_on = !to_rt && (v.crop[0] | v.crop[1] | v.crop[2] | v.crop[3]) != 0;
+            bool proj3d = false;
+            if (!to_rt && (v.xscale_3d != v.xscale || v.xscale < 1.0f || crop_on || v.hide_edge_slivers)) {  // (also to let the 3D past the frame's sides)
+                proj3d = p.vu;
+                if (!proj3d && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
+                    for (const Vertex& q : p.v) {
+                        const double d = depth->a + depth->b * static_cast<double>(q.z);
+                        if (q.z != 0 && d > 0.0 && d < 1.0) proj3d = true;
+                    }
             }
-            // only a font's glyph cell: 16 x 16 texels (24 x 16, the wide glyphs: the buttons' symbols) at whole texels, as both glyph
-            // drawers make them (0x1fa648, 0x1fa290). The other 2D (the menus' panels and their highlights, pictures, the HUD) keeps the
-            // GS's sampling: there the texels past a piece's edge are the rest of the same picture, and clamped, the panels' edges changed
-            auto whole = [](float x) { return std::abs(x - std::round(x)) < 1.0f / 32.0f; };
-            const float cw = s1 - s0, ch = t1 - t0;
-            rect = rect && whole(s0) && whole(t0) && std::abs(ch - 16.0f) < 1.0f / 32.0f &&
-                   (std::abs(cw - 16.0f) < 1.0f / 32.0f || std::abs(cw - 24.0f) < 1.0f / 32.0f);
-            if (rect) {  // the clamp at the centres of the cell's outer texels
-                const float sl = (std::round(s0) + 0.5f) / sw, sr = (std::round(s1) - 0.5f) / sw;
-                const float tl = (std::round(t0) + 0.5f) / sh, tr = (std::round(t1) - 0.5f) / sh;
-                for (V& q : verts) {
-                    q.c0 = sl;
-                    q.c1 = tl;
-                    q.c2 = sr;
-                    q.c3 = tr;
+            const bool crop_3d = proj3d;  // (the 3D the crop leaves alone)
+            if (!(v.xscale_3d != v.xscale || v.xscale < 1.0f)) proj3d = false;  // (the widescreen's 3D scale: as before the crop)
+            if (p.sub != 0) {  // (a substituted range, see Primitive::sub: the substitute's projected 3D, the real range's 2D)
+                // (the 2D the game draws Z-tested sits at Z 0xfffff0, in front of everything: "projected" above, but 2D here)
+                bool sub3d = p.vu;
+                if (!sub3d && !to_rt && field(st.test, 16, 1) != 0 && ztst >= 2)
+                    for (const Vertex& q : p.v) sub3d = sub3d || (q.z != 0 && q.z < 0xff0000u);
+                if ((p.sub == 1) != sub3d) continue;
+            }
+            const float sx = to_rt ? 1.0f : proj3d ? v.xscale_3d : v.xscale;
+            verts.clear();
+            if (p.type == 6) {
+                const V a = mk(p.v[0]), b = mk(p.v[1]);
+                V c0 = b, c1 = b, c2 = b, c3 = b;  // sprite: the second vertex's colour
+                c0.x = a.x; c0.y = a.y; c0.s = a.s / a.q * b.q; c0.t = a.t / a.q * b.q;
+                c1.y = a.y; c1.t = c0.t;
+                c2.x = a.x; c2.s = c0.s;
+                verts = {c0, c1, c2, c1, c3, c2};
+            } else if (p.type == 3) {
+                verts = {mk(p.v[0]), mk(p.v[1]), mk(p.v[2])};
+            } else if (p.type == 1) {
+                verts = {mk(p.v[0]), mk(p.v[1])};
+            }
+            if (verts.empty() && hb == nullptr) continue;
+            // (the modern view, Viewport::sprite_clamp) a glyph's bilinear sampling kept inside its own cell of the font's texture. At the
+            // GS's own resolution a glyph drawn 1:1 samples its texels' centres and never reads past its cell; scaled up, its outer half
+            // texel blends with the texels beyond it, the neighbouring glyphs' edges in the atlas: thin lines under, over and through the
+            // letters (issue #76; the CLAMP region 0x1fa648 sets includes the row and the column past the cell, and 0x1fa290 sets none).
+            // The glyphs are triangle strips (two triangles, each with the cell's texture box) or sprites: a rectangle on the screen whose
+            // texture coordinates follow x and y apart (u from x, v from y), so its texture box is the cell it shows, kept whole.
+            if (v.sprite_clamp && tme && !scr_tex && p.mip_n == 0 && !p.vu && (p.type == 6 || (p.type == 3 && fst))) {
+                bool rect = p.type == 6;
+                if (!rect) {  // a triangle: its corners on its screen box's corners, u the same where x is, v where y is (half of a rectangle)
+                    const auto& q = p.v;
+                    float bx0 = q[0].x, bx1 = bx0, by0 = q[0].y, by1 = by0;
+                    for (int i = 1; i < 3; ++i) {
+                        bx0 = std::min(bx0, q[i].x);
+                        bx1 = std::max(bx1, q[i].x);
+                        by0 = std::min(by0, q[i].y);
+                        by1 = std::max(by1, q[i].y);
+                    }
+                    rect = bx1 > bx0 && by1 > by0;
+                    for (int i = 0; i < 3 && rect; ++i) {
+                        rect = (q[i].x == bx0 || q[i].x == bx1) && (q[i].y == by0 || q[i].y == by1);
+                        for (int j = i + 1; j < 3 && rect; ++j) rect = (q[i].x == q[j].x) == (q[i].u == q[j].u) && (q[i].y == q[j].y) == (q[i].v == q[j].v);
+                    }
+                }
+                // the box in texels (s / q of the sampled texture)
+                float s0 = 1e30f, s1 = -1e30f, t0 = 1e30f, t1 = -1e30f;
+                for (const V& q : verts) {
+                    s0 = std::min(s0, q.s / q.q * sw);
+                    s1 = std::max(s1, q.s / q.q * sw);
+                    t0 = std::min(t0, q.t / q.q * sh);
+                    t1 = std::max(t1, q.t / q.q * sh);
+                }
+                // only a font's glyph cell: 16 x 16 texels (24 x 16, the wide glyphs: the buttons' symbols) at whole texels, as both glyph
+                // drawers make them (0x1fa648, 0x1fa290). The other 2D (the menus' panels and their highlights, pictures, the HUD) keeps the
+                // GS's sampling: there the texels past a piece's edge are the rest of the same picture, and clamped, the panels' edges changed
+                auto whole = [](float x) { return std::abs(x - std::round(x)) < 1.0f / 32.0f; };
+                const float cw = s1 - s0, ch = t1 - t0;
+                rect = rect && whole(s0) && whole(t0) && std::abs(ch - 16.0f) < 1.0f / 32.0f &&
+                       (std::abs(cw - 16.0f) < 1.0f / 32.0f || std::abs(cw - 24.0f) < 1.0f / 32.0f);
+                if (rect) {  // the clamp at the centres of the cell's outer texels
+                    const float sl = (std::round(s0) + 0.5f) / sw, sr = (std::round(s1) - 0.5f) / sw;
+                    const float tl = (std::round(t0) + 0.5f) / sh, tr = (std::round(t1) - 0.5f) / sh;
+                    for (V& q : verts) {
+                        q.c0 = sl;
+                        q.c1 = tl;
+                        q.c2 = sr;
+                        q.c3 = tr;
+                    }
                 }
             }
-        }
-        // a 2D sprite / triangle that covers none of the GS's sample points draws nothing on the GS: it samples each pixel at its
-        // integer coordinates (pixel x covered when x0 <= x < x1, the "top-left" rule), GL at the pixel's centre (x + 0.5), so a
-        // primitive whose part inside the scissor is within [511.5, 512) - the oxygen indicator's frame parked off the frame at x = 512,
-        // less the HUD's half-pixel offset (issue #5) - lit the window's last column on every frame. Such a primitive is not drawn, as on
-        // the GS.
-        if (!p.vu && !p.wide && !crop_3d && (p.type == 6 || p.type == 3)) {
-            float bx0 = p.v[0].x, bx1 = bx0, by0 = p.v[0].y, by1 = by0;
-            for (size_t i = 1; i < (p.type == 6 ? 2u : 3u); ++i) {
-                bx0 = std::min(bx0, p.v[i].x);
-                bx1 = std::max(bx1, p.v[i].x);
-                by0 = std::min(by0, p.v[i].y);
-                by1 = std::max(by1, p.v[i].y);
+            // a 2D sprite / triangle that covers none of the GS's sample points draws nothing on the GS: it samples each pixel at its
+            // integer coordinates (pixel x covered when x0 <= x < x1, the "top-left" rule), GL at the pixel's centre (x + 0.5), so a
+            // primitive whose part inside the scissor is within [511.5, 512) - the oxygen indicator's frame parked off the frame at x = 512,
+            // less the HUD's half-pixel offset (issue #5) - lit the window's last column on every frame. Such a primitive is not drawn, as on
+            // the GS.
+            if (!p.vu && !p.wide && !crop_3d && (p.type == 6 || p.type == 3)) {
+                float bx0 = p.v[0].x, bx1 = bx0, by0 = p.v[0].y, by1 = by0;
+                for (size_t i = 1; i < (p.type == 6 ? 2u : 3u); ++i) {
+                    bx0 = std::min(bx0, p.v[i].x);
+                    bx1 = std::max(bx1, p.v[i].x);
+                    by0 = std::min(by0, p.v[i].y);
+                    by1 = std::max(by1, p.v[i].y);
+                }
+                // (inside the scissor: what lies past it is not drawn either)
+                bx0 = std::max(bx0, static_cast<float>(field(st.scissor, 0, 11)));
+                bx1 = std::min(bx1, static_cast<float>(field(st.scissor, 16, 11) + 1));
+                by0 = std::max(by0, static_cast<float>(field(st.scissor, 32, 11)));
+                by1 = std::min(by1, static_cast<float>(field(st.scissor, 48, 11) + 1));
+                if (std::ceil(bx0) >= bx1 || std::ceil(by0) >= by1) continue;
             }
-            // (inside the scissor: what lies past it is not drawn either)
-            bx0 = std::max(bx0, static_cast<float>(field(st.scissor, 0, 11)));
-            bx1 = std::min(bx1, static_cast<float>(field(st.scissor, 16, 11) + 1));
-            by0 = std::max(by0, static_cast<float>(field(st.scissor, 32, 11)));
-            by1 = std::min(by1, static_cast<float>(field(st.scissor, 48, 11) + 1));
-            if (std::ceil(bx0) >= bx1 || std::ceil(by0) >= by1) continue;
-        }
-        // the 2D over the frame's whole width or height (a fade, a darkening in strips): its
-        // vertices at the frame's edges moved to the window's
-        bool to_left = false, to_right = false, full_span = false, edge_fill = false;
-        if (!to_rt && (sx < 1.0f || crop_on)) {
-            float x0 = verts[0].x, x1 = x0, y0 = verts[0].y, y1 = y0;
-            for (const V& q : verts) {
-                x0 = std::min(x0, q.x);
-                x1 = std::max(x1, q.x);
-                y0 = std::min(y0, q.y);
-                y1 = std::max(y1, q.y);
-            }
-            full_span = (x0 <= 0.0f && x1 >= FB_W) || (y0 <= 0.0f && y1 >= FB_H);
-            // a flat (untextured) fill reaching the frame's edge: a part of a fill covering the screen in pieces (a
-            // transition's wipe, Kerwan's talks), never cut by the crop (the band would show through)
-            if (crop_on && !tme && (x0 <= 0.0f || x1 >= FB_W || y0 <= 0.0f || y1 >= FB_H)) edge_fill = true;
-            if (full_span && sx < 1.0f) {
-                to_left = x0 <= 0.0f;
-                to_right = x1 >= FB_W;
-                for (V& q : verts) {
-                    if (q.x <= 0.0f) q.x = FB_W * 0.5f * (1.0f - 1.0f / sx);
-                    else if (q.x >= FB_W) q.x = FB_W * 0.5f * (1.0f + 1.0f / sx);
+            // the 2D over the frame's whole width or height (a fade, a darkening in strips): its
+            // vertices at the frame's edges moved to the window's
+            bool to_left = false, to_right = false, full_span = false, edge_fill = false;
+            if (!to_rt && (sx < 1.0f || crop_on) && !verts.empty()) {  // (a batch: not looked for)
+                float x0 = verts[0].x, x1 = x0, y0 = verts[0].y, y1 = y0;
+                for (const V& q : verts) {
+                    x0 = std::min(x0, q.x);
+                    x1 = std::max(x1, q.x);
+                    y0 = std::min(y0, q.y);
+                    y1 = std::max(y1, q.y);
+                }
+                full_span = (x0 <= 0.0f && x1 >= FB_W) || (y0 <= 0.0f && y1 >= FB_H);
+                // a flat (untextured) fill reaching the frame's edge: a part of a fill covering the screen in pieces (a
+                // transition's wipe, Kerwan's talks), never cut by the crop (the band would show through)
+                if (crop_on && !tme && (x0 <= 0.0f || x1 >= FB_W || y0 <= 0.0f || y1 >= FB_H)) edge_fill = true;
+                if (full_span && sx < 1.0f) {
+                    to_left = x0 <= 0.0f;
+                    to_right = x1 >= FB_W;
+                    for (V& q : verts) {
+                        if (q.x <= 0.0f) q.x = FB_W * 0.5f * (1.0f - 1.0f / sx);
+                        else if (q.x >= FB_W) q.x = FB_W * 0.5f * (1.0f + 1.0f / sx);
+                    }
                 }
             }
-        }
-        // the textures (a stale one is uploaded now: the waiting batch is drawn first)
-        Key k;
-        k.want = want;
-        k.to_rt = to_rt;
-        k.sx = sx;
-        k.lines = p.type == 1;
-        static const bool s_fog = std::getenv("RAC3_GS_FOG") != nullptr;  // (testing: the GS's fogging, off by default as it always was)
-        k.fge = s_fog && field(st.prim, 5, 1) != 0 ? 1 : 0;
-        k.fogcol = k.fge != 0 ? static_cast<std::uint32_t>(st.fogcol & 0xffffffu) : 0;
-        k.tme = tme ? 1 : 0;
-        k.tfx = static_cast<int>(field(st.tex0, 35, 2));
-        k.tcc = static_cast<int>(field(st.tex0, 34, 1));
-        k.ate = static_cast<int>(field(st.test, 0, 1));
-        k.atst = static_cast<int>(field(st.test, 1, 3));
-        k.aref = static_cast<int>(field(st.test, 4, 8));
-        k.afail = static_cast<int>(field(st.test, 12, 2));
-        k.datm = static_cast<int>(field(st.test, 15, 1));
-        k.scr = scr_tex ? 1 : 0;
-        k.dt = date ? 1 : 0;
-        k.fbmsk = field(st.frame, 32, 32);  // FBMSK: the channels kept (whole bytes)
-        if (tme) {
-            if (from_rt) {
-                k.tex = src_rt->second.tex;
-            } else if (last_tex_valid && p.tex.get() == last_tex_img && st.tex0 == last_tex0 && st.texa == last_texa) {
-                k.tex = last_tex_id;  // (the previous primitive's texture: as it was, nothing changed it since)
-            } else {
-                if (texture_stale(gs, st.tex0, st.texa, p.tex.get())) {
-                    ++g_stat_stale;
-                    close_batch();
-                    dirty = true;  // (the upload binds the texture on the unit)
+            // the textures (a stale one is uploaded now: the waiting batch is drawn first)
+            Key k;
+            k.want = want;
+            k.to_rt = to_rt;
+            k.sx = sx;
+            k.lines = p.type == 1;
+            static const bool s_fog = std::getenv("RAC3_GS_FOG") != nullptr;  // (testing: the GS's fogging, off by default as it always was)
+            k.fge = s_fog && field(st.prim, 5, 1) != 0 ? 1 : 0;
+            k.fogcol = k.fge != 0 ? static_cast<std::uint32_t>(st.fogcol & 0xffffffu) : 0;
+            k.tme = tme ? 1 : 0;
+            k.tfx = static_cast<int>(field(st.tex0, 35, 2));
+            k.tcc = static_cast<int>(field(st.tex0, 34, 1));
+            k.ate = static_cast<int>(field(st.test, 0, 1));
+            k.atst = static_cast<int>(field(st.test, 1, 3));
+            k.aref = static_cast<int>(field(st.test, 4, 8));
+            k.afail = static_cast<int>(field(st.test, 12, 2));
+            k.datm = static_cast<int>(field(st.test, 15, 1));
+            k.scr = scr_tex ? 1 : 0;
+            k.dt = date ? 1 : 0;
+            k.fbmsk = field(st.frame, 32, 32);  // FBMSK: the channels kept (whole bytes)
+            if (tme) {
+                if (from_rt && feedback) {
+                    const auto cp = g_rt_read.find(fbp);
+                    if (cp == g_rt_read.end() || cp->second.w != src_rt->second.w || cp->second.h != src_rt->second.h) {
+                        close_batch();  // (making the copy binds its texture)
+                        dirty = true;
+                    }
+                    k.tex = rt_read_copy(fbp, src_rt->second).tex;  // (the target as the run's first primitive finds it: below)
+                } else if (from_rt) {
+                    k.tex = src_rt->second.tex;
+                } else if (last_tex_valid && p.tex.get() == last_tex_img && st.tex0 == last_tex0 && st.texa == last_texa) {
+                    k.tex = last_tex_id;  // (the previous primitive's texture: as it was, nothing changed it since)
+                } else {
+                    if (texture_stale(gs, st.tex0, st.texa, p.tex.get())) {
+                        ++g_stat_stale;
+                        close_batch();
+                        dirty = true;  // (the upload binds the texture on the unit)
+                    }
+                    k.tex = texture_for(gs, st.tex0, st.texa, p.tex.get());
+                    last_tex_valid = true;
+                    last_tex_img = p.tex.get();
+                    last_tex0 = st.tex0;
+                    last_texa = st.texa;
+                    last_tex_id = k.tex;
                 }
-                k.tex = texture_for(gs, st.tex0, st.texa, p.tex.get());
-                last_tex_valid = true;
-                last_tex_img = p.tex.get();
-                last_tex0 = st.tex0;
-                last_texa = st.texa;
-                last_tex_id = k.tex;
-            }
-            k.lin = field(st.tex1, 5, 1) != 0 ? 1 : 0;
-            k.wrap_s = field(st.clamp, 0, 2) == 0 ? 1 : 0;
-            k.wrap_t = field(st.clamp, 2, 2) == 0 ? 1 : 0;
-            k.lin_min = field(st.tex1, 6, 3) >= 4 ? 1 : 0;
-            k.mip_n = p.mip_n;
-            for (int m = 0; m < p.mip_n; ++m) {
-                if (texture_stale(gs, p.mip_tex0[m], st.texa, p.mip_tex[m].get())) {
-                    close_batch();
-                    dirty = true;
+                k.lin = field(st.tex1, 5, 1) != 0 ? 1 : 0;
+                k.wrap_s = field(st.clamp, 0, 2) == 0 ? 1 : 0;
+                k.wrap_t = field(st.clamp, 2, 2) == 0 ? 1 : 0;
+                k.lin_min = field(st.tex1, 6, 3) >= 4 ? 1 : 0;
+                k.mip_n = p.mip_n;
+                for (int m = 0; m < p.mip_n; ++m) {
+                    if (texture_stale(gs, p.mip_tex0[m], st.texa, p.mip_tex[m].get())) {
+                        close_batch();
+                        dirty = true;
+                    }
+                    k.mip_id[m] = texture_for(gs, p.mip_tex0[m], st.texa, p.mip_tex[m].get());
+                    last_tex_valid = false;  // (this may have replaced an entry the cache stands for)
                 }
-                k.mip_id[m] = texture_for(gs, p.mip_tex0[m], st.texa, p.mip_tex[m].get());
-                last_tex_valid = false;  // (this may have replaced an entry the cache stands for)
+                // (a texture bound by the uploads above is not the batch's: the state is set again)
             }
-            // (a texture bound by the uploads above is not the batch's: the state is set again)
-        }
-        k.mip_lo = p.mip_lo;
-        k.lcm = static_cast<int>(field(st.tex1, 0, 1));
-        k.mxl = static_cast<int>(std::min(field(st.tex1, 2, 3), 3u));
-        k.mip_k = static_cast<float>(static_cast<int32_t>(field(st.tex1, 32, 12) << 20) >> 20) / 16.0f;
-        k.mip_l = static_cast<float>(1u << field(st.tex1, 19, 2));
-        k.blend = field(st.prim, 6, 1) != 0;
-        k.alpha = k.blend ? st.alpha : 0;
-        k.ztest = ztest;
-        k.ztst = static_cast<int>(ztst);
-        k.zwrite = ztest && field(st.zbuf, 32, 1) == 0;
-        int x0 = static_cast<int>(field(st.scissor, 0, 11)), x1 = static_cast<int>(field(st.scissor, 16, 11));
-        int y0 = static_cast<int>(field(st.scissor, 32, 11)), y1 = static_cast<int>(field(st.scissor, 48, 11));
-        // the 2D slivers at the frame's edges (Viewport::hide_edge_slivers): at most 4 frame pixels inside, the rest outside
-        if (v.hide_edge_slivers && !to_rt && tme && !crop_3d && !p.vu && !p.wide) {
-            float bx0 = verts[0].x, bx1 = bx0, by0 = verts[0].y, by1 = by0;
-            for (const V& q : verts) {
-                bx0 = std::min(bx0, q.x);
-                bx1 = std::max(bx1, q.x);
-                by0 = std::min(by0, q.y);
-                by1 = std::max(by1, q.y);
-            }
-            constexpr float kSliver = 4.0f;
-            if ((bx1 > FB_W + 0.5f && bx0 >= FB_W - kSliver) || (bx0 < -0.5f && bx1 <= kSliver) || (by0 < -0.5f && by1 <= kSliver)) continue;
-        }
-        // the overscan crop: the 2D's scissor narrowed to the area a TV showed (nothing drawn when it is outside)
-        if (crop_on && !crop_3d && !p.vu && !p.wide && !full_span && !edge_fill) {
-            const int cw = static_cast<int>(FB_W), ch = static_cast<int>(FB_H);
-            // (testing, RAC3_2D_EDGES=<px>: the 2D the crop applies to that comes within <px> of the frame's edges, its box inside the
-            // scissor; how the crop's margins were chosen)
-            static const int s_edges = std::getenv("RAC3_2D_EDGES") != nullptr ? std::atoi(std::getenv("RAC3_2D_EDGES")) : -1;
-            if (s_edges >= 0) {
+            k.mip_lo = p.mip_lo;
+            k.lcm = static_cast<int>(field(st.tex1, 0, 1));
+            k.mxl = static_cast<int>(std::min(field(st.tex1, 2, 3), 3u));
+            k.mip_k = static_cast<float>(static_cast<int32_t>(field(st.tex1, 32, 12) << 20) >> 20) / 16.0f;
+            k.mip_l = static_cast<float>(1u << field(st.tex1, 19, 2));
+            k.blend = field(st.prim, 6, 1) != 0;
+            k.alpha = k.blend ? st.alpha : 0;
+            k.ztest = ztest;
+            k.ztst = static_cast<int>(ztst);
+            k.zwrite = ztest && field(st.zbuf, 32, 1) == 0;
+            int x0 = static_cast<int>(field(st.scissor, 0, 11)), x1 = static_cast<int>(field(st.scissor, 16, 11));
+            int y0 = static_cast<int>(field(st.scissor, 32, 11)), y1 = static_cast<int>(field(st.scissor, 48, 11));
+            // the 2D slivers at the frame's edges (Viewport::hide_edge_slivers): at most 4 frame pixels inside, the rest outside
+            if (v.hide_edge_slivers && !to_rt && tme && !crop_3d && !p.vu && !p.wide) {
                 float bx0 = verts[0].x, bx1 = bx0, by0 = verts[0].y, by1 = by0;
                 for (const V& q : verts) {
                     bx0 = std::min(bx0, q.x);
@@ -829,171 +1139,221 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
                     by0 = std::min(by0, q.y);
                     by1 = std::max(by1, q.y);
                 }
-                bx0 = std::max(bx0, static_cast<float>(x0));
-                bx1 = std::min(bx1, static_cast<float>(x1 + 1));
-                by0 = std::max(by0, static_cast<float>(y0));
-                by1 = std::min(by1, static_cast<float>(y1 + 1));
-                if (bx1 > bx0 && by1 > by0 && (bx0 < s_edges || by0 < s_edges || bx1 > FB_W - s_edges || by1 > FB_H - s_edges))
-                    std::printf("[2d-edge] type %d x %.1f..%.1f y %.1f..%.1f tex %d rgba %d %d %d %d\n", p.type, bx0, bx1, by0, by1, tme ? 1 : 0,
-                                static_cast<int>(verts[0].r * 255), static_cast<int>(verts[0].g * 255), static_cast<int>(verts[0].b * 255),
-                                static_cast<int>(verts[0].a * 255));
+                constexpr float kSliver = 4.0f;
+                if ((bx1 > FB_W + 0.5f && bx0 >= FB_W - kSliver) || (bx0 < -0.5f && bx1 <= kSliver) || (by0 < -0.5f && by1 <= kSliver)) continue;
             }
-            x0 = std::max(x0, v.crop[0]);
-            x1 = std::min(x1, cw - 1 - v.crop[1]);
-            y0 = std::max(y0, v.crop[2]);
-            y1 = std::min(y1, ch - 1 - v.crop[3]);
-            if (x1 < x0 || y1 < y0) continue;
-        }
-        if (to_rt) {
-            k.sc[0] = x0; k.sc[1] = y0; k.sc[2] = x1 - x0 + 1; k.sc[3] = y1 - y0 + 1;
-        } else {
-            // the frame's edges cut what is beyond them (a 4:3 frame narrower than the window)
-            auto wx = [&](float x) { return static_cast<float>(v.x) + ((std::clamp(x, 0.0f, FB_W) / FB_W * 2.0f - 1.0f) * sx + 1.0f) * 0.5f * static_cast<float>(v.w); };
-            const float sy = static_cast<float>(v.h) / FB_H;
-            // (a substituted chain's primitive, the widened view's particles: past the frame's sides to the window's)
-            // (and any projected 3D: the GS 3D the game cut at the guard band, not at the 4:3 frame - glows, sparkles -)
-            const bool wide = (p.wide || proj3d) && sx < 1.0f && !v.cut_3d;
-            const int sx0 = (to_left || wide) && x0 <= 0 ? v.x : static_cast<int>(wx(static_cast<float>(x0)));
-            const int sx1 = (to_right || wide) && static_cast<float>(x1 + 1) >= FB_W ? v.x + v.w : static_cast<int>(wx(static_cast<float>(x1 + 1)));
-            k.sc[0] = sx0;
-            k.sc[1] = static_cast<int>(static_cast<float>(v.y) + static_cast<float>(v.h) - static_cast<float>(y1 + 1) * sy);
-            k.sc[2] = sx1 - sx0;
-            k.sc[3] = static_cast<int>(static_cast<float>(y1 - y0 + 1) * sy);
-        }
-        const bool alone = scr_tex || date;  // the screen copy it reads is of this primitive's box
-        if (alone || !have || !(k == cur)) {
-            close_batch();
-            // the GL state the key names: only what differs from the last primitive's is set (all of it
-            // when `dirty`: the start, or after something outside it rebound or recreated a texture)
-            auto chg = [&](auto m) { return dirty || k.*m != applied.*m; };            // the target
-            if (want != cur_rt) {
-                if (to_rt) {
-                    const RenderTarget& r = g_rt[fbp];
-                    glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
-                    glViewport(0, 0, r.w, r.h);
-                    glUniform2f(lFb, static_cast<float>(r.w), static_cast<float>(r.h));
-                    glUniform1i(lRt, 1);
-                } else {
-                    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(screen_fbo));
-                    glViewport(v.x, v.y, v.w, v.h);
-                    glUniform2f(lFb, FB_W, FB_H);
-                    glUniform1i(lRt, 0);
-                }
-                cur_rt = want;
-            }
-            if (chg(&Key::sx)) glUniform1f(lScaleX, sx);
-            if (chg(&Key::tme)) glUniform1i(lTme, k.tme);
-            if (chg(&Key::fge)) glUniform1i(g_loc.fge, k.fge);
-            if (chg(&Key::fogcol)) glUniform3f(g_loc.fog_col, static_cast<float>(k.fogcol & 0xff) / 255.0f, static_cast<float>((k.fogcol >> 8) & 0xff) / 255.0f, static_cast<float>((k.fogcol >> 16) & 0xff) / 255.0f);
-            if (chg(&Key::tfx)) glUniform1i(lTfx, k.tfx);
-            if (chg(&Key::tcc)) glUniform1i(lTcc, k.tcc);
-            if (chg(&Key::ate)) glUniform1i(lAte, k.ate);
-            if (chg(&Key::atst)) glUniform1i(lAtst, k.atst);
-            if (chg(&Key::aref)) glUniform1i(lAref, k.aref);
-            if (chg(&Key::afail)) glUniform1i(lAfail, k.afail);
-            if (chg(&Key::scr)) glUniform1i(lScrTex, k.scr);
-            if (chg(&Key::dt)) glUniform1i(lDate, k.dt);
-            if (chg(&Key::datm)) glUniform1i(lDatm, k.datm);
-            if (scr_tex || date) {
-                // the screen under the primitive copied (its window bounding box), sampled at the
-                // window position its texture coordinates name (GS pixel -> window as the vertices)
-                if (g_screen_copy == 0 || g_screen_w != win_w || g_screen_h != win_h) {
-                    if (g_screen_copy == 0) glGenTextures(1, &g_screen_copy);
-                    g_screen_w = win_w;
-                    g_screen_h = win_h;
-                    glBindTexture(GL_TEXTURE_2D, g_screen_copy);
-                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, win_w, win_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-                    // (testing, RAC3_GS_SCREEN_FILTER=1: the copy has no mip levels, so its default filter makes it an incomplete texture and the
-                    // shader's texelFetch reads zeros: the drop shadows' alpha counter of the faithful path then never counts)
-                    static const bool s_filter = std::getenv("RAC3_GS_SCREEN_FILTER") != nullptr;
-                    if (s_filter) {
-                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            // the overscan crop: the 2D's scissor narrowed to the area a TV showed (nothing drawn when it is outside)
+            if (crop_on && !crop_3d && !p.vu && !p.wide && !full_span && !edge_fill) {
+                const int cw = static_cast<int>(FB_W), ch = static_cast<int>(FB_H);
+                // (testing, RAC3_2D_EDGES=<px>: the 2D the crop applies to that comes within <px> of the frame's edges, its box inside the
+                // scissor; how the crop's margins were chosen)
+                static const int s_edges = std::getenv("RAC3_2D_EDGES") != nullptr ? std::atoi(std::getenv("RAC3_2D_EDGES")) : -1;
+                if (s_edges >= 0) {
+                    float bx0 = verts[0].x, bx1 = bx0, by0 = verts[0].y, by1 = by0;
+                    for (const V& q : verts) {
+                        bx0 = std::min(bx0, q.x);
+                        bx1 = std::max(bx1, q.x);
+                        by0 = std::min(by0, q.y);
+                        by1 = std::max(by1, q.y);
                     }
-                    dirty = true;  // (unit 0's texture is the copy now: the rest of the state is set again)
-                    screen_bound = false;
+                    bx0 = std::max(bx0, static_cast<float>(x0));
+                    bx1 = std::min(bx1, static_cast<float>(x1 + 1));
+                    by0 = std::max(by0, static_cast<float>(y0));
+                    by1 = std::min(by1, static_cast<float>(y1 + 1));
+                    if (bx1 > bx0 && by1 > by0 && (bx0 < s_edges || by0 < s_edges || bx1 > FB_W - s_edges || by1 > FB_H - s_edges))
+                        std::printf("[2d-edge] type %d x %.1f..%.1f y %.1f..%.1f tex %d rgba %d %d %d %d\n", p.type, bx0, bx1, by0, by1, tme ? 1 : 0,
+                                    static_cast<int>(verts[0].r * 255), static_cast<int>(verts[0].g * 255), static_cast<int>(verts[0].b * 255),
+                                    static_cast<int>(verts[0].a * 255));
                 }
-                const float bx = static_cast<float>(v.w) * 0.5f * sx * 2.0f / FB_W, ax = static_cast<float>(v.x) + 0.5f * static_cast<float>(v.w) * (1.0f - sx);
-                const float by = -static_cast<float>(v.h) / FB_H, ay = static_cast<float>(v.y + v.h);
-                float bx0 = 1e9f, bx1 = -1e9f, by0 = 1e9f, by1 = -1e9f;
-                for (const V& q : verts) {
-                    bx0 = std::min(bx0, ax + bx * q.x);
-                    bx1 = std::max(bx1, ax + bx * q.x);
-                    by0 = std::min(by0, ay + by * q.y);
-                    by1 = std::max(by1, ay + by * q.y);
-                }
-                const int cx0 = std::clamp(static_cast<int>(bx0) - 1, 0, win_w), cx1 = std::clamp(static_cast<int>(bx1) + 2, 0, win_w);
-                const int cy0 = std::clamp(static_cast<int>(by0) - 1, 0, win_h), cy1 = std::clamp(static_cast<int>(by1) + 2, 0, win_h);
-                // (the copy stays bound on unit 1 between the primitives: nothing else uses that unit)
-                glActiveTexture(GL_TEXTURE1);
-                if (!screen_bound) {
-                    glBindTexture(GL_TEXTURE_2D, g_screen_copy);
-                    screen_bound = true;
-                }
-                if (cx1 > cx0 && cy1 > cy0) glCopyTexSubImage2D(GL_TEXTURE_2D, 0, cx0, cy0, cx0, cy0, cx1 - cx0, cy1 - cy0);
-                glActiveTexture(GL_TEXTURE0);
-                const float tw0 = static_cast<float>(1 << std::min(10u, field(st.tex0, 26, 4))), th0 = static_cast<float>(1 << std::min(10u, field(st.tex0, 30, 4)));
-                glUniform4f(lScrMap, ax, bx * tw0, ay, by * th0);
+                x0 = std::max(x0, v.crop[0]);
+                x1 = std::min(x1, cw - 1 - v.crop[1]);
+                y0 = std::max(y0, v.crop[2]);
+                y1 = std::min(y1, ch - 1 - v.crop[3]);
+                if (x1 < x0 || y1 < y0) continue;
             }
-            if (chg(&Key::fbmsk)) glColorMask((k.fbmsk & 0xffu) != 0xffu, (k.fbmsk & 0xff00u) != 0xff00u, (k.fbmsk & 0xff0000u) != 0xff0000u, (k.fbmsk & 0xff000000u) != 0xff000000u);
-            if (tme) {
-                if (chg(&Key::tex) || chg(&Key::lin) || chg(&Key::wrap_s) || chg(&Key::wrap_t)) {
-                    glBindTexture(GL_TEXTURE_2D, k.tex);
-                    const bool lin = k.lin != 0;
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, lin ? GL_LINEAR : GL_NEAREST);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, lin ? GL_LINEAR : GL_NEAREST);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, k.wrap_s ? GL_REPEAT : GL_CLAMP_TO_EDGE);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, k.wrap_t ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+            if (to_rt) {
+                k.sc[0] = x0; k.sc[1] = y0; k.sc[2] = x1 - x0 + 1; k.sc[3] = y1 - y0 + 1;
+            } else {
+                // the frame's edges cut what is beyond them (a 4:3 frame narrower than the window)
+                auto wx = [&](float x) { return static_cast<float>(v.x) + ((std::clamp(x, 0.0f, FB_W) / FB_W * 2.0f - 1.0f) * sx + 1.0f) * 0.5f * static_cast<float>(v.w); };
+                const float sy = static_cast<float>(v.h) / FB_H;
+                // (a substituted chain's primitive, the widened view's particles: past the frame's sides to the window's)
+                // (and any projected 3D: the GS 3D the game cut at the guard band, not at the 4:3 frame - glows, sparkles -)
+                const bool wide = (p.wide || proj3d) && sx < 1.0f && !v.cut_3d;
+                const int sx0 = (to_left || wide) && x0 <= 0 ? v.x : static_cast<int>(wx(static_cast<float>(x0)));
+                const int sx1 = (to_right || wide) && static_cast<float>(x1 + 1) >= FB_W ? v.x + v.w : static_cast<int>(wx(static_cast<float>(x1 + 1)));
+                k.sc[0] = sx0;
+                k.sc[1] = static_cast<int>(static_cast<float>(v.y) + static_cast<float>(v.h) - static_cast<float>(y1 + 1) * sy);
+                k.sc[2] = sx1 - sx0;
+                k.sc[3] = static_cast<int>(static_cast<float>(y1 - y0 + 1) * sy);
+            }
+            const bool alone = scr_tex || date;  // the screen copy it reads is of this primitive's box
+            if (hb != nullptr && alone) {  // (a batch has no box: the MRP does not batch such states)
+                ++g_stat_seg_skip;
+                continue;
+            }
+            if (alone || !have || !(k == cur)) {
+                close_batch();
+                // the GL state the key names: only what differs from the last primitive's is set (all of it
+                // when `dirty`: the start, or after something outside it rebound or recreated a texture)
+                auto chg = [&](auto m) { return dirty || k.*m != applied.*m; };            // the target
+                if (want != cur_rt) {
+                    if (to_rt) {
+                        const RenderTarget& r = g_rt[fbp];
+                        glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
+                        glViewport(0, 0, r.w, r.h);
+                        cur_fbw = static_cast<float>(r.w);
+                        cur_fbh = static_cast<float>(r.h);
+                        cur_rtflag = 1;
+                    } else {
+                        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(screen_fbo));
+                        glViewport(v.x, v.y, v.w, v.h);
+                        cur_fbw = FB_W;
+                        cur_fbh = FB_H;
+                        cur_rtflag = 0;
+                    }
+                    cur_rt = want;
                 }
-                // the mip levels the pixels may pick (their own filter: MMIN's level filter)
-                if (p.mip_n > 0 && (chg(&Key::mip_n) || chg(&Key::lin_min) || chg(&Key::wrap_s) || chg(&Key::wrap_t) || dirty || k.mip_id[0] != applied.mip_id[0] || k.mip_id[1] != applied.mip_id[1] || k.mip_id[2] != applied.mip_id[2])) {
-                    const bool lin_min = k.lin_min != 0;
-                    for (int m = 0; m < p.mip_n; ++m) {
-                        glActiveTexture(GL_TEXTURE2 + m);
-                        glBindTexture(GL_TEXTURE_2D, k.mip_id[m]);
-                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, lin_min ? GL_LINEAR : GL_NEAREST);
-                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, lin_min ? GL_LINEAR : GL_NEAREST);
+                if (scr_tex || date) {
+                    // the screen under the primitive copied (its window bounding box), sampled at the
+                    // window position its texture coordinates name (GS pixel -> window as the vertices)
+                    if (g_screen_copy == 0 || g_screen_w != win_w || g_screen_h != win_h) {
+                        if (g_screen_copy == 0) glGenTextures(1, &g_screen_copy);
+                        g_screen_w = win_w;
+                        g_screen_h = win_h;
+                        glBindTexture(GL_TEXTURE_2D, g_screen_copy);
+                        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, win_w, win_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+                        // (testing, RAC3_GS_SCREEN_FILTER=1: the copy has no mip levels, so its default filter makes it an incomplete texture and the
+                        // shader's texelFetch reads zeros: the drop shadows' alpha counter of the faithful path then never counts)
+                        static const bool s_filter = std::getenv("RAC3_GS_SCREEN_FILTER") != nullptr;
+                        if (s_filter) {
+                            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                        }
+                        dirty = true;  // (unit 0's texture is the copy now: the rest of the state is set again)
+                        screen_bound = false;
+                    }
+                    const float bx = static_cast<float>(v.w) * 0.5f * sx * 2.0f / FB_W, ax = static_cast<float>(v.x) + 0.5f * static_cast<float>(v.w) * (1.0f - sx);
+                    const float by = -static_cast<float>(v.h) / FB_H, ay = static_cast<float>(v.y + v.h);
+                    float bx0 = 1e9f, bx1 = -1e9f, by0 = 1e9f, by1 = -1e9f;
+                    for (const V& q : verts) {
+                        bx0 = std::min(bx0, ax + bx * q.x);
+                        bx1 = std::max(bx1, ax + bx * q.x);
+                        by0 = std::min(by0, ay + by * q.y);
+                        by1 = std::max(by1, ay + by * q.y);
+                    }
+                    const int cx0 = std::clamp(static_cast<int>(bx0) - 1, 0, win_w), cx1 = std::clamp(static_cast<int>(bx1) + 2, 0, win_w);
+                    const int cy0 = std::clamp(static_cast<int>(by0) - 1, 0, win_h), cy1 = std::clamp(static_cast<int>(by1) + 2, 0, win_h);
+                    // (the copy stays bound on unit 1 between the primitives: nothing else uses that unit)
+                    glActiveTexture(GL_TEXTURE1);
+                    if (!screen_bound) {
+                        glBindTexture(GL_TEXTURE_2D, g_screen_copy);
+                        screen_bound = true;
+                    }
+                    if (cx1 > cx0 && cy1 > cy0) glCopyTexSubImage2D(GL_TEXTURE_2D, 0, cx0, cy0, cx0, cy0, cx1 - cx0, cy1 - cy0);
+                    glActiveTexture(GL_TEXTURE0);
+                    const float tw0 = static_cast<float>(1 << std::min(10u, field(st.tex0, 26, 4))), th0 = static_cast<float>(1 << std::min(10u, field(st.tex0, 30, 4)));
+                    scr_map[0] = ax;
+                    scr_map[1] = bx * tw0;
+                    scr_map[2] = ay;
+                    scr_map[3] = by * th0;
+                }
+                if (chg(&Key::fbmsk)) glColorMask((k.fbmsk & 0xffu) != 0xffu, (k.fbmsk & 0xff00u) != 0xff00u, (k.fbmsk & 0xff0000u) != 0xff0000u, (k.fbmsk & 0xff000000u) != 0xff000000u);
+                if (from_rt && feedback) {  // the copy of the target, made now (the run's primitives read it)
+                    const RenderTarget& r = g_rt[fbp];
+                    const RtRead& c = rt_read_copy(fbp, r);
+                    glDisable(GL_SCISSOR_TEST);
+                    glBindFramebuffer(GL_READ_FRAMEBUFFER, r.fbo);
+                    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, c.fbo);
+                    glBlitFramebuffer(0, 0, r.w, r.h, 0, 0, r.w, r.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                    glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
+                    glEnable(GL_SCISSOR_TEST);
+                }
+                if (tme) {
+                    if (chg(&Key::tex) || chg(&Key::lin) || chg(&Key::wrap_s) || chg(&Key::wrap_t)) {
+                        glBindTexture(GL_TEXTURE_2D, k.tex);
+                        const bool lin = k.lin != 0;
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, lin ? GL_LINEAR : GL_NEAREST);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, lin ? GL_LINEAR : GL_NEAREST);
                         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, k.wrap_s ? GL_REPEAT : GL_CLAMP_TO_EDGE);
                         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, k.wrap_t ? GL_REPEAT : GL_CLAMP_TO_EDGE);
                     }
-                    glActiveTexture(GL_TEXTURE0);
+                    // the mip levels the pixels may pick (their own filter: MMIN's level filter)
+                    if (p.mip_n > 0 && (chg(&Key::mip_n) || chg(&Key::lin_min) || chg(&Key::wrap_s) || chg(&Key::wrap_t) || dirty || k.mip_id[0] != applied.mip_id[0] || k.mip_id[1] != applied.mip_id[1] || k.mip_id[2] != applied.mip_id[2])) {
+                        const bool lin_min = k.lin_min != 0;
+                        for (int m = 0; m < p.mip_n; ++m) {
+                            glActiveTexture(GL_TEXTURE2 + m);
+                            glBindTexture(GL_TEXTURE_2D, k.mip_id[m]);
+                            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, lin_min ? GL_LINEAR : GL_NEAREST);
+                            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, lin_min ? GL_LINEAR : GL_NEAREST);
+                            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, k.wrap_s ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+                            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, k.wrap_t ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+                        }
+                        glActiveTexture(GL_TEXTURE0);
+                    }
                 }
-            }
-            if (chg(&Key::mip_n)) glUniform1i(lMipN, k.mip_n);
-            if (chg(&Key::mip_lo)) glUniform1i(lMipLo, k.mip_lo);
-            if (chg(&Key::lcm)) glUniform1i(lMipLcm, k.lcm);
-            if (chg(&Key::mxl)) glUniform1i(lMipMxl, k.mxl);
-            if (chg(&Key::mip_k)) glUniform1f(lMipK, k.mip_k);
-            if (chg(&Key::mip_l)) glUniform1f(lMipL, k.mip_l);
-            if (chg(&Key::blend) || chg(&Key::alpha) || chg(&Key::to_rt)) {
-                blend_state(st, to_rt);
-            }
-            if (chg(&Key::ztest) || chg(&Key::ztst) || chg(&Key::zwrite)) {
-                if (ztest) {
-                    glEnable(GL_DEPTH_TEST);
-                    glDepthFunc(ztst == 0 ? GL_NEVER : ztst == 1 ? GL_ALWAYS : ztst == 2 ? GL_LEQUAL : GL_LESS);  // (ALWAYS: a render target's)
-                    glDepthMask(k.zwrite ? GL_TRUE : GL_FALSE);
-                } else {
-                    glDisable(GL_DEPTH_TEST);
-                    glDepthMask(GL_FALSE);
+                if (chg(&Key::blend) || chg(&Key::alpha) || chg(&Key::to_rt)) {
+                    blend_state(st, to_rt);
                 }
+                if (chg(&Key::ztest) || chg(&Key::ztst) || chg(&Key::zwrite)) {
+                    if (ztest) {
+                        glEnable(GL_DEPTH_TEST);
+                        glDepthFunc(ztst == 0 ? GL_NEVER : ztst == 1 ? GL_ALWAYS : ztst == 2 ? GL_LEQUAL : GL_LESS);  // (ALWAYS: a render target's)
+                        glDepthMask(k.zwrite ? GL_TRUE : GL_FALSE);
+                    } else {
+                        glDisable(GL_DEPTH_TEST);
+                        glDepthMask(GL_FALSE);
+                    }
+                }
+                if (dirty || std::memcmp(k.sc, applied.sc, sizeof k.sc) != 0) glScissor(k.sc[0], k.sc[1], k.sc[2], k.sc[3]);
+                batch_mode = k.lines ? GL_LINES : GL_TRIANGLES;
+                cur = k;
+                applied = k;
+                dirty = false;
+                have = !alone;
             }
-            if (dirty || std::memcmp(k.sc, applied.sc, sizeof k.sc) != 0) glScissor(k.sc[0], k.sc[1], k.sc[2], k.sc[3]);
-            batch_mode = k.lines ? GL_LINES : GL_TRIANGLES;
-            cur = k;
-            applied = k;
-            dirty = false;
-            have = !alone;
+            if (hb != nullptr) {  // the drawer's triangles, drawn in the run with the replica's of this state
+                ++g_stat_segs;
+                Item it;
+                it.host = true;
+                it.hb = hb;
+                it.seg = si;
+                it.drawer = drawer;
+                it.prog = drawer->program;
+                // (the window depth of the vertices' Z as mk makes it: a render target's 1 - Z / 2^bits, the screen's a + b Z clamped;
+                // 0.5 without the Z test)
+                it.depth_mode = rt_z ? 2 : ztest ? 1 : 0;
+                if (rt_z) {
+                    it.dab[0] = static_cast<float>(rt_zs);  // (2^-32, 2^-24, 2^-16: exact)
+                } else if (ztest) {  // (a and b as two floats each, high and low parts: the GL loader here has no double uniforms)
+                    const float ah = static_cast<float>(depth->a), bh = static_cast<float>(depth->b);
+                    it.dab[0] = ah;
+                    it.dab[1] = static_cast<float>(depth->a - static_cast<double>(ah));
+                    it.dab[2] = bh;
+                    it.dab[3] = static_cast<float>(depth->b - static_cast<double>(bh));
+                }
+                items.push_back(it);
+                continue;
+            }
+            if (!items.empty() && !items.back().host) items.back().count += verts.size();
+            else {
+                Item it;
+                it.first = batch.size();
+                it.count = verts.size();
+                items.push_back(it);
+            }
+            batch.insert(batch.end(), verts.begin(), verts.end());
+            if (alone) close_batch();
         }
-        batch.insert(batch.end(), verts.begin(), verts.end());
-        if (alone) close_batch();
     }
     close_batch();
+    if (cur_prog != g_prog) glUseProgram(g_prog);
     static const bool s_stats = std::getenv("RAC3_FRAME_PROF") != nullptr;
     if (s_stats) {
         g_stat_prims += gs.primitives().size();
         if (++g_stat_calls == 120) {
-            std::printf("[prof] gs_draw per frame: %.0f primitives, %.0f draws, %.1f stale textures, whole draw() %.2f ms cpu\n", static_cast<double>(g_stat_prims) / 120.0, static_cast<double>(g_stat_draws) / 120.0, static_cast<double>(g_stat_stale) / 120.0, g_stat_draw_ms / 120.0);
+            std::printf("[prof] gs_draw per frame: %.0f primitives, %.0f draws, %.1f batch segments (%.1f not drawn), %.1f stale textures, whole draw() %.2f ms cpu\n", static_cast<double>(g_stat_prims) / 120.0, static_cast<double>(g_stat_draws) / 120.0, static_cast<double>(g_stat_segs) / 120.0, static_cast<double>(g_stat_seg_skip) / 120.0, static_cast<double>(g_stat_stale) / 120.0, g_stat_draw_ms / 120.0);
+            g_stat_segs = g_stat_seg_skip = 0;
             g_stat_stale = 0; g_stat_draw_ms = 0;
             g_stat_calls = g_stat_prims = g_stat_draws = 0;
         }

@@ -8,10 +8,13 @@
 #include <glad/glad.h>
 
 #include <chrono>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <set>
+#include <string>
 #include <vector>
 
 namespace rac3::host {
@@ -86,6 +89,113 @@ void picture_scaled(const gs::TexImage& img, const gs::Viewport& vp, float sx, f
 
 double g_sink_ms = 0;
 
+// (testing: the MRP's dual check, gs::g_mrp_dual) the frame drawn four times, each from the render targets and the window as
+// the frame starts (gs::rt_snapshot): the batches' primitives alone, the kicks' primitives the batches stand for (Primitive::twin
+// 2) then the batches (twin 1); the whole frame with the kicks' primitives, then with the batches (the frame shown). Each pair's
+// pictures compared: the window and the render targets (the 3D is drawn into one, shown the next frame); "[mrp dual]" lines,
+// "alone" and "frame". RAC3_SHOTS' frames: the targets' pictures of the batches alone written, shot_<n>_rt<page>_{faithful,mrp}.ppm.
+// RAC3_MRP_DUAL_SAME=1: the kicks' primitives both times (what differs then is the check's, not the batches')
+struct DualStats {
+    uint64_t frames = 0, differ = 0, pixels = 0, all_frames = 0, all_differ = 0, all_pixels = 0;
+    int max = 0, all_max = 0, notes = 0;
+};
+DualStats g_dual[2];  // alone, frame
+uint64_t g_shown = 0;  // (the frames shown: the host's frame number after this one)
+
+void dual_read(std::vector<uint8_t>& px, int w, int h) {
+    px.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 3);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+}
+
+void dual_draw(gs::Gs& gs, int win_w, int win_h, float fw, float fh, gs::Viewport vp) {
+    const uint64_t shown = g_shown;
+    static std::set<uint64_t> shots;
+    static bool parsed = false;
+    if (!parsed) {
+        parsed = true;
+        if (const char* e = std::getenv("RAC3_SHOTS"))
+            for (const char* p = e; *p != '\0';) {
+                shots.insert(std::strtoull(p, nullptr, 10));
+                const char* c = std::strchr(p, ',');
+                if (c == nullptr) break;
+                p = c + 1;
+            }
+    }
+    gs::rt_snapshot(false);
+    for (int pair = 0; pair < 2; ++pair) {
+        std::vector<uint8_t> win[2];
+        std::map<uint32_t, gs::RtPicture> rt[2];
+        for (int k = 0; k < 2; ++k) {
+            if (pair + k != 0) {
+                gs::rt_snapshot(true);
+                glViewport(0, 0, win_w, win_h);
+                glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            }
+            // (RAC3_MRP_DUAL_SAME=1: the kicks' primitives both times, the check's own floor)
+            static const bool same = std::getenv("RAC3_MRP_DUAL_SAME") != nullptr;
+            vp.twins = pair == 0 ? (k == 0 || same ? 4 : 5) : (k == 0 || same ? 2 : 1);
+            gs::draw(gs, win_w, win_h, fw, fh, nullptr, &vp);
+            dual_read(win[k], win_w, win_h);
+            gs::rt_read(rt[k]);
+        }
+        uint64_t n = 0;
+        int mx = 0;
+        auto cmp = [&](const std::vector<uint8_t>& x, const std::vector<uint8_t>& y, size_t step) {
+            for (size_t i = 0; i + 2 < x.size() && i + 2 < y.size(); i += step) {
+                int m = 0;
+                for (size_t c = 0; c < 3; ++c) m = std::max(m, std::abs(static_cast<int>(x[i + c]) - static_cast<int>(y[i + c])));
+                if (m != 0) ++n;
+                mx = std::max(mx, m);
+            }
+        };
+        std::string where;
+        cmp(win[0], win[1], 3);
+        if (n != 0) where += " window " + std::to_string(n);
+        for (const auto& [page, pa] : rt[0]) {
+            const auto it = rt[1].find(page);
+            if (it == rt[1].end() || it->second.px.size() != pa.px.size()) continue;
+            const uint64_t n0 = n;
+            cmp(pa.px, it->second.px, 4);
+            if (n != n0) where += " target " + std::to_string(page) + " " + std::to_string(n - n0);
+            if (pair == 0 && shots.count(shown) != 0)
+                for (int k = 0; k < 2; ++k) {
+                    const gs::RtPicture& p = k == 0 ? pa : it->second;
+                    const std::string path = "shot_" + std::to_string(shown) + "_rt" + std::to_string(page) + (k == 0 ? "_faithful" : "_mrp") + ".ppm";
+                    if (FILE* f = std::fopen(path.c_str(), "wb")) {
+                        std::fprintf(f, "P6\n%d %d\n255\n", p.w, p.h);
+                        for (size_t i = 0; i < p.px.size(); i += 4) std::fwrite(&p.px[i], 1, 3, f);
+                        std::fclose(f);
+                    }
+                }
+        }
+        DualStats& s = g_dual[pair];
+        const char* what = pair == 0 ? "alone" : "frame";
+        ++s.frames;
+        ++s.all_frames;
+        if (n != 0) {
+            ++s.differ;
+            ++s.all_differ;
+            s.pixels += n;
+            s.all_pixels += n;
+            s.max = std::max(s.max, mx);
+            s.all_max = std::max(s.all_max, mx);
+            if (s.notes++ < 20)
+                std::fprintf(stderr, "[mrp dual] %s, frame %llu: %llu pixels differ, max %d (%s)\n", what, static_cast<unsigned long long>(shown),
+                             static_cast<unsigned long long>(n), mx, where.c_str());
+        }
+        if (s.frames == 120) {
+            std::fprintf(stderr, "[mrp dual] %s, frames to %llu: %llu of 120 differ, %llu pixels, max %d (all: %llu of %llu frames, %llu pixels, max %d)\n", what,
+                         static_cast<unsigned long long>(shown), static_cast<unsigned long long>(s.differ), static_cast<unsigned long long>(s.pixels), s.max,
+                         static_cast<unsigned long long>(s.all_differ), static_cast<unsigned long long>(s.all_frames), static_cast<unsigned long long>(s.all_pixels),
+                         s.all_max);
+            s.frames = s.differ = s.pixels = 0;
+            s.max = 0;
+        }
+    }
+}
+
 void sink(int channel, const uint8_t* bytes, size_t n) {
     const auto t0 = std::chrono::steady_clock::now();
     struct Time {  // (RAC3_FRAME_PROF: the time the DMA's data spends in the VIF / VU1 / GS replica, inside the game's update)
@@ -113,6 +223,7 @@ void gs_display_init() {
 }
 
 void gs_display_frame(int win_w, int win_h) {
+    ++g_shown;
     gs::Gs& gs = gs::gs_global();
     const Display d = display();
     static const bool trace = std::getenv("RAC3_GS_DISPLAY") != nullptr;  // testing: the display's registers
@@ -161,6 +272,8 @@ void gs_display_frame(int win_w, int win_h) {
         img.px.resize(static_cast<size_t>(mw) * static_cast<size_t>(mh));
         std::memcpy(img.px.data(), movie->data(), img.px.size() * 4);
         picture_scaled(img, vp, 1.0f, 1.0f);
+    } else if (gs::g_mrp_dual) {
+        dual_draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), vp);
     } else {
         gs::draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
     }

@@ -7,6 +7,7 @@
 #ifndef RAC3_RUNTIME_GS_GS_EMU_H
 #define RAC3_RUNTIME_GS_GS_EMU_H
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -43,17 +44,46 @@ struct TexImage {
     std::vector<uint32_t> px;
 };
 
+// (host) An MRP batch (a Primitive of type 9): the triangles a VU1 program's kicks would have made, drawn by the host's
+// GPU vertex shader at the place in the primitives' order the kicks would have taken (Gs::add_host_batch). The GS
+// replica gives it the drawing states it would have given those triangles (`groups`: the DrawState, the textures read
+// at the kick); the drawing (gs_draw.h) sets each group's GS state as for the replica's own triangles and hands the
+// segments, in order, to the drawer registered for `kind` (gs_draw.h set_batch_drawer). The rest is the MRP's.
+struct HostBatch {
+    struct Group {
+        DrawState st;
+        std::shared_ptr<const TexImage> tex;  // TEX0's (level 0)
+        // mipmapped (as the replica: TEX1 MXL > 0, MMIN a mipmap filter, not FST): levels 1..mip_n, their TEX0 and pictures (all
+        // the levels, as the replica's kicked primitives have them)
+        int mip_n = 0;
+        uint64_t mip_tex0[3] = {};
+        std::shared_ptr<const TexImage> mip_tex[3];
+        bool flat = false;  // PRIM IIP 0: the last vertex's colour over the triangle
+    };
+    // a draw: the group whose state it is drawn with and the drawer's own words (what to draw)
+    struct Segment {
+        uint32_t group = 0;
+        uint32_t a = 0, b = 0, c = 0, d = 0;
+    };
+    uint32_t kind = 0;  // the drawer (gs_draw.h set_batch_drawer)
+    std::vector<Group> groups;
+    std::vector<Segment> segs;
+    virtual ~HostBatch() = default;
+};
+
 struct Primitive {
     // 0 point, 1 line, 2 line strip, 3 triangle, 4 strip, 5 fan, 6 sprite (assembled: 1 line, 3 triangle, 6 sprite);
     // (host) 7: IMAGE transfers into the frame (Gs::set_screen_area): `tex` the frame's picture after them
     // (fbw x 64 by the frame's height, CT32 as the memory holds it), two vertices at its corners;
-    // (host) 8: the host's 3D drawn here (a skip range's host_3d in fx_id), no vertices
+    // (host) 8: the host's 3D drawn here (a skip range's host_3d in fx_id), no vertices;
+    // (host) 9: an MRP batch (`batch`, HostBatch above), no vertices
     int type = 0;
     DrawState st;
     std::vector<Vertex> v;  // 2 (line, sprite) or 3 (triangle)
     std::shared_ptr<const TexImage> tex;  // textured: its texture at the kick (mipmapped: level mip_lo)
     // mipmapped (TEX1 MXL > 0): the levels mip_lo + 1 .. mip_lo + mip_n its pixels may sample (the
-    // GS picks the level per pixel from Q), their TEX0 (base / width / size of the level)
+    // GS picks the level per pixel from Q), their TEX0 (base / width / size of the level); a kicked primitive's: all of them
+    // (mip_lo 0, mip_n MXL)
     int mip_lo = 0, mip_n = 0;
     uint64_t mip_tex0[3] = {};
     std::shared_ptr<const TexImage> mip_tex[3];
@@ -68,6 +98,10 @@ struct Primitive {
     // (the producer, whose projection takes the vertices back to the world), fx_id the range's id
     uint8_t fx = 0;
     uint32_t fx_id = 0;
+    std::shared_ptr<const HostBatch> batch;  // (type 9)
+    // (host, testing: the MRP's dual check) 1: a batch whose kicks were made too, 2: one of those kicks' primitives
+    // (gs_draw.h Viewport::twins: the picture drawn with the one or the other)
+    uint8_t twin = 0;
 };
 
 class Gs {
@@ -151,6 +185,47 @@ public:
     bool fx_external() const { return fx_external_; }
 
     const std::vector<Primitive>& primitives() const { return prims_; }
+    // (host, the MRP) a batch (HostBatch, type 9) where the next kicked primitive would go, marked as a VU1 kick's of the
+    // program started last (Primitive::vu, vu_start; moby / sub / fx as a kicked primitive's)
+    void add_host_batch(std::shared_ptr<const HostBatch> b, bool twin = false);
+    // (host, testing: the MRP's dual check) the primitives kicked from now on marked as a batch's twins (Primitive::twin 2)
+    void set_twin_kicks(bool on) { twin_kicks_ = on; }
+    // (host, the MRP) a group's drawing state as a primitive kicked now would have it, with the registers `regs` (the GS's
+    // own with what the batch's packets write before the group's triangles; PRIM's the triangles' own, as kicked): the
+    // DrawState, the textures read (and mip levels) as the kick reads them. False when the replica would not draw such
+    // triangles as plain triangles (FST: UV from the UV register, which the batch does not carry).
+    bool host_group(const uint64_t* regs, HostBatch::Group& g);
+    // (host, the MRP) GIF packets taken for their register writes only (the state the kicks a batch stands for leave: PRIM,
+    // the A+D, RGBAQ, ST, the vertex queue), no primitive made
+    void gif_state_only(const uint8_t* p, uint32_t qwc) {
+        no_prims_ = true;
+        gif(p, qwc);
+        no_prims_ = false;
+    }
+    const uint64_t* regs() const { return regs_; }
+    // (host, testing: the MRP's check of the state gif_state_only leaves) the GIF and GS register state: the registers, the
+    // vertex in progress and the vertex queue, the GIF tag in progress
+    struct RegState {
+        uint64_t regs[0x80] = {};
+        Vertex cur;
+        std::vector<Vertex> queue;
+        uint32_t tag_left = 0, tag_flg = 0, tag_nreg = 0, tag_reg = 0;
+        uint64_t tag_regs = 0;
+    };
+    RegState reg_state() const {
+        RegState r;
+        std::copy(regs_, regs_ + 0x80, r.regs);
+        r.cur = cur_;
+        r.queue = queue_;
+        r.tag_left = tag_left_, r.tag_flg = tag_flg_, r.tag_nreg = tag_nreg_, r.tag_reg = tag_reg_, r.tag_regs = tag_regs_;
+        return r;
+    }
+    void set_reg_state(const RegState& r) {
+        std::copy(r.regs, r.regs + 0x80, regs_);
+        cur_ = r.cur;
+        queue_ = r.queue;
+        tag_left_ = r.tag_left, tag_flg_ = r.tag_flg, tag_nreg_ = r.tag_nreg, tag_reg_ = r.tag_reg, tag_regs_ = r.tag_regs;
+    }
     // A texel of the texture TEX0 `tex0` (CLUT applied, TEXA for 16/24 bit): RGBA, alpha raw (0x80 = 1).
     uint32_t texel(uint64_t tex0, uint64_t texa, int x, int y) const;
     uint8_t* vram() { return vram_.data(); }
@@ -199,6 +274,8 @@ private:
     uint64_t tag_regs_ = 0;
     // VIF state
     uint32_t vif_cl_ = 1, vif_wl_ = 1;
+    bool no_prims_ = false;   // (gif_state_only) the registers written, no primitive made
+    bool twin_kicks_ = false;  // (set_twin_kicks)
     bool vu_kick_ = false;    // the GIF data being read comes from the VU1 (path 1)
     bool moby_kick_ = false;  // the GIF data comes from the moby VU1 program
     uint64_t gen_ = 0;
@@ -255,6 +332,17 @@ private:
         uint32_t rd_lo[2] = {0, 0}, rd_hi[2] = {0, 0};  // the texture's bytes, and its CLUT's
     };
     std::map<std::pair<uint64_t, uint64_t>, TexSnap> tex_snaps_;
+    // the last kicked primitive's textures (vertex_kick: the next one with the same TEX0 / TEXA / mip bases, the memory not
+    // changed since, takes them without the lookups)
+    struct TexMemo {
+        bool valid = false;
+        uint64_t gen = 0, tex0 = 0, texa = 0, miptbp1 = 0;
+        uint32_t mxl = 0;
+        std::shared_ptr<const TexImage> tex;
+        uint64_t mip_tex0[3] = {};
+        std::shared_ptr<const TexImage> mip_tex[3];
+    };
+    TexMemo tex_memo_;
     uint64_t tex_ids_ = 0;
     // the writes that changed the local memory's bytes: [lo, hi) per run of changes, numbered
     struct WrRange {

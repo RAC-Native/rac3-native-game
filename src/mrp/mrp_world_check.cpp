@@ -60,6 +60,7 @@ Stats g_stats;
 uint64_t g_every = 5000;
 uint64_t g_hash[4] = {};
 VuNativeStep g_shrub_a = nullptr;
+bool g_installed = false;
 
 // orig: (none) a difference: printed while fewer than 20 were
 void note(const std::string& s) {
@@ -483,12 +484,13 @@ void world_check_install() {
         if (name == "shrub A") g_shrub_a = std::getenv("RAC3_VU_EXACT") != nullptr ? progs[i].exact : progs[i].fast;
     }
     vu1::g_start_hook = &on_start;
+    g_installed = true;
     std::fprintf(stderr, "[world check] on: tfrag A / B, shrub A / B starts against the CPU reference\n");
 }
 
 // orig: (none) (testing) the summary at exit
 void world_check_report() {
-    if (!vu1::g_start_hook) return;
+    if (!g_installed) return;  // (the start hook may be another's: the MRP's shrubs)
     report();
 }
 

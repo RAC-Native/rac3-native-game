@@ -385,7 +385,7 @@ void Gs::vertex_kick(const Vertex& vin, bool draw) {
     default: queue_.clear(); return;
     }
     if (static_cast<int>(queue_.size()) < need) return;
-    if (draw && type != 0) {
+    if (draw && type != 0 && !no_prims_) {
         if (scr_prim_ >= 0) screen_picture();  // (the frame's picture put back before this primitive)
         Primitive p;
         p.type = assembled;
@@ -412,43 +412,47 @@ void Gs::vertex_kick(const Vertex& vin, bool draw) {
             // mipmapping (TEX1 MXL > 0, MMIN *_MIPMAP_*): the GS picks the level per pixel from
             // its LOD (LCM 0: log2(1 / |Q|) << L + K, Q interpolated; LCM 1: K), rounded, clamped
             // to MXL; level n's base / width from MIPTBP1 (levels 1..3), its size halved n times.
-            // The levels the primitive's vertices span are read at the kick; the draw picks per pixel.
+            // All the levels are read at the kick (mip_lo 0, mip_n MXL); the draw picks per pixel. (Before, only the levels the
+            // primitive's vertices span, the pixels' level clamped to them: a triangle's drawing state then depended on its
+            // vertices' Q, and so did where the drawing's runs of one state end, which the AFAIL split's two passes see; the MRP's
+            // batches, gs_emu.h HostBatch, bind all the levels too)
             const uint32_t mxl = std::min(bits(s.tex1, 2, 3), 3u);
-            if (mxl != 0 && !bits(prim, 8, 1) && bits(s.tex1, 6, 3) >= 2) {
-                const float k = static_cast<float>(static_cast<int32_t>(bits(s.tex1, 32, 12) << 20) >> 20) / 16.0f;
-                auto level_of = [&](float q) {
-                    if (std::isnan(q)) return 0;
-                    const float lod = bits(s.tex1, 0, 1) != 0 ? k : std::log2(1.0f / std::max(std::fabs(q), 1e-20f)) * static_cast<float>(1u << bits(s.tex1, 19, 2)) + k;
-                    if (std::isnan(lod) || lod <= 0.0f) return 0;
-                    return std::min(static_cast<int>(std::floor(lod + 0.5f)), static_cast<int>(mxl));
-                };
-                int lo = 3, hi = 0;
-                for (auto it = queue_.end() - need; it != queue_.end(); ++it) {
-                    lo = std::min(lo, level_of(it->q));
-                    hi = std::max(hi, level_of(it->q));
+            const bool mipmapped = mxl != 0 && !bits(prim, 8, 1) && bits(s.tex1, 6, 3) >= 2;
+            // (the last primitive's textures when nothing they depend on changed: texture_at_kick would return the same pictures)
+            TexMemo& tm = tex_memo_;
+            if (tm.valid && tm.gen == gen_ && tm.tex0 == s.tex0 && tm.texa == s.texa && tm.mxl == (mipmapped ? mxl : 0u) && (!mipmapped || tm.miptbp1 == s.miptbp1)) {
+                p.tex = tm.tex;
+                for (uint32_t l = 0; l < tm.mxl; ++l) {
+                    p.mip_tex0[l] = tm.mip_tex0[l];
+                    p.mip_tex[l] = tm.mip_tex[l];
                 }
-                lo = std::clamp(lo, 0, static_cast<int>(mxl));
-                hi = std::clamp(hi, lo, static_cast<int>(mxl));
-                auto level_tex0 = [&](int level) -> uint64_t {
-                    if (level == 0) return s.tex0;
-                    const uint32_t lv = static_cast<uint32_t>(level - 1);
+                p.mip_n = static_cast<int>(tm.mxl);
+            } else if (mipmapped) {
+                for (uint32_t l = 1; l <= mxl; ++l) {
+                    const uint32_t lv = l - 1;
                     const uint64_t tbp = bits(s.miptbp1, static_cast<int>(20 * lv), 14), tbw = bits(s.miptbp1, static_cast<int>(20 * lv + 14), 6);
                     const uint64_t tw = bits(s.tex0, 26, 4), th = bits(s.tex0, 30, 4);
                     const uint64_t ntw = tw > lv + 1 ? tw - lv - 1 : 0, nth = th > lv + 1 ? th - lv - 1 : 0;
-                    return (s.tex0 & ~((0x3fffull) | (0x3full << 14) | (0xfull << 26) | (0xfull << 30))) | tbp | (tbw << 14) | (ntw << 26) | (nth << 30);
-                };
-                p.mip_lo = lo;
-                p.mip_n = hi - lo;
-                for (int l = lo + 1; l <= hi; ++l) {
-                    int idx = l - lo - 1;
-                    if (idx >= 0 && idx < 3) {
-                        p.mip_tex0[idx] = level_tex0(l);
-                        p.mip_tex[idx] = texture_at_kick(p.mip_tex0[idx], s.texa);
-                    }
+                    p.mip_tex0[lv] = (s.tex0 & ~((0x3fffull) | (0x3full << 14) | (0xfull << 26) | (0xfull << 30))) | tbp | (tbw << 14) | (ntw << 26) | (nth << 30);
+                    p.mip_tex[lv] = texture_at_kick(p.mip_tex0[lv], s.texa);
                 }
-                s.tex0 = level_tex0(lo);
+                p.mip_lo = 0;
+                p.mip_n = static_cast<int>(mxl);
             }
-            p.tex = texture_at_kick(s.tex0, s.texa);
+            if (!p.tex) {
+                p.tex = texture_at_kick(s.tex0, s.texa);
+                tm.valid = true;
+                tm.gen = gen_;
+                tm.tex0 = s.tex0;
+                tm.texa = s.texa;
+                tm.miptbp1 = s.miptbp1;
+                tm.mxl = static_cast<uint32_t>(p.mip_n);
+                tm.tex = p.tex;
+                for (int l = 0; l < p.mip_n; ++l) {
+                    tm.mip_tex0[l] = p.mip_tex0[l];
+                    tm.mip_tex[l] = p.mip_tex[l];
+                }
+            }
         }
         if (!bits(prim, 3, 1))  // flat: the last vertex's colour
             for (Vertex& w : p.v) { w.r = p.v.back().r; w.g = p.v.back().g; w.b = p.v.back().b; w.a = p.v.back().a; }
@@ -462,6 +466,7 @@ void Gs::vertex_kick(const Vertex& vin, bool draw) {
         if (sub_drop_) ++sub_dropped_;
         p.fx = fx_now_;
         p.fx_id = fx_id_;
+        p.twin = twin_kicks_ ? 2 : 0;
         prims_.push_back(std::move(p));
     }
     switch (type) {
@@ -470,6 +475,65 @@ void Gs::vertex_kick(const Vertex& vin, bool draw) {
     case 5: queue_.erase(queue_.begin() + 1); break;
     default: queue_.clear(); break;
     }
+}
+
+void Gs::add_host_batch(std::shared_ptr<const HostBatch> b, bool twin) {
+    if (scr_prim_ >= 0) screen_picture();  // (the frame's picture put back before it, as before a kicked primitive)
+    Primitive p;
+    p.type = 9;
+    if (!b->groups.empty()) p.st = b->groups.front().st;
+    p.vu = true;
+    p.vu_start = vu1::g_last_start;
+    p.moby = moby_kick_;
+    p.sub = sub_wide_ ? 1 : sub_drop_ ? 2 : 0;
+    p.wide = sub_wide_;
+    p.fx = fx_now_;
+    p.fx_id = fx_id_;
+    p.batch = std::move(b);
+    p.twin = twin ? 1 : 0;
+    prims_.push_back(std::move(p));
+}
+
+bool Gs::host_group(const uint64_t* r, HostBatch::Group& g) {
+    // (vertex_kick's drawing state, for the registers given)
+    const uint64_t prim = bits(r[0x1a], 0, 1) ? r[0x00] : (r[0x1b] & ~7ull) | (r[0x00] & 7);
+    const int ctx = bits(prim, 9, 1);
+    g = HostBatch::Group{};
+    DrawState& s = g.st;
+    s.prim = prim;
+    s.tex0 = r[0x06 + ctx];
+    s.clamp = r[0x08 + ctx];
+    s.tex1 = r[0x14 + ctx];
+    s.miptbp1 = r[0x34 + ctx];
+    s.alpha = r[0x42 + ctx];
+    s.test = r[0x47 + ctx];
+    s.scissor = r[0x40 + ctx];
+    s.fba = r[0x4a + ctx];
+    s.frame = r[0x4c + ctx];
+    s.zbuf = r[0x4e + ctx];
+    s.texa = r[0x3b];
+    s.colclamp = r[0x46];
+    s.pabe = r[0x49];
+    s.fogcol = r[0x3d];
+    s.dthe = r[0x45];
+    s.xyoffset = r[0x18 + ctx];
+    g.flat = bits(prim, 3, 1) == 0;
+    if (bits(prim, 4, 1) == 0) return true;
+    if (bits(prim, 8, 1) != 0) return false;  // (FST)
+    const uint32_t mxl = std::min(bits(s.tex1, 2, 3), 3u);
+    if (mxl != 0 && bits(s.tex1, 6, 3) >= 2) {
+        for (uint32_t l = 1; l <= mxl; ++l) {
+            const uint32_t lv = l - 1;
+            const uint64_t tbp = bits(s.miptbp1, static_cast<int>(20 * lv), 14), tbw = bits(s.miptbp1, static_cast<int>(20 * lv + 14), 6);
+            const uint64_t tw = bits(s.tex0, 26, 4), th = bits(s.tex0, 30, 4);
+            const uint64_t ntw = tw > lv + 1 ? tw - lv - 1 : 0, nth = th > lv + 1 ? th - lv - 1 : 0;
+            g.mip_tex0[lv] = (s.tex0 & ~((0x3fffull) | (0x3full << 14) | (0xfull << 26) | (0xfull << 30))) | tbp | (tbw << 14) | (ntw << 26) | (nth << 30);
+            g.mip_tex[lv] = texture_at_kick(g.mip_tex0[lv], s.texa);
+        }
+        g.mip_n = static_cast<int>(mxl);
+    }
+    g.tex = texture_at_kick(s.tex0, s.texa);
+    return true;
 }
 
 void Gs::write_reg(uint32_t reg, uint64_t v) {

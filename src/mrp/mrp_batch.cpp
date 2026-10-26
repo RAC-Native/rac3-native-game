@@ -1,0 +1,150 @@
+// See mrp_batch.h.
+#include <mrp/mrp_batch.h>
+
+#include <glad/glad.h>
+#ifndef GL_SHADER_STORAGE_BUFFER
+#define GL_SHADER_STORAGE_BUFFER 0x90D2  // (GL 4.3; the loader here is 3.3's)
+#endif
+
+#include <algorithm>
+#include <cstring>
+
+namespace rac3::mrp {
+
+// (every operation `precise`: no contraction into FMAs, no reassociation; the FMAs here are the error terms)
+const char* const kVuGlsl = R"(
+const uint VU_SIGN = 0x80000000u, VU_MAX = 0x7f7fffffu;
+const float VU_FLT_MIN = 1.17549435e-38;
+uint vu_cop_u(uint u) {
+    uint e = u & 0x7f800000u;
+    if (e == 0u) return u & VU_SIGN;
+    if (e == 0x7f800000u) return (u & VU_SIGN) | VU_MAX;
+    return u;
+}
+float vu_cop(uint u) { return uintBitsToFloat(vu_cop_u(u)); }
+uint vu_res(float f) {
+    uint v = floatBitsToUint(f);
+    uint e = (v >> 23) & 0xffu;
+    if (e == 0u) return v & VU_SIGN;
+    if (e == 255u) return (v & VU_SIGN) | VU_MAX;
+    return v;
+}
+// the flush to zero and the round toward zero's overflow (the largest float) of a result `r` of sign `sg`
+float vu_fix(float r, uint sg) {
+    if (isinf(r)) return uintBitsToFloat(sg | VU_MAX);
+    if (abs(r) < VU_FLT_MIN) return uintBitsToFloat(sg);
+    return r;
+}
+// one unit in the last place toward zero (r finite, not zero)
+float vu_down(float r) { return uintBitsToFloat(floatBitsToUint(r) - 1u); }
+float vu_mul(float a, float b) {
+    uint sg = (floatBitsToUint(a) ^ floatBitsToUint(b)) & VU_SIGN;
+    precise float p = a * b;
+    if (isinf(p) || abs(p) < VU_FLT_MIN) return vu_fix(p, sg);
+    precise float e = fma(a, b, -p);
+    if (e != 0.0 && ((e < 0.0) != (p < 0.0))) p = vu_down(p);
+    return vu_fix(p, sg);
+}
+float vu_add(float a, float b) {
+    precise float s = a + b;
+    if (isinf(s)) return vu_fix(s, floatBitsToUint(s) & VU_SIGN);
+    if (s == 0.0) return s;
+    precise float bb = s - a;
+    precise float e = (a - (s - bb)) + (b - bb);
+    if (e != 0.0 && ((e < 0.0) != (s < 0.0))) s = vu_down(s);
+    return vu_fix(s, floatBitsToUint(s) & VU_SIGN);
+}
+float vu_div(uint fs_u, uint ft_u) {
+    float ft = vu_cop(ft_u), fs = vu_cop(fs_u);
+    if (ft == 0.0) return uintBitsToFloat(((ft_u ^ fs_u) & VU_SIGN) != 0u ? 0xff7fffffu : VU_MAX);
+    if (fs == 0.0) return uintBitsToFloat((floatBitsToUint(fs) ^ floatBitsToUint(ft)) & VU_SIGN);
+    uint sg = (floatBitsToUint(fs) ^ floatBitsToUint(ft)) & VU_SIGN;
+    float n = abs(fs), d = abs(ft);
+    // the quotient toward zero: the largest q with q d <= n, from the rounded one (a few units off at most), the residual
+    // n - q d exact by the FMA
+    precise float q = n / d;
+    if (isinf(q)) return uintBitsToFloat(sg | VU_MAX);
+    if (q < VU_FLT_MIN) return uintBitsToFloat(sg);
+    for (int i = 0; i < 4; ++i) {
+        precise float r = fma(-q, d, n);
+        if (r >= 0.0) break;
+        q = vu_down(q);
+    }
+    for (int i = 0; i < 4; ++i) {
+        precise float q1 = uintBitsToFloat(floatBitsToUint(q) + 1u);
+        precise float r = fma(-q1, d, n);
+        if (isinf(q1) || r < 0.0) break;
+        q = q1;
+    }
+    return uintBitsToFloat(vu_cop_u(floatBitsToUint(vu_fix(q, 0u)) | sg));
+}
+uint vu_ftoi4(uint u) {
+    precise float f = vu_mul(uintBitsToFloat(u), 16.0);
+    uint r = floatBitsToUint(f);
+    if ((r & 0x7f800000u) >= 0x4f000000u) return (r & VU_SIGN) != 0u ? 0x80000000u : 0x7fffffffu;
+    return uint(int(f));
+}
+uint vu_madd(uint acc, uint a, uint b) { return vu_res(vu_add(vu_cop(acc), vu_mul(vu_cop(a), vu_cop(b)))); }
+uint vu_mulr(uint a, uint b) { return vu_res(vu_mul(vu_cop(a), vu_cop(b))); }
+)";
+
+// orig: (none)
+uint32_t GpuWords::append(const uint32_t* w, size_t n) {
+    const uint32_t at = static_cast<uint32_t>(words_.size());
+    words_.insert(words_.end(), w, w + n);
+    return at;
+}
+
+// orig: (none)
+unsigned GpuWords::buffer() {
+    if (buf_ == 0) glGenBuffers(1, &buf_);
+    if (uploaded_ == words_.size()) return buf_;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, buf_);
+    if (words_.size() > cap_) {  // (grown: all of it again)
+        cap_ = std::max<size_t>(words_.size() * 2, 1u << 16);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(cap_ * 4), nullptr, GL_STATIC_DRAW);
+        uploaded_ = 0;
+    }
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, static_cast<GLintptr>(uploaded_ * 4), static_cast<GLsizeiptr>((words_.size() - uploaded_) * 4), words_.data() + uploaded_);
+    uploaded_ = words_.size();
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    return buf_;
+}
+
+namespace {
+std::shared_ptr<FrameWords> g_frame;
+const FrameWords* g_on_gpu = nullptr;  // (the records the buffer holds: identity only)
+std::weak_ptr<FrameWords> g_on_gpu_ref;
+GLuint g_rec_buf = 0;
+}  // namespace
+
+// orig: (none)
+std::shared_ptr<FrameWords> frame_words() {
+    if (!g_frame || g_frame->sealed) g_frame = std::make_shared<FrameWords>();
+    return g_frame;
+}
+
+// orig: (none)
+void bind_frame_words(const std::shared_ptr<FrameWords>& f, unsigned binding) {
+    if (g_rec_buf == 0) glGenBuffers(1, &g_rec_buf);
+    if (f.get() != g_on_gpu || g_on_gpu_ref.expired()) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, g_rec_buf);
+        const size_t n = std::max<size_t>(f->words.size(), 4);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(n * 4), nullptr, GL_STREAM_DRAW);
+        if (!f->words.empty()) glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(f->words.size() * 4), f->words.data());
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        g_on_gpu = f.get();
+        g_on_gpu_ref = f;
+    }
+    f->sealed = true;
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding, g_rec_buf);
+}
+
+// orig: (none)
+void set_byte_table(int loc) {
+    float t[256];
+    for (int b = 0; b < 256; ++b) t[b] = static_cast<float>(static_cast<uint8_t>(b)) / 255.0f;  // (as gs_draw.cpp's mk: v.r / 255.0f)
+    glUniform1fv(loc, 256, t);
+}
+
+}  // namespace rac3::mrp

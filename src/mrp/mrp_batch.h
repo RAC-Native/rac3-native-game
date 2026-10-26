@@ -1,0 +1,66 @@
+// The MRP's GPU side, shared by its batch drawers (shrubs now; ties, tfrags and mobys next): what a VU1 program's draw
+// start would have kicked, drawn by the GPU inside the GS replica's primitive order (gs_emu.h HostBatch, a Primitive of
+// type 9; gs_draw.h BatchDrawer). A drawer keeps:
+//   - templates: what does not change from one draw to the next (a model's vertices, its kick program read as the GS
+//     would: the triangles' corners), interned by content and uploaded once into one storage buffer (`GpuWords`);
+//   - records: what a draw start changes (an instance's rows, colours, fog), appended per frame into another
+//     (`FrameWords`), uploaded once per frame when the first batch of the frame is drawn;
+//   - a vertex shader that works each vertex out as the VU does (`kVuGlsl`: the arithmetic the ported programs run on the
+//     game's thread, round toward zero with denormals flushed, operands and results clamped), its outputs the replica's
+//     vertex shader's (gs_draw.h batch_program).
+// Host code (`// orig: (none)`).
+#ifndef RAC3_MRP_MRP_BATCH_H
+#define RAC3_MRP_MRP_BATCH_H
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace rac3::mrp {
+
+// GLSL (4.30, after the #version line): the VU's arithmetic as the ports do it on the game's thread (MXCSR round toward
+// zero, flush to zero, denormals are zero: runtime/ee/ps2_fpu.h; the operations of runtime/vu/vu_native.h):
+//   float vu_cop(uint)            an operand (vun::cop: denormals to signed zero, Inf / NaN to the signed largest)
+//   uint  vu_res(float)           a result through the MAC flags (vun::macw's value)
+//   float vu_mul(float, float)    a * b rounded toward zero (flushed), the FMA's exact error deciding the rounding
+//   float vu_add(float, float)    a + b rounded toward zero (flushed), TwoSum's exact error deciding it
+//   float vu_div(uint fs, uint ft)  DIV's Q (vun::vdiv): fs / ft toward zero, the largest on a zero divisor
+//   uint  vu_ftoi4(uint)          FTOI4 (vun::ftoi with 16)
+//   float vu_madd(uint acc, uint a, uint b)  macw(cop(acc) + cop(a) * cop(b)) as bits through vu_res: MADD / MADDA
+extern const char* const kVuGlsl;
+
+// A storage buffer of 32-bit words appended on the CPU, the new ones uploaded before a draw (grown as needed). Offsets
+// are in words.
+class GpuWords {
+public:
+    uint32_t append(const uint32_t* w, size_t n);
+    uint32_t size() const { return static_cast<uint32_t>(words_.size()); }
+    const uint32_t* data() const { return words_.data(); }
+    // the buffer, its words up to date (GL: called while drawing)
+    unsigned buffer();
+
+private:
+    std::vector<uint32_t> words_;
+    unsigned buf_ = 0;
+    size_t cap_ = 0, uploaded_ = 0;
+};
+
+// A frame's records: words the batches of a frame append, uploaded at once when the first of them is drawn (the
+// batches hold it; the next frame's go to a new one).
+struct FrameWords {
+    std::vector<uint32_t> words;
+    bool sealed = false;  // uploaded: no more words go into it
+};
+// The frame's records the batches made now append to (a new one once the last was uploaded).
+std::shared_ptr<FrameWords> frame_words();
+// `f` in the records' buffer (uploaded unless it is the one there), bound to the storage binding `binding`.
+void bind_frame_words(const std::shared_ptr<FrameWords>& f, unsigned binding);
+
+// The byte -> float table the replica's drawing makes its colours with (b / 255.0f, in the drawing's own rounding):
+// set into the uniform array `loc` (256 floats) of the program in use. A vertex shader turns bytes into the very floats.
+void set_byte_table(int loc);
+
+}  // namespace rac3::mrp
+
+#endif
