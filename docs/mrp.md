@@ -131,7 +131,11 @@ The same for every part, at 0 differences before a part is on by default:
   outermost: `RAC3_MRP_TFRAG=0` when checking the ties), so that its following sees every start.
 - **3, the GPU check.** As 1, the GPU's vertices (or the compute shader's words) read back and compared with the CPU's.
 - **4, dual.** Both the batches and the program's kicks are made; the host draws the frame both ways, alone and whole,
-  and compares the pictures (`gs_display.cpp` `dual_draw`).
+  and compares the pictures (`gs_display.cpp` `dual_draw`). (A render target made while drawing was cleared under the
+  drawing's scissor box and colour mask, the rest of it the GPU's memory as it was: made anew for each of the four drawings,
+  the bloom's half-size target, sampled past what the frame draws into it, showed a different garbage band each time - the
+  whole frames' alpha and colour differences of about one frame in 400 in the bloom's targets - and one run in a few showed it
+  across the frame's bottom. `gs_draw.cpp` `clear_whole` clears a new target, and a new depth buffer, whole.)
 - **The pictures.** Frames 2300 / 2500 / 2800 with every part on, against every part off: the same files.
 - `RAC3_WORLD_MRP_CHECK=1` (M0): rac1-native-game's CPU references of tfrag A / B and shrub A / B (`world_mrp.h`) against
   the programs' kicks at every start; `RAC3_MRP_MOBY=2` (M1) the skinning's reference against the game's.

@@ -142,6 +142,22 @@ struct RenderTarget {
     GLuint depth = 0;  // a depth buffer, attached when the host draws its 3D into the target (Viewport::host_3d)
     int depth_w = 0, depth_h = 0;
 };
+// orig: (none) the bound framebuffer's buffers `what` cleared whole (colour 0, depth 1), whatever the drawing's scissor test and
+// masks; those restored
+void clear_whole(GLbitfield what) {
+    GLboolean sc = glIsEnabled(GL_SCISSOR_TEST), cm[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE}, dm = GL_TRUE;
+    glGetBooleanv(GL_COLOR_WRITEMASK, cm);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &dm);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_TRUE);
+    glClearColor(0, 0, 0, 0);
+    glClearDepth(1.0);
+    glClear(what);
+    if (sc) glEnable(GL_SCISSOR_TEST);
+    glColorMask(cm[0], cm[1], cm[2], cm[3]);
+    glDepthMask(dm);
+}
 // the target's depth buffer, its size the target's (attached to its framebuffer; the framebuffer left bound)
 void render_target_depth(RenderTarget& r) {
     if (r.depth == 0) glGenRenderbuffers(1, &r.depth);
@@ -153,6 +169,7 @@ void render_target_depth(RenderTarget& r) {
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, r.depth);
         r.depth_w = r.w;
         r.depth_h = r.h;
+        clear_whole(GL_DEPTH_BUFFER_BIT);  // (a new renderbuffer's contents are undefined, as a new texture's)
     }
 }
 std::map<uint32_t, RenderTarget> g_rt;
@@ -170,8 +187,11 @@ RenderTarget& render_target(uint32_t fbp, int w, int h) {
     glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r.tex, 0);
     if (r.depth != 0) render_target_depth(r);  // (the depth buffer resized with it, the framebuffer stays complete)
-    glClearColor(0, 0, 0, 0);
-    glClear(GL_COLOR_BUFFER_BIT);
+    // orig: (none) cleared whole: made while drawing, the scissor test (the last primitive's box) and the colour mask (an FBMSK) are
+    // the drawing's, and a clear under them left the rest of the new texture as the GPU's memory was (other textures' texels, a
+    // different garbage each time it is made: the bloom's half-size target, sampled past what it is drawn, showed it as a coloured
+    // band across the frame's bottom, one run in a few, and drawn twice by the MRP's dual check, the two pictures differed there)
+    clear_whole(GL_COLOR_BUFFER_BIT);
     return r;
 }
 // A copy of the screen (the window) around the primitives that read the frame they draw into.

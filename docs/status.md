@@ -64,7 +64,9 @@ the boot ELF's loader, which unpacks the game.
     frames run on a thread of their own, the host's thread draws frame N while frame N + 1 updates (one frame of input
     latency); a frame's time is the longer of the two instead of their sum. The pictures, screenshots and RAM dumps are
     those of the frames in a row, byte for byte. Off in the testing modes that draw from the update (`RAC3_GS_DISPLAY`,
-    `RAC3_WORLD_MRP_CHECK`, the MRP's checks); the debug menu open runs the frames in a row.
+    `RAC3_WORLD_MRP_CHECK`, the MRP's checks); the debug menu open runs the frames in a row. A render target the drawing makes is
+    cleared whole (before, under the drawing's scissor box: the rest was the GPU's memory, a garbage band across the frame's bottom
+    in one run of a few, `gs_draw.cpp` `clear_whole`): runs are the same, pipelined or not.
   - the DMA sink on a thread of its own (`src/host/gs_display.h`, on by default, `RAC3_SINK_THREAD=0` on the game's
     thread): the VIF1 / VU1 / GS replica / MRP batches run on the DMA transfers' copies in their order while the game's
     code goes on; the frame is taken there at a mark the game's frame end leaves in the queue. The game's thread waits for
