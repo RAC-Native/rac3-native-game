@@ -597,12 +597,17 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     GLint screen_fbo = 0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &screen_fbo);
     // the frame pages drawn into and then sampled (TEX0's base = FRAME's page * 32): render targets
+    // A page sampled as CT32, CT24 or CT16 / CT16S counts: level 1's cutscenes draw the frame at half size into a CT16 page
+    // (FRAME 0x2040193: 256 x 256 at page 0x193) and sample it as CT16 in the same frame (the distortion's triangles); counting
+    // CT32 only, that page was taken for the screen and the half-size copy showed at the frame's top left. (The target keeps
+    // 8 bits a channel: the GS's 5:5:5:1 of a CT16 page and TEXA's alpha on sampling it are not modelled.)
+    auto frame_format = [](uint32_t psm) { return psm == 0x00 || psm == 0x01 || psm == 0x02 || psm == 0x0a; };
     std::set<uint32_t> sampled;
     for (const Primitive& p : prims) {
-        if (field(p.st.prim, 4, 1) != 0 && field(p.st.tex0, 20, 6) == 0) sampled.insert(field(p.st.tex0, 0, 14));
+        if (field(p.st.prim, 4, 1) != 0 && frame_format(field(p.st.tex0, 20, 6))) sampled.insert(field(p.st.tex0, 0, 14));
         if (p.type == 9 && p.batch)  // (a batch: its groups' textures, as its triangles' would be)
             for (const HostBatch::Group& g : p.batch->groups)
-                if (field(g.st.prim, 4, 1) != 0 && field(g.st.tex0, 20, 6) == 0) sampled.insert(field(g.st.tex0, 0, 14));
+                if (field(g.st.prim, 4, 1) != 0 && frame_format(field(g.st.tex0, 20, 6))) sampled.insert(field(g.st.tex0, 0, 14));
     }
     int cur_rt = -1;  // the target bound: -1 the screen (-2: not known, set again)
     std::vector<V> verts;
