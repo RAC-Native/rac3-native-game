@@ -454,6 +454,7 @@ void gs_display_frame(int win_w, int win_h) {
     vp.h = vh;
     vp.screen_fbp = static_cast<int>(d.fbp);
     vp.screen_psm = static_cast<int>(d.psm);
+    vp.screen_fbw = static_cast<int>(d.fbw);
     vp.screen_picture = picture;
     int mw = 0, mh = 0;
     if (const std::vector<uint8_t>* movie = movie_hw_shown(mw, mh)) {  // a movie playing: its picture (libmovie.h)
@@ -496,6 +497,7 @@ gs::Viewport frame_viewport(const Display& d, int win_w, int win_h) {
     vp.h = vh;
     vp.screen_fbp = static_cast<int>(d.fbp);
     vp.screen_psm = static_cast<int>(d.psm);
+    vp.screen_fbw = static_cast<int>(d.fbw);
     vp.screen_picture = picture;
     return vp;
 }
@@ -592,6 +594,7 @@ void gs_display_wait(DisplayFrame& f) {
 void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     Display d;
     d.fbp = f.fbp;
+    d.fbw = f.fbw;
     d.psm = f.psm;
     d.w = f.w;
     d.h = f.h;
