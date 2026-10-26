@@ -118,6 +118,10 @@ set(RAC3_HOST_SOURCES
     src/host/gs_display.cpp
     src/host/host_input.cpp
     src/host/host_pad.cpp
+    # src/mrp/ : the Modern Rendering Pipeline's host code (decision 10; for now the world's CPU reference and its
+    # in-game check, RAC3_WORLD_MRP_CHECK=1). Outside src/game/ (no original function; its headers are not the generators')
+    src/mrp/world_mrp.cpp
+    src/mrp/mrp_world_check.cpp
 )
 if(WIN32)
     list(APPEND RAC3_HOST_SOURCES src/platform/win32/rac3-native.rc)
