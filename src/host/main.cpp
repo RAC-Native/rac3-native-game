@@ -13,7 +13,11 @@
 //   RAC3_PAD_SCRIPT=<frame>:<buttons>,..  presses port 0's buttons from those frames on (src/game/lib/libpad.h)
 //   RAC3_WORLD_MRP_CHECK=1  the world's CPU reference checked at every tfrag / shrub start (src/mrp/mrp_world_check.h)
 //   RAC3_MRP_MOBY=2  the moby skinning's CPU reference checked at every skinning record (src/mrp/moby_mrp.h)
+//   RAC3_AUDIO_WAV=<file>  the sound (each vsync's mix of the game's IOP) written to a WAV file, 48 kHz stereo
+//   RAC3_SND_TRACE=1  the sound driver's commands and banks printed
+// The player's: RAC3_NO_AUDIO=1 no sound device (src/host/audio_out.h)
 #include <game/loader/loader.h>
+#include <host/audio_out.h>
 #include <host/gs_display.h>
 #include <host/host_pad.h>
 #include <game/lib/libmc.h>
@@ -63,7 +67,7 @@ namespace {
 bool g_debug_tools = false;    // the debug tools asked for
 bool g_test_switches = false;  // the RAC3_* testing variables honoured (headless, or the debug tools)
 constexpr const char* PLAYER_ENV[] = {
-    "RAC3_DEBUG_TOOLS", "RAC3_HEADLESS", "RAC3_ISO", "RAC3_WINDOW", "RAC3_FULLSCREEN", "RAC3_VSYNC",
+    "RAC3_DEBUG_TOOLS", "RAC3_HEADLESS", "RAC3_ISO", "RAC3_WINDOW", "RAC3_FULLSCREEN", "RAC3_VSYNC", "RAC3_NO_AUDIO",
 };
 
 // orig: (host) the gate, from the ELF's .init_array before the static initialisers (glibc passes argc / argv; on Windows
@@ -142,6 +146,8 @@ int main(int /*argc*/, char** /*argv*/) {
     // a headless run's in memory only, empty (deterministic), unless RAC3_MEMCARD_DIR names one
     if (const char* md = std::getenv("RAC3_MEMCARD_DIR"); md != nullptr || !headless) mc_card_insert(mc_default_card_dir());
     else mc_card_insert("");
+    // the sound: the device (not headless) and the WAV dump (RAC3_AUDIO_WAV), before the game's first sound command
+    host::audio_out_start(headless);
 
     if (!glfwInit()) { std::fprintf(stderr, "rac3-native: GLFW init failed\n"); return 1; }
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
@@ -195,7 +201,10 @@ int main(int /*argc*/, char** /*argv*/) {
 #endif
         const double t0 = glfwGetTime();
         // a game frame: the game's coroutine runs until its next vsync wait (or its end)
+        host::audio_out_hold(game_frames == 0);  // (the debug menu's pause: the IOP's mirror waits too)
+        host::audio_out_step(true);  // (the IOP's mirror plays alone only while the game's thread is stuck in a frame)
         for (int k = 0; k < game_frames && !game_returned; ++k) game_returned = ee_thread_run(game_entry);
+        host::audio_out_step(false);
         const double update_ms = (glfwGetTime() - t0) * 1000.0;
         int fb_w = 0, fb_h = 0;
         glfwGetFramebufferSize(window, &fb_w, &fb_h);
@@ -251,6 +260,7 @@ int main(int /*argc*/, char** /*argv*/) {
     devtools::sample_prof_stop();
     devtools::dev_menu_shutdown();
 #endif
+    host::audio_out_stop();
     movie_hw_close();  // (a movie still playing: its file's loader stopped)
     glfwDestroyWindow(window);
     glfwTerminate();

@@ -1,0 +1,174 @@
+# Audio
+
+The game's sound runs through Sony's 989snd sound system: a client library on the EE (`989snd.c`, linked in the game)
+that sends commands, and a driver on the IOP (the module `989snd_Library`) that mixes the voices on the SPU2. The
+port runs the game's client code as it is (generated), runs the IOP side with OpenGOAL's reimplementation of the
+989snd driver, as rac1-native-game adapted it, and plays the result with miniaudio. The design is rac1-native-game's
+([its Audio page](https://github.com/RAC-Native/rac1-native-game/blob/main/docs/audio.md)); this page says what is
+the same and what RAC3's driver changes.
+
+```mermaid
+flowchart LR
+    subgraph GT["Game thread"]
+        G["Game code: sounds, music,<br/>dialogue (generated)"] --> C["989snd EE client<br/>0x13c578 (batches, fn 0x4d)"]
+        C -->|"SIF RPC 0x123456 / 0x123457"| IOP["The game's IOP<br/>runtime/iop/snd989_iop.cpp<br/>800 samples per vsync"]
+        IOP -->|"replies, state"| C
+        IOP --> WAV["RAC3_AUDIO_WAV"]
+    end
+    IOP -->|"record: commands, banks, vsyncs"| MIR
+    subgraph AT["Audio threads"]
+        MIR["The mirror<br/>(a second 989snd player)"] --> Q["Queue"] --> DEV["miniaudio device<br/>src/host/audio_out.cpp"]
+    end
+```
+
+## The pieces
+
+- `third_party/989snd/`: OpenGOAL's 989snd (ISC), rac1-native-game's copy with its changes (the SPU2's reverb, the
+  cores, the volume ramps, the ADPCM fixes), and RAC3's driver's differences (below). Its README lists every change.
+- `runtime/iop/snd989_iop.{h,cpp}`: the command server 0x123456 and the bank loader 0x123457, on the driver; the
+  game's IOP and the host's mirror (decision 13).
+- `runtime/iop/snd989_stream.{h,cpp}`: the VAG streams (music, dialogue) read from the disc into an SPU double buffer
+  played by the synth's voices, and the game's own disc reads through the driver (command 0x38).
+- `runtime/iop/iop_modules.cpp`: registers the servers; `iop_advance` (the EE lets time pass) finishes the driver's
+  disc reads, `iop_vsync` (each vsync of the game, `src/game/lib/libhw.cpp`) renders the driver's 1/60 s.
+- `src/host/audio_out.{h,cpp}`: the device and the WAV file.
+
+## The commands
+
+The command ids are the IRX's table (107 handlers at 0x1d044 of RAC3's `989snd_Library`, the module at 0x102fd00 of
+the package the boot unpacks); those rac1's driver has carry the same ids. What the game sends, in the front end and in
+level 1 (`RAC3_SND_TRACE=1` prints them, with the vsync):
+
+| id | what | where |
+|---|---|---|
+| 0x00 | the driver's start: the EE's status block 0x1d4980 (+0 busy, +0x10 the error) | boot |
+| 0x0b | playback mode (stereo) | boot |
+| 0x64 | core 1's MMIX bits 0..1: core 0's output into core 1's reverb (new: the IRX's 0x5bc -> 0xd278) | boot, (1) |
+| 0x4e | a group's voice range: groups 1, 2, 4, 5, 6 on voices 24..47 (core 1) | boot |
+| 0x60 | a ducker (new: 0x17d8 -> 0x1bd48), see below | boot, (0, 6, 0x3b, 0x6666, 0x8000, 0x8000) |
+| 0x2a | the streams: 7 of 0xa000 bytes; its answer non-zero is the EE's flag 0x1d4dac (the reads go through the driver) | boot |
+| 0x38 | a disc read for the EE {sector, sectors, address}, done in the IOP's time (decision 15) | boot, front end, level loads |
+| 0x09 | a group's master volume (fades: every frame while one runs) | everywhere |
+| 0x50 / 0x51 | reverb (off: type 0) / pan mode | front end, level |
+| 0x11 / 0x21 / 0x19 / 0x15 / 0x18 | play / set / still playing / stop / stop all | front end, level |
+| 0x06 / 0x08 | unload a bank / resolve cross references | level load |
+| 0x2c / 0x2d / 0x2e / 0x34 / 0x36 / 0x4f / 0x30..0x32 | the streams: play (stereo pairs: two sectors), pause, continue, stop all, the reader idle, started, time | level |
+
+Nothing the game sent in this run is left unhandled.
+
+### What RAC3's driver changes
+
+- **The group volume.** The IRX's 0x1b82c (`AdjustVolToGroup`) squares the group's master volume and its duck, not
+  the voice's volume: modifier = (master² / 0x400) × duck'  >> 16 (duck' = duck² >> 16), the voice volume × modifier
+  / 0x400. OpenGOAL's (Jak's version) multiplies by master × duck, then squares the result. The streams' voices go
+  through the same function (0x16e90).
+- **The duckers** (command 0x60, ticked by 0x1bad8 every 4th tick of the driver's loop 0xffe8): four of them, each
+  {source group, target group mask, level, attack, release}. While a voice of the source group sounds, the ducker
+  moves down to its level by the attack step (else back up to 1.0 by the release step); each target group's duck is the
+  lowest of the duckers on it, and the voices of a group whose duck moved get their volume again (0x1b8e0). The game
+  sets one: group 6 ducks groups 0, 1, 3, 4, 5 to 0x6666 (0.4, squared: 0.16). Group 6 is the level's announcer
+  stream (in level 1, "Greetings, client ... welcome back to the Solana Galaxy"). The voices counted are the sounds' and
+  the streams' (a stream's voice is owned by its stream record in the IRX, 0x16e4c).
+- **0x64**: core 0's output into core 1's reverb on its own (rac1 set it with the mixer mode, 0x0d, which RAC3 does
+  not send).
+- **LFOs**: a sound of level 1's bank has an LFO whose phase overflowed OpenGOAL's signed sum (a negative index into
+  the sine table, an exception); the phase is kept as an unsigned 27-bit value.
+
+## The banks
+
+989snd banks (SBlk sound blocks, SPU2 ADPCM samples), loaded by the loader 0x123457:
+
+- **0x57, from EE memory**: the front end's bank (180 552 bytes at 0xe73000, read by the driver's 0x38 with the front
+  end's data), and the level's four small banks (35..49 KB at 0x7ec640.., from the level's data in EE memory).
+- **3, from the disc** {sector, byte offset}: level 1's main bank, 1 610 916 bytes at sector 0x11bc44.
+- **0x59, from IOP memory** (put there by SIF DMA), as rac2-native-game has it: not sent in level 1.
+
+A bank is copied into the driver (the game's IOP and, recorded, the mirror); command 0x06 unloads it.
+
+## The streams
+
+The music and the dialogue are VAG files on the disc ("VAGp" header, big-endian size and rate), played through a
+0xa000-byte SPU buffer per stream (two halves refilled as the voice leaves them). A stream with two sectors (0x2c's
+second word) is a stereo pair: the left channel's VAG and the right channel's, on two voices (rac2-native-game found
+it). In level 1: the music's 4.8 s intro (0xbc2d5 / 0xbc311, started paused, continued after the arrival dialogue), its
+118 s main part queued after it (0xbc34d / 0xbc8fa), the dialogue in group 2 (0xae8fb) and the announcer in group 6
+(0xb0ab3), all 44.1 or 22.05 kHz.
+
+The time a stream reports (0x30 played, 0x32 left, in 1/1024 s) is the ADPCM bytes its voice has left behind since the
+part's first block. 0x4f (started) answers 1 from the vsync after the play, as the first model had it.
+
+## The game's disc reads (0x38)
+
+In RAC3 the game's own reads go through the driver (0x2a's answer sets the EE's flag 0x1d4dac). A read is queued and
+done when the IOP's time moves on (decision 15: the EE's delay loops, DelayThread, the vsyncs, the time points); then
+the status block's busy word is cleared and its error word written. Never inside the call that asked for it.
+
+## Timing and the mirror
+
+Everything the game reads back from the sound depends only on the game's own time: the game's IOP advances 800
+samples (1/60 s at 48 kHz) at each vsync of the game (`iop_vsync`, from 0x12c908's port), on the game's thread.
+
+What is heard is the **mirror** (decision 13, as in rac1-native-game): the game's IOP records every command with its
+reply, every bank and every vsync; a second 989snd on the host's IOP thread replays them, and its output goes to the
+device. When the game's thread stalls (a frame that lasts more than 20 ms, or no vsync for longer than the host's
+usual gaps) and the queue runs low, the mirror renders alone, so the music and the sounds already playing go on, as
+on a PS2 whose IOP is a processor of its own. `RAC3_IOP_MIRROR=0` plays the game's IOP's own output instead;
+`RAC3_IOP_VERIFY=1` compares the two every vsync.
+
+**The device** (`audio_out_start`): miniaudio's default device, 48 kHz stereo s16, three periods of 10 ms. The queue
+between the threads keeps a target fill of 50 ms (raised when it runs dry), reads at 1 ± 0.5 % of the device's rate to
+absorb the drift, ramps out and in over 2.5 ms when it runs dry, and skips the excess when far too much is queued (a
+display faster than 60 Hz runs the game's frames faster than real time; the excess is dropped). `RAC3_NO_AUDIO=1`
+opens no device. A headless run opens none (`RAC3_AUDIO_DEVICE=null`: miniaudio's null device, nothing heard, the
+mirror and the queue running as a player's would).
+
+**The WAV dump**: `RAC3_AUDIO_WAV=<file>` writes each vsync's mix of the game's IOP (the movie's sound included),
+48 kHz stereo s16, in a headless run too. The header is rewritten every 2 s, so a run cut short leaves a valid file.
+
+## Movies
+
+The movies' sound is the movie player's stand-in's (`runtime/ipu/movie_hw.cpp`, the PSS's SPU2 ADPCM track decoded
+to 48 kHz): each vsync takes 800 frames of it and adds them to the mix, at the volume the driver gives a stream voice of
+volume 127 in group 5 (rac1's IRX sets the movie's voices so; *hypothesis* for RAC3, whose movie player is host code
+here and sends no sound command), times the stream voices' envelope (their ADSR holds at half the attack's level after
+its first decay step, in the synth as on the SPU2: measured, a voice at volume 0x3fff gives 0.5). Group 5's master
+volume is 0x320 in RAC3. (rac1-native-game's movie gain leaves the envelope out: its movies come out 6 dB louder than the
+driver would make them.)
+
+## Checked
+
+A headless reference run (`RAC3_PAD_SCRIPT` of `scratch/pads2.txt`, 2800 frames) with `RAC3_AUDIO_WAV`:
+
+| when (vsync) | what is heard | RMS (L / R) per second, peak |
+|---|---|---|
+| 0..360 | the splash: silence | 0 |
+| 360..900 | the opening movies' sound | 330..2 400, peak 7 100 |
+| 900..1500 | the front end: the menu's sounds only (bank 0, sounds 2 and 3), no music (see below) | 0..530, peak 5 700 |
+| 1500..1900 | NEW GAME: the opening movie's sound | 170..2 700, peak 9 400 |
+| 1900..2190 | the new game's cinematics, level 1's start | 1 200..4 600, peak 16 800 |
+| 2192 | the dialogue (group 2): found in the mix at vsync 2192.0, correlation 0.988 with its VAG decoded on its own | |
+| 2362 | the level's music, its intro (a stereo pair): found at vsync 2362, correlation 0.66 under the other sounds | |
+| 2482 | the announcer (group 6): found at vsync 2482, correlation 0.76; the ducker takes groups 0, 1, 3, 4, 5 down over vsyncs 2483..2498 and back up over 2776..2790, after the line | |
+| 2450..2800 | the fight: the blasters, the enemies, the music (ducked under the announcer) | 2 400..3 000, peak 12 700 |
+
+The sound is deterministic: two runs of builds that differed only in the movies' gain give the same samples outside
+the movies. Without the streams counted by the ducker the fight was twice as loud (peak 26 600) while the
+announcer spoke.
+
+No sample reaches full scale (0 % at ±32767). The screenshots at 2500 and 2800 are level 1's gameplay, as before.
+
+## Open
+
+- **The front end's music.** Between the logos and NEW GAME the front end plays no stream and no music sound: the
+  game's music manager (0x3a21f0, called each frame by `boot_main` at 0x381a74; its state at 0x1ccfd0) has no track
+  asked for (+0x24 = -1, +0x44 = 0 at frame 1250). Either the menu is silent in this flow, or what asks for its track
+  is not reached yet; to compare with PCSX2.
+- **The movie's group** (above) and the time a stream reports while a queued part has started filling the buffer
+  (the next part's time is reported early by up to half a buffer).
+- **The duckers' speed**: they move every 4th tick of the IRX's loop, taken here as the handlers' 240 Hz tick (60 Hz);
+  the attack and release of 0x8000 then take 15 ticks, a quarter of a second. Whether the IRX's loop ticks at 240 Hz is
+  not checked.
+- **The mirror's equality**: with `RAC3_AUDIO_DEVICE=null RAC3_IOP_VERIFY=1` the mirror matched the game's IOP on 2798
+  of the 2800 vsyncs; the two others are in the opening movie (the first at vsync 637). *Hypothesis*: the movie's
+  samples scaled in floats on the game's thread (the EE's rounding, decision 11) and on the IOP thread (the host's).
+- **The oracle**: `iop_state_save` keeps the driver's reads in flight, not the 989snd players' voices and banks.

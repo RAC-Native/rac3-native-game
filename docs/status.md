@@ -21,8 +21,11 @@ the boot ELF's loader, which unpacks the game.
     by `load_overlay` 0x13aff8, its functions apart from the boot module's in the dispatcher (overlay 1). It loads and
     runs its frame loop; its 3D reaches the GS replica through the VU1 programs ported (decision 5,
     `src/game/vu/vu_programs.h`: the level, Ratchet and the fight drawn whole; the reference for the MRP, decision 4,
-    which is to draw it). The pause menu is black. No sound is heard yet (the driver's streams are kept on the host,
-    silent).
+    which is to draw it). The pause menu is black.
+  - the sound ([`docs/audio.md`](audio.md)): the IOP's 989snd driver on OpenGOAL's reimplementation (rac1-native-game's,
+    with what RAC3's driver adds: its group volume, the duckers), the banks (the front end's, level 1's), the music and
+    dialogue streams (stereo pairs), the movies' sound; heard through miniaudio, or written to a WAV file
+    (`RAC3_AUDIO_WAV`). The front end plays no music in the reference run (open).
   - the VU1 programs of the 3D (tfrag, tie, shrub, mobys, particles) are generated from the core's MPG data
     (`tools/codegen/gen_world_vu.py`, rac1-native-game's vu2cpp): tfrag A and B and shrub B are Ratchet & Clank 1's,
     word for word; shrub A and the mobys' differ by a few instructions; the ties' are RAC3's own. `RAC3_VU_SELFCHECK=1`
@@ -61,5 +64,6 @@ Qwark vidcomics and the rest come after.
 RAC3_PAD_SCRIPT="900:start,906:-,1100:down,1106:-,1200:cross,1206:-,1300:triangle,1306:-,1500:cross,1506:-,1600:start,1606:-,1700:start,1706:-,1800:start,1806:-,1900:start,1906:-,2000:start,2006:-,2100:start,2106:-" RAC3_HEADLESS=1 RAC3_FRAMES=3000 RAC3_SHOTS=300,1199,2500 ./build/rac3-native
 ```
 
+With `RAC3_AUDIO_WAV=<file>` it also writes the sound ([Audio](audio.md#checked) has what it should hold).
 It must not crash; frame 300 is the splash text, 1199 the main menu with NEW GAME selected, 2500 level 1 (NEW GAME,
 "No" to the save file, "Continue anyway", START through the cinematics). The oracle: `build/tests/ovl_oracle` (all batches) must print `PASS`.
