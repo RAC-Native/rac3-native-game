@@ -181,7 +181,7 @@ struct TexEntry {
     GLuint id = 0;
     uint64_t gen = ~0ull;
 };
-std::map<std::pair<uint64_t, uint64_t>, TexEntry> g_tex;
+std::unordered_map<std::pair<uint64_t, uint64_t>, TexEntry, TexKeyHash> g_tex;
 
 GLuint compile(GLenum type, const char* src) {
     GLuint s = glCreateShader(type);
@@ -339,9 +339,25 @@ void rt_snapshot(bool restore) {
 
 uint32_t field(uint64_t v, int lo, int n) { return static_cast<uint32_t>((v >> lo) & ((1ull << n) - 1)); }
 
+namespace {
+uint64_t g_draw_calls = 0;  // (testing, RAC3_TEX_HASH=<file>: each upload's texels hashed, with the draw() it was made in)
+uint64_t g_stat_gl_up = 0, g_stat_gl_px = 0;  // RAC3_FRAME_PROF: the texture uploads to the GL
+// orig: (none)
+// (host) g_tex's entry for a key; the last one remembered (texture_stale then texture_for look the same key up; the entries
+// do not move)
+TexEntry& tex_entry(uint64_t key0, uint64_t texa) {
+    static std::pair<uint64_t, uint64_t> s_key{~0ull, ~0ull};
+    static TexEntry* s_entry = nullptr;
+    if (s_entry == nullptr || s_key.first != key0 || s_key.second != texa) {
+        s_key = {key0, texa};
+        s_entry = &g_tex[s_key];
+    }
+    return *s_entry;
+}
+}  // namespace
 uint32_t texture_for(const Gs& gs, uint64_t tex0, uint64_t texa, const TexImage* img) {
     const uint64_t key0 = tex0 & 0x1fffffffffffffffull;  // CLD not part of the image
-    TexEntry& e = g_tex[{key0, texa}];
+    TexEntry& e = tex_entry(key0, texa);
     // the image the primitive sampled (its id), or the memory as it is now (its generation)
     const uint64_t ver = img != nullptr ? img->id : gs.generation() | (1ull << 63);
     if (e.id != 0 && e.gen == ver) return e.id;
@@ -355,6 +371,15 @@ uint32_t texture_for(const Gs& gs, uint64_t tex0, uint64_t texa, const TexImage*
     if (e.id == 0) glGenTextures(1, &e.id);
     glBindTexture(GL_TEXTURE_2D, e.id);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, img != nullptr ? img->px.data() : px.data());
+    ++g_stat_gl_up;
+    static FILE* s_hash = [] { const char* f = std::getenv("RAC3_TEX_HASH"); return f != nullptr ? std::fopen(f, "w") : nullptr; }();
+    if (s_hash != nullptr) {  // testing: a hash of each upload's texels, with the draw() it was made in
+        const uint32_t* q = img != nullptr ? img->px.data() : px.data();
+        uint64_t h = 1469598103934665603ull;
+        for (size_t i = 0; i < static_cast<size_t>(tw) * th; ++i) h = (h ^ q[i]) * 1099511628211ull;
+        std::fprintf(s_hash, "%llu %016llx %016llx %d %d %016llx\n", static_cast<unsigned long long>(g_draw_calls), static_cast<unsigned long long>(key0), static_cast<unsigned long long>(texa), tw, th, static_cast<unsigned long long>(h));
+    }
+    g_stat_gl_px += static_cast<uint64_t>(tw) * th;
     e.gen = ver;
     return e.id;
 }
@@ -365,7 +390,7 @@ double g_stat_draw_ms = 0;  // RAC3_FRAME_PROF: the draw's primitives and GL dra
 // true when texture_for() would upload (so it changes the texture the GL has under its id)
 bool texture_stale(const Gs& gs, uint64_t tex0, uint64_t texa, const TexImage* img) {
     const uint64_t key0 = tex0 & 0x1fffffffffffffffull;
-    const TexEntry& e = g_tex[{key0, texa}];
+    const TexEntry& e = tex_entry(key0, texa);
     const uint64_t ver = img != nullptr ? img->id : gs.generation() | (1ull << 63);
     return !(e.id != 0 && e.gen == ver);
 }
@@ -1348,10 +1373,19 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
     }
     close_batch();
     if (cur_prog != g_prog) glUseProgram(g_prog);
+    ++g_draw_calls;
     static const bool s_stats = std::getenv("RAC3_FRAME_PROF") != nullptr;
     if (s_stats) {
         g_stat_prims += gs.primitives().size();
+        static Gs::TexStats ts;
+        {
+            const Gs::TexStats t = gs.take_tex_stats();
+            ts.lookups += t.lookups, ts.decodes += t.decodes, ts.texels += t.texels, ts.upload_px += t.upload_px;
+        }
         if (++g_stat_calls == 120) {
+            std::printf("[prof] gs textures per frame: %.0f lookups, %.1f decodes, %.0f texels decoded, %.0f pixels uploaded, %.1f GL uploads (%.0f texels)\n", ts.lookups / 120.0, ts.decodes / 120.0, ts.texels / 120.0, ts.upload_px / 120.0, g_stat_gl_up / 120.0, g_stat_gl_px / 120.0);
+            ts = Gs::TexStats{};
+            g_stat_gl_up = g_stat_gl_px = 0;
             std::printf("[prof] gs_draw per frame: %.0f primitives, %.0f draws, %.1f batch segments (%.1f not drawn), %.1f stale textures, whole draw() %.2f ms cpu\n", static_cast<double>(g_stat_prims) / 120.0, static_cast<double>(g_stat_draws) / 120.0, static_cast<double>(g_stat_segs) / 120.0, static_cast<double>(g_stat_seg_skip) / 120.0, static_cast<double>(g_stat_stale) / 120.0, g_stat_draw_ms / 120.0);
             g_stat_segs = g_stat_seg_skip = 0;
             g_stat_stale = 0; g_stat_draw_ms = 0;

@@ -136,12 +136,111 @@ uint32_t Gs::addr4(uint32_t bp, uint32_t bw, uint32_t x, uint32_t y) {
     return (bp * 512 + page * 16384 + block * 512 + pix) & (VRAM * 2 - 1);
 }
 
+namespace {
+// orig: (none)
+// (host) the addresses' offsets inside a page (bytes; PSMT4: half bytes), per format, as addr32 / 16 / 8 / 4 give them for
+// page 0: a whole texture decoded, or an upload written, adds them to its pages' bases a row at a time
+struct PageTables {
+    uint32_t ct32[32 * 64];
+    uint32_t ct16[64 * 64], ct16s[64 * 64];
+    uint32_t t8[64 * 128];
+    uint32_t t4[128 * 128];
+};
+const PageTables& page_tables() {
+    static const PageTables* t = [] {
+        auto* p = new PageTables;
+        for (uint32_t y = 0; y < 32; ++y)
+            for (uint32_t x = 0; x < 64; ++x) p->ct32[y * 64 + x] = Gs::addr32(0, 1, x, y);
+        for (uint32_t y = 0; y < 64; ++y)
+            for (uint32_t x = 0; x < 64; ++x) {
+                p->ct16[y * 64 + x] = Gs::addr16(0, 1, x, y, false);
+                p->ct16s[y * 64 + x] = Gs::addr16(0, 1, x, y, true);
+            }
+        for (uint32_t y = 0; y < 64; ++y)
+            for (uint32_t x = 0; x < 128; ++x) p->t8[y * 128 + x] = Gs::addr8(0, 1, x, y);
+        for (uint32_t y = 0; y < 128; ++y)
+            for (uint32_t x = 0; x < 128; ++x) p->t4[y * 128 + x] = Gs::addr4(0, 1, x, y);
+        return p;
+    }();
+    return *t;
+}
+// orig: (none)
+// (host) a CT16 / CT16S colour as texel() makes it: RGBA, the alpha from TEXA
+inline uint32_t c16_rgba(uint32_t v, uint32_t ta0, uint32_t ta1, uint32_t aem) {
+    const uint32_t r = (v & 0x1f) << 3, g = ((v >> 5) & 0x1f) << 3, b = ((v >> 10) & 0x1f) << 3;
+    uint32_t a = (v & 0x8000) ? ta1 : ta0;
+    if (aem && (v & 0x7fff) == 0 && !(v & 0x8000)) a = 0;
+    return r | (g << 8) | (b << 16) | (a << 24);
+}
+// orig: (none)
+// (host) `count` pixels of an upload in format PSM (CT32, CT16 / CT16S, T8, T4) from the transfer's position (xx, xy) of its
+// w x h area at (sx, sy): write_pixel's result for each, a row's run at a time; the bytes that changed widen [lo, hi)
+template <uint32_t PSM>
+void upload_rows(uint8_t* m, uint32_t dbp, uint32_t dbw, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, const uint8_t* p, uint32_t count,
+                 uint32_t& xx, uint32_t& xy, uint32_t& lo, uint32_t& hi, uint64_t& npx) {
+    const PageTables& t = page_tables();
+    const uint32_t ppr = PSM == T8 || PSM == T4 ? std::max(1u, dbw / 2) : std::max(1u, dbw);
+    uint32_t i = 0;
+    while (i < count && xy < h) {
+        const uint32_t run = std::min(count - i, w - xx);
+        const uint32_t y = (sy + xy) % 2048;
+        const uint32_t* row;
+        uint32_t base;
+        if (PSM == CT32) row = &t.ct32[(y & 31) << 6], base = dbp * 256 + (y >> 5) * ppr * 8192;
+        else if (PSM == CT16) row = &t.ct16[(y & 63) << 6], base = dbp * 256 + (y >> 6) * ppr * 8192;
+        else if (PSM == CT16S) row = &t.ct16s[(y & 63) << 6], base = dbp * 256 + (y >> 6) * ppr * 8192;
+        else if (PSM == T8) row = &t.t8[(y & 63) << 7], base = dbp * 256 + (y >> 6) * ppr * 8192;
+        else row = &t.t4[(y & 127) << 7], base = dbp * 512 + (y >> 7) * ppr * 16384;
+        for (uint32_t k = 0; k < run; ++k, ++i) {
+            const uint32_t x = (sx + xx + k) % 2048;
+            if (PSM == CT32) {
+                const uint32_t a = (base + (x >> 6) * 8192 + row[x & 63]) & (VRAM - 1);
+                const uint32_t v = r32(p + i * 4);
+                if (r32(m + a) != v) {
+                    std::memcpy(m + a, &v, 4);
+                    lo = std::min(lo, a), hi = std::max(hi, a + 4);
+                }
+            } else if (PSM == CT16 || PSM == CT16S) {
+                const uint32_t a = (base + (x >> 6) * 8192 + row[x & 63]) & (VRAM - 1);
+                if (m[a] != p[i * 2] || m[a + 1] != p[i * 2 + 1]) {
+                    m[a] = p[i * 2];
+                    m[a + 1] = p[i * 2 + 1];
+                    lo = std::min(lo, a), hi = std::max(hi, a + 2);
+                }
+            } else if (PSM == T8) {
+                const uint32_t a = (base + (x >> 7) * 8192 + row[x & 127]) & (VRAM - 1);
+                if (m[a] != p[i]) {
+                    m[a] = p[i];
+                    lo = std::min(lo, a), hi = std::max(hi, a + 1);
+                }
+            } else {
+                const uint32_t a = (base + (x >> 7) * 16384 + row[x & 127]) & (VRAM * 2 - 1);
+                const uint32_t v = (p[i >> 1] >> ((i & 1) * 4)) & 0xf;
+                uint8_t& b = m[a >> 1];
+                const uint8_t nb = (a & 1) ? static_cast<uint8_t>((b & 0x0f) | (v << 4)) : static_cast<uint8_t>((b & 0xf0) | v);
+                if (nb != b) {
+                    b = nb;
+                    lo = std::min(lo, a >> 1), hi = std::max(hi, (a >> 1) + 1);
+                }
+            }
+        }
+        npx += run;
+        xx += run;
+        if (xx == w) {
+            xx = 0;
+            ++xy;
+        }
+    }
+}
+}  // namespace
+
 uint32_t Gs::read_pixel(uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y) const {
-    // (the bytes read, for the texture decodes' validity: whole words at most)
+    // (the bytes read, for the texture decodes' validity: whole words at most, inside a block)
     auto note = [this](uint32_t a, uint32_t n) {
         if (rd_track_) {
             rd_lo_[rd_slot_] = std::min(rd_lo_[rd_slot_], a);
             rd_hi_[rd_slot_] = std::max(rd_hi_[rd_slot_], a + n);
+            rd_blocks_[a >> 14] |= 1ull << ((a >> 8) & 63);
         }
     };
     switch (psm) {
@@ -295,14 +394,7 @@ void Gs::write_pixel_raw(uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uin
 
 uint32_t Gs::texel(uint64_t tex0, uint64_t texa, int x, int y) const {
     const uint32_t tbp = bits(tex0, 0, 14), tbw = bits(tex0, 14, 6), psm = bits(tex0, 20, 6);
-    const uint32_t cbp = bits(tex0, 37, 14), cpsm = bits(tex0, 51, 4), csa = bits(tex0, 56, 5);
     const uint32_t ta0 = bits(texa, 0, 8), aem = bits(texa, 15, 1), ta1 = bits(texa, 32, 8);
-    auto c16 = [&](uint32_t v) {
-        const uint32_t r = (v & 0x1f) << 3, g = ((v >> 5) & 0x1f) << 3, b = ((v >> 10) & 0x1f) << 3;
-        uint32_t a = (v & 0x8000) ? ta1 : ta0;
-        if (aem && (v & 0x7fff) == 0 && !(v & 0x8000)) a = 0;
-        return r | (g << 8) | (b << 16) | (a << 24);
-    };
     const uint32_t raw = read_pixel(psm, tbp, tbw, static_cast<uint32_t>(x), static_cast<uint32_t>(y));
     switch (psm) {
     case CT32: return raw;
@@ -311,10 +403,17 @@ uint32_t Gs::texel(uint64_t tex0, uint64_t texa, int x, int y) const {
         return raw | (a << 24);
     }
     case CT16:
-    case CT16S: return c16(raw);
+    case CT16S: return c16_rgba(raw, ta0, ta1, aem);
     default: break;
     }
-    // indexed: the CLUT (CSM1) from cbp
+    return clut_entry(tex0, texa, raw);
+}
+
+// an indexed texel's colour: its index `raw` looked up in the CLUT (CSM1) from cbp
+uint32_t Gs::clut_entry(uint64_t tex0, uint64_t texa, uint32_t raw) const {
+    const uint32_t psm = bits(tex0, 20, 6);
+    const uint32_t cbp = bits(tex0, 37, 14), cpsm = bits(tex0, 51, 4), csa = bits(tex0, 56, 5);
+    const uint32_t ta0 = bits(texa, 0, 8), aem = bits(texa, 15, 1), ta1 = bits(texa, 32, 8);
     const bool eight = psm == T8 || psm == T8H;
     uint32_t cx, cy;
     if (eight) {
@@ -327,18 +426,230 @@ uint32_t Gs::texel(uint64_t tex0, uint64_t texa, int x, int y) const {
         (void)csa;
     }
     rd_slot_ = 1;  // (the CLUT's bytes are a range of their own)
-    const uint32_t entry = cpsm == CT32 ? read_pixel(CT32, cbp, 1, cx, cy) : c16(read_pixel(cpsm == CT16S ? CT16S : CT16, cbp, 1, cx, cy));
+    const uint32_t entry = cpsm == CT32 ? read_pixel(CT32, cbp, 1, cx, cy) : c16_rgba(read_pixel(cpsm == CT16S ? CT16S : CT16, cbp, 1, cx, cy), ta0, ta1, aem);
     rd_slot_ = 0;
     return entry;
 }
 
+// orig: (none)
+// (host) texel() for every texel of `img` (its size TEX0's), the bytes read noted as texel() notes them (rd_track_): the
+// addresses a row at a time from the page tables, an indexed texture's CLUT entries read once each
+void Gs::decode_texture(uint64_t tex0, uint64_t texa, TexImage& img) const {
+    const uint32_t tbp = bits(tex0, 0, 14), tbw = bits(tex0, 14, 6), psm = bits(tex0, 20, 6);
+    const uint32_t ta0 = bits(texa, 0, 8), aem = bits(texa, 15, 1), ta1 = bits(texa, 32, 8);
+    const uint32_t w = static_cast<uint32_t>(img.w), h = static_cast<uint32_t>(img.h);
+    uint32_t* out = img.px.data();
+    const uint8_t* m = vram_.data();
+    const PageTables& t = page_tables();
+    const uint32_t ppr = std::max(1u, tbw), ppr8 = std::max(1u, tbw / 2);
+    uint32_t lo = rd_lo_[0], hi = rd_hi_[0];
+    auto note = [&](uint32_t a, uint32_t n) {
+        lo = std::min(lo, a);
+        hi = std::max(hi, a + n);
+        rd_blocks_[a >> 14] |= 1ull << ((a >> 8) & 63);
+    };
+    bool indexed = false;
+    switch (psm) {
+    case CT32: case CT24: case T8H: case T4HL: case T4HH:
+        for (uint32_t y = 0; y < h; ++y) {
+            const uint32_t* row = &t.ct32[(y & 31) * 64];
+            const uint32_t base = tbp * 256 + (y >> 5) * ppr * 8192;
+            uint32_t* o = out + static_cast<size_t>(y) * w;
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint32_t a = (base + (x >> 6) * 8192 + row[x & 63]) & (VRAM - 1);
+                if (psm == CT32) {
+                    note(a, 4);
+                    o[x] = r32(m + a);
+                } else if (psm == CT24) {
+                    note(a, 4);
+                    const uint32_t raw = r32(m + a) & 0xffffff;
+                    o[x] = raw | (((aem && raw == 0) ? 0 : ta0) << 24);
+                } else {
+                    note(a + 3, 1);
+                    o[x] = psm == T8H ? m[a + 3] : psm == T4HL ? (m[a + 3] & 0xfu) : static_cast<uint32_t>(m[a + 3] >> 4);
+                }
+            }
+        }
+        indexed = psm != CT32 && psm != CT24;
+        break;
+    case CT16: case CT16S: {
+        const uint32_t* tab = psm == CT16S ? t.ct16s : t.ct16;
+        for (uint32_t y = 0; y < h; ++y) {
+            const uint32_t* row = &tab[(y & 63) * 64];
+            const uint32_t base = tbp * 256 + (y >> 6) * ppr * 8192;
+            uint32_t* o = out + static_cast<size_t>(y) * w;
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint32_t a = (base + (x >> 6) * 8192 + row[x & 63]) & (VRAM - 1);
+                note(a, 2);
+                o[x] = c16_rgba(m[a] | (m[a + 1] << 8), ta0, ta1, aem);
+            }
+        }
+        break;
+    }
+    case T8:
+        for (uint32_t y = 0; y < h; ++y) {
+            const uint32_t* row = &t.t8[(y & 63) * 128];
+            const uint32_t base = tbp * 256 + (y >> 6) * ppr8 * 8192;
+            uint32_t* o = out + static_cast<size_t>(y) * w;
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint32_t a = (base + (x >> 7) * 8192 + row[x & 127]) & (VRAM - 1);
+                note(a, 1);
+                o[x] = m[a];
+            }
+        }
+        indexed = true;
+        break;
+    case T4:
+        for (uint32_t y = 0; y < h; ++y) {
+            const uint32_t* row = &t.t4[(y & 127) * 128];
+            const uint32_t base = tbp * 512 + (y >> 7) * ppr8 * 16384;
+            uint32_t* o = out + static_cast<size_t>(y) * w;
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint32_t a = (base + (x >> 7) * 16384 + row[x & 127]) & (VRAM * 2 - 1);
+                note(a >> 1, 1);
+                o[x] = (m[a >> 1] >> ((a & 1) * 4)) & 0xf;
+            }
+        }
+        indexed = true;
+        break;
+    default:  // (the other formats: texel() as it is)
+        for (uint32_t y = 0; y < h; ++y)
+            for (uint32_t x = 0; x < w; ++x) out[static_cast<size_t>(y) * w + x] = texel(tex0, texa, static_cast<int>(x), static_cast<int>(y));
+        return;
+    }
+    rd_lo_[0] = lo;
+    rd_hi_[0] = hi;
+    if (!indexed) return;
+    // the indices to colours: each index used looked up once (its CLUT bytes noted as texel() notes them)
+    uint32_t pal[256];
+    bool used[256] = {};
+    const size_t n = static_cast<size_t>(w) * h;
+    for (size_t i = 0; i < n; ++i) used[out[i]] = true;
+    for (uint32_t k = 0; k < 256; ++k)
+        if (used[k]) pal[k] = clut_entry(tex0, texa, k);
+    for (size_t i = 0; i < n; ++i) out[i] = pal[out[i]];
+}
+
+// orig: (none)
+// (host) the blocks the decode just made read (rd_blocks_, cleared here) and their bytes kept in the snapshot
+void Gs::snap_keep(TexSnap& s) const {
+    s.runs.clear();
+    s.bytes.clear();
+    constexpr uint32_t kWords = sizeof rd_blocks_ / sizeof rd_blocks_[0];
+    for (uint32_t i = 0; i < kWords; ++i) {
+        uint64_t b = rd_blocks_[i];
+        if (b == 0) continue;
+        rd_blocks_[i] = 0;
+        while (b != 0) {
+            const uint32_t blk = i * 64 + static_cast<uint32_t>(__builtin_ctzll(b));
+            b &= b - 1;
+            if (!s.runs.empty() && s.runs.back().first + s.runs.back().second == blk) ++s.runs.back().second;
+            else s.runs.push_back({blk, 1});
+        }
+    }
+    for (const auto& r : s.runs) s.bytes.insert(s.bytes.end(), vram_.begin() + r.first * 256, vram_.begin() + (r.first + r.second) * 256);
+}
+
+// orig: (none)
+// (host) true when the blocks the snapshot's decode read hold the bytes they held then: a decode now makes the same image
+bool Gs::snap_same(const TexSnap& s) const {
+    if (s.runs.empty()) return false;
+    size_t o = 0;
+    for (const auto& r : s.runs) {
+        const size_t n = static_cast<size_t>(r.second) * 256;
+        if (std::memcmp(vram_.data() + static_cast<size_t>(r.first) * 256, s.bytes.data() + o, n) != 0) return false;
+        o += n;
+    }
+    return true;
+}
+
+// orig: (none)
+// (host) the snapshot's blocks whose bytes are not those it kept: marked in rd_blocks_, their bytes kept now; returns how many
+uint32_t Gs::snap_changed(TexSnap& s) const {
+    uint32_t n = 0;
+    size_t o = 0;
+    for (const auto& r : s.runs)
+        for (uint32_t b = r.first; b < r.first + r.second; ++b, o += 256) {
+            const uint8_t* m = vram_.data() + static_cast<size_t>(b) * 256;
+            if (std::memcmp(m, s.bytes.data() + o, 256) == 0) continue;
+            std::memcpy(s.bytes.data() + o, m, 256);
+            rd_blocks_[b >> 6] |= 1ull << (b & 63);
+            ++n;
+        }
+    return n;
+}
+
+// orig: (none)
+// (host) a CT32 texture's texels in the blocks marked in rd_blocks_ decoded again (an 8 x 8 tile of texels is in one block);
+// returns how many
+size_t Gs::redecode_ct32(uint64_t tex0, TexImage& img) const {
+    const uint32_t tbp = bits(tex0, 0, 14), tbw = bits(tex0, 14, 6);
+    const uint32_t w = static_cast<uint32_t>(img.w), h = static_cast<uint32_t>(img.h), ppr = std::max(1u, tbw);
+    const uint32_t* tab = page_tables().ct32;
+    const uint8_t* m = vram_.data();
+    size_t n = 0;
+    for (uint32_t y0 = 0; y0 < h; y0 += 8)
+        for (uint32_t x0 = 0; x0 < w; x0 += 8) {
+            const uint32_t a0 = (tbp * 256 + ((x0 >> 6) + (y0 >> 5) * ppr) * 8192 + tab[((y0 & 31) << 6) | (x0 & 63)]) & (VRAM - 1);
+            if ((rd_blocks_[a0 >> 14] >> ((a0 >> 8) & 63) & 1) == 0) continue;
+            for (uint32_t y = y0; y < std::min(y0 + 8, h); ++y)
+                for (uint32_t x = x0; x < std::min(x0 + 8, w); ++x) {
+                    const uint32_t a = (tbp * 256 + ((x >> 6) + (y >> 5) * ppr) * 8192 + tab[((y & 31) << 6) | (x & 63)]) & (VRAM - 1);
+                    img.px[static_cast<size_t>(y) * w + x] = r32(m + a);
+                    ++n;
+                }
+        }
+    return n;
+}
+
 std::shared_ptr<const TexImage> Gs::texture_at_kick(uint64_t tex0, uint64_t texa) {
+    static const bool verify = std::getenv("RAC3_TEX_VERIFY") != nullptr;
+    find_kept_ = false;
+    std::shared_ptr<const TexImage> img = texture_find(tex0, texa);
+    if (verify && !find_kept_) {  // testing (RAC3_TEX_VERIFY): the image (decoded now or kept) compared with texel()'s, texel by texel
+        static uint64_t s_checked = 0, s_bad = 0;
+        ++s_checked;
+        bool same = img->w == 1 << std::min(10u, bits(tex0, 26, 4)) && img->h == 1 << std::min(10u, bits(tex0, 30, 4));
+        for (int y = 0; same && y < img->h; ++y)
+            for (int x = 0; same && x < img->w; ++x) same = img->px[static_cast<size_t>(y) * img->w + x] == texel(tex0, texa, x, y);
+        if (!same)
+            std::fprintf(stderr, "[gs verify] texture %016llx %016llx differs (%llu so far)\n", static_cast<unsigned long long>(tex0), static_cast<unsigned long long>(texa), static_cast<unsigned long long>(++s_bad));
+        if (s_checked % 5000 == 0) std::fprintf(stderr, "[gs verify] %llu textures checked, %llu differ\n", static_cast<unsigned long long>(s_checked), static_cast<unsigned long long>(s_bad));
+    }
+    return img;
+}
+
+std::shared_ptr<const TexImage> Gs::texture_find(uint64_t tex0, uint64_t texa) {
+    ++tex_stats_.lookups;
     TexSnap& s = tex_snaps_[{tex0 & 0x1fffffffffffffffull, texa}];  // CLD not part of the image
     if (s.img != nullptr) {
-        if (s.gen == gen_) return s.img;
-        if (!snap_stale(s)) {  // the memory it read is as it was: the same image
+        if (s.gen == gen_) {
+            find_kept_ = true;  // (testing: RAC3_TEX_VERIFY checks the others)
+            return s.img;
+        }
+        // the memory it read as it was (not changed since, or its blocks' bytes those it read): the same image
+        const bool ct32 = bits(tex0, 20, 6) == CT32;
+        if (!snap_stale(s) || (!ct32 && snap_same(s))) {
             s.gen = gen_;
             wr_open_ = false;  // (a change from here on is later than the snapshot)
+            s.seq = wr_seq_;
+            return s.img;
+        }
+        // (host) CT32 (the large ones: a frame read as a texture, which spans the whole memory): the image again from the
+        // blocks whose bytes changed only, the rest the snapshot's (a texel's colour is its word's)
+        if (ct32 && !s.runs.empty()) {
+            const uint32_t changed = snap_changed(s);
+            if (changed != 0) {
+                auto img = std::make_shared<TexImage>(*s.img);
+                img->id = ++tex_ids_;
+                ++tex_stats_.decodes;
+                tex_stats_.texels += redecode_ct32(tex0, *img);
+                for (const auto& r : s.runs)  // (rd_blocks_ cleared)
+                    for (uint32_t b = r.first; b < r.first + r.second; ++b) rd_blocks_[b >> 6] = 0;
+                s.img = img;
+            }
+            s.gen = gen_;
+            wr_open_ = false;
             s.seq = wr_seq_;
             return s.img;
         }
@@ -348,18 +659,20 @@ std::shared_ptr<const TexImage> Gs::texture_at_kick(uint64_t tex0, uint64_t texa
     img->w = 1 << std::min(10u, bits(tex0, 26, 4));
     img->h = 1 << std::min(10u, bits(tex0, 30, 4));
     img->px.resize(static_cast<size_t>(img->w) * img->h);
+    ++tex_stats_.decodes;
+    tex_stats_.texels += img->px.size();
     rd_track_ = true;
     for (int k = 0; k < 2; ++k) {
         rd_lo_[k] = 0xffffffffu;
         rd_hi_[k] = 0;
     }
-    for (int y = 0; y < img->h; ++y)
-        for (int x = 0; x < img->w; ++x) img->px[static_cast<size_t>(y) * img->w + x] = texel(tex0, texa, x, y);
+    decode_texture(tex0, texa, *img);
     rd_track_ = false;
     for (int k = 0; k < 2; ++k) {
         s.rd_lo[k] = rd_lo_[k];
         s.rd_hi[k] = rd_hi_[k];
     }
+    snap_keep(s);
     s.gen = gen_;
     wr_open_ = false;
     s.seq = wr_seq_;
@@ -572,6 +885,67 @@ void Gs::write_reg(uint32_t reg, uint64_t v) {
 }
 
 void Gs::image_data(const uint8_t* p, uint32_t n) {
+    static const bool verify = std::getenv("RAC3_TEX_VERIFY") != nullptr;
+    if (!verify) {
+        if (!image_data_fast(p, n)) image_data_pixels(p, n);
+        return;
+    }
+    // testing (RAC3_TEX_VERIFY): the fast path's memory, log and transfer state compared with the pixel by pixel path's
+    const std::vector<uint8_t> mem0 = vram_;
+    const std::vector<WrRange> log0 = wr_log_;
+    const uint64_t seq0 = wr_seq_, floor0 = wr_floor_, gen0 = gen_;
+    const bool open0 = wr_open_, xfer0 = xfer_;
+    const uint32_t xx0 = xx_, xy0 = xy_;
+    const TexStats st0 = tex_stats_;
+    if (!image_data_fast(p, n)) {
+        image_data_pixels(p, n);
+        return;
+    }
+    const std::vector<uint8_t> mem1 = vram_;
+    const std::vector<WrRange> log1 = wr_log_;
+    const uint64_t seq1 = wr_seq_, floor1 = wr_floor_, gen1 = gen_;
+    const bool open1 = wr_open_, xfer1 = xfer_;
+    const uint32_t xx1 = xx_, xy1 = xy_;
+    vram_ = mem0, wr_log_ = log0, wr_seq_ = seq0, wr_floor_ = floor0, gen_ = gen0, wr_open_ = open0, xfer_ = xfer0, xx_ = xx0, xy_ = xy0;
+    tex_stats_ = st0;
+    image_data_pixels(p, n);
+    bool same_log = log1.size() == wr_log_.size();
+    for (size_t i = 0; same_log && i < log1.size(); ++i)
+        same_log = log1[i].seq == wr_log_[i].seq && log1[i].lo == wr_log_[i].lo && log1[i].hi == wr_log_[i].hi;
+    static uint64_t s_checked = 0, s_bad = 0;
+    ++s_checked;
+    if (mem1 != vram_ || !same_log || seq1 != wr_seq_ || floor1 != wr_floor_ || gen1 != gen_ || open1 != wr_open_ || xfer1 != xfer_ || xx1 != xx_ || xy1 != xy_)
+        std::fprintf(stderr, "[gs verify] upload %llu differs (psm %02x, %llu so far)\n", static_cast<unsigned long long>(s_checked), bits(regs_[0x50], 56, 6), static_cast<unsigned long long>(++s_bad));
+    if (s_checked % 5000 == 0) std::fprintf(stderr, "[gs verify] %llu uploads checked, %llu differ\n", static_cast<unsigned long long>(s_checked), static_cast<unsigned long long>(s_bad));
+}
+
+// orig: (none)
+// (host) image_data for the common formats (CT32, CT16 / CT16S, T8, T4) outside a substitute's walk: write_pixel's result for
+// each pixel, the addresses from the page tables and the change noted once (the bytes that changed, [lo, hi), merge into the
+// transfer's open entry as write_pixel's notes of them one by one would). False: another format, image_data_pixels' work.
+bool Gs::image_data_fast(const uint8_t* p, uint32_t n) {
+    if (!xfer_) return true;
+    const uint64_t bb = regs_[0x50], pos = regs_[0x51], rg = regs_[0x52];
+    const uint32_t dbp = bits(bb, 32, 14), dbw = bits(bb, 48, 6), dpsm = bits(bb, 56, 6);
+    const uint32_t sx = bits(pos, 32, 11), sy = bits(pos, 48, 11);
+    const uint32_t w = bits(rg, 0, 12), h = bits(rg, 32, 12);
+    if (w == 0 || h == 0) return true;
+    if (vundo_on_ || !(dpsm == CT32 || dpsm == CT16 || dpsm == CT16S || dpsm == T8 || dpsm == T4)) return false;
+    uint32_t lo = 0xffffffffu, hi = 0;
+    uint64_t& npx = tex_stats_.upload_px;
+    switch (dpsm) {
+    case CT32: upload_rows<CT32>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n / 4, xx_, xy_, lo, hi, npx); break;
+    case CT16: upload_rows<CT16>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n / 2, xx_, xy_, lo, hi, npx); break;
+    case CT16S: upload_rows<CT16S>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n / 2, xx_, xy_, lo, hi, npx); break;
+    case T8: upload_rows<T8>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n, xx_, xy_, lo, hi, npx); break;
+    default: upload_rows<T4>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n * 2, xx_, xy_, lo, hi, npx); break;
+    }
+    if (hi > lo) note_change(lo, hi - lo);
+    if (xy_ >= h) xfer_ = false;
+    return true;
+}
+
+void Gs::image_data_pixels(const uint8_t* p, uint32_t n) {
     if (!xfer_) return;
     const uint64_t bb = regs_[0x50], pos = regs_[0x51], rg = regs_[0x52];
     const uint32_t dbp = bits(bb, 32, 14), dbw = bits(bb, 48, 6), dpsm = bits(bb, 56, 6);
@@ -580,6 +954,7 @@ void Gs::image_data(const uint8_t* p, uint32_t n) {
     if (w == 0 || h == 0) return;
     auto put = [&](uint32_t v) {
         if (xy_ >= h) return;
+        ++tex_stats_.upload_px;
         write_pixel(dpsm, dbp, dbw, (sx + xx_) % 2048, (sy + xy_) % 2048, v);
         if (++xx_ == w) { xx_ = 0; ++xy_; }
     };

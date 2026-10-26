@@ -13,10 +13,21 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace rac3::gs {
+
+// orig: (none)
+// (host) the hash of a texture's key (TEX0 without CLD, TEXA) for the caches of decoded / uploaded textures
+struct TexKeyHash {
+    size_t operator()(const std::pair<uint64_t, uint64_t>& k) const {
+        uint64_t x = k.first * 0x9e3779b97f4a7c15ull ^ (k.second + 0x632be59bd9b4e019ull);
+        x ^= x >> 29;
+        return static_cast<size_t>(x * 0xbf58476d1ce4e5b9ull);
+    }
+};
 
 struct Vertex {
     float x = 0, y = 0;   // pixels, XYOFFSET removed
@@ -245,7 +256,20 @@ public:
     // (host) a w x h CT32 picture written at block bp (bw x 64 wide) at once: the memory's change noted once (a store
     // hook's frame: write_pixel's per-pixel bookkeeping cost ~150 ms for a 512 x 416 frame)
     void write_ct32_rect(uint32_t bp, uint32_t bw, uint32_t w, uint32_t h, const uint32_t* px);
+    // The texture TEX0 / TEXA as the memory holds it now (kept while the memory it read holds the same bytes). Testing:
+    // RAC3_TEX_VERIFY=1 checks every image it returns after a change of the memory against texel()'s, texel by texel, and
+    // every fast IMAGE transfer (image_data_fast) against write_pixel's, pixel by pixel ("[gs verify]" on stderr).
     std::shared_ptr<const TexImage> texture_at_kick(uint64_t tex0, uint64_t texa);
+    // (host, RAC3_FRAME_PROF) the texture work since the last take: texture_at_kick's calls and decodes, the texels decoded,
+    // the pixels the IMAGE transfers wrote
+    struct TexStats {
+        uint64_t lookups = 0, decodes = 0, texels = 0, upload_px = 0;
+    };
+    TexStats take_tex_stats() const {
+        const TexStats s = tex_stats_;
+        tex_stats_ = TexStats{};
+        return s;
+    }
 
 private:
     bool tag_skipped(uint32_t addr, size_t* range) const;
@@ -254,6 +278,8 @@ private:
     void vertex_kick(const Vertex& v, bool draw);
     void packed(const uint8_t* q, uint32_t reg);
     void image_data(const uint8_t* p, uint32_t bytes);
+    bool image_data_fast(const uint8_t* p, uint32_t bytes);
+    void image_data_pixels(const uint8_t* p, uint32_t bytes);
     // the codes from `from` (a 4-byte position, p 16-byte aligned); returns where it stopped: n, or the start of a
     // command whose data goes past n
     uint32_t vif_stream(const uint8_t* p, uint32_t bytes, bool tag_codes, uint32_t from = 0);
@@ -324,14 +350,18 @@ private:
     // the textures read since the memory last changed (TEX0 without CLD, TEXA) -> image
     // (valid while the local memory it read, [rd_lo, rd_hi), has not changed since `seq`: an upload that
     // writes the bytes already there changes nothing, so a texture the game loads again each frame is
-    // decoded once)
+    // decoded once; and, when it has, while the blocks it read hold the bytes they held at the decode: `runs` /
+    // `bytes`, the memory changed and changed back - the substitutes' uploads undone, another texture loaded over it and
+    // this one again - leaves the same image)
     struct TexSnap {
         uint64_t gen = ~0ull;
         std::shared_ptr<const TexImage> img;
         uint64_t seq = 0;
         uint32_t rd_lo[2] = {0, 0}, rd_hi[2] = {0, 0};  // the texture's bytes, and its CLUT's
+        std::vector<std::pair<uint32_t, uint32_t>> runs;  // (host) the 256-byte blocks read: (first, count) in address order
+        std::vector<uint8_t> bytes;                       // their bytes at the decode
     };
-    std::map<std::pair<uint64_t, uint64_t>, TexSnap> tex_snaps_;
+    std::unordered_map<std::pair<uint64_t, uint64_t>, TexSnap, TexKeyHash> tex_snaps_;
     // the last kicked primitive's textures (vertex_kick: the next one with the same TEX0 / TEXA / mip bases, the memory not
     // changed since, takes them without the lookups)
     struct TexMemo {
@@ -343,6 +373,7 @@ private:
         std::shared_ptr<const TexImage> mip_tex[3];
     };
     TexMemo tex_memo_;
+    mutable TexStats tex_stats_;  // (taken by the drawing, RAC3_FRAME_PROF)
     uint64_t tex_ids_ = 0;
     // the writes that changed the local memory's bytes: [lo, hi) per run of changes, numbered
     struct WrRange {
@@ -355,9 +386,18 @@ private:
     bool wr_open_ = false;   // the last entry still takes changes
     void note_change(uint32_t a, uint32_t n);
     bool snap_stale(const TexSnap& s) const;
+    bool snap_same(const TexSnap& s) const;
+    void snap_keep(TexSnap& s) const;
+    uint32_t snap_changed(TexSnap& s) const;
+    size_t redecode_ct32(uint64_t tex0, TexImage& img) const;
+    std::shared_ptr<const TexImage> texture_find(uint64_t tex0, uint64_t texa);
+    void decode_texture(uint64_t tex0, uint64_t texa, TexImage& img) const;
+    uint32_t clut_entry(uint64_t tex0, uint64_t texa, uint32_t raw) const;
     mutable bool rd_track_ = false;  // a texture decode notes the bytes it reads
     mutable uint32_t rd_lo_[2] = {0xffffffffu, 0xffffffffu}, rd_hi_[2] = {0, 0};
     mutable int rd_slot_ = 0;  // 0: the texture's pixels, 1: its CLUT
+    mutable uint64_t rd_blocks_[4 * 1024 * 1024 / 256 / 64] = {};  // (host) the blocks a decode read, a bit each
+    bool find_kept_ = false;  // (testing, RAC3_TEX_VERIFY) texture_find returned the image its memory has not changed since
 };
 
 // The one GS the game's packets and uploads (libgraph's image loads, the frame's chain) go to.
