@@ -113,6 +113,10 @@ class Fn:
             if op == 3:  # jal: the call after the delay slot
                 t = ((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2)
                 self.succ[a] = [a + 4]
+                if lo <= t <= hi and any(x >> 26 == 0 and x & 0x3f == 9 and (x >> 11) & 31 != 31 and b in jts for b, x in ws):
+                    # (a routine calling its own code, mkall's with_fragments: a goto, its jr ra back to a+8)
+                    self.succ[a + 4] = [t]
+                    continue
                 self.calls[a + 4] = (t, 'jal')
                 self.succ[a + 4] = [a + 8] if a + 8 in self.idx else []
             elif op == 2:  # j: inside the function, or a tail call
@@ -127,9 +131,15 @@ class Fn:
                 self.succ[a] = [a + 4]
                 rs = (w >> 21) & 31
                 self.succ[a + 4] = [] if rs == RA else [t for t in jts.get(a, []) if t in self.idx]
+                if rs == RA:  # (back to a jalr / jal into the function's own code, when ra holds its continuation)
+                    self.succ[a + 4] = [b + 8 for b, x in ws if b + 8 in self.idx and (
+                        ((x >> 26) == 0 and (x & 0x3f) == 9 and b in jts) or
+                        ((x >> 26) == 3 and lo <= (((b + 4) & 0xf0000000) | ((x & 0x3ffffff) << 2)) <= hi and
+                         any(y >> 26 == 0 and y & 0x3f == 9 and (y >> 11) & 31 != 31 and c in jts for c, y in ws)))]
             elif op == 0 and (w & 0x3f) == 9:  # jalr: an indirect call (the dispatcher's: no exchange)
                 self.succ[a] = [a + 4]
-                self.succ[a + 4] = [a + 8] if a + 8 in self.idx else []
+                self.succ[a + 4] = ([a + 8] if a + 8 in self.idx else []) + [t for t in jts.get(a, []) if t in self.idx]
+                # (a jalr <link>,<reg> into the function's own code: its fragments too)
             elif is_branch(w):
                 t = branch_target(w, a)
                 likely = op in (0x14, 0x15, 0x16, 0x17) or (op == 1 and ((w >> 16) & 31) in (2, 3, 0x12, 0x13))
@@ -146,6 +156,7 @@ class Fn:
         written = set()
         for a, w in ws:
             written |= rw(w, a)[1]
+        self.written = written
         self.link_return = any((w >> 26) == 0 and (w & 0x3f) == 8 and ((w >> 21) & 31) not in written | {RA} and a not in jts
                                for a, w in ws)
         # sp used as data (written otherwise than addiu / daddiu sp,sp,imm): it takes the caller's sp, not the host's stack
@@ -170,6 +181,8 @@ class Fn:
             r = r - {(w >> 16) & 31}
         if op == 0 and (w & 0x3f) == 8 and ((w >> 21) & 31) == RA:  # jr ra: the generated code returns by itself, v0
             r = (r - {RA}) | {V0}  # (a path that leaves v0 alone returns the caller's: a hand-written routine's v0 kept)
+        elif op == 0 and (w & 0x3f) == 8 and ((w >> 21) & 31) not in self.written and a not in self.jts:
+            r = r | {V0}  # (a return through the caller's link register, 0x4a17b4's jr t1: the same, v0 handed back)
         return r, wr
 
 

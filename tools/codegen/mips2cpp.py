@@ -463,7 +463,18 @@ def main():
     for tl in jts.values():
         targets.update(tl)
     tmp = Ctx(gp)
+    # a `jalr <link>,<reg>` into the function's own code (its fragments: tools/codegen/mkall.py's with_fragments): the
+    # continuations a+8, where a `jr ra` holding one goes back to (the fragment's `move ra,<link>` .. `jr ra`)
+    inner_links = set()
+    inner_jal = any((w >> 26) == 0 and (w & 0x3f) == 9 and ((w >> 11) & 31) != 31 and a in jts for a, w, _m, _o in ins)
     for a, w, mn, ops in ins:  # first pass: the branch targets
+        if (w >> 26) == 0 and (w & 0x3f) == 9 and ((w >> 11) & 31) != 31 and a in jts:
+            inner_links.add(a + 8)
+            targets.add(a + 8)
+        if inner_jal and (w >> 26) == 3 and fn_lo <= (((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2)) <= fn_hi:
+            # a jal into the function's own code (0x4a1c40's fragments calling 0x4a1f38): a goto, the jr ra back
+            inner_links.add(a + 8)
+            targets.update({a + 8, ((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2)})
         _, br = tr(a, w, mn, ops, tmp)
         if br and br[0] in ('b', 'likely', 'j') and br[2] is not None and fn_lo <= br[2] <= fn_hi:
             targets.add(br[2])
@@ -604,6 +615,8 @@ def main():
         if kind == 'jr' and cond == 'ra':
             if dst:
                 out.append(f'    {dst}{dcomment}')
+            for lk in sorted(inner_links):  # (ra set to the continuation of a jalr into the function's own code)
+                out.append(f'    if (ra.w() == {lit(lk)}) goto L_{lk:06x};  // jr ra: back to the jalr at 0x{lk - 8:08x}')
             out.append(f'    {ret_stmt()}  // jr ra')
         elif kind == 'jr' and (cond in ra_copies or cond in link_regs) and a not in jts:  # (a copy of ra: `move t9,ra` .. `jr t9`, or the link
             # register a hand-written caller's `jalr t7,..` set, which the function never writes: a return)
@@ -644,6 +657,12 @@ def main():
             if dst:
                 out.append(f'        {dst}{dcomment}')
             out.append(f'        set32({link}, {lit(a + 8)});')
+            if a in jts:  # (into the function's own code: its fragments, which come back to a+8)
+                out.append('        switch (target) {')
+                for tv in dict.fromkeys(jts[a]):
+                    out.append(f'        case 0x{tv:x}u: goto L_{tv:06x};')
+                out.append('        default: break;  // (elsewhere: through the dispatcher)')
+                out.append('        }')
             out.append('        ' + ' '.join(f'g_xr[{r}] = {_d3.GPR[r]};' for r in allr))
             out.append('        const TrRet r = dispatch_tr(target, ' + ', '.join('%s.lo' % x for x in IREGS) + ', '
                        + ', '.join('fr[%d]' % k for k in UFREGS) + ');')
@@ -675,6 +694,11 @@ def main():
             pre, post = site(a + 4)
             out.append(f'        if (c) {{ {pre}{call(tgt)}{post} }}  // call 0x{tgt:08x}')
             out.append('    }')
+        elif kind == 'jal' and inner_jal and fn_lo <= tgt <= fn_hi:  # into its own code: its jr ra comes back to a+8
+            if dst:
+                out.append(f'    {dst}{dcomment}')
+            out.append(f'    set32(ra, {lit(a + 8)});')
+            out.append(f'    goto L_{tgt:06x};  // jal 0x{tgt:08x} (inside the function)')
         elif kind == 'jal':
             if dst:
                 out.append(f'    {dst}{dcomment}')

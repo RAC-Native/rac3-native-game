@@ -195,8 +195,10 @@ def listing(name, addr, maxwords=40000, min_end=0):
     img = image(name)
     if not img.has(addr):
         raise SystemExit('[image] 0x%08x is not in the %s image' % (addr, name))
+    import regflow
     out = []
     maxt = addr
+    written = set()  # the registers the listing has written so far
     maxwords = max(maxwords, (min_end - addr) // 4 + 2)
     for k in range(maxwords):
         a = addr + 4 * k
@@ -210,13 +212,19 @@ def listing(name, addr, maxwords=40000, min_end=0):
             t = ((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2)
             if jump_in_function(addr, a, t):
                 maxt = max(maxt, t)
+        link_return = False
         if (w >> 26) == 0 and (w & 0x3f) == 8 and ((w >> 21) & 31) != 31:  # jr <reg>: a jump table (its cases may lie beyond)
-            for t in jump_table(img, [img.word(addr + 4 * j) for j in range(max(0, k - 40), k)]):
-                if t is not None:
-                    maxt = max(maxt, t)
+            tl = [t for t in jump_table(img, [img.word(addr + 4 * j) for j in range(max(0, k - 40), k)]) if t is not None]
+            for t in tl:
+                maxt = max(maxt, t)
+            # a jr through a register the listing never wrote and no table: the return of a hand-written routine
+            # reached by `jalr <reg>,..` (its caller's link register: 0x4a17b4's `jr t1`), the end like a jr ra
+            link_return = not tl and ((w >> 21) & 31) not in written
+        written |= regflow.rw(w, a)[1]
         mn, ops = r5900dis.text(w, a)
         out.append('%08x %08x %s %s' % (a, w, mn, ops))
-        ends = w == 0x03E00008 or ((w >> 26) == 2 and not jump_in_function(addr, a, ((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2)))
+        ends = w == 0x03E00008 or link_return or \
+            ((w >> 26) == 2 and not jump_in_function(addr, a, ((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2)))
         if ends and a + 4 >= maxt and a + 4 >= min_end:  # jr ra (or a tail call): the end unless a later branch target lies beyond
             dw = img.word(a + 4)
             dmn, dops = r5900dis.text(dw, a + 4)

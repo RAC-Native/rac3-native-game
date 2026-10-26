@@ -49,7 +49,19 @@ A callee without a declaration is transliterated as a helper of the unit (`<pref
 (`static`): two units may both transliterate the same callee, each its own copy of the same code (the dispatcher keeps
 one of them for the game's indirect calls). A function several units call can still be declared once, as an entry of one
 unit (`core_lib`), for the code's size. Functions the unit's code reaches only by address (an RPC's end function, a
-callback) are listed in its `callbacks`. The COP2 instructions (VU0's macro mode) run through the VU interpreter's own
+callback) are listed in its `callbacks`.
+
+Hand-written routines that link into another register (`jalr <link>,<reg>`, level 1's clipping code at 0x4a16f8 and
+0x4a1c40):
+- a `jr <reg>` through a register the listing has not written, with no jump table, ends the listing as a `jr ra` does
+  (`image.py`): the callee returning through its caller's link register (0x4a17b4's `jr t1`). The entries such a caller
+  computes (0x4a17b4 + 0xc·k, built by an add, not by a constant) are listed in the unit's `callbacks`;
+- the code fragments past a routine's end whose addresses it builds (lui / addiu) and that branch back into it are part
+  of it (`mkall.py`'s `with_fragments`: 0x4a1c40's state machine 0x4a1e3c..0x4a1f84): its `jalr <link>,<reg>` goes to
+  them through a switch (the dispatcher otherwise), and a `jr ra` holding the call's continuation (`move ra,<link>`)
+  goes back there.
+
+The COP2 instructions (VU0's macro mode) run through the VU interpreter's own
 routine (`ee_regs.h`: `cop2_`, `lqc2_`, `sqc2_`, `vcallms_`), the oracle's semantics by construction.
 
 ## Brought over from rac1-native-game, and what was left out
