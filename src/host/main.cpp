@@ -12,11 +12,13 @@
 //   RAC3_DEVMENU_SHOT=<tab>  the debug menu open on that tab (a headless screenshot of it)
 //   RAC3_PAD_SCRIPT=<frame>:<buttons>,..  presses port 0's buttons from those frames on (src/game/lib/libpad.h)
 //   RAC3_WORLD_MRP_CHECK=1  the world's CPU reference checked at every tfrag / shrub start (src/mrp/mrp_world_check.h)
+//   RAC3_MRP_MOBY=2  the moby skinning's CPU reference checked at every skinning record (src/mrp/moby_mrp.h)
 #include <game/loader/loader.h>
 #include <host/gs_display.h>
 #include <host/host_pad.h>
 #include <game/lib/libmc.h>
 #include <game/vu/vu_programs.h>
+#include <mrp/moby_mrp.h>
 #include <mrp/mrp_world_check.h>
 #include <platform/platform.h>
 #include <runtime/ee/ee_thread.h>
@@ -133,6 +135,7 @@ int main(int /*argc*/, char** /*argv*/) {
     g_ee_null_is_ram = true;
     vu1_programs_register();  // (the 3D's VU1 programs as C++: src/game/vu/vu_programs.h)
     mrpw::world_check_install();  // (testing, RAC3_WORLD_MRP_CHECK=1: the world's CPU reference against the programs' kicks)
+    mrpm::moby_check_install();   // (testing, RAC3_MRP_MOBY=2: the moby skinning's CPU reference against the game's)
     iop_modules_start();
     // the memory card in port 0: the player's (its directory: $RAC3_MEMCARD_DIR, else ~/.local/share/rac3-native/memcard);
     // a headless run's in memory only, empty (deterministic), unless RAC3_MEMCARD_DIR names one
@@ -240,6 +243,7 @@ int main(int /*argc*/, char** /*argv*/) {
     rac3::vu0::fallback_report();  // (testing, RAC3_VU_FALLBACK=1: the VU starts no port ran)
     rac3::vu1::fallback_report();
     rac3::mrpw::world_check_report();
+    rac3::mrpm::moby_check_report();
 #ifdef RAC3_DEVTOOLS
     devtools::sample_prof_stop();
     devtools::dev_menu_shutdown();

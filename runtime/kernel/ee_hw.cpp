@@ -1,4 +1,5 @@
 #include <runtime/kernel/ee_hw.h>
+#include <runtime/kernel/ee_hw_observe.h>
 
 #include <runtime/kernel/ee_kernel.h>
 #include <runtime/kernel/ee_memory.h>
@@ -14,6 +15,8 @@
 #include <unordered_map>
 
 namespace rac3 {
+
+SprDmaObserver g_spr_dma_observer = nullptr;
 
 namespace {
 std::unordered_map<uint32_t, uint32_t> g_regs;
@@ -274,7 +277,10 @@ void hw_write32(uint32_t addr, uint32_t value) {
     }
     g_regs[addr] = value;
     if ((addr == 0x1000d000u || addr == 0x1000d400u) && (value & 0x100u) != 0) {
+        const uint32_t ob = addr == 0x1000d000u ? 0x1000d000u : 0x1000d400u;
+        const uint32_t madr = reg(ob + 0x10), qwc = reg(ob + 0x20) & 0xffffu, sadr = reg(ob + 0x80) & 0x3ff0u;
         dma_spr(addr == 0x1000d000u ? 8 : 9);
+        if (g_spr_dma_observer != nullptr && ((value >> 2) & 3u) == 0) g_spr_dma_observer(addr == 0x1000d000u ? 8 : 9, madr, qwc, sadr);
         g_regs[addr] = value & ~0x100u;  // STR cleared: the transfer is complete
         kernel_raise_dmac(addr == 0x1000d000u ? 8 : 9);
         return;

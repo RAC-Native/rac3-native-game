@@ -1,0 +1,15 @@
+// An observer of the scratchpad DMA transfers (runtime/kernel/ee_hw.h), for the host's checks (the MRP's moby skinning
+// check, src/mrp/moby_mrp.h): kept out of ee_hw.h, which the generated code includes (through src/game/lib/ee_regs.h).
+#pragma once
+
+#include <cstdint>
+
+namespace rac3 {
+
+// Called on the game's thread right after a normal-mode scratchpad transfer ran (ch 8 fromSPR, ch 9 toSPR; the write
+// that set CHCR.STR): MADR, QWC and SADR as the EE set them before the start. No effect on the transfer.
+using SprDmaObserver = void (*)(int ch, uint32_t madr, uint32_t qwc, uint32_t sadr);
+// (none: no call)
+extern SprDmaObserver g_spr_dma_observer;
+
+}  // namespace rac3
