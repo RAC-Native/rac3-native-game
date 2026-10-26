@@ -1,8 +1,8 @@
 // One COP2 instruction on a VU's registers, the VU interpreter's routine (execute_cop2_instruction, vu_interpreter.cpp)
 // as an inline function: the interpreter calls it with the instruction it decodes at run time, and the generated EE code
-// (src/game/lib/ee_regs.h, cop2_k) with an instruction known when it is compiled, so the compiler keeps only the code
-// of that instruction -- the same code, the same results, without the decoding (docs/architecture.md, "The generated
-// code"). Its helpers (the operand clamp, the MAC / status flags, MAX / MINI, the LFSR) are the micro mode's too.
+// (src/game/lib/ee_regs.h, cop2_k: the transfers QMFC2 / QMTC2 / CFC2 / CTC2) with an instruction known when it is
+// compiled, so the compiler keeps only the code of that instruction -- the same code, the same results, without the
+// decoding. Its helpers (the operand clamp, the MAC / status flags, MAX / MINI, the LFSR) are the micro mode's too.
 #ifndef RAC3_RUNTIME_VU_VU_COP2_H
 #define RAC3_RUNTIME_VU_VU_COP2_H
 

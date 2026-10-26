@@ -15,6 +15,7 @@
 #include <runtime/vu/vu0.h>
 #include <runtime/vu/vu_cop2.h>
 #include <runtime/vu/vu_interpreter.h>
+#include <runtime/vu/vu_native_fast.h>
 
 #include <algorithm>
 #include <cfloat>
@@ -52,9 +53,12 @@ inline bool is_hw(uint32_t a) {
     const uint32_t p = (a & 0x1fffffffu) >> 16;
     return ((a >> 29) == 0 || (a >> 29) == 5) && (p == 0x1000u || p == 0x1200u);
 }
-// The RAM's inline path (runtime/kernel/ee_memory.h, ee_ram_ptr_read / ee_ram_ptr_write: 1 .. 64 MB - 1, the writes only
-// while no journal is on) is taken first: an address there is never a hardware register's, so the order of the two tests
-// changes nothing, and the common access skips is_hw. (An aligned access of up to 16 bytes that starts there ends there.)
+// The RAM's inline path of runtime/kernel/ee_memory.h (ee_ram_ptr_read / ee_ram_ptr_write: 1 .. 64 MB - 1, the writes
+// only while no journal is on) is taken first, inline: an address there is never a hardware register's, so the order of
+// the tests changes nothing, and the common access skips is_hw. Every other address (the scratchpad, the hardware
+// registers, the mirrors) goes to the access's out-of-line form: the hardware registers, then ee_read / ee_write's own
+// paths, as before. (An aligned access of up to 16 bytes that starts in the RAM ends there.)
+#define EE_ACC_SLOW __attribute__((noinline))
 // orig: (helper) a read of the RAM's inline path, false for any other address
 template <class T>
 inline bool ram_rd(uint32_t a, T& v) {
@@ -69,43 +73,69 @@ inline bool ram_wr(uint32_t a, const T& v) {
     std::memcpy(ee_detail::g_ram + a, &v, sizeof(T));
     return true;
 }
-inline uint32_t lw_(uint32_t a) {
-    uint32_t v;
-    if (ram_rd(a, v)) return v;
-    return is_hw(a) ? hw_read32(a) : ee_read<uint32_t>(a);
-}
-inline uint32_t lbu_(uint32_t a) { return ee_read<uint8_t>(a); }
-inline uint32_t lhu_(uint32_t a) { return ee_read<uint16_t>(a); }
-inline uint64_t ld_(uint32_t a) {
-    uint64_t v;
-    if (ram_rd(a, v)) return v;
-    return is_hw(a) ? hw_read64(a) : ee_read<uint64_t>(a);
-}
-inline void sw_(uint32_t a, uint32_t v) {
-    if (ram_wr(a, v)) return;
+// orig: (helper) the accesses' forms for the other addresses
+EE_ACC_SLOW inline uint32_t lw_slow(uint32_t a) { return is_hw(a) ? hw_read32(a) : ee_read<uint32_t>(a); }
+EE_ACC_SLOW inline uint64_t ld_slow(uint32_t a) { return is_hw(a) ? hw_read64(a) : ee_read<uint64_t>(a); }
+template <class T>
+EE_ACC_SLOW inline T rd_slow(uint32_t a) { return ee_read<T>(a); }
+EE_ACC_SLOW inline void sw_slow(uint32_t a, uint32_t v) {
     if (is_hw(a)) hw_write32(a, v);
     else ee_write<uint32_t>(a, v);
 }
-inline void sh_(uint32_t a, uint32_t v) { ee_write<uint16_t>(a, static_cast<uint16_t>(v)); }
-inline void sb_(uint32_t a, uint32_t v) { ee_write<uint8_t>(a, static_cast<uint8_t>(v)); }
-inline void sd_(uint32_t a, uint64_t v) {
-    if (ram_wr(a, v)) return;
+EE_ACC_SLOW inline void sd_slow(uint32_t a, uint64_t v) {
     if (is_hw(a)) hw_write64(a, v);
     else ee_write<uint64_t>(a, v);
 }
-// orig: (helper) LQ / SQ: the address's low 4 bits are ignored
-inline Q128 lq(uint32_t a) {
+template <class T>
+EE_ACC_SLOW inline void wr_slow(uint32_t a, T v) { ee_write<T>(a, v); }
+EE_ACC_SLOW inline Q128 lq_slow(uint32_t a) {
     Q128 r;
-    if (ram_rd(a & ~15u, r)) return r;
     r.lo = ee_read<uint64_t>(a & ~15u);
     r.hi = ee_read<uint64_t>((a & ~15u) + 8);
     return r;
 }
-inline void sq(uint32_t a, const Q128& v) {
-    if (ram_wr(a & ~15u, v)) return;
+EE_ACC_SLOW inline void sq_slow(uint32_t a, const Q128& v) {
     if (is_hw(a) && hw_write128(a, v.lo, v.hi)) return;  // (a FIFO: VIF0 / VIF1 / GIF)
     ee_write<uint64_t>(a & ~15u, v.lo);
     ee_write<uint64_t>((a & ~15u) + 8, v.hi);
+}
+inline uint32_t lw_(uint32_t a) {
+    uint32_t v;
+    return ram_rd(a, v) ? v : lw_slow(a);
+}
+inline uint32_t lbu_(uint32_t a) {
+    uint8_t v;
+    return ram_rd(a, v) ? v : rd_slow<uint8_t>(a);
+}
+inline uint32_t lhu_(uint32_t a) {
+    uint16_t v;
+    return ram_rd(a, v) ? v : rd_slow<uint16_t>(a);
+}
+inline uint64_t ld_(uint32_t a) {
+    uint64_t v;
+    return ram_rd(a, v) ? v : ld_slow(a);
+}
+inline void sw_(uint32_t a, uint32_t v) {
+    if (!ram_wr(a, v)) sw_slow(a, v);
+}
+inline void sh_(uint32_t a, uint32_t v) {
+    const uint16_t h = static_cast<uint16_t>(v);
+    if (!ram_wr(a, h)) wr_slow<uint16_t>(a, h);
+}
+inline void sb_(uint32_t a, uint32_t v) {
+    const uint8_t b = static_cast<uint8_t>(v);
+    if (!ram_wr(a, b)) wr_slow<uint8_t>(a, b);
+}
+inline void sd_(uint32_t a, uint64_t v) {
+    if (!ram_wr(a, v)) sd_slow(a, v);
+}
+// orig: (helper) LQ / SQ: the address's low 4 bits are ignored
+inline Q128 lq(uint32_t a) {
+    Q128 r;
+    return ram_rd(a & ~15u, r) ? r : lq_slow(a);
+}
+inline void sq(uint32_t a, const Q128& v) {
+    if (!ram_wr(a & ~15u, v)) sq_slow(a, v);
 }
 // orig: (helper) SDL / SDR (little-endian: the doubleword's high / low part at an unaligned address)
 inline void sdl(uint32_t a, const Q128& r) {
@@ -412,8 +442,86 @@ inline void cop2_(uint32_t insn, int rt_index, Q128& rt) {
     }
     if (moves && (rs == 5 || rs == 6) && vu0::running()) vu0::run_until_blocked();
 }
+// The FMAC operations (ADD / SUB / MUL / MADD / MSUB and their bc / i / q forms, to a VF register or to ACC), the most
+// frequent, are done on the four lanes at once (runtime/vu/vu_native_fast.h, the fast VU ports' helpers): the same
+// operands (clamped), the same single-precision operations in the same order on each lane, the same results (clamped
+// through the MAC flags) and the same MAC / status flags as the routine's lane-by-lane perform_binary_op, then vf0 / vi0
+// put back as the routine does after every operation. The other operations run through the routine itself (cop2_opk).
+// orig: (helper) the FMAC class of an operation word: 1 add, 2 sub, 3 mul, 4 madd, 5 msub; 0 for any other operation
+constexpr int fmac_class(uint32_t w) {
+    const uint32_t fn = w & 63;
+    const uint32_t op = (fn & 0x3c) == 0x3c ? ((w & 3) | ((w >> 4) & 0x7c)) : fn;
+    if (op < 16) return 1 + static_cast<int>(op >> 2) + ((op >> 2) >= 2 ? 1 : 0);  // add, sub, madd, msub (bc)
+    if (op >= 24 && op <= 28) return 3;                                              // mul bc, mulq
+    switch (op) {
+    case 30: case 42: return 3;           // muli, mul
+    case 32: case 34: case 40: return 1;  // addq, addi, add
+    case 36: case 38: case 44: return 2;  // subq, subi, sub
+    case 33: case 35: case 41: return 4;  // maddq, maddi, madd
+    case 37: case 39: case 45: return 5;  // msubq, msubi, msub
+    default: return 0;
+    }
+}
+// orig: (helper) the second operand of an FMAC operation word: 0..3 ft's lane (bc), 4 ft, 5 Q, 6 I
+constexpr int fmac_operand(uint32_t w) {
+    const uint32_t fn = w & 63;
+    const uint32_t op = (fn & 0x3c) == 0x3c ? ((w & 3) | ((w >> 4) & 0x7c)) : fn;
+    if (op < 16 || (op >= 24 && op <= 27)) return static_cast<int>(op & 3);
+    if (op == 28 || op == 32 || op == 33 || op == 36 || op == 37) return 5;
+    if (op == 30 || op == 34 || op == 35 || op == 38 || op == 39) return 6;
+    return 4;
+}
+// orig: (helper) an FMAC operation of class CLS (fmac_class), second operand B (fmac_operand), to ACC or to vf[fd]; fs /
+// ft / fd the registers, m the lanes written (bit l: lane l, x = 0)
+template <int CLS, int B, bool TO_ACC>
+__attribute__((noinline)) void cop2_fmac(uint32_t fs, uint32_t ft, uint32_t fd, uint32_t m) {
+    using namespace vun;
+    VUState& st = vu0::global().st;
+    const I4 s = cop4(ld4(st.vf[fs]));
+    I4 b;
+    if constexpr (B < 4) b = VUN_BC(cop4(ld4(st.vf[ft])), B);
+    else if constexpr (B == 4) b = cop4(ld4(st.vf[ft]));
+    else if constexpr (B == 5) b = vq(st.q);
+    else b = vq(st.i);
+    I4 r;
+    if constexpr (CLS == 1) r = vadd(s, b);
+    else if constexpr (CLS == 2) r = vsub(s, b);
+    else if constexpr (CLS == 3) r = vmul(s, b);
+    else if constexpr (CLS == 4) r = vadd(cop4(ld4(st.acc)), vmul(s, b));
+    else r = vsub(cop4(ld4(st.acc)), vmul(s, b));
+    r = fin_m(st, r, m);
+    VUVector& d = TO_ACC ? st.acc : st.vf[fd];
+    const I4 k = _mm_set_epi32(-static_cast<int>((m >> 3) & 1), -static_cast<int>((m >> 2) & 1), -static_cast<int>((m >> 1) & 1), -static_cast<int>(m & 1));
+    st4(d, _mm_or_si128(_mm_and_si128(k, r), _mm_andnot_si128(k, ld4(d))));
+    st.vf[0].f[0] = 0.0f;  // (vf00 and vi00, as the routine leaves them)
+    st.vf[0].f[1] = 0.0f;
+    st.vf[0].f[2] = 0.0f;
+    st.vf[0].f[3] = 1.0f;
+    st.vi[0] = 0;
+}
+// orig: (helper) the bits of an operation word that name the operation (the opcode and bit 25, the function, and for a
+// SPECIAL2 operation its index's bits 6..10); the rest are its registers and lanes
+constexpr uint32_t cop2_kmask(uint32_t w) { return (w & 0x3c) == 0x3c ? 0xfe0007ffu : 0xfe00003fu; }
+// orig: (helper) any other operation: the routine with the operation's bits K known when it is compiled (one function per
+// operation, whatever its registers), `fields` the word's other bits
+template <uint32_t K>
+__attribute__((noinline)) void cop2_opk(uint32_t fields) {
+    vu_cop2::cop2_execute(vu0::global().st, K | (fields & ~cop2_kmask(K)), nullptr, true);
+}
+// orig: (helper) the VU0 operation of the instruction W (not a transfer: no GPR)
+template <uint32_t W>
+inline __attribute__((always_inline)) void cop2_op() {
+    if constexpr ((W >> 25) == ((0x12u << 1) | 1u) && fmac_class(W) != 0) {
+        constexpr uint32_t fn = W & 63;
+        constexpr uint32_t m = ((W >> 24) & 1) | (((W >> 23) & 1) << 1) | (((W >> 22) & 1) << 2) | (((W >> 21) & 1) << 3);
+        cop2_fmac<fmac_class(W), fmac_operand(W), (fn & 0x3c) == 0x3c>((W >> 11) & 31, (W >> 16) & 31, (W >> 6) & 31, m);
+    } else {
+        cop2_opk<W & cop2_kmask(W)>(W & ~cop2_kmask(W));
+    }
+}
 // orig: (helper) cop2_ for an instruction W known when the code is compiled (tools/codegen/mips2cpp.py emits this one):
-// the same steps, with the interpreter's routine inlined (runtime/vu/vu_cop2.h), so only W's own code is left
+// the same steps, a transfer inlined on its GPR (runtime/vu/vu_cop2.h: the routine with only its code left), an operation
+// through cop2_op
 template <uint32_t W>
 inline __attribute__((always_inline)) void cop2_k(Q128& rt) {
     constexpr uint32_t rs = (W >> 21) & 31;
@@ -429,6 +537,9 @@ inline __attribute__((always_inline)) void cop2_k(Q128& rt) {
         if constexpr (rs == 6) vu0::global().cmsar0 = rt.w() & 0xffff;
         else rt = mkw(vu0::global().cmsar0, 0, 0, 0);
         return;
+    } else if constexpr (!moves) {
+        (void)rt;
+        cop2_op<W>();
     } else {
         u128 g[32];  // (only g[rt_index] is read or written)
         g[rt_index] = u128{rt.lo, rt.hi};
@@ -446,16 +557,20 @@ inline __attribute__((always_inline)) void cop2_k(Q128& rt) {
 // (runtime/vu/vu0.h: a backward jump that finds its registers unchanged); the EE's next COP2 operations meet it
 inline void vcallms_(uint32_t addr) { vu0::call(addr); }
 // orig: (helper) LQC2 / SQC2: a VU0 VF register from / to EE memory (the address's low 4 bits ignored)
+EE_ACC_SLOW inline void lqc2_slow(VUVector& v, uint32_t a) {
+    for (int k = 0; k < 4; ++k) v.u[k] = ee_read<uint32_t>((a & ~15u) + 4u * static_cast<uint32_t>(k));
+}
+EE_ACC_SLOW inline void sqc2_slow(uint32_t a, const VUVector& v) {
+    for (int k = 0; k < 4; ++k) ee_write<uint32_t>((a & ~15u) + 4u * static_cast<uint32_t>(k), v.u[k]);
+}
 inline void lqc2_(int vf, uint32_t a) {
     if (vf == 0) return;
     auto& v = vu0::global().st.vf[static_cast<size_t>(vf)];
-    if (ram_rd(a & ~15u, v.u)) return;
-    for (int k = 0; k < 4; ++k) v.u[k] = ee_read<uint32_t>((a & ~15u) + 4u * static_cast<uint32_t>(k));
+    if (!ram_rd(a & ~15u, v.u)) lqc2_slow(v, a);
 }
 inline void sqc2_(uint32_t a, int vf) {
     const auto& v = vu0::global().st.vf[static_cast<size_t>(vf)];
-    if (ram_wr(a & ~15u, v.u)) return;
-    for (int k = 0; k < 4; ++k) ee_write<uint32_t>((a & ~15u) + 4u * static_cast<uint32_t>(k), v.u[k]);
+    if (!ram_wr(a & ~15u, v.u)) sqc2_slow(a, v);
 }
 
 // (a generated function's stack frame, its prologue's addiu sp,sp,-N, is a block of the EE stack src/game/common.h keeps:
