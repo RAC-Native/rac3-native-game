@@ -48,10 +48,12 @@ the boot ELF's loader, which unpacks the game.
     against the CPU, both pictures each frame). Still on their programs: the clipping draws (tfrag B, shrub B, tie B,
     the mobys' 0x00a), the particles, tie A's colour-replacing starts: about 0.7 ms a frame. The sky has no VU1
     program (the EE's own packets).
-  - a gameplay frame of level 1 (`RAC3_FRAME_PROF=1`) takes about 27 ms to update and 5 ms to display (about 150 ms
-    before the MRP; 46 + 13 ms with it off): the game's code and the mobys' VU0 / COP2 work are most of it now
-    (`RAC3_SAMPLE_PROF=<file>` with `RAC3_SAMPLE_FROM=<frame>`: a sampling profiler, `src/_devtools/`;
-    `RAC3_MRP_PROF=1`: the VU1 starts' time).
+  - a gameplay frame of level 1 (`RAC3_FRAME_PROF=1`, frames 2500-3000) on three threads: the game's code about 8 ms
+    (the mobys' VU0 / COP2 skinning the most of it), the DMA sink (VIF1 / VU1 / GS replica / MRP batches) about 8.5 ms
+    on its own thread, the drawing about 4-5 ms; a frame every 9-11 ms unpaced, the 60 Hz pacing with no picture late
+    (all on one thread before: 15.6 + 4.3 ms, about 20 ms; about 150 ms before the MRP). `RAC3_SAMPLE_PROF=<file>` with
+    `RAC3_SAMPLE_FROM=<frame>`: a sampling profiler (`src/_devtools/`; each named thread's samples in `<file>.<name>`
+    too); `RAC3_MRP_PROF=1`: the VU1 starts' time.
   - the pipelined frame (`src/host/frame_pipe.h`, on by default, `RAC3_PIPELINE=0` the frames in a row): the game's
     frames run on a thread of their own, the host's thread draws frame N while frame N + 1 updates (one frame of input
     latency); a frame's time is the longer of the two instead of their sum. The pictures, screenshots and RAM dumps are
