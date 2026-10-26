@@ -18,9 +18,13 @@
 //   RAC3_MRP_PROF=1  the VU1 starts' time per program and micro start, from frame RAC3_MRP_PROF_FROM (src/mrp/mrp_prof.h)
 //   RAC3_AUDIO_WAV=<file>  the sound (each vsync's mix of the game's IOP) written to a WAV file, 48 kHz stereo
 //   RAC3_SND_TRACE=1  the sound driver's commands and banks printed
-// The player's: RAC3_NO_AUDIO=1 no sound device (src/host/audio_out.h)
+//   RAC3_FRAME_PROF=1  each 120 frames' mean update (of which the DMA sink), display and (pipelined) wall time per frame
+// The player's: RAC3_NO_AUDIO=1 no sound device (src/host/audio_out.h); RAC3_PIPELINE=0 the pipelined frame off (src/host/frame_pipe.h:
+// the game's update and the drawing of the frame before on two threads, the default; off in the testing modes that draw from the
+// update: RAC3_GS_DISPLAY, RAC3_WORLD_MRP_CHECK, the MRP's checks RAC3_MRP_*=2..)
 #include <game/loader/loader.h>
 #include <host/audio_out.h>
+#include <host/frame_pipe.h>
 #include <host/gs_display.h>
 #include <host/host_pad.h>
 #include <game/lib/libmc.h>
@@ -39,6 +43,7 @@
 #include <runtime/iop/iop_modules.h>
 #include <runtime/ipu/movie_hw.h>
 #include <runtime/kernel/disc.h>
+#include <runtime/gs/gs_draw.h>
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/vu/vu0.h>
 #include <runtime/vu/vu1.h>
@@ -75,7 +80,7 @@ namespace {
 bool g_debug_tools = false;    // the debug tools asked for
 bool g_test_switches = false;  // the RAC3_* testing variables honoured (headless, or the debug tools)
 constexpr const char* PLAYER_ENV[] = {
-    "RAC3_DEBUG_TOOLS", "RAC3_HEADLESS", "RAC3_ISO", "RAC3_WINDOW", "RAC3_FULLSCREEN", "RAC3_VSYNC", "RAC3_NO_AUDIO",
+    "RAC3_DEBUG_TOOLS", "RAC3_HEADLESS", "RAC3_ISO", "RAC3_WINDOW", "RAC3_FULLSCREEN", "RAC3_VSYNC", "RAC3_NO_AUDIO", "RAC3_PIPELINE",
 };
 
 // orig: (host) the gate, from the ELF's .init_array before the static initialisers (glibc passes argc / argv; on Windows
@@ -103,6 +108,22 @@ __attribute__((constructor(101))) void debug_tools_gate(int argc, char** argv, c
 
 // orig: (host) the PS2's kernel jumping to the boot ELF's entry point (SCUS_973.53: 0x800008, the loader)
 void game_entry() { loader_entry(); }
+
+// orig: (none) the pipelined frame (frame_pipe.h): on unless RAC3_PIPELINE=0 or a testing mode draws from the game's update (its GL
+// work on the game's thread) or reads the replica's primitives after the frame
+bool pipeline_wanted() {
+    if (const char* e = std::getenv("RAC3_PIPELINE"); e != nullptr && std::atoi(e) == 0) return false;
+    auto check = [](const char* var) {  // (an MRP's mode 2 and up: its checks)
+        const char* e = std::getenv(var);
+        return e != nullptr && std::atoi(e) >= 2;
+    };
+    if (std::getenv("RAC3_GS_DISPLAY") != nullptr || std::getenv("RAC3_WORLD_MRP_CHECK") != nullptr || check("RAC3_MRP_MOBY") ||
+        check("RAC3_MRP_TIE") || check("RAC3_MRP_TFRAG") || check("RAC3_MRP_SHRUB") || check("RAC3_MRP_MOBY_SKIN")) {
+        std::printf("[host] the pipelined frame off (a testing mode)\n");
+        return false;
+    }
+    return true;
+}
 
 void save_ppm(const char* path, int w, int h) {
     std::vector<unsigned char> px(static_cast<size_t>(w) * h * 3);
@@ -197,7 +218,119 @@ int main(int /*argc*/, char** /*argv*/) {
 
     uint64_t frame = 0;
     bool game_returned = false;
-    while (!glfwWindowShouldClose(window)) {
+    const bool pipeline = pipeline_wanted() && !gs::g_mrp_dual;
+    if (pipeline) {
+        // The pipelined frame (frame_pipe.h): the game's frames on the game's thread; this thread reads the input before a
+        // frame's update, then draws the frame before while the update runs. A frame is drawn as gs_display_frame draws it, its
+        // screenshots and dumps those of the frame in a row (the dumps at the update's end, on the game's thread, as before the
+        // drawing; the shots after its drawing). While the debug menu is open (its widgets read the game's state), and for a run's
+        // last frame, the frames are in a row: the update, then its drawing.
+        host::game_thread_start();
+        struct Job {
+            uint64_t frame = 0;  // the host frames done after it
+            int game_frames = 1;
+            double update_ms = 0, sink_ms = 0;
+            host::DisplayFrame df;
+        };
+        Job jobs[2];
+        int cur = 0;
+        bool pending = false;  // jobs[cur ^ 1] updated, not drawn yet
+        bool stop = false;
+        double last_present = glfwGetTime(), wall_acc = 0;
+        auto update = [&](Job& j) {  // (on the game's thread)
+            mrp::prof_frame(j.frame);
+#ifdef RAC3_DEVTOOLS
+            static const uint64_t sample_from = std::getenv("RAC3_SAMPLE_FROM") ? std::strtoull(std::getenv("RAC3_SAMPLE_FROM"), nullptr, 10) : 0;
+            if (j.frame == sample_from) devtools::sample_prof_start();  // (testing: RAC3_SAMPLE_PROF, from frame RAC3_SAMPLE_FROM)
+#endif
+            const double t0 = glfwGetTime();
+            host::audio_out_hold(j.game_frames == 0);
+            host::audio_out_step(true);
+            for (int k = 0; k < j.game_frames && !game_returned; ++k) game_returned = ee_thread_run(game_entry);
+            host::audio_out_step(false);
+            j.update_ms = (glfwGetTime() - t0) * 1000.0;
+            host::gs_display_take(j.df);
+            j.sink_ms = host::gs_display_sink_ms();
+            ++j.frame;
+            if (j.frame == dump_frame && !dump_file.empty()) {
+                std::ofstream out(dump_file, std::ios::binary);
+                out.write(reinterpret_cast<const char*>(ee_get_ram_base()), 32 * 1024 * 1024);
+                out.write(reinterpret_cast<const char*>(ee_get_scratchpad_base()), 16 * 1024);
+                std::printf("[host] RAM dump at frame %llu: %s\n", static_cast<unsigned long long>(j.frame), dump_file.c_str());
+            }
+        };
+        auto present = [&](Job& j, bool last) {  // (on this thread)
+            int fb_w = 0, fb_h = 0;
+            glfwGetFramebufferSize(window, &fb_w, &fb_h);
+            glViewport(0, 0, fb_w, fb_h);
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            const double t1 = glfwGetTime();
+            host::gs_display_draw(j.df, fb_w, fb_h);
+            static const bool prof = std::getenv("RAC3_FRAME_PROF") != nullptr;  // testing: where a frame's time goes
+            const double now = glfwGetTime();
+            if (prof) {
+                static double upd = 0, sink = 0, disp = 0;
+                static int n = 0;
+                upd += j.update_ms;
+                sink += j.sink_ms;
+                disp += (now - t1) * 1000.0;
+                if (++n == 120) {
+                    std::printf("[prof] frame %llu: update %.2f ms (of which the VIF / VU1 / GS replica %.2f), display %.2f ms, wall %.2f ms (pipelined)\n",
+                                static_cast<unsigned long long>(j.frame - 1), upd / n, sink / n, disp / n, wall_acc / n);
+                    upd = sink = disp = wall_acc = 0;
+                    n = 0;
+                }
+            }
+#ifdef RAC3_DEVTOOLS
+            devtools::dev_menu_draw(j.update_ms, (now - last_present) * 1000.0);
+#endif
+            wall_acc += (now - last_present) * 1000.0;
+            last_present = now;
+            if (shots.count(j.frame) != 0) save_ppm(("shot_" + std::to_string(j.frame) + ".ppm").c_str(), fb_w, fb_h);
+            if (last) {
+                if (headless) save_ppm("screenshot.ppm", fb_w, fb_h);
+                return;
+            }
+            glfwSwapBuffers(window);
+        };
+        while (!stop && !glfwWindowShouldClose(window)) {
+            int game_frames = 1;
+#ifdef RAC3_DEVTOOLS
+            devtools::dev_menu_poll(window);
+            game_frames = devtools::dev_menu_game_frames();  // (pause, single step, speed)
+#endif
+            bool menu_input = false;
+#ifdef RAC3_DEVTOOLS
+            menu_input = devtools::dev_settings().open;
+#endif
+            const bool in_a_row = menu_input;  // (the debug menu open: its widgets read the game's state while drawn)
+            if (in_a_row && pending) {  // (the frame before drawn first)
+                present(jobs[cur ^ 1], false);
+                pending = false;
+            }
+            host::host_pad_frame(window, frame, menu_input);
+            Job& j = jobs[cur];
+            j.frame = frame;
+            j.game_frames = game_frames;
+            host::game_thread_run([&update, &j] { update(j); });
+            if (pending) {
+                present(jobs[cur ^ 1], false);
+                pending = false;
+            }
+            host::game_thread_wait();
+            frame = j.frame;
+            stop = max_frames != 0 && frame >= max_frames;
+            if (in_a_row || stop) present(j, stop);
+            else {
+                pending = true;
+                cur ^= 1;
+            }
+            glfwPollEvents();
+        }
+        host::game_thread_stop();
+    }
+    while (!pipeline && !glfwWindowShouldClose(window)) {
         int game_frames = 1;
 #ifdef RAC3_DEVTOOLS
         devtools::dev_menu_poll(window);

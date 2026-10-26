@@ -52,6 +52,11 @@ the boot ELF's loader, which unpacks the game.
     before the MRP; 46 + 13 ms with it off): the game's code and the mobys' VU0 / COP2 work are most of it now
     (`RAC3_SAMPLE_PROF=<file>` with `RAC3_SAMPLE_FROM=<frame>`: a sampling profiler, `src/_devtools/`;
     `RAC3_MRP_PROF=1`: the VU1 starts' time).
+  - the pipelined frame (`src/host/frame_pipe.h`, on by default, `RAC3_PIPELINE=0` the frames in a row): the game's
+    frames run on a thread of their own, the host's thread draws frame N while frame N + 1 updates (one frame of input
+    latency); a frame's time is the longer of the two instead of their sum. The pictures, screenshots and RAM dumps are
+    those of the frames in a row, byte for byte. Off in the testing modes that draw from the update (`RAC3_GS_DISPLAY`,
+    `RAC3_WORLD_MRP_CHECK`, the MRP's checks); the debug menu open runs the frames in a row.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`), the SIF and the
   IOP's modules ([`docs/reversing/iop.md`](reversing/iop.md), decision 15), the DMA channels, the GS's registers, the
   memory card (`src/game/lib/libmc.h`, a virtual card, in memory unless `RAC3_MEMCARD_DIR` names a folder), the pad

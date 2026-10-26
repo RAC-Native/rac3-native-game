@@ -120,6 +120,7 @@ endif()
 set(RAC3_HOST_SOURCES
     src/host/main.cpp
     src/host/gs_display.cpp
+    src/host/frame_pipe.cpp
     src/host/host_input.cpp
     src/host/host_pad.cpp
     # src/mrp/ : the Modern Rendering Pipeline's host code (docs/mrp.md; decision 10: the world's and the mobys' skinning's

@@ -551,8 +551,27 @@ void draw_init() {
     glBindVertexArray(0);
 }
 
+namespace {
+void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_external, const Gs::TexStats* tex, int win_w, int win_h, float FB_W, float FB_H,
+               const DepthMap* depth, const Viewport* vp, int prim_filter, size_t from, size_t to);
+}  // namespace
+
 void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const DepthMap* depth, const Viewport* vp, int prim_filter, size_t from, size_t to) {
-    if (gs.primitives().empty() || from >= std::min(to, gs.primitives().size())) return;
+    draw_list(gs, gs.primitives(), gs.fx_external(), nullptr, win_w, win_h, FB_W, FB_H, depth, vp, prim_filter, from, to);
+}
+
+// orig: (none)
+void draw(const Gs& gs, const std::vector<Primitive>& prims, bool fx_external, const Gs::TexStats& tex, int win_w, int win_h, float FB_W, float FB_H,
+          const DepthMap* depth, const Viewport* vp) {
+    draw_list(gs, prims, fx_external, &tex, win_w, win_h, FB_W, FB_H, depth, vp, 0, 0, SIZE_MAX);
+}
+
+namespace {
+// orig: (none) draw()'s body: `prims` the replica's list or a frame's taken from it; `tex` the texture work taken with it (nullptr:
+// taken from the replica now)
+void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_external, const Gs::TexStats* tex, int win_w, int win_h, float FB_W, float FB_H,
+               const DepthMap* depth, const Viewport* vp, int prim_filter, size_t from, size_t to) {
+    if (prims.empty() || from >= std::min(to, prims.size())) return;
     const auto draw_t0 = std::chrono::steady_clock::now();
     draw_init();
     Viewport v;
@@ -579,7 +598,7 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &screen_fbo);
     // the frame pages drawn into and then sampled (TEX0's base = FRAME's page * 32): render targets
     std::set<uint32_t> sampled;
-    for (const Primitive& p : gs.primitives()) {
+    for (const Primitive& p : prims) {
         if (field(p.st.prim, 4, 1) != 0 && field(p.st.tex0, 20, 6) == 0) sampled.insert(field(p.st.tex0, 0, 14));
         if (p.type == 9 && p.batch)  // (a batch: its groups' textures, as its triangles' would be)
             for (const HostBatch::Group& g : p.batch->groups)
@@ -777,7 +796,7 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
         static int frames = 0;
         if (++frames % 100 == 0) {
             int n3 = 0, huge = 0, shown = 0;
-            for (const Primitive& p : gs.primitives()) {
+            for (const Primitive& p : prims) {
                 if (!p.vu || p.moby || p.type != 3) continue;
                 ++n3;
                 float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
@@ -791,14 +810,14 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
             std::fprintf(stderr, "[gs-dbg] frame %d: %d vu triangles, %d wider / taller than 1500 px\n", frames, n3, huge);
         }
     }
-    const size_t prim_end = std::min(to, gs.primitives().size());
+    const size_t prim_end = std::min(to, prims.size());
     int host_run_fbp = -1;  // the target of the run of type-8 primitives the last primitive belonged to (-1: none)
     std::vector<Primitive> fakes;  // (a batch's groups as primitives of their state)
     std::vector<uint8_t> fake_made;
     for (size_t pi = from; pi < prim_end; ++pi) {
-        const Primitive& pr = gs.primitives()[pi];
+        const Primitive& pr = prims[pi];
         if ((v.twins == 1 && pr.twin == 2) || (v.twins == 2 && pr.twin == 1) || (v.twins == 4 && pr.twin != 2) || (v.twins == 5 && pr.twin != 1)) continue;  // (the dual check's other picture)
-        if (pr.fx && gs.fx_external()) continue;  // (the MRP's)
+        if (pr.fx && fx_external) continue;  // (the MRP's)
         if (pr.type == 7 && static_cast<int>(field(pr.st.frame, 0, 9)) != v.screen_fbp) {  // into a render target (Gs::set_picture_area)
             const auto rt = g_rt.find(field(pr.st.frame, 0, 9));
             if (prim_filter == 1 || pr.tex == nullptr || rt == g_rt.end() || rt->second.fbo == 0) continue;
@@ -1389,10 +1408,10 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
     ++g_draw_calls;
     static const bool s_stats = std::getenv("RAC3_FRAME_PROF") != nullptr;
     if (s_stats) {
-        g_stat_prims += gs.primitives().size();
+        g_stat_prims += prims.size();
         static Gs::TexStats ts;
         {
-            const Gs::TexStats t = gs.take_tex_stats();
+            const Gs::TexStats t = tex != nullptr ? *tex : gs.take_tex_stats();
             ts.lookups += t.lookups, ts.decodes += t.decodes, ts.texels += t.texels, ts.upload_px += t.upload_px;
         }
         if (++g_stat_calls == 120) {
@@ -1418,4 +1437,5 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
     g_stat_draw_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - draw_t0).count();
 }
 
+}  // namespace
 }  // namespace rac3::gs

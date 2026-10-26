@@ -12,9 +12,11 @@
 #ifndef RAC3_MRP_MRP_BATCH_H
 #define RAC3_MRP_MRP_BATCH_H
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace rac3::mrp {
@@ -31,7 +33,8 @@ namespace rac3::mrp {
 extern const char* const kVuGlsl;
 
 // A storage buffer of 32-bit words appended on the CPU, the new ones uploaded before a draw (grown as needed). Offsets
-// are in words.
+// are in words. append / size / data on the game's thread; buffer on the drawing's, which may be another one (the pipelined
+// frame, src/host/gs_display.h): the two meet under a lock.
 class GpuWords {
 public:
     uint32_t append(const uint32_t* w, size_t n);
@@ -41,6 +44,7 @@ public:
     unsigned buffer();
 
 private:
+    std::mutex lock_;
     std::vector<uint32_t> words_;
     unsigned buf_ = 0;
     size_t cap_ = 0, uploaded_ = 0;
@@ -50,10 +54,13 @@ private:
 // batches hold it; the next frame's go to a new one).
 struct FrameWords {
     std::vector<uint32_t> words;
-    bool sealed = false;  // uploaded: no more words go into it
+    std::atomic<bool> sealed{false};  // uploaded: no more words go into it (set by the drawing's thread)
 };
 // The frame's records the batches made now append to (a new one once the last was uploaded).
 std::shared_ptr<FrameWords> frame_words();
+// (the pipelined frame, src/host/gs_display.h) the frame handed to the drawing: the next batches' records go to a new one (the
+// drawing's thread uploads and seals this one while the game's fills the next)
+void frame_words_cut();
 // `f` in the records' buffer (uploaded unless it is the one there), bound to the storage binding `binding`.
 void bind_frame_words(const std::shared_ptr<FrameWords>& f, unsigned binding);
 

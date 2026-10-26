@@ -90,6 +90,7 @@ uint vu_mulr(uint a, uint b) { return vu_res(vu_mul(vu_cop(a), vu_cop(b))); }
 
 // orig: (none)
 uint32_t GpuWords::append(const uint32_t* w, size_t n) {
+    const std::lock_guard<std::mutex> hold(lock_);
     const uint32_t at = static_cast<uint32_t>(words_.size());
     words_.insert(words_.end(), w, w + n);
     return at;
@@ -97,6 +98,7 @@ uint32_t GpuWords::append(const uint32_t* w, size_t n) {
 
 // orig: (none)
 unsigned GpuWords::buffer() {
+    const std::lock_guard<std::mutex> hold(lock_);
     if (buf_ == 0) glGenBuffers(1, &buf_);
     if (uploaded_ == words_.size()) return buf_;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, buf_);
@@ -123,6 +125,9 @@ std::shared_ptr<FrameWords> frame_words() {
     if (!g_frame || g_frame->sealed) g_frame = std::make_shared<FrameWords>();
     return g_frame;
 }
+
+// orig: (none)
+void frame_words_cut() { g_frame.reset(); }
 
 // orig: (none)
 void bind_frame_words(const std::shared_ptr<FrameWords>& f, unsigned binding) {

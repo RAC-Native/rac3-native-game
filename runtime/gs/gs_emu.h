@@ -200,6 +200,9 @@ public:
     bool fx_external() const { return fx_external_; }
 
     const std::vector<Primitive>& primitives() const { return prims_; }
+    // (host, the pipelined frame: src/host/gs_display.h) the frame's primitives handed over: swapped with `out`'s (empty, its
+    // capacity reused), the replica's list left empty for reset_frame
+    void take_primitives(std::vector<Primitive>& out) { prims_.swap(out); }
     // (host, the MRP) a batch (HostBatch, type 9) where the next kicked primitive would go, marked as a VU1 kick's of the
     // program started last (Primitive::vu, vu_start; moby / sub / fx as a kicked primitive's)
     void add_host_batch(std::shared_ptr<const HostBatch> b, bool twin = false);

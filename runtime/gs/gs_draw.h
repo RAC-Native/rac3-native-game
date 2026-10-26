@@ -76,6 +76,12 @@ extern bool g_mrp_dual;
 // only the primitives [from, to) of the list; those the MRP draws (Primitive::fx with Gs::fx_external()) never.
 void draw(const Gs& gs, int win_w, int win_h, float fb_w, float fb_h, const DepthMap* depth = nullptr, const Viewport* vp = nullptr, int prim_filter = 0,
           size_t from = 0, size_t to = SIZE_MAX);
+// (host, the pipelined frame: src/host/gs_display.h) the same with a frame's primitives the replica handed over (Gs::take_primitives),
+// drawn while the game's thread fills the replica again: `fx_external` the replica's Gs::fx_external() and `tex` its texture work
+// (Gs::take_tex_stats, RAC3_FRAME_PROF) as they were when the list was taken; the replica (`gs`) only read for a primitive without
+// its texture (none: every textured kick has its image)
+void draw(const Gs& gs, const std::vector<Primitive>& prims, bool fx_external, const Gs::TexStats& tex, int win_w, int win_h, float fb_w, float fb_h,
+          const DepthMap* depth = nullptr, const Viewport* vp = nullptr);
 
 // (host) The MRP's batches (Primitive type 9, gs_emu.h HostBatch). A drawer per HostBatch::kind: its program (batch_program:
 // its vertex shader with the GS's fragment shader) and `draw`, called for each segment of a

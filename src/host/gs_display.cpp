@@ -1,5 +1,7 @@
 #include <host/gs_display.h>
 
+#include <host/frame_pipe.h>
+#include <mrp/mrp_batch.h>
 #include <mrp/mrp_prof.h>
 #include <runtime/gs/gs_draw.h>
 #include <runtime/gs/gs_emu.h>
@@ -47,9 +49,10 @@ Display display() {
 
 // the frame's picture an IMAGE transfer put back (a type-7 primitive): a full-frame textured quad
 GLuint g_pic_prog = 0, g_pic_tex = 0, g_pic_vao = 0;
+Display g_drawn;  // (the display of the frame being drawn: its registers as the frame's update left them)
 void picture_scaled(const gs::TexImage& img, const gs::Viewport& vp, float sx, float sy);
 void picture(const gs::TexImage& img, const gs::Viewport& vp) {
-    const Display d = display();
+    const Display d = g_drawn;
     picture_scaled(img, vp, static_cast<float>(d.w) / static_cast<float>(img.w), static_cast<float>(d.h) / static_cast<float>(img.h));
 }
 void picture_scaled(const gs::TexImage& img, const gs::Viewport& vp, float sx, float sy) {
@@ -230,7 +233,7 @@ void store_hook(uint32_t bp, uint32_t, uint32_t) {
     if (read_at != g_shown) {
         rts.clear();
         bands.clear();
-        gs::rt_read(rts);
+        gl_call([] { gs::rt_read(rts); });  // (the pipelined frame: on the GL's thread, the frame before drawn)
         read_at = g_shown;
     }
     for (const auto& [page, pic] : rts) {
@@ -275,6 +278,7 @@ void gs_display_frame(int win_w, int win_h) {
     ++g_shown;
     gs::Gs& gs = gs::gs_global();
     const Display d = display();
+    g_drawn = d;
     static const bool trace = std::getenv("RAC3_GS_DISPLAY") != nullptr;  // testing: the display's registers
     if (trace) {
         std::fprintf(stderr, "[gs] display fbp %u fbw %u %dx%d, %zu primitives\n", d.fbp, d.fbw, d.w, d.h, gs.primitives().size());
@@ -339,6 +343,76 @@ void gs_display_frame(int win_w, int win_h) {
     }
     gs.reset_frame();
     gs.set_screen_area(d.fbp * 32, d.fbw, static_cast<uint32_t>(d.h));  // (an IMAGE transfer into it: the next frame's picture)
+}
+
+namespace {
+// orig: (none) the frame's 4:3 area in the window, as gs_display_frame's
+gs::Viewport frame_viewport(const Display& d, int win_w, int win_h) {
+    int vw = win_w, vh = win_h;
+    if (vw * 3 > vh * 4) vw = vh * 4 / 3;
+    else vh = vw * 3 / 4;
+    gs::Viewport vp;
+    vp.x = (win_w - vw) / 2;
+    vp.y = (win_h - vh) / 2;
+    vp.w = vw;
+    vp.h = vh;
+    vp.screen_fbp = static_cast<int>(d.fbp);
+    vp.screen_picture = picture;
+    return vp;
+}
+}  // namespace
+
+// orig: (none) gs_display_frame's work on the game's state, in its order (the drawing reads none of what follows it)
+void gs_display_take(DisplayFrame& f) {
+    ++g_shown;
+    gs::Gs& gs = gs::gs_global();
+    const Display d = display();
+    f.fbp = d.fbp;
+    f.w = d.w;
+    f.h = d.h;
+    int mw = 0, mh = 0;
+    f.movie = false;
+    if (const std::vector<uint8_t>* movie = movie_hw_shown(mw, mh)) {  // a movie playing: its picture (libmovie.h)
+        f.movie = true;
+        f.movie_img.w = mw;
+        f.movie_img.h = mh;
+        f.movie_img.px.resize(static_cast<size_t>(mw) * static_cast<size_t>(mh));
+        std::memcpy(f.movie_img.px.data(), movie->data(), f.movie_img.px.size() * 4);
+    } else {
+        mrp::prof_prims();
+    }
+    f.fx_external = gs.fx_external();
+    f.tex = gs.take_tex_stats();
+    gs.take_primitives(f.prims);
+    if (g_pic_page >= 0) {  // (as gs_display_frame)
+        bool put_back = false;
+        for (const gs::Primitive& p : f.prims)
+            if (p.type == 7 && static_cast<int>(bits(p.st.frame, 0, 9)) == g_pic_page) put_back = true;
+        if (put_back) g_pic_grace = 2;
+        else if (--g_pic_grace < 0) {
+            gs.set_picture_area(0, 0, 0);
+            g_pic_page = -1;
+        }
+    }
+    gs.reset_frame();
+    gs.set_screen_area(d.fbp * 32, d.fbw, static_cast<uint32_t>(d.h));
+    mrp::frame_words_cut();  // (the batches' records of this frame: the drawing's now)
+}
+
+// orig: (none) gs_display_frame's drawing
+void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
+    Display d;
+    d.fbp = f.fbp;
+    d.w = f.w;
+    d.h = f.h;
+    g_drawn = d;
+    gs::Viewport vp = frame_viewport(d, win_w, win_h);
+    if (f.movie) {
+        picture_scaled(f.movie_img, vp, 1.0f, 1.0f);
+    } else {
+        gs::draw(gs::gs_global(), f.prims, f.fx_external, f.tex, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
+    }
+    f.prims.clear();
 }
 
 }  // namespace rac3::host
