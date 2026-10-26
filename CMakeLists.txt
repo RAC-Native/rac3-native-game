@@ -131,6 +131,7 @@ set(RAC3_HOST_SOURCES
     src/mrp/shrub_mrp.cpp
     src/mrp/moby_draw_mrp.cpp
     src/mrp/moby_skin_mrp.cpp
+    src/mrp/tie_mrp.cpp
     src/host/audio_out.cpp
 )
 if(WIN32)
