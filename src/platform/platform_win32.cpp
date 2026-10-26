@@ -257,6 +257,8 @@ void unset_environment(const char* name) {
 
 std::uint64_t thread_id() { return static_cast<std::uint64_t>(GetCurrentThreadId()); }
 
+void set_thread_name(const char*) {}
+
 double thread_cpu_ms() {
     FILETIME created, exited, kernel, user;
     if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return 0.0;

@@ -2,6 +2,7 @@
 
 #include <host/frame_pipe.h>
 #include <mrp/mrp_batch.h>
+#include <platform/platform.h>
 #include <mrp/mrp_prof.h>
 #include <runtime/gs/gs_draw.h>
 #include <runtime/gs/gs_emu.h>
@@ -241,6 +242,7 @@ std::condition_variable g_take_cv;
 void take_rest(DisplayFrame& f);
 
 void sink_loop() {
+    platform::set_thread_name("rac3-sink");
     ps2fpu::enter_ee_rounding();  // (the VU1's ports round as the game's thread)
     AsyncSink& a = *g_async;
     std::vector<uint8_t> work;

@@ -79,6 +79,8 @@ void unset_environment(const char* name);
 
 // The system's id of the calling thread (Linux: gettid; Windows: GetCurrentThreadId).
 std::uint64_t thread_id();
+// The calling thread's name (at most 15 characters; for the debuggers and the sampling profiler)
+void set_thread_name(const char* name);
 // The calling thread's CPU time, in milliseconds.
 double thread_cpu_ms();
 // `t` as the local time (localtime_r). False on an error.

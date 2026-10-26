@@ -8,6 +8,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <ucontext.h>
+#include <pthread.h>
 #include <unistd.h>
 #if defined(__GLIBC__)
 #include <execinfo.h>
@@ -164,6 +165,8 @@ void unset_environment(const char* name) { unsetenv(name); }
 // ---- Threads, time ----
 
 std::uint64_t thread_id() { return static_cast<std::uint64_t>(syscall(SYS_gettid)); }
+
+void set_thread_name(const char* name) { pthread_setname_np(pthread_self(), name); }
 
 double thread_cpu_ms() {
     timespec ts{};
