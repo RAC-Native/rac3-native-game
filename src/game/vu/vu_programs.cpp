@@ -32,6 +32,7 @@ const Vu1Program k_programs[] = {
     {"tie A", 0x479, 0x3d017741d48d1d9full, &vu1_tie_a_step, &vu1_tie_a_fast},
     {"tie B", 0x7c6, 0x9c77b64d8efe7250ull, &vu1_tie_b_step, &vu1_tie_b_fast},
     {"mobys", 0x537, 0x0e6e21c399bc24bbull, &vu1_moby_step, &vu1_moby_fast},
+    {"set 8", 0x24c, 0x3dc739c28ad6ece5ull, &vu1_set8_step, &vu1_set8_fast},
 };
 
 // orig: (none) a program run from `start` to its end (E bit) or its instruction budget; the instruction count

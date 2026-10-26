@@ -3,7 +3,7 @@
 #        gen_world_vu.py --files
 #
 # The VU1 micro programs of the 3D, ported (decision 5): the world passes' sets (tfrag, tie, shrub), the mobys' and the
-# particles', each MPG'd by the frame's chain into micro memory from address 0, read from the game image (vu_micro.py,
+# particles', and set 8 (the strips some mobys draw), each MPG'd by the frame's chain into micro memory from address 0, read from the game image (vu_micro.py,
 # the core's data) and written to ROOT/src/game/vu/vu1_<name>.cpp (the exact step function, tools/codegen/vu2cpp.py) and
 # vu1_<name>_fast.cpp (the fast form, tools/codegen/vu2cpp_fast.py), registered by src/game/vu/vu_programs.cpp.
 # The generated code is translated from the original microcode, as rac1-native-game's world_vu1_<set>.cpp: it is never
@@ -29,6 +29,7 @@ SETS = [
     ('tie_a', 0x479, 0x3d017741d48d1d9f, 0x00108f38, STARTS),
     ('tie_b', 0x7c6, 0x9c77b64d8efe7250, 0x0010b338, STARTS),
     ('moby', 0x537, 0x0e6e21c399bc24bb, 0x00110798, STARTS),
+    ('set8', 0x24c, 0x3dc739c28ad6ece5, 0x0010f508, STARTS),
 ]
 
 # The VU0 sets (4 KB of micro memory): name, the MPG codes in the core that load them (each its own micro address), the
@@ -43,7 +44,8 @@ VU0_SETS = [
 
 WHAT = {'particles': 'the particles\' program', 'shrub_a': 'the shrub pass, program A', 'shrub_b': 'the shrub pass, program B',
         'tfrag_a': 'the tfrag pass, program A', 'tfrag_b': 'the tfrag pass, program B', 'tie_a': 'the tie pass, program A',
-        'tie_b': 'the tie pass, program B', 'moby': 'the mobys\' program'}
+        'tie_b': 'the tie pass, program B', 'moby': 'the mobys\' program',
+        'set8': 'set 8 (0x1dfbdc = 8: 0x4051b8 uploads it for 16 mobys\' draws; textured strips of 16 vertices)'}
 
 HEAD_EXACT = '''// Ported VU1 micro code (tools/codegen/gen_world_vu.py: tools/codegen/vu2cpp.py, instruction by instruction): {what},
 // {n} instructions, MPG'd from the core's data at {src:#010x} into micro memory 0x000..{last:#05x} by the frame's chain.

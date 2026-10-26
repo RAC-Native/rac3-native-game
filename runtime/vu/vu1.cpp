@@ -235,11 +235,11 @@ std::mutex g_fb_mutex;
 
 void fallback_report() {
     if (std::getenv("RAC3_VU_FALLBACK") == nullptr) return;
-    const bool interp = std::getenv("RAC3_VU1_INTERP") != nullptr;
     std::lock_guard<std::mutex> lock(g_fb_mutex);
     for (const auto& kv : vu1_fallbacks())
-        std::fprintf(stderr, "[vu-fallback] vu1 start %03x micro %016llx: %llu starts %s, %.1f ms\n", kv.first.first, static_cast<unsigned long long>(kv.first.second),
-                     static_cast<unsigned long long>(kv.second.first), interp ? "on the interpreter" : "skipped (no port)", static_cast<double>(kv.second.second) / 1e6);
+        std::fprintf(stderr, "[vu-fallback] vu1 start %03x micro %016llx: %llu starts on the interpreter, %.1f ms\n", kv.first.first,
+                     static_cast<unsigned long long>(kv.first.second), static_cast<unsigned long long>(kv.second.first),
+                     static_cast<double>(kv.second.second) / 1e6);
     if (vu1_fallbacks().empty()) std::fprintf(stderr, "[vu-fallback] vu1: every program ran as a port\n");
 }
 
@@ -403,28 +403,25 @@ void start_program(Vu1& vu, uint32_t start, const KickSink& kick) {
             return;
         }
     }
-    // testing (RAC3_VU_FALLBACK=1): the starts no port ran (on the interpreter, or skipped), by start and micro image, printed at exit
+    // A program no port stands for runs on the VU interpreter (decision 5: the game's own microcode, never skipped; until set 8
+    // had its port, level 1's ships' exhausts and heat strips were left out). Said once per start address.
+    if (!interp) {
+        static std::set<uint32_t> logged;
+        if (logged.insert(start).second)
+            std::fprintf(stderr, "[VU1] no port for the microprogram started at %03x: on the VU interpreter\n", start);
+    }
+    // testing (RAC3_VU_FALLBACK=1): the starts no port ran (on the interpreter), by start and micro image, printed at exit
     static const bool fb_on = std::getenv("RAC3_VU_FALLBACK") != nullptr;
+    const auto t0 = fb_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    run_interpreter(vu, start, kick_at);
     if (fb_on) {
-        const auto t0 = std::chrono::steady_clock::now();
         const std::pair<uint32_t, uint64_t> key{start, code_hash(vu.micro.data(), static_cast<uint32_t>(vu.micro.size()))};
-        if (interp) run_interpreter(vu, start, kick_at);
         const auto ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
-        {
-            std::lock_guard<std::mutex> lock(g_fb_mutex);
-            auto& e = vu1_fallbacks()[key];
-            ++e.first;
-            e.second += ns;
-        }
-        if (interp) return;
+        std::lock_guard<std::mutex> lock(g_fb_mutex);
+        auto& e = vu1_fallbacks()[key];
+        ++e.first;
+        e.second += ns;
     }
-    if (interp) {
-        run_interpreter(vu, start, kick_at);
-        return;
-    }
-    static std::set<uint32_t> logged;
-    if (logged.insert(start).second)
-        std::fprintf(stderr, "[VU1] no port for the microprogram started at %03x: skipped\n", start);
 }
 
 bool vif1_command(Vu1& vu, uint32_t code, const uint8_t* data, const KickSink& kick) {

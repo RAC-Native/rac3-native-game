@@ -36,9 +36,11 @@ the boot ELF's loader, which unpacks the game.
     with what RAC3's driver adds: its group volume, the duckers), the banks (the front end's, level 1's), the music and
     dialogue streams (stereo pairs), the movies' sound; heard through miniaudio, or written to a WAV file
     (`RAC3_AUDIO_WAV`). The front end plays no music: its code asks for none ([Audio](audio.md#open)).
-  - the VU1 programs of the 3D (tfrag, tie, shrub, mobys, particles) are generated from the core's MPG data
+  - the VU1 programs of the 3D (tfrag, tie, shrub, mobys, particles, set 8) are generated from the core's MPG data
     (`tools/codegen/gen_world_vu.py`, rac1-native-game's vu2cpp): tfrag A and B and shrub B are Ratchet & Clank 1's,
-    word for word; shrub A and the mobys' differ by a few instructions; the ties' are RAC3's own. `RAC3_VU_SELFCHECK=1`
+    word for word; shrub A and the mobys' differ by a few instructions; the ties' are RAC3's own. Set 8 (0x10f508,
+    uploaded by 0x4051b8 for 16 mobys' draws: textured strips, the ships' exhausts and heat strips) was skipped until it
+    had its port; a program no port stands for now runs on the VU interpreter (decision 5) instead of being skipped. `RAC3_VU_SELFCHECK=1`
     runs every start on the VU interpreter as well: about a million starts of level 1, none different. The VU0 sets
     (the mobys' skinning, Ratchet & Clank 1's word for word, and the three beside it) are generated too: EE memory at
     frame 2500 is the same, byte for byte, with them and with the VU0 interpreter (`RAC3_VU0_INTERP=1`).

@@ -4,8 +4,8 @@
 // (MSCAL / MSCALF / MSCNT). A started program runs as the ported C++ program registered for the
 // code then in micro memory (src/game ports, proved against the VU interpreter running the
 // original); with RAC3_VU1_INTERP set, or for code with no port, the VU interpreter runs the
-// uploaded code itself (ADR 0005: the coprocessor backend, a debug / reference path) -- by
-// default an unported program is skipped and logged once. XGKICK hands the GIF packet at a
+// uploaded code itself (ADR 0005: the coprocessor backend, a debug / reference path; an unported
+// program's start address is logged once). XGKICK hands the GIF packet at a
 // data memory address to a sink (the GS, path 1).
 #ifndef RAC3_RUNTIME_VU_VU1_H
 #define RAC3_RUNTIME_VU_VU1_H
@@ -46,7 +46,7 @@ extern StartHook g_start_hook;
 // hash (fnv1a64 of their little-endian 64-bit words) to `hash`.
 void register_program(uint32_t addr, uint32_t n, uint64_t hash, ProgramFn fn, const char* name);
 uint64_t code_hash(const uint64_t* words, uint32_t n);
-// Testing (RAC3_VU_FALLBACK=1): the program starts no port ran (skipped, or on the interpreter with RAC3_VU1_INTERP), per start and micro image (stderr).
+// Testing (RAC3_VU_FALLBACK=1): the program starts no port ran (on the interpreter: no port, or RAC3_VU1_INTERP), per start and micro image (stderr).
 void fallback_report();
 
 // The VIF1 commands that concern VU1. `code` is the VIF code, `data` its data (size known to the
