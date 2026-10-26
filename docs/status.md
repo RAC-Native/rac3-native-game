@@ -21,11 +21,16 @@ the boot ELF's loader, which unpacks the game.
     by `load_overlay` 0x13aff8, its functions apart from the boot module's in the dispatcher (overlay 1). It loads and
     runs its frame loop; its 3D reaches the GS replica through the VU1 programs ported (decision 5,
     `src/game/vu/vu_programs.h`: the level, Ratchet and the fight drawn whole; the reference for the MRP, decision 4,
-    which is to draw it). The pause menu is black.
+    which is to draw it). Every function the level's code reaches by address (its modes' enter / leave functions, the
+    GUI pages' callbacks, the mobys' update pointers: a pointer taken in its code or held in its data) is generated too,
+    5474 functions. The pause menu (START, mode 3) and the map (SELECT) work, the pause menu over the frame stored when
+    it opened (the GS's local -> host transfer, `runtime/gs/gs_store.h`, the host's render target written into the
+    replica's memory). The HUD (health, experience, bolts), the quick select ring and the dialogue's subtitles show;
+    the quick select's slots are empty (open).
   - the sound ([`docs/audio.md`](audio.md)): the IOP's 989snd driver on OpenGOAL's reimplementation (rac1-native-game's,
     with what RAC3's driver adds: its group volume, the duckers), the banks (the front end's, level 1's), the music and
     dialogue streams (stereo pairs), the movies' sound; heard through miniaudio, or written to a WAV file
-    (`RAC3_AUDIO_WAV`). The front end plays no music in the reference run (open).
+    (`RAC3_AUDIO_WAV`). The front end plays no music: its code asks for none ([Audio](audio.md#open)).
   - the VU1 programs of the 3D (tfrag, tie, shrub, mobys, particles) are generated from the core's MPG data
     (`tools/codegen/gen_world_vu.py`, rac1-native-game's vu2cpp): tfrag A and B and shrub B are Ratchet & Clank 1's,
     word for word; shrub A and the mobys' differ by a few instructions; the ties' are RAC3's own. `RAC3_VU_SELFCHECK=1`

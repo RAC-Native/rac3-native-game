@@ -112,7 +112,7 @@ From the switch at 0x3eedb8 (read from the decomp):
 | 0, -1 | **gameplay**: with sub-state 0x1d6698 == 0: 0x1d52f0 = 0x1d52f4 = 0, pads 0x45e370, **0x4b5368** (the game update, §5), (catch-up repeat), **0x4017f8** (the draw); 0x1d6698 1..3: 0x3efa78 |
 | 1 | 0x4b4d48: reads a subtitle table from an entry of global header 0 (`*(0x1e0fa0)` + its base 0x160c44) and plays it; *hypothesis* the FMV movies ([`languages.md`](languages.md) §4.2) |
 | 2 | pads, 0x4b66e0, 0x401848, 0x403120 |
-| 3 | pads, 0x47aed8, 0x401918 |
+| 3 | pads, 0x47aed8, 0x401918: **the pause menu** (START in 0x4b5368: `0x457288(3,1,1)`; SELECT: `(3,1,2)`, the map). Entering it (0x47a6e0) stores the draw buffer `*(0x1a1ed4)` (block 7808, 512 x 416) into EE memory (0x4c23c8, StoreImage in 64 x 64 CT24 pieces); each frame 0x47ac60 puts it back (0x4c2488) and darkens it (0x4035f8 alpha 0x60) under the menu; leaving (0x47ad08 → 0x47a350) loads it back |
 | 4 | pads, 0x414778, 0x401878 |
 | 5 | pads, 0x4ba3e0, 0x4bcce0 |
 | 6 | pads, **0x4a9f80**, 0x4ab708 (sets the level exit flag at its end, §4) |
@@ -235,8 +235,8 @@ object, updated by 0x4331a8 and drawn by 0x433370.
 
 - The roles of 0x4c4f88, 0x4a76f0, 0x422048, 0x437ab8, 0x41d430, 0x418478, 0x405580, and of the
   draw passes; the hero / camera / particle / sound roles above are hypotheses from data shapes.
-- Modes 1..18: what each is (only mode 0 = gameplay and mode 6 = the level-leaving sequence are
-  backed by code).
+- Modes 1..18: what each is (only mode 0 = gameplay, mode 3 = the pause menu and the map, and mode 6 = the
+  level-leaving sequence are backed by code).
 - 0x1d6698 (gameplay sub-state), 0x1a71d2 (the alternative to the mode change, 0x3ef740).
 - The overlay's other primary-file blocks (pairs 2..9 of its header) and the gameplay file's
   layout beyond the text banks ([`languages.md`](languages.md) §5).
