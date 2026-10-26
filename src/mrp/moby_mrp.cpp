@@ -232,7 +232,7 @@ void pack_output(const std::vector<std::array<int16_t, 4>>& pos, const std::vect
 // ---- The check (RAC3_MRP_MOBY=2) ----
 
 int moby_mode() {
-    static const int mode = std::getenv("RAC3_MRP_MOBY") != nullptr ? std::atoi(std::getenv("RAC3_MRP_MOBY")) : 0;
+    static const int mode = std::getenv("RAC3_MRP_MOBY") != nullptr ? std::atoi(std::getenv("RAC3_MRP_MOBY")) : 1;
     return mode;
 }
 

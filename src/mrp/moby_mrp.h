@@ -79,7 +79,7 @@ void skin_packet(const SkinPacket& p, const SkinInput& in, SkinState& st, std::v
 void pack_output(const std::vector<std::array<int16_t, 4>>& pos, const std::vector<std::array<uint8_t, 4>>& rgba, size_t uniques,
                  std::vector<uint8_t>& out);
 
-// RAC3_MRP_MOBY: 0 off (the default); 2 check: each ring record skinned by the reference beside the game's skinning
+// RAC3_MRP_MOBY: 0 off; 1 on (the default: the draws, moby_draw_mrp.h, and the skinning replaced, moby_skin_mrp.h); 2 check: each ring record skinned by the reference beside the game's skinning
 // (at its start, seen from its toSPR transfer of the record) and compared with what the game's skinning sends to the
 // chain (each part's fromSPR transfer), VU0's matrices and the vertex cache it leaves. (RAC3_MRP_MOBY_LAYOUT=1 besides,
 // testing: the chain around the first parts, and where the parts are found in VU1 memory at the moby program's starts.)

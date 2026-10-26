@@ -1,0 +1,412 @@
+// See moby_skin_mrp.h.
+#include <mrp/moby_skin_mrp.h>
+
+#include <mrp/moby_mrp.h>
+#include <game/dispatch.h>
+
+#include <runtime/kernel/ee_memory.h>
+#include <runtime/vu/vu0.h>
+#include <runtime/vu/vu_native.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace rac3::mrpm {
+
+namespace {
+
+constexpr uint32_t kSkin = 0x3f6ff0;  // level 1's
+
+int g_mode = 0;
+bool g_on = false;  // the replacement
+
+uint8_t* ram(uint32_t a) { return ee_get_ram_base() + (a & 0x1ffffffu); }
+uint8_t* spr() { return ee_get_scratchpad_base(); }
+template <class T>
+T rd(const uint8_t* b, size_t at) {
+    T v;
+    std::memcpy(&v, b + at, sizeof v);
+    return v;
+}
+template <class T>
+void wr(uint8_t* b, size_t at, T v) {
+    std::memcpy(b + at, &v, sizeof v);
+}
+
+// A record as the replacement takes it: its parts decoded, worked out by the reference
+struct Part {
+    uint32_t w0 = 0, w1 = 0, vd = 0, qwc = 0;
+    SkinPacket pk;
+    std::vector<std::array<int16_t, 4>> pos;
+    std::vector<std::array<uint8_t, 4>> rgba;
+    std::vector<uint8_t> out;
+};
+struct Record {
+    uint32_t rec = 0, work = 0, count = 0, next = 0;
+    std::vector<Part> parts;
+};
+
+struct Stats {
+    uint64_t calls = 0, replaced = 0, shadow = 0, undecoded = 0, vu0_running = 0, other_overlay = 0;
+    double ns_replaced = 0, ns_orig = 0;
+    uint64_t n_orig_timed = 0;
+    // the check
+    uint64_t checked = 0, differ = 0;
+    std::map<std::string, uint64_t> what;
+    int notes = 0;
+};
+Stats g_st;
+
+// orig: (none)
+void note(const std::string& s) {
+    if (g_st.notes >= 40) return;
+    ++g_st.notes;
+    std::fprintf(stderr, "[mrp skin] %s\n", s.c_str());
+}
+
+// orig: (none) VMULx.w by vf0.x (0): the VU's product, a zero of the operand's sign (vun::macw's value)
+uint32_t mul_zero(uint32_t w) {
+    const float f = vun::cop(w) * 0.0f;
+    return vun::u_of(f) & 0x80000000u;
+}
+
+// orig: (none) the record at `rec` decoded (false: the routine runs it: a shadow mesh, a part the reference does not decode)
+bool plan(uint32_t rec, uint32_t work, Record& r) {
+    const uint8_t* p = ram(rec);
+    r.rec = rec;
+    r.work = work;
+    r.count = rd<uint16_t>(p, 0);
+    if (rd<uint32_t>(p, 0x14) != 0) {
+        ++g_st.shadow;
+        return false;
+    }
+    r.next = rec + 0x40 + 16 * ((r.count >> 1) + 9);
+    r.parts.clear();
+    for (uint32_t k = 0; k < 64; ++k) {
+        Part pt;
+        pt.w0 = rd<uint32_t>(p, 0xc0 + 8 * k);
+        if (pt.w0 == 0) break;
+        pt.w1 = rd<uint32_t>(p, 0xc4 + 8 * k);
+        pt.vd = (pt.w0 >> 8) << 4;
+        pt.qwc = pt.w0 & 0xff;
+        if (!skin_decode(ram(pt.vd), pt.qwc, pt.pk)) {
+            ++g_st.undecoded;
+            return false;
+        }
+        r.parts.push_back(std::move(pt));
+    }
+    if (r.parts.size() != r.count || r.parts.empty()) {
+        ++g_st.undecoded;
+        return false;
+    }
+    return true;
+}
+
+// orig: (none) the record skinned by the reference and what the routine leaves written (moby_skin_mrp.h)
+void replace(Record& r, const eer::Q128& ra) {
+    uint8_t* s = spr();
+    // the inputs: the joints and the normal table on the scratchpad, the lights and the flat colour in the record
+    SkinInput in;
+    in.joints = reinterpret_cast<const float(*)[16]>(s);
+    in.joint_count = 0x2000 / 0x40;
+    std::memcpy(in.light, ram(r.rec + 0x40), sizeof in.light);
+    in.normal_table = reinterpret_cast<const float(*)[2]>(s + 0x3800);
+    std::memcpy(in.flat, ram(r.rec + 0xac), 4);
+    // the state: VU0's matrices, the vertex cache
+    auto st = std::make_unique<SkinState>();
+    VUState& v0 = vu0::global().st;
+    std::memcpy(st->vu0.data(), v0.mem.data(), sizeof st->vu0);
+    const uint8_t* cache = ram(r.work);
+    for (int e = 0; e < 512; ++e) {
+        std::memcpy(st->cache_pos[static_cast<size_t>(e)].data(), cache + 16 * e, 8);
+        std::memcpy(st->cache_rgba[static_cast<size_t>(e)].data(), cache + 16 * e + 8, 4);
+    }
+    // the record's copy (toSPR 0x1c00), the routine's variables
+    std::memcpy(s + 0x1c00, ram(r.rec + 0x40), 16 * ((r.count >> 1) + 9));
+    for (size_t k = 0; k < r.parts.size(); ++k) {
+        Part& pt = r.parts[k];
+        skin_packet(pt.pk, in, *st, pt.pos, pt.rgba);
+        pack_output(pt.pos, pt.rgba, pt.pk.vertices.size(), pt.out);
+        // the part's vertex data in its input buffer, its output in its output buffer and at its chain address
+        std::memcpy(s + (0x2000 ^ (0x800 * (k & 1))), ram(pt.vd), 16 * static_cast<size_t>(pt.qwc));
+        uint8_t* ob = s + (0x3000 ^ (0x400 * (k & 1)));
+        std::memcpy(ob, pt.out.data(), pt.out.size());
+        {  // (the last slot's 8-byte position store: its w past the block when the positions end on a quadword)
+            const size_t n = pt.pos.size(), cb = (n * 4 + 15) & ~size_t{15}, at = cb + 6 * (n - 1);
+            const bool wide = n - 1 >= pt.pk.vertices.size() || ((6 * (n - 1) + 6) & 7) != 0;
+            if (n > 0 && wide && at + 8 > pt.out.size() && ob + at + 8 <= s + 0x3800) std::memcpy(ob + at + 6, &pt.pos[n - 1][3], 2);
+        }
+        std::memcpy(ram(pt.w1 & 0x1ffffff0u), pt.out.data(), pt.out.size());
+    }
+    const size_t n = r.parts.size();
+    wr<uint32_t>(s, 0x1fc0, 0x70001c80u + 8 * static_cast<uint32_t>(n));
+    wr<uint32_t>(s, 0x1fc4, r.work);
+    wr<uint32_t>(s, 0x1fc8, 0x70002000u ^ (0x800u * (n & 1)));
+    wr<uint32_t>(s, 0x1fcc, 0x70003000u ^ (0x400u * (n & 1)));
+    wr<uint32_t>(s, 0x1fd0, static_cast<uint32_t>(r.parts.back().out.size() / 16));
+    wr<uint32_t>(s, 0x1fd4, r.next);
+    wr<uint32_t>(s, 0x1fd8, 0);
+    wr<uint64_t>(s, 0x1ff0, ra.lo);
+    wr<uint64_t>(s, 0x1ff8, ra.hi);
+    // VU0's 0xfb..0xff as the EE stores them first (0x3f70c0..0x3f7128: row 6 with x y z at most 0 and w times 0, rows 0 1 2,
+    // the low half of v0 = -1)
+    {
+        uint32_t row6[4];
+        std::memcpy(row6, ram(r.rec + 0xa0), 16);
+        uint32_t q[4];
+        for (int l = 0; l < 3; ++l) q[l] = vun::fmin_u(row6[l], 0);
+        q[3] = mul_zero(row6[3]);
+        std::memcpy(&v0.mem[16 * 0xfb], q, 16);
+        std::memcpy(&v0.mem[16 * 0xfc], ram(r.rec + 0x40), 48);
+        std::memset(&v0.mem[16 * 0xff], 0xff, 8);
+    }
+    // the state written back: VU0's matrices, the vertex cache entries
+    for (int q = 0; q < 256; ++q)
+        if (st->written[static_cast<size_t>(q)]) std::memcpy(&v0.mem[16 * static_cast<size_t>(q)], st->vu0[static_cast<size_t>(q)].data(), 16);
+    uint8_t* c = ram(r.work);
+    for (int e = 0; e < 512; ++e)
+        if (st->cache_written[static_cast<size_t>(e)]) {
+            std::memcpy(c + 16 * e, st->cache_pos[static_cast<size_t>(e)].data(), 8);
+            std::memcpy(c + 16 * e + 8, st->cache_rgba[static_cast<size_t>(e)].data(), 4);
+        }
+}
+
+// ---- the check (modes 6 / 7) ----
+
+// What a record's call leaves that the check compares: VU0's state, the scratchpad, the vertex cache, the parts' chain data,
+// the registers handed back
+struct Snap {
+    std::unique_ptr<VUState> vu0;
+    std::vector<uint8_t> spr, cache;
+    std::vector<std::vector<uint8_t>> chain;
+    std::array<eer::Q128, 32> xr{};
+    uint64_t v0 = 0;
+};
+// orig: (none)
+void take(Snap& s, const Record& r) {
+    s.vu0 = std::make_unique<VUState>(vu0::global().st);
+    s.spr.assign(spr(), spr() + 0x4000);
+    s.cache.assign(ram(r.work), ram(r.work) + 0x2000);
+    s.chain.clear();
+    for (const Part& pt : r.parts) {
+        const size_t n = (pt.pk.n_slots * 4 + 15) / 16 * 16 + (pt.pk.n_slots * 6 + 15) / 16 * 16;
+        s.chain.emplace_back(ram(pt.w1 & 0x1ffffff0u), ram(pt.w1 & 0x1ffffff0u) + n);
+    }
+    std::copy(eer::g_xr, eer::g_xr + 32, s.xr.begin());
+}
+// orig: (none)
+void put_back(const Snap& s, const Record& r) {
+    vu0::global().st = *s.vu0;
+    std::memcpy(spr(), s.spr.data(), 0x4000);
+    std::memcpy(ram(r.work), s.cache.data(), 0x2000);
+    for (size_t k = 0; k < r.parts.size(); ++k) std::memcpy(ram(r.parts[k].w1 & 0x1ffffff0u), s.chain[k].data(), s.chain[k].size());
+    std::copy(s.xr.begin(), s.xr.end(), eer::g_xr);
+}
+// orig: (none) the two results compared (`a` the routine's, `b` the replacement's): what differs, by name
+void compare(const Snap& a, const Snap& b, const Record& r) {
+    std::vector<std::string> d;
+    char nm[64];
+    const VUState &x = *a.vu0, &y = *b.vu0;
+    for (int i = 0; i < 16; ++i)
+        if (x.vi[static_cast<size_t>(i)] != y.vi[static_cast<size_t>(i)]) {
+            std::snprintf(nm, sizeof nm, "vu0 vi%d", i);
+            d.push_back(nm);
+        }
+    for (int i = 0; i < 32; ++i)
+        if (std::memcmp(&x.vf[static_cast<size_t>(i)], &y.vf[static_cast<size_t>(i)], 16) != 0) {
+            std::snprintf(nm, sizeof nm, "vu0 vf%d", i);
+            d.push_back(nm);
+        }
+    if (std::memcmp(&x.acc, &y.acc, 16) != 0) d.push_back("vu0 acc");
+    if (std::memcmp(&x.q, &y.q, 4) != 0) d.push_back("vu0 q");
+    if (std::memcmp(&x.i, &y.i, 4) != 0) d.push_back("vu0 i");
+    if (std::memcmp(&x.p, &y.p, 4) != 0) d.push_back("vu0 p");
+    if (std::memcmp(&x.r, &y.r, 4) != 0) d.push_back("vu0 r");
+    if (x.macflag != y.macflag || x.mac_visible != y.mac_visible) d.push_back("vu0 mac");
+    if (x.statusflag != y.statusflag || x.status_visible != y.status_visible) d.push_back("vu0 status");
+    if (x.clipflag != y.clipflag || x.clip_visible != y.clip_visible) d.push_back("vu0 clip");
+    for (int q = 0; q < 256; ++q)
+        if (std::memcmp(&x.mem[16 * static_cast<size_t>(q)], &y.mem[16 * static_cast<size_t>(q)], 16) != 0) {
+            std::snprintf(nm, sizeof nm, "vu0 mem %02x", q);
+            d.push_back(nm);
+        }
+    for (uint32_t o = 0; o < 0x4000; o += 16)
+        if (std::memcmp(&a.spr[o], &b.spr[o], 16) != 0) {
+            // (by region: the joints, the record, the input buffers, the output buffers, the variables, the normals)
+            const char* reg = o < 0x1c00 ? "joints" : o < 0x1fc0 ? "record" : o < 0x2000 ? nullptr : o < 0x3000 ? "input buffers" : o < 0x3800 ? "output buffers" : "normals";
+            if (reg == nullptr) std::snprintf(nm, sizeof nm, "spr %04x", o);
+            else std::snprintf(nm, sizeof nm, "spr %s", reg);
+            d.push_back(nm);
+        }
+    for (uint32_t e = 0; e < 512; ++e)
+        if (std::memcmp(&a.cache[16 * e], &b.cache[16 * e], 16) != 0) {
+            d.push_back(std::memcmp(&a.cache[16 * e], &b.cache[16 * e], 12) != 0 ? "cache entry" : "cache entry's w");
+            break;
+        }
+    for (size_t k = 0; k < r.parts.size(); ++k)
+        if (a.chain[k] != b.chain[k]) {
+            d.push_back("chain data");
+            break;
+        }
+    static const char* const kReg[32] = {"zero", "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
+                                         "s0",   "s1", "s2", "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp", "s8", "ra"};
+    for (int i = 0; i < 32; ++i)
+        if (a.xr[static_cast<size_t>(i)].lo != b.xr[static_cast<size_t>(i)].lo || a.xr[static_cast<size_t>(i)].hi != b.xr[static_cast<size_t>(i)].hi) {
+            std::snprintf(nm, sizeof nm, "reg %s", kReg[i]);
+            d.push_back(nm);
+        }
+    if (a.v0 != b.v0) d.push_back("v0 (the next record)");
+    ++g_st.checked;
+    if (!d.empty()) ++g_st.differ;
+    for (const std::string& s : d) ++g_st.what[s];
+    if (!d.empty() && g_st.notes < 12) {
+        std::string all;
+        for (const std::string& s : d) all += " " + s + ";";
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "record %08x (%zu parts):", r.rec, r.parts.size());
+        note(buf + all);
+        // (the VU0 memory and the chain bytes that differ, the first few)
+        int shown = 0;
+        for (int q = 0; q < 256 && shown < 4; ++q)
+            if (std::memcmp(&x.mem[16 * static_cast<size_t>(q)], &y.mem[16 * static_cast<size_t>(q)], 16) != 0) {
+                uint32_t u[4], w[4];
+                std::memcpy(u, &x.mem[16 * static_cast<size_t>(q)], 16);
+                std::memcpy(w, &y.mem[16 * static_cast<size_t>(q)], 16);
+                char b2[160];
+                std::snprintf(b2, sizeof b2, "  vu0 mem %02x: the routine's %08x %08x %08x %08x, the replacement's %08x %08x %08x %08x", q, u[0], u[1], u[2], u[3], w[0], w[1], w[2], w[3]);
+                note(b2);
+                ++shown;
+            }
+        for (uint32_t o = 0x3000; o < 0x3800; ++o)
+            if (a.spr[o] != b.spr[o]) {
+                std::string g, w;
+                char b2[200];
+                for (uint32_t k = o & ~15u; k < (o & ~15u) + 16; ++k) {
+                    std::snprintf(b2, sizeof b2, " %02x", a.spr[k]);
+                    g += b2;
+                    std::snprintf(b2, sizeof b2, " %02x", b.spr[k]);
+                    w += b2;
+                }
+                const Part& lp = r.parts.back();
+                std::snprintf(b2, sizeof b2, "  spr %04x (the last part: %u slots, %zu unique, output %zu bytes at %04x):", o, lp.pk.n_slots, lp.pk.vertices.size(), lp.out.size(),
+                              static_cast<unsigned>(0x3000u ^ (0x400u * ((r.parts.size() - 1) & 1))));
+                note(b2 + std::string(" the routine's") + g + ", the replacement's" + w);
+                break;
+            }
+        for (int i = 0; i < 32; ++i)
+            if (a.xr[static_cast<size_t>(i)].lo != b.xr[static_cast<size_t>(i)].lo) {
+                char b2[160];
+                std::snprintf(b2, sizeof b2, "  reg %s: the routine's %016llx, the replacement's %016llx", kReg[i], static_cast<unsigned long long>(a.xr[static_cast<size_t>(i)].lo),
+                              static_cast<unsigned long long>(b.xr[static_cast<size_t>(i)].lo));
+                note(b2);
+            }
+    }
+}
+
+// orig: (none) (testing, RAC3_MRP_SKIN_POISON=1) what the routine leaves that the replacement does not make (the check's
+// differences: the registers handed back, VU0's registers) set to garbage: the game must not change (they are dead)
+void poison_left() {
+    static uint64_t x = 0x9e3779b97f4a7c15ull;
+    auto rnd = [&]() {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        return x;
+    };
+    for (int i : {1, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 29, 30}) {
+        eer::g_xr[i].lo = rnd();
+        eer::g_xr[i].hi = rnd();
+    }
+    VUState& v = vu0::global().st;
+    for (int i = 1; i < 32; ++i)
+        for (int l = 0; l < 4; ++l) v.vf[static_cast<size_t>(i)].u[l] = static_cast<uint32_t>(rnd() & 0xbf7fffffu);  // (finite floats)
+    for (int i = 1; i < 16; ++i) v.vi[static_cast<size_t>(i)] = static_cast<int16_t>(rnd());
+    for (int l = 0; l < 4; ++l) v.acc.u[l] = static_cast<uint32_t>(rnd() & 0xbf7fffffu);
+    v.q = 1.5f + static_cast<float>(rnd() & 0xff);
+}
+
+// ---- the hook ----
+
+// orig: (none) the hook at 0x3f6ff0 (dispatch.h HookFn): one ring record skinned; v0 the next record
+eer::TrRet skin_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3, float f0,
+                     float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
+    ++g_st.calls;
+    auto run_orig = [&]() { return orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19); };
+    if (dispatch_overlay() != 1) {
+        ++g_st.other_overlay;
+        return run_orig();
+    }
+    if (vu0::running()) {
+        ++g_st.vu0_running;
+        return run_orig();
+    }
+    Record r;
+    if (!plan(static_cast<uint32_t>(a0), static_cast<uint32_t>(a1), r)) return run_orig();
+    if (g_mode == 6 || g_mode == 7) {
+        Snap s0, so, sr;
+        take(s0, r);
+        const eer::TrRet ro = run_orig();
+        take(so, r);
+        so.v0 = ro.v0;
+        if (vu0::running()) note("VU0 still running after the routine");
+        put_back(s0, r);
+        replace(r, eer::g_xr[31]);
+        take(sr, r);
+        sr.v0 = r.next;
+        compare(so, sr, r);
+        if (g_mode == 6) {
+            put_back(so, r);
+            return ro;
+        }
+        ++g_st.replaced;
+        return eer::TrRet{r.next, f0};
+    }
+    if (!g_on) return run_orig();
+    static const bool poison = std::getenv("RAC3_MRP_SKIN_POISON") != nullptr;
+    static const bool timing = std::getenv("RAC3_MRP_SKIN_TIME") != nullptr;
+    const auto t_0 = timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    replace(r, eer::g_xr[31]);
+    if (timing) g_st.ns_replaced += static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t_0).count());
+    if (poison) poison_left();
+    ++g_st.replaced;
+    return eer::TrRet{r.next, f0};
+}
+
+}  // namespace
+
+// orig: (none)
+void moby_skin_install() {
+    g_mode = moby_mode();
+    const char* e = std::getenv("RAC3_MRP_MOBY_SKIN");
+    const bool want = e == nullptr || std::atoi(e) != 0;
+    g_on = want && (g_mode == 1 || g_mode == 3 || g_mode == 4 || g_mode == 5 || g_mode == 7);
+    if (!g_on && g_mode != 6) return;
+    dispatch_set_hook(kSkin, &skin_hook);
+    std::fprintf(stderr, "[mrp skin] on (mode %d): the moby skinning (0x3f6ff0) %s\n", g_mode,
+                 g_mode == 6 ? "checked against its replacement (the routine's results kept)" : g_mode == 7 ? "replaced, checked against the routine at every record" : "replaced by its CPU reference");
+}
+
+// orig: (none)
+void moby_skin_report() {
+    if (!g_on && g_mode != 6) return;
+    const Stats& s = g_st;
+    auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
+    std::fprintf(stderr, "[mrp skin] %llu calls: %llu replaced; the routine ran for %llu with a shadow mesh, %llu not decoded, %llu with VU0 running, %llu in another overlay\n",
+                 u(s.calls), u(s.replaced), u(s.shadow), u(s.undecoded), u(s.vu0_running), u(s.other_overlay));
+    if (s.ns_replaced > 0) std::fprintf(stderr, "[mrp skin] the replacement: %.1f us a record\n", s.ns_replaced / 1000.0 / static_cast<double>(std::max<uint64_t>(s.replaced, 1)));
+    if (g_mode == 6 || g_mode == 7) {
+        std::string w;
+        for (const auto& [k, n] : s.what) w += " " + k + " x" + std::to_string(n) + ";";
+        std::fprintf(stderr, "[mrp skin] check: %llu records, %llu differ:%s\n", u(s.checked), u(s.differ), w.empty() ? " nothing" : w.c_str());
+    }
+}
+
+}  // namespace rac3::mrpm
