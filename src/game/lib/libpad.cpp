@@ -173,14 +173,15 @@ void pad_host_set(const PadState& s) {
     if (g_script.empty()) g_pad = s;  // (testing: RAC3_PAD_SCRIPT's presses, not the host's)
 }
 
-// orig: (none) testing (RAC3_AUTOPILOT=<from>-<to>:x/y;x/y..[,<from>-<to>:..]): from those host frames the left stick pushed toward
+// orig: (none) testing (RAC3_AUTOPILOT=<from>-<to>:x/y;x/y[/j]..[,<from>-<to>:..]): from those host frames the left stick pushed toward
 // each point in turn (the level's x / y), from Ratchet's position 0x1a4c60 and the camera's yaw 0x1e2ad8 (forward = (cos, sin)),
-// the next point once within 1.5; stuck for 40 frames, a double jump (cross 8 frames, 4 not, 8). The pad script's buttons are kept. Steering
+// the next point once within 1.5; stuck for 40 frames, or toward a point written x/y/j, a double jump (cross 8 frames, 4 not, 8). The pad script's buttons are kept. Steering
 // a pad script through a level, a test only.
 void autopilot(uint64_t frame) {
     struct Leg {
         uint64_t from, to;
         std::vector<std::pair<float, float>> pts;
+        std::vector<bool> jump;  // (a point written x/y/j: a double jump as it becomes the target)
     };
     static std::vector<Leg> legs;
     static bool read = false;
@@ -201,6 +202,8 @@ void autopilot(uint64_t frame) {
                 if (*q != '/') break;
                 const float y = std::strtof(q + 1, &q);
                 l.pts.emplace_back(x, y);
+                l.jump.push_back(q[0] == '/' && q[1] == 'j');
+                if (l.jump.back()) q += 2;
                 if (*q != ';') break;
                 ++q;
             }
@@ -217,6 +220,7 @@ void autopilot(uint64_t frame) {
         cur_pt = 0;
         best = 1e9f;
         best_frame = frame;
+        if (!legs[li].pts.empty() && legs[li].jump[0]) jump_until = frame + 20;
     }
     const Leg& l = legs[li];
     float x, y, yaw;
@@ -229,6 +233,7 @@ void autopilot(uint64_t frame) {
         ++cur_pt;
         best = 1e9f;
         best_frame = frame;
+        if (cur_pt < l.pts.size() && l.jump[cur_pt]) jump_until = frame + 20;
     }
     if (cur_pt == l.pts.size()) {
         g_pad.lx = g_pad.ly = 0x80;
