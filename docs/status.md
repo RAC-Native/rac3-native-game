@@ -19,11 +19,11 @@ the boot ELF's loader, which unpacks the game.
     cinematics, the level's read;
   - level 1's code (the unit `level1`, generated from the level's own image, `tools/codegen/level_image.py`): loaded
     by `load_overlay` 0x13aff8, its functions apart from the boot module's in the dispatcher (overlay 1). It loads and
-    runs its frame loop; its 3D reaches the GS replica through the VU1 programs ported (decision 5,
-    `src/game/vu/vu_programs.h`: the level, Ratchet and the fight drawn whole; the reference for the MRP, decision 4,
-    which is to draw it). Every function the level's code reaches by address (its modes' enter / leave functions, the
-    GUI pages' callbacks, the mobys' update pointers: a pointer taken in its code or held in its data) is generated too,
-    5483 functions. The pause menu (START, mode 3) and the map (SELECT) work, the pause menu over the frame stored when
+    runs its frame loop; its 3D is drawn by the MRP (decision 4, [`docs/mrp.md`](mrp.md)) from what the VU1 programs
+    are given, pixel for pixel the picture of the VU1 programs ported (decision 5, `src/game/vu/vu_programs.h`: the
+    reference, and the path of what the MRP does not draw). Every function the level's code reaches by address (its
+    modes' enter / leave functions, the GUI pages' callbacks, the mobys' update pointers: a pointer taken in its code or
+    held in its data) is generated too, 5483 functions. The pause menu (START, mode 3) and the map (SELECT) work, the pause menu over the frame stored when
     it opened (the GS's local -> host transfer, `runtime/gs/gs_store.h`, the host's render target written into the
     replica's memory). The HUD (health, experience, bolts), the quick select ring and the dialogue's subtitles show;
     the quick select's slots are empty (open).
@@ -37,9 +37,16 @@ the boot ELF's loader, which unpacks the game.
     runs every start on the VU interpreter as well: about a million starts of level 1, none different. The VU0 sets
     (the mobys' skinning, Ratchet & Clank 1's word for word, and the three beside it) are generated too: EE memory at
     frame 2500 is the same, byte for byte, with them and with the VU0 interpreter (`RAC3_VU0_INTERP=1`).
-  - a gameplay frame of level 1 takes about 150 ms (`RAC3_FRAME_PROF=1`): the VU1 programs and the GS replica about
-    40 %, the mobys' skinning (0x3f6ff0, its VU0 program and the COP2 macro operations) about 25 %, the GL driver
-    about 18 % (`RAC3_SAMPLE_PROF=<file>` with `RAC3_SAMPLE_FROM=<frame>`: a sampling profiler, `src/_devtools/`).
+  - the MRP ([`docs/mrp.md`](mrp.md), `src/mrp/`): tfrag A (a compute shader runs its steps), shrub A, tie A (with
+    its culling) and the mobys' plain draws drawn by the GPU as batches inside the GS replica's order, the mobys'
+    skinning replaced by its CPU reference; each checked at 0 differences (the CPU against the program's kicks, the GPU
+    against the CPU, both pictures each frame). Still on their programs: the clipping draws (tfrag B, shrub B, tie B,
+    the mobys' 0x00a), the particles, tie A's colour-replacing starts: about 0.7 ms a frame. The sky has no VU1
+    program (the EE's own packets).
+  - a gameplay frame of level 1 (`RAC3_FRAME_PROF=1`) takes about 27 ms to update and 5 ms to display (about 150 ms
+    before the MRP; 46 + 13 ms with it off): the game's code and the mobys' VU0 / COP2 work are most of it now
+    (`RAC3_SAMPLE_PROF=<file>` with `RAC3_SAMPLE_FROM=<frame>`: a sampling profiler, `src/_devtools/`;
+    `RAC3_MRP_PROF=1`: the VU1 starts' time).
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`), the SIF and the
   IOP's modules ([`docs/reversing/iop.md`](reversing/iop.md), decision 15), the DMA channels, the GS's registers, the
   memory card (`src/game/lib/libmc.h`, a virtual card, in memory unless `RAC3_MEMCARD_DIR` names a folder), the pad

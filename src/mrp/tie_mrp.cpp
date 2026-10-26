@@ -92,6 +92,7 @@ uint32_t ftoi4(uint32_t v) { return vun::ftoi(v, 16.0f); }
 struct Consts {
     uint32_t rows[16] = {};
     uint32_t m = 0, f = 0, startq = 0;
+    uint32_t cs = 0;  // (0x002) the culling's bits: the instance's qword 5's z, its low 16 bits (0x3de MTIR)
 };
 // orig: (none) the constants of the instance at `inst`
 void consts_at(const VUState& st, uint32_t inst, Consts& k) {
@@ -101,6 +102,7 @@ void consts_at(const VUState& st, uint32_t inst, Consts& k) {
     k.m = w32(mem, inst + 4, 0);
     k.f = ftoi4(w32(mem, inst + 5, 3));
     k.startq = fb(st.q);
+    k.cs = w32(mem, inst + 5, 2) & 0xffff;
 }
 // orig: (none) P = T + R0 x + R1 y + R2 z as the program sums it (0x14b..: MULAw T, MADDAx, MADDAy, MADDz)
 void xform(const uint32_t* rows, const uint32_t* p, uint32_t P[4]) {
@@ -169,6 +171,16 @@ struct Template {
     std::vector<uint16_t> tail;
     bool tail_full = false;
     uint32_t g_kv = 0, g_lw = 0;
+    // (0x002) the culling loop's (0x3bd..0x3fb) table, VU1 qwords 30.. (absolute): the strips' count, then per strip its end (x)
+    // and start (z) in the buffer and its winding bits (w); per kicked vertex its test when it closes one of the strips' triangles
+    // (the two vertices before it in the strip, the triangle's parity, the strip's bits)
+    std::vector<Q4> cullq;
+    struct Cull {
+        bool on = false, odd = false;
+        uint16_t a = 0, b = 0, ew = 0;
+    };
+    std::vector<Cull> cull;
+    uint32_t culls = 0;
 };
 
 mrp::GpuWords g_words;
@@ -177,7 +189,7 @@ std::unordered_map<uint64_t, std::vector<std::unique_ptr<Template>>> g_templates
 struct Stats {
     std::map<std::pair<int, uint32_t>, uint64_t> starts;  // (program, micro address)
     uint64_t draws = 0, batched = 0, merged = 0, segments = 0, multi_run = 0, kvs = 0, triangles = 0;
-    uint64_t templates = 0, traced_fail = 0, lookups_missed = 0;
+    uint64_t templates = 0, traced_fail = 0, lookups_missed = 0, runs_culled = 0;
     std::map<std::string, uint64_t> fallback;
     // mode 2
     uint64_t checked = 0, kicks = 0, kick_qwords = 0, kick_differ = 0, kick_count_differ = 0, vertex_lanes_differ = 0;
@@ -317,8 +329,38 @@ void kick_vertex(const KV& v, const Consts& k, const SlotData& d, VOut& o) {
     for (int l = 0; l < 4; ++l) o.rgba[l] = c[static_cast<size_t>(l)];
 }
 
+// orig: (none) (0x002) the F the culling loop writes over a vertex's (0x3c4..0x3ca: the first strip's first vertex's F + 0x8000
+// as 16 bits, MFIR'd: sign extended)
+uint32_t adc_word(uint32_t f) {
+    int16_t a = static_cast<int16_t>(f & 0xffff);
+    a = static_cast<int16_t>(a + 1);
+    a = static_cast<int16_t>(a + 32767);
+    return static_cast<uint32_t>(static_cast<int32_t>(a));
+}
+// orig: (none) (0x002) the culling loop's test of a strip's triangle (0x3cb..0x3f8), as the program makes it from the three
+// vertices' XYZF2 (ITOF4: P): the edges E1 = B - A, E2 = C - B (SUB, the later less the earlier); OPMULA's z, E1.x E2.y for
+// an even triangle of the strip, E2.x E1.y for an odd one, is what the MAC flags the test reads four instructions late hold (the
+// OPMSUB to vf0 between sets none); its sign and zero bits (0x22) against the strip's bits XOR the instance's (0x3dd..0x3e1):
+// equal, the triangle's closing vertex gets ADC
+uint32_t itof4w(uint32_t w) { return fb(static_cast<float>(static_cast<int32_t>(w)) * (1.0f / 16.0f)); }
+uint32_t subw(uint32_t a, uint32_t b) { return res(vun::cop(a) - vun::cop(b)); }
+bool cull_test(bool odd, uint32_t bits, uint32_t xa, uint32_t ya, uint32_t xb, uint32_t yb, uint32_t xc, uint32_t yc) {
+    const uint32_t ax = itof4w(xa), ay = itof4w(ya), bx = itof4w(xb), by = itof4w(yb), cx = itof4w(xc), cy = itof4w(yc);
+    const uint32_t e1x = subw(bx, ax), e1y = subw(by, ay), e2x = subw(cx, bx), e2y = subw(cy, by);
+    const float pr = odd ? vun::cop(e2x) * vun::cop(e1y) : vun::cop(e1x) * vun::cop(e2y);
+    const uint32_t pat = ((fb(pr) & 0x80000000u) != 0 ? 0x20u : 0u) | (pr == 0.0f ? 0x02u : 0u);
+    return pat == bits;
+}
+// orig: (none) (0x002) the bits a strip's test is equal to: (instance's | strip's) - (instance's & strip's), 16 bits
+uint32_t cull_bits(uint32_t cs, uint32_t ew) {
+    const int16_t a = static_cast<int16_t>(cs), b = static_cast<int16_t>(ew);
+    return static_cast<uint16_t>(static_cast<int16_t>(static_cast<int16_t>(a | b) - static_cast<int16_t>(a & b)));
+}
+
 // orig: (none) the kicks (at `ranges`) read into ops (tags, A+D, vertices: STQ RGBAQ XYZF2); false: a GS stream of another shape
-bool parse_kicks(const Kicks& kicks, const std::vector<std::pair<uint32_t, uint32_t>>& ranges, std::vector<Op>& ops, std::vector<std::array<Q4, 3>>& verts, std::string& why) {
+// (`xaddr`: each vertex's XYZF2 qword in VU memory)
+bool parse_kicks(const Kicks& kicks, const std::vector<std::pair<uint32_t, uint32_t>>& ranges, std::vector<Op>& ops, std::vector<std::array<Q4, 3>>& verts, std::string& why,
+                 std::vector<uint16_t>* xaddr = nullptr) {
     for (size_t ki = 0; ki < kicks.size(); ++ki) {
         const auto& pk = kicks[ki];
         const uint32_t at = ranges[ki].first;
@@ -363,6 +405,7 @@ bool parse_kicks(const Kicks& kicks, const std::vector<std::pair<uint32_t, uint3
                     v.kv = static_cast<uint16_t>(verts.size());
                     ops.push_back(v);
                     verts.push_back({pk[i], pk[i + 1], pk[i + 2]});
+                    if (xaddr != nullptr) xaddr->push_back(static_cast<uint16_t>((at + i + 2) & 0x3ff));
                 }
             } else {
                 why = "a GIF tag of other registers";
@@ -504,9 +547,21 @@ std::unique_ptr<Template> trace(const VUState& st, uint32_t start, const Layout&
     run_start(*s3, start, fn, nullptr, k3, &r3);
     std::vector<std::array<Q4, 3>> v1, v2, v3;
     std::vector<Op> ops2, ops3;
+    std::vector<uint16_t> xa3;
     std::string why;
     if (!parse_kicks(k1, r1, t->ops, v1, why)) return fail(why);
-    if (!parse_kicks(k2, r2, ops2, v2, why) || !parse_kicks(k3, r3, ops3, v3, why)) return fail(why);
+    if (!parse_kicks(k2, r2, ops2, v2, why) || !parse_kicks(k3, r3, ops3, v3, why, &xa3)) return fail(why);
+    // (0x002: the culling's ADC words taken off the runs' vertices, the real run's kept to check the culling against)
+    std::vector<uint32_t> f3(v3.size());
+    for (size_t i = 0; i < v3.size(); ++i) f3[i] = v3[i][2][3];
+    if (start == 0x002) {
+        Consts kr;
+        consts_at(st, L.inst, kr);
+        const uint32_t ft = ftoi4(fb(kFogTag));
+        for (auto* v : {&v1, &v2, &v3})
+            for (auto& x : *v)
+                if (x[2][3] == adc_word(v == &v3 ? kr.f : ft)) x[2][3] = v == &v3 ? kr.f : ft;
+    }
     if (ops2.size() != t->ops.size() || ops3.size() != t->ops.size() || v1.size() != v2.size() || v1.size() != v3.size() || k1.size() != k2.size() ||
         k1.size() != k3.size())
         return fail("the traces kick otherwise");
@@ -695,9 +750,60 @@ std::unique_ptr<Template> trace(const VUState& st, uint32_t start, const Layout&
             }
         }
         if (q_of(k, d, t->endq, t->endq_m) != fb(s3->q)) return fail("the real run: the Q it leaves not the last DIV's");
+        // (0x002) the culling's table (VU1 qwords 30..: the strips' count, per strip its end x, start z, bits w; the qword after
+        // them the loop loads too), each strip's triangles' closing vertices; checked on the real run's ADC words
+        t->cull.assign(t->kv.size(), {});
+        if (start == 0x002) {
+            const uint8_t* m = st.mem.data();
+            const uint32_t cnt = w32(m, 30, 0) & 0xffff;
+            if (cnt == 0 || cnt > 200) return fail("a culling table of no strips");
+            for (uint32_t q = 30; q <= 31 + cnt; ++q) t->cullq.push_back(q4(m, q));
+            std::unordered_map<uint32_t, uint16_t> at;  // (a kicked vertex's XYZF2, buffer-relative)
+            for (size_t i = 0; i < xa3.size(); ++i) at[(xa3[i] - L.buf) & 0x3ff] = static_cast<uint16_t>(i);
+            for (uint32_t j = 0; j < cnt; ++j) {
+                const Q4& e = t->cullq[1 + j];
+                const uint32_t x = e[0] & 0xffff, z = e[2] & 0xffff, ew = e[3] & 0xffff;
+                if (x <= z + 9 || (x - z - 9) % 6 != 0) return fail("a culling strip of another length");
+                const uint32_t ntri = (x - z - 9) / 3;
+                for (uint32_t tr = 0; tr < ntri; ++tr) {
+                    const uint32_t sa = z + 3 + 3 * tr;
+                    const auto ia = at.find(sa), ib = at.find(sa + 3), ic = at.find(sa + 6);
+                    if (ia == at.end() || ib == at.end() || ic == at.end()) return fail("a culled triangle's vertex not kicked");
+                    Template::Cull& c = t->cull[ic->second];
+                    if (c.on) return fail("a vertex two strips' triangles close");
+                    c.on = true;
+                    c.odd = (tr & 1) != 0;
+                    c.a = ia->second;
+                    c.b = ib->second;
+                    c.ew = static_cast<uint16_t>(ew);
+                    ++t->culls;
+                }
+            }
+            for (size_t i = 0; i < v3.size(); ++i) {
+                const Template::Cull& c = t->cull[i];
+                bool adc = false;
+                if (c.on) {
+                    VOut a, b2, cc;
+                    kick_vertex(t->kv[c.a], k, d, a);
+                    kick_vertex(t->kv[c.b], k, d, b2);
+                    kick_vertex(t->kv[i], k, d, cc);
+                    adc = cull_test(c.odd, cull_bits(k.cs, c.ew), a.xyzf[0], a.xyzf[1], b2.xyzf[0], b2.xyzf[1], cc.xyzf[0], cc.xyzf[1]);
+                }
+                if (f3[i] != (adc ? adc_word(k.f) : k.f)) {
+                    std::snprintf(buf, sizeof buf, "the real run: kicked vertex %zu's F %08x not the culling's (%s)", i, f3[i], adc ? "culled" : "kept");
+                    return fail(buf);
+                }
+            }
+        }
     }
     std::vector<uint32_t> w;
-    for (const KV& v : t->kv) w.insert(w.end(), {v.w0(), v.w1(), v.w2()});
+    // per kicked vertex 5 words: its sources (w0 w1), its colour, (0x002) its culling: on | odd << 1 | the strip's bits << 16, the
+    // strip's two vertices before it
+    for (size_t i = 0; i < t->kv.size(); ++i) {
+        const KV& v = t->kv[i];
+        const Template::Cull& c = t->cull[i];
+        w.insert(w.end(), {v.w0(), v.w1(), v.w2(), (c.on ? 1u : 0u) | (c.odd ? 2u : 0u) | static_cast<uint32_t>(c.ew) << 16, c.a | static_cast<uint32_t>(c.b) << 16});
+    }
     t->g_kv = g_words.append(w.data(), w.size());
     w = t->lw;
     if (w.empty()) w.push_back(0);
@@ -729,6 +835,7 @@ const Template* template_for(const VUState& st, uint32_t start, const Layout& L,
         if (t->regs != regs) continue;
         bool same = L.l0 + t->ext <= 0x400 && std::memcmp(m + (L.l0 << 4), t->list.data(), t->list.size()) == 0;
         for (size_t k = 0; same && k < t->skel.size(); ++k) same = std::memcmp(m + (((L.buf + t->skel[k].first) & 0x3ff) << 4), t->skel[k].second.data(), 12) == 0;
+        for (size_t k = 0; same && k < t->cullq.size(); ++k) same = std::memcmp(m + ((30 + k) << 4), t->cullq[k].data(), 16) == 0;
         if (same) return t.get();
     }
     ++g_st.lookups_missed;
@@ -814,7 +921,7 @@ void make_record(const Inputs& in, std::vector<uint32_t>& r) {
     r.resize(at + kRecHead + nc);
     uint32_t* w = r.data() + at;
     std::memcpy(w, in.k.rows, 64);
-    w[16] = in.k.m, w[17] = in.k.f, w[18] = in.k.startq, w[19] = 0;
+    w[16] = in.k.m, w[17] = in.k.f, w[18] = in.k.startq, w[19] = in.k.cs;
     for (uint32_t c = 0; c < nc; ++c) {
         const Q4& q = in.col[c];
         w[kRecHead + c] = (q[0] & 0xff) | ((q[1] & 0xff) << 8) | ((q[2] & 0xff) << 16) | ((q[3] & 0xff) << 24);
@@ -875,6 +982,38 @@ bool make_batch(gs::Gs& gs, const Inputs& in, TieBatch& b, const char*& why, boo
     return true;
 }
 
+// orig: (none) (0x002) a kicked vertex's XYZF2 X and Y (kick_vertex's), worked out once per draw (`xy`: per kicked vertex, ~0 not yet)
+void xy_of(const Inputs& in, const SlotData& d, uint32_t kv, std::vector<uint64_t>& xy, uint32_t& x, uint32_t& y) {
+    if (xy[kv] == ~0ull) {
+        const KV& v = in.t->kv[kv];
+        uint32_t p[3], P[4];
+        pos_of(in.k, d, v.pos, v.pm, p);
+        xform(in.k.rows, p, P);
+        const uint32_t q = v.q == v.pos && v.qm == v.pm ? divq(kOne, P[3]) : q_of(in.k, d, v.q, v.qm);
+        xy[kv] = ftoi4(mulr(P[0], q)) | static_cast<uint64_t>(ftoi4(mulr(P[1], q))) << 32;
+    }
+    x = static_cast<uint32_t>(xy[kv]);
+    y = static_cast<uint32_t>(xy[kv] >> 32);
+}
+// orig: (none) (0x002) whether the culling loop gives kicked vertex `kv` ADC (cull_test on the vertices the program has; `xy`
+// the draw's X / Y found so far, or null)
+bool culled(const Inputs& in, uint32_t kv, std::vector<uint64_t>* xy = nullptr) {
+    const Template& t = *in.t;
+    if (t.cull.empty() || !t.cull[kv].on) return false;
+    const Template::Cull& c = t.cull[kv];
+    std::vector<uint64_t> own;
+    if (xy == nullptr) {
+        own.assign(t.kv.size(), ~0ull);
+        xy = &own;
+    }
+    const SlotData d = in.data();
+    uint32_t xa, ya, xb, yb, xc, yc;
+    xy_of(in, d, c.a, *xy, xa, ya);
+    xy_of(in, d, c.b, *xy, xb, yb);
+    xy_of(in, d, kv, *xy, xc, yc);
+    return cull_test(c.odd, cull_bits(in.k.cs, c.ew), xa, ya, xb, yb, xc, yc);
+}
+
 // orig: (none) the kicks of the draw start as the program sends them (the CPU's). `tail`: as one stream (for gif_state_only)
 void build_kicks(const Inputs& in, std::vector<std::vector<Q4>>& out, bool tail = false) {
     out.clear();
@@ -892,6 +1031,7 @@ void build_kicks(const Inputs& in, std::vector<std::vector<Q4>>& out, bool tail 
         }
         VOut v{};
         kick_vertex(t.kv[o.kv], in.k, d, v);
+        if (culled(in, o.kv)) v.xyzf[3] = adc_word(in.k.f);
         pk.push_back({v.stq[0], v.stq[1], v.stq[2], 0});
         pk.push_back({v.rgba[0], v.rgba[1], v.rgba[2], v.rgba[3]});
         pk.push_back({v.xyzf[0], v.xyzf[1], v.xyzf[2], v.xyzf[3]});
@@ -926,13 +1066,17 @@ void gs_state_after(gs::Gs& gs, const Inputs& in) {
 }
 
 // orig: (none) the replica's primitives of the batch (as Gs::vertex_kick makes them of the kicks): the CPU expansion
-void expand(const Inputs& in, const TieBatch& b, std::vector<gs::Primitive>& out) {
+// (`culls`: the culled triangles too, flagged)
+void expand(const Inputs& in, const TieBatch& b, std::vector<gs::Primitive>& out, std::vector<uint8_t>* culls = nullptr) {
     const Template& t = *in.t;
     const SlotData d = in.data();
     for (const auto& sg : b.segs) {
         const gs::HostBatch::Group& g = b.groups[sg.group];
         const float ox = static_cast<float>(bits(g.st.xyoffset, 0, 16)), oy = static_cast<float>(bits(g.st.xyoffset, 32, 16));
         for (uint32_t c = 0; c + 2 < sg.d; c += 3) {
+            const bool cut = culled(in, g_words.data()[sg.c + c + 2]);  // (ADC on the closing vertex: no triangle)
+            if (cut && culls == nullptr) continue;
+            if (culls != nullptr) culls->push_back(cut ? 1 : 0);
             gs::Primitive p;
             p.type = 3;
             p.st = g.st;
@@ -1007,6 +1151,21 @@ void skip_state(VUState& st, const Inputs& in) {
     st.vi[2] = 48;
     st.vi[3] = static_cast<int16_t>(st.vf[22].u[0]);
     st.q = vun::f_of(q_of(in.k, in.data(), in.t->endq, in.t->endq_m));
+    if (in.start == 0x002) {
+        // the culling's (0x002: vf30.w FTOI0 of 1, 0x3b8 to the loop 0x3bd..0x3fb): its table walked (vi13 its end, vi12 one past,
+        // vf9 the qword after the last strip), vi10 / vi11 the last strip's end, vi9 its bits, vf10 x the vi4 kept, w the ADC word
+        const Template& t = *in.t;
+        const uint32_t cnt = t.cullq[0][0] & 0xffff;
+        const Q4& last = t.cullq[cnt];
+        st.vf[30].u[3] = 1;
+        st.vi[13] = static_cast<int16_t>(31 + cnt);
+        st.vi[12] = static_cast<int16_t>(32 + cnt);
+        for (int l = 0; l < 4; ++l) st.vf[9].u[l] = t.cullq[cnt + 1][static_cast<size_t>(l)];
+        st.vi[10] = st.vi[11] = static_cast<int16_t>(base + static_cast<int16_t>(last[0] & 0xffff));
+        st.vi[9] = static_cast<int16_t>(cull_bits(in.k.cs, last[3] & 0xffff));
+        st.vf[10].u[0] = static_cast<uint32_t>(static_cast<int32_t>(st.vi[4]));
+        st.vf[10].u[3] = adc_word(in.k.f);
+    }
 }
 
 // orig: (none) the registers and memory two VU states differ in (names), the memory in `out` (qword ranges) apart
@@ -1113,7 +1272,7 @@ void prop_after(const VUState& real) {
     *g_prop.sync = real;
 }
 // orig: (none) (mode 2) a later start on both states: its kicks compared
-void prop_start(uint32_t start, vu1::ProgramFn fn, const Kicks& real_kicks) {
+void prop_start(uint32_t start, vu1::ProgramFn fn, const Kicks& real_kicks, const VUState& real_before) {
     ++g_st.prop_starts;
     Kicks ak;
     const auto before = std::make_unique<VUState>(*g_prop.alt);
@@ -1127,6 +1286,44 @@ void prop_start(uint32_t start, vu1::ProgramFn fn, const Kicks& real_kicks) {
         char buf[160];
         std::snprintf(buf, sizeof buf, "a later start (%03x) kicks otherwise from the state the batches leave: %zu kicks, %zu", start, ak.size(), real_kicks.size());
         note(buf);
+        // (which of the differing registers decides it: each taken from the real state alone)
+        std::string dec;
+        for (int r = 0; r < 16 + 32 * 4 + 4 + 8; ++r) {
+            auto t = std::make_unique<VUState>(*before);
+            std::string nm;
+            if (r < 16) {
+                if (t->vi[static_cast<size_t>(r)] == real_before.vi[static_cast<size_t>(r)]) continue;
+                t->vi[static_cast<size_t>(r)] = real_before.vi[static_cast<size_t>(r)];
+                nm = "vi" + std::to_string(r);
+            } else if (r < 16 + 128) {
+                const int f = (r - 16) / 4, l = (r - 16) % 4;
+                if (t->vf[static_cast<size_t>(f)].u[l] == real_before.vf[static_cast<size_t>(f)].u[l]) continue;
+                t->vf[static_cast<size_t>(f)].u[l] = real_before.vf[static_cast<size_t>(f)].u[l];
+                nm = "vf" + std::to_string(f) + "." + "xyzw"[l];
+            } else if (r < 16 + 128 + 4) {
+                const int l = r - 144;
+                if (t->acc.u[l] == real_before.acc.u[l]) continue;
+                t->acc.u[l] = real_before.acc.u[l];
+                nm = std::string("acc.") + "xyzw"[l];
+            } else {
+                switch (r - 148) {
+                case 0: t->q = real_before.q; nm = "q"; break;
+                case 1: t->i = real_before.i; nm = "i"; break;
+                case 2: t->p = real_before.p; nm = "p"; break;
+                case 3: t->r = real_before.r; nm = "r"; break;
+                case 4: t->macflag = real_before.macflag; t->mac_visible = real_before.mac_visible; nm = "mac"; break;
+                case 5: t->statusflag = real_before.statusflag; t->status_visible = real_before.status_visible; nm = "status"; break;
+                case 6: t->clipflag = real_before.clipflag; nm = "clip"; break;
+                default: t->clip_visible = real_before.clip_visible; nm = "clip (as FCxxx see it)"; break;
+                }
+            }
+            Kicks k2;
+            run_start(*t, start, fn, nullptr, k2);
+            bool same2 = k2.size() == real_kicks.size();
+            for (size_t k = 0; same2 && k < k2.size(); ++k) same2 = same_for_gs(k2[k], real_kicks[k]);
+            if (same2) dec += " " + nm;
+        }
+        note("  the register alone that makes the kicks the same:" + (dec.empty() ? std::string(" none") : dec));
     }
 }
 
@@ -1311,6 +1508,47 @@ void xform(uint p[3], out uint P[4]) {
     }
 }
 // Q of list qword `s` (0: the Q the program found)
+uint qof(uint s, uint pm);
+// (0x002) X, Y of kicked vertex `kv` (its XYZF2's)
+void xy_of(uint kv, out uint X, out uint Y) {
+    int ko = uKv + int(kv) * 5;
+    uint d0 = tw[ko];
+    uint pos = d0 & 0x7fffu, pm = (d0 >> 15) & 1u, qs = (d0 >> 16) & 0x7fffu, qm = d0 >> 31;
+    uint p[3];
+    pos_of(pos, pm, p);
+    uint P[4];
+    xform(p, P);
+    uint q = (qs == pos && qm == pm) ? floatBitsToUint(vu_div(0x3f800000u, P[3])) : qof(qs, qm);
+    X = vu_ftoi4(vu_mulr(P[0], q));
+    Y = vu_ftoi4(vu_mulr(P[1], q));
+}
+// ITOF4 as the game's thread converts (toward zero), / 16
+uint itof4w(uint w) {
+    int i = int(w);
+    uint m = i < 0 ? uint(-i) : uint(i);
+    int b = findMSB(m);
+    if (b > 23) m &= ~((1u << uint(b - 23)) - 1u);
+    float f = float(m) * 0.0625;
+    return floatBitsToUint(i < 0 ? -f : f);
+}
+uint subw(uint a, uint b) { return vu_res(vu_add(vu_cop(a), -vu_cop(b))); }
+// (0x002) the culling loop's test of the strip triangle kicked vertex `kc` closes (tie_mrp.cpp cull_test): true, it has ADC
+bool culled(uint kc) {
+    int ko = uKv + int(kc) * 5;
+    uint c3 = tw[ko + 3];
+    if ((c3 & 1u) == 0u) return false;
+    uint c4 = tw[ko + 4];
+    uint xa, ya, xb, yb, xc, yc;
+    xy_of(c4 & 0xffffu, xa, ya);
+    xy_of(c4 >> 16, xb, yb);
+    xy_of(kc, xc, yc);
+    uint e1x = subw(itof4w(xb), itof4w(xa)), e1y = subw(itof4w(yb), itof4w(ya));
+    uint e2x = subw(itof4w(xc), itof4w(xb)), e2y = subw(itof4w(yc), itof4w(yb));
+    float pr = (c3 & 2u) != 0u ? vu_mul(vu_cop(e2x), vu_cop(e1y)) : vu_mul(vu_cop(e1x), vu_cop(e2y));
+    uint pat = ((floatBitsToUint(pr) & 0x80000000u) != 0u ? 0x20u : 0u) | (pr == 0.0 ? 0x02u : 0u);
+    uint cs = rw[R + 19], ew = c3 >> 16;
+    return pat == ((((cs | ew) & 0xffffu) - ((cs & ew) & 0xffffu)) & 0xffffu);
+}
 uint qof(uint s, uint pm) {
     if (s == 0u) return rw[R + 18];
     uint p[3];
@@ -1322,7 +1560,7 @@ uint qof(uint s, uint pm) {
 void main() {
     R = uRec + gl_InstanceID * uStride;
     uint kv = tw[gl_VertexID];
-    int ko = uKv + int(kv) * 3;
+    int ko = uKv + int(kv) * 5;
     uint d0 = tw[ko], d1 = tw[ko + 1];
     uint pos = d0 & 0x7fffu, pm = (d0 >> 15) & 1u, qs = (d0 >> 16) & 0x7fffu, qm = d0 >> 31;
     uint q1s = d1 & 0x7fffu, q1m = (d1 >> 15) & 1u, uv = d1 >> 16;
@@ -1339,7 +1577,8 @@ void main() {
     int u = uLw + int(uv - 1u) * 3;
     uint s = vu_mulr(tw[u], q1), t = vu_mulr(tw[u + 1], q1), h = vu_mulr(tw[u + 2], q1);
     int c0 = uFirst + (gl_VertexID - uFirst) / 3 * 3;  // (the triangle's first corner)
-    uint cs = uFlat != 0 ? tw[uKv + int(tw[c0 + 2]) * 3 + 2] : tw[ko + 2];
+    uint cs = uFlat != 0 ? tw[uKv + int(tw[c0 + 2]) * 5 + 2] : tw[ko + 2];
+    bool drop = culled(tw[c0 + 2]);
     uint c = rw[R + 20 + int(cs - 1u)];
     // the replica's vertex of the kick (Gs::packed, vertex_kick: the XYOFFSET off; gs_draw.cpp mk)
     precise float x = (float(X & 0xffffu) - uOff.x) / 16.0;
@@ -1366,7 +1605,7 @@ void main() {
         if (double(d) > dd) d = uintBitsToFloat(floatBitsToUint(d) - 1u);
     }
     if (uVerify != 0) {
-        int o = (uVbase + gl_InstanceID * uSegN + (gl_VertexID - uFirst)) * 15;
+        int o = (uVbase + gl_InstanceID * uSegN + (gl_VertexID - uFirst)) * 16;
         vw[o] = floatBitsToUint(x);
         vw[o + 1] = floatBitsToUint(y);
         vw[o + 2] = z24;
@@ -1382,11 +1621,13 @@ void main() {
         vw[o + 12] = floatBitsToUint(ss);
         vw[o + 13] = floatBitsToUint(tt);
         vw[o + 14] = floatBitsToUint(d);
+        vw[o + 15] = drop ? 1u : 0u;
     }
     vec2 aPos = vec2(uintBitsToFloat(floatBitsToUint(x) ^ uLaunder), uintBitsToFloat(floatBitsToUint(y) ^ uLaunder));
     float aDepth = uintBitsToFloat(floatBitsToUint(d) ^ uLaunder);
     float yy = uRt != 0 ? aPos.y / uFb.y * 2.0 - 1.0 : 1.0 - aPos.y / uFb.y * 2.0;
     gl_Position = vec4((aPos.x / uFb.x * 2.0 - 1.0) * uScaleX, yy, aDepth * 2.0 - 1.0, 1.0);
+    if (drop) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);  // (ADC: outside the clip volume, the triangle not drawn)
 }
 )";
 
@@ -1397,7 +1638,7 @@ struct ProgLocs {
 std::map<unsigned, ProgLocs> g_locs;
 GLuint g_vao = 0, g_verify_buf = 0;
 
-constexpr uint32_t kVerifyWords = 15;
+constexpr uint32_t kVerifyWords = 16;
 struct VerifyFrame {
     std::vector<uint32_t> want;
     uint32_t slots = 0;
@@ -1450,7 +1691,7 @@ void verify_frame() {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     ++g_st.gpu_frames;
     static const char* const kName[kVerifyWords] = {"x",          "y",          "z",          "rgba",       "s",          "t",          "q",           "fog",
-                                                    "colour's r", "colour's g", "colour's b", "colour's a", "s (texels)", "t (texels)", "window depth"};
+                                                    "colour's r", "colour's g", "colour's b", "colour's a", "s (texels)", "t (texels)", "window depth", "culled"};
     for (uint32_t v = 0; v < f.slots; ++v) {
         ++g_st.gpu_vertices;
         bool same = true;
@@ -1473,9 +1714,11 @@ void verify_frame() {
 // they start, or an instance's merged into the batch before)
 void verify_add(const Inputs& in, TieBatch& b, bool starts = true) {
     std::vector<gs::Primitive> prims;
-    expand(in, b, prims);
+    std::vector<uint8_t> culls;
+    expand(in, b, prims, &culls);
     if (starts) b.verify_base = g_vf_make.slots;
-    for (const gs::Primitive& p : prims) {
+    for (size_t pi = 0; pi < prims.size(); ++pi) {
+        const gs::Primitive& p = prims[pi];
         for (const gs::Vertex& v : p.v) {
             g_vf_make.want.insert(g_vf_make.want.end(), {vun::u_of(v.x), vun::u_of(v.y), v.z,
                                                          static_cast<uint32_t>(v.r) | (static_cast<uint32_t>(v.g) << 8) | (static_cast<uint32_t>(v.b) << 16) |
@@ -1487,7 +1730,7 @@ void verify_add(const Inputs& in, TieBatch& b, bool starts = true) {
                                                                                            0.0, 1.0));
             g_vf_make.want.insert(g_vf_make.want.end(), {vun::u_of(static_cast<float>(v.r) / 255.0f), vun::u_of(static_cast<float>(v.g) / 255.0f),
                                                          vun::u_of(static_cast<float>(v.b) / 255.0f), vun::u_of(static_cast<float>(v.a) / 255.0f), vun::u_of(v.s),
-                                                         vun::u_of(v.t), vun::u_of(d)});
+                                                         vun::u_of(v.t), vun::u_of(d), culls[pi]});
             ++g_vf_make.slots;
         }
     }
@@ -1548,6 +1791,32 @@ bool gl_init() {
 
 // ---- the start hook ----
 
+// orig: (none) (0x002) per run of the template, whether the culling keeps any of its triangles. A run whose triangles it all
+// drops is no segment: the replica's runs of one state (which the AFAIL split draws as one: the Z of all, then the colour) are
+// then the kicks', in which such a run is not there (the dual check found one pixel otherwise). On the CPU, the run's triangles
+// tested until one is kept.
+void runs_alive(const Inputs& in, std::vector<uint8_t>& alive) {
+    const Template& t = *in.t;
+    alive.assign(t.runs.size(), 1);
+    if (t.culls == 0) return;
+    thread_local std::vector<uint64_t> xy;
+    xy.assign(t.kv.size(), ~0ull);
+    for (size_t k = 0; k < t.runs.size(); ++k) {
+        const auto& c = t.runs[k].corners;
+        bool any = false;
+        for (size_t i = 2; i < c.size() && !any; i += 3) any = !culled(in, c[i], &xy);
+        alive[k] = any ? 1 : 0;
+        if (!any) ++g_st.runs_culled;
+    }
+}
+// orig: (none) the segments of runs the culling drops all of taken out of a batch (its segments from `seg0` one per run)
+void drop_dead(TieBatch& b, const std::vector<uint8_t>& alive, size_t seg0 = 0) {
+    size_t o = seg0;
+    for (size_t k = 0; k < alive.size() && seg0 + k < b.segs.size(); ++k)
+        if (alive[k] != 0) b.segs[o++] = b.segs[seg0 + k];
+    b.segs.resize(o);
+}
+
 // orig: (none) a plain instance draw (mode 1 / 3): drawn as a batch, the program not run; false: left to the program
 // The batch the last instance draw made, while the next may join it: its template, the GS's drawing states of its runs, the
 // local memory's generation (the textures), its groups' indices per run, where its records end
@@ -1567,26 +1836,36 @@ bool draw_start(vu1::Vu1& vu, const Inputs& in) {
     gs::Gs& gs = gs::gs_global();
     std::vector<RunState> st;
     run_states(gs, *in.t, st);
+    std::vector<uint8_t> alive;
+    runs_alive(in, alive);
     const auto& prims = gs.primitives();
     if (g_last.b && g_last.t == in.t && g_last.gen == gs.generation() && !prims.empty() && prims.back().type == 9 && prims.back().batch.get() == g_last.b.get() &&
         g_last.st == st && !g_last.b->rec->sealed) {
         TieBatch& b = *g_last.b;
         std::vector<uint32_t>& rw = b.rec->words;
         const uint32_t at = static_cast<uint32_t>(rw.size());
-        if (in.t->runs.size() == 1 && at == g_last.rec_end) {
+        if (in.t->runs.size() == 1 && alive[0] == 0) {
+            // (all of it culled: nothing drawn)
+        } else if (in.t->runs.size() == 1 && at == g_last.rec_end) {
             ++b.segs.back().b;
+            make_record(in, rw);
+            g_last.rec_end = rw.size();
         } else {
-            for (size_t k = 0; k < in.t->runs.size(); ++k) b.segs.push_back({g_last.gi[k], at, 1, in.t->runs[k].first, in.t->runs[k].n});
-            g_st.segments += in.t->runs.size();
+            for (size_t k = 0; k < in.t->runs.size(); ++k)
+                if (alive[k] != 0) {
+                    b.segs.push_back({g_last.gi[k], at, 1, in.t->runs[k].first, in.t->runs[k].n});
+                    ++g_st.segments;
+                }
+            make_record(in, rw);
+            g_last.rec_end = rw.size();
         }
-        make_record(in, rw);
-        g_last.rec_end = rw.size();
         ++g_st.batched;
         ++g_st.merged;
         if (g_mode == 3) {
             TieBatch one;
             const char* why = "";
             make_batch(gs, in, one, why, false);
+            drop_dead(one, alive);
             verify_add(in, one, false);
         }
     } else {
@@ -1597,16 +1876,20 @@ bool draw_start(vu1::Vu1& vu, const Inputs& in) {
             return false;
         }
         ++g_st.batched;
+        std::vector<uint32_t> gi;
+        for (const auto& sg : b->segs) gi.push_back(sg.group);
+        drop_dead(*b, alive);
         g_st.segments += b->segs.size();
-        if (g_mode == 3) verify_add(in, *b);
-        gs.add_host_batch(b);
-        g_last.b = b;
-        g_last.t = in.t;
-        g_last.st = std::move(st);
-        g_last.gen = gs.generation();
-        g_last.gi.clear();
-        for (const auto& sg : b->segs) g_last.gi.push_back(sg.group);
-        g_last.rec_end = b->rec->words.size();
+        if (!b->segs.empty()) {  // (all of it culled: no batch)
+            if (g_mode == 3) verify_add(in, *b);
+            gs.add_host_batch(b);
+            g_last.b = b;
+            g_last.t = in.t;
+            g_last.st = std::move(st);
+            g_last.gen = gs.generation();
+            g_last.gi = std::move(gi);
+            g_last.rec_end = b->rec->words.size();
+        }
     }
     gs_state_after(gs, in);
     skip_state(vu.st, in);
@@ -1617,7 +1900,7 @@ bool draw_start(vu1::Vu1& vu, const Inputs& in) {
 bool on_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, const std::function<void(uint32_t)>& kick) {
     const int prog = hash == g_hash_a ? 1 : hash == g_hash_b ? 2 : 0;
     if (prog != 0) ++g_st.starts[{prog, start}];
-    if (prog == 1 && start == 0x000) {
+    if (prog == 1 && (start == 0x000 || start == 0x002)) {
         ++g_st.draws;
         Inputs in;
         const char* why = "";
@@ -1630,8 +1913,11 @@ bool on_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, co
                 auto b = std::make_shared<TieBatch>();
                 if (make_batch(gs::gs_global(), in, *b, why)) {
                     ++g_st.batched;
+                    std::vector<uint8_t> alive;
+                    runs_alive(in, alive);
+                    drop_dead(*b, alive);
                     g_st.segments += b->segs.size();
-                    gs::gs_global().add_host_batch(b, true);
+                    if (!b->segs.empty()) gs::gs_global().add_host_batch(b, true);
                     gs::gs_global().set_twin_kicks(true);
                     fn(vu.st, start, kick);
                     gs::gs_global().set_twin_kicks(false);
@@ -1647,8 +1933,9 @@ bool on_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, co
     if (g_mode == 2 && g_prop.on) {  // (a later start, on both states)
         prop_merge(vu.st);
         Kicks kicks;
+        const auto real_before = std::make_unique<VUState>(vu.st);
         run_start(vu.st, start, fn, &kick, kicks);
-        prop_start(start, fn, kicks);
+        prop_start(start, fn, kicks, *real_before);
         prop_after(vu.st);
         return true;
     }
@@ -1669,9 +1956,10 @@ void report() {
     }
     std::fprintf(stderr, "[mrp tie] mode %d: the tie programs' starts (by micro address):%s\n", g_mode, st.c_str());
     std::fprintf(stderr,
-                 "[mrp tie] %llu plain instance draws: %llu batched (%llu into the batch before; %llu segments, %llu with runs of several states; %llu kicked vertices), %llu templates (%llu "
-                 "not traced, %llu lookups missed); left to the program:%s\n",
-                 u(s.draws), u(s.batched), u(s.merged), u(s.segments), u(s.multi_run), u(s.kvs), u(s.templates), u(s.traced_fail), u(s.lookups_missed), fb.empty() ? " none" : fb.c_str());
+                 "[mrp tie] %llu instance draws (0x000, 0x002 with the culling): %llu batched (%llu into the batch before; %llu segments, %llu with runs of several states, %llu "
+                 "runs the culling drops all of; %llu kicked vertices), %llu templates (%llu not traced, %llu lookups missed); left to the program:%s\n",
+                 u(s.draws), u(s.batched), u(s.merged), u(s.segments), u(s.multi_run), u(s.runs_culled), u(s.kvs), u(s.templates), u(s.traced_fail), u(s.lookups_missed),
+                 fb.empty() ? " none" : fb.c_str());
     if (g_mode == 2) {
         std::fprintf(stderr, "[mrp tie] check: %llu instance draws; kicks %llu (%llu qwords): %llu differ, %llu draws with another count; triangles %llu: %llu differ, %llu draws with another count\n",
                      u(s.checked), u(s.kicks), u(s.kick_qwords), u(s.kick_differ), u(s.kick_count_differ), u(s.prims), u(s.prim_differ), u(s.prim_count_differ));
@@ -1724,7 +2012,7 @@ void tie_mrp_install() {
     }
     g_prev = vu1::g_start_hook;
     vu1::g_start_hook = &on_start;
-    std::fprintf(stderr, "[mrp tie] on (mode %d): tie A's plain instance draws drawn as batches%s\n", g_mode,
+    std::fprintf(stderr, "[mrp tie] on (mode %d): tie A's instance draws (0x000, 0x002) drawn as batches%s\n", g_mode,
                  g_mode == 2 ? " (checked: the program runs and draws)" : g_mode == 3 ? " (the GPU's vertices checked)" : g_mode == 4 ? " (dual: with the program's kicks, both pictures compared)" : "");
 }
 

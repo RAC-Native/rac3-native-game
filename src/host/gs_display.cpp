@@ -1,5 +1,6 @@
 #include <host/gs_display.h>
 
+#include <mrp/mrp_prof.h>
 #include <runtime/gs/gs_draw.h>
 #include <runtime/gs/gs_emu.h>
 #include <runtime/gs/gs_store.h>
@@ -208,6 +209,7 @@ void sink(int channel, const uint8_t* bytes, size_t n) {
     if (trace) std::fprintf(stderr, "[gs] DMA ch%d: %zu bytes\n", channel, n);
     if (channel == 1) gs.vif1_stream(bytes, static_cast<uint32_t>(n));
     else if (channel == 2) gs.gif(bytes, static_cast<uint32_t>(n / 16));
+    mrp::prof_sink(channel, n, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()));
 }
 
 // orig: (none) the store hook (gs_store.h): the game reads the GS's memory at block `bp`. The frame's 3D is drawn into a
@@ -322,6 +324,7 @@ void gs_display_frame(int win_w, int win_h) {
     } else if (gs::g_mrp_dual) {
         dual_draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), vp);
     } else {
+        mrp::prof_prims();
         gs::draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
     }
     if (g_pic_page >= 0) {  // the picture area while the game puts the picture back there (the pause menu), then none: the

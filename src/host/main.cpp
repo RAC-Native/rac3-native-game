@@ -14,6 +14,8 @@
 //   RAC3_WORLD_MRP_CHECK=1  the world's CPU reference checked at every tfrag / shrub start (src/mrp/mrp_world_check.h)
 //   RAC3_MRP_MOBY=0..5  the MRP's mobys (src/mrp/moby_draw_mrp.h): 0 off, 1 on (the default), 2 the skinning's CPU reference checked (src/mrp/moby_mrp.h), 3..5 the draws' checks, 6 / 7 the skinning replacement's (src/mrp/moby_skin_mrp.h)
 //   RAC3_MRP_TIE=0..4  the MRP's ties (src/mrp/tie_mrp.h): 0 off, 1 on (the default), 2 the draws' check, 3 the GPU's vertices checked, 4 dual
+//   RAC3_MRP_TFRAG=0..4  the MRP's terrain (src/mrp/tfrag_mrp.h): 0 off, 1 on (the default), 2 the draws' check, 3 the GPU's vertices checked, 4 dual
+//   RAC3_MRP_PROF=1  the VU1 starts' time per program and micro start, from frame RAC3_MRP_PROF_FROM (src/mrp/mrp_prof.h)
 //   RAC3_AUDIO_WAV=<file>  the sound (each vsync's mix of the game's IOP) written to a WAV file, 48 kHz stereo
 //   RAC3_SND_TRACE=1  the sound driver's commands and banks printed
 // The player's: RAC3_NO_AUDIO=1 no sound device (src/host/audio_out.h)
@@ -26,8 +28,10 @@
 #include <mrp/moby_draw_mrp.h>
 #include <mrp/moby_mrp.h>
 #include <mrp/moby_skin_mrp.h>
+#include <mrp/mrp_prof.h>
 #include <mrp/mrp_world_check.h>
 #include <mrp/shrub_mrp.h>
+#include <mrp/tfrag_mrp.h>
 #include <mrp/tie_mrp.h>
 #include <platform/platform.h>
 #include <runtime/ee/ee_thread.h>
@@ -171,6 +175,8 @@ int main(int /*argc*/, char** /*argv*/) {
     mrps::shrub_mrp_install();  // (the MRP's shrubs: RAC3_MRP_SHRUB, after the other start hooks, with the GL context)
     mrpm::moby_draw_install();  // (the MRP's mobys' draw starts: RAC3_MRP_MOBY, after the shrubs')
     mrpt::tie_mrp_install();    // (the MRP's ties: RAC3_MRP_TIE, after the mobys')
+    mrpf::tfrag_mrp_install();  // (the MRP's terrain: RAC3_MRP_TFRAG, after the ties')
+    mrp::prof_install();        // (testing, RAC3_MRP_PROF=1: the VU1 starts timed; the outermost hook)
     host::host_pad_init(window, headless);  // the keyboard and gamepads as port 0's DualShock 2 (src/game/lib/libpad.h)
 
 #ifdef RAC3_DEVTOOLS
@@ -202,6 +208,7 @@ int main(int /*argc*/, char** /*argv*/) {
         menu_input = devtools::dev_settings().open;
 #endif
         host::host_pad_frame(window, frame, menu_input);
+        mrp::prof_frame(frame);
 #ifdef RAC3_DEVTOOLS
         static const uint64_t sample_from = std::getenv("RAC3_SAMPLE_FROM") ? std::strtoull(std::getenv("RAC3_SAMPLE_FROM"), nullptr, 10) : 0;
         if (frame == sample_from) devtools::sample_prof_start();  // (testing: RAC3_SAMPLE_PROF, from frame RAC3_SAMPLE_FROM)
@@ -266,6 +273,8 @@ int main(int /*argc*/, char** /*argv*/) {
     rac3::mrpm::moby_draw_report();
     rac3::mrpt::tie_mrp_report();
     rac3::mrpm::moby_skin_report();
+    rac3::mrpf::tfrag_mrp_report();
+    rac3::mrp::prof_report();
 #ifdef RAC3_DEVTOOLS
     devtools::sample_prof_stop();
     devtools::dev_menu_shutdown();

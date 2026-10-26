@@ -1,6 +1,6 @@
-// The MRP's ties drawn by the GPU (milestone M4): tie A's plain instance draws (micro 0x000) drawn inside the GS replica's
-// primitive order as MRP batches (mrp_batch.h, gs_emu.h HostBatch), without running the program and without the replica
-// reading its kicks.
+// The MRP's ties drawn by the GPU (milestones M4, M5): tie A's instance draws (micro 0x000; 0x002 with the culling, M5) drawn
+// inside the GS replica's primitive order as MRP batches (mrp_batch.h, gs_emu.h HostBatch), without running the program and
+// without the replica reading its kicks.
 //
 // Tie A (RAC3's own program) keeps in VU1 memory, after a class's set-up start
 // (0x008, or 0x00a / 0x00c / 0x00e / 0x010 its variants: the class's vertex lists unpacked, ITOF'd, in place):
@@ -13,8 +13,8 @@
 //   - two instance buffers (vf22.x / .y; vi3 the current): an instance's rows R0 R1 R2 T (+0..3), +4 x the morph factor m,
 //     y the alpha (0x80, else the program rewrites the colours first), +5 z the culling's sign, w the fog; from +6 one colour
 //     qword per vertex the program works out (a vertex of the dual list sharing its colour with its twin).
-// The instance draw (0x000; 0x002 the same with the back faces' ADC bits set by the culling loop 0x3bd, data dependent: left
-// to the program; 0x012 / 0x014 the colours first replaced) works each vertex of the list out (software pipelined):
+// The instance draw (0x000; 0x002 the same, then the culling loop 0x3bd (below); 0x012 / 0x014 the colours first replaced: left
+// to the program) works each vertex of the list out (software pipelined):
 // P = T + R0 x + R1 y + R2 z (MULAw / MADDAx / MADDAy / MADDz), Q = 1 / P.w (DIV, the pipeline's: another vertex's, or the
 // Q the program found), STQ = UV Q, RGBAQ the colour qword, XYZF2 = FTOI4(P Q) with F = FTOI4(fog); stores it into the slot
 // its w names (two for a dual vertex), and kicks the buffer.
@@ -27,8 +27,19 @@
 // each kicked vertex out as the program does (mrp_batch.h kVuGlsl). The GS's registers then as the kick leaves them, the
 // VU1 state as the program leaves it in what later starts read (skip_state). Tie B (the clipping program) is left to it.
 //
-// RAC3_MRP_TIE: 0 off; 1 on (the default); 2 the draw check: the program runs and draws as always, and at every plain
-// instance draw the batch is made too and checked: the CPU's kicks against the program's, qword by qword (as the GS reads
+// The culling (0x002; vf30.w 1 sends the end 0x3b8 to the loop 0x3bd..0x3fb): a table at VU1 qwords 30.. (absolute: the count,
+// then per strip of the packet its end x, its start z, its bits w) walks each strip's triangles two at a time, the vertices'
+// XYZF2 ITOF4'd; for a triangle (A, B, C) of the strip, E1 = B - A, E2 = C - B, the MAC flags the test reads four
+// instructions late are OPMULA's z (E1.x E2.y for an even triangle, E2.x E1.y for an odd one: the OPMSUB between, to vf0, sets
+// none in the ports' model), and when their sign and zero bits (0x22) equal the strip's bits XOR the instance's (its qword 5's
+// z), C's F becomes the first vertex's F + 0x8000 (ADC). The template keeps, per kicked vertex closing one of the strips'
+// triangles, the two before it, the parity and the strip's bits (the table is in its key); the vertex shader makes the test
+// (from the three vertices' XYZF2 it works out) and drops the triangle the ADC would. A run all of whose triangles the culling
+// drops is no segment (found on the CPU: the replica's runs of one state are then the kicks').
+//
+// RAC3_MRP_TIE: 0 off; 1 on (the default); 2 the draw check (with RAC3_MRP_TFRAG=0: the terrain's hook, outside this one,
+// would keep its starts from the following): the program runs and draws as always, and at every instance draw the batch is
+// made too and checked: the CPU's kicks against the program's, qword by qword (as the GS reads
 // them), the batch's triangles against the replica's primitives of the kicks, the GS's register state, the VU1 state
 // skip_state leaves (each difference followed through the later starts on both states, whose kicks must not differ); 3 the
 // GPU check: as 1, the vertex shader's outputs read back and compared with the CPU's; 4 dual: the batches and the program's
