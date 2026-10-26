@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 
 #include <dlfcn.h>
@@ -20,16 +21,23 @@ constexpr size_t kSlots = 1u << 20;
 std::atomic<uint64_t> g_pcs[kSlots];  // (an open-addressed table of program counters, the count in another)
 std::atomic<uint32_t> g_counts[kSlots];
 const char* g_file = nullptr;
+std::atomic<uint64_t> g_threads{0};
+std::atomic<uint64_t> g_by_thread[64];
 
 void on_prof(int, siginfo_t*, void* ctx) {
     const auto* uc = static_cast<const ucontext_t*>(ctx);
 #if defined(__x86_64__)
-    const uint64_t pc = static_cast<uint64_t>(uc->uc_mcontext.gregs[REG_RIP]);
+    uint64_t pc = static_cast<uint64_t>(uc->uc_mcontext.gregs[REG_RIP]);
 #elif defined(__aarch64__)
-    const uint64_t pc = static_cast<uint64_t>(uc->uc_mcontext.pc);
+    uint64_t pc = static_cast<uint64_t>(uc->uc_mcontext.pc);
 #else
-    const uint64_t pc = 0;
+    uint64_t pc = 0;
 #endif
+    // (the thread's number in the high byte: the samples by thread, stderr at the stop; a library's lines name it)
+    thread_local uint64_t t_index = 0;
+    if (t_index == 0) t_index = g_threads.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (t_index < 64) g_by_thread[t_index].fetch_add(1, std::memory_order_relaxed);
+    pc |= (t_index & 0xff) << 56;
     size_t i = (pc * 0x9e3779b97f4a7c15ull) >> 44;
     for (size_t k = 0; k < 64; ++k, i = (i + 1) & (kSlots - 1)) {
         uint64_t cur = g_pcs[i].load(std::memory_order_relaxed);
@@ -65,12 +73,26 @@ void sample_prof_stop() {
     const auto base = reinterpret_cast<uint64_t>(info.dli_fbase);
     FILE* f = std::fopen(g_file, "w");
     if (f == nullptr) return;
+    for (size_t t = 1; t < 64; ++t)
+        if (g_by_thread[t].load() != 0) std::fprintf(stderr, "[sample prof] thread %zu: %llu samples\n", t, static_cast<unsigned long long>(g_by_thread[t].load()));
     for (size_t i = 0; i < kSlots; ++i) {
-        const uint64_t pc = g_pcs[i].load();
-        if (pc == 0) continue;
+        const uint64_t key = g_pcs[i].load();
+        if (key == 0) continue;
+        const uint64_t pc = key & ((1ull << 56) - 1), thread = key >> 56;
         // (outside the executable: a library's address, absolute, marked)
         if (pc >= base && pc - base < (1ull << 32)) std::fprintf(f, "%u %llx\n", g_counts[i].load(), static_cast<unsigned long long>(pc - base));
-        else std::fprintf(f, "%u lib:%llx\n", g_counts[i].load(), static_cast<unsigned long long>(pc));
+        else {  // (the library and its symbol when dladdr knows them: lib:<file>:<symbol>)
+            Dl_info li{};
+            if (dladdr(reinterpret_cast<void*>(pc), &li) != 0 && li.dli_fname != nullptr) {
+                const char* name = std::strrchr(li.dli_fname, '/');
+                if (li.dli_sname != nullptr)
+                    std::fprintf(f, "%u lib:t%llu:%s:%s+%llx\n", g_counts[i].load(), static_cast<unsigned long long>(thread), name != nullptr ? name + 1 : li.dli_fname, li.dli_sname,
+                                 static_cast<unsigned long long>(pc - reinterpret_cast<uint64_t>(li.dli_saddr)));
+                else std::fprintf(f, "%u lib:t%llu:%s:+%llx\n", g_counts[i].load(), static_cast<unsigned long long>(thread), name != nullptr ? name + 1 : li.dli_fname, static_cast<unsigned long long>(pc - reinterpret_cast<uint64_t>(li.dli_fbase)));
+            } else {
+                std::fprintf(f, "%u lib:%llx\n", g_counts[i].load(), static_cast<unsigned long long>(pc));
+            }
+        }
     }
     std::fclose(f);
 }
