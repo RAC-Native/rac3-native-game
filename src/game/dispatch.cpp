@@ -78,6 +78,28 @@ void dispatch_set_overlay(int overlay) {
 
 int dispatch_overlay() { return g_overlay; }
 
+namespace {
+std::unordered_map<uint32_t, HookFn>& hooks() {
+    static std::unordered_map<uint32_t, HookFn> h;
+    return h;
+}
+}  // namespace
+
+// orig: (none) the host's function at a hook point
+void dispatch_set_hook(uint32_t addr, HookFn fn) {
+    if (fn != nullptr) hooks()[addr] = fn;
+    else hooks().erase(addr);
+}
+
+// orig: (helper) a call at a hook point (tools/codegen/gen/hooks.txt)
+eer::TrRet dispatch_hook(uint32_t addr, TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2,
+                         uint64_t t3, float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
+    const auto& h = hooks();
+    if (!h.empty())
+        if (const auto it = h.find(addr); it != h.end()) return it->second(orig, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
+    return orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
+}
+
 // orig: (helper) a jalr of the original, from generated code
 eer::TrRet dispatch_tr(uint32_t addr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2,
                        uint64_t t3, float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {

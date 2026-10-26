@@ -37,4 +37,12 @@ int dispatch_overlay();
 eer::TrRet dispatch_tr(uint32_t addr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2,
                        uint64_t t3, float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19);
 
+// The host's hook points in the generated code (tools/codegen/gen/hooks.txt): a call to such an address runs the host's
+// function set for it, which gets the generated callee (`orig`) to run instead or as well, else the callee itself.
+using HookFn = eer::TrRet (*)(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2,
+                              uint64_t t3, float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19);
+void dispatch_set_hook(uint32_t addr, HookFn fn);
+eer::TrRet dispatch_hook(uint32_t addr, TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2,
+                         uint64_t t3, float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19);
+
 }  // namespace rac3

@@ -1,0 +1,4 @@
+# The host's hook points in the generated code (tools/codegen/mips2cpp.py): a call to one of these addresses goes
+# through dispatch_hook (src/game/dispatch.h), which runs the host's function when one is set (dispatch_set_hook),
+# else the generated callee as before. One address per line, with what the host does there.
+0x003f6ff0  # level 1: the mobys' skinning of a record (the MRP: src/mrp/moby_mrp.h)

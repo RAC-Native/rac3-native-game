@@ -437,6 +437,14 @@ def main():
         sys.exit('mips2cpp: give --decl or --uniform')
     gp = int(o.gp, 0) if o.gp else None
     glue = load_glue(o.callees)
+    # the host's hook points (tools/codegen/gen/hooks.txt): their calls through dispatch_hook, the callee its fallback
+    hooks = set()
+    for line in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gen', 'hooks.txt')):
+        line = line.split('#')[0].strip()
+        if line:
+            hooks.add(int(line, 16))
+    for t in hooks & set(glue):
+        glue[t] = re.sub(r'\b(\w+_tr)\(', lambda m: 'dispatch_hook(0x%xu, &%s, ' % (t, m.group(1)), glue[t], count=1)
     jts = {}
     for j in o.jt:
         k, v = j.split('=')
