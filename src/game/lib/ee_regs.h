@@ -56,8 +56,8 @@ inline bool is_hw(uint32_t a) {
 // The RAM's inline path of runtime/kernel/ee_memory.h (ee_ram_ptr_read / ee_ram_ptr_write: 1 .. 64 MB - 1, the writes
 // only while no journal is on) is taken first, inline: an address there is never a hardware register's, so the order of
 // the tests changes nothing, and the common access skips is_hw. Every other address (the scratchpad, the hardware
-// registers, the mirrors) goes to the access's out-of-line form: the hardware registers, then ee_read / ee_write's own
-// paths, as before. (An aligned access of up to 16 bytes that starts in the RAM ends there.)
+// registers, the mirrors) goes to the access's out-of-line form, which tests them in ee_read / ee_write's order. (An
+// aligned access of up to 16 bytes that starts in the RAM, or the scratchpad, ends there.)
 #define EE_ACC_SLOW __attribute__((noinline))
 // orig: (helper) a read of the RAM's inline path, false for any other address
 template <class T>
@@ -73,28 +73,64 @@ inline bool ram_wr(uint32_t a, const T& v) {
     std::memcpy(ee_detail::g_ram + a, &v, sizeof(T));
     return true;
 }
-// orig: (helper) the accesses' forms for the other addresses
-EE_ACC_SLOW inline uint32_t lw_slow(uint32_t a) { return is_hw(a) ? hw_read32(a) : ee_read<uint32_t>(a); }
-EE_ACC_SLOW inline uint64_t ld_slow(uint32_t a) { return is_hw(a) ? hw_read64(a) : ee_read<uint64_t>(a); }
+// orig: (helper) the accesses' forms for the other addresses: the scratchpad first (ee_ram_ptr_read / _write's next
+// path; never a hardware register), then the hardware registers, then ee_read / ee_write
+inline uint8_t* spr_at(uint32_t a) {
+    return a - SPR_BASE < static_cast<uint32_t>(SPR_SIZE) && ee_detail::g_spr != nullptr ? ee_detail::g_spr + (a - SPR_BASE) : nullptr;
+}
 template <class T>
-EE_ACC_SLOW inline T rd_slow(uint32_t a) { return ee_read<T>(a); }
+EE_ACC_SLOW inline T rd_slow(uint32_t a) {
+    T v;
+    if (const uint8_t* p = spr_at(a)) std::memcpy(&v, p, sizeof(T));
+    else v = ee_read<T>(a);
+    return v;
+}
+template <class T>
+EE_ACC_SLOW inline void wr_slow(uint32_t a, T v) {
+    if (uint8_t* p = spr_at(a)) std::memcpy(p, &v, sizeof(T));
+    else ee_write<T>(a, v);
+}
+EE_ACC_SLOW inline uint32_t lw_slow(uint32_t a) {
+    if (const uint8_t* p = spr_at(a)) {
+        uint32_t v;
+        std::memcpy(&v, p, 4);
+        return v;
+    }
+    return is_hw(a) ? hw_read32(a) : ee_read<uint32_t>(a);
+}
+EE_ACC_SLOW inline uint64_t ld_slow(uint32_t a) {
+    if (const uint8_t* p = spr_at(a)) {
+        uint64_t v;
+        std::memcpy(&v, p, 8);
+        return v;
+    }
+    return is_hw(a) ? hw_read64(a) : ee_read<uint64_t>(a);
+}
 EE_ACC_SLOW inline void sw_slow(uint32_t a, uint32_t v) {
-    if (is_hw(a)) hw_write32(a, v);
+    if (uint8_t* p = spr_at(a)) std::memcpy(p, &v, 4);
+    else if (is_hw(a)) hw_write32(a, v);
     else ee_write<uint32_t>(a, v);
 }
 EE_ACC_SLOW inline void sd_slow(uint32_t a, uint64_t v) {
-    if (is_hw(a)) hw_write64(a, v);
+    if (uint8_t* p = spr_at(a)) std::memcpy(p, &v, 8);
+    else if (is_hw(a)) hw_write64(a, v);
     else ee_write<uint64_t>(a, v);
 }
-template <class T>
-EE_ACC_SLOW inline void wr_slow(uint32_t a, T v) { ee_write<T>(a, v); }
 EE_ACC_SLOW inline Q128 lq_slow(uint32_t a) {
     Q128 r;
+    if (const uint8_t* p = spr_at(a & ~15u)) {
+        std::memcpy(&r, p, 16);
+        return r;
+    }
     r.lo = ee_read<uint64_t>(a & ~15u);
     r.hi = ee_read<uint64_t>((a & ~15u) + 8);
     return r;
 }
 EE_ACC_SLOW inline void sq_slow(uint32_t a, const Q128& v) {
+    if (uint8_t* p = spr_at(a & ~15u)) {
+        std::memcpy(p, &v, 16);
+        return;
+    }
     if (is_hw(a) && hw_write128(a, v.lo, v.hi)) return;  // (a FIFO: VIF0 / VIF1 / GIF)
     ee_write<uint64_t>(a & ~15u, v.lo);
     ee_write<uint64_t>((a & ~15u) + 8, v.hi);
@@ -558,10 +594,14 @@ inline __attribute__((always_inline)) void cop2_k(Q128& rt) {
 inline void vcallms_(uint32_t addr) { vu0::call(addr); }
 // orig: (helper) LQC2 / SQC2: a VU0 VF register from / to EE memory (the address's low 4 bits ignored)
 EE_ACC_SLOW inline void lqc2_slow(VUVector& v, uint32_t a) {
-    for (int k = 0; k < 4; ++k) v.u[k] = ee_read<uint32_t>((a & ~15u) + 4u * static_cast<uint32_t>(k));
+    if (const uint8_t* p = spr_at(a & ~15u)) std::memcpy(v.u, p, 16);
+    else
+        for (int k = 0; k < 4; ++k) v.u[k] = ee_read<uint32_t>((a & ~15u) + 4u * static_cast<uint32_t>(k));
 }
 EE_ACC_SLOW inline void sqc2_slow(uint32_t a, const VUVector& v) {
-    for (int k = 0; k < 4; ++k) ee_write<uint32_t>((a & ~15u) + 4u * static_cast<uint32_t>(k), v.u[k]);
+    if (uint8_t* p = spr_at(a & ~15u)) std::memcpy(p, v.u, 16);
+    else
+        for (int k = 0; k < 4; ++k) ee_write<uint32_t>((a & ~15u) + 4u * static_cast<uint32_t>(k), v.u[k]);
 }
 inline void lqc2_(int vf, uint32_t a) {
     if (vf == 0) return;
