@@ -67,7 +67,7 @@ Brought over: `r5900dis.py` (unchanged), `gen_common.py` (without the region-pro
 - `image.py` replaces `ovlist.py` (R&C1's overlays, read through `tools/overlay_match/`).
 - `vu2cpp.py` and `vu2cpp_fast.py` (unchanged), `vu_micro.py` (the MPGs read from the game image instead of the ELF)
   and `gen_world_vu.py` (the unit `vu:world`: every VU1 program of the 3D, the mobys' and the particles' with the
-  world's, into `src/game/vu/vu1_<name>{,_fast}.cpp`, registered by `src/game/vu/vu1_programs.cpp`).
+  world's, into `src/game/vu/vu1_<name>{,_fast}.cpp`, registered by `src/game/vu/vu_programs.cpp`).
 
 Left out, and why:
 

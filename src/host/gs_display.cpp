@@ -7,6 +7,7 @@
 
 #include <glad/glad.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -83,7 +84,14 @@ void picture_scaled(const gs::TexImage& img, const gs::Viewport& vp, float sx, f
     glBindVertexArray(0);
 }
 
+double g_sink_ms = 0;
+
 void sink(int channel, const uint8_t* bytes, size_t n) {
+    const auto t0 = std::chrono::steady_clock::now();
+    struct Time {  // (RAC3_FRAME_PROF: the time the DMA's data spends in the VIF / VU1 / GS replica, inside the game's update)
+        std::chrono::steady_clock::time_point t0;
+        ~Time() { g_sink_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
+    } time{t0};
     gs::Gs& gs = gs::gs_global();
     static const bool trace = std::getenv("RAC3_GS_DISPLAY") != nullptr;
     if (trace) std::fprintf(stderr, "[gs] DMA ch%d: %zu bytes\n", channel, n);
@@ -92,6 +100,12 @@ void sink(int channel, const uint8_t* bytes, size_t n) {
 }
 
 }  // namespace
+
+double gs_display_sink_ms() {
+    const double v = g_sink_ms;
+    g_sink_ms = 0;
+    return v;
+}
 
 void gs_display_init() {
     gs::draw_init();

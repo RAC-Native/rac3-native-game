@@ -1,10 +1,10 @@
-// The VU1 micro programs of the 3D, ported (decision 5): the world passes' (tfrag, tie, shrub), the mobys' and the
+// The VU micro programs, ported (decision 5): VU0's (the mobys' skinning and the sets beside it) and VU1's: the world passes' (tfrag, tie, shrub), the mobys' and the
 // particles', translated from the microcode the game uploads (tools/codegen/gen_world_vu.py: assets/generated/src/game/
 // vu/vu1_<name>.cpp, the exact step function, and vu1_<name>_fast.cpp, the fast form), registered with the VU1 backend
 // by the hash of their instructions: a started program whose code is one of these runs as C++, the others on the VU
 // interpreter (RAC3_VU1_INTERP=1: all of them).
-#ifndef RAC3_GAME_VU_VU1_PROGRAMS_H
-#define RAC3_GAME_VU_VU1_PROGRAMS_H
+#ifndef RAC3_GAME_VU_VU_PROGRAMS_H
+#define RAC3_GAME_VU_VU_PROGRAMS_H
 
 #include <runtime/vu/vu_interpreter.h>
 
@@ -38,8 +38,17 @@ bool vu1_tie_b_fast(VUState& s, VuPipe& p);
 bool vu1_moby_step(VUState& s, VuPipe& p);
 bool vu1_moby_fast(VUState& s, VuPipe& p);
 
+bool vu0_skin_step(VUState& s, VuPipe& p);
+bool vu0_skin_fast(VUState& s, VuPipe& p);
+bool vu0_set190_step(VUState& s, VuPipe& p);
+bool vu0_set190_fast(VUState& s, VuPipe& p);
+bool vu0_set_c9_step(VUState& s, VuPipe& p);
+bool vu0_set_c9_fast(VUState& s, VuPipe& p);
+bool vu0_set_d4_step(VUState& s, VuPipe& p);
+bool vu0_set_d4_fast(VUState& s, VuPipe& p);
+
 const Vu1Program* vu1_programs(int& count);
-// The ports' registration with the VU1 backend (the host, before the game starts).
+// The ports' registration with the VU0 and VU1 backends (the host, before the game starts).
 void vu1_programs_register();
 
 }  // namespace rac3

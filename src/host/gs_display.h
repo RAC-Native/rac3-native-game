@@ -9,5 +9,7 @@ namespace rac3::host {
 void gs_display_init();
 // The frame the game drew since the last call, into the window's framebuffer (win_w x win_h), then a new frame begun.
 void gs_display_frame(int win_w, int win_h);
+// (RAC3_FRAME_PROF) the milliseconds the DMA sink took since the last call
+double gs_display_sink_ms();
 
 }  // namespace rac3::host

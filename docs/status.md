@@ -20,14 +20,18 @@ the boot ELF's loader, which unpacks the game.
   - level 1's code (the unit `level1`, generated from the level's own image, `tools/codegen/level_image.py`): loaded
     by `load_overlay` 0x13aff8, its functions apart from the boot module's in the dispatcher (overlay 1). It loads and
     runs its frame loop; its 3D reaches the GS replica through the VU1 programs ported (decision 5,
-    `src/game/vu/vu1_programs.h`: the level, Ratchet and the fight drawn whole; the reference for the MRP, decision 4,
+    `src/game/vu/vu_programs.h`: the level, Ratchet and the fight drawn whole; the reference for the MRP, decision 4,
     which is to draw it). The pause menu is black. No sound is heard yet (the driver's streams are kept on the host,
     silent).
   - the VU1 programs of the 3D (tfrag, tie, shrub, mobys, particles) are generated from the core's MPG data
     (`tools/codegen/gen_world_vu.py`, rac1-native-game's vu2cpp): tfrag A and B and shrub B are Ratchet & Clank 1's,
     word for word; shrub A and the mobys' differ by a few instructions; the ties' are RAC3's own. `RAC3_VU_SELFCHECK=1`
-    runs every start on the VU interpreter as well: about a million starts of level 1, none different. The VU0 programs
-    (the mobys' skinning first) still run on the interpreter, the frame's largest cost.
+    runs every start on the VU interpreter as well: about a million starts of level 1, none different. The VU0 sets
+    (the mobys' skinning, Ratchet & Clank 1's word for word, and the three beside it) are generated too: EE memory at
+    frame 2500 is the same, byte for byte, with them and with the VU0 interpreter (`RAC3_VU0_INTERP=1`).
+  - a gameplay frame of level 1 takes about 150 ms (`RAC3_FRAME_PROF=1`): the VU1 programs and the GS replica about
+    40 %, the mobys' skinning (0x3f6ff0, its VU0 program and the COP2 macro operations) about 25 %, the GL driver
+    about 18 % (`RAC3_SAMPLE_PROF=<file>` with `RAC3_SAMPLE_FROM=<frame>`: a sampling profiler, `src/_devtools/`).
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`), the SIF and the
   IOP's modules ([`docs/reversing/iop.md`](reversing/iop.md), decision 15), the DMA channels, the GS's registers, the
   memory card (`src/game/lib/libmc.h`, a virtual card, in memory unless `RAC3_MEMCARD_DIR` names a folder), the pad

@@ -2,8 +2,9 @@
 // C++ (the fast form by default; RAC3_VU_EXACT=1 the exact step-by-step port; RAC3_VU_SELFCHECK=1 each start run on the
 // VU interpreter as well, on a copy, its end state and XGKICK packets compared with the port's), as rac1-native-game's
 // world_vu1.cpp.
-#include <game/vu/vu1_programs.h>
+#include <game/vu/vu_programs.h>
 
+#include <runtime/vu/vu0.h>
 #include <runtime/vu/vu1.h>
 #include <runtime/vu/vu_native.h>
 #include <runtime/vu/vu_prof.h>
@@ -121,6 +122,14 @@ const Vu1Program* vu1_programs(int& count) {
 }
 
 // orig: (none) the ports' registration with the VU1 backend (fnv1a64 of each program's instructions)
-void vu1_programs_register() { register_all(std::make_integer_sequence<int, sizeof k_programs / sizeof k_programs[0]>{}); }
+void vu1_programs_register() {
+    register_all(std::make_integer_sequence<int, sizeof k_programs / sizeof k_programs[0]>{});
+    // VU0: the sets' ranges and hashes, tools/codegen/gen_world_vu.py VU0_SETS (the exact ports with RAC3_VU_EXACT=1)
+    const bool exact = std::getenv("RAC3_VU_EXACT") != nullptr;
+    vu0::register_program(0x000, 0x148, 0x007ee420f0ef0448ull, exact ? &vu0_skin_step : &vu0_skin_fast, "moby skinning");
+    vu0::register_program(0x190, 0x060, 0xbb549d3698a11c93ull, exact ? &vu0_set190_step : &vu0_set190_fast, "set 0x190");
+    vu0::register_program(0x000, 0x0c9, 0x0fd449c039e801a3ull, exact ? &vu0_set_c9_step : &vu0_set_c9_fast, "set 0x000 (0xc9)");
+    vu0::register_program(0x000, 0x0d4, 0xe0596ddf212fec50ull, exact ? &vu0_set_d4_step : &vu0_set_d4_fast, "set 0x000 (0xd4)");
+}
 
 }  // namespace rac3

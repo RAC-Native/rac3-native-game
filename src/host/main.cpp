@@ -15,7 +15,7 @@
 #include <host/gs_display.h>
 #include <host/host_pad.h>
 #include <game/lib/libmc.h>
-#include <game/vu/vu1_programs.h>
+#include <game/vu/vu_programs.h>
 #include <platform/platform.h>
 #include <runtime/ee/ee_thread.h>
 #include <runtime/ee/ps2_fpu.h>
@@ -27,6 +27,7 @@
 #include <runtime/vu/vu1.h>
 #ifdef RAC3_DEVTOOLS
 #include <_devtools/dev_menu.h>
+#include <_devtools/sample_prof.h>
 #endif
 
 #include <glad/glad.h>
@@ -128,7 +129,7 @@ int main(int /*argc*/, char** /*argv*/) {
     // EE memory with the boot ELF's image, as the PS2's kernel loads it; the IOP's modules up (runtime/iop/iop_modules.h)
     init_memory();
     g_ee_null_is_ram = true;
-    vu1_programs_register();  // (the 3D's VU1 programs as C++: src/game/vu/vu1_programs.h)
+    vu1_programs_register();  // (the 3D's VU1 programs as C++: src/game/vu/vu_programs.h)
     iop_modules_start();
     // the memory card in port 0: the player's (its directory: $RAC3_MEMCARD_DIR, else ~/.local/share/rac3-native/memcard);
     // a headless run's in memory only, empty (deterministic), unless RAC3_MEMCARD_DIR names one
@@ -180,6 +181,10 @@ int main(int /*argc*/, char** /*argv*/) {
         menu_input = devtools::dev_settings().open;
 #endif
         host::host_pad_frame(window, frame, menu_input);
+#ifdef RAC3_DEVTOOLS
+        static const uint64_t sample_from = std::getenv("RAC3_SAMPLE_FROM") ? std::strtoull(std::getenv("RAC3_SAMPLE_FROM"), nullptr, 10) : 0;
+        if (frame == sample_from) devtools::sample_prof_start();  // (testing: RAC3_SAMPLE_PROF, from frame RAC3_SAMPLE_FROM)
+#endif
         const double t0 = glfwGetTime();
         // a game frame: the game's coroutine runs until its next vsync wait (or its end)
         for (int k = 0; k < game_frames && !game_returned; ++k) game_returned = ee_thread_run(game_entry);
@@ -189,7 +194,22 @@ int main(int /*argc*/, char** /*argv*/) {
         glViewport(0, 0, fb_w, fb_h);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        const double t1 = glfwGetTime();
         host::gs_display_frame(fb_w, fb_h);  // the frame the game drew
+        static const bool prof = std::getenv("RAC3_FRAME_PROF") != nullptr;  // testing: where a frame's time goes
+        if (prof) {
+            static double upd = 0, sink = 0, disp = 0;
+            static int n = 0;
+            upd += update_ms;
+            sink += host::gs_display_sink_ms();
+            disp += (glfwGetTime() - t1) * 1000.0;
+            if (++n == 120) {
+                std::printf("[prof] frame %llu: update %.2f ms (of which the VIF / VU1 / GS replica %.2f), display %.2f ms\n",
+                            static_cast<unsigned long long>(frame), upd / n, sink / n, disp / n);
+                upd = sink = disp = 0;
+                n = 0;
+            }
+        }
 #ifdef RAC3_DEVTOOLS
         static double last = glfwGetTime();
         const double now = glfwGetTime();
@@ -217,6 +237,7 @@ int main(int /*argc*/, char** /*argv*/) {
     rac3::vu0::fallback_report();  // (testing, RAC3_VU_FALLBACK=1: the VU starts no port ran)
     rac3::vu1::fallback_report();
 #ifdef RAC3_DEVTOOLS
+    devtools::sample_prof_stop();
     devtools::dev_menu_shutdown();
 #endif
     movie_hw_close();  // (a movie still playing: its file's loader stopped)
