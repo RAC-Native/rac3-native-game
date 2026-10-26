@@ -156,9 +156,9 @@ void dual_draw(gs::Gs& gs, int win_w, int win_h, float fw, float fh, gs::Viewpor
         uint64_t n = 0;
         int mx = 0;
         auto cmp = [&](const std::vector<uint8_t>& x, const std::vector<uint8_t>& y, size_t step) {
-            for (size_t i = 0; i + 2 < x.size() && i + 2 < y.size(); i += step) {
+            for (size_t i = 0; i + step <= x.size() && i + step <= y.size(); i += step) {
                 int m = 0;
-                for (size_t c = 0; c < 3; ++c) m = std::max(m, std::abs(static_cast<int>(x[i + c]) - static_cast<int>(y[i + c])));
+                for (size_t c = 0; c < std::min<size_t>(step, 4); ++c) m = std::max(m, std::abs(static_cast<int>(x[i + c]) - static_cast<int>(y[i + c])));  // (a target's alpha too)
                 if (m != 0) ++n;
                 mx = std::max(mx, m);
             }
