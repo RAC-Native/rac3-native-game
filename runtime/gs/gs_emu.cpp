@@ -564,7 +564,7 @@ void Gs::write_reg(uint32_t reg, uint64_t v) {
     case 0x53:  // TRXDIR: host -> local
         if (bits(v, 0, 2) == 0) {
             xfer_ = true; xx_ = 0; xy_ = 0; xpend_.clear(); wr_open_ = false;
-            if (scr_bw_ != 0) screen_transfer(bits(regs_[0x50], 32, 14));
+            if (scr_bw_ != 0 || pic_bw_ != 0) screen_transfer(bits(regs_[0x50], 32, 14));
         }
         else {
             xfer_ = false;
@@ -960,25 +960,29 @@ void Gs::vif1_chain(uint32_t tag, uint32_t end) {
     if (scr_prim_ >= 0) screen_picture();
 }
 
-// an IMAGE transfer into the local memory at block `dbp` begins: into the frame, a type-7 primitive (one for transfers in a row)
+// an IMAGE transfer into the local memory at block `dbp` begins: into the frame (or the host's picture area, a render
+// target's: set_picture_area), a type-7 primitive (one for transfers in a row)
 void Gs::screen_transfer(uint32_t dbp) {
-    const uint32_t blocks = scr_bw_ * 64 * scr_h_ * 4 / 256;
-    if (dbp < scr_bp_ || dbp >= scr_bp_ + blocks || scr_prim_ >= 0) return;
+    auto in = [dbp](uint32_t bp, uint32_t bw, uint32_t h) { return bw != 0 && dbp >= bp && dbp < bp + bw * 64 * h * 4 / 256; };
+    if (scr_prim_ >= 0) return;
+    if (in(scr_bp_, scr_bw_, scr_h_)) area_bp_ = scr_bp_, area_bw_ = scr_bw_, area_h_ = scr_h_;
+    else if (in(pic_bp_, pic_bw_, pic_h_)) area_bp_ = pic_bp_, area_bw_ = pic_bw_, area_h_ = pic_h_;
+    else return;
     Primitive p;
     p.type = 7;
     p.v.resize(2);
-    p.v[1].x = static_cast<float>(scr_bw_ * 64);
-    p.v[1].y = static_cast<float>(scr_h_);
-    p.st.frame = (scr_bp_ / 32) | (static_cast<uint64_t>(scr_bw_) << 16);
+    p.v[1].x = static_cast<float>(area_bw_ * 64);
+    p.v[1].y = static_cast<float>(area_h_);
+    p.st.frame = (area_bp_ / 32) | (static_cast<uint64_t>(area_bw_) << 16);
     scr_prim_ = static_cast<long>(prims_.size());
     prims_.push_back(std::move(p));
 }
 
-// the type-7 primitive's picture: the frame's memory now
+// the type-7 primitive's picture: the area's memory now
 void Gs::screen_picture() {
-    const uint32_t w = scr_bw_ * 64, h = scr_h_;
-    const uint32_t lo = scr_bp_ * 256, hi = lo + w * h * 4;
-    if (scr_snap_ != nullptr && scr_snap_bp_ == scr_bp_ && scr_snap_bw_ == scr_bw_ && scr_snap_h_ == scr_h_ && scr_seq_ >= wr_floor_) {
+    const uint32_t w = area_bw_ * 64, h = area_h_;
+    const uint32_t lo = area_bp_ * 256, hi = lo + w * h * 4;
+    if (scr_snap_ != nullptr && scr_snap_bp_ == area_bp_ && scr_snap_bw_ == area_bw_ && scr_snap_h_ == area_h_ && scr_seq_ >= wr_floor_) {
         bool stale = false;
         for (size_t i = wr_log_.size(); i-- > 0;) {
             const WrRange& r = wr_log_[i];
@@ -998,13 +1002,13 @@ void Gs::screen_picture() {
     img->px.resize(static_cast<size_t>(w) * h);
     for (uint32_t y = 0; y < h; ++y) {
         uint32_t* row = img->px.data() + static_cast<size_t>(y) * w;
-        for (uint32_t x = 0; x < w; ++x) row[x] = r32(&vram_[addr32(scr_bp_, scr_bw_, x, y)]);
+        for (uint32_t x = 0; x < w; ++x) row[x] = r32(&vram_[addr32(area_bp_, area_bw_, x, y)]);
     }
     wr_open_ = false;
     scr_seq_ = wr_seq_;
-    scr_snap_bp_ = scr_bp_;
-    scr_snap_bw_ = scr_bw_;
-    scr_snap_h_ = scr_h_;
+    scr_snap_bp_ = area_bp_;
+    scr_snap_bw_ = area_bw_;
+    scr_snap_h_ = area_h_;
     scr_snap_ = img;
     prims_[static_cast<size_t>(scr_prim_)].tex = std::move(img);
     scr_prim_ = -1;

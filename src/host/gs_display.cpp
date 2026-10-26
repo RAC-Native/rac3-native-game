@@ -210,6 +210,50 @@ void sink(int channel, const uint8_t* bytes, size_t n) {
     else if (channel == 2) gs.gif(bytes, static_cast<uint32_t>(n / 16));
 }
 
+// orig: (none) the store hook (gs_store.h): the game reads the GS's memory at block `bp`. The frame's 3D is drawn into a
+// frame buffer the host keeps as a render target (gs_draw.h: in level 1 page 244, block 7808, copied to the display's
+// page 0), whose pixels the replica's memory does not hold: the target that holds `bp` is written there first, as the
+// host drew it (the last frame shown), once per frame shown, and the target becomes the replica's picture area (an IMAGE
+// transfer there replaces the target's picture, until a frame shown puts nothing back there). The pause menu stores that buffer (0x47a6e0 -> 0x4c23c8) and puts it
+// back each frame, darkened, as its background (0x47ac60 -> 0x4c2488).
+int g_pic_page = -1;    // the render target that is the replica's picture area (-1: none)
+int g_pic_grace = 0;    // frames shown it stays without a picture put back there
+
+void store_hook(uint32_t bp, uint32_t, uint32_t) {
+    // the targets' pictures read once per frame shown; each band of 32 rows (a row of CT32 pages) written once, when a store
+    // first reads it: only the rows the game stores (level 1's buffer is 416 rows, the memory below them holds textures)
+    static uint64_t read_at = ~0ull;
+    static std::map<uint32_t, gs::RtPicture> rts;
+    static std::set<std::pair<uint32_t, uint32_t>> bands;
+    if (read_at != g_shown) {
+        rts.clear();
+        bands.clear();
+        gs::rt_read(rts);
+        read_at = g_shown;
+    }
+    for (const auto& [page, pic] : rts) {
+        if (pic.w <= 0 || pic.h <= 0 || pic.w % 64 != 0) continue;
+        const uint32_t base = page * 32, bw = static_cast<uint32_t>(pic.w) / 64;
+        if (bp < base || bp >= base + bw * 32 * static_cast<uint32_t>((pic.h + 31) / 32)) continue;
+        const uint32_t band = (bp - base) / 32 / bw, rows = std::min(32u, static_cast<uint32_t>(pic.h) - band * 32);
+        if (!bands.insert({page, band}).second) return;
+        std::vector<uint32_t> px(static_cast<size_t>(pic.w) * rows);  // (RGBA bytes: CT32's R | G << 8 | B << 16 | A << 24, rows from row 0)
+        std::memcpy(px.data(), pic.px.data() + static_cast<size_t>(band) * 32 * static_cast<size_t>(pic.w) * 4, px.size() * 4);
+        gs::Gs& gs = gs::gs_global();
+        gs.write_ct32_rect(base + band * bw * 32, bw, static_cast<uint32_t>(pic.w), rows, px.data());
+        // (what the game puts back there: the target's picture, as far as the rows written)
+        uint32_t h = 0;
+        for (const auto& [pg, bd] : bands)
+            if (pg == page) h = std::max(h, std::min((bd + 1) * 32, static_cast<uint32_t>(pic.h)));
+        gs.set_picture_area(base, bw, h);
+        g_pic_page = static_cast<int>(page);
+        g_pic_grace = 2;
+        static const bool trace = std::getenv("RAC3_GS_STORE_TRACE") != nullptr;
+        if (trace) std::fprintf(stderr, "[gs store] render target page %u (%dx%d): rows %u.. written into the memory\n", page, pic.w, pic.h, band * 32);
+        return;
+    }
+}
+
 }  // namespace
 
 double gs_display_sink_ms() {
@@ -222,6 +266,7 @@ void gs_display_init() {
     gs::draw_init();
     hw_set_dma_sink(sink);
     hw_set_gs_readback(gs::store_image_read);
+    gs::set_store_image_hook(store_hook);
 }
 
 void gs_display_frame(int win_w, int win_h) {
@@ -278,6 +323,16 @@ void gs_display_frame(int win_w, int win_h) {
         dual_draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), vp);
     } else {
         gs::draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
+    }
+    if (g_pic_page >= 0) {  // the picture area while the game puts the picture back there (the pause menu), then none: the
+        bool put_back = false; // target is the frame's 3D again, which the game's texture uploads must not replace
+        for (const gs::Primitive& p : gs.primitives())
+            if (p.type == 7 && static_cast<int>(bits(p.st.frame, 0, 9)) == g_pic_page) put_back = true;
+        if (put_back) g_pic_grace = 2;
+        else if (--g_pic_grace < 0) {
+            gs.set_picture_area(0, 0, 0);
+            g_pic_page = -1;
+        }
     }
     gs.reset_frame();
     gs.set_screen_area(d.fbp * 32, d.fbw, static_cast<uint32_t>(d.h));  // (an IMAGE transfer into it: the next frame's picture)

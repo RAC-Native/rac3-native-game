@@ -114,6 +114,10 @@ public:
     // primitives' order: the picture of the frame's memory once the transfers in a row are done (before the next primitive, or
     // at the chain's end). Kept until set again.
     void set_screen_area(uint32_t bp, uint32_t bw, uint32_t h) { scr_bp_ = bp; scr_bw_ = bw; scr_h_ = h; }
+    // Host: a second such area, a render target's (the host wrote its picture into the memory there: gs_store.h): an IMAGE
+    // transfer into it is a type-7 primitive too (its FRAME that page; gs_draw.h: the target's picture replaced by the
+    // memory's), as the pause menu putting the stored frame back into level 1's draw buffer (0x47ac60). Kept until set again.
+    void set_picture_area(uint32_t bp, uint32_t bw, uint32_t h) { pic_bp_ = bp; pic_bw_ = bw; pic_h_ = h; }
     // A GS register write (A+D / REGLIST / the PACKED forms' results).
     void write_reg(uint32_t reg, uint64_t value);
     // GIF packets (path 2 / 3) of `qwc` quadwords at `p` (EE memory, host pointer).
@@ -306,6 +310,8 @@ private:
     const uint8_t* sub_mem(uint32_t a) const;
     uint64_t skipped_tags_ = 0;
     uint32_t scr_bp_ = 0, scr_bw_ = 0, scr_h_ = 0;  // set_screen_area
+    uint32_t pic_bp_ = 0, pic_bw_ = 0, pic_h_ = 0;     // set_picture_area
+    uint32_t area_bp_ = 0, area_bw_ = 0, area_h_ = 0;  // the area of the type-7 primitive in progress
     long scr_prim_ = -1;                            // the type-7 primitive whose picture is still to read
     std::shared_ptr<const TexImage> scr_snap_;
     uint64_t scr_seq_ = 0;
