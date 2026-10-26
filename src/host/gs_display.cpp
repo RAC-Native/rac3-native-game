@@ -597,7 +597,9 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     } else {
         gs::draw(gs::gs_global(), f.prims, f.fx_external, f.tex, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
     }
-    f.prims.clear();
 }
+
+// orig: (none)
+void gs_display_release(DisplayFrame& f) { f.prims.clear(); }
 
 }  // namespace rac3::host

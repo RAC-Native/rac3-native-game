@@ -44,7 +44,9 @@ struct DisplayFrame {
 // on its own thread the replica's part is taken there, after the transfers sent before: gs_display_wait waits for it.
 void gs_display_take(DisplayFrame& f);
 void gs_display_wait(DisplayFrame& f);
-// On the GL's thread: `f` drawn into the window's framebuffer (win_w x win_h), its primitives released.
+// On the GL's thread: `f` drawn into the window's framebuffer (win_w x win_h); then its primitives released (after the picture's
+// swap: freeing the frame's primitives and batches is off the way to the screen).
 void gs_display_draw(DisplayFrame& f, int win_w, int win_h);
+void gs_display_release(DisplayFrame& f);
 
 }  // namespace rac3::host

@@ -377,10 +377,12 @@ int main(int /*argc*/, char** /*argv*/) {
             if (shots.count(j.frame) != 0) save_ppm(("shot_" + std::to_string(j.frame) + ".ppm").c_str(), fb_w, fb_h);
             if (last) {
                 if (headless) save_ppm("screenshot.ppm", fb_w, fb_h);
+                host::gs_display_release(j.df);
                 return;
             }
             pacer.wait();
             glfwSwapBuffers(window);
+            host::gs_display_release(j.df);
         };
         while (!stop && !glfwWindowShouldClose(window)) {
             int game_frames = 1;
