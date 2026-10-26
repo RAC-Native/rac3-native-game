@@ -413,6 +413,7 @@ void gs_display_stop() {
 void gs_display_frame(int win_w, int win_h) {
     sink_drain();
     ++g_shown;
+    mrp::frame_end();  // (the MRP's templates' clock; take_rest's frame_words_cut the same)
     gs::Gs& gs = gs::gs_global();
     const Display d = display();
     g_drawn = d;

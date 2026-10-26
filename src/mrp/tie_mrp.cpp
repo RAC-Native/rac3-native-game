@@ -181,15 +181,43 @@ struct Template {
     };
     std::vector<Cull> cull;
     uint32_t culls = 0;
+    // per list qword (1-based, to the highest source) what the kicks read of its x y z: 0 a position or a Q (or the Q left), 1
+    // a UV only (STQ's s t q before Q), 2 nothing (no kicked vertex's source: shown by runs with them poisoned). A class whose
+    // draws change some of them (a morph target or UVs the game writes anew each frame) is one template more whose those qwords'
+    // x y z (`dyn`, in order; `dyn_at` per list qword its index there, -1 none; `g_dmap` in g_words per list qword that index
+    // + 1, 0 the template's) come from the record. Of such a qword, or one the kicks read no x y z of, the identity has its w
+    // only (`wonly`, per list qword to `ext`: a position's w is where the program stores the vertex)
+    std::vector<uint8_t> role;
+    std::vector<uint16_t> dyn;
+    std::vector<int16_t> dyn_at;
+    std::vector<uint8_t> wonly;
+    int32_t g_dmap = -1;
+    // the skeleton's A+D whose data the draws change (a texture the game places anew in the GS's memory each frame: TEX0's and
+    // MIPTBP1's base pointers): per skeleton entry its index among the draw's A+D values (-1 the template's), `nad` of them;
+    // the stream's writes of such a value carry that index + 1 in their register's bits 16.. (wval); `dedup` per write whether
+    // it rewrote its register's value (no new drawing state): the runs are the template's while a draw's values keep that
+    std::vector<int16_t> skel_dyn;
+    uint32_t nad = 0;
+    std::vector<uint8_t> dedup;
+    uint64_t used = 0;                                 // the frame (mrp::frame_serial) it was last drawn in
+    std::vector<std::pair<uint32_t, uint32_t>> words;  // its words in g_words (offset, size): released when it is dropped
+    uint32_t rec_words() const { return kRecHead + ncol + 3 * static_cast<uint32_t>(dyn.size()); }
 };
 
 mrp::GpuWords g_words;
 std::unordered_map<uint64_t, std::vector<std::unique_ptr<Template>>> g_templates;
+// orig: (none) `n` words of template `t` into g_words (their offset)
+uint32_t put_words(Template& t, const uint32_t* w, size_t n) {
+    const uint32_t at = g_words.append(w, n);
+    t.words.emplace_back(at, static_cast<uint32_t>(n));
+    return at;
+}
 
 struct Stats {
     std::map<std::pair<int, uint32_t>, uint64_t> starts;  // (program, micro address)
     uint64_t draws = 0, batched = 0, merged = 0, segments = 0, multi_run = 0, kvs = 0, triangles = 0;
     uint64_t templates = 0, traced_fail = 0, lookups_missed = 0, runs_culled = 0;
+    uint64_t derived = 0, dropped = 0, live = 0, live_max = 0;
     std::map<std::string, uint64_t> fallback;
     // mode 2
     uint64_t checked = 0, kicks = 0, kick_qwords = 0, kick_differ = 0, kick_count_differ = 0, vertex_lanes_differ = 0;
@@ -429,19 +457,25 @@ bool plan_of(Template& t) {
     bool prim_set = false;
     std::vector<std::pair<uint32_t, uint64_t>> writes;
     std::map<uint32_t, uint64_t> written;
-    auto write = [&](uint32_t reg, uint64_t v) {
-        writes.emplace_back(reg, v);
+    t.runs.clear();
+    t.dedup.clear();
+    auto write = [&](uint32_t reg, uint64_t v, int dyn = -1) {
+        writes.emplace_back(reg | (dyn >= 0 ? static_cast<uint32_t>(dyn + 1) << 16 : 0u), v);
         const auto it = written.find(reg);
-        if (it != written.end() && it->second == v) return;
+        t.dedup.push_back(it != written.end() && it->second == v ? 1 : 0);
+        if (t.dedup.back() != 0) return;
         written[reg] = v;
         ++version;
     };
+    size_t si = 0;  // (the skeleton's entry of a tag or A+D)
     uint64_t prim = 0;
     uint32_t run_version = ~0u;
     std::vector<uint16_t> queue, qops;  // (kicked vertices, their ops)
     size_t last_vertex_op = SIZE_MAX;
     for (size_t k = 0; k < t.ops.size(); ++k) {
         const Op& o = t.ops[k];
+        const int dyn = o.kind != OpKind::Vertex && si < t.skel_dyn.size() ? t.skel_dyn[si] : -1;
+        if (o.kind != OpKind::Vertex) ++si;
         if (o.kind == OpKind::Tag) {
             const uint64_t lo = o.w[0] | (static_cast<uint64_t>(o.w[1]) << 32);
             if (bits(lo, 46, 1) != 0) {
@@ -462,7 +496,7 @@ bool plan_of(Template& t) {
                 t.why = "an A+D write the plan does not take";
                 return false;
             }
-            write(reg, v);
+            write(reg, v, dyn);
             if (reg == 0x00) {
                 prim_set = true;
                 prim = v & 0x7ff;
@@ -510,7 +544,7 @@ bool plan_of(Template& t) {
     t.tail_full = qops.empty() || qops.back() != last_vertex_op;
     for (Template::Run& r : t.runs) {
         r.n = static_cast<uint32_t>(r.corners.size());
-        r.first = g_words.append(r.corners.data(), r.corners.size());
+        r.first = put_words(t, r.corners.data(), r.corners.size());
     }
     if (t.runs.empty()) {
         t.why = "no triangles";
@@ -519,6 +553,19 @@ bool plan_of(Template& t) {
     return true;
 }
 
+
+// orig: (none) the template's words per kicked vertex (5): its sources (w0 w1), its colour, (0x002) its culling: on | odd << 1 |
+// the strip's bits << 16, the strip's two vertices before it
+void put_kv_words(Template& t) {
+    std::vector<uint32_t> w;
+    for (size_t i = 0; i < t.kv.size(); ++i) {
+        const KV& v = t.kv[i];
+        const Template::Cull& c = t.cull[i];
+        w.insert(w.end(), {v.w0(), v.w1(), v.w2(), (c.on ? 1u : 0u) | (c.odd ? 2u : 0u) | static_cast<uint32_t>(c.ew) << 16, c.a | static_cast<uint32_t>(c.b) << 16});
+    }
+    if (w.empty()) w.push_back(0);
+    t.g_kv = put_words(t, w.data(), w.size());
+}
 
 // orig: (none) the template of the instance draw, traced on copies of the start's state `st` (layout `L`)
 std::unique_ptr<Template> trace(const VUState& st, uint32_t start, const Layout& L, vu1::ProgramFn fn) {
@@ -796,21 +843,101 @@ std::unique_ptr<Template> trace(const VUState& st, uint32_t start, const Layout&
             }
         }
     }
-    std::vector<uint32_t> w;
-    // per kicked vertex 5 words: its sources (w0 w1), its colour, (0x002) its culling: on | odd << 1 | the strip's bits << 16, the
-    // strip's two vertices before it
-    for (size_t i = 0; i < t->kv.size(); ++i) {
-        const KV& v = t->kv[i];
-        const Template::Cull& c = t->cull[i];
-        w.insert(w.end(), {v.w0(), v.w1(), v.w2(), (c.on ? 1u : 0u) | (c.odd ? 2u : 0u) | static_cast<uint32_t>(c.ew) << 16, c.a | static_cast<uint32_t>(c.b) << 16});
+    // what the kicks read of each qword's x y z
+    t->role.assign(maxs + 1, 2);
+    for (const KV& v : t->kv) t->role[v.uv] = 1;
+    auto fixed = [&](uint32_t s, bool morph) {
+        t->role[s] = 0;
+        if (morph && s >= 2) t->role[s - 1] = 0;  // (A, the qword before)
+    };
+    for (const KV& v : t->kv) {
+        fixed(v.pos, v.pm);
+        fixed(v.q, v.qm);
+        fixed(v.q1, v.q1m);
     }
-    t->g_kv = g_words.append(w.data(), w.size());
-    w = t->lw;
+    fixed(t->endq, t->endq_m);
+    t->role[0] = 0;
+    {  // (the qwords of no source: their x y z poisoned, the kicks the same, else such a qword is kept in the identity; all of
+       // them at once, then one by one)
+        auto poisoned = [&](uint32_t only) {
+            auto s5 = std::make_unique<VUState>(*pre1);
+            bool any = false;
+            for (uint32_t s = 1; s <= maxs; ++s)
+                if (t->role[s] == 2 && (only == 0 || s == only)) {
+                    any = true;
+                    for (int l = 0; l < 3; ++l) put(*s5, L.l0 + s - 1, l, 0x4b7f00f0u + static_cast<uint32_t>(l));
+                }
+            if (!any) return false;
+            Kicks k5;
+            run_start(*s5, start, fn, nullptr, k5);
+            return k5 != k1;
+        };
+        if (poisoned(0)) {
+            for (uint32_t s = 1; s <= maxs; ++s)
+                if (t->role[s] == 2 && poisoned(s)) t->role[s] = 0;
+        }
+    }
+    t->wonly.assign(t->ext + 1, 0);
+    for (uint32_t s = 1; s <= maxs && s <= t->ext; ++s) t->wonly[s] = t->role[s] == 2;
+    put_kv_words(*t);
+    std::vector<uint32_t> w = t->lw;
     if (w.empty()) w.push_back(0);
-    t->g_lw = g_words.append(w.data(), w.size());
+    t->g_lw = put_words(*t, w.data(), w.size());
     if (!plan_of(*t)) return t;
     t->ok = true;
     return t;
+}
+
+// orig: (none) a template made from `base` whose list qwords `dyn` come from the record (its own words in g_words)
+// (and the skeleton's entries `ad` A+D whose data come from the draw)
+std::unique_ptr<Template> with_dyn(const Template& base, const std::vector<uint16_t>& dyn, const std::vector<uint16_t>& ad) {
+    auto t = std::make_unique<Template>(base);
+    t->words.clear();
+    t->dyn = dyn;
+    t->dyn_at.assign(t->role.size(), -1);
+    for (size_t j = 0; j < dyn.size(); ++j) {
+        t->dyn_at[dyn[j]] = static_cast<int16_t>(j);
+        t->wonly[dyn[j]] = 1;
+    }
+    t->skel_dyn.assign(t->skel.size(), -1);
+    t->nad = static_cast<uint32_t>(ad.size());
+    for (size_t j = 0; j < ad.size(); ++j) t->skel_dyn[ad[j]] = static_cast<int16_t>(j);
+    put_kv_words(*t);
+    std::vector<uint32_t> w = t->lw;
+    if (w.empty()) w.push_back(0);
+    t->g_lw = put_words(*t, w.data(), w.size());
+    w.assign(t->role.size(), 0);
+    for (size_t j = 0; j < dyn.size(); ++j) w[dyn[j] - 1u] = static_cast<uint32_t>(j + 1);
+    t->g_dmap = dyn.empty() ? -1 : static_cast<int32_t>(put_words(*t, w.data(), w.size()));
+    if (!plan_of(*t)) return nullptr;  // (the base's plan, its writes of the draw's values marked)
+    return t;
+}
+
+// orig: (none) a write's value: the template's, or the draw's (wval's register carrying its index)
+uint64_t wval(uint32_t reg, uint64_t v, const std::vector<uint64_t>& ad) { return (reg >> 16) != 0 ? ad[(reg >> 16) - 1u] : v; }
+// orig: (none) the draw's A+D values (`ad`) of template `t` from the buffer at `buf`
+void ad_values(const Template& t, const uint8_t* m, uint32_t buf, std::vector<uint64_t>& ad) {
+    ad.assign(t.nad, 0);
+    for (size_t k = 0; k < t.skel_dyn.size(); ++k)
+        if (t.skel_dyn[k] >= 0) {
+            const uint32_t q = buf + t.skel[k].first;
+            ad[static_cast<size_t>(t.skel_dyn[k])] = w32(m, q, 0) | static_cast<uint64_t>(w32(m, q, 1)) << 32;
+        }
+}
+// orig: (none) whether the draw's A+D values rewrite their registers' values where the template's did (its runs then the draw's)
+bool same_dedup(const Template& t, const std::vector<uint64_t>& ad) {
+    uint64_t last[256];
+    bool set[256] = {};
+    for (size_t i = 0; i < t.all_writes.size(); ++i) {
+        const auto& [r, v0] = t.all_writes[i];
+        const uint32_t reg = r & 0xff;
+        const uint64_t v = wval(r, v0, ad);
+        const bool same = set[reg] && last[reg] == v;
+        if (same != (t.dedup[i] != 0)) return false;
+        last[reg] = v;
+        set[reg] = true;
+    }
+    return true;
 }
 
 // orig: (none) the template key's registers: the start, vi2 (the list), the lists' ends (from the buffer before: vi15) and
@@ -821,36 +948,161 @@ void key_regs(const VUState& st, uint32_t start, std::vector<uint32_t>& r) {
     for (int i : {4, 6, 7, 8}) r.push_back(static_cast<uint16_t>(st.vi[static_cast<size_t>(i)] - b));
 }
 
-// orig: (none) the template of the instance draw (interned by the words it read; traced when none is)
+// orig: (none) whether the start's words are those template `t` was made of: the list's (of a qword from the record, or of one
+// whose x y z the kicks do not read: its w only), the skeleton's (an A+D of the draw's data: its register), (0x002) the culling
+// table's as the loop reads them (0x3bd ILW.x of qword 30, 0x3cb / 0x3dd / 0x3e2 MTIR of a strip's z w x: their low 16 bits; its
+// y and the qword after the last strip, which the loop loads too, are not read)
+bool same_words(const Template& t, const uint8_t* m, const Layout& L) {
+    if (L.l0 + t.ext > 0x400) return false;
+    for (uint32_t q = 0; q < t.ext;) {
+        if (q + 1 < t.wonly.size() && t.wonly[q + 1] != 0) {
+            if (std::memcmp(m + ((L.l0 + q) << 4) + 12, &t.list[16 * q + 12], 4) != 0) return false;
+            ++q;
+            continue;
+        }
+        uint32_t e = q + 1;  // (a run of qwords compared whole)
+        while (e < t.ext && !(e + 1 < t.wonly.size() && t.wonly[e + 1] != 0)) ++e;
+        if (std::memcmp(m + ((L.l0 + q) << 4), &t.list[16 * q], 16 * (e - q)) != 0) return false;
+        q = e;
+    }
+    for (size_t k = 0; k < t.skel.size(); ++k) {
+        const auto& [off, q] = t.skel[k];
+        const bool d = k < t.skel_dyn.size() && t.skel_dyn[k] >= 0;  // (an A+D of the draw's data: its register)
+        if (std::memcmp(m + (((L.buf + off) & 0x3ff) << 4) + (d ? 8 : 0), q.data() + (d ? 2 : 0), d ? 4 : 12) != 0) return false;
+    }
+    if (t.nad != 0) {
+        std::vector<uint64_t> ad;
+        ad_values(t, m, L.buf, ad);
+        if (!same_dedup(t, ad)) return false;
+    }
+    if (!t.cullq.empty()) {
+        if (((w32(m, 30, 0) ^ t.cullq[0][0]) & 0xffff) != 0) return false;
+        for (size_t k = 1; k + 1 < t.cullq.size(); ++k)
+            for (int l : {0, 2, 3})
+                if (((w32(m, static_cast<uint32_t>(30 + k), l) ^ t.cullq[k][static_cast<size_t>(l)]) & 0xffff) != 0) return false;
+    }
+    return true;
+}
+
+// orig: (none) the list qwords (their x y z) and the skeleton's A+D (with `t`'s own from the draw) a start's words differ from
+// `t`'s in, when they differ in nothing else (false: in something else: a qword's w, a tag, a register, a qword past the sources)
+bool words_change(const Template& t, const uint8_t* m, const Layout& L, std::vector<uint16_t>& dyn, std::vector<uint16_t>& ad) {
+    if (!t.ok || t.role.empty() || L.l0 + t.ext > 0x400) return false;
+    Template probe;  // (the culling table compared as same_words compares it)
+    probe.cullq = t.cullq;
+    if (!same_words(probe, m, L)) return false;
+    dyn = t.dyn;
+    for (uint32_t q = 0; q < t.ext; ++q) {
+        const uint32_t s = q + 1;
+        if (std::memcmp(m + ((L.l0 + q) << 4), &t.list[16 * q], 16) == 0) continue;
+        if (std::memcmp(m + ((L.l0 + q) << 4) + 12, &t.list[16 * q + 12], 4) != 0) return false;
+        if (s < t.wonly.size() && t.wonly[s] != 0) continue;
+        if (s >= t.role.size()) return false;
+        dyn.push_back(static_cast<uint16_t>(s));
+    }
+    std::sort(dyn.begin(), dyn.end());
+    ad.clear();
+    size_t si = 0;
+    for (const Op& o : t.ops) {
+        if (o.kind == OpKind::Vertex) continue;
+        const size_t k = si++;
+        const bool was = k < t.skel_dyn.size() && t.skel_dyn[k] >= 0;
+        const auto& [off, q] = t.skel[k];
+        const uint8_t* at = m + (((L.buf + off) & 0x3ff) << 4);
+        if (std::memcmp(at + 8, q.data() + 2, 4) != 0) return false;
+        if (!was && std::memcmp(at, q.data(), 8) == 0) continue;
+        if (o.kind != OpKind::Ad || (q[2] & 0xff) == 0x00) return false;  // (a tag, PRIM: the plan's own)
+        ad.push_back(static_cast<uint16_t>(k));
+    }
+    return (dyn.size() != t.dyn.size() || ad.size() != t.nad) && dyn.size() <= 64 && ad.size() <= 64;
+}
+
+void reset_last();
+
+// orig: (none) the templates not drawn for kKeep frames dropped (their words released); a batch the drawing may still draw is a
+// frame or two old at most
+constexpr uint64_t kKeep = 600, kSweepEvery = 120;
+void sweep(uint64_t now) {
+    for (auto it = g_templates.begin(); it != g_templates.end();) {
+        auto& bucket = it->second;
+        for (size_t i = 0; i < bucket.size();) {
+            Template& t = *bucket[i];
+            if (t.used + kKeep >= now) {
+                ++i;
+                continue;
+            }
+            for (const auto& [at, n] : t.words) g_words.release(at, n);
+            reset_last();
+            bucket.erase(bucket.begin() + static_cast<std::ptrdiff_t>(i));
+            ++g_st.dropped;
+            --g_st.live;
+        }
+        it = bucket.empty() ? g_templates.erase(it) : std::next(it);
+    }
+}
+
+// orig: (none) the template of the instance draw (interned by the words it read; traced when none is, or made from one whose
+// list qwords' x y z or A+D data alone differ: words_change)
 const Template* template_for(const VUState& st, uint32_t start, const Layout& L, vu1::ProgramFn fn) {
     const uint8_t* m = st.mem.data();
+    const uint64_t now = mrp::frame_serial();
+    static uint64_t swept = 0;
+    if (now >= swept + kSweepEvery) {
+        swept = now;
+        sweep(now);
+    }
     std::vector<uint32_t> regs;
     key_regs(st, start, regs);
+    // (the key: the registers, the list's first qword and the w of the next three: not the x y z a template may take from the
+    // draw)
     uint64_t h = 0x2545f4914f6cdd1dull;
     for (uint32_t v : regs) h = mix(h, v);
-    for (uint32_t q = 0; q < 4; ++q)
-        for (int l = 0; l < 4; ++l) h = mix(h, w32(m, L.l0 + q, l));
+    for (int l = 0; l < 4; ++l) h = mix(h, w32(m, L.l0, l));
+    for (uint32_t q = 1; q < std::min<uint32_t>(L.n, 4); ++q) h = mix(h, w32(m, L.l0 + q, 3));
     auto& bucket = g_templates[h];
     for (const auto& t : bucket) {
-        if (t->regs != regs) continue;
-        bool same = L.l0 + t->ext <= 0x400 && std::memcmp(m + (L.l0 << 4), t->list.data(), t->list.size()) == 0;
-        for (size_t k = 0; same && k < t->skel.size(); ++k) same = std::memcmp(m + (((L.buf + t->skel[k].first) & 0x3ff) << 4), t->skel[k].second.data(), 12) == 0;
-        for (size_t k = 0; same && k < t->cullq.size(); ++k) same = std::memcmp(m + ((30 + k) << 4), t->cullq[k].data(), 16) == 0;
-        if (same) return t.get();
+        if (t->regs != regs || !same_words(*t, m, L)) continue;
+        t->used = now;
+        return t.get();
     }
     ++g_st.lookups_missed;
     if (bucket.size() >= 256) return nullptr;
-    auto t = trace(st, start, L, fn);
-    t->regs = regs;
-    ++g_st.templates;
-    if (!t->ok) {
-        ++g_st.traced_fail;
-        note("a template not traced: " + t->why);
-        // (a failed one matches its list and registers only: no skeleton known)
-        t->ext = std::min<uint32_t>(L.n, 4);
-        t->list.assign(m + (L.l0 << 4), m + ((L.l0 + t->ext) << 4));
-        t->skel.clear();
+    std::unique_ptr<Template> t;
+    std::vector<uint16_t> dyn, ad;
+    for (const auto& b : bucket)
+        if (b->regs == regs && words_change(*b, m, L, dyn, ad)) {
+            t = with_dyn(*b, dyn, ad);
+            if (t) {  // (the draw's A+D values must keep the runs)
+                std::vector<uint64_t> v;
+                ad_values(*t, m, L.buf, v);
+                if (!same_dedup(*t, v)) t.reset();
+            }
+            if (t) {
+                ++g_st.derived;
+                break;
+            }
+        }
+    if (!t) {
+        t = trace(st, start, L, fn);
+        t->regs = regs;
+        if (!t->ok) {
+            ++g_st.traced_fail;
+            note("a template not traced: " + t->why);
+            // (a failed one matches its list and registers only: no skeleton known)
+            t->ext = std::min<uint32_t>(L.n, 4);
+            t->list.assign(m + (L.l0 << 4), m + ((L.l0 + t->ext) << 4));
+            t->skel.clear();
+            t->cullq.clear();
+            t->dyn.clear();
+            t->dyn_at.clear();
+            t->wonly.clear();
+            t->skel_dyn.clear();
+            t->nad = 0;
+        }
     }
+    ++g_st.templates;
+    g_st.live_max = std::max(g_st.live_max, ++g_st.live);
+    t->used = now;
     bucket.push_back(std::move(t));
     return bucket.back().get();
 }
@@ -862,7 +1114,9 @@ struct Inputs {
     const Template* t = nullptr;
     Consts k;
     std::vector<Q4> col;
-    SlotData data() const { return SlotData{t->lw.data(), col.data()}; }
+    std::vector<uint32_t> lw;  // (a template with list words from the record) its list's x y z, the draw's in them
+    std::vector<uint64_t> ad;  // (a template with A+D values from the draw) those values
+    SlotData data() const { return SlotData{lw.empty() ? t->lw.data() : lw.data(), col.data()}; }
 };
 // orig: (none) the instance draw's inputs; false (`why`): left to the program
 bool read_inputs(const VUState& st, uint32_t start, vu1::ProgramFn fn, Inputs& in, const char*& why) {
@@ -891,6 +1145,12 @@ bool read_inputs(const VUState& st, uint32_t start, vu1::ProgramFn fn, Inputs& i
     }
     in.col.resize(in.t->ncol);
     for (uint32_t c = 0; c < in.t->ncol; ++c) in.col[c] = q4(m, L.inst + kInstColours + c);
+    if (in.t->nad != 0) ad_values(*in.t, m, L.buf, in.ad);
+    if (!in.t->dyn.empty()) {
+        in.lw = in.t->lw;
+        for (uint16_t s : in.t->dyn)
+            for (int l = 0; l < 3; ++l) in.lw[3 * (s - 1u) + static_cast<uint32_t>(l)] = w32(m, L.l0 + s - 1u, l);
+    }
     return true;
 }
 
@@ -914,11 +1174,11 @@ bool same_group(const gs::HostBatch::Group& a, const gs::HostBatch::Group& b) {
 }
 
 
-// orig: (none) the record: the constants, the colours
+// orig: (none) the record: the constants, the colours, the x y z of the list qwords the draws change (dyn)
 void make_record(const Inputs& in, std::vector<uint32_t>& r) {
     const uint32_t nc = in.t->ncol;
     const size_t at = r.size();
-    r.resize(at + kRecHead + nc);
+    r.resize(at + in.t->rec_words());
     uint32_t* w = r.data() + at;
     std::memcpy(w, in.k.rows, 64);
     w[16] = in.k.m, w[17] = in.k.f, w[18] = in.k.startq, w[19] = in.k.cs;
@@ -926,10 +1186,14 @@ void make_record(const Inputs& in, std::vector<uint32_t>& r) {
         const Q4& q = in.col[c];
         w[kRecHead + c] = (q[0] & 0xff) | ((q[1] & 0xff) << 8) | ((q[2] & 0xff) << 16) | ((q[3] & 0xff) << 24);
     }
+    uint32_t* d = w + kRecHead + nc;
+    for (uint16_t s : in.t->dyn)
+        for (uint32_t l = 0; l < 3; ++l) *d++ = in.lw[3 * (s - 1u) + l];
 }
 
 // orig: (none) the registers of the drawing state of each run of the template's stream, the GS's registers now before it
-void run_states(const gs::Gs& gs, const Template& T, std::vector<RunState>& out) {
+void run_states(const gs::Gs& gs, const Inputs& in, std::vector<RunState>& out) {
+    const Template& T = *in.t;
     out.resize(T.runs.size());
     const uint64_t* r0 = gs.regs();
     for (size_t k = 0; k < T.runs.size(); ++k) {
@@ -937,7 +1201,7 @@ void run_states(const gs::Gs& gs, const Template& T, std::vector<RunState>& out)
         for (size_t i = 0; i < sizeof kStateRegs; ++i) o[i] = r0[kStateRegs[i]];
         for (const auto& [reg, v] : T.runs[k].writes)
             for (size_t i = 0; i < sizeof kStateRegs; ++i)
-                if (kStateRegs[i] == (reg & 0x7f)) o[i] = v;
+                if (kStateRegs[i] == (reg & 0x7f)) o[i] = wval(reg, v, in.ad);
     }
 }
 
@@ -952,7 +1216,7 @@ bool make_batch(gs::Gs& gs, const Inputs& in, TieBatch& b, const char*& why, boo
     for (const Template::Run& r : T.runs) {
         uint64_t regs[0x80];
         std::memcpy(regs, regs0, sizeof regs);
-        for (const auto& [reg, v] : r.writes) regs[reg & 0x7f] = v;
+        for (const auto& [reg, v] : r.writes) regs[reg & 0x7f] = wval(reg, v, in.ad);
         gs::HostBatch::Group g;
         const bool hg = gs.host_group(regs, g);
         if (!hg) {
@@ -1019,6 +1283,7 @@ void build_kicks(const Inputs& in, std::vector<std::vector<Q4>>& out, bool tail 
     out.clear();
     const Template& t = *in.t;
     const SlotData d = in.data();
+    size_t si = 0;
     for (size_t k = 0; k < t.ops.size(); ++k) {
         const Op& o = t.ops[k];
         if (o.first || out.empty()) {
@@ -1027,6 +1292,12 @@ void build_kicks(const Inputs& in, std::vector<std::vector<Q4>>& out, bool tail 
         auto& pk = out.back();
         if (o.kind != OpKind::Vertex) {
             pk.push_back(o.w);
+            const size_t sk = si++;
+            if (sk < t.skel_dyn.size() && t.skel_dyn[sk] >= 0) {  // (the draw's A+D data)
+                const uint64_t v = in.ad[static_cast<size_t>(t.skel_dyn[sk])];
+                pk.back()[0] = static_cast<uint32_t>(v);
+                pk.back()[1] = static_cast<uint32_t>(v >> 32);
+            }
             continue;
         }
         VOut v{};
@@ -1052,7 +1323,10 @@ void gs_state_after(gs::Gs& gs, const Inputs& in) {
     std::vector<Q4> s;
     s.reserve(t.all_writes.size() + 2 + 3 * t.tail.size());
     s.push_back({static_cast<uint32_t>(t.all_writes.size()), 1u << 28, 0xe, 0});
-    for (const auto& [reg, v] : t.all_writes) s.push_back({static_cast<uint32_t>(v), static_cast<uint32_t>(v >> 32), reg, 0});
+    for (const auto& [reg, v0] : t.all_writes) {
+        const uint64_t v = wval(reg, v0, in.ad);
+        s.push_back({static_cast<uint32_t>(v), static_cast<uint32_t>(v >> 32), reg & 0xff, 0});
+    }
     s.push_back({static_cast<uint32_t>(t.tail.size()) | 0x8000u, 3u << 28, 0x412, 0});
     const SlotData d = in.data();
     for (uint16_t k : t.tail) {
@@ -1160,7 +1434,7 @@ void skip_state(VUState& st, const Inputs& in) {
         st.vf[30].u[3] = 1;
         st.vi[13] = static_cast<int16_t>(31 + cnt);
         st.vi[12] = static_cast<int16_t>(32 + cnt);
-        for (int l = 0; l < 4; ++l) st.vf[9].u[l] = t.cullq[cnt + 1][static_cast<size_t>(l)];
+        for (int l = 0; l < 4; ++l) st.vf[9].u[l] = w32(m, 31 + cnt, l);
         st.vi[10] = st.vi[11] = static_cast<int16_t>(base + static_cast<int16_t>(last[0] & 0xffff));
         st.vi[9] = static_cast<int16_t>(cull_bits(in.k.cs, last[3] & 0xffff));
         st.vf[10].u[0] = static_cast<uint32_t>(static_cast<int32_t>(st.vi[4]));
@@ -1472,7 +1746,7 @@ const char* kVsHead = R"(#version 430 core
 layout(std430, binding = 0) readonly buffer MrpTemplates { uint tw[]; };
 layout(std430, binding = 1) readonly buffer MrpRecords { uint rw[]; };
 layout(std430, binding = 2) writeonly buffer MrpVerify { uint vw[]; };
-uniform int uKv, uLw, uRec, uStride, uSegN;
+uniform int uKv, uLw, uRec, uStride, uSegN, uDynAt, uDmap;
 uniform int uFlat;
 uniform int uVerify, uVbase, uFirst;
 uniform vec2 uOff;
@@ -1493,10 +1767,17 @@ invariant gl_Position;
 const char* kVsMain = R"(
 int R;  // the instance's record (an instanced segment: uRec + gl_InstanceID uStride)
 uint vu_addr(uint a, uint b) { return vu_res(vu_add(vu_cop(a), vu_cop(b))); }
-// the position of list qword `s` (the template's x y z; morphing: the qword before times m, plus this one)
+// lane `l` of list qword `s`: the template's, or the record's (a qword the draws change: uDmap's index)
+uint lwv(uint s, int l) {
+    if (uDmap >= 0) {
+        uint j = tw[uDmap + int(s) - 1];
+        if (j != 0u) return rw[R + uDynAt + int(j - 1u) * 3 + l];
+    }
+    return tw[uLw + int(s - 1u) * 3 + l];
+}
+// the position of list qword `s` (its x y z; morphing: the qword before times m, plus this one)
 void pos_of(uint s, uint pm, out uint p[3]) {
-    int a = uLw + int(s - 1u) * 3;
-    for (int l = 0; l < 3; ++l) p[l] = pm == 0u ? tw[a + l] : vu_addr(vu_mulr(tw[a - 3 + l], rw[R + 16]), tw[a + l]);
+    for (int l = 0; l < 3; ++l) p[l] = pm == 0u ? lwv(s, l) : vu_addr(vu_mulr(lwv(s - 1u, l), rw[R + 16]), lwv(s, l));
 }
 // P = T + R0 x + R1 y + R2 z in the program's order
 void xform(uint p[3], out uint P[4]) {
@@ -1574,8 +1855,7 @@ void main() {
     uint Z = vu_ftoi4(vu_mulr(P[2], q));
     uint f = rw[R + 17];
     uint q1 = (q1s == qs && q1m == qm) ? q : qof(q1s, q1m);
-    int u = uLw + int(uv - 1u) * 3;
-    uint s = vu_mulr(tw[u], q1), t = vu_mulr(tw[u + 1], q1), h = vu_mulr(tw[u + 2], q1);
+    uint s = vu_mulr(lwv(uv, 0), q1), t = vu_mulr(lwv(uv, 1), q1), h = vu_mulr(lwv(uv, 2), q1);
     int c0 = uFirst + (gl_VertexID - uFirst) / 3 * 3;  // (the triangle's first corner)
     uint cs = uFlat != 0 ? tw[uKv + int(tw[c0 + 2]) * 5 + 2] : tw[ko + 2];
     bool drop = culled(tw[c0 + 2]);
@@ -1633,7 +1913,7 @@ void main() {
 
 struct ProgLocs {
     bool table = false;
-    GLint kv = -1, lw = -1, rec = -1, stride = -1, segn = -1, verify = -1, vbase = -1, first = -1, off = -1, launder = -1, byte = -1, texwh = -1, flat = -1;
+    GLint kv = -1, lw = -1, rec = -1, stride = -1, dynat = -1, dmap = -1, segn = -1, verify = -1, vbase = -1, first = -1, off = -1, launder = -1, byte = -1, texwh = -1, flat = -1;
 };
 std::map<unsigned, ProgLocs> g_locs;
 GLuint g_vao = 0, g_verify_buf = 0;
@@ -1661,7 +1941,9 @@ void draw_segment(const gs::HostBatch& hb, size_t si, unsigned prog) {
     glUniform1i(L.kv, static_cast<GLint>(b.t->g_kv));
     glUniform1i(L.lw, static_cast<GLint>(b.t->g_lw));
     glUniform1i(L.rec, static_cast<GLint>(sg.a));
-    glUniform1i(L.stride, static_cast<GLint>(kRecHead + b.t->ncol));
+    glUniform1i(L.stride, static_cast<GLint>(b.t->rec_words()));
+    glUniform1i(L.dynat, static_cast<GLint>(kRecHead + b.t->ncol));
+    glUniform1i(L.dmap, static_cast<GLint>(b.t->g_dmap));
     glUniform1i(L.segn, static_cast<GLint>(sg.d));
     glUniform2f(L.off, static_cast<float>(bits(g.st.xyoffset, 0, 16)), static_cast<float>(bits(g.st.xyoffset, 32, 16)));
     const float tw = static_cast<float>(1 << std::min(10u, bits(g.st.tex0, 26, 4))), th = static_cast<float>(1 << std::min(10u, bits(g.st.tex0, 30, 4)));
@@ -1768,6 +2050,8 @@ bool gl_init() {
     L.lw = glGetUniformLocation(p, "uLw");
     L.rec = glGetUniformLocation(p, "uRec");
     L.stride = glGetUniformLocation(p, "uStride");
+    L.dynat = glGetUniformLocation(p, "uDynAt");
+    L.dmap = glGetUniformLocation(p, "uDmap");
     L.segn = glGetUniformLocation(p, "uSegN");
     L.verify = glGetUniformLocation(p, "uVerify");
     L.vbase = glGetUniformLocation(p, "uVbase");
@@ -1828,6 +2112,8 @@ struct Last {
     std::vector<uint32_t> gi;
     size_t rec_end = 0;
 } g_last;
+// orig: (none) (a template dropped: the batch the next may join forgotten)
+void reset_last() { g_last = Last{}; }
 
 // orig: (none) a plain instance draw (mode 1 / 3): drawn as a batch, the program not run; false: left to the program. An
 // instance of the template the last batch drew, nothing kicked since, the same drawing states (and textures), joins it: an
@@ -1835,7 +2121,7 @@ struct Last {
 bool draw_start(vu1::Vu1& vu, const Inputs& in) {
     gs::Gs& gs = gs::gs_global();
     std::vector<RunState> st;
-    run_states(gs, *in.t, st);
+    run_states(gs, in, st);
     std::vector<uint8_t> alive;
     runs_alive(in, alive);
     const auto& prims = gs.primitives();
@@ -1957,9 +2243,10 @@ void report() {
     std::fprintf(stderr, "[mrp tie] mode %d: the tie programs' starts (by micro address):%s\n", g_mode, st.c_str());
     std::fprintf(stderr,
                  "[mrp tie] %llu instance draws (0x000, 0x002 with the culling): %llu batched (%llu into the batch before; %llu segments, %llu with runs of several states, %llu "
-                 "runs the culling drops all of; %llu kicked vertices), %llu templates (%llu not traced, %llu lookups missed); left to the program:%s\n",
-                 u(s.draws), u(s.batched), u(s.merged), u(s.segments), u(s.multi_run), u(s.runs_culled), u(s.kvs), u(s.templates), u(s.traced_fail), u(s.lookups_missed),
-                 fb.empty() ? " none" : fb.c_str());
+                 "runs the culling drops all of; %llu kicked vertices), %llu templates (%llu not traced, %llu made of another with words from the draw, %llu lookups missed; %llu dropped unused, "
+                 "%llu kept, %llu at most); left to the program:%s\n",
+                 u(s.draws), u(s.batched), u(s.merged), u(s.segments), u(s.multi_run), u(s.runs_culled), u(s.kvs), u(s.templates), u(s.traced_fail), u(s.derived),
+                 u(s.lookups_missed), u(s.dropped), u(s.live), u(s.live_max), fb.empty() ? " none" : fb.c_str());
     if (g_mode == 2) {
         std::fprintf(stderr, "[mrp tie] check: %llu instance draws; kicks %llu (%llu qwords): %llu differ, %llu draws with another count; triangles %llu: %llu differ, %llu draws with another count\n",
                      u(s.checked), u(s.kicks), u(s.kick_qwords), u(s.kick_differ), u(s.kick_count_differ), u(s.prims), u(s.prim_differ), u(s.prim_count_differ));

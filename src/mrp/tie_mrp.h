@@ -37,6 +37,15 @@
 // (from the three vertices' XYZF2 it works out) and drops the triangle the ADC would. A run all of whose triangles the culling
 // drops is no segment (found on the CPU: the replica's runs of one state are then the kicks').
 //
+// The identity of a template is the words the kicks depend on, nothing more: a list qword whose x y z no kicked vertex reads (runs
+// with them poisoned kick the same) has its w only; the culling table its words the loop reads (qword 30's x, the strips' x z w,
+// 16 bits each). A class whose draws change some of the rest - a morph target or UVs the game writes anew each frame, the TEX0 /
+// MIPTBP1 base pointers of a texture it places anew in the GS's memory each frame - gets one template more, made of the first
+// (words_change): those list qwords' x y z come from the record, those A+D's data from the draw (their runs the same while the
+// draw's values rewrite their registers where the template's did). Before, each such frame was a new template (21,391 in a
+// 5-minute session, the bucket's 256 then left to the program). A template not drawn for 600 frames is dropped (its words in
+// g_words released and reused).
+//
 // RAC3_MRP_TIE: 0 off; 1 on (the default); 2 the draw check (with RAC3_MRP_TFRAG=0: the terrain's hook, outside this one,
 // would keep its starts from the following): the program runs and draws as always, and at every instance draw the batch is
 // made too and checked: the CPU's kicks against the program's, qword by qword (as the GS reads

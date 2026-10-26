@@ -91,23 +91,45 @@ uint vu_mulr(uint a, uint b) { return vu_res(vu_mul(vu_cop(a), vu_cop(b))); }
 // orig: (none)
 uint32_t GpuWords::append(const uint32_t* w, size_t n) {
     const std::lock_guard<std::mutex> hold(lock_);
+    const auto it = n != 0 ? free_.lower_bound(static_cast<uint32_t>(n)) : free_.end();
+    if (it != free_.end()) {  // (the smallest released run it fits in; the rest released again)
+        const uint32_t at = it->second, len = it->first;
+        free_.erase(it);
+        std::copy(w, w + n, words_.begin() + at);
+        if (len > n) free_.emplace(len - static_cast<uint32_t>(n), at + static_cast<uint32_t>(n));
+        if (at < uploaded_) dirty_.emplace_back(at, static_cast<uint32_t>(n));
+        return at;
+    }
     const uint32_t at = static_cast<uint32_t>(words_.size());
     words_.insert(words_.end(), w, w + n);
     return at;
 }
 
 // orig: (none)
+void GpuWords::release(uint32_t at, size_t n) {
+    if (n == 0) return;
+    const std::lock_guard<std::mutex> hold(lock_);
+    free_.emplace(static_cast<uint32_t>(n), at);
+}
+
+// orig: (none)
 unsigned GpuWords::buffer() {
     const std::lock_guard<std::mutex> hold(lock_);
     if (buf_ == 0) glGenBuffers(1, &buf_);
-    if (uploaded_ == words_.size()) return buf_;
+    if (uploaded_ == words_.size() && dirty_.empty()) return buf_;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, buf_);
     if (words_.size() > cap_) {  // (grown: all of it again)
         cap_ = std::max<size_t>(words_.size() * 2, 1u << 16);
         glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(cap_ * 4), nullptr, GL_STATIC_DRAW);
         uploaded_ = 0;
+        dirty_.clear();
     }
-    glBufferSubData(GL_SHADER_STORAGE_BUFFER, static_cast<GLintptr>(uploaded_ * 4), static_cast<GLsizeiptr>((words_.size() - uploaded_) * 4), words_.data() + uploaded_);
+    for (const auto& [at, n] : dirty_)  // (released words reused)
+        if (at < uploaded_)
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, static_cast<GLintptr>(at) * 4, static_cast<GLsizeiptr>(std::min<size_t>(n, uploaded_ - at) * 4), words_.data() + at);
+    dirty_.clear();
+    if (words_.size() > uploaded_)
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, static_cast<GLintptr>(uploaded_ * 4), static_cast<GLsizeiptr>((words_.size() - uploaded_) * 4), words_.data() + uploaded_);
     uploaded_ = words_.size();
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     return buf_;
@@ -127,7 +149,18 @@ std::shared_ptr<FrameWords> frame_words() {
 }
 
 // orig: (none)
-void frame_words_cut() { g_frame.reset(); }
+void frame_words_cut() {
+    g_frame.reset();
+    frame_end();
+}
+
+namespace {
+std::atomic<uint64_t> g_frame_serial{0};
+}  // namespace
+// orig: (none)
+uint64_t frame_serial() { return g_frame_serial.load(std::memory_order_relaxed); }
+// orig: (none)
+void frame_end() { g_frame_serial.fetch_add(1, std::memory_order_relaxed); }
 
 // orig: (none)
 void bind_frame_words(const std::shared_ptr<FrameWords>& f, unsigned binding) {

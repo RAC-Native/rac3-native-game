@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -33,11 +34,13 @@ namespace rac3::mrp {
 extern const char* const kVuGlsl;
 
 // A storage buffer of 32-bit words appended on the CPU, the new ones uploaded before a draw (grown as needed). Offsets
-// are in words. append / size / data on the game's thread; buffer on the drawing's, which may be another one (the pipelined
-// frame, src/host/gs_display.h): the two meet under a lock.
+// are in words. append / release / size / data on the game's thread; buffer on the drawing's, which may be another one (the
+// pipelined frame, src/host/gs_display.h): the two meet under a lock. Words released (a template dropped: no batch the drawing
+// may still draw reads them) are reused by later appends, uploaded again before the next draw.
 class GpuWords {
 public:
     uint32_t append(const uint32_t* w, size_t n);
+    void release(uint32_t at, size_t n);
     uint32_t size() const { return static_cast<uint32_t>(words_.size()); }
     const uint32_t* data() const { return words_.data(); }
     // the buffer, its words up to date (GL: called while drawing)
@@ -46,9 +49,15 @@ public:
 private:
     std::mutex lock_;
     std::vector<uint32_t> words_;
+    std::multimap<uint32_t, uint32_t> free_;            // (the words released: size -> offset)
+    std::vector<std::pair<uint32_t, uint32_t>> dirty_;  // (reused, not uploaded yet: offset, size)
     unsigned buf_ = 0;
     size_t cap_ = 0, uploaded_ = 0;
 };
+
+// The frames taken so far (gs_display.cpp: each frame's end, where the DMA sink runs): the clock the templates' use is told by.
+uint64_t frame_serial();
+void frame_end();
 
 // A frame's records: words the batches of a frame append, uploaded at once when the first of them is drawn (the
 // batches hold it; the next frame's go to a new one).

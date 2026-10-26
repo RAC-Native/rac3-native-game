@@ -83,6 +83,42 @@ of whose triangles are culled is no segment (found on the CPU, testing the run's
 the replica's runs of one state, which the AFAIL split draws as one, were not the kicks' (the dual check found one
 pixel).
 
+### The ties' templates over a long session
+
+A tie template's identity is the words its kicks depend on and nothing more. Before, a long session grew templates without
+end (21,391 in a 5-minute interactive session, 18,420 frames; a key's bucket full at 256, the rest of its draws left to the
+program, 222,468 of them) and never dropped one. What changed from one template of a key to the next (logged per word):
+
+- **the culling table's unread words**: qword 30's y z w (another region's leftovers: a colour, integers) and the qword after the
+  last strip, which the loop loads but does not use. The identity now has the words the loop reads (qword 30's x, each strip's
+  x z w, 16 bits each); `skip_state` takes vf9 (that last qword) from memory.
+- **a morph target the game writes each frame** (a class whose list's last qwords, a morphing vertex's position A, move a little
+  every frame) and **UVs written anew** (a scrolling texture);
+- **a texture placed anew in the GS's memory each frame**: the A+D TEX0 / MIPTBP1 of the skeleton, their base pointers
+  changing frame to frame.
+
+A start whose words differ from a template of its key in those only (a list qword's x y z with its w the same; an A+D's data
+with its register the same, not PRIM) gets a template made of that one (`words_change` / `with_dyn`): those list qwords' x y z
+go into the record (the vertex shader's `lwv` reads them there through the template's map, the CPU's paths from the draw's
+copy of the list), those A+D values are the draw's (`wval`: the run states, the groups' GS state, the kicks of mode 2, the GS
+state after), as long as they rewrite their registers where the template's values did (`same_dedup`: the runs are then the
+template's). A list qword whose x y z no kicked vertex reads (shown by runs with them poisoned) is in no identity but by its w.
+The key hashes the list's first qword and the w of the next three only. A template not drawn for 600 frames is dropped, its
+words in `GpuWords` released and reused (`GpuWords::release`, the reused ranges uploaded again); the frames counted where the
+sink takes them (`mrp::frame_serial`).
+
+The playtest's teleport tour (`scratch/play/t5env.sh`, 20,000 frames to level 2's load):
+
+| | Templates made | Lookups missed | Kept at most / at the end | Left to the program |
+|---|---|---|---|---|
+| before | 34,199 | 50,477 | 34,199 (none dropped) | 16,278 draws (too many templates of one key) |
+| after | 7,522 (1,730 made of another) | 7,522 | 1,316 / 792 | none |
+
+The pictures every 500 frames and EE memory at frame 12,000 are the same as before (but for the IOP clock's BCD minutes and
+hours); to frame 12,700, the draw check (mode 2, 4.63 million draws, 795 million qwords, 164 million triangles, the GS state
+after: 0 differences) and the GPU check (514 million vertices: 0). The following through later starts finds 78 shrub A starts
+(0x063, about frame 11,800) kicking otherwise: the same 78 before the change (open).
+
 ## The checks
 
 The same for every part, at 0 differences before a part is on by default:
