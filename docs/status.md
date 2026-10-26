@@ -96,9 +96,9 @@ Qwark vidcomics and the rest come after.
 ## The reference run
 
 ```bash
-RAC3_PAD_SCRIPT="900:start,906:-,1100:down,1106:-,1200:cross,1206:-,1300:triangle,1306:-,1500:cross,1506:-,1600:start,1606:-,1700:start,1706:-,1800:start,1806:-,1900:start,1906:-,2000:start,2006:-,2100:start,2106:-" RAC3_HEADLESS=1 RAC3_FRAMES=3000 RAC3_SHOTS=300,1199,2500 ./build/rac3-native
+RAC3_PAD_SCRIPT="1350:start,1356:-,1550:down,1556:-,1650:cross,1656:-,1750:triangle,1756:-,1950:cross,1956:-,2050:start,2056:-,2150:start,2156:-,2250:start,2256:-,2350:start,2356:-,2450:start,2456:-,2550:start,2556:-" RAC3_HEADLESS=1 RAC3_FRAMES=3450 RAC3_SHOTS=300,1649,2950 ./build/rac3-native
 ```
 
 With `RAC3_AUDIO_WAV=<file>` it also writes the sound ([Audio](audio.md#checked) has what it should hold).
-It must not crash; frame 300 is the splash text, 1199 the main menu with NEW GAME selected, 2500 level 1 (NEW GAME,
+It must not crash; frame 300 is the splash text, 1649 the main menu with NEW GAME selected, 2950 level 1 (NEW GAME,
 "No" to the save file, "Continue anyway", START through the cinematics). The oracle: `build/tests/ovl_oracle` (all batches) must print `PASS`.

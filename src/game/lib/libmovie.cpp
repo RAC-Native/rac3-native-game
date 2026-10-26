@@ -12,20 +12,14 @@ namespace rac3 {
 
 namespace {
 bool g_open = false;
-}  // namespace
 
-// orig: 0x003affe8
-void movie_open_hyp(uint32_t lsn, uint32_t size, uint32_t track) {
-    g_open = movie_hw_open(lsn, size, static_cast<int>(track));
-    std::fprintf(stderr, "[movie] sector 0x%x, %u bytes, track %u: %s\n", lsn, size, track, g_open ? "playing" : "cannot be opened");
-}
-
-// orig: 0x003afc70
-int32_t movie_loop_hyp(uint32_t, uint32_t, uint32_t) {
+// orig: (none) the player's loop (0x3afc70, level 1's 0x4cedb8) with its code's pad reader (0x3a3e30, level 1's 0x45e370)
+int32_t movie_loop(uint32_t pads_fn) {
     std::vector<uint8_t> rgba;
     int32_t skipped = 0;
     int pictures = 0;    // (0x1da14c: the pictures shown, counted by the display handler 0x3b0f78)
     bool armed = false;  // s6: nothing held on the pad since the movie showed its pictures
+    int64_t vblanks = 0;
     while (g_open && movie_hw_next_picture(rgba)) {
         movie_hw_show(rgba, movie_hw_width(), movie_hw_height());
         ++pictures;
@@ -33,7 +27,7 @@ int32_t movie_loop_hyp(uint32_t, uint32_t, uint32_t) {
         // buttons. Armed once 10 pictures were shown (s1) while playing (s8: the host plays from its first picture) and nothing
         // is held; then, unless the front end's mode word (gp - 0x7b70) has 0x80 or is 2 (bits 6 and 7 aside), START pressed
         // skips; in mode 0 also any button held with nothing newly pressed
-        dispatch_tr(0x003a3e30u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        dispatch_tr(pads_fn, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         const uint32_t pad = ee_read<uint32_t>(0x001d52fcu);
         const uint32_t held = ee_read<uint32_t>(pad + 0x1a0), pressed = ee_read<uint32_t>(pad + 0x1a4);
         const bool shown = pictures > 9;
@@ -48,11 +42,32 @@ int32_t movie_loop_hyp(uint32_t, uint32_t, uint32_t) {
             skipped = 1;
             break;
         }
-        lib_gs_sync_v_hyp(0);  // a frame: the picture shown, the vblank
+        // the picture shown for its time: the vblanks up to the next picture's (59.94 Hz NTSC; a 29.97 fps PSS: two each). The
+        // original's decoding waits on the display handler, which takes a picture at the stream's rate; one vblank a picture
+        // played the movies at twice their speed, ahead of their sound
+        const double fps = movie_hw_fps() > 1.0 ? movie_hw_fps() : 29.97;
+        const auto due = static_cast<int64_t>(static_cast<double>(pictures) * (60000.0 / 1001.0) / fps + 0.5);
+        do {
+            lib_gs_sync_v_hyp(0);
+            ++vblanks;
+        } while (vblanks < due);
     }
     movie_hw_show_clear();
     return skipped;
 }
+}  // namespace
+
+// orig: 0x003affe8
+void movie_open_hyp(uint32_t lsn, uint32_t size, uint32_t track) {
+    g_open = movie_hw_open(lsn, size, static_cast<int>(track));
+    std::fprintf(stderr, "[movie] sector 0x%x, %u bytes, track %u: %s\n", lsn, size, track, g_open ? "playing" : "cannot be opened");
+}
+
+// orig: 0x003afc70
+int32_t movie_loop_hyp(uint32_t, uint32_t, uint32_t) { return movie_loop(0x003a3e30u); }
+
+// orig: 0x004cedb8 (level 1)
+int32_t movie_loop_lv1_hyp(uint32_t, uint32_t, uint32_t) { return movie_loop(0x0045e370u); }
 
 // orig: 0x003b01c0
 void movie_close_hyp() {
