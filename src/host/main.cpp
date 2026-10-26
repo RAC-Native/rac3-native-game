@@ -18,8 +18,10 @@
 //   RAC3_MRP_PROF=1  the VU1 starts' time per program and micro start, from frame RAC3_MRP_PROF_FROM (src/mrp/mrp_prof.h)
 //   RAC3_AUDIO_WAV=<file>  the sound (each vsync's mix of the game's IOP) written to a WAV file, 48 kHz stereo
 //   RAC3_SND_TRACE=1  the sound driver's commands and banks printed
+//   RAC3_PACE=1  a headless run paced to 60 Hz by the clock, as a window whose display's refresh does not divide into 60 Hz
 //   RAC3_FRAME_PROF=1  each 120 frames' mean update (of which the DMA sink), display and (pipelined) wall time per frame
-// The player's: RAC3_NO_AUDIO=1 no sound device (src/host/audio_out.h); RAC3_PIPELINE=0 the pipelined frame off (src/host/frame_pipe.h:
+// The player's: RAC3_NO_AUDIO=1 no sound device (src/host/audio_out.h); RAC3_VSYNC=0 no vsync (the game still paced to 60 Hz by a
+// clock: Pacer below); RAC3_PIPELINE=0 the pipelined frame off (src/host/frame_pipe.h:
 // the game's update and the drawing of the frame before on two threads, the default; off in the testing modes that draw from the
 // update: RAC3_GS_DISPLAY, RAC3_WORLD_MRP_CHECK, the MRP's checks RAC3_MRP_*=2..); RAC3_SINK_THREAD=0 the DMA sink (VIF1 / VU1 / the
 // GS replica / the MRP's batches) on the game's thread instead of its own (src/host/gs_display.h; off too in those testing modes and
@@ -58,6 +60,8 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -65,6 +69,7 @@
 #include <fstream>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -142,6 +147,55 @@ bool testing_draws_from_update() {
     return false;
 }
 
+// orig: (none) The game's 60 Hz on the window (the NTSC game makes one frame per vsync; above 60 Hz the sound's queue drops
+// the excess and the game runs fast): the swap interval the display's refresh divides into 60 Hz (60, 120, 180 ... Hz: 1, 2,
+// 3 ...); any other refresh (75, 144, 165 Hz ...), RAC3_VSYNC=0, or a refresh not known: each picture presented at the next
+// 1/60 s step of a clock (the swap then waits for the display's next refresh unless RAC3_VSYNC=0). A headless run is not paced.
+struct Pacer {
+    bool timed = false;   // the clock's steps (else the swap interval paces)
+    double next = 0.0;    // the next step (glfwGetTime)
+    static constexpr double kStep = 1.0 / 60.0;
+
+    void init(bool headless) {
+        if (headless) {
+            glfwSwapInterval(0);
+            timed = std::getenv("RAC3_PACE") != nullptr;  // (testing: the clock's pacing in a headless run)
+            next = glfwGetTime();
+            return;
+        }
+        const char* ev = std::getenv("RAC3_VSYNC");
+        const bool vsync = ev == nullptr || std::atoi(ev) != 0;
+        int hz = 0;
+        if (GLFWmonitor* m = glfwGetPrimaryMonitor())
+            if (const GLFWvidmode* mode = glfwGetVideoMode(m)) hz = mode->refreshRate;
+        const int mult = hz >= 59 ? (hz + 1) / 60 : 0;  // (59 / 60 / 61 Hz: 1, 119..121: 2 ...)
+        const bool divides = mult >= 1 && std::abs(hz - 60 * mult) <= mult;
+        timed = !vsync || !divides;
+        glfwSwapInterval(!vsync ? 0 : divides ? mult : 1);
+        std::printf("[host] display %d Hz: %s\n", hz,
+                    timed ? (vsync ? "the game paced to 60 Hz by the clock, the swap on the display's refresh" : "the game paced to 60 Hz by the clock, no vsync")
+                          : mult == 1 ? "a frame per refresh" : "a frame every few refreshes");
+        next = glfwGetTime();
+    }
+    // before a picture's swap: the clock's next step waited for (most of it asleep)
+    int late = 0;          // (RAC3_FRAME_PROF) the pictures more than 1 ms past their step, and the most
+    double late_max = 0.0;
+    void wait() {
+        if (!timed) return;
+        next += kStep;
+        double now = glfwGetTime();
+        if (now > next + 0.001) ++late;
+        late_max = std::max(late_max, now - next);
+        if (now > next + 2 * kStep) next = now;  // (late by more than two frames: the steps start again from now)
+        while (now < next) {
+            const double left = next - now;
+            if (left > 0.0015) std::this_thread::sleep_for(std::chrono::microseconds(static_cast<int64_t>((left - 0.001) * 1e6)));
+            else std::this_thread::yield();
+            now = glfwGetTime();
+        }
+    }
+};
+
 void save_ppm(const char* path, int w, int h) {
     std::vector<unsigned char> px(static_cast<size_t>(w) * h * 3);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -206,7 +260,8 @@ int main(int /*argc*/, char** /*argv*/) {
     GLFWwindow* window = glfwCreateWindow(win_w, win_h, "Ratchet & Clank: Up Your Arsenal", nullptr, nullptr);
     if (window == nullptr) { std::fprintf(stderr, "rac3-native: no OpenGL 4.6 window\n"); return 1; }
     glfwMakeContextCurrent(window);
-    glfwSwapInterval(headless ? 0 : 1);
+    Pacer pacer;
+    pacer.init(headless);
     if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) { std::fprintf(stderr, "rac3-native: GL load failed\n"); return 1; }
 
     host::gs_display_init(sink_thread_wanted());  // the GS replica fed by the game's DMA, drawn each frame
@@ -291,8 +346,9 @@ int main(int /*argc*/, char** /*argv*/) {
             static const bool prof = std::getenv("RAC3_FRAME_PROF") != nullptr;  // testing: where a frame's time goes
             const double now = glfwGetTime();
             if (prof) {
-                static double upd = 0, sink = 0, disp = 0, drain = 0, twait = 0;
+                static double upd = 0, sink = 0, disp = 0, drain = 0, twait = 0, wall_max = 0;
                 static int n = 0, drains = 0;
+                wall_max = std::max(wall_max, (now - last_present) * 1000.0);
                 upd += j.update_ms;
                 sink += j.df.sink_ms;
                 drain += j.drain_ms;
@@ -300,12 +356,17 @@ int main(int /*argc*/, char** /*argv*/) {
                 twait += j.take_wait_ms;
                 disp += (now - t1) * 1000.0;
                 if (++n == 120) {
+                    char paced[96];
+                    std::snprintf(paced, sizeof paced, ", 60 Hz paced: %d pictures late, by %.2f ms at most", pacer.late, pacer.late_max * 1000.0);
                     std::printf("[prof] frame %llu: update %.2f ms (waited for the sink %.2f in %.1f waits), the VIF / VU1 / GS replica %.2f ms (the drawing waited %.2f), "
-                                "display %.2f ms, wall %.2f ms (pipelined)\n",
+                                "display %.2f ms, wall %.2f ms (pipelined; the longest %.2f%s)\n",
                                 static_cast<unsigned long long>(j.frame - 1), upd / n, drain / n, static_cast<double>(drains) / n, sink / n, twait / n, disp / n,
-                                wall_acc / n);
-                    upd = sink = disp = wall_acc = drain = twait = 0;
+                                wall_acc / n, wall_max,
+                                pacer.timed ? paced : "");
+                    upd = sink = disp = wall_acc = drain = twait = wall_max = 0;
                     n = drains = 0;
+                    pacer.late = 0;
+                    pacer.late_max = 0;
                 }
             }
 #ifdef RAC3_DEVTOOLS
@@ -318,6 +379,7 @@ int main(int /*argc*/, char** /*argv*/) {
                 if (headless) save_ppm("screenshot.ppm", fb_w, fb_h);
                 return;
             }
+            pacer.wait();
             glfwSwapBuffers(window);
         };
         while (!stop && !glfwWindowShouldClose(window)) {
@@ -420,6 +482,7 @@ int main(int /*argc*/, char** /*argv*/) {
             if (headless) save_ppm("screenshot.ppm", fb_w, fb_h);
             break;
         }
+        pacer.wait();
         glfwSwapBuffers(window);
         glfwPollEvents();
     }
