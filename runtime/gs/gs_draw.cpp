@@ -799,6 +799,19 @@ void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const Dept
         const Primitive& pr = gs.primitives()[pi];
         if ((v.twins == 1 && pr.twin == 2) || (v.twins == 2 && pr.twin == 1) || (v.twins == 4 && pr.twin != 2) || (v.twins == 5 && pr.twin != 1)) continue;  // (the dual check's other picture)
         if (pr.fx && gs.fx_external()) continue;  // (the MRP's)
+        if (pr.type == 7 && static_cast<int>(field(pr.st.frame, 0, 9)) != v.screen_fbp) {  // into a render target (Gs::set_picture_area)
+            const auto rt = g_rt.find(field(pr.st.frame, 0, 9));
+            if (prim_filter == 1 || pr.tex == nullptr || rt == g_rt.end() || rt->second.fbo == 0) continue;
+            close_batch();
+            glBindTexture(GL_TEXTURE_2D, rt->second.tex);  // (the target's rows from its row 0, as the memory's)
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, pr.tex->w);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, std::min(pr.tex->w, rt->second.w), std::min(pr.tex->h, rt->second.h), GL_RGBA,
+                            GL_UNSIGNED_BYTE, pr.tex->px.data());
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            dirty = true;
+            continue;
+        }
         if (pr.type == 7) {  // the frame's picture put back: drawn by the host, the GL state set again after it
             if (prim_filter == 1 || v.screen_picture == nullptr || pr.tex == nullptr) continue;
             close_batch();

@@ -161,8 +161,18 @@ No sample reaches full scale (0 % at ±32767). The screenshots at 2500 and 2800 
 
 - **The front end's music.** Between the logos and NEW GAME the front end plays no stream and no music sound: the
   game's music manager (0x3a21f0, called each frame by `boot_main` at 0x381a74; its state at 0x1ccfd0) has no track
-  asked for (+0x24 = -1, +0x44 = 0 at frame 1250). Either the menu is silent in this flow, or what asks for its track
-  is not reached yet; to compare with PCSX2.
+  asked for (+0x24 = -1, +0x44 = 0 at frame 1250). What the boot module's code can do: a track is asked for by writing
+  the request word +0x3c (0x1cd00c), which in level 1 a function of its own does (0x45be58: +0x3c / +0x3e, or +0x48);
+  the boot module has no such function (its copy of the manager's module, 0x3a1000..0x3a2e80, goes from 0x3a1e00 to the
+  reset 0x3a1ee8 = level 0x45bec8), and no other store to +0x3c but the reset's -1 (every store into 0x1cd000..0x1cd020
+  of the image, through a register built by lui / addiu, listed). The tracks start only from the manager itself (from
+  +0x3c, or again from +0x48 when +0x4c bit 0 is set, both 0 in the image's data and never written outside the module)
+  and from 0x3a8cc8, which plays again the track 0x3a8bf0 saved before a movie. The stream slots (0x1a3170, 0x3a1890)
+  are started from +0x24, which only the new game's cinematic player sets (0x3a71b0, via 0x3a2e28). The menu's own
+  sounds (bank 0, sounds 2 and 3, 0x3a5608's callers) are all it plays, and with no input the front end loops its
+  movies (logos 0x63444, intro 0x9d5, demo 0x5e3eb). So the front end's menu is silent by its own code in this flow;
+  still to compare with PCSX2. (The sound slots' "still playing" answer, 0x3a5810, was not generated before; it is now,
+  and changed nothing here.)
 - **The movie's group** (above) and the time a stream reports while a queued part has started filling the buffer
   (the next part's time is reported early by up to half a buffer).
 - **The duckers' speed**: they move every 4th tick of the IRX's loop, taken here as the handlers' 240 Hz tick (60 Hz);
