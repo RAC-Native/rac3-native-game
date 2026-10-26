@@ -309,6 +309,31 @@ void run_interpreter(Vu1& vu, uint32_t start, const std::function<void(uint32_t)
     vu.st.xgkick_hook = nullptr;
 }
 
+namespace {
+// orig: (none) code_hash(words, n) == the registered program `ri`'s hash, its answers kept for the micro memory's last few contents
+// of its range (the game uploads its sets of programs again and again: a range's content seen before is a memcmp, not a hash)
+bool code_is(size_t ri, const uint64_t* words) {
+    struct Seen {
+        std::vector<uint64_t> words;
+        bool match = false;
+    };
+    struct Entry {
+        Seen seen[4];
+        unsigned next = 0;
+    };
+    thread_local std::vector<Entry> cache;  // (by registry index)
+    const Registered& r = registry()[ri];
+    if (cache.size() < registry().size()) cache.resize(registry().size());
+    Entry& e = cache[ri];
+    for (const Seen& s : e.seen)
+        if (s.words.size() == r.n && std::memcmp(s.words.data(), words, static_cast<size_t>(r.n) * 8) == 0) return s.match;
+    Seen& s = e.seen[e.next++ & 3];
+    s.words.assign(words, words + r.n);
+    s.match = code_hash(words, r.n) == r.hash;
+    return s.match;
+}
+}  // namespace
+
 void start_program(Vu1& vu, uint32_t start, const KickSink& kick) {
     g_last_start = start;
     vu.top = vu.tops;
@@ -362,11 +387,13 @@ void start_program(Vu1& vu, uint32_t start, const KickSink& kick) {
                 break;
             }
         if (!hit) {
-            for (const Registered& r : registry())
-                if (start >= r.addr && start < r.addr + r.n && r.addr + r.n <= vu.micro.size() && code_hash(vu.micro.data() + r.addr, r.n) == r.hash) {
+            for (size_t ri = 0; ri < registry().size(); ++ri) {
+                const Registered& r = registry()[ri];
+                if (start >= r.addr && start < r.addr + r.n && r.addr + r.n <= vu.micro.size() && code_is(ri, vu.micro.data() + r.addr)) {
                     found = &r;
                     break;
                 }
+            }
             memo[next++ & 31] = Memo{start, g_micro_gen.load(std::memory_order_relaxed), found};
         }
         if (found != nullptr) {
