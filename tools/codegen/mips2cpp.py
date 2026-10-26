@@ -308,7 +308,7 @@ def _tr(a, w, mn, ops, cx):
         return '/* EI / DI: no interrupts on the host */', None
     if op == 1 and rt in (0x18, 0x19):  # MTSAB / MTSAH: the SA register, by the interpreter's own code (ee_regs.h alu_)
         return f'{{ Q128 unused; alu_(0x{w:08x}u, {s}, {s}, unused, lo, hi); }}', None
-    if op == 0x12:  # COP2 (VU0 macro mode): through the VU interpreter's own routine (ee_regs.h cop2_)
+    if op == 0x12:  # COP2 (VU0 macro mode): the VU interpreter's own routine, specialised to the instruction (ee_regs.h cop2_k)
         if rs == 0x08:
             return f'#error {a:08x}: {mn} {ops} (BC2: not translated)', None
         if rs >= 0x10 and fn in (0x38, 0x39):  # VCALLMS / VCALLMSR (the latter: the address in CMSAR0, ctc2 r,vi27)
@@ -317,7 +317,7 @@ def _tr(a, w, mn, ops, cx):
             return 'vcallms_(vu0::global().cmsar0);', None
         if rs in (0x01, 0x02):  # QMFC2 / CFC2: rt written
             kill(t)
-        return f'cop2_(0x{w:08x}u, {rt}, {t});', None
+        return f'cop2_k<0x{w:08x}u>({t});', None
     if op == 0x36:  # LQC2
         return f'lqc2_({rt}, {ea});', None
     if op == 0x3e:  # SQC2
