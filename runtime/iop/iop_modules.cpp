@@ -1,6 +1,8 @@
 #include <runtime/iop/iop_modules.h>
 
 #include <runtime/iop/iop_ram.h>
+#include <runtime/iop/snd989_iop.h>
+#include <runtime/iop/snd989_stream.h>
 
 #include <runtime/kernel/disc.h>
 #include <runtime/kernel/ee_memory.h>
@@ -9,8 +11,6 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
-#include <set>
-#include <vector>
 
 namespace rac3 {
 
@@ -81,203 +81,17 @@ void cdvd_ncmd(uint32_t fno, uint32_t send, uint32_t, uint32_t recv, uint32_t rs
         break;
     }
 }
-// The sound driver (989snd, the game's build): its command server 0x123456 (0x4d a batch: word 0 the count, then u16
-// id, u16 size and the data padded to words; replies [-1, results..., -1]; any other function one command, [-1, r, -1],
-// as in rac1-native-game) and its loader 0x123457. Only what the boot needs is modelled; the sound itself is not
-// played yet (rac1-native-game's runtime/iop/snd989_iop.cpp, on OpenGOAL's 989snd, is what comes next).
+// The sound driver (989snd): its command server 0x123456 and its loader 0x123457, on OpenGOAL's 989snd
+// (runtime/iop/snd989_iop.h).
 }  // namespace
 
+// What the oracle puts back before each run of a case: the sound driver's game reads in flight (the 989snd players'
+// own state, the voices and the banks, is not in it: a case that plays a sound would leave it played)
 struct IopState {
-    uint32_t snd_status = 0;  // the EE's status block the driver answers in (command 0's first word: 0x1d4980): +0 busy, +0x10 the error
-    uint32_t next_bank = 1;
-    struct Read {
-        uint32_t lsn, n, dst;
-    };
-    std::vector<Read> reads;  // the driver's disc reads in flight
-    // The driver's VAG streams (rac1-native-game's runtime/iop/snd989_stream.cpp, without its voices: nothing is heard
-    // yet): a record per stream, its VAG's length from the "VAGp" header, its time played advancing 1/60 s at each of
-    // the game's vsyncs (the IOP's time, decision 15)
-    struct Part {
-        uint32_t lsn = 0, offset = 0;
-        bool loop = false;
-    };
-    struct Stream {
-        uint32_t handle = 0, serial = 0;  // handle 0x04000000 | index << 16 | serial, 0 free
-        uint32_t size = 0, rate = 0;      // the VAG's data bytes and sample rate
-        uint64_t played = 0;              // samples played of the current part
-        bool paused = false, group_paused = false, started = false;
-        int32_t group = 0;
-        Part part;
-        std::vector<Part> queue;
-    };
-    bool streams_up = false;
-    std::vector<Stream> streams;
+    Snd989ReadState reads;
 };
 
 namespace {
-IopState g_iop;
-
-bool snd_stream_command(uint32_t id, uint32_t a, int32_t& result);
-
-int32_t snd_command(uint32_t id, uint32_t a) {
-    auto word = [a](uint32_t i) { return ee_read<uint32_t>((a & 0x1fffffffu) + 4 * i); };
-    if (int32_t r = 0; snd_stream_command(id, a, r)) return r;
-    switch (id) {
-    case 0x00:  // the driver's start: the EE's status block
-        g_iop.snd_status = word(0) & 0x1fffffffu;
-        return 0;
-    case 0x38:  // a read of the disc for the EE {sector, sectors, EE address} (cd_read_start 0x13cd28 on this path): queued
-        g_iop.reads.push_back({word(0), word(1), word(2) & 0x1fffffffu});
-        return 0;
-    default: {
-        static std::set<uint32_t> seen;
-        if (seen.insert(id).second) std::fprintf(stderr, "[989snd] command 0x%x not modelled (args %08x %08x %08x)\n", id, word(0), word(1), word(2));
-        return 0;
-    }
-    }
-}
-
-// The streams (IopState::Stream), as rac1-native-game's model of the IRX has them (0xe1f0, 0xeacc, 0xf5bc ..):
-//   0x2a {n, size, ..}: n streams (the driver's disc reader started too: its answer non-zero is the EE's flag 0x1d4dac,
-//        the reads then go through the driver, command 0x38)
-//   0x2c {loc1, loc2, vol << 16 | offset, pan << 16, group, queue, flags}: the VAG at sector loc1 + offset bytes played
-//        (flag 1 paused, 4 looped; `queue` an existing stream: appended to it, answer 1) -> its handle, 0 if none
-//   0x2d / 0x2e (also 0x13 / 0x14 on a stream handle) pause / continue; 0x2f (0x15) stop; 0x19 the handle while it
-//   plays; 0x21 (volume / pan) the handle; 0x30 / 0x31 / 0x32 played / length / left in 1/1024 s; 0x4f 1 once its
-//   first buffer is in (here: after a vsync), 0 before, -1 no stream; 0x34 stop all; 0x36 the reader idle: 1
-IopState::Stream* stream_find(uint32_t h) {
-    if ((h >> 24) != 4) return nullptr;
-    const uint32_t i = (h >> 16) & 0xff;
-    if (i >= g_iop.streams.size() || g_iop.streams[i].handle != h) return nullptr;
-    return &g_iop.streams[i];
-}
-bool stream_open(IopState::Stream& st, const IopState::Part& p) {
-    std::vector<uint8_t> sec(2 * 2048);
-    if (!disc_read(p.lsn + p.offset / 2048, 2, sec.data())) return false;
-    const uint8_t* h = sec.data() + p.offset % 2048;
-    if (std::memcmp(h, "VAGp", 4) != 0) {
-        std::fprintf(stderr, "[989snd] stream: no VAGp header at sector 0x%x + %u\n", p.lsn, p.offset);
-        return false;
-    }
-    auto be32 = [](const uint8_t* b) { return (uint32_t{b[0]} << 24) | (uint32_t{b[1]} << 16) | (uint32_t{b[2]} << 8) | b[3]; };
-    st.part = p;
-    st.size = be32(h + 0xc);
-    st.rate = be32(h + 0x10);
-    st.played = 0;
-    return true;
-}
-int32_t time_of(uint64_t samples, uint32_t rate) {
-    if (rate == 0) return 0;
-    const uint32_t s = static_cast<uint32_t>(samples);
-    return static_cast<int32_t>((s / rate << 10) + ((s % rate) << 10) / rate);
-}
-bool snd_stream_command(uint32_t id, uint32_t a, int32_t& result) {
-    auto w = [a](uint32_t i) { return ee_read<uint32_t>((a & 0x1fffffffu) + 4 * i); };
-    const bool stream_handle = (w(0) >> 24) == 4;
-    result = 0;
-    switch (id) {
-    case 0x2a:
-        g_iop.streams.assign(w(0) < 64 ? w(0) : 64, IopState::Stream{});
-        g_iop.streams_up = true;
-        result = 1;
-        return true;
-    case 0x2c: {
-        const uint32_t loc1 = w(0), w2 = w(2), group = w(4), queue = w(5), flags = w(6);
-        const IopState::Part part{loc1, w2 & 0xffff, (flags & 4) != 0};
-        if (!g_iop.streams_up) return true;
-        if (queue != 0) {
-            if (IopState::Stream* q = stream_find(queue)) {
-                q->queue.push_back(part);
-                result = 1;
-                return true;
-            }
-            if ((flags & 0x10) != 0) return true;
-        }
-        for (size_t i = 0; i < g_iop.streams.size(); ++i) {
-            IopState::Stream& st = g_iop.streams[i];
-            if (st.handle != 0) continue;
-            if (!stream_open(st, part)) return true;
-            st.handle = 0x04000000u | static_cast<uint32_t>(i) << 16 | (++st.serial & 0xffff);
-            st.group = static_cast<int32_t>(group);
-            st.paused = (flags & 1) != 0;
-            st.group_paused = false;
-            st.started = false;
-            st.queue.clear();
-            result = static_cast<int32_t>(st.handle);
-            return true;
-        }
-        return true;
-    }
-    case 0x13:
-    case 0x14:
-        if (!stream_handle) return false;
-        [[fallthrough]];
-    case 0x2d:
-    case 0x2e:
-        if (IopState::Stream* st = stream_find(w(0))) st->paused = id == 0x2d || id == 0x13;
-        return true;
-    case 0x15:
-        if (!stream_handle) return false;
-        [[fallthrough]];
-    case 0x2f:
-        if (IopState::Stream* st = stream_find(w(0))) st->handle = 0;
-        return true;
-    case 0x19:
-    case 0x21:
-        if (!stream_handle) return false;
-        result = stream_find(w(0)) != nullptr ? static_cast<int32_t>(w(0)) : 0;
-        return true;
-    case 0x30:
-    case 0x31:
-    case 0x32: {
-        const IopState::Stream* st = stream_find(w(0));
-        if (st == nullptr || st->rate == 0) return true;
-        const int32_t played = time_of(st->played, st->rate), total = time_of(uint64_t{st->size} / 16 * 28, st->rate);
-        result = id == 0x30 ? played : id == 0x31 ? total : total - played;
-        return true;
-    }
-    case 0x34:
-        for (IopState::Stream& st : g_iop.streams) st.handle = 0;
-        return true;
-    case 0x36:
-        result = 1;
-        return true;
-    case 0x37:
-        return true;
-    case 0x4f: {
-        const IopState::Stream* st = stream_find(w(0));
-        result = st == nullptr ? -1 : (st->started ? 1 : 0);
-        return true;
-    }
-    default:
-        return false;
-    }
-}
-
-void snd_server(uint32_t fno, uint32_t send, uint32_t, uint32_t recv, uint32_t) {
-    const uint32_t r = recv & 0x1fffffffu;
-    if (fno == 0x4d) {
-        const uint32_t sp = send & 0x1fffffffu;
-        const uint32_t n = ee_read<uint32_t>(sp);
-        uint32_t p = sp + 4;
-        for (uint32_t i = 0; i < n; ++i) {
-            const uint32_t id = ee_read<uint16_t>(p), size = ee_read<uint16_t>(p + 2);
-            ee_write<uint32_t>(r + 4 + i * 4, static_cast<uint32_t>(snd_command(id, p + 4)));
-            p += 4 + ((size + 3) & ~3u);
-        }
-        ee_write<uint32_t>(r, 0xffffffffu);
-        ee_write<uint32_t>(r + 4 + n * 4, 0xffffffffu);
-        return;
-    }
-    ee_write<uint32_t>(r + 4, static_cast<uint32_t>(snd_command(fno, send)));
-    ee_write<uint32_t>(r, 0xffffffffu);
-    ee_write<uint32_t>(r + 8, 0xffffffffu);
-}
-
-void snd_loader(uint32_t fno, uint32_t send, uint32_t, uint32_t recv, uint32_t rsize) {
-    std::fprintf(stderr, "[989snd] loader function 0x%x (send 0x%08x): a bank, not loaded yet\n", fno, send);
-    reply32(recv, rsize, g_iop.next_bank++);
-}
 // The game's IOP_stash_daemon (server 0x11, the IOP module at 0x1059fc0 of the module package the boot sends): a buffer
 // in IOP RAM the EE parks data in. Its start allocates 0x89800 bytes when its option bit 0x20000000 is set (its code
 // +0x12c); function 2 answers {buffer, 0x64000, buffer + 0x64000 (+0x790), 0} (+0x470). *Hypothesis*: the option set
@@ -302,43 +116,22 @@ void stash_server(uint32_t fno, uint32_t send, uint32_t, uint32_t recv, uint32_t
 }  // namespace
 
 void iop_advance() {
-    // the reads in flight, done: the data and the status block (+0 not busy, +0x10 the error: *hypothesis* 0 none)
-    for (const IopState::Read& r : g_iop.reads) {
-        const bool ok = disc_read_ee(r.dst, r.lsn, r.n);
-        if (g_iop.snd_status != 0) {
-            ee_write<uint32_t>(g_iop.snd_status, 0);
-            ee_write<uint32_t>(g_iop.snd_status + 0x10, ok ? 0 : 1);
-        }
-    }
-    g_iop.reads.clear();
+    // the driver's reads in flight, done: the data and the status block (snd989_stream.cpp)
+    snd989_game_read_finish();
 }
 
-bool iop_busy() { return !g_iop.reads.empty(); }
+bool iop_busy() { return snd989_game_read_pending(); }
 
-void iop_vsync() {
-    // the streams: 1/60 s played; at a part's end its loop, the next part queued, or the stream's end
-    for (IopState::Stream& st : g_iop.streams) {
-        if (st.handle == 0) continue;
-        st.started = true;
-        if (st.paused || st.group_paused || st.rate == 0) continue;
-        st.played += st.rate / 60;
-        const uint64_t total = uint64_t{st.size} / 16 * 28;
-        if (st.played < total) continue;
-        if (st.part.loop) {
-            st.played = 0;
-        } else if (!st.queue.empty()) {
-            const IopState::Part next = st.queue.front();
-            st.queue.erase(st.queue.begin());
-            if (!stream_open(st, next)) st.handle = 0;
-        } else {
-            st.handle = 0;
-        }
-    }
+// the driver's 1/60 s: its voices and streams played on, the sound of that 1/60 s made (snd989_iop.h)
+void iop_vsync() { snd989_iop_vsync(); }
+
+std::shared_ptr<IopState> iop_state_save() {
+    auto s = std::make_shared<IopState>();
+    s->reads = snd989_read_state_save();
+    return s;
 }
 
-std::shared_ptr<IopState> iop_state_save() { return std::make_shared<IopState>(g_iop); }
-
-void iop_state_restore(const std::shared_ptr<IopState>& s) { g_iop = s ? *s : IopState{}; }
+void iop_state_restore(const std::shared_ptr<IopState>& s) { snd989_read_state_restore(s ? s->reads : Snd989ReadState{}); }
 
 void iop_modules_start() {
     for (uint32_t sid : {0x80000001u, 0x80000003u, 0x80000006u, 0x80000100u, 0x80000101u, 0x80000400u, 0x80000592u, 0x80000593u,
@@ -354,10 +147,10 @@ void iop_modules_start() {
     sif_rpc_register(0x80000593u, logged(0x80000593u, cdvd_scmd));
     sif_rpc_register(0x80000595u, logged(0x80000595u, cdvd_ncmd));
     sif_rpc_register(0x8000059cu, logged(0x8000059cu, cdvd_ready));
-    g_iop = IopState{};
     sif_rpc_register(0x00000011u, logged(0x00000011u, stash_server));
-    sif_rpc_register(0x00123456u, logged(0x00123456u, snd_server));
-    sif_rpc_register(0x00123457u, logged(0x00123457u, snd_loader));
+    snd989_iop_start();  // (a fresh driver: no banks, no voices, no streams)
+    sif_rpc_register(0x00123456u, logged(0x00123456u, snd989_cmd_server));
+    sif_rpc_register(0x00123457u, logged(0x00123457u, snd989_loader_server));
 }
 
 }  // namespace rac3

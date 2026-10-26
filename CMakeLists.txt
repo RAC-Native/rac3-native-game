@@ -33,8 +33,9 @@ endif()
 find_package(OpenGL REQUIRED)
 
 # ---- third-party libraries (THIRD_PARTY_NOTICES.md) ----
-# kept in third_party/: glad (a generated loader), gamecontrollerdb (data)
+# kept in third_party/: glad (a generated loader), 989snd (OpenGOAL's, adapted), gamecontrollerdb (data)
 add_subdirectory(third_party/glad EXCLUDE_FROM_ALL)
+add_subdirectory(third_party/989snd EXCLUDE_FROM_ALL)
 # downloaded at configure time: GLFW, GLM, Dear ImGui, miniaudio
 include(cmake/dependencies.cmake)
 
@@ -61,6 +62,8 @@ add_library(rac3_runtime STATIC
     runtime/sif/sif_rpc.cpp
     runtime/iop/iop_ram.cpp
     runtime/iop/iop_modules.cpp
+    runtime/iop/snd989_iop.cpp
+    runtime/iop/snd989_stream.cpp
     runtime/ipu/movie_hw.cpp
     runtime/ee/ee_interpreter.cpp
     runtime/ee/ee_thread.cpp
@@ -75,7 +78,7 @@ add_library(rac3_runtime STATIC
     runtime/gs/gs_draw.cpp
 )
 target_include_directories(rac3_runtime PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(rac3_runtime PUBLIC rac3_platform rac3_io glad glfw glm_headers OpenGL::GL)
+target_link_libraries(rac3_runtime PUBLIC rac3_platform rac3_io glad glfw glm_headers OpenGL::GL opengoal_989snd)
 
 # The movies' MPEG-2 pictures (runtime/ipu/movie_hw.cpp, standing in for the game's movie player): FFmpeg's libavcodec
 # when pkg-config finds it (optional). Without it the game's player finds a movie that cannot be opened.
@@ -118,12 +121,13 @@ set(RAC3_HOST_SOURCES
     src/host/gs_display.cpp
     src/host/host_input.cpp
     src/host/host_pad.cpp
+    src/host/audio_out.cpp
 )
 if(WIN32)
     list(APPEND RAC3_HOST_SOURCES src/platform/win32/rac3-native.rc)
 endif()
 add_executable(rac3-native ${RAC3_HOST_SOURCES})
-target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game)
+target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game miniaudio_headers ${CMAKE_DL_LIBS})
 if(RAC3_DEVTOOLS)
     target_link_libraries(rac3-native PRIVATE rac3_devtools)
     target_compile_definitions(rac3-native PRIVATE RAC3_DEVTOOLS=1)

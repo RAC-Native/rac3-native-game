@@ -1,0 +1,61 @@
+// The IOP side of 989snd, on the host: the command server (0x123456) and the bank loader (0x123457) the game's EE
+// library (989snd.c, linked in the game: its client 0x13c578) calls by SIF RPC, run on OpenGOAL's 989snd
+// reimplementation (third_party/989snd, as rac1-native-game adapted it, with what RAC3's driver adds).
+//
+// Two copies of it run (decision 13, as in rac1-native-game):
+// - the game's IOP: the one the EE talks to. Its replies and its state (a sound still playing, a stream's time left)
+//   are what the game reads; it advances 1/60 s at each of the game's vsyncs, on the game's thread.
+// - the host's mirror: a second 989snd fed with the same commands and bank loads, in the same order, at the same
+//   vsyncs, on the host's audio thread. Its output is what is heard. When the game's thread stalls (a load), the mirror
+//   goes on alone, as the PS2's IOP, a processor of its own, played the music and the sounds already started while the
+//   EE was busy: the game's IOP, and what the game reads, stays on the game's vsyncs. The mirror writes nothing the game
+//   reads.
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace rac3 {
+
+void snd989_iop_start();  // a fresh driver (no banks, no voices, no streams)
+void snd989_iop_stop();   // every sound stopped and bank unloaded
+// The servers, registered with the SIF RPC layer by iop_modules_start (runtime/sif/sif_rpc.h): 0x123456 the commands,
+// 0x123457 the bank loader.
+void snd989_cmd_server(uint32_t fno, uint32_t send, uint32_t ssize, uint32_t recv, uint32_t rsize);
+void snd989_loader_server(uint32_t fno, uint32_t send, uint32_t ssize, uint32_t recv, uint32_t rsize);
+
+// A vsync of the game (iop_vsync): the game's IOP renders its 1/60 s (800 frames at 48 kHz, stereo s16), the streams'
+// reader runs, the movie's samples of that 1/60 s are taken and mixed in (at the IRX's movie voices' volumes), the
+// result is handed to the sink, and the vsync is recorded for the mirror.
+void snd989_iop_vsync();
+// The host's sink of each vsync's mix (the game's IOP's output and the movie's: 800 stereo frames), on the game's
+// thread: the WAV dump (RAC3_AUDIO_WAV), the device's queue without the mirror. Null: none.
+using Snd989Sink = void (*)(const int16_t* pcm, int frames);
+void snd989_set_sink(Snd989Sink sink);
+
+// Host knobs: the output's gain (0 mutes), the command trace (RAC3_SND_TRACE).
+extern float g_snd989_gain;
+extern bool g_snd989_trace;
+int snd989_iop_active_sounds();
+
+// The host's mirror (see above). Enabled before the first command (snd989_iop_start), when an audio device plays it.
+void snd989_mirror_enable();
+void snd989_mirror_disable();  // (no device after all: nothing recorded any more, the queue dropped)
+bool snd989_mirror_enabled();
+// The audio thread: the vsyncs queued.
+int snd989_mirror_queued();
+// The audio thread: wait (at most `ms`) for a vsync to be queued; true when one is.
+bool snd989_mirror_wait(double ms);
+// The audio thread: the commands up to the next queued vsync applied and its 800 frames rendered into `out` (the
+// movie's samples of that vsync added); false (nothing done) when no vsync is queued.
+bool snd989_mirror_next(int16_t* out);
+// The audio thread: the game's thread is stalled. The commands it already sent applied, then 800 frames rendered by the
+// mirror alone, its streams' reader run after them (the IRX's reader reads on whatever the EE does).
+void snd989_mirror_alone(int16_t* out);
+// The mirror's counters, printed at exit: vsyncs rendered, frames rendered alone, (RAC3_IOP_VERIFY) vsyncs equal / not
+// equal to the game's mix before the first frame alone.
+void snd989_mirror_report();
+// (testing) the game's IOP's live streams, or the mirror's, as text (snd989_stream_describe)
+std::string snd989_streams_describe(bool of_mirror);
+
+}  // namespace rac3
