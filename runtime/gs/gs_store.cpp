@@ -16,9 +16,15 @@ struct Store {
     uint64_t seq = ~0ull;  // the transfer (Gs::store_seq) the position is of
     uint32_t x = 0, y = 0;
     bool half = false;     // T4: the low half of the byte written, the high half next
+    bool zok = false;      // a Z format: its values from the Z hook
+    std::vector<uint32_t> z;
 };
 Store g_store;
+StoreZHook g_z_hook = nullptr;
+bool is_z(uint32_t psm) { return psm == 0x30 || psm == 0x31 || psm == 0x32 || psm == 0x3a; }
 }  // namespace
+
+void set_store_z_hook(StoreZHook hook) { g_z_hook = hook; }
 
 void store_image_read(uint8_t* dst, uint32_t bytes) {
     chain_join();  // (a frame's chain on the worker: its register writes and uploads first)
@@ -31,6 +37,7 @@ void store_image_read(uint8_t* dst, uint32_t bytes) {
         s = Store{};
         s.seq = gs.store_seq();
         if (StoreImageHook hook = store_image_hook()) hook(sbp, sbw, spsm);
+        if (is_z(spsm) && g_z_hook != nullptr && w != 0 && h != 0) s.zok = g_z_hook(sbp, sx, sy, w, h, s.z) && s.z.size() == static_cast<size_t>(w) * h;
     }
     static const bool trace = std::getenv("RAC3_GS_STORE_TRACE") != nullptr;  // testing: each read
     if (trace)
@@ -71,7 +78,22 @@ void store_image_read(uint8_t* dst, uint32_t bytes) {
             else dst[n++] |= static_cast<uint8_t>((px & 0xf) << 4);
             s.half = !s.half;
             break;
-        default: {  // (the Z formats: the replica keeps no depth in its memory; the transfer reads 0)
+        case 0x30: case 0x31: case 0x32: case 0x3a: {  // Z32 / Z24 / Z16 / Z16S: from the Z hook (the replica keeps no Z)
+            if (!s.zok) {
+                static bool told = false;
+                if (!told) std::fprintf(stderr, "[gs store] Z format 0x%x: no Z buffer known at block %u, read as 0\n", spsm, sbp);
+                told = true;
+                s.y = h;
+                return;
+            }
+            const uint32_t nb = spsm == 0x30 ? 4 : spsm == 0x31 ? 3 : 2;
+            if (n + nb > bytes) return;
+            const uint32_t zv = s.z[static_cast<size_t>(s.y) * w + s.x];
+            for (uint32_t k = 0; k < nb; ++k) dst[n + k] = static_cast<uint8_t>(zv >> (8 * k));
+            n += nb;
+            break;
+        }
+        default: {  // (another format: not modelled; the transfer reads 0)
             static bool told = false;
             if (!told) std::fprintf(stderr, "[gs store] format 0x%x not modelled: read as 0\n", spsm);
             told = true;

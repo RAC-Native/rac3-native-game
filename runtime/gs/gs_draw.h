@@ -71,6 +71,11 @@ struct RtPicture {
     std::vector<uint8_t> px;
 };
 void rt_read(std::map<uint32_t, RtPicture>& out);
+// The GS Z of the w x h area at (x, y) of the Z buffer at page `zbp`, as the host drew it (the GS's local -> host transfer of a Z
+// format, gs_store.h): the depth buffer of the render target drawn last with that ZBUF, its window depth d mapped back to
+// Z = (1 - d) / s (draw(): s 2^-32 / 2^-24 / 2^-16 by ZBUF's PSM), rows from row y, 0 outside the target; false when no target
+// was drawn with that Z buffer. On the GL's thread.
+bool rt_read_z(uint32_t zbp, int x, int y, int w, int h, std::vector<uint32_t>& z);
 // (testing) set by the MRP when its batches come with their kicks' primitives (Primitive::twin): the host draws the frame
 // both ways and compares the pictures
 extern bool g_mrp_dual;

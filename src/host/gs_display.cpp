@@ -361,6 +361,22 @@ void store_hook(uint32_t bp, uint32_t, uint32_t) {
     }
 }
 
+// orig: (none) the Z hook (gs_store.h): the Z buffer at block `bp` as the host drew it (the frame before, as the store hook's
+// pictures): the depth buffer of the render target drawn with that ZBUF, mapped back to GS Z (gs_draw.h rt_read_z)
+bool store_z_hook(uint32_t bp, uint32_t x, uint32_t y, uint32_t w, uint32_t h, std::vector<uint32_t>& z) {
+    if (bp % 32 != 0) return false;
+    bool ok = false;
+    gl_call([&] { ok = gs::rt_read_z(bp / 32, static_cast<int>(x), static_cast<int>(y), static_cast<int>(w), static_cast<int>(h), z); });
+    static const bool trace = std::getenv("RAC3_GS_STORE_TRACE") != nullptr;
+    if (trace) {
+        uint32_t lo = ~0u, hi = 0, zero = 0;
+        for (uint32_t v : z) lo = std::min(lo, v), hi = std::max(hi, v), zero += v == 0;
+        std::fprintf(stderr, "[gs store] frame %llu: Z at block %u %u,%u %ux%u: %s, %u of %zu at 0, %u..%u\n", static_cast<unsigned long long>(g_shown), bp, x, y, w,
+                     h, ok ? "read" : "none", zero, z.size(), lo, hi);
+    }
+    return ok;
+}
+
 }  // namespace
 
 double gs_display_sink_ms() {
@@ -389,6 +405,9 @@ void gs_display_init(bool async_sink) {
     }
     hw_set_gs_readback(gs::store_image_read);
     gs::set_store_image_hook(store_hook);
+    // (testing, RAC3_GS_STORE_Z=0: no Z hook, a Z format's transfer reads 0 as before)
+    const char* sz = std::getenv("RAC3_GS_STORE_Z");
+    if (sz == nullptr || std::strcmp(sz, "0") != 0) gs::set_store_z_hook(store_z_hook);
 }
 
 // orig: (none)

@@ -25,7 +25,9 @@ the boot ELF's loader, which unpacks the game.
     modes' enter / leave functions, the GUI pages' callbacks, the mobys' update pointers: a pointer taken in its code or
     held in its data) is generated too, 5483 functions. The pause menu (START, mode 3) and the map (SELECT) work, the pause menu over the frame stored when
     it opened (the GS's local -> host transfer, `runtime/gs/gs_store.h`, the host's render target written into the
-    replica's memory). The HUD (health, experience, bolts), the quick select ring and the dialogue's subtitles show.
+    replica's memory). The same transfer of a Z format reads the host's depth buffer mapped back to GS Z: the occlusion
+    queries (0x405580, a 16 x 8 Z32 area each) by which the sun's lens flare (0x34ee28) fades behind the scenery; before,
+    they read 0 and the flare showed whole behind walls and rocks. The HUD (health, experience, bolts), the quick select ring and the dialogue's subtitles show.
     A new game starts with the wrench and gadgets only: the Shock Blaster (item 0x27) comes from the vendor once
     Ratchet walks into the first scene's trigger ahead of the start, its scene played (`docs/reversing/main_loop.md`,
     "The inventory"); then the WEAPONS page and the quick select show it, as on the PS2. Played to its end (the triggers
@@ -76,7 +78,8 @@ the boot ELF's loader, which unpacks the game.
     that divides into 60 Hz sets the swap interval (60 Hz: 1, 120 Hz: 2 ...); any other (75, 144, 165 Hz ...), or
     `RAC3_VSYNC=0`, presents each picture at the next 1/60 s step of a clock. `RAC3_PACE=1` paces a headless run so
     (`RAC3_FRAME_PROF` counts the pictures late).
-- The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`), the SIF and the
+- The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
+  syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set), the SIF and the
   IOP's modules ([`docs/reversing/iop.md`](reversing/iop.md), decision 15), the DMA channels, the GS's registers, the
   memory card (`src/game/lib/libmc.h`, a virtual card, in memory unless `RAC3_MEMCARD_DIR` names a folder), the pad
   (`src/game/lib/libpad.h`, [`docs/reversing/pad.md`](reversing/pad.md): the keyboard and the first gamepad through

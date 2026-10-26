@@ -300,6 +300,26 @@ int32_t kernel_syscall(int32_t n, uint32_t a0, uint32_t a1, uint32_t a2, uint32_
         return 0;
     case 127:  // GetMemorySize
         return 0x02000000;
+    case 128: {  // _GetGsDxDyOffset(mode, &dx, &dy, &dw, &dh)
+        // The BIOS's (SCPH-30004R v6's kernel, its handler 0x8000ce08, read from a PCSX2 save state's kernel memory): with the
+        // GS's CSR REV ((CSR >> 16) & 0xff) 0x19, dx = -4 for the modes its table 0x80015ec0 (modes 2..0x73) marks, else 0;
+        // dy, dw, dh always 0; v0 left 0x19 (the caller, sceGsSetDefDispEnv 0x12c138, ignores it). The host's CSR reads REV
+        // 0 (ee_hw.cpp), so dx is 0 too. The game calls it from sceGsSetDefDispEnv for a mode other than NTSC / PAL (its
+        // 480p mode 0x50, `0x1d5520` set: level 1's 0x411d38) when the ROM's date (rom0:ROMVER, 0x12c088) is past
+        // 2001-06-08; a mode it takes no offsets for, or an older ROM, gets the four zeroed by the caller itself. Before, it
+        // returned without writing them: DISPLAY's DX / DY took the stack's leftovers.
+        constexpr uint32_t kGsRev = 0;  // (the host's CSR: REV 0)
+        static const uint8_t kMinus4[] = {0x02, 0x03, 0x1a, 0x1b, 0x1c, 0x1d, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e,
+                                          0x3b, 0x3c, 0x3d, 0x3e, 0x4a, 0x4b, 0x50, 0x51, 0x52, 0x72, 0x73};
+        int32_t dx = 0;
+        if (kGsRev == 0x19)
+            for (uint8_t m : kMinus4) dx = static_cast<uint32_t>(m) == a0 ? -4 : dx;
+        ee_write<int32_t>(a1, dx);
+        ee_write<int32_t>(a2, 0);
+        ee_write<int32_t>(a3, 0);
+        ee_write<int32_t>(t0, 0);
+        return 0x19;
+    }
     default:
         log_once(n, "not modelled (returns 0)");
         return 0;

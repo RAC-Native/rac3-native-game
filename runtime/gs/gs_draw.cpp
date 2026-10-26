@@ -141,7 +141,12 @@ struct RenderTarget {
     int w = 0, h = 0;
     GLuint depth = 0;  // a depth buffer, attached when the host draws its 3D into the target (Viewport::host_3d)
     int depth_w = 0, depth_h = 0;
+    // the Z buffer its Z-tested primitives last used (ZBUF's ZBP and PSM), and when (rt_read_z: the target drawn last with a ZBP)
+    int zbp = -1;
+    uint32_t zpsm = 0;
+    uint64_t zuse = 0;
 };
+uint64_t g_zuse = 0;
 // orig: (none) the bound framebuffer's buffers `what` cleared whole (colour 0, depth 1), whatever the drawing's scissor test and
 // masks; those restored
 void clear_whole(GLbitfield what) {
@@ -272,6 +277,33 @@ void rt_read(std::map<uint32_t, RtPicture>& out) {
         glReadPixels(0, 0, r.w, r.h, GL_RGBA, GL_UNSIGNED_BYTE, p.px.data());
     }
     glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(fb));
+}
+
+bool rt_read_z(uint32_t zbp, int x, int y, int w, int h, std::vector<uint32_t>& z) {
+    const RenderTarget* t = nullptr;
+    for (const auto& [page, r] : g_rt)
+        if (r.fbo != 0 && r.depth != 0 && r.depth_w == r.w && r.depth_h == r.h && r.zbp == static_cast<int>(zbp) && (t == nullptr || r.zuse > t->zuse)) t = &r;
+    if (t == nullptr || w <= 0 || h <= 0) return false;
+    z.assign(static_cast<size_t>(w) * static_cast<size_t>(h), 0u);
+    // (the part inside the target; the rest 0)
+    const int x0 = std::max(x, 0), y0 = std::max(y, 0), x1 = std::min(x + w, t->w), y1 = std::min(y + h, t->h);
+    if (x1 <= x0 || y1 <= y0) return true;
+    std::vector<float> d(static_cast<size_t>(x1 - x0) * static_cast<size_t>(y1 - y0));
+    GLint fb = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &fb);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, t->fbo);
+    glReadPixels(x0, y0, x1 - x0, y1 - y0, GL_DEPTH_COMPONENT, GL_FLOAT, d.data());
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(fb));
+    // window depth d = 1 - Z s (draw(): s 2^-32 / 2^-24 / 2^-16 by ZBUF's PSM): Z = (1 - d) / s, the nearest, within the format
+    const double s = t->zpsm == 0 ? 1.0 / 4294967296.0 : t->zpsm == 1 ? 1.0 / 16777216.0 : 1.0 / 65536.0;
+    const double zmax = t->zpsm == 0 ? 4294967295.0 : t->zpsm == 1 ? 16777215.0 : 65535.0;
+    for (int yy = y0; yy < y1; ++yy)
+        for (int xx = x0; xx < x1; ++xx) {
+            const double v = std::clamp(std::nearbyint((1.0 - static_cast<double>(d[static_cast<size_t>(yy - y0) * static_cast<size_t>(x1 - x0) + static_cast<size_t>(xx - x0)])) / s), 0.0, zmax);
+            z[static_cast<size_t>(yy - y) * static_cast<size_t>(w) + static_cast<size_t>(xx - x)] = static_cast<uint32_t>(v);
+        }
+    return true;
 }
 
 void rt_snapshot(bool restore) {
@@ -1011,6 +1043,9 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 render_target(fbp, rw, rh);
                 if (rt_z) {  // its depth buffer
                     RenderTarget& r = g_rt[fbp];
+                    r.zbp = static_cast<int>(field(st.zbuf, 0, 9));
+                    r.zpsm = field(st.zbuf, 24, 4);
+                    r.zuse = ++g_zuse;
                     if (r.depth == 0 || r.depth_w != r.w || r.depth_h != r.h) {
                         close_batch();
                         render_target_depth(r);
