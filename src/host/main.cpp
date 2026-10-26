@@ -8,6 +8,11 @@
 //   RAC3_HEADLESS=1   no visible window (automated runs)       RAC3_FRAMES=N   stop after N frames (headless default 300)
 //   RAC3_SHOTS=f1,..  screenshots shot_<f>.ppm at those frames  (a headless run also writes screenshot.ppm at its end)
 //   RAC3_RAMDUMP=<frame>,<file>  the 32 MB of EE RAM and the 16 KB scratchpad written at that frame's end (the oracle's dumps)
+//   RAC3_STATE_LOG=N  every N frames a line [state]: the mode (0x1d6694), Ratchet's position (0x1a4c60), the hero's state (0x1a71c4),
+//                     the bolts (0x142660), the level (0x1d545c), and the words RAC3_WATCH=<hexaddr>[:f|b|h],.. names (testing_state_hook)
+//   RAC3_POKE=<from>[-<to>]:<hexaddr>=<value>[;..],..  EE RAM written at those frames' end (a value with '.' a float, else a word);
+//                     e.g. Ratchet moved (a test only, never gameplay): 3000-3004:1a4c60=384.0;1a4c64=137.0;1a4c68=84.0
+//   RAC3_AUTOPILOT=<from>-<to>:x/y;x/y..  port 0's left stick steered toward those points of the level (src/game/lib/libpad.cpp autopilot)
 //   RAC3_ALARM=<seconds>  SIGALRM then (a hang: under gdb, `bt` shows where)
 //   RAC3_DEVMENU_SHOT=<tab>  the debug menu open on that tab (a headless screenshot of it)
 //   RAC3_PAD_SCRIPT=<frame>:<buttons>,..  presses port 0's buttons from those frames on (src/game/lib/libpad.h)
@@ -196,6 +201,81 @@ struct Pacer {
     }
 };
 
+// orig: (none) testing (RAC3_STATE_LOG, RAC3_WATCH, RAC3_POKE): the game's state printed, EE RAM written, after a frame's update on the
+// game's thread. Steering the pad scripts through a level and reaching its later areas to test their code; never gameplay.
+void testing_state_hook(uint64_t frame) {
+    struct Poke {
+        uint64_t from, to;
+        uint32_t addr, word;
+    };
+    struct Watch {
+        uint32_t addr;
+        char kind;
+    };
+    static uint64_t every = 0;
+    static std::vector<Poke> pokes;
+    static std::vector<Watch> watches;
+    static bool read = false;
+    if (!read) {
+        read = true;
+        if (const char* e = std::getenv("RAC3_STATE_LOG")) every = std::strtoull(e, nullptr, 10);
+        if (const char* e = std::getenv("RAC3_WATCH"))
+            for (const char* p = e; *p != '\0';) {
+                char* q = nullptr;
+                Watch w{static_cast<uint32_t>(std::strtoul(p, &q, 16)), 'w'};
+                if (*q == ':') { w.kind = q[1]; q += 2; }
+                watches.push_back(w);
+                if (*q != ',') break;
+                p = q + 1;
+            }
+        if (const char* e = std::getenv("RAC3_POKE"))
+            for (const char* p = e; *p != '\0';) {
+                char* q = nullptr;
+                const uint64_t from = std::strtoull(p, &q, 10);
+                uint64_t to = from;
+                if (*q == '-') to = std::strtoull(q + 1, &q, 10);
+                if (*q != ':') break;
+                ++q;
+                for (;;) {
+                    const uint32_t addr = static_cast<uint32_t>(std::strtoul(q, &q, 16));
+                    if (*q != '=') break;
+                    const char* v = q + 1;
+                    const char* end = v + std::strcspn(v, ";,");
+                    uint32_t word = 0;
+                    if (std::memchr(v, '.', static_cast<size_t>(end - v)) != nullptr) {
+                        const float f = std::strtof(v, nullptr);
+                        std::memcpy(&word, &f, 4);
+                    } else word = static_cast<uint32_t>(std::strtoul(v, nullptr, 0));
+                    pokes.push_back({from, to, addr, word});
+                    q = const_cast<char*>(end);
+                    if (*q != ';') break;
+                    ++q;
+                }
+                if (*q != ',') break;
+                p = q + 1;
+            }
+    }
+    u8* ram = ee_get_ram_base();
+    for (const Poke& k : pokes)
+        if (frame >= k.from && frame <= k.to) std::memcpy(ram + k.addr, &k.word, 4);
+    if (every == 0 || frame % every != 0) return;
+    auto f32 = [ram](uint32_t a) { float f; std::memcpy(&f, ram + a, 4); return f; };
+    auto u32 = [ram](uint32_t a) { uint32_t w; std::memcpy(&w, ram + a, 4); return w; };
+    std::string extra;
+    for (const Watch& w : watches) {
+        char b[64];
+        if (w.kind == 'f') std::snprintf(b, sizeof b, " %x=%.3f", w.addr, f32(w.addr));
+        else if (w.kind == 'b') std::snprintf(b, sizeof b, " %x=%02x", w.addr, ram[w.addr]);
+        else if (w.kind == 'h') std::snprintf(b, sizeof b, " %x=%04x", w.addr, u32(w.addr) & 0xffff);
+        else std::snprintf(b, sizeof b, " %x=%08x", w.addr, u32(w.addr));
+        extra += b;
+    }
+    std::printf("[state] %llu mode %d pos (%.2f, %.2f, %.2f) hero %d bolts %u level %d%s\n", static_cast<unsigned long long>(frame),
+                static_cast<int32_t>(u32(0x1d6694)), f32(0x1a4c60), f32(0x1a4c64), f32(0x1a4c68), static_cast<int32_t>(u32(0x1a71c4)),
+                u32(0x142660), static_cast<int32_t>(u32(0x1d545c)), extra.c_str());
+    std::fflush(stdout);
+}
+
 void save_ppm(const char* path, int w, int h) {
     std::vector<unsigned char> px(static_cast<size_t>(w) * h * 3);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -325,6 +405,7 @@ int main(int /*argc*/, char** /*argv*/) {
             j.update_ms = (glfwGetTime() - t0) * 1000.0;
             j.drain_ms = host::gs_display_drain_ms(&j.drains);
             ++j.frame;
+            testing_state_hook(j.frame);
             if (j.frame == dump_frame && !dump_file.empty()) {
                 std::ofstream out(dump_file, std::ios::binary);
                 out.write(reinterpret_cast<const char*>(ee_get_ram_base()), 32 * 1024 * 1024);
@@ -473,6 +554,7 @@ int main(int /*argc*/, char** /*argv*/) {
         (void)update_ms;
 #endif
         ++frame;
+        testing_state_hook(frame);
         if (frame == dump_frame && !dump_file.empty()) {
             std::ofstream out(dump_file, std::ios::binary);
             out.write(reinterpret_cast<const char*>(ee_get_ram_base()), 32 * 1024 * 1024);

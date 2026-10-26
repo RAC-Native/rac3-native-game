@@ -2,7 +2,10 @@
 
 #include <runtime/kernel/ee_memory.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -170,6 +173,83 @@ void pad_host_set(const PadState& s) {
     if (g_script.empty()) g_pad = s;  // (testing: RAC3_PAD_SCRIPT's presses, not the host's)
 }
 
+// orig: (none) testing (RAC3_AUTOPILOT=<from>-<to>:x/y;x/y..[,<from>-<to>:..]): from those host frames the left stick pushed toward
+// each point in turn (the level's x / y), from Ratchet's position 0x1a4c60 and the camera's yaw 0x1e2ad8 (forward = (cos, sin)),
+// the next point once within 1.5; stuck for 40 frames, a double jump (cross 8 frames, 4 not, 8). The pad script's buttons are kept. Steering
+// a pad script through a level, a test only.
+void autopilot(uint64_t frame) {
+    struct Leg {
+        uint64_t from, to;
+        std::vector<std::pair<float, float>> pts;
+    };
+    static std::vector<Leg> legs;
+    static bool read = false;
+    static size_t cur_leg = ~size_t{0}, cur_pt = 0;
+    static float best = 1e9f;
+    static uint64_t best_frame = 0, jump_until = 0;
+    if (!read) {
+        read = true;
+        const char* e = std::getenv("RAC3_AUTOPILOT");
+        for (const char* p = e; p != nullptr && *p != '\0';) {
+            char* q = nullptr;
+            Leg l{std::strtoull(p, &q, 10), 0, {}};
+            l.to = *q == '-' ? std::strtoull(q + 1, &q, 10) : l.from;
+            if (*q != ':') break;
+            ++q;
+            for (;;) {
+                const float x = std::strtof(q, &q);
+                if (*q != '/') break;
+                const float y = std::strtof(q + 1, &q);
+                l.pts.emplace_back(x, y);
+                if (*q != ';') break;
+                ++q;
+            }
+            legs.push_back(l);
+            if (*q != ',') break;
+            p = q + 1;
+        }
+    }
+    size_t li = 0;
+    while (li < legs.size() && !(frame >= legs[li].from && frame <= legs[li].to)) ++li;
+    if (li == legs.size()) return;
+    if (li != cur_leg) {
+        cur_leg = li;
+        cur_pt = 0;
+        best = 1e9f;
+        best_frame = frame;
+    }
+    const Leg& l = legs[li];
+    float x, y, yaw;
+    std::memcpy(&x, ee_get_ram_base() + 0x1a4c60, 4);
+    std::memcpy(&y, ee_get_ram_base() + 0x1a4c64, 4);
+    std::memcpy(&yaw, ee_get_ram_base() + 0x1e2ad8, 4);
+    while (cur_pt < l.pts.size() && std::hypot(l.pts[cur_pt].first - x, l.pts[cur_pt].second - y) < 1.5f) {
+        std::fprintf(stderr, "[autopilot] frame %llu: point %zu (%.1f, %.1f) reached\n", static_cast<unsigned long long>(frame), cur_pt,
+                     l.pts[cur_pt].first, l.pts[cur_pt].second);
+        ++cur_pt;
+        best = 1e9f;
+        best_frame = frame;
+    }
+    if (cur_pt == l.pts.size()) {
+        g_pad.lx = g_pad.ly = 0x80;
+        return;
+    }
+    const float vx = l.pts[cur_pt].first - x, vy = l.pts[cur_pt].second - y, dist = std::hypot(vx, vy);
+    if (dist < best - 0.25f) {
+        best = dist;
+        best_frame = frame;
+    } else if (frame - best_frame > 40 && frame >= jump_until + 20) {
+        jump_until = frame + 20;
+        best_frame = frame;
+    }
+    const float fwd = (vx * std::cos(yaw) + vy * std::sin(yaw)) / dist, right = (vx * std::sin(yaw) - vy * std::cos(yaw)) / dist;
+    const float m = std::max(std::fabs(fwd), std::fabs(right));
+    g_pad.lx = static_cast<uint8_t>(std::lround(128.0f + 127.0f * right / m));
+    g_pad.ly = static_cast<uint8_t>(std::lround(128.0f - 127.0f * fwd / m));
+    if (frame < jump_until && (frame + 12 < jump_until || frame + 8 >= jump_until)) g_pad.buttons |= kPadCross;  // (a double jump)
+    else if (frame <= jump_until) g_pad.buttons &= static_cast<uint16_t>(~kPadCross);
+}
+
 void pad_host_frame(uint64_t frame) {
     if (!g_script_read) read_script();
     while (g_next < g_script.size() && g_script[g_next].frame <= frame) {
@@ -177,6 +257,7 @@ void pad_host_frame(uint64_t frame) {
         std::fprintf(stderr, "[pad] frame %llu: buttons %04x\n", static_cast<unsigned long long>(frame), g_pad.buttons);
         ++g_next;
     }
+    autopilot(frame);
 }
 
 PadState pad_host_seen() { return g_pad; }
