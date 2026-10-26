@@ -116,8 +116,12 @@ The playtest's teleport tour (`scratch/play/t5env.sh`, 20,000 frames to level 2'
 
 The pictures every 500 frames and EE memory at frame 12,000 are the same as before (but for the IOP clock's BCD minutes and
 hours); to frame 12,700, the draw check (mode 2, 4.63 million draws, 795 million qwords, 164 million triangles, the GS state
-after: 0 differences) and the GPU check (514 million vertices: 0). The following through later starts finds 78 shrub A starts
-(0x063, about frame 11,800) kicking otherwise: the same 78 before the change (open).
+after: 0 differences), the GPU check (514 million vertices: 0) and dual (11,520 frames: the whole frames 0 pixels; the batches
+alone one frame, 10,679, 10 pixels at the target's right edge, max 38: open). The following through later starts finds 78 shrub
+A starts (0x063, about frame 11,800) kicking otherwise: the same 78 before the change (open). The tower's few pixels the
+playtest found 5 levels apart at its frames 9,780..9,890 (10,230..10,340 now that the movies run at their speed) do not show:
+the batches against the program every 10 frames over 10,150..10,400 the same pictures (at 48dbf77 too), the dual check none
+there.
 
 ## The checks
 
