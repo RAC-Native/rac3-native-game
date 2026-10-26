@@ -18,7 +18,8 @@ runtime/           the PS2 hardware layer, no game logic
   vu/              VU0 and VU1, the VIF, the VU interpreter
   gs/              the GS replica: GS memory, packets, 2D drawing
   kernel/          EE memory and scratchpad, the memory journal, the disc
-third_party/       glad, gamecontrollerdb
+  iop/             the IOP's modules as host servers; the sound driver on 989snd (docs/audio.md)
+third_party/       glad, 989snd (OpenGOAL's, adapted), gamecontrollerdb
 tools/
   setup.py         the setup (run through setup.sh)
   codegen/         the code generators and their inputs (see "The generated code" below)

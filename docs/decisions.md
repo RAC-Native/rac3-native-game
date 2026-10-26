@@ -21,7 +21,7 @@ taken here start at 14.
 | 10 | The Modern Rendering Pipeline: assets generated offline from the disc, per frame only what the ported code produces | accepted, adapted to RAC3's formats |
 | 11 | The EE's float rounding on the game's thread; an FPU divide is `fpu_div` | accepted (`runtime/ee/ps2_fpu.h`) |
 | 12 | The game's frame on a coroutine (`runtime/ee/ee_thread.cpp`) | accepted |
-| 13 | The IOP's sound runs twice | proposed in rac1; decided here when the sound is reached |
+| 13 | The IOP's sound runs twice | accepted, as rac1 has it ([Audio](audio.md#timing-and-the-mirror)) |
 | 14 | [Several discs: one code disc, other discs as data](#14-several-discs-one-code-disc-other-discs-as-data) | accepted (the hooks only) |
 | 15 | [The IOP's time: work in flight, done when the EE lets time pass](#15-the-iops-time-work-in-flight-done-when-the-ee-lets-time-pass) | accepted |
 
