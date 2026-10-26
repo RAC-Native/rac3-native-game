@@ -36,7 +36,7 @@ uint32_t bits(uint64_t v, int lo, int n) { return static_cast<uint32_t>((v >> lo
 
 // the frame shown: the circuit PMODE enables (2 before 1, as the game's libgraph sets them), its frame buffer and size
 struct Display {
-    uint32_t fbp = 0, fbw = 0;
+    uint32_t fbp = 0, fbw = 0, psm = 0;
     int w = 640, h = 448;
 };
 Display display() {
@@ -46,6 +46,7 @@ Display display() {
     Display d;
     d.fbp = bits(dispfb, 0, 9);
     d.fbw = bits(dispfb, 9, 6);
+    d.psm = bits(dispfb, 15, 5);
     const uint32_t magh = bits(disp, 23, 4) + 1, dw = bits(disp, 32, 12) + 1, dh = bits(disp, 44, 11) + 1;
     if (disp != 0) {
         d.w = static_cast<int>(dw / magh);
@@ -452,6 +453,7 @@ void gs_display_frame(int win_w, int win_h) {
     vp.w = vw;
     vp.h = vh;
     vp.screen_fbp = static_cast<int>(d.fbp);
+    vp.screen_psm = static_cast<int>(d.psm);
     vp.screen_picture = picture;
     int mw = 0, mh = 0;
     if (const std::vector<uint8_t>* movie = movie_hw_shown(mw, mh)) {  // a movie playing: its picture (libmovie.h)
@@ -493,6 +495,7 @@ gs::Viewport frame_viewport(const Display& d, int win_w, int win_h) {
     vp.w = vw;
     vp.h = vh;
     vp.screen_fbp = static_cast<int>(d.fbp);
+    vp.screen_psm = static_cast<int>(d.psm);
     vp.screen_picture = picture;
     return vp;
 }
@@ -539,6 +542,7 @@ void gs_display_take(DisplayFrame& f) {
     }
     f.fbp = d.fbp;
     f.fbw = d.fbw;
+    f.psm = d.psm;
     f.w = d.w;
     f.h = d.h;
     int mw = 0, mh = 0;
@@ -588,6 +592,7 @@ void gs_display_wait(DisplayFrame& f) {
 void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     Display d;
     d.fbp = f.fbp;
+    d.psm = f.psm;
     d.w = f.w;
     d.h = f.h;
     g_drawn = d;

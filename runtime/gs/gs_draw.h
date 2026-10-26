@@ -26,6 +26,9 @@ struct Viewport {
     int x = 0, y = 0, w = 0, h = 0;
     float xscale = 1.0f, xscale_3d = 1.0f;
     int screen_fbp = -1;  // the frame's own page (FRAME's FBP): the screen even when sampled
+    // the display's format (DISPFB's PSM; -1 not known): a page drawn as CT16 / CT16S while the display is 24 or 32 bits is never
+    // the screen, drawn into a target even when this frame does not sample it
+    int screen_psm = -1;
     // a page whose primitives are not drawn (-1: none): during the screen fade the render buffer, which is not
     // the buffer shown then (the fade darkens the display buffer, page 0, and clears the render buffer for the next frame)
     int skip_fbp = -1;

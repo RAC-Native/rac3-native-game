@@ -33,7 +33,7 @@ struct DisplayFrame {
     std::vector<gs::Primitive> prims;
     bool fx_external = false;
     gs::Gs::TexStats tex;  // (RAC3_FRAME_PROF)
-    uint32_t fbp = 0, fbw = 0;  // the display's (DISPFB's page and width, its size)
+    uint32_t fbp = 0, fbw = 0, psm = 0;  // the display's (DISPFB's page, width and format, its size)
     int w = 640, h = 448;
     double sink_ms = 0;    // (RAC3_FRAME_PROF) the sink's time since the frame before was taken
     bool ready = false;    // taken (gs_display_wait)

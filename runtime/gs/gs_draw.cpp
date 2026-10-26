@@ -943,8 +943,13 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             // also a page at or above Viewport::rt_min_fbp that this frame does not sample: the GS draws there, unseen (a menu
             // widget's texture whose draw shows nothing, e.g. the item panel of an item not owned: its clearing sprites went to the screen,
             // a dark box at its top left)
+            // also a 16-bit page while the display is 24 / 32 bits: level 1's cutscenes draw the frame at half size into a CT16 page
+            // that a later frame samples (the dropship's flight after the Rangers' scene: FRAME 0x2040197, nothing sampling it in that
+            // frame); taken for the screen, the copy showed over the frame's top left
+            auto psm16 = [](uint32_t psm) { return psm == 0x02 || psm == 0x0a; };
             const bool to_rt = static_cast<int>(fbp) != v.screen_fbp &&
-                               (sampled.count(fbp * 32) != 0 || (v.rt_min_fbp >= 0 && static_cast<int>(fbp) >= v.rt_min_fbp));
+                               (sampled.count(fbp * 32) != 0 || (v.rt_min_fbp >= 0 && static_cast<int>(fbp) >= v.rt_min_fbp) ||
+                                (v.screen_psm >= 0 && psm16(field(st.frame, 24, 6)) && !psm16(static_cast<uint32_t>(v.screen_psm))));
             const bool scr_tex = tme && !to_rt && v.screen_fbp >= 0 && field(st.tex0, 0, 14) == static_cast<uint32_t>(v.screen_fbp) * 32 && field(st.tex0, 20, 6) == 0;
             const bool date = !to_rt && field(st.test, 14, 1) != 0;
             // a render target's Z test (ALWAYS too: the clear of its Z) on its own depth buffer: window depth = 1 - Z / 2^bits of ZBUF's
