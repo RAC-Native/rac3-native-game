@@ -176,6 +176,7 @@ struct Pacer {
         const int mult = hz >= 59 ? (hz + 1) / 60 : 0;  // (59 / 60 / 61 Hz: 1, 119..121: 2 ...)
         const bool divides = mult >= 1 && std::abs(hz - 60 * mult) <= mult;
         timed = !vsync || !divides;
+        watch = !timed;
         glfwSwapInterval(!vsync ? 0 : divides ? mult : 1);
         std::printf("[host] display %d Hz: %s\n", hz,
                     timed ? (vsync ? "the game paced to 60 Hz by the clock, the swap on the display's refresh" : "the game paced to 60 Hz by the clock, no vsync")
@@ -185,8 +186,26 @@ struct Pacer {
     // before a picture's swap: the clock's next step waited for (most of it asleep)
     int late = 0;          // (RAC3_FRAME_PROF) the pictures more than 1 ms past their step, and the most
     double late_max = 0.0;
+    // (a window paced by the swap interval: a driver or compositor may ignore it, the swap then returns at once and the game
+    // runs fast; over 2 s of frames faster than 70 a second, the clock's steps take over)
+    bool watch = false;
+    double watch_t0 = 0.0;
+    int watch_n = 0;
     void wait() {
-        if (!timed) return;
+        if (!timed) {
+            if (!watch) return;
+            const double now = glfwGetTime();
+            if (watch_n++ == 0) watch_t0 = now;
+            if (watch_n == 121) {
+                if ((now - watch_t0) / 120.0 < 1.0 / 70.0) {
+                    timed = true;
+                    next = now;
+                    std::printf("[host] the swap interval does not hold the frames to the display's refresh: the game paced to 60 Hz by the clock\n");
+                }
+                watch_n = 0;
+            }
+            return;
+        }
         next += kStep;
         double now = glfwGetTime();
         if (now > next + 0.001) ++late;
