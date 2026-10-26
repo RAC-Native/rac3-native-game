@@ -60,8 +60,10 @@ VUN_INLINE I4 vq(float f) { return _mm_set1_epi32(static_cast<int>(u_of(copf(f))
 // A result through the MAC flag update: the lanes of mask M clamped (the others come back as
 // they are, to be discarded), the flags of those lanes set in f (the lanes outside M cleared:
 // the whole 16-bit MAC flag is rebuilt, the status flag's sticky bits kept and added to).
-template <int M>
-VUN_INLINE I4 fin(FlagRegs& f, I4 v) {
+// (fin_m: the mask M as a value, and S a FlagRegs or a VUState: the EE's macro-mode FMAC ops, src/game/lib/ee_regs.h
+// cop2_fmac)
+template <class S>
+VUN_INLINE I4 fin_m(S& f, I4 v, uint32_t M) {
     const I4 expm = _mm_set1_epi32(0x7f800000);
     const I4 e = _mm_and_si128(v, expm);
     const I4 isz = _mm_cmpeq_epi32(e, _mm_setzero_si128());
@@ -82,6 +84,10 @@ VUN_INLINE I4 fin(FlagRegs& f, I4 v) {
     const uint32_t st = ((t * 0x1248u) >> 12) & 15u;
     f.statusflag = (f.statusflag & 0xfc0) | st | (st << 6);
     return r;
+}
+template <int M, class S = FlagRegs>
+VUN_INLINE I4 fin(S& f, I4 v) {
+    return fin_m(f, v, static_cast<uint32_t>(M));
 }
 
 }  // namespace rac3::vun

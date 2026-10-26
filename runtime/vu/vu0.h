@@ -42,7 +42,7 @@ void run_until_blocked();
 void run_to_mbit();
 // The EE waits for the program's end (interlocked transfers, macro ops while it runs).
 void drain();
-bool running();
+inline bool running() { return global().run.running(); }  // (inline: every COP2 instruction of the EE code asks)
 // Testing (RAC3_VU0_CHAIN=1): the hash of the VU0 state at the points where the program stopped (see vu0.cpp).
 uint64_t chain_hash();
 // Testing (RAC3_VU_FALLBACK=1): the programs that ran on the interpreter (no port for their code), per start and micro image (stderr).

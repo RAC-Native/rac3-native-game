@@ -77,6 +77,12 @@ as in rac1-native-game ([its Architecture page](https://github.com/RAC-Native/ra
   generator or a header).
 - **Never committed.** `tools/codegen/generate_all.py --files` lists the generated files' paths (`src/game/...`), and
   `tools/git-hooks/pre-commit` refuses them.
+- **The helpers are the hot path.** Every instruction becomes a call to `ee_regs.h`, so their speed is the generated
+  code's: a load / store tests the RAM's inline range first and leaves every other address to an out-of-line form; a
+  COP2 instruction (`cop2_k<word>`) is decoded when it is compiled, its FMAC operations done on four lanes with SSE2,
+  the other operations by the VU interpreter's own routine folded on the operation (`tools/codegen/README.md`). Each
+  keeps the interpreter's results bit for bit; a change here is proved like the generator's (the oracle, and the RAM
+  dumps of a headless run against those before it).
 
 The first unit is `libc_string`: newlib's `strcmp` (0x11b610) and `strncmp` (0x11b9a0), which `main` 0x13b330 uses on
 its arguments; oracle batch 2 proves them.

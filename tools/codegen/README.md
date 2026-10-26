@@ -50,7 +50,12 @@ A callee without a declaration is transliterated as a helper of the unit (`<pref
 one of them for the game's indirect calls). A function several units call can still be declared once, as an entry of one
 unit (`core_lib`), for the code's size. Functions the unit's code reaches only by address (an RPC's end function, a
 callback) are listed in its `callbacks`. The COP2 instructions (VU0's macro mode) run through the VU interpreter's own
-routine (`ee_regs.h`: `cop2_`, `lqc2_`, `sqc2_`, `vcallms_`), the oracle's semantics by construction.
+routine (`ee_regs.h`: `cop2_k`, `lqc2_`, `sqc2_`, `vcallms_`), the oracle's semantics: `cop2_k<word>` is `cop2_` with
+the instruction known when it is compiled. A transfer (QMFC2 / QMTC2 / CFC2 / CTC2) is the interpreter's routine
+inlined from `runtime/vu/vu_cop2.h`, only that instruction's code left; an FMAC operation (ADD / SUB / MUL / MADD / MSUB
+and their forms) is `cop2_fmac`, the four lanes at once with the fast VU ports' SSE2 helpers, the routine's results
+and flags bit for bit (checked on every FMAC instruction word of the generated code against the routine); any other
+operation is the routine itself.
 
 ## Brought over from rac1-native-game, and what was left out
 
