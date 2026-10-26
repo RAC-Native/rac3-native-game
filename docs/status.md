@@ -25,8 +25,13 @@ the boot ELF's loader, which unpacks the game.
     modes' enter / leave functions, the GUI pages' callbacks, the mobys' update pointers: a pointer taken in its code or
     held in its data) is generated too, 5483 functions. The pause menu (START, mode 3) and the map (SELECT) work, the pause menu over the frame stored when
     it opened (the GS's local -> host transfer, `runtime/gs/gs_store.h`, the host's render target written into the
-    replica's memory). The HUD (health, experience, bolts), the quick select ring and the dialogue's subtitles show;
-    the quick select's slots are empty (open).
+    replica's memory). The HUD (health, experience, bolts), the quick select ring and the dialogue's subtitles show.
+    A new game starts with the wrench and gadgets only: the Shock Blaster (item 0x27) comes from the vendor once
+    Ratchet walks into the first scene's trigger ahead of the start, its scene played (`docs/reversing/main_loop.md`,
+    "The inventory"); then the WEAPONS page and the quick select show it, as on the PS2. Walking about level 1 runs its
+    hand-written clipping routines (0x4a16e8 / 0x4a16f8 / 0x4a1c40, which call their own code by `jalr t1,t0` and
+    `jalr a2,a3`): generated since the generator handles those (`tools/codegen/README.md`); before, walking ahead from
+    the start ended the run (`TODO_PORT` 0x4a1754, then a store to 0x10000000).
   - the sound ([`docs/audio.md`](audio.md)): the IOP's 989snd driver on OpenGOAL's reimplementation (rac1-native-game's,
     with what RAC3's driver adds: its group volume, the duckers), the banks (the front end's, level 1's), the music and
     dialogue streams (stereo pairs), the movies' sound; heard through miniaudio, or written to a WAV file
