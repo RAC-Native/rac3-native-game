@@ -232,6 +232,7 @@ public:
     const uint8_t* vram() const { return vram_.data(); }
     uint64_t reg(uint32_t r) const { return regs_[r & 0x7f]; }
     uint64_t generation() const { return gen_; }  // bumped by every upload into the local memory
+    uint64_t store_seq() const { return store_seq_; }  // bumped by every TRXDIR 1 (a local -> host transfer set up: gs_store.h)
 
     // Local memory addressing (bytes; PSMT4: half bytes) of pixel (x, y) in a buffer at block
     // `bp` of width `bw` (in 64 pixels).
@@ -279,6 +280,7 @@ private:
     bool vu_kick_ = false;    // the GIF data being read comes from the VU1 (path 1)
     bool moby_kick_ = false;  // the GIF data comes from the moby VU1 program
     uint64_t gen_ = 0;
+    uint64_t store_seq_ = 0;
     std::vector<SkipRange> skip_ranges_;  // sorted by first
     std::vector<bool> skip_started_;
     bool dry_ = false;                                        // the tag in hand is in a skipped range

@@ -29,6 +29,8 @@ uint32_t reg(uint32_t a) {
 
 DmaSink g_sink = nullptr;
 uint32_t g_dma_pending = 0;  // (hw_dma_flush)
+GsReadback g_gs_readback = nullptr;
+bool g_gs_finish = false;  // GS CSR's FINISH (hw_gs_finish)
 
 // a source-chain or normal transfer on channel `ch` (0 VIF0, 1 VIF1, 2 GIF), the DMAC's walk of the tags
 void dma_chain(int ch, uint32_t base) {
@@ -65,6 +67,15 @@ void dma_chain(int ch, uint32_t base) {
             if (g_sink != nullptr && !s.empty()) g_sink(ch, s.data(), s.size());
         }
     } flush{stream, ch};
+    if (mode == 0 && ch == 1 && (chcr & 1u) == 0) {  // normal, VIF1 to memory: the GS's local memory read (BUSDIR 1)
+        const uint32_t madr = reg(base + 0x10) & 0x01fffff0u, qwc = reg(base + 0x20) & 0xffffu;
+        if (g_gs_readback != nullptr && (hw_gs_priv(0x1040) & 1u) != 0 && qwc != 0)
+            g_gs_readback(static_cast<uint8_t*>(ee_ram_ptr_write(madr, qwc * 16)), qwc * 16);
+        g_regs[base + 0x10] = reg(base + 0x10) + 16 * qwc;
+        g_regs[base + 0x20] = 0;
+        g_regs[base] = chcr & ~0x100u;
+        return;
+    }
     if (mode == 0) {  // normal: QWC quadwords from MADR
         if (ch == 0) {  // VIF0: its codes (the micro programs' MPG)
             std::vector<uint32_t> words((reg(base + 0x20) & 0xffffu) * 4);
@@ -210,20 +221,21 @@ uint32_t hw_read32(uint32_t addr) {
     addr &= 0x1ffffffcu;
     if (g_dma_pending != 0 && ((addr >= 0x10008000u && addr < 0x1000b000u) || (addr >= 0x1000e000u && addr < 0x1000f000u)))
         hw_dma_flush();  // (the EE looks at the DMAC: the transfers it started are done by now)
-    if ((addr >> 16) == 0x1200u) return 0;  // (the GS's privileged registers read 0, as in the interpreter)
+    if ((addr >> 16) == 0x1200u) return addr == 0x12001000u && g_gs_finish ? 2u : 0u;  // (0, as in the interpreter; CSR's FINISH)
     return reg(addr);
 }
 
 uint64_t hw_read64(uint32_t addr) {
     addr &= 0x1ffffff8u;
     if (g_dma_pending != 0 && ((addr >= 0x10008000u && addr < 0x1000b000u) || (addr >= 0x1000e000u && addr < 0x1000f000u))) hw_dma_flush();
-    if ((addr >> 16) == 0x1200u) return 0;
+    if ((addr >> 16) == 0x1200u) return addr == 0x12001000u && g_gs_finish ? 2u : 0u;
     return static_cast<uint64_t>(reg(addr)) | (static_cast<uint64_t>(reg(addr + 4)) << 32);
 }
 
 void hw_write64(uint32_t addr, uint64_t value) {
     addr &= 0x1ffffff8u;
     if ((addr >> 16) == 0x1200u) {
+        if (addr == 0x12001000u && (value & 2u) != 0) g_gs_finish = false;  // (CSR: FINISH cleared)
         g_gs_priv[addr & 0xffffu] = value;
         return;
     }
@@ -232,6 +244,10 @@ void hw_write64(uint32_t addr, uint64_t value) {
 }
 
 void hw_set_dma_sink(DmaSink sink) { g_sink = sink; }
+
+void hw_set_gs_readback(GsReadback reader) { g_gs_readback = reader; }
+
+void hw_gs_finish() { g_gs_finish = true; }
 
 bool hw_write128(uint32_t addr, uint64_t lo, uint64_t hi) {
     const uint32_t a = addr & 0x1ffffff0u;
@@ -268,6 +284,7 @@ void hw_dma_flush() {
 void hw_write32(uint32_t addr, uint32_t value) {
     addr &= 0x1ffffffcu;
     if ((addr >> 16) == 0x1200u) {
+        if (addr == 0x12001000u && (value & 2u) != 0) g_gs_finish = false;  // (CSR: FINISH cleared)
         g_gs_priv[addr & 0xffffu] = value;
         return;
     }
@@ -303,6 +320,7 @@ void hw_write32(uint32_t addr, uint32_t value) {
 
 void hw_reset() {
     g_dma_pending = 0;
+    g_gs_finish = false;
     g_regs.clear();
     g_gs_priv.clear();
 }

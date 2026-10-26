@@ -4,6 +4,7 @@
 #include <runtime/vu/vu1.h>
 #include <runtime/gs/gs_emu.h>
 
+#include <runtime/kernel/ee_hw.h>
 #include <runtime/kernel/ee_memory.h>
 
 #include <algorithm>
@@ -565,8 +566,12 @@ void Gs::write_reg(uint32_t reg, uint64_t v) {
             xfer_ = true; xx_ = 0; xy_ = 0; xpend_.clear(); wr_open_ = false;
             if (scr_bw_ != 0) screen_transfer(bits(regs_[0x50], 32, 14));
         }
-        else xfer_ = false;
+        else {
+            xfer_ = false;
+            if (bits(v, 0, 2) == 1) ++store_seq_;  // local -> host (gs_store.h)
+        }
         break;
+    case 0x61: hw_gs_finish(); break;  // FINISH: the drawing before it is done at once here (CSR's FINISH, ee_hw.h)
     default: break;
     }
 }

@@ -22,7 +22,8 @@ namespace rac3 {
 uint32_t hw_read32(uint32_t addr);
 void hw_write32(uint32_t addr, uint32_t value);
 // 64-bit accesses (ld / sd): the GS's privileged registers (0x12000000..0x12001fff) are 64 bits wide. They keep what was
-// written (for the host's display); they read 0, as the interpreter has them (CSR's waits are host code).
+// written (for the host's display); they read 0, as the interpreter has them (CSR's waits are host code), except CSR's
+// FINISH bit (hw_gs_finish).
 uint64_t hw_read64(uint32_t addr);
 void hw_write64(uint32_t addr, uint64_t value);
 // The data a VIF1 / GIF DMA transfer carries (channel 1 or 2): the transfer's whole stream, in order (for VIF1 with TTE,
@@ -34,6 +35,14 @@ bool hw_write128(uint32_t addr, uint64_t lo, uint64_t hi);
 void hw_set_dma_sink(DmaSink sink);
 // The last value written to a GS privileged register (0x12000000 + offset), for the host's display.
 uint64_t hw_gs_priv(uint32_t offset);
+// The GS -> EE direction (libgraph's StoreImage, 0x12ce48 in RAC3): with BUSDIR (0x12001040) 1, a VIF1 transfer in
+// normal mode with CHCR.DIR 0 reads the GS's local memory (the transfer TRXDIR 1 set up) into EE memory at MADR, QWC
+// quadwords: the reader the host's GS sets (none: the transfer leaves the memory as it was).
+using GsReadback = void (*)(uint8_t* dst, uint32_t bytes);
+void hw_set_gs_readback(GsReadback reader);
+// The GS's FINISH event (its FINISH register written, the drawing before it done at once in the replica): CSR's FINISH
+// (bit 1) reads 1 until the EE clears it (CSR written with bit 1 set). Every other bit of CSR reads 0, as before.
+void hw_gs_finish();
 // Forgets every register written (a new run: the oracle's cases, a new boot).
 void hw_reset();
 // A vsync: GS_CSR's FIELD (bit 13) flips. Returns the new field.

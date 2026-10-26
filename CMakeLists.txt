@@ -75,6 +75,7 @@ add_library(rac3_runtime STATIC
     runtime/vu/vu1.cpp
     runtime/gs/gs_state.cpp
     runtime/gs/gs_emu.cpp
+    runtime/gs/gs_store.cpp
     runtime/gs/gs_draw.cpp
 )
 target_include_directories(rac3_runtime PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)

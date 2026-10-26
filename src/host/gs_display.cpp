@@ -2,6 +2,7 @@
 
 #include <runtime/gs/gs_draw.h>
 #include <runtime/gs/gs_emu.h>
+#include <runtime/gs/gs_store.h>
 #include <runtime/ipu/movie_hw.h>
 #include <runtime/kernel/ee_hw.h>
 
@@ -220,6 +221,7 @@ double gs_display_sink_ms() {
 void gs_display_init() {
     gs::draw_init();
     hw_set_dma_sink(sink);
+    hw_set_gs_readback(gs::store_image_read);
 }
 
 void gs_display_frame(int win_w, int win_h) {
