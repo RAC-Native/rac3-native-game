@@ -9,6 +9,7 @@
 #include <runtime/sif/sif_rpc.h>
 
 #include <cstdio>
+#include <ctime>
 #include <cstring>
 #include <cstdlib>
 
@@ -55,6 +56,22 @@ void cdvd_scmd(uint32_t fno, uint32_t send, uint32_t, uint32_t recv, uint32_t rs
     case 0x22:  // sceCdMmode(media): set
         reply32(recv, rsize, 1);
         break;
+    case 0x04:  // sceCdGetError: 0, no error (the game polls it while its reads go through the sound driver)
+        reply32(recv, rsize, 0);
+        break;
+    case 0x01: {  // sceCdReadClock: {result, sceCdCLOCK {stat, second, minute, hour, pad, day, month, year}}, the fields in BCD:
+        // the host's local time
+        reply32(recv, rsize, 1);
+        if (recv != 0 && rsize >= 12) {
+            const std::time_t now = std::time(nullptr);
+            std::tm t{};
+            localtime_r(&now, &t);
+            auto bcd = [](int v) { return static_cast<uint8_t>(((v / 10) % 10) << 4 | (v % 10)); };
+            const uint8_t c[8] = {0, bcd(t.tm_sec), bcd(t.tm_min), bcd(t.tm_hour), 0, bcd(t.tm_mday), bcd(t.tm_mon + 1), bcd(t.tm_year % 100)};
+            for (int k = 0; k < 8; ++k) ee_write<uint8_t>((recv & 0x1fffffffu) + 4 + static_cast<uint32_t>(k), c[k]);
+        }
+        break;
+    }
     default:
         std::fprintf(stderr, "[iop] cdvd S-command 0x%x not modelled (send 0x%08x)\n", fno, send);
         reply32(recv, rsize, 0);
