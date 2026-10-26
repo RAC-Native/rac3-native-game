@@ -28,7 +28,11 @@ the boot ELF's loader, which unpacks the game.
     replica's memory). The HUD (health, experience, bolts), the quick select ring and the dialogue's subtitles show.
     A new game starts with the wrench and gadgets only: the Shock Blaster (item 0x27) comes from the vendor once
     Ratchet walks into the first scene's trigger ahead of the start, its scene played (`docs/reversing/main_loop.md`,
-    "The inventory"); then the WEAPONS page and the quick select show it, as on the PS2. Walking about level 1 runs its
+    "The inventory"); then the WEAPONS page and the quick select show it, as on the PS2. Played to its end (the triggers
+    along the route reached by a test's teleport, `RAC3_POKE`; the first by walking, `RAC3_AUTOPILOT`): the fights,
+    damage, death and the respawn at the start (also from a fall), bolts, the Rangers' scenes, the dropship's flight, the
+    end's scene and movie, Ratchet's ship leaving; then level 2's overlay loads and stops at its entry 0x3c78c8, not
+    generated yet ([main_loop.md](reversing/main_loop.md#level-1s-route-and-its-end)). Walking about level 1 runs its
     hand-written clipping routines (0x4a16e8 / 0x4a16f8 / 0x4a1c40, which call their own code by `jalr t1,t0` and
     `jalr a2,a3`): generated since the generator handles those (`tools/codegen/README.md`); before, walking ahead from
     the start ended the run (`TODO_PORT` 0x4a1754, then a store to 0x10000000).

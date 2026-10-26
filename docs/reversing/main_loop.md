@@ -262,6 +262,23 @@ quick select are empty: the game's own state, not a fault of the port. Checked i
 Blaster", 30 / 30, V1), in Ratchet's hand and in the quick select's first slot (0x1d4c60[0] = 0x27); the pause menu's
 WEAPONS page shows it. Into cuboid 0x14: flag 0x67 and its own scene.
 
+### Level 1's route and its end
+
+The trigger mobys (class 0xf6e, update 0x329d10; pvars +0 the cuboid, byte 8 the list index, byte 0xc the level to go
+to or -1, byte 0x39 by mode 6) along the level, with the cuboids' centres (`*(0x1e0180)` + cuboid * 0x80 + 0x30):
+
+| trigger | cuboid, centre | flags (0x2af3d0[1]) | what follows |
+|---|---|---|---|
+| 1 | 0x15 (384.1, 137.1, 83.4) | 0x66 | the Rangers' scene, then the vendor gives the Shock Blaster |
+| 2 | 0x14 (388.6, 189.9, 89.0) | 0x67 | a scene |
+| 3 | 0x43 (470.6, 375.6, 87.4) | 0x68 | the Rangers' scene, then the dropship's flight to the plateau's west part (~(191, 428, 80)) |
+| 4 | 0x7c (277.0, 396.9, 87.5) | 0x69, 8, 0x6a | the end: a scene (the President on the screen), mode 1's movie (0x4b4d48, the level's copy of the player, 48.7 s), a scene, mode 6 (Ratchet's ship leaves), `level_change(2)` |
+
+Class 0x326 (update 0x301f58) stands at (406, 147), (383, 171), (367, 205), (337, 251), (353, 294), (377, 313), (421, 358),
+(424, 358): the route between them (*hypothesis*: the continue points; "CONTINUE POINT" shows at one). In the port the
+end runs to level 2's load: `main` loads level 2's overlay and calls its entry 0x3c78c8, which has no generated code
+yet (`TODO_PORT`, level 2 out of scope).
+
 ## 6. Other levels
 
 - **Levels 1..36 (34 levels)**: each overlay's entry function (0x3bb288..0x40d588) is
