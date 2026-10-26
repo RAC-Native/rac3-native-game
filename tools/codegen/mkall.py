@@ -141,13 +141,26 @@ def words(lst):
     return [(int(l[0:8], 16), int(l[9:17], 16)) for l in lst]
 
 
+def inner_calls(lst):
+    """Whether a hand-written routine calls its own code: a `jalr <link>,<reg>` to the addresses it builds inside its
+    listing (mkall's with_fragments). Its jal into its own listing are then gotos too (0x4a1c40's fragments' jal 0x4a1f38)."""
+    lo, hi = int(lst[0][:8], 16), int(lst[-1][:8], 16)
+    return any((w >> 26) == 0 and (w & 0x3f) == 9 and ((w >> 11) & 31) != 31 for _a, w in words(lst)) and \
+        bool(image.code_constants(image.image(INNER_IMAGE[0]), lo, hi))
+
+
+INNER_IMAGE = ['main']  # (the image the run reads: set by run())
+
+
 def callees(lst, lo, hi):
     """The call targets of a listing: jal, bltzal / bgezal, and the `j` out of the function (tail calls)."""
     t = []
+    inner = inner_calls(lst)
     for a, w in words(lst):
         op = w >> 26
-        if op == 3 or (op == 2 and not (lo <= (((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2)) <= hi)):
-            t.append(((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2))
+        tg = ((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2)
+        if (op == 3 and not (inner and lo <= tg <= hi)) or (op == 2 and not (lo <= tg <= hi)):
+            t.append(tg)
         elif op == 1 and ((w >> 16) & 31) in (0x10, 0x11):  # bltzal / bgezal (bal: bgezal zero, always taken)
             t.append((a + 4 + 4 * mips2cpp.sx16(w & 0xffff)) & 0xffffffff)
     return list(dict.fromkeys(t))
@@ -176,6 +189,7 @@ def address_taken(img, lst, lo, hi):
 def run(spec, tmp):
     """(the functions' C++ in the run's order, the helpers' declarations, the log lines)."""
     img = image.image(spec['image'])
+    INNER_IMAGE[0] = spec['image']
     prefix = spec.get('helper_prefix', spec['image'] + '_')
     decls = declarations(spec['image'])
     tpoints = time_points()
@@ -219,13 +233,61 @@ def run(spec, tmp):
     def lower_start(ad, lst):
         """The lowest branch target before ad of a listing (the function's code its loop goes back to), or None."""
         low = None
+        ws = dict(words(lst))
+        reach, todo = set(), [ad]  # (the code reached from ad: a jal target inside a hand-written routine's fragments,
+        while todo:                # 0x4a1f38, is not the fragments before it, whose branches go back further)
+            a = todo.pop()
+            if a in reach or a not in ws:
+                continue
+            reach.add(a)
+            w = ws[a]
+            op = w >> 26
+            t = image._branch_target(w, a)
+            if t is not None:
+                reach.add(a + 4)
+                todo += [t] + ([] if op == 4 and (w >> 16) & 0x3ff == 0 else [a + 8])  # (b: beq zero,zero)
+            elif op == 2 or (op == 0 and (w & 0x3f) == 8):  # j (its target, when in the listing) / jr: the delay slot
+                reach.add(a + 4)
+                if op == 2:
+                    todo.append(((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2))
+            else:
+                todo.append(a + 4)
+        if any((w >> 26) == 0 and (w & 0x3f) == 8 and ((w >> 21) & 31) != 31 for w in ws.values()):
+            reach = set(ws)  # (a jump table's cases are not followed here: all of it, as before)
         for a, w in words(lst):
+            if a not in reach:
+                continue
             op = w >> 26
             if op in (4, 5, 6, 7, 0x14, 0x15, 0x16, 0x17) or (op == 1 and ((w >> 16) & 31) in (0, 1, 2, 3)):
                 tg = (a + 4 + 4 * mips2cpp.sx16(w & 0xffff)) & 0xffffffff
                 if tg < ad and ad - tg < 0x1000:
                     low = tg if low is None else min(low, tg)
         return low
+
+    def with_fragments(lst):
+        """A hand-written routine that calls its own code by `jalr <link>,<reg>` (0x4a1c40's `jalr a2,a3`): the code
+        fragments past its end whose addresses it builds (lui / addiu) and that branch back into it (to the call's
+        continuation) are part of it, the listing runs through them."""
+        if not any((w >> 26) == 0 and (w & 0x3f) == 9 and ((w >> 11) & 31) != 31 for _a, w in words(lst)):
+            return lst
+        while True:
+            lo, hi = int(lst[0][:8], 16), int(lst[-1][:8], 16)
+            end = hi
+            regs = {}
+            for a, w in words(lst):
+                op = w >> 26
+                if op == 0xf:
+                    regs[(w >> 16) & 31] = (w & 0xffff) << 16
+                elif op == 9 and ((w >> 21) & 31) in regs:
+                    v = (regs[(w >> 21) & 31] + (w & 0xffff) - ((w & 0x8000) << 1)) & 0xffffffff
+                    if v > hi and v & 3 == 0 and img.in_code(v) and not img.is_function_start(v):
+                        frag = image.listing(spec['image'], v)
+                        back = any(lo <= t <= hi for t in (image._branch_target(x, b) for b, x in words(frag)) if t is not None)
+                        if back:
+                            end = max(end, int(frag[-1][:8], 16))
+            if end == hi:
+                return lst
+            lst = image.listing(spec['image'], lo, min_end=end)
 
     def visit(ad):
         if ad in seen:
@@ -236,6 +298,7 @@ def run(spec, tmp):
         if low is not None:  # the listing from there, the entry a label in it (and the whole of the entry's code)
             starts[ad] = low
             lst = image.listing(spec['image'], low, min_end=int(lst[-1][:8], 16))
+        lst = with_fragments(lst)
         lists[ad] = lst
         lo, hi = int(lst[0][:8], 16), int(lst[-1][:8], 16)
         found = callees(lst, lo, hi)
@@ -282,6 +345,10 @@ def run(spec, tmp):
                 tl = (image.jump_table(img, [x for _a, x in ws[max(0, k - 40):k]]) or image.computed_jump(img, a)
                       or image.code_constants(img, ws[0][0], ws[-1][0]))
                 if tl and None not in tl:
+                    jts[ad][a] = tl
+            elif (w >> 26) == 0 and (w & 0x3f) == 9 and ((w >> 11) & 31) != 31:  # jalr <link>,<reg>: into its own code?
+                tl = image.code_constants(img, ws[0][0], ws[-1][0])  # (the fragments with_fragments took in)
+                if tl:
                     jts[ad][a] = tl
     # the registers the hand-written routines pass outside the uniform ABI (tools/codegen/regflow.py)
     fns = {ad: regflow.Fn(words(lists[ad]), ad, jts[ad]) for ad in order}

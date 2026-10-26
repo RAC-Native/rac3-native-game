@@ -54,6 +54,9 @@ def run(name, tmp):
     res = {}
     for s, e, nm in gen_common.blocks(t):
         res[nm] = L[s:e]
+    lost = [l.split()[1] for l in log if l[:1] != ' ' and not l.rstrip().endswith(' 0 errors')]
+    if lost:  # (a function mips2cpp gave up on before its body: an #error the blocks below would not see)
+        sys.exit('%s: not translated: %s (see %s)' % (name, ' '.join(lost[:8]), os.path.join(tmp, name + '.log')))
     bad = [nm for nm, body in res.items() if any(x.lstrip().startswith('#error') for x in body)]
     if bad:
         errs = [x.strip() for nm in bad for x in res[nm] if x.lstrip().startswith('#error')]

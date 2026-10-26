@@ -222,6 +222,46 @@ GUI object (`GuiMemoryMap::GuiMemoryMap(%d)` 0x1db7d0 passed to 0x121760) and st
 0x1d67c8; 0x433708 then sets its +0x24dd0 / +0x24dcc callbacks. So the HUD is part of that GUI
 object, updated by 0x4331a8 and drawn by 0x433370.
 
+### The inventory, and where a new game's weapons come from
+
+The player's items live in the core's data from 0x1425c0 (after the memory card's state block 0x142430..0x1425bf),
+indexed by the item (0..0x9b):
+
+| address | what | evidence |
+|---|---|---|
+| 0x142ca0[item] | owned (byte) | `give_item` 0x416b38 sets it (and 0x142d40[item]), the vendor 0x4b8560 and the menus test it |
+| 0x1425c0[item] | the item's current version: the index of its 0xf0-byte entry in the table 0x2c5640 (level data) | 0..0x9b at a new game; 0x416790 / 0x417670 read it |
+| 0x1427f0[item] | ammo (word) | `give_item` fills it from the entry's +0x8e, the vendor from +0x8a (the most) |
+| 0x142660 | bolts | the vendor subtracts the price; 0x4b5368 clamps it to 99 999 999 |
+| 0x1d4c60[8], 0x1d4c80[8] | the quick select's two rings | 0x416a10 puts a newly given weapon in the first free slot |
+| 0x1a5e08 (0x1a4be0 + 0x1228) | the item in Ratchet's hand | 0x474d90; the level entry equips 9 (the wrench) when it is not a weapon |
+
+The table's entry: +0 1 for a weapon, +1 its version (0..7: a weapon is eight entries, 0x27..0x2e, 0x2f..0x36, ...),
++2 a number its versions share, +0x38 its name's text id, +0x84 its ammo price, +0x8a / +0x8e its ammo.
+
+`give_item` 0x416b38(item): when not owned, marks it owned, calls 0x4344a0, gives its ammo, 0x416bf8, then
+0x416a10 (the quick select). Its callers: 0x4200a8, the starting kit, run by 0x41fe18 at every level start
+(items 0x17, 6, 0x24..0x26, 3: gadgets); the vendor's purchase 0x4b8e04; a pickup moby 0x3b38f8; level 1's vendor
+0x3135c0; a level moby 0x32a588. **No weapon is given at a new game.** Level 1's two first weapons, items 0x27 and
+0x77, come from the vendor moby (class 0xc23, update 0x3135c0, at (359, 147, 100)): each frame, when 0x1426e0 (0x1426e1)
+is still 0, not in challenge mode (0x142692) and the flag 0x66 (0x67) of the bit array 0x142ba0 is set, it calls
+`give_item(0x27)` (`0x77`) and `0x449ae8` (equip) and sets 0x1426e0 (0x1426e1).
+
+The flags 0x142ba0 (`flag n`: the word at 0x142ba0 + (n & ~3), bit n & 31, as the code computes it) are the
+scene / event flags: 0x4abe98 sets one when its scene plays (the front end's copy 0x3a71b0 set flag 1 at the new
+game's cinematic), and the trigger mobys (class 0xf6e, update 0x329d10) queue theirs through 0x417ad0 when Ratchet is
+inside their cuboid (pvars +0: the cuboid, pvars byte 8: the index into the level's list 0x2af3d0[level]); 0x417b68
+writes the queue into 0x142ba0. Level 1's list: index 0 → flag 7, 1 → 0x66, 2 → 0x67, 3 → 0x68, 4 → 0x69, 8, 0x6a.
+The trigger of 0x66 waits on cuboid 0x15 (centre (384.1, 137.1, 83.4), about 15 x 4 units across the path ahead of
+where the level starts, (365, 103)), the one of 0x67 on cuboid 0x14 (centre (388.6, 189.9, 89.0)).
+
+So at a new game, until Ratchet walks into cuboid 0x15, he holds the wrench, the pause menu's WEAPONS page and the
+quick select are empty: the game's own state, not a fault of the port. Checked in the port with Ratchet's position
+(0x1a4c60) written into cuboid 0x15 for a few frames (a test only): the trigger queues flag 0x66, its scene plays
+(Clank, the Rangers), and after it the vendor gives item 0x27, the Shock Blaster ("Press O to fire your Shock
+Blaster", 30 / 30, V1), in Ratchet's hand and in the quick select's first slot (0x1d4c60[0] = 0x27); the pause menu's
+WEAPONS page shows it. Into cuboid 0x14: flag 0x67 and its own scene.
+
 ## 6. Other levels
 
 - **Levels 1..36 (34 levels)**: each overlay's entry function (0x3bb288..0x40d588) is
