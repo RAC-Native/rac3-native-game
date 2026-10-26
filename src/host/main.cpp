@@ -21,7 +21,9 @@
 //   RAC3_FRAME_PROF=1  each 120 frames' mean update (of which the DMA sink), display and (pipelined) wall time per frame
 // The player's: RAC3_NO_AUDIO=1 no sound device (src/host/audio_out.h); RAC3_PIPELINE=0 the pipelined frame off (src/host/frame_pipe.h:
 // the game's update and the drawing of the frame before on two threads, the default; off in the testing modes that draw from the
-// update: RAC3_GS_DISPLAY, RAC3_WORLD_MRP_CHECK, the MRP's checks RAC3_MRP_*=2..)
+// update: RAC3_GS_DISPLAY, RAC3_WORLD_MRP_CHECK, the MRP's checks RAC3_MRP_*=2..); RAC3_SINK_THREAD=0 the DMA sink (VIF1 / VU1 / the
+// GS replica / the MRP's batches) on the game's thread instead of its own (src/host/gs_display.h; off too in those testing modes and
+// with RAC3_MRP_PROF)
 #include <game/loader/loader.h>
 #include <host/audio_out.h>
 #include <host/frame_pipe.h>
@@ -80,7 +82,7 @@ namespace {
 bool g_debug_tools = false;    // the debug tools asked for
 bool g_test_switches = false;  // the RAC3_* testing variables honoured (headless, or the debug tools)
 constexpr const char* PLAYER_ENV[] = {
-    "RAC3_DEBUG_TOOLS", "RAC3_HEADLESS", "RAC3_ISO", "RAC3_WINDOW", "RAC3_FULLSCREEN", "RAC3_VSYNC", "RAC3_NO_AUDIO", "RAC3_PIPELINE",
+    "RAC3_DEBUG_TOOLS", "RAC3_HEADLESS", "RAC3_ISO", "RAC3_WINDOW", "RAC3_FULLSCREEN", "RAC3_VSYNC", "RAC3_NO_AUDIO", "RAC3_PIPELINE", "RAC3_SINK_THREAD",
 };
 
 // orig: (host) the gate, from the ELF's .init_array before the static initialisers (glibc passes argc / argv; on Windows
@@ -111,18 +113,33 @@ void game_entry() { loader_entry(); }
 
 // orig: (none) the pipelined frame (frame_pipe.h): on unless RAC3_PIPELINE=0 or a testing mode draws from the game's update (its GL
 // work on the game's thread) or reads the replica's primitives after the frame
+bool testing_draws_from_update();
 bool pipeline_wanted() {
     if (const char* e = std::getenv("RAC3_PIPELINE"); e != nullptr && std::atoi(e) == 0) return false;
+    if (testing_draws_from_update()) {
+        std::printf("[host] the pipelined frame off (a testing mode)\n");
+        return false;
+    }
+    return true;
+}
+
+// orig: (none) the DMA sink on a thread of its own (gs_display.h): unless RAC3_SINK_THREAD=0, a testing mode as the pipelined
+// frame's, or RAC3_MRP_PROF (its times are per frame of the game's thread)
+bool sink_thread_wanted() {
+    if (const char* e = std::getenv("RAC3_SINK_THREAD"); e != nullptr && std::atoi(e) == 0) return false;
+    return !testing_draws_from_update() && std::getenv("RAC3_MRP_PROF") == nullptr;
+}
+
+// orig: (none) a testing mode that draws or reads the GL from the game's update, or the replica's primitives after the frame
+bool testing_draws_from_update() {
     auto check = [](const char* var) {  // (an MRP's mode 2 and up: its checks)
         const char* e = std::getenv(var);
         return e != nullptr && std::atoi(e) >= 2;
     };
     if (std::getenv("RAC3_GS_DISPLAY") != nullptr || std::getenv("RAC3_WORLD_MRP_CHECK") != nullptr || check("RAC3_MRP_MOBY") ||
-        check("RAC3_MRP_TIE") || check("RAC3_MRP_TFRAG") || check("RAC3_MRP_SHRUB") || check("RAC3_MRP_MOBY_SKIN")) {
-        std::printf("[host] the pipelined frame off (a testing mode)\n");
-        return false;
-    }
-    return true;
+        check("RAC3_MRP_TIE") || check("RAC3_MRP_TFRAG") || check("RAC3_MRP_SHRUB") || check("RAC3_MRP_MOBY_SKIN"))
+        return true;
+    return false;
 }
 
 void save_ppm(const char* path, int w, int h) {
@@ -192,7 +209,7 @@ int main(int /*argc*/, char** /*argv*/) {
     glfwSwapInterval(headless ? 0 : 1);
     if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) { std::fprintf(stderr, "rac3-native: GL load failed\n"); return 1; }
 
-    host::gs_display_init();  // the GS replica fed by the game's DMA, drawn each frame
+    host::gs_display_init(sink_thread_wanted());  // the GS replica fed by the game's DMA, drawn each frame
     mrps::shrub_mrp_install();  // (the MRP's shrubs: RAC3_MRP_SHRUB, after the other start hooks, with the GL context)
     mrpm::moby_draw_install();  // (the MRP's mobys' draw starts: RAC3_MRP_MOBY, after the shrubs')
     mrpt::tie_mrp_install();    // (the MRP's ties: RAC3_MRP_TIE, after the mobys')
@@ -229,7 +246,8 @@ int main(int /*argc*/, char** /*argv*/) {
         struct Job {
             uint64_t frame = 0;  // the host frames done after it
             int game_frames = 1;
-            double update_ms = 0, sink_ms = 0;
+            double update_ms = 0, drain_ms = 0, take_wait_ms = 0;
+            int drains = 0;
             host::DisplayFrame df;
         };
         Job jobs[2];
@@ -248,9 +266,9 @@ int main(int /*argc*/, char** /*argv*/) {
             host::audio_out_step(true);
             for (int k = 0; k < j.game_frames && !game_returned; ++k) game_returned = ee_thread_run(game_entry);
             host::audio_out_step(false);
-            j.update_ms = (glfwGetTime() - t0) * 1000.0;
             host::gs_display_take(j.df);
-            j.sink_ms = host::gs_display_sink_ms();
+            j.update_ms = (glfwGetTime() - t0) * 1000.0;
+            j.drain_ms = host::gs_display_drain_ms(&j.drains);
             ++j.frame;
             if (j.frame == dump_frame && !dump_file.empty()) {
                 std::ofstream out(dump_file, std::ios::binary);
@@ -265,21 +283,29 @@ int main(int /*argc*/, char** /*argv*/) {
             glViewport(0, 0, fb_w, fb_h);
             glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            const double tw = glfwGetTime();
+            host::gs_display_wait(j.df);  // (the sink's thread done with the frame)
             const double t1 = glfwGetTime();
+            j.take_wait_ms = (t1 - tw) * 1000.0;
             host::gs_display_draw(j.df, fb_w, fb_h);
             static const bool prof = std::getenv("RAC3_FRAME_PROF") != nullptr;  // testing: where a frame's time goes
             const double now = glfwGetTime();
             if (prof) {
-                static double upd = 0, sink = 0, disp = 0;
-                static int n = 0;
+                static double upd = 0, sink = 0, disp = 0, drain = 0, twait = 0;
+                static int n = 0, drains = 0;
                 upd += j.update_ms;
-                sink += j.sink_ms;
+                sink += j.df.sink_ms;
+                drain += j.drain_ms;
+                drains += j.drains;
+                twait += j.take_wait_ms;
                 disp += (now - t1) * 1000.0;
                 if (++n == 120) {
-                    std::printf("[prof] frame %llu: update %.2f ms (of which the VIF / VU1 / GS replica %.2f), display %.2f ms, wall %.2f ms (pipelined)\n",
-                                static_cast<unsigned long long>(j.frame - 1), upd / n, sink / n, disp / n, wall_acc / n);
-                    upd = sink = disp = wall_acc = 0;
-                    n = 0;
+                    std::printf("[prof] frame %llu: update %.2f ms (waited for the sink %.2f in %.1f waits), the VIF / VU1 / GS replica %.2f ms (the drawing waited %.2f), "
+                                "display %.2f ms, wall %.2f ms (pipelined)\n",
+                                static_cast<unsigned long long>(j.frame - 1), upd / n, drain / n, static_cast<double>(drains) / n, sink / n, twait / n, disp / n,
+                                wall_acc / n);
+                    upd = sink = disp = wall_acc = drain = twait = 0;
+                    n = drains = 0;
                 }
             }
 #ifdef RAC3_DEVTOOLS
@@ -397,6 +423,7 @@ int main(int /*argc*/, char** /*argv*/) {
         glfwSwapBuffers(window);
         glfwPollEvents();
     }
+    host::gs_display_stop();  // (the sink's thread done: the reports below read its state)
     std::printf("[host] %llu frames%s\n", static_cast<unsigned long long>(frame), game_returned ? " (the game's entry returned)" : "");
     rac3::vu0::fallback_report();  // (testing, RAC3_VU_FALLBACK=1: the VU starts no port ran)
     rac3::vu1::fallback_report();

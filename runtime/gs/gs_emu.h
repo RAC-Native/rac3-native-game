@@ -417,6 +417,9 @@ Gs& gs_global();
 // (before anything else uses gs_global(): the drawing, the next chain, libgraph's image transfers)
 void chain_start_async(const Gs::ChainCapture& c);
 void chain_join();
+// (host) a wait chain_join runs first: the host's DMA sink, when it runs on a thread of its own (src/host/gs_display.cpp), done
+// with what was sent (nullptr: none)
+void set_join_hook(void (*hook)());
 // Host: called by the game's GS -> EE transfers (libgraph's 0x1227d8) before they read the local memory at block `bp`
 // (`bw` x 64 pixels wide, format `psm`): the host may put there what the GS would hold - the frame it drew, which the replica
 // does not draw into its memory. nullptr: none.

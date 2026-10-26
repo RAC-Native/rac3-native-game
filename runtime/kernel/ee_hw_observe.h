@@ -12,4 +12,9 @@ using SprDmaObserver = void (*)(int ch, uint32_t madr, uint32_t qwc, uint32_t sa
 // (none: no call)
 extern SprDmaObserver g_spr_dma_observer;
 
+// Called on the game's thread before it reads or writes the GS's CSR (its FINISH, set by the GS replica through hw_gs_finish;
+// the other privileged registers are the game's alone): the host's DMA sink, when it runs on a thread of its own (src/host/gs_display.cpp), done with what
+// was sent first. nullptr: none.
+extern void (*g_gs_priv_sync)();
+
 }  // namespace rac3

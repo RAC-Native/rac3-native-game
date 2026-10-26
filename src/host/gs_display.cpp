@@ -7,12 +7,18 @@
 #include <runtime/gs/gs_emu.h>
 #include <runtime/gs/gs_store.h>
 #include <runtime/ipu/movie_hw.h>
+#include <runtime/ee/ps2_fpu.h>
 #include <runtime/kernel/ee_hw.h>
+#include <runtime/kernel/ee_hw_observe.h>
 
 #include <glad/glad.h>
 
 #include <chrono>
 #include <algorithm>
+#include <condition_variable>
+#include <exception>
+#include <mutex>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -201,7 +207,7 @@ void dual_draw(gs::Gs& gs, int win_w, int win_h, float fw, float fh, gs::Viewpor
     }
 }
 
-void sink(int channel, const uint8_t* bytes, size_t n) {
+void sink_run(int channel, const uint8_t* bytes, size_t n) {
     const auto t0 = std::chrono::steady_clock::now();
     struct Time {  // (RAC3_FRAME_PROF: the time the DMA's data spends in the VIF / VU1 / GS replica, inside the game's update)
         std::chrono::steady_clock::time_point t0;
@@ -213,6 +219,99 @@ void sink(int channel, const uint8_t* bytes, size_t n) {
     if (channel == 1) gs.vif1_stream(bytes, static_cast<uint32_t>(n));
     else if (channel == 2) gs.gif(bytes, static_cast<uint32_t>(n / 16));
     mrp::prof_sink(channel, n, static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()));
+}
+
+// orig: (none) The sink's own thread (gs_display_init's `async`): the DMA transfers' streams, copied as they come (the DMA's
+// copy is the game's memory as the transfer reads it), run on the sink's thread in the order sent, while the game's thread goes
+// on. The game's thread reads nothing the sink writes - the VU1, the GS replica, the MRP's batches - but where it waits for it
+// (sink_drain): the frame taken (gs_display_take / gs_display_frame), a GS -> EE transfer (gs::chain_join), CSR (FINISH).
+struct AsyncSink {
+    std::thread th;
+    std::mutex m;
+    std::condition_variable cv;
+    std::vector<uint8_t> fill;  // the streams sent, not yet taken: (channel, bytes) 16-byte headers, the data padded to 16
+    bool busy = false;          // the thread runs a batch
+    bool quit = false;
+    std::exception_ptr error;
+};
+AsyncSink* g_async = nullptr;
+constexpr uint64_t kTakeMark = ~0ull;  // (a header's channel: a frame taken, its DisplayFrame's address in the other word)
+std::mutex g_take_m;                    // (DisplayFrame::ready)
+std::condition_variable g_take_cv;
+void take_rest(DisplayFrame& f);
+
+void sink_loop() {
+    ps2fpu::enter_ee_rounding();  // (the VU1's ports round as the game's thread)
+    AsyncSink& a = *g_async;
+    std::vector<uint8_t> work;
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lk(a.m);
+            a.busy = false;
+            a.cv.notify_all();
+            a.cv.wait(lk, [&a] { return a.quit || !a.fill.empty(); });
+            if (a.fill.empty()) return;
+            work.swap(a.fill);
+            a.busy = true;
+        }
+        try {
+            for (size_t at = 0; at < work.size();) {
+                uint64_t head[2];
+                std::memcpy(head, work.data() + at, 16);
+                if (head[0] == kTakeMark) {  // (a frame's end: gs_display_take)
+                    take_rest(*reinterpret_cast<DisplayFrame*>(head[1]));
+                    at += 16;
+                    continue;
+                }
+                sink_run(static_cast<int>(head[0]), work.data() + at + 16, static_cast<size_t>(head[1]));
+                at += 16 + ((static_cast<size_t>(head[1]) + 15) & ~size_t{15});
+            }
+        } catch (...) {
+            const std::lock_guard<std::mutex> lk(a.m);
+            a.error = std::current_exception();
+        }
+        work.clear();
+    }
+}
+
+void sink(int channel, const uint8_t* bytes, size_t n) {
+    if (g_async == nullptr) {
+        sink_run(channel, bytes, n);
+        return;
+    }
+    AsyncSink& a = *g_async;
+    bool wake = false;
+    {
+        const std::lock_guard<std::mutex> lk(a.m);
+        const size_t at = a.fill.size();
+        wake = at == 0;
+        a.fill.resize(at + 16 + ((n + 15) & ~size_t{15}));
+        const uint64_t head[2] = {static_cast<uint64_t>(channel), static_cast<uint64_t>(n)};
+        std::memcpy(a.fill.data() + at, head, 16);
+        std::memcpy(a.fill.data() + at + 16, bytes, n);
+    }
+    if (wake) a.cv.notify_all();
+}
+
+// orig: (none) the game's thread waits for the sink's thread to be done with what was sent
+double g_drain_ms = 0;  // (RAC3_FRAME_PROF: the game's thread's waits for the sink's)
+int g_drains = 0;
+void sink_drain() {
+    if (g_async == nullptr) return;
+    AsyncSink& a = *g_async;
+    std::unique_lock<std::mutex> lk(a.m);
+    if (!a.fill.empty() || a.busy) {
+        const auto t0 = std::chrono::steady_clock::now();
+        a.cv.wait(lk, [&a] { return a.fill.empty() && !a.busy; });
+        g_drain_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        ++g_drains;
+    }
+    if (a.error) {
+        std::exception_ptr e = a.error;
+        a.error = nullptr;
+        lk.unlock();
+        std::rethrow_exception(e);
+    }
 }
 
 // orig: (none) the store hook (gs_store.h): the game reads the GS's memory at block `bp`. The frame's 3D is drawn into a
@@ -267,14 +366,49 @@ double gs_display_sink_ms() {
     return v;
 }
 
-void gs_display_init() {
+// orig: (none)
+double gs_display_drain_ms(int* waits) {
+    const double v = g_drain_ms;
+    if (waits != nullptr) *waits = g_drains;
+    g_drain_ms = 0;
+    g_drains = 0;
+    return v;
+}
+
+void gs_display_init(bool async_sink) {
     gs::draw_init();
     hw_set_dma_sink(sink);
+    if (async_sink) {  // (the sink's own thread, AsyncSink)
+        g_async = new AsyncSink;
+        g_async->th = std::thread(sink_loop);
+        gs::set_join_hook(sink_drain);
+        g_gs_priv_sync = sink_drain;
+    }
     hw_set_gs_readback(gs::store_image_read);
     gs::set_store_image_hook(store_hook);
 }
 
+// orig: (none)
+void gs_display_sync() { sink_drain(); }
+
+// orig: (none)
+void gs_display_stop() {
+    if (g_async == nullptr) return;
+    sink_drain();
+    {
+        const std::lock_guard<std::mutex> lk(g_async->m);
+        g_async->quit = true;
+    }
+    g_async->cv.notify_all();
+    g_async->th.join();
+    gs::set_join_hook(nullptr);
+    g_gs_priv_sync = nullptr;
+    delete g_async;
+    g_async = nullptr;
+}
+
 void gs_display_frame(int win_w, int win_h) {
+    sink_drain();
     ++g_shown;
     gs::Gs& gs = gs::gs_global();
     const Display d = display();
@@ -362,25 +496,12 @@ gs::Viewport frame_viewport(const Display& d, int win_w, int win_h) {
 }
 }  // namespace
 
-// orig: (none) gs_display_frame's work on the game's state, in its order (the drawing reads none of what follows it)
-void gs_display_take(DisplayFrame& f) {
+namespace {
+// orig: (none) gs_display_take's work on the replica, where the sink runs (its thread: at the frame's mark, in the transfers' order)
+void take_rest(DisplayFrame& f) {
     ++g_shown;
     gs::Gs& gs = gs::gs_global();
-    const Display d = display();
-    f.fbp = d.fbp;
-    f.w = d.w;
-    f.h = d.h;
-    int mw = 0, mh = 0;
-    f.movie = false;
-    if (const std::vector<uint8_t>* movie = movie_hw_shown(mw, mh)) {  // a movie playing: its picture (libmovie.h)
-        f.movie = true;
-        f.movie_img.w = mw;
-        f.movie_img.h = mh;
-        f.movie_img.px.resize(static_cast<size_t>(mw) * static_cast<size_t>(mh));
-        std::memcpy(f.movie_img.px.data(), movie->data(), f.movie_img.px.size() * 4);
-    } else {
-        mrp::prof_prims();
-    }
+    if (!f.movie) mrp::prof_prims();
     f.fx_external = gs.fx_external();
     f.tex = gs.take_tex_stats();
     gs.take_primitives(f.prims);
@@ -395,8 +516,70 @@ void gs_display_take(DisplayFrame& f) {
         }
     }
     gs.reset_frame();
-    gs.set_screen_area(d.fbp * 32, d.fbw, static_cast<uint32_t>(d.h));
+    gs.set_screen_area(f.fbp * 32, f.fbw, static_cast<uint32_t>(f.h));
     mrp::frame_words_cut();  // (the batches' records of this frame: the drawing's now)
+    f.sink_ms = gs_display_sink_ms();
+    {
+        const std::lock_guard<std::mutex> lk(g_take_m);
+        f.ready = true;
+    }
+    g_take_cv.notify_all();
+}
+}  // namespace
+
+// orig: (none) gs_display_frame's work on the game's state, in its order (the drawing reads none of what follows it): the display's
+// registers and a movie's picture now, the replica's part where the sink runs
+void gs_display_take(DisplayFrame& f) {
+    const Display d = display();
+    {
+        const std::lock_guard<std::mutex> lk(g_take_m);
+        f.ready = false;
+    }
+    f.fbp = d.fbp;
+    f.fbw = d.fbw;
+    f.w = d.w;
+    f.h = d.h;
+    int mw = 0, mh = 0;
+    f.movie = false;
+    if (const std::vector<uint8_t>* movie = movie_hw_shown(mw, mh)) {  // a movie playing: its picture (libmovie.h)
+        f.movie = true;
+        f.movie_img.w = mw;
+        f.movie_img.h = mh;
+        f.movie_img.px.resize(static_cast<size_t>(mw) * static_cast<size_t>(mh));
+        std::memcpy(f.movie_img.px.data(), movie->data(), f.movie_img.px.size() * 4);
+    }
+    if (g_async == nullptr) {
+        take_rest(f);
+        return;
+    }
+    // (the sink's thread takes it at this mark, after the transfers sent before it; the game's thread goes on)
+    AsyncSink& a = *g_async;
+    bool wake = false;
+    {
+        const std::lock_guard<std::mutex> lk(a.m);
+        const size_t at = a.fill.size();
+        wake = at == 0;
+        a.fill.resize(at + 16);
+        const uint64_t head[2] = {kTakeMark, reinterpret_cast<uint64_t>(&f)};
+        std::memcpy(a.fill.data() + at, head, 16);
+    }
+    if (wake) a.cv.notify_all();
+}
+
+// orig: (none)
+void gs_display_wait(DisplayFrame& f) {
+    std::unique_lock<std::mutex> lk(g_take_m);
+    g_take_cv.wait(lk, [&f] { return f.ready; });
+    lk.unlock();
+    if (g_async != nullptr) {  // (the sink's error, if it stopped on one)
+        std::unique_lock<std::mutex> al(g_async->m);
+        if (g_async->error) {
+            std::exception_ptr e = g_async->error;
+            g_async->error = nullptr;
+            al.unlock();
+            std::rethrow_exception(e);
+        }
+    }
 }
 
 // orig: (none) gs_display_frame's drawing

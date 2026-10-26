@@ -17,6 +17,7 @@
 namespace rac3 {
 
 SprDmaObserver g_spr_dma_observer = nullptr;
+void (*g_gs_priv_sync)() = nullptr;
 
 namespace {
 std::unordered_map<uint32_t, uint32_t> g_regs;
@@ -52,6 +53,12 @@ void dma_chain(int ch, uint32_t base) {
         if (g_sink == nullptr || ch == 0) return;
         const size_t at = stream.size();
         stream.resize(at + bytes);
+        // (main memory without its wrap or the null page: its bytes at once, as word_at's words; not while the journal is on)
+        const uint32_t ram = addr & 0x01fffffcu;
+        if ((addr & 0x80000000u) == 0 && ram != 0 && (addr & 3u) == 0 && static_cast<uint64_t>(ram) + bytes <= 0x02000000u && !ee_journal_active()) {
+            std::memcpy(stream.data() + at, ee_get_ram_base() + ram, bytes);
+            return;
+        }
         for (uint32_t k = 0; k < bytes; k += 4) {
             const uint32_t w = word_at((addr & 0x80000000u) | ((addr + k) & 0x7ffffffcu));
             std::memcpy(stream.data() + at + k, &w, 4);
@@ -221,20 +228,27 @@ uint32_t hw_read32(uint32_t addr) {
     addr &= 0x1ffffffcu;
     if (g_dma_pending != 0 && ((addr >= 0x10008000u && addr < 0x1000b000u) || (addr >= 0x1000e000u && addr < 0x1000f000u)))
         hw_dma_flush();  // (the EE looks at the DMAC: the transfers it started are done by now)
-    if ((addr >> 16) == 0x1200u) return addr == 0x12001000u && g_gs_finish ? 2u : 0u;  // (0, as in the interpreter; CSR's FINISH)
+    if ((addr >> 16) == 0x1200u) {
+        if (addr == 0x12001000u && g_gs_priv_sync != nullptr) g_gs_priv_sync();  // (CSR)
+        return addr == 0x12001000u && g_gs_finish ? 2u : 0u;  // (0, as in the interpreter; CSR's FINISH)
+    }
     return reg(addr);
 }
 
 uint64_t hw_read64(uint32_t addr) {
     addr &= 0x1ffffff8u;
     if (g_dma_pending != 0 && ((addr >= 0x10008000u && addr < 0x1000b000u) || (addr >= 0x1000e000u && addr < 0x1000f000u))) hw_dma_flush();
-    if ((addr >> 16) == 0x1200u) return addr == 0x12001000u && g_gs_finish ? 2u : 0u;
+    if ((addr >> 16) == 0x1200u) {
+        if (addr == 0x12001000u && g_gs_priv_sync != nullptr) g_gs_priv_sync();  // (CSR)
+        return addr == 0x12001000u && g_gs_finish ? 2u : 0u;
+    }
     return static_cast<uint64_t>(reg(addr)) | (static_cast<uint64_t>(reg(addr + 4)) << 32);
 }
 
 void hw_write64(uint32_t addr, uint64_t value) {
     addr &= 0x1ffffff8u;
     if ((addr >> 16) == 0x1200u) {
+        if (addr == 0x12001000u && g_gs_priv_sync != nullptr) g_gs_priv_sync();  // (CSR)
         if (addr == 0x12001000u && (value & 2u) != 0) g_gs_finish = false;  // (CSR: FINISH cleared)
         g_gs_priv[addr & 0xffffu] = value;
         return;
@@ -284,6 +298,7 @@ void hw_dma_flush() {
 void hw_write32(uint32_t addr, uint32_t value) {
     addr &= 0x1ffffffcu;
     if ((addr >> 16) == 0x1200u) {
+        if (addr == 0x12001000u && g_gs_priv_sync != nullptr) g_gs_priv_sync();  // (CSR)
         if (addr == 0x12001000u && (value & 2u) != 0) g_gs_finish = false;  // (CSR: FINISH cleared)
         g_gs_priv[addr & 0xffffu] = value;
         return;

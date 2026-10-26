@@ -57,6 +57,11 @@ the boot ELF's loader, which unpacks the game.
     latency); a frame's time is the longer of the two instead of their sum. The pictures, screenshots and RAM dumps are
     those of the frames in a row, byte for byte. Off in the testing modes that draw from the update (`RAC3_GS_DISPLAY`,
     `RAC3_WORLD_MRP_CHECK`, the MRP's checks); the debug menu open runs the frames in a row.
+  - the DMA sink on a thread of its own (`src/host/gs_display.h`, on by default, `RAC3_SINK_THREAD=0` on the game's
+    thread): the VIF1 / VU1 / GS replica / MRP batches run on the DMA transfers' copies in their order while the game's
+    code goes on; the frame is taken there at a mark the game's frame end leaves in the queue. The game's thread waits for
+    it only where it reads what the sink makes: a GS -> EE transfer, CSR (FINISH). Off in the same testing modes and with
+    `RAC3_MRP_PROF`.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`), the SIF and the
   IOP's modules ([`docs/reversing/iop.md`](reversing/iop.md), decision 15), the DMA channels, the GS's registers, the
   memory card (`src/game/lib/libmc.h`, a virtual card, in memory unless `RAC3_MEMCARD_DIR` names a folder), the pad

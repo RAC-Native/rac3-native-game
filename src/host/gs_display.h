@@ -10,12 +10,19 @@
 
 namespace rac3::host {
 
-// After the GL context is up: the replica's drawing, the DMA sink.
-void gs_display_init();
+// After the GL context is up: the replica's drawing, the DMA sink. `async_sink`: the sink on a thread of its own (the DMA's
+// streams run there in their order while the game's thread goes on; the game's thread waits for it where it reads what the sink
+// makes: the frame taken, a GS -> EE transfer, CSR).
+void gs_display_init(bool async_sink = false);
+// The sink's thread done with what was sent (the reports at the end read its state); gs_display_stop ends it.
+void gs_display_sync();
+void gs_display_stop();
 // The frame the game drew since the last call, into the window's framebuffer (win_w x win_h), then a new frame begun.
 void gs_display_frame(int win_w, int win_h);
 // (RAC3_FRAME_PROF) the milliseconds the DMA sink took since the last call
 double gs_display_sink_ms();
+// (RAC3_FRAME_PROF, the sink's own thread) the milliseconds the game's thread waited for it since the last call, and how many waits
+double gs_display_drain_ms(int* waits);
 
 // The pipelined frame (src/host/frame_pipe.h): gs_display_frame in two halves. A frame the game drew, taken on the game's thread
 // at its update's end (the replica's primitives, the display's registers, a movie's picture: what the drawing reads), the
@@ -26,13 +33,17 @@ struct DisplayFrame {
     std::vector<gs::Primitive> prims;
     bool fx_external = false;
     gs::Gs::TexStats tex;  // (RAC3_FRAME_PROF)
-    uint32_t fbp = 0;      // the display's (DISPFB's page, its size)
+    uint32_t fbp = 0, fbw = 0;  // the display's (DISPFB's page and width, its size)
     int w = 640, h = 448;
+    double sink_ms = 0;    // (RAC3_FRAME_PROF) the sink's time since the frame before was taken
+    bool ready = false;    // taken (gs_display_wait)
     bool movie = false;    // a movie's picture instead (movie_img)
     gs::TexImage movie_img;
 };
-// On the game's thread: the frame taken into `f` (whose primitives must be empty: gs_display_draw leaves them so).
+// On the game's thread: the frame taken into `f` (whose primitives must be empty: gs_display_draw leaves them so). With the sink
+// on its own thread the replica's part is taken there, after the transfers sent before: gs_display_wait waits for it.
 void gs_display_take(DisplayFrame& f);
+void gs_display_wait(DisplayFrame& f);
 // On the GL's thread: `f` drawn into the window's framebuffer (win_w x win_h), its primitives released.
 void gs_display_draw(DisplayFrame& f, int win_w, int win_h);
 

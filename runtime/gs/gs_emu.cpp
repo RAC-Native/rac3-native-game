@@ -1545,7 +1545,15 @@ void chain_start_async(const Gs::ChainCapture& c) {
     w.cv.notify_all();
 }
 
+namespace {
+void (*g_join_hook)() = nullptr;
+}  // namespace
+
+// orig: (none)
+void set_join_hook(void (*hook)()) { g_join_hook = hook; }
+
 void chain_join() {
+    if (g_join_hook != nullptr) g_join_hook();
     ChainWorker& w = g_chain_worker;
     std::unique_lock<std::mutex> lk(w.m);
     w.cv.wait(lk, [&w] { return !w.busy; });
