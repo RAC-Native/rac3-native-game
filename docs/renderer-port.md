@@ -47,7 +47,7 @@ vertex layout. Each exported asset is checked against the batch MRP's templates 
 - **M0** one regeneration: hook points on the frame, the passes, the moby pass and draw loop, the effects; the callees
   the ports call exposed as entries; `jobs/`, `profiler/`, a Vulkan stub, the GS replica's keep-aside APIs.
 - **M1** the passes' ranges and the poses observed without hand ports; checked against the starts the batch MRP counts.
-- **M2** hand ports with oracle batches: `render_frame`, the moby pass group, `moby_draw_loop`.
+- **M2** hand ports checked against their originals in place: `render_frame`, the moby pass group, `moby_draw_loop`.
 - **M3** the assets: the container and core, textures, shrub and tfrag, ties, mobys.
 - **M4** the world on rac1's renderer (`mrp_world_scene`, `mrp_world_renderer`, `mrp_tfrag_gpu`), lighting stripped.
 - **M5** the mobys (`mrp_scene`, `mrp_moby_renderer`).
@@ -93,10 +93,55 @@ inside its pass's ranges (0 frames differing, 4.34 million starts; the mobys' al
 particles' inside the particles' range; the 17,237 starts while the boot module's code is in memory (the loading screen's
 mobys, frames ~2000..2085) are left out (its code is not level 1's: no hook of it).
 
-For M2: a hand port's declaration must not carry `orig(level1):` (the generator would glue the callers to it: a
-regeneration and a rebuild of the level unit); it is installed at its hook point. Any change to a header of `src/game/`
-changes the fingerprint (a regeneration, cheap when the level's file comes out the same), and one of the four headers above
-also rebuilds the level unit: leave them as they are.
+**M2 (done).** The hand ports, from rac1-native-game's code adapted to RAC3's listing (`// orig:` on each definition, no
+`orig:` on their declarations: no regeneration), installed at their hook points for level 1's code
+(`render_ports_install`, `RAC3_HAND_PORTS=0` the generated originals):
+
+- `render_frame` 0x4010d0 (`src/game/render/render_frame.cpp`): its passes and effects through `dispatch_hook_call` (the
+  frame hooks see them as before), the world passes' second halves through `dispatch_tr`;
+- the moby pass group (`src/game/ovl/moby_pass.cpp`): 0x438120, 0x4009b8 (mode 2), 0x437f80, 0x438040, 0x4380c0,
+  0x4378f0, 0x43e6e8, 0x4379e0, 0x437eb0, 0x43e998; 0x437ef8 / 0x437f50 / 0x437f20 / 0x437c88 stay the generated entries;
+- `moby_draw_loop` 0x43ea78 (`src/game/ovl/moby_draw.cpp`): its 1680 words of hand-written VU0 code kept in their control
+  flow (labels by address), its VU0 operations through `src/game/ovl/vu0_macro.h` (the generated code's `cop2_k`: the
+  same results and flags), with rac1's `g_moby_draw_observer` (rac1's arguments; no effect).
+
+What the ports had to carry that rac1's did not: **the original's registers** (`src/game/lib/orig_regs.h`). Their
+callees are generated helpers that read registers from the exchange, and the hand-written ones keep the caller's
+s-registers, sp and ra in memory (0x43e998 at 0x201d80, 0x4aec50 in the scratchpad, the draw loop on the scratchpad's
+top), in VU0 (0x439e00: vf29..vf31, whole 128-bit registers) or in upper halves (0x4b3368). So a port sets the registers
+its original sets, allocates its original's frame sizes (the same sp for its callees), enters as the generated function
+does (its live-in registers kept, `kLive_*`; a0..t3 their lower halves; the rest zero) and, at each call, takes back
+exactly the registers the generated caller takes back there — regflow's per-call-site liveness, not the callee's exports
+(0x437eb0 takes nothing back from 0x43e998, whose 0x439e00 leaves floats in s0..s2's upper halves; 0x438120 nothing
+from 0x4380c0). The first checks found exactly that: memory the same, VU0 vf22 and the s-registers' upper halves not.
+
+The proof, rac1's oracle run on the game's own frames (`src/host/port_check.h`, `RAC3_PORT_CHECK`): at each call the
+generated original runs on a journal of EE memory, its results are kept and undone (the bytes, the register exchange,
+VU0, the hardware registers, the kernel, SA, the SIF clients, the IOP's reads in flight, the memory card), the port runs
+on the same state, and the two are compared: RAM and the scratchpad, the chain's cursor, VU0's registers / flags /
+memories, the hardware registers, v0 / f0, every register handed back, the transfers to the DMA sink (count and hash).
+`RAC3_PORT_ORIG=<addr>,..` runs a port's inner callees as their originals (how the register bug above was cornered).
+Results, one point checked per run (`RAC3_SINK_THREAD=0`):
+
+| point | frames 2900..4500 (`scratch/pads.txt`) | the tour to frame 20,000 |
+|---|---|---|
+| `render_frame` | 1601 calls, 0 differ (1.0 GB of chain compared) | 12,900 calls, 0 differ |
+| `moby_pass` | 1601 calls, 0 differ | 10,689 calls, 0 differ |
+| `moby_draw_loop` | 1601 calls, 0 differ | 15,887 calls, 0 differ (the mode-2 lists' with them) |
+| `moby_pass_mode2` | not called | 4622 calls, 0 differ (frames of mode 2, the cinematics) |
+
+Plus EE memory and the scratchpad at frames 3500 and 4000 (`RAC3_RAMDUMP`) with the ports on and off: the same bytes at
+4000, at 3500 but for the IOP clock's BCD minutes (0x140b05, 0x1d4be1); the pictures at 3500 and 4000 the same.
+
+The tour's first run found one difference in `render_frame` at frame 3531: a callee waits on the sound driver's disc read
+(the time point 0x13cdf0) and the original's run let the IOP finish it; the check now puts the IOP's reads back too.
+
+For M3 on: a hand port's declaration carries no `orig(level1):` (the generator would glue its callers to it); its header
+needs no regeneration (`tools/codegen/generate_all.py`: the fingerprint covers only the headers with an `orig:` or
+`time point:` line, and not the generators' `.md`). The four entry headers above (`packet.h`, `render_frame.h`,
+`moby_pass.h`, `vecmath.h`) are inputs: changing them regenerates and rebuilds the level unit. The masks a port needs
+(live-in registers, per-call readback) are read from the generated code: they follow regflow, and a regeneration that
+changed them would show in the check.
 
 **M3a (done)** the container, the core, the textures (`docs/formats/level-core.md`). **M3b (done)** the tfrags and the
 shrub classes as rac1's `world.mrpw`, byte for byte (`rac3-worldexport`, run by the setup after the code generation: it

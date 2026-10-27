@@ -78,6 +78,12 @@ the boot ELF's loader, which unpacks the game.
     that divides into 60 Hz sets the swap interval (60 Hz: 1, 120 Hz: 2 ...); any other (75, 144, 165 Hz ...), or
     `RAC3_VSYNC=0`, presents each picture at the next 1/60 s step of a clock. `RAC3_PACE=1` paces a headless run so
     (`RAC3_FRAME_PROF` counts the pictures late).
+  - the renderer's port from rac1-native-game ([`docs/renderer-port.md`](renderer-port.md)): the draw frame's hook points
+    and the passes' ranges (M0, M1); level 1's draw frame 0x4010d0, its moby pass group (0x438120 and its mode-2 form
+    0x4009b8 among them) and the moby draw loop 0x43ea78 ported by hand from rac1's (M2, `src/game/render/`,
+    `src/game/ovl/`), on by default: checked call by call against the generated originals in place (`RAC3_PORT_CHECK`,
+    `src/host/port_check.h`), 0 differences over frames 2900-4500 and the tour to frame 20,000; EE memory and the pictures
+    at frames 3500 / 4000 the same with them on and off.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the
