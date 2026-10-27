@@ -2,6 +2,7 @@
 
 #include <runtime/kernel/disc.h>
 #include <runtime/kernel/ee_callback.h>
+#include <runtime/kernel/ee_hw.h>
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/sif/sif_rpc.h>
 
@@ -39,6 +40,8 @@ struct KernelState {
     std::map<uint32_t, uint32_t> sif_regs;
     uint32_t pending_intc = 0, pending_dmac = 0;  // the interrupts raised, not delivered yet (a bit per cause / channel)
     bool delivering = false;
+    bool osd_set = false;  // SetOsdConfigParam's word, once the game has set it (before: the host's, kernel_set_osd)
+    uint32_t osd_param = 0;
 };
 
 namespace {
@@ -263,10 +266,19 @@ int32_t kernel_syscall(int32_t n, uint32_t a0, uint32_t a1, uint32_t a2, uint32_
             return static_cast<int32_t>(a0);
         }
         return -1;
+    // (The BIOS's handlers below: the kernel in a PCSX2 save state of the game, its syscall table at 0x80014e80.)
+    case 74:  // SetOsdConfigParam(config): the word kept whole (the BIOS's 0x8000d558, field by field: all 32 bits); v0 its
+        // upper half. libkernel's 0x124c50 sets the version field, reads it back and restores the word: kept, the kernel is
+        // no old one, and 0x124cb8 installs no OSD patch (before: read back 0, the patch's syscalls made, doing nothing)
+        g_k.osd_param = ee_read<uint32_t>(a0);
+        g_k.osd_set = true;
+        return static_cast<int32_t>(g_k.osd_param >> 16);
     case 75: {  // GetOsdConfigParam(config): spdif:1, screen type:2, video output:1, japanese:1, ps1drv:8, version:3, language:5
-        const uint32_t v = (static_cast<uint32_t>(g_osd_screen & 3) << 1) | (static_cast<uint32_t>(g_osd_language & 0x1f) << 16);
+        // (the word SetOsdConfigParam kept, else the host's; v0 its upper half, as the BIOS's 0x8000d4a8: no caller reads it)
+        const uint32_t v = g_k.osd_set ? g_k.osd_param
+                                       : (static_cast<uint32_t>(g_osd_screen & 3) << 1) | (static_cast<uint32_t>(g_osd_language & 0x1f) << 16);
         ee_write<uint32_t>(a0, v);
-        return 0;
+        return static_cast<int32_t>(v >> 16);
     }
     case 100:
         kernel_flush_cache(static_cast<int32_t>(a0));
@@ -297,6 +309,24 @@ int32_t kernel_syscall(int32_t n, uint32_t a0, uint32_t a1, uint32_t a2, uint32_
     case 118: case -118:  // SifDmaStat: complete
         return -1;
     case 120: case -120:  // SifSetDChain: the EE's SIF0 receive channel set up; the host's IOP answers through host code
+        return 0;
+    case 107:  // SifStopDma: the BIOS's (0x80006380) stops SIF0 (D5_CHCR = 0, D5_QWC = 0) and returns D5_QWC read back
+        // (sceSifRebootIop 0x124138 calls it before the reboot; the host's SIF0 transfers are complete at once)
+        hw_write32(0x1000c000u, 0);
+        hw_write32(0x1000c020u, 0);
+        return static_cast<int32_t>(hw_read32(0x1000c020u));
+    // 90, 91, 116: the SCE libkernel's kernel patches at its start (0x124488 the TLB calls 0x54..0x59, 0x124fb8 the alarms
+    // 0xfc..0xff, 0x124cb8 the OSD config calls when 0x124c50 finds an old kernel): SetSyscall(0x5a, a user copy routine),
+    // syscall 90 to copy the patch's code into the kernel's memory, SetSyscall(0x5b, the patch), syscall 91 (the patch's
+    // entry lookup) for each call's handler, SetSyscall for each. 90 and 91 are then the game's own code, not the BIOS's; the
+    // host's kernel has no handler table nor kernel code to patch (the patched calls are host code), so they do nothing and
+    // return 0. 91's results go to SetSyscall, and one (91 of 3) to 0x13e020, read only by the LoadExecPS2 / ExecPS2
+    // wrappers 0x124db8 / 0x124ed8 (leaving the game for another ELF, which the host does not do).
+    case 90: case 91: case 116:
+        return 0;
+    case 124:  // Deci2Call (the debugger's DECI2, libkernel's tty 0x1204c0 / kputs 0x120010): no handler in the retail BIOS
+        // (its table entry the undefined syscall's, 0x80001564: kprintf "# Syscall: undefined (%d)", whose vprintf
+        // returns its loop's last byte, the format's NUL): v0 0. The tty takes 0 (not negative) as its socket.
         return 0;
     case 127:  // GetMemorySize
         return 0x02000000;
