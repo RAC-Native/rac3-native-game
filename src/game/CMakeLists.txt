@@ -13,6 +13,10 @@ add_library(rac3_game STATIC
     lib/libmovie.cpp
     lib/wad.cpp
     vu/vu_programs.cpp
+    # level 1's renderer code ported by hand (docs/renderer-port.md, M2), installed at its hook points
+    render/render_frame.cpp
+    ovl/moby_pass.cpp
+    ovl/moby_draw.cpp
 )
 target_include_directories(rac3_game PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(rac3_game PUBLIC rac3_runtime)

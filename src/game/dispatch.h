@@ -29,6 +29,9 @@ using TrFn = eer::TrRet (*)(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, 
 // tools/codegen/regflow.py); an indirect call gives the caller its own values back for the others, as the EE's one
 // register file has them after a callee that leaves them alone.
 void dispatch_register_tr(uint32_t addr, TrFn fn, int overlay = kAnyOverlay, uint32_t xmask = 0);
+// The registers the function registered under `addr` (in the overlay in memory) hands back through the exchange (its
+// `xmask`; 0 when none is registered): the host's check of a hand port compares those (src/host/port_check.h).
+uint32_t dispatch_xmask(uint32_t addr);
 // The overlay in EE memory now (0 the boot module, N level N): its functions are the ones an address calls.
 void dispatch_set_overlay(int overlay);
 int dispatch_overlay();
