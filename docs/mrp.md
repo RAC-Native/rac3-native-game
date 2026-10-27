@@ -146,11 +146,15 @@ The same for every part, at 0 differences before a part is on by default:
   the bloom's half-size target, sampled past what the frame draws into it, showed a different garbage band each time - the
   whole frames' alpha and colour differences of about one frame in 400 in the bloom's targets - and one run in a few showed it
   across the frame's bottom. `gs_draw.cpp` `clear_whole` clears a new target, and a new depth buffer, whole.)
-- **The pictures.** Frames 2300 / 2500 / 2800 with every part on, against every part off: the same files.
+- **The pictures.** Frames 2300 / 2500 / 2800 with every part on, against every part off: the same files (with real-speed movies those frames have no 3D: 3500 / 4000 too).
 - `RAC3_WORLD_MRP_CHECK=1` (M0): rac1-native-game's CPU references of tfrag A / B and shrub A / B (`world_mrp.h`) against
   the programs' kicks at every start; `RAC3_MRP_MOBY=2` (M1) the skinning's reference against the game's.
 
 Level 1 to frame 2800 (`scratch/pads2.txt`):
+
+(These frame numbers predate the movies running at their real speed: level 1's gameplay now starts at about frame 2900,
+and a run to 2800 draws no 3D at all. The checks are run to frame 4000 with `scratch/pads.txt`; the figures below are the
+old run's.)
 
 | Part | Draw check (2) | GPU check (3) | Dual (4) |
 |---|---|---|---|

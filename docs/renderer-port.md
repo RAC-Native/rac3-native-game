@@ -54,6 +54,50 @@ vertex layout. Each exported asset is checked against the batch MRP's templates 
 - **M6** effects, set 8, the sky; the shared depth; the replica's skips.
 - **M7** drop shadows, the EE work skip, then LOD, widescreen, the lighting.
 
+## Progress
+
+**M0 (done).** One regeneration (and a second one for four entries put back as helpers, below):
+
+- **Hook points** (`tools/codegen/gen/hooks.txt`, 23): the draw frame 0x4010d0 (called by the modes' draws 0x4017f8 /
+  0x401820 / 0x401848 / 0x401878 / 0x4018d8, all with a0 0 and the pass mask stored in 0x1df9c4 first, and by 0x3ef910,
+  0x4ab708, 0x4ac3f0, 0x4bcce0, 0x4c6c60), sky, tfrag, tie, shrub, the moby pass 0x438120 and its mode-2 form 0x4009b8
+  (0x1d6694 == 2), the draw loop 0x43ea78, the moby shadows 0x437b48, the drop shadows 0x4a0830, particles, decals, lens
+  flare, screen effects, set 8's setup 0x4051b8, **five** draw lists (0x4024e8 / 0x4025b0 / 0x402628 and also 0x4026f0:
+  0x1e8700, count 0x1dfa0c, after the particles, and 0x4027b8: 0x1dfa18, count 0x1dfa38, before the screen effects), the
+  GUI's draw 0x433370, the camera update 0x3f3660 (the free camera, later). The generator refuses a hook point that is an
+  entry; `dispatch_hook_call` (src/game/dispatch.h) is how a hand port calls one, `dispatch_hook_of` chains them.
+- **Entries** (41, `src/game/render/packet.h`, `render_frame.h`, `src/game/ovl/moby_pass.h`, `src/game/math/vecmath.h`):
+  every callee of 0x4010d0, of the moby pass group and of 0x43ea78 that is not a hook point (0x43ea78 calls none), their
+  signatures read from their live-in registers and their callers' use of v0 (`packet_ad` 0x4c1fe8 takes a 64-bit value).
+  The group calls four more than the table above names: 0x437ef8 / 0x437f50 / 0x437f20 (rac1's spr_moby_fill / load /
+  save) and 0x437c88 (the end's last call). Four hand-written routines stay helpers, called through `dispatch_tr`: they
+  save the caller's s-registers outside their stack frame (0x4aec50 and 0x4a3d80, the tfrag / shrub lighting, in the
+  scratchpad 0x70000800 / 0x70003fe0; 0x439e00, the joints' pose, in VU0's vf29..vf31; 0x4b3368, the ties' lighting, in
+  the registers' upper halves): as entries the first two left zeros in the scratchpad (the first regeneration's dumps).
+- `src/jobs` (rac1's job pool, `RAC3_JOBS`), the profiler's job workers' row, `runtime/vk/vk_context.h`
+  (`vk::is_active()` false). The profiler was ported with the debug menu. The GS replica's chain APIs (substitutes, skip
+  ranges, fx ranges) are there from rac1, not wired yet.
+- Checked: EE memory and the scratchpad at frames 2300 / 2500 / 2800 / 3500 / 4000 (`scratch/pads.txt`; before ~2900 there
+  is no 3D) of the build before M0, of M0's without the hooks and of M0's with every hook installed
+  (`RAC3_FRAME_HOOKS=1`): the same bytes (but for the IOP clock's BCD minutes and hours), the same pictures. The MRP's
+  checks (`docs/mrp.md`: the world references, the skinning, shrub / moby / tie / tfrag modes 2..5) to frame 4000: the
+  same reports as before M0. Hook calls to 4000: 1461 draw frames, each pass once a frame, 47,657 poses; 0x4009b8, 0x4051b8,
+  0x4025b0 and 0x402628 are not called on that route.
+
+**M1 (done).** `src/mrp/frame_hooks.h`: each hook notes its range of the frame's chain (the cursor 0x1e10e8 around the
+call; rac1's numbers for tfrag / tie / shrub / sky, `g_pass_observer` for the scene), the poses at 0x3f6ff0 (record and
+work, `g_moby_pose_observer`, chained in front of the MRP's skinning), `g_after_camera`. `RAC3_FRAME_HOOKS_CHECK=1` places
+each VU1 start in the chain (the DMA tag its MSCAL came with, `hw_dma_sources`, at the chain's own level) and so in the
+innermost noted range. Frames 2000..4500: every start of tfrag A / B, tie A / B, shrub A / B and the mobys' program is
+inside its pass's ranges (0 frames differing, 4.34 million starts; the mobys' all inside the draw loop's ranges), the
+particles' inside the particles' range; the 17,237 starts while the boot module's code is in memory (the loading screen's
+mobys, frames ~2000..2085) are left out (its code is not level 1's: no hook of it).
+
+For M2: a hand port's declaration must not carry `orig(level1):` (the generator would glue the callers to it: a
+regeneration and a rebuild of the level unit); it is installed at its hook point. Any change to a header of `src/game/`
+changes the fingerprint (a regeneration, cheap when the level's file comes out the same), and one of the four headers above
+also rebuilds the level unit: leave them as they are.
+
 Risks: each change to `hooks.txt` or a glued header rebuilds the 43 MB level unit (batch them); the low pairs of the map
 on central functions; RAC3's rewritten parts (ties, drop shadows, the GUI HUD); the depth the lens flare and the pause
 menu read back; the sink thread (skips and captures fixed before the frame's kick); level overlays' data moving per level.
