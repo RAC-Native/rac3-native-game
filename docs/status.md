@@ -85,7 +85,10 @@ the boot ELF's loader, which unpacks the game.
   memory card (`src/game/lib/libmc.h`, a virtual card, in memory unless `RAC3_MEMCARD_DIR` names a folder), the pad
   (`src/game/lib/libpad.h`, [`docs/reversing/pad.md`](reversing/pad.md): the keyboard and the first gamepad through
   the bindings in `~/.config/rac3-native/controls.txt`, rac1-native-game's).
-- The debug menu (`--debug-tools`, F1 / R3) has its Game and Engine tabs.
+- The debug menu (`--debug-tools`, F1 / R3), rac1-native-game's carried over ([Settings: debug tools](settings.md#debug-tools),
+  `src/_devtools/README.md`): Game, Player, Items, Mobys, Camera, Rendering, Audio, Levels, Engine and Profiler, on RAC3's
+  addresses (each checked in a run) and the game's own functions (give_item, moby_retire, the level exit); the host profiler
+  (`src/profiler/`). rac1's Lights, Sun, Textures, Unlocks, hoverboard and free camera wait for their RAC3 counterparts.
 - Reverse engineering notes: [`docs/reversing/`](reversing/) (the loader, the memory map, the boot to the
   main loop, the level table, the languages).
 

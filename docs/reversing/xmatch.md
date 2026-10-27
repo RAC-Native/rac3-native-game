@@ -163,11 +163,16 @@ field.
 | bolts, max health | 0x15ed98 / 0x15eda0 | 0x142660 / 0x142668 | 5 / 7, 1 / 2 |
 | items owned, ammo | 0x13d4c0 / 0x13d428 | 0x142ca0 / 0x1427f0 | 3 / 5, 3 / 6 |
 | item rows | 0x179ac0 | 0x2c5640 | 5 / 7 |
-| language | 0x15ed88 | 0x1d7be0 | 1 / 1 |
+| language | 0x15ed88 | 0x1d7be0 (**wrong**: the language is the byte 0x143a07, languages.md) | 1 / 1 |
 
 Not found: the checkpoint 0x13e090, the volumes 0x15edec / 0x15edf0 and the sound mixer 0x13e598..0x13e5c0 (no
 matched function uses them); the control block 0x16c058 maps onto the player (a wrong alignment: ignore). Also seen:
 rac1's 0x15ed80 -> 0x143950 (RAC3's PAL flag), the autosave clock 0x15ee24 -> 0x1d5528.
+
+The debug menu (`src/_devtools/README.md`, "The addresses, checked") checked the others in runs, and the player block's
+fields it uses through the hero's diffs: health P + 0x22a8 -> P + 0x2850 (0x1a7430), the hero moby P + 0x2080 -> P + 0x25c0,
+the sub-state P + 0x208c -> P + 0x25cc, the velocities P + 0xe0 / + 0x100 -> P + 0xf0 / + 0x110; an item row is 0xf0 bytes
+(rac1's 0x4c). rac1's `moby_retire` 0x24eb68, unmatched here, is RAC3's 0x436220 (found by its shape).
 
 ## Limits
 

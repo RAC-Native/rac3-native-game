@@ -12,7 +12,8 @@ src/
   platform/        the operating system's calls (Linux, Windows) behind one small interface
   host/            main, the frame loop, window and input, audio output
   setup/           the setup's programs: rac3-unpack (the game's executable unpacked by the ported loader)
-  _devtools/       the debug menu (openly invented, never part of the port)   (later)
+  profiler/        the host's frame profiler (openly invented tooling: the debug menu's Profiler tab, RAC3_PROFILER_*)
+  _devtools/       the debug menu (openly invented, never part of the port)
 runtime/           the PS2 hardware layer, no game logic
   ee/              EE: the coroutine, timer 1, float rounding, the R5900 interpreter
   vu/              VU0 and VU1, the VIF, the VU interpreter

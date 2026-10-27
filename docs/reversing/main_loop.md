@@ -237,7 +237,9 @@ indexed by the item (0..0x9b):
 | 0x1a5e08 (0x1a4be0 + 0x1228) | the item in Ratchet's hand | 0x474d90; the level entry equips 9 (the wrench) when it is not a weapon |
 
 The table's entry: +0 1 for a weapon, +1 its version (0..7: a weapon is eight entries, 0x27..0x2e, 0x2f..0x36, ...),
-+2 a number its versions share, +0x38 its name's text id, +0x84 its ammo price, +0x8a / +0x8e its ammo.
++2 a number its versions share, +4 its name's text id (in the level's text bank `*(0x1dfd40)`: 0x27 -> 0xaa0 "Shock Blaster",
+0x2f -> "N60 Storm"; read by the debug menu's Items tab), +0x38 another id (not in the level's bank), +0x84 its ammo price,
++0x8a / +0x8e its ammo.
 
 `give_item` 0x416b38(item): when not owned, marks it owned, calls 0x4344a0, gives its ammo, 0x416bf8, then
 0x416a10 (the quick select). Its callers: 0x4200a8, the starting kit, run by 0x41fe18 at every level start
