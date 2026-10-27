@@ -130,6 +130,10 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
             g_cap = std::make_shared<Capture>();
             g_cap->serial = ++g_serial;
             g_cap->level = static_cast<int>(ee_read<uint32_t>(kLevelId));
+            if (g_cap->level == 1) {  // (level 1's class pointer tables: docs/formats/level-core.md)
+                for (uint32_t k = 0; k < 78; ++k) g_cap->tie_class_ee.push_back(ee_read<uint32_t>(0x23c580 + 4 * k));
+                for (uint32_t k = 0; k < 22; ++k) g_cap->shrub_class_ee.push_back(ee_read<uint32_t>(0x2384f0 + 4 * k));
+            }
         }
         bool first = false;
         if (hit->range < 0) {
@@ -143,6 +147,12 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
             first = true;
         }
         CaptureRange& cr = g_cap->ranges[static_cast<size_t>(hit->range)];
+        {  // (a REF at the chain's own level: its data's EE address)
+            const uint64_t t = static_cast<uint64_t>(ee_read<uint32_t>(tag)) | static_cast<uint64_t>(ee_read<uint32_t>(tag + 4)) << 32;
+            const uint32_t id = static_cast<uint32_t>(t >> 28) & 7, qwc = static_cast<uint32_t>(t & 0xffff);
+            const bool ref = (id == 3 || id == 4) && 16u + 16u * qwc == o1 - o0;
+            cr.src.emplace_back(static_cast<uint32_t>(cr.bytes.size()), ref ? static_cast<uint32_t>(t >> 32) & 0x01fffff0u : 0u);
+        }
         cr.bytes.insert(cr.bytes.end(), bytes + o0, bytes + o1);
         if (!first && !spans.empty() && spans.back().end == o0) spans.back().end = o1;
         else spans.push_back(gs::Gs::DrySpan{o0, o1, first ? cr.mark : 0u});
@@ -196,6 +206,7 @@ struct WorldAssets {
     // the GPU templates, made at their first draw (by the asset record they are of)
     std::unordered_map<const void*, std::unique_ptr<GpuTpl>> tpl;
     std::unordered_map<const ShrubPacket*, std::vector<uint8_t>> shrub_wr;  // the qwords each shrub packet's VIF list writes
+    std::unordered_map<const ShrubPacket*, int> shrub_class_of;              // its class's position in the core's table
 };
 
 const TfragLevel& world_assets_tfrag(const WorldAssets* a) { return a->tl; }
@@ -251,6 +262,7 @@ const WorldAssets* world_assets_for(int level) {
             if (!p.image.empty()) {
                 A.shrub_idx.insert({shrub_key(p.image.data(), p.image.size()), &p});
                 A.shrub_wr[&p] = shrub_written(p);
+                A.shrub_class_of[&p] = static_cast<int>(c.index);
             }
     for (const TieClass& c : A.w.ties)
         for (const TiePacket& p : c.packets)
@@ -357,7 +369,7 @@ std::unique_ptr<GpuTpl> make_shrub_tpl(const ShrubPacket& p, const ShrubClass& c
                 const uint8_t r = c.texture_remap[static_cast<size_t>(p.textures[k].local_texture)];
                 tex = r == 0xff ? -1 : r;
             }
-            t->slot_tex.push_back(tex);
+            t->slot_tex.push_back(tex == 0xff ? -1 : tex);
         }
     (void)w;
     PlanBuild pb(*t);
@@ -436,7 +448,7 @@ std::unique_ptr<GpuTpl> make_tie_tpl(const TieDraw& d, const TieClass& c, const 
             const int32_t lt = c.textures[static_cast<size_t>(ci)].local_texture;
             if (tex < 0 && lt >= 0 && lt < 16) tex = c.texture_remap[static_cast<size_t>(lt)] == 0xff ? -1 : c.texture_remap[static_cast<size_t>(lt)];
         }
-        t->prim_tex.push_back(tex);
+        t->prim_tex.push_back(tex == 0xff ? -1 : tex);
     }
     PlanBuild pb(*t);
     uint32_t slot = 0;
@@ -464,6 +476,7 @@ struct Walker {
     int level = -1;
     std::map<uint32_t, const ShrubPacket*> shrub_at;  // the packet the last shrub set-up start found at a buffer base
     std::unordered_map<uint64_t, int32_t> tie_tex;     // the tie A draws' TEX0s (TBP .. TH) -> their level textures
+    std::array<uint32_t, 0x400> unpack_src{};          // per VU1 qword the EE address its last UNPACK read (0: not known), as rac1's walker
     struct Seen {  // the micro memories the programs were identified in (the passes upload theirs each frame)
         std::vector<uint64_t> micro;
         vu1::ProgramFn fn;
@@ -692,6 +705,19 @@ struct Build {
         if (W.prog != Program::None) ++f.programs_run[static_cast<int>(W.prog)];
     }
 
+    // the class (its position in the core's table) whose data holds EE address `a`, by the capture's pointer table; -1 not known
+    static int class_at(const std::vector<uint32_t>& tbl, uint32_t a) {
+        int best = -1;
+        uint32_t lo = 0;
+        for (size_t k = 0; k < tbl.size(); ++k)
+            if (tbl[k] != 0 && tbl[k] <= a && tbl[k] >= lo) {
+                lo = tbl[k];
+                best = static_cast<int>(k);
+            }
+        return best;
+    }
+    const Capture* cap = nullptr;
+
     // ---- tfrag A ----
     bool find_tfrag(const uint8_t* mem, uint32_t base, int lod, int& cls) const {
         uint8_t q5[80];
@@ -821,8 +847,9 @@ struct Build {
         uint8_t img[16 * 8];
         for (uint32_t q = 0; q < 8; ++q) std::memcpy(img + 16 * q, mem + (((base + q) & 0x3ff) << 4), 16);
         const ShrubPacket* hit = nullptr;
+        const int want = cap != nullptr ? class_at(cap->shrub_class_ee, W.unpack_src[base]) : -1;
         auto [a, b] = A->shrub_idx.equal_range(shrub_key(img, sizeof img));
-        for (auto it = a; it != b && hit == nullptr; ++it) {
+        for (auto it = a; it != b && (hit == nullptr || (want >= 0 && A->shrub_class_of.at(hit) != want)); ++it) {
             const ShrubPacket& p = *it->second;
             const std::vector<uint8_t>& wr = A->shrub_wr.at(&p);
             const uint32_t tex = 1 + static_cast<uint32_t>(p.header[1]);
@@ -832,7 +859,7 @@ struct Build {
                 if (q >= tex && q < tex + 4 * p.textures.size()) continue;  // (the texture prims' A+D: the load and the frame rewrite them)
                 same = std::memcmp(p.image.data() + 16 * q, mem + (((base + q) & 0x3ff) << 4), 16) == 0;
             }
-            if (same) hit = &p;
+            if (same && (hit == nullptr || want < 0 || A->shrub_class_of.at(&p) == want)) hit = &p;
         }
         W.shrub_at[base] = hit;
         (void)start;
@@ -980,10 +1007,19 @@ struct Build {
         const TieDraw* hit = nullptr;
         bool dyn = false;
         auto [a, b] = A->tie_idx.equal_range(tie_key(regs, L.l0, l4, 4));
-        for (auto it = a; it != b && hit == nullptr; ++it) {
+        // (the same draw in two classes, their textures apart: the class whose data the list's UNPACK read)
+        const int want = cap != nullptr ? class_at(cap->tie_class_ee, W.unpack_src[L.l0 & 0x3ff]) : -1;
+        for (auto it = a; it != b; ++it) {
             const TieDraw& d = *it->second;
             if (d.regs != regs || d.list.size() < 64) continue;
-            if (tie_matches(d, m, L, dyn)) hit = &d;
+            bool dy = false;
+            if (!tie_matches(d, m, L, dy)) continue;
+            const bool right = want < 0 || static_cast<int>(A->tie_of.at(&d).first->index) == want;
+            if (hit == nullptr || right) {
+                hit = &d;
+                dyn = dy;
+            }
+            if (right) break;
         }
         if (hit == nullptr) return false;
         const auto& [cls, pk] = A->tie_of.at(hit);
@@ -1214,10 +1250,33 @@ struct Build {
             gs.table = 1;
             // (the packet's prims the chain sent, VU1 1 + 5 k: their TEX0s as the walker's tie A draws found them, this frame or before;
             // a texture's TEX0 is where the game placed it, the same for every draw of its class meanwhile)
+            // first by the packet itself: the class whose data the vertices' UNPACK (VU1 48) read, the packet there (the class's LOD
+            // table + the packet's entry), its prims' textures
+            const TiePacket* pk = nullptr;
+            const TieClass* tc = nullptr;
+            const int ci = cap != nullptr ? class_at(cap->tie_class_ee, W.unpack_src[48]) : -1;
+            if (ci >= 0)
+                for (const TieClass& c : A->w.ties)
+                    if (static_cast<int>(c.index) == ci && c.header.size() >= 12) {
+                        tc = &c;
+                        const uint32_t off = W.unpack_src[48] - cap->tie_class_ee[static_cast<size_t>(ci)];
+                        for (const TiePacket& p2 : c.packets) {
+                            const uint32_t base = r32(c.header.data() + 4 * (p2.lod % 3)) + r32(p2.entry.data()) + 16u * p2.entry[8];
+                            if (off == base) pk = &p2;
+                        }
+                    }
             for (uint32_t k = 0; k < 16; ++k)
                 for (uint32_t j = 0; j < 5; ++j) {
                     const Q4 q = q4(m, 1 + 5 * k + j);
                     if ((q[2] & 0xff) != 0x06) continue;
+                    if (pk != nullptr && k < pk->prims.size()) {
+                        const int32_t pi2 = pk->prims[k];
+                        int32_t tex = -1;
+                        if (pi2 >= 0 && static_cast<size_t>(pi2) < tc->textures.size()) tex = tc->textures[static_cast<size_t>(pi2)].texture;
+                        if (tex == 0xff) tex = -1;
+                        gs.tex_of.emplace_back(ad_data(q), tex);
+                        continue;
+                    }
                     const auto it = W.tie_tex.find(ad_data(q) & 0x3fffffffffull);
                     if (it != W.tie_tex.end()) gs.tex_of.emplace_back(ad_data(q), it->second);
                 }
@@ -1306,6 +1365,7 @@ struct Build {
         const uint8_t* p = cr.bytes.data();
         const uint32_t n = static_cast<uint32_t>(cr.bytes.size());
         GsSide direct(f);  // (the DIRECT packets: their register writes; their vertices the replica's)
+        size_t sp = 0;     // (the piece the code is in: cr.src)
         for (uint32_t i = 0; i + 4 <= n;) {
             const uint32_t code = r32(p + i);
             i += 4;
@@ -1329,6 +1389,12 @@ struct Build {
                 on_start(vu.next_pc);
             } else {
                 if (cmd == 0x4a) W.micro_dirty = true;
+                if (cmd >= 0x60) {  // (the EE address the data came from, per destination qword: the class data's)
+                    while (sp + 1 < cr.src.size() && cr.src[sp + 1].first <= i) ++sp;
+                    const auto& [po, pa] = sp < cr.src.size() ? cr.src[sp] : std::pair<uint32_t, uint32_t>{0, 0};
+                    const uint32_t d = ((imm & 0x3ff) + ((imm & 0x8000) != 0 ? vu.tops : 0)) & 0x3ff;
+                    W.unpack_src[d] = pa != 0 && i >= po + 16 ? pa + (i - po - 16) : 0;
+                }
                 vu1::vif1_command(vu, code, p + i, nullptr);
             }
             i += nb;
@@ -1370,6 +1436,7 @@ void build(WorldFrame& wf) {
     }
     Build b(f, *g_walker);
     b.A = A;
+    b.cap = wf.cap.get();
     for (const CaptureRange& cr : wf.cap->ranges) {
         ScenePass sp;
         sp.pass = cr.pass;

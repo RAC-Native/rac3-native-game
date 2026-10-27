@@ -50,6 +50,8 @@ struct CaptureRange {
     uint32_t first = 0, end = 0;  // the range's tags [first, end)
     uint32_t mark = 0;          // the WorldMark's id of its place in the replica's primitives
     std::vector<uint8_t> bytes;
+    // per piece of it: its first byte in `bytes`, and the EE address its data (from its 17th byte) was read from (a REF's; 0: not known)
+    std::vector<std::pair<uint32_t, uint32_t>> src;
 };
 struct CheckDraw {
     Program prog = Program::None;
@@ -62,6 +64,10 @@ struct Capture {
     uint64_t serial = 0;  // the capture's number (its marks: serial << 2 | pass, see mark_of)
     std::vector<CaptureRange> ranges;
     int level = -1;
+    // the level's tie / shrub class data in EE memory as the class pointer tables give them (level 1's tables,
+    // docs/formats/level-core.md: in the core's index order), each class's first address; for the draws the asset has twice (the
+    // same packet in two classes, their textures apart)
+    std::vector<uint32_t> tie_class_ee, shrub_class_ee;
     std::vector<CheckDraw> real;  // (RAC3_MRPW_SCENE_CHECK) the real passes' draw starts in the ranges, with their kicks
 };
 uint32_t mark_of(uint64_t serial, int pass);

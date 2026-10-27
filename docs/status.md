@@ -83,7 +83,11 @@ the boot ELF's loader, which unpacks the game.
     0x4009b8 among them) and the moby draw loop 0x43ea78 ported by hand from rac1's (M2, `src/game/render/`,
     `src/game/ovl/`), on by default: checked call by call against the generated originals in place (`RAC3_PORT_CHECK`,
     `src/host/port_check.h`), 0 differences over frames 2900-4500 and the tour to frame 20,000; EE memory and the pictures
-    at frames 3500 / 4000 the same with them on and off.
+    at frames 3500 / 4000 the same with them on and off. M4: rac1's world renderer (`src/render/`, [`docs/rendering.md`](rendering.md);
+    `RAC3_RENDERER=mrp1` or the debug menu's Rendering tab, the batch MRP the default): tfrag, tie and shrub drawn from the setup's
+    assets with the scene a private VU1 decodes from the world passes' chain, inside the GS replica's order; its scene checked
+    against the real programs' kicks (6 million draw starts of the tour, 13 tfrag B starts differing by an ADC bit) and its terrain's
+    compute program against the CPU reference (29 million vertices, 0 differing).
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the

@@ -741,12 +741,8 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             const uint32_t mxl = std::min(fld(st.tex1, 2, 3), 3u);
             const bool mipmapped = mxl != 0 && fld(st.prim, 8, 1) == 0 && fld(st.tex1, 6, 3) >= 2;
             mip_n = mipmapped ? static_cast<int>(std::min(mxl, r->mips - 1)) : 0;
-            static const int dbg_mip = std::getenv("RAC3_MRPW_MIPDBG") != nullptr ? std::atoi(std::getenv("RAC3_MRPW_MIPDBG")) : -1;
-            if (dbg_mip >= 0) mip_n = std::min(mip_n, dbg_mip);
         }
     }
-    const int ctx = static_cast<int>(fld(st.prim, 9, 1));
-    (void)ctx;
     const float offx = static_cast<float>(fld(st.xyoffset, 0, 16)), offy = static_cast<float>(fld(st.xyoffset, 32, 16));
     const bool fog_on = g_mrp_world_fog == 2 ? hs.fog : g_mrp_world_fog != 0;
     const int fge = fog_on && fld(st.prim, 5, 1) != 0 ? 1 : 0;
@@ -916,7 +912,8 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
 
 namespace {
 struct TexCheck {
-    uint64_t prims = 0, tex0s = 0, same = 0, differ = 0, stale = 0, unknown = 0, by_prog[6] = {}, same_tbp0 = 0, differ_tbp0 = 0, lv_checked[3] = {}, lv_same[3] = {};
+    uint64_t prims = 0, tex0s = 0, same = 0, differ = 0, stale = 0, unknown = 0, by_prog[6] = {}, same_tbp0 = 0, differ_tbp0 = 0, lv_checked[3] = {}, lv_same[3] = {}, palette_only = 0;
+    std::map<int, std::map<int, uint64_t>> pairs;  // (outside block 0) the named level texture -> the replica's picture's (-1 none)
     std::map<uint64_t, std::vector<uint32_t>> asset_img;  // (table << 32 | index) -> its level 0 as RGBA
 } g_tc;
 const std::vector<uint32_t>& asset_rgba(int table, int idx) {
@@ -989,7 +986,9 @@ void mrp_world_texcheck(const std::vector<gs::Primitive>& prims, const std::shar
             }
             const std::vector<uint32_t>& a = asset_rgba(m->first, m->second);
             const bool tbp0 = fld(p.st.tex0, 0, 14) == 0;
+            const int named = m->first * 1000 + m->second;
             if (a == p.tex->px) {
+                if (!tbp0) ++g_tc.pairs[named][named];
                 ++g_tc.same;
                 if (tbp0) ++g_tc.same_tbp0;
                 continue;
@@ -1001,6 +1000,17 @@ void mrp_world_texcheck(const std::vector<gs::Primitive>& prims, const std::shar
                 for (size_t q = 0; q < g_level.tex[tb].size() && other_t < 0; ++q)
                     if (asset_rgba(tb, static_cast<int>(q)) == p.tex->px) other_t = tb, other_i = static_cast<int>(q);
             if (other_t >= 0) ++g_tc.stale;
+            {  // (the same texels under another palette: per index one colour)
+                const formats::Texture& at = g_level.tex[m->first][static_cast<size_t>(m->second)];
+                bool fn = !at.mips.empty() && at.mips[0].size() == p.tex->px.size();
+                std::map<uint8_t, uint32_t> col;
+                for (size_t q = 0; fn && q < p.tex->px.size(); ++q) {
+                    const auto [it2, fresh] = col.insert({at.mips[0][q], p.tex->px[q]});
+                    if (!fresh && it2->second != p.tex->px[q]) fn = false;
+                }
+                if (fn) ++g_tc.palette_only;
+            }
+            if (!tbp0) ++g_tc.pairs[named][other_t >= 0 ? other_t * 1000 + other_i : -1];
             g_tc.by_prog[static_cast<int>(real[i].prog)]++;
             {  // (its levels 1.. against the asset's)
                 const formats::Texture& at = g_level.tex[m->first][static_cast<size_t>(m->second)];
@@ -1035,17 +1045,29 @@ bool mrp_world_install() {
 
 void mrp_world_report() {
     scene_report();
-    if (g_tc.prims != 0)
+    if (g_tc.prims != 0) {
         std::fprintf(stderr, "[mrpw texcheck] %llu world triangles textured: %llu (draw, TEX0, picture), the level texture the scene names: %llu the same, %llu "
                              "not (%llu of them another level texture's picture; tfrag A %llu, tie A %llu, tie B %llu, shrub A %llu), %llu with no level texture named\n",
                      static_cast<unsigned long long>(g_tc.prims), static_cast<unsigned long long>(g_tc.tex0s), static_cast<unsigned long long>(g_tc.same),
                      static_cast<unsigned long long>(g_tc.differ), static_cast<unsigned long long>(g_tc.stale), static_cast<unsigned long long>(g_tc.by_prog[0]),
                      static_cast<unsigned long long>(g_tc.by_prog[2]), static_cast<unsigned long long>(g_tc.by_prog[3]), static_cast<unsigned long long>(g_tc.by_prog[4]),
                      static_cast<unsigned long long>(g_tc.unknown));
+        for (const auto& [named, act] : g_tc.pairs) {
+            uint64_t tot = 0, own = 0;
+            for (const auto& [x, n] : act) tot += n, own += x == named ? n : 0;
+            if (own == tot) continue;
+            std::fprintf(stderr, "[mrpw texcheck] named %d/%d: %llu of %llu the replica's picture too; else", named / 1000, named % 1000, static_cast<unsigned long long>(own),
+                         static_cast<unsigned long long>(tot));
+            for (const auto& [x, n] : act)
+                if (x != named) std::fprintf(stderr, " %d/%d x%llu", x < 0 ? -1 : x / 1000, x < 0 ? -1 : x % 1000, static_cast<unsigned long long>(n));
+            std::fprintf(stderr, "\n");
+        }
+        std::fprintf(stderr, "[mrpw texcheck] not the same: %llu of them the level texture's texels under another palette\n", static_cast<unsigned long long>(g_tc.palette_only));
         std::fprintf(stderr, "[mrpw texcheck] of them at TBP 0: %llu the same, %llu not; of those not, their levels 1 / 2 / 3 the asset's: %llu of %llu, %llu of %llu, %llu of %llu\n",
                      static_cast<unsigned long long>(g_tc.same_tbp0), static_cast<unsigned long long>(g_tc.differ_tbp0), static_cast<unsigned long long>(g_tc.lv_same[0]),
                      static_cast<unsigned long long>(g_tc.lv_checked[0]), static_cast<unsigned long long>(g_tc.lv_same[1]), static_cast<unsigned long long>(g_tc.lv_checked[1]),
                      static_cast<unsigned long long>(g_tc.lv_same[2]), static_cast<unsigned long long>(g_tc.lv_checked[2]));
+    }
     if (g_st.frames == 0) return;
     const double n = static_cast<double>(g_st.frames);
     std::fprintf(stderr, "[mrpw] drawn: %llu frames, %llu world places (%llu not drawn), a frame %.1f batches, %.1f runs, %.1f draw calls, %.0f triangles; %llu batches with "

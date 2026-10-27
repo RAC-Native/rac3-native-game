@@ -169,6 +169,27 @@ missing; the tour 2,004 templates and 702 parts, 0 differences, 191 and 96 missi
 first skinned after the level's end trigger, from data not raw on the disc). Set 8 (rac1's program 7) does not start on level 1's routes (the strips 16 mobys' code builds each frame,
 no class data): no trace of it is exported or checked.
 
+**M4 (done, `RAC3_RENDERER=mrp1`; the default stays the batch MRP).** rac1's `mrp_world_scene`, `mrp_world_renderer` and
+`mrp_tfrag_gpu` ported to `src/render/` (outside `src/game/`: no regeneration), adapted to RAC3 ([rendering.md](rendering.md) has
+how): the world passes' ranges captured from the VIF1 stream at the packet's kick (the DMAC's walk on the game's thread,
+`g_vif1_stream_observer`) and run dry in the replica (`Gs::set_stream_dry`, a `WorldMark` at each range); the capture walked on a
+private VU1 on the scene's worker (rac1's walk: set-ups on the ported programs, draws found in `world.mrpw`, what they leave
+applied by hand as the batch MRP's `skip_state`s; the clipping programs and what the asset lacks run on their program); drawn at
+the marks onto the game's frame (rac1's projection 1) with the replica's GL state (`gs_draw.h` `host_bind`). tfrag A on rac1's
+compute program and plans (RC1's word for word; its vertices now XYZF2's words), tie A on RAC3's model (`tie_trace.h`, its
+culling in the vertex shader), shrub A as `shrub_mrp`'s; the fragment shader the replica's on the assets' texture arrays.
+Stripped for now: the modern lighting, `mrp_lod`, `mrp_world_static`, the shadows' casters, projection 0, Vulkan, the resident
+colours; rac1's `texture_decode` / `shader_manager` (its legacy renderers') and `render_view` (projection 0's) not needed yet.
+A packet the asset has in two classes (the same geometry, their textures apart: shrub 2/45..49 and 2/50..54, ties) is told
+apart by the class whose data its UNPACK read (the capture keeps each REF's EE address; level 1's class pointer tables).
+
+The proofs (details in rendering.md): the compute program against `tfrag_kick` on the walker's VU1 memory, 0 of 29.0 million
+vertices and 21.6 million triangles differing over the tour (8.8 million / 6.1 million over the reference run to 4000); the
+scene's draws against the real passes' starts and kicks (`RAC3_MRPW_SCENE_CHECK`, the replica running the world's programs):
+the reference run 1.65 million draw starts, 352 million qwords, 0 differ; the tour 6.06 million starts, 1.26 billion qwords, 13
+tfrag B starts differ by an XYZF2's ADC bit (25 qwords: the clip flags tfrag A's drawn starts leave, the batch MRP's own
+residual, mrp.md). The pictures against the batch MRP: rendering.md "The pictures".
+
 Risks: each change to `hooks.txt` or a glued header rebuilds the 43 MB level unit (batch them); the low pairs of the map
 on central functions; RAC3's rewritten parts (ties, drop shadows, the GUI HUD); the depth the lens flare and the pause
 menu read back; the sink thread (skips and captures fixed before the frame's kick); level overlays' data moving per level.
