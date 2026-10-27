@@ -6,7 +6,8 @@ endif()
 
 add_library(rac3_devtools STATIC
     dev_menu.cpp
+    dev_profiler.cpp
     sample_prof.cpp
 )
 target_include_directories(rac3_devtools PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(rac3_devtools PUBLIC rac3_runtime glfw imgui)
+target_link_libraries(rac3_devtools PUBLIC rac3_runtime rac3_game rac3_profiler glfw imgui)

@@ -15,6 +15,12 @@
 //   RAC3_AUTOPILOT=<from>-<to>:x/y;x/y..  port 0's left stick steered toward those points of the level (src/game/lib/libpad.cpp autopilot)
 //   RAC3_ALARM=<seconds>  SIGALRM then (a hang: under gdb, `bt` shows where)
 //   RAC3_DEVMENU_SHOT=<tab>  the debug menu open on that tab (a headless screenshot of it)
+//   RAC3_DEVMENU_DO=<frame>:<action>[:<arg>],..  the debug menu's buttons pressed at those game frames (give:27, equip:27, retire:<class>,
+//                     freeze:<class>, unfreeze, kill, level:<n>, save, load, move:x/y/z, select:<class>, mrpoff:<layer>, hide:<layer>,
+//                     filter:vu|batches|2d; src/_devtools/README.md)
+//   RAC3_PROFILER_DUMP=N  the host profiler's summary every N frames (stages, workers, threads, memory; src/profiler/host_profiler.h);
+//                     RAC3_PROFILER_CSV=<file> a row a frame; RAC3_PROFILER_TRACE=<file>[,<from>[,<frames>]] a Chrome trace (default
+//                     from 120, 300 frames); RAC3_PROFILER_OVERLAY=1 the debug menu's profiler overlay on from the start
 //   RAC3_PAD_SCRIPT=<frame>:<buttons>,..  presses port 0's buttons from those frames on (src/game/lib/libpad.h)
 //   RAC3_WORLD_MRP_CHECK=1  the world's CPU reference checked at every tfrag / shrub start (src/mrp/mrp_world_check.h)
 //   RAC3_MRP_MOBY=0..5  the MRP's mobys (src/mrp/moby_draw_mrp.h): 0 off, 1 on (the default), 2 the skinning's CPU reference checked (src/mrp/moby_mrp.h), 3..5 the draws' checks, 6 / 7 the skinning replacement's (src/mrp/moby_skin_mrp.h)
@@ -48,6 +54,7 @@
 #include <mrp/tfrag_mrp.h>
 #include <mrp/tie_mrp.h>
 #include <platform/platform.h>
+#include <profiler/host_profiler.h>
 #include <runtime/ee/ee_thread.h>
 #include <runtime/ee/ps2_fpu.h>
 #include <runtime/iop/iop_modules.h>
@@ -411,17 +418,46 @@ int main(int /*argc*/, char** /*argv*/) {
         bool stop = false;
         double last_present = glfwGetTime(), wall_acc = 0;
         auto update = [&](Job& j) {  // (on the game's thread)
+            static const bool attached = [] {  // (the profiler's zones on this thread: the game thread's own stack)
+                prof::game_thread_attach();
+                prof::thread_name("game thread");
+                return true;
+            }();
+            (void)attached;
+            const prof::Job pj(prof::kWorkerGame);
             mrp::prof_frame(j.frame);
 #ifdef RAC3_DEVTOOLS
             static const uint64_t sample_from = std::getenv("RAC3_SAMPLE_FROM") ? std::strtoull(std::getenv("RAC3_SAMPLE_FROM"), nullptr, 10) : 0;
             if (j.frame == sample_from) devtools::sample_prof_start();  // (testing: RAC3_SAMPLE_PROF, from frame RAC3_SAMPLE_FROM)
 #endif
             const double t0 = glfwGetTime();
-            host::audio_out_hold(j.game_frames == 0);
-            host::audio_out_step(true);
-            for (int k = 0; k < j.game_frames && !game_returned; ++k) game_returned = ee_thread_run(game_entry);
-            host::audio_out_step(false);
-            host::gs_display_take(j.df);
+            {
+                RAC3_PROF_ZONE(kAudioStep);
+                host::audio_out_hold(j.game_frames == 0);
+                host::audio_out_step(true);
+            }
+            for (int k = 0; k < j.game_frames && !game_returned; ++k) {
+                {
+                    RAC3_PROF_ZONE(kGameCode);
+                    game_returned = ee_thread_run(game_entry);
+                }
+#ifdef RAC3_DEVTOOLS
+                RAC3_PROF_ZONE(kGameFrames);
+                devtools::dev_menu_game_frame();  // (the debug menu's cheats and its requests, between game frames)
+#endif
+            }
+#ifdef RAC3_DEVTOOLS
+            if (j.game_frames == 0) devtools::dev_menu_game_frame();  // (paused: its requests still done)
+#endif
+            {
+                RAC3_PROF_ZONE(kAudioStep);
+                host::audio_out_step(false);
+            }
+            {
+                RAC3_PROF_ZONE(kFrameTake);
+                host::gs_display_take(j.df);
+            }
+            RAC3_PROF_ZONE(kGameFrames);
             j.update_ms = (glfwGetTime() - t0) * 1000.0;
             j.drain_ms = host::gs_display_drain_ms(&j.drains);
             static const bool prof_slow = std::getenv("RAC3_FRAME_PROF") != nullptr;  // testing: each update past a 60 Hz frame
@@ -443,10 +479,16 @@ int main(int /*argc*/, char** /*argv*/) {
             glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
             const double tw = glfwGetTime();
-            host::gs_display_wait(j.df);  // (the sink's thread done with the frame)
+            {
+                RAC3_PROF_ZONE(kSinkTakeWait);
+                host::gs_display_wait(j.df);  // (the sink's thread done with the frame)
+            }
             const double t1 = glfwGetTime();
             j.take_wait_ms = (t1 - tw) * 1000.0;
-            host::gs_display_draw(j.df, fb_w, fb_h);
+            {
+                RAC3_PROF_ZONE(kDraw);
+                host::gs_display_draw(j.df, fb_w, fb_h);
+            }
             static const bool prof = std::getenv("RAC3_FRAME_PROF") != nullptr;  // testing: where a frame's time goes
             const double now = glfwGetTime();
             if (prof) {
@@ -474,36 +516,55 @@ int main(int /*argc*/, char** /*argv*/) {
                 }
             }
 #ifdef RAC3_DEVTOOLS
-            devtools::dev_menu_draw(j.update_ms, (now - last_present) * 1000.0);
+            {
+                RAC3_PROF_ZONE(kDebugMenu);
+                devtools::dev_menu_draw(j.update_ms, (now - last_present) * 1000.0);
+            }
 #endif
             wall_acc += (now - last_present) * 1000.0;
             last_present = now;
-            if (shots.count(j.frame) != 0) save_ppm(("shot_" + std::to_string(j.frame) + ".ppm").c_str(), fb_w, fb_h);
+            if (shots.count(j.frame) != 0) {
+                RAC3_PROF_ZONE(kScreenshots);
+                save_ppm(("shot_" + std::to_string(j.frame) + ".ppm").c_str(), fb_w, fb_h);
+            }
             if (last) {
                 if (headless) save_ppm("screenshot.ppm", fb_w, fb_h);
                 host::gs_display_release(j.df);
                 return;
             }
-            pacer.wait();
-            glfwSwapBuffers(window);
+            {
+                RAC3_PROF_ZONE(kPacing);
+                pacer.wait();
+            }
+            {
+                RAC3_PROF_ZONE(kPresent);
+                glfwSwapBuffers(window);
+            }
             host::gs_display_release(j.df);
         };
         while (!stop && !glfwWindowShouldClose(window)) {
+            prof::frame_mark();  // (the profiler: the frame before ends here)
+            int ev_zone = prof::begin(prof::kEvents);
             int game_frames = 1;
 #ifdef RAC3_DEVTOOLS
             devtools::dev_menu_poll(window);
             game_frames = devtools::dev_menu_game_frames();  // (pause, single step, speed)
 #endif
-            bool menu_input = false;
+            prof::frame_steps(game_frames);
+            bool menu_input = false, in_a_row = false;
 #ifdef RAC3_DEVTOOLS
-            menu_input = devtools::dev_settings().open;
+            menu_input = devtools::dev_menu_owns_input();  // (the pad to the menu, or Ratchet moved by hand)
+            in_a_row = devtools::dev_settings().open;      // (the debug menu open: its widgets read the game's state while drawn)
 #endif
-            const bool in_a_row = menu_input;  // (the debug menu open: its widgets read the game's state while drawn)
             if (in_a_row && pending) {  // (the frame before drawn first)
+                prof::end(ev_zone);
+                ev_zone = -1;
                 present(jobs[cur ^ 1], false);
                 pending = false;
             }
+            if (ev_zone < 0) ev_zone = prof::begin(prof::kEvents);
             host::host_pad_frame(window, frame, menu_input);
+            prof::end(ev_zone);
             Job& j = jobs[cur];
             j.frame = frame;
             j.game_frames = game_frames;
@@ -512,7 +573,10 @@ int main(int /*argc*/, char** /*argv*/) {
                 present(jobs[cur ^ 1], false);
                 pending = false;
             }
-            host::game_thread_wait();
+            {
+                RAC3_PROF_ZONE(kGameThreadWait);
+                host::game_thread_wait();
+            }
             frame = j.frame;
             stop = max_frames != 0 && frame >= max_frames;
             if (in_a_row || stop) present(j, stop);
@@ -520,21 +584,26 @@ int main(int /*argc*/, char** /*argv*/) {
                 pending = true;
                 cur ^= 1;
             }
+            RAC3_PROF_ZONE(kEvents);
             glfwPollEvents();
         }
         host::game_thread_stop();
     }
     while (!pipeline && !glfwWindowShouldClose(window)) {
+        prof::frame_mark();  // (the profiler: the frame before ends here)
+        const int ev_zone = prof::begin(prof::kEvents);
         int game_frames = 1;
 #ifdef RAC3_DEVTOOLS
         devtools::dev_menu_poll(window);
         game_frames = devtools::dev_menu_game_frames();  // (pause, single step, speed)
 #endif
+        prof::frame_steps(game_frames);
         bool menu_input = false;
 #ifdef RAC3_DEVTOOLS
-        menu_input = devtools::dev_settings().open;
+        menu_input = devtools::dev_menu_owns_input();  // (the pad to the menu, or Ratchet moved by hand)
 #endif
         host::host_pad_frame(window, frame, menu_input);
+        prof::end(ev_zone);
         mrp::prof_frame(frame);
 #ifdef RAC3_DEVTOOLS
         static const uint64_t sample_from = std::getenv("RAC3_SAMPLE_FROM") ? std::strtoull(std::getenv("RAC3_SAMPLE_FROM"), nullptr, 10) : 0;
@@ -542,10 +611,28 @@ int main(int /*argc*/, char** /*argv*/) {
 #endif
         const double t0 = glfwGetTime();
         // a game frame: the game's coroutine runs until its next vsync wait (or its end)
-        host::audio_out_hold(game_frames == 0);  // (the debug menu's pause: the IOP's mirror waits too)
-        host::audio_out_step(true);  // (the IOP's mirror plays alone only while the game's thread is stuck in a frame)
-        for (int k = 0; k < game_frames && !game_returned; ++k) game_returned = ee_thread_run(game_entry);
-        host::audio_out_step(false);
+        {
+            RAC3_PROF_ZONE(kAudioStep);
+            host::audio_out_hold(game_frames == 0);  // (the debug menu's pause: the IOP's mirror waits too)
+            host::audio_out_step(true);  // (the IOP's mirror plays alone only while the game's thread is stuck in a frame)
+        }
+        for (int k = 0; k < game_frames && !game_returned; ++k) {
+            {
+                RAC3_PROF_ZONE(kGameCode);
+                game_returned = ee_thread_run(game_entry);
+            }
+#ifdef RAC3_DEVTOOLS
+            RAC3_PROF_ZONE(kGameFrames);
+            devtools::dev_menu_game_frame();  // (the debug menu's cheats and its requests, between game frames)
+#endif
+        }
+#ifdef RAC3_DEVTOOLS
+        if (game_frames == 0) devtools::dev_menu_game_frame();  // (paused: its requests still done)
+#endif
+        {
+            RAC3_PROF_ZONE(kAudioStep);
+            host::audio_out_step(false);
+        }
         const double update_ms = (glfwGetTime() - t0) * 1000.0;
         int fb_w = 0, fb_h = 0;
         glfwGetFramebufferSize(window, &fb_w, &fb_h);
@@ -553,7 +640,10 @@ int main(int /*argc*/, char** /*argv*/) {
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         const double t1 = glfwGetTime();
-        host::gs_display_frame(fb_w, fb_h);  // the frame the game drew
+        {
+            RAC3_PROF_ZONE(kDraw);
+            host::gs_display_frame(fb_w, fb_h);  // the frame the game drew
+        }
         static const bool prof = std::getenv("RAC3_FRAME_PROF") != nullptr;  // testing: where a frame's time goes
         if (prof) {
             static double upd = 0, sink = 0, disp = 0;
@@ -571,12 +661,16 @@ int main(int /*argc*/, char** /*argv*/) {
 #ifdef RAC3_DEVTOOLS
         static double last = glfwGetTime();
         const double now = glfwGetTime();
-        devtools::dev_menu_draw(update_ms, (now - last) * 1000.0);
+        {
+            RAC3_PROF_ZONE(kDebugMenu);
+            devtools::dev_menu_draw(update_ms, (now - last) * 1000.0);
+        }
         last = now;
 #else
         (void)update_ms;
 #endif
         ++frame;
+        const int gf_zone = prof::begin(prof::kGameFrames);
         testing_state_hook(frame);
         if (frame == dump_frame && !dump_file.empty()) {
             std::ofstream out(dump_file, std::ios::binary);
@@ -584,13 +678,24 @@ int main(int /*argc*/, char** /*argv*/) {
             out.write(reinterpret_cast<const char*>(ee_get_scratchpad_base()), 16 * 1024);
             std::printf("[host] RAM dump at frame %llu: %s\n", static_cast<unsigned long long>(frame), dump_file.c_str());
         }
-        if (shots.count(frame) != 0) save_ppm(("shot_" + std::to_string(frame) + ".ppm").c_str(), fb_w, fb_h);
+        prof::end(gf_zone);
+        if (shots.count(frame) != 0) {
+            RAC3_PROF_ZONE(kScreenshots);
+            save_ppm(("shot_" + std::to_string(frame) + ".ppm").c_str(), fb_w, fb_h);
+        }
         if (max_frames != 0 && frame >= max_frames) {
             if (headless) save_ppm("screenshot.ppm", fb_w, fb_h);
             break;
         }
-        pacer.wait();
-        glfwSwapBuffers(window);
+        {
+            RAC3_PROF_ZONE(kPacing);
+            pacer.wait();
+        }
+        {
+            RAC3_PROF_ZONE(kPresent);
+            glfwSwapBuffers(window);
+        }
+        RAC3_PROF_ZONE(kEvents);
         glfwPollEvents();
     }
     host::gs_display_stop();  // (the sink's thread done: the reports below read its state)
@@ -605,6 +710,7 @@ int main(int /*argc*/, char** /*argv*/) {
     rac3::mrpm::moby_skin_report();
     rac3::mrpf::tfrag_mrp_report();
     rac3::mrp::prof_report();
+    prof::shutdown();  // (a pending trace written, the CSV closed)
 #ifdef RAC3_DEVTOOLS
     devtools::sample_prof_stop();
     devtools::dev_menu_shutdown();
