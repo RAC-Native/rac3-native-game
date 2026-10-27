@@ -7,11 +7,12 @@ the parts that do not exist here yet are marked *(later)*.
 ```
 src/
   game/            the port: the game's code, function by function (`// orig: 0xADDR`)
-  formats/         decoders for the game's file formats                      (later)
+  formats/         decoders for the game's file formats (docs/formats/)
   io/              memory-mapped files, byte readers
   platform/        the operating system's calls (Linux, Windows) behind one small interface
   host/            main, the frame loop, window and input, audio output
-  setup/           the setup's programs: rac3-unpack (the game's executable unpacked by the ported loader)
+  setup/           the setup's programs: rac3-unpack (the game's executable unpacked by the ported loader),
+                   rac3-levelcore (the levels' cores: the MRP's assets, the core's inspection)
   profiler/        the host's frame profiler (openly invented tooling: the debug menu's Profiler tab, RAC3_PROFILER_*)
   _devtools/       the debug menu (openly invented, never part of the port)
 runtime/           the PS2 hardware layer, no game logic

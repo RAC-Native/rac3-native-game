@@ -109,6 +109,17 @@ add_library(rac3_profiler STATIC src/profiler/host_profiler.cpp)
 target_include_directories(rac3_profiler PUBLIC src)
 target_link_libraries(rac3_profiler PUBLIC rac3_platform glad glfw)
 
+# ---- src/formats/ : decoders for the game's file formats (the level container and core; docs/formats/level-core.md).
+# Host code for the setup's export and the dev tools; not linked by the game ----
+add_library(rac3_formats STATIC
+    src/formats/wad_lz.cpp
+    src/formats/level_container.cpp
+    src/formats/level_core.cpp
+    src/formats/mrp_textures.cpp
+)
+target_include_directories(rac3_formats PUBLIC src)
+target_link_libraries(rac3_formats PUBLIC rac3_io)
+
 # ---- src/game/ : the game's code, ported (`// orig: 0xADDR`) ----
 add_subdirectory(src/game)
 
@@ -166,4 +177,11 @@ add_executable(rac3-unpack src/setup/unpack_game.cpp)
 target_link_libraries(rac3-unpack PRIVATE rac3_runtime rac3_game)
 if(WIN32)
     target_link_options(rac3-unpack PRIVATE -static)
+endif()
+
+# ---- the setup's level exporter and the core's inspection (src/setup/level_core_tool.cpp; docs/formats/level-core.md) ----
+add_executable(rac3-levelcore src/setup/level_core_tool.cpp)
+target_link_libraries(rac3-levelcore PRIVATE rac3_formats)
+if(WIN32)
+    target_link_options(rac3-levelcore PRIVATE -static)
 endif()

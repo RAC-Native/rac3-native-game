@@ -171,6 +171,10 @@ def main():
     for level in (1,):
         subprocess.run([sys.executable, os.path.join(ROOT, "tools", "codegen", "level_image.py"), iso,
                         str(level), "--out", os.path.join(ASSETS, "dumps")], check=True)
+    # the MRP's assets from the levels' cores (docs/formats/level-core.md): the textures as rac1's MRPT, assets/generated/mrp/
+    build("--target", "rac3-levelcore")
+    print("[setup] exporting the levels' textures")
+    subprocess.run([exe("rac3-levelcore"), "export", iso, os.path.join(ASSETS, "generated", "mrp")], check=True)
     # the code generated from it (docs/architecture.md, "The generated code"): assets/generated/src/
     print("[setup] generating the code from the game's own")
     subprocess.run([sys.executable, os.path.join(ROOT, "tools", "codegen", "generate_all.py"),

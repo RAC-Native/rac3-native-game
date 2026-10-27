@@ -29,6 +29,8 @@ These are stored in the repository, each with its licence next to it.
 
 - `runtime/gs/gs_emu.cpp`: the GS local-memory layout tables, as OpenGOAL's
   `common/texture/texture_conversion.h` has them (ISC, © OpenGOAL Team).
+- `src/formats/wad_lz.cpp`: the WAD LZ algorithm of [ReRAC](https://github.com/re-rac/rerac)'s `wad.rs`
+  (ISC, © 2026 ReRAC contributors), by way of rac2-native-game.
 
 ## System libraries
 
