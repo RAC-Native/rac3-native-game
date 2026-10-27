@@ -153,6 +153,7 @@ set(RAC3_HOST_SOURCES
     # src/game/ (no original function; its headers are not the generators')
     src/mrp/world_mrp.cpp
     src/mrp/world_assets.cpp
+    src/mrp/mrp_asset_check.cpp
     src/mrp/mrp_world_check.cpp
     src/mrp/moby_mrp.cpp
     src/mrp/mrp_batch.cpp

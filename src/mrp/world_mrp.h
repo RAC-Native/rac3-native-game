@@ -98,8 +98,9 @@ extern TfragCounts g_tfrag_counts;
 // The tfrag B program's start 0x002 (the clipping program): its strips as 0x652 sends them (the records transformed there,
 // the S / T offset the first prim's), each vertex flagged when the guard band test would send its triangles to clipping.
 bool tfrag_b_kick(const uint8_t* vu_mem, uint32_t base, std::vector<Kicked>& out, bool want_hp = false);
-// The LOD image a tfrag start draws: A 0x006 / 0x00c / 0x014 far (0), 0x008 / 0x00a mid (1), 0x004 / 0x00e / 0x010 /
-// 0x012 near (2); B 0x002 near; -1 a start that draws nothing (the set-ups).
+// The LOD image a tfrag start draws: A 0x006 / 0x00c far (0), 0x008 / 0x00a mid (1), 0x004 / 0x00e / 0x010 / 0x012 /
+// 0x014 near (2); B 0x002 near; -1 a start that draws nothing (the set-ups). (The program draws whatever image it finds:
+// which image goes with which start is the tfrag pass's choice, as the asset check sees it.)
 int tfrag_lod_of(bool tfrag_b, uint32_t start);
 
 }  // namespace rac3::mrpw

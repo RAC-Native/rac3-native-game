@@ -421,9 +421,11 @@ bool tfrag_kick(const uint8_t* vu_mem, uint32_t base, uint32_t start, std::vecto
 int tfrag_lod_of(bool tfrag_b, uint32_t start) {
     if (tfrag_b) return start == 0x002 ? 2 : -1;
     switch (start) {
-    case 0x006: case 0x00c: case 0x014: return 0;
+    case 0x006: case 0x00c: return 0;
     case 0x008: case 0x00a: return 1;
-    case 0x004: case 0x00e: case 0x010: case 0x012: return 2;
+    // (0x014, the raw records with the guard band as 0x006 / 0x00c, is sent with the near image: RAC3_MRP_ASSET_CHECK finds
+    // its 5,751 draws of the reference run, 9 entries, the near images, not the far)
+    case 0x004: case 0x00e: case 0x010: case 0x012: case 0x014: return 2;
     default: return -1;
     }
 }

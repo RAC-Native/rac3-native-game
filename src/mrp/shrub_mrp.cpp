@@ -1,5 +1,6 @@
 // See shrub_mrp.h.
 #include <mrp/shrub_mrp.h>
+#include <mrp/mrp_asset_check.h>
 #include <profiler/host_profiler.h>
 #include <mrp/mrp_switches.h>
 
@@ -42,6 +43,7 @@ constexpr uint32_t kOne = 0x3f800000u;
 
 int g_mode = 1;
 uint64_t g_hash_a = 0;
+uint64_t g_hash_b = 0;  // (shrub B: RAC3_MRP_ASSET_CHECK's set-ups only)
 VuNativeStep g_step_a = nullptr;
 vu1::StartHook g_prev;
 uint64_t g_every = 5000;
@@ -169,6 +171,7 @@ void on_setup(const VUState& st, uint32_t start) {
             note("a packet's trace failed: " + p.kick_note);
         }
         it = g_traces.emplace(key, std::make_unique<ShrubPacket>(std::move(p))).first;
+        mrpa::check_shrub(st.mem.data(), base, start, *it->second);  // (testing: RAC3_MRP_ASSET_CHECK)
     }
     g_trace_at[base] = it->second.get();
 }
@@ -1279,6 +1282,7 @@ bool on_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, co
         return g_prev ? g_prev(vu, start, hash, fn, kick) : false;
     }
     if (shrub_a && (start == 0x011 || start == 0x015)) on_setup(vu.st, start);
+    if (hash == g_hash_b && (start == 0x011 || start == 0x015)) mrpa::check_shrub_b(vu.st, start, g_step_a);  // (testing: RAC3_MRP_ASSET_CHECK)
     if (g_mode == 2 && g_prop.on) {  // (a later start, on both states)
         prop_merge(vu.st);
         g_prop.before = std::make_unique<VUState>(*g_prop.alt);
@@ -1344,7 +1348,8 @@ void shrub_mrp_install() {
         if (std::string(progs[i].name) == "shrub A") {
             g_hash_a = progs[i].hash;
             g_step_a = std::getenv("RAC3_VU_EXACT") != nullptr ? progs[i].exact : progs[i].fast;
-        }
+        } else if (std::string(progs[i].name) == "shrub B" && mrpa::asset_check_on())
+            g_hash_b = progs[i].hash;
     if (g_hash_a == 0) return;
     gs::g_mrp_dual = g_mode == 4;
     if (g_mode != 2 && !gl_init()) {
@@ -1364,6 +1369,7 @@ void shrub_mrp_report() {
     if (g_mode <= 0 || g_hash_a == 0) return;
     if (g_mode == 3) verify_frame();
     report();
+    mrpa::asset_check_report();
 }
 
 }  // namespace rac3::mrps

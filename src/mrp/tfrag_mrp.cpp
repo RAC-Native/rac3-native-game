@@ -3,6 +3,7 @@
 #include <profiler/host_profiler.h>
 #include <mrp/mrp_switches.h>
 
+#include <mrp/mrp_asset_check.h>
 #include <mrp/mrp_batch.h>
 #include <mrp/world_mrp.h>
 #include <game/vu/vu_programs.h>
@@ -48,6 +49,7 @@ constexpr uint32_t kPoisonRgba[4] = {0x13, 0x57, 0x9b, 0xdf};
 
 int g_mode = 0;
 uint64_t g_hash_a = 0;
+uint64_t g_hash_b = 0;  // (tfrag B: RAC3_MRP_ASSET_CHECK's only)
 vu1::StartHook g_prev;
 uint64_t g_every = 0;
 
@@ -1621,10 +1623,12 @@ bool draw_start(vu1::Vu1& vu, uint32_t start, const Template& T, bool twin) {
 // orig: (none) the start hook (vu1::g_start_hook)
 bool on_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, const std::function<void(uint32_t)>& kick) {
     if (g_mode == 1 && !mrp::layer_batches(mrp::kLayerTfrag)) return g_prev ? g_prev(vu, start, hash, fn, kick) : false;  // (the debug menu: the program's own path)
+    if (hash == g_hash_b && start == 0x002) mrpa::check_tfrag(vu.st.mem.data(), vu.st.xtop & 0x3ffu, start, true);  // (testing: RAC3_MRP_ASSET_CHECK)
     if (hash == g_hash_a) {
         ++g_st.starts[start];
         if (mrpw::tfrag_lod_of(false, start) >= 0) {
             ++g_st.draws;
+            mrpa::check_tfrag(vu.st.mem.data(), vu.st.xtop & 0x3ffu, start);  // (testing: RAC3_MRP_ASSET_CHECK)
             const Template* T = template_for(vu.st, start, fn);
             const char* why = "";
             if (T == nullptr) why = "too many templates of one key";
@@ -1721,6 +1725,7 @@ void tfrag_mrp_install() {
     const Vu1Program* progs = vu1_programs(n);
     for (int i = 0; i < n; ++i)
         if (std::strcmp(progs[i].name, "tfrag A") == 0) g_hash_a = progs[i].hash;
+        else if (std::strcmp(progs[i].name, "tfrag B") == 0 && mrpa::asset_check_on()) g_hash_b = progs[i].hash;
     if (g_hash_a == 0) {
         g_mode = 0;
         return;
@@ -1742,6 +1747,7 @@ void tfrag_mrp_install() {
 void tfrag_mrp_report() {
     if (g_mode == 0) return;
     report();
+    mrpa::asset_check_report();
 }
 
 }  // namespace rac3::mrpf
