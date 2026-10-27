@@ -17,4 +17,10 @@ extern SprDmaObserver g_spr_dma_observer;
 // was sent first. nullptr: none.
 extern void (*g_gs_priv_sync)();
 
+// The VIF1 / GIF transfers handed to the DMA sink and the GS reads into EE memory so far (testing: the hand ports' check,
+// src/host/port_check.h, asserts that the code it runs twice sends none).
+extern uint64_t g_dma_sink_transfers;
+// A hash of what they carried (FNV-1a over each one's channel and bytes, in order): the same transfers on both sides.
+extern uint64_t g_dma_sink_hash;
+
 }  // namespace rac3

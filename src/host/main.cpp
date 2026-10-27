@@ -29,6 +29,11 @@
 //   RAC3_MRP_PROF=1  the VU1 starts' time per program and micro start, from frame RAC3_MRP_PROF_FROM (src/mrp/mrp_prof.h)
 //   RAC3_FRAME_HOOKS=1  the draw frame's hook points observed (each pass's range of the chain, the poses: src/mrp/frame_hooks.h);
 //                     RAC3_FRAME_HOOKS_CHECK=1 the VU1 starts placed in those ranges, frames RAC3_FRAME_HOOKS_FROM..RAC3_FRAME_HOOKS_TO
+//   RAC3_HAND_PORTS=0  level 1's draw frame, moby pass group and moby draw loop run as generated instead of their hand ports
+//                     (src/game/render/render_frame_port.h; docs/renderer-port.md, M2)
+//   RAC3_PORT_CHECK=all|<name>,..  each call of those hand ports checked against the original in place, frames
+//                     RAC3_PORT_CHECK_FROM..RAC3_PORT_CHECK_TO (2900..4500; src/host/port_check.h; with RAC3_SINK_THREAD=0);
+//                     RAC3_PORT_ORIG=<hex addr>,.. the ports' inner callees by their originals (src/game/lib/orig_regs.h)
 //   RAC3_AUDIO_WAV=<file>  the sound (each vsync's mix of the game's IOP) written to a WAV file, 48 kHz stereo
 //   RAC3_SND_TRACE=1  the sound driver's commands and banks printed
 //   RAC3_PACE=1  a headless run paced to 60 Hz by the clock, as a window whose display's refresh does not divide into 60 Hz
@@ -48,6 +53,8 @@
 #include <game/lib/libmc.h>
 #include <game/vu/vu_programs.h>
 #include <mrp/frame_hooks.h>
+#include <host/port_check.h>
+#include <game/render/render_frame_port.h>
 #include <mrp/moby_draw_mrp.h>
 #include <mrp/moby_mrp.h>
 #include <mrp/moby_skin_mrp.h>
@@ -381,6 +388,8 @@ int main(int /*argc*/, char** /*argv*/) {
     mrpt::tie_mrp_install();    // (the MRP's ties: RAC3_MRP_TIE, after the mobys')
     mrpf::tfrag_mrp_install();  // (the MRP's terrain: RAC3_MRP_TFRAG, after the ties')
     mrp::prof_install();        // (testing, RAC3_MRP_PROF=1: the VU1 starts timed; the outermost hook)
+    render_ports_install();         // (level 1's draw frame and moby pass ported by hand, at their hook points; RAC3_HAND_PORTS=0: the originals)
+    host::port_check_install();     // (testing, RAC3_PORT_CHECK: each call of a hand port checked against the original, src/host/port_check.h)
     mrp::frame_hooks_install();  // (testing, RAC3_FRAME_HOOKS / _CHECK: the draw frame's hook points observed, after the skinning's)
     host::host_pad_init(window, headless);  // the keyboard and gamepads as port 0's DualShock 2 (src/game/lib/libpad.h)
 
@@ -432,6 +441,7 @@ int main(int /*argc*/, char** /*argv*/) {
             const prof::Job pj(prof::kWorkerGame);
             mrp::prof_frame(j.frame);
             mrp::frame_hooks_frame(j.frame);
+            host::port_check_frame(j.frame);
 #ifdef RAC3_DEVTOOLS
             static const uint64_t sample_from = std::getenv("RAC3_SAMPLE_FROM") ? std::strtoull(std::getenv("RAC3_SAMPLE_FROM"), nullptr, 10) : 0;
             if (j.frame == sample_from) devtools::sample_prof_start();  // (testing: RAC3_SAMPLE_PROF, from frame RAC3_SAMPLE_FROM)
@@ -612,6 +622,7 @@ int main(int /*argc*/, char** /*argv*/) {
         prof::end(ev_zone);
         mrp::prof_frame(frame);
         mrp::frame_hooks_frame(frame);
+        host::port_check_frame(frame);
 #ifdef RAC3_DEVTOOLS
         static const uint64_t sample_from = std::getenv("RAC3_SAMPLE_FROM") ? std::strtoull(std::getenv("RAC3_SAMPLE_FROM"), nullptr, 10) : 0;
         if (frame == sample_from) devtools::sample_prof_start();  // (testing: RAC3_SAMPLE_PROF, from frame RAC3_SAMPLE_FROM)
@@ -718,6 +729,7 @@ int main(int /*argc*/, char** /*argv*/) {
     rac3::mrpf::tfrag_mrp_report();
     rac3::mrp::prof_report();
     rac3::mrp::frame_hooks_report();
+    rac3::host::port_check_report();
     prof::shutdown();  // (a pending trace written, the CSV closed)
 #ifdef RAC3_DEVTOOLS
     devtools::sample_prof_stop();

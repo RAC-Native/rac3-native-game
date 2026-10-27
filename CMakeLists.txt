@@ -148,6 +148,7 @@ set(RAC3_HOST_SOURCES
     src/host/frame_pipe.cpp
     src/host/host_input.cpp
     src/host/host_pad.cpp
+    src/host/port_check.cpp  # (testing: the hand ports checked in place against the originals, RAC3_PORT_CHECK)
     # src/mrp/ : the Modern Rendering Pipeline's host code (docs/mrp.md; decision 10: the world's and the mobys' skinning's
     # CPU references and their in-game checks, RAC3_WORLD_MRP_CHECK=1, RAC3_MRP_MOBY=2; the batches the GPU draws inside the GS
     # replica's order, mrp_batch.h: the shrubs, the mobys, the ties, the terrain; mrp_prof.h the VU1 starts timed). Outside

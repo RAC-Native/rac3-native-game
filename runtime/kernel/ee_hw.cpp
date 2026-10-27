@@ -18,6 +18,16 @@ namespace rac3 {
 
 SprDmaObserver g_spr_dma_observer = nullptr;
 void (*g_gs_priv_sync)() = nullptr;
+uint64_t g_dma_sink_transfers = 0;
+uint64_t g_dma_sink_hash = 0xcbf29ce484222325ull;
+namespace {
+void sink_note(int ch, const uint8_t* p, size_t n) {
+    ++g_dma_sink_transfers;
+    uint64_t h = (g_dma_sink_hash ^ static_cast<uint64_t>(ch)) * 0x100000001b3ull;
+    for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 0x100000001b3ull;
+    g_dma_sink_hash = h;
+}
+}  // namespace
 
 namespace {
 std::unordered_map<uint32_t, uint32_t> g_regs;
@@ -74,13 +84,16 @@ void dma_chain(int ch, uint32_t base) {
         std::vector<uint8_t>& s;
         int ch;
         ~Flush() {
-            if (g_sink != nullptr && !s.empty()) g_sink(ch, s.data(), s.size());
+            if (g_sink != nullptr && !s.empty()) {
+                sink_note(ch, s.data(), s.size());
+                g_sink(ch, s.data(), s.size());
+            }
         }
     } flush{stream, ch};
     if (mode == 0 && ch == 1 && (chcr & 1u) == 0) {  // normal, VIF1 to memory: the GS's local memory read (BUSDIR 1)
         const uint32_t madr = reg(base + 0x10) & 0x01fffff0u, qwc = reg(base + 0x20) & 0xffffu;
         if (g_gs_readback != nullptr && (hw_gs_priv(0x1040) & 1u) != 0 && qwc != 0)
-            g_gs_readback(static_cast<uint8_t*>(ee_ram_ptr_write(madr, qwc * 16)), qwc * 16);
+            g_gs_readback(static_cast<uint8_t*>(ee_ram_ptr_write(madr, qwc * 16)), qwc * 16), sink_note(-1, ee_get_ram_base() + madr, qwc * 16);
         g_regs[base + 0x10] = reg(base + 0x10) + 16 * qwc;
         g_regs[base + 0x20] = 0;
         g_regs[base] = chcr & ~0x100u;
@@ -290,6 +303,7 @@ bool hw_write128(uint32_t addr, uint64_t lo, uint64_t hi) {
         vu0::vif0_send(words);
     } else if (g_sink != nullptr) {
         if (g_keep_sources) g_sources.clear();  // (testing: hw_dma_sources, none for a FIFO's quadword)
+        sink_note(a == 0x10005000u ? 1 : 2, q, 16);
         g_sink(a == 0x10005000u ? 1 : 2, q, 16);
     }
     return true;
