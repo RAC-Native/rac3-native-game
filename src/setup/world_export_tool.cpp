@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-        if (nt != np || tt != td) ++failed;
+        if (nt != np) ++failed;  // (a tie draw not traced is not an error: the batch MRP's trace would not take it either, the draw is the program's)
         tie_classes += w.ties.size();
         tie_packets += tp;
         tie_draws += td;
@@ -100,7 +100,7 @@ int main(int argc, char** argv) {
         bytes += fs::file_size(file, ec);
         ++done;
     }
-    std::printf("%d levels' worlds exported to %s/world (%.1f MB): %zu shrub classes, %zu packets (%zu traced), %zu tie classes, %zu packets, %zu draws (%zu traced), %zu tfrags%s\n",
+    std::printf("%d levels' worlds exported to %s/world (%.1f MB): %zu shrub classes, %zu packets (%zu traced), %zu tie classes, %zu packets, %zu draw records (%zu traced), %zu tfrags%s\n",
                 done, argv[2], static_cast<double>(bytes) / 1048576.0, classes, packets, traced, tie_classes, tie_packets, tie_draws, tie_traced, tfrags,
                 failed != 0 ? "; with errors" : "");
     return failed == 0 ? 0 : 1;

@@ -181,8 +181,8 @@ def main():
                     "--out", os.path.join(ASSETS, "generated"), "--no-insn-comments"], check=True)
     subprocess.run(["cmake", "-B", "build", "-DRAC3_NO_GENERATED=OFF"], check=True)
     build()
-    # the MRP's world assets (docs/formats/level-core.md "The world asset"): the tfrags and shrub classes as rac1's
-    # world.mrpw, the shrub packets traced on the generated shrub A program (so after the generation)
+    # the MRP's world assets (docs/formats/level-core.md "The world asset"): the tfrags, shrub and tie classes as rac1's
+    # world.mrpw, the shrub and tie packets traced on the generated shrub A and tie A programs (so after the generation)
     print("[setup] exporting the levels' worlds")
     subprocess.run([exe("rac3-worldexport"), iso, os.path.join(ASSETS, "generated", "mrp")], check=True)
     print("[setup] done: play with ./build/rac3-native (from the repository's root)")
