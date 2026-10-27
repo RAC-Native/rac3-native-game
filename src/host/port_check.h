@@ -2,10 +2,11 @@
 // instead of an interpreter's cases): at each call of a hook point with a hand port (src/game/render/render_frame_port.h)
 // the generated original (the hook's `orig`) runs first on a journal of EE memory (runtime/kernel/ee_memory.h
 // ee_journal_begin / ee_journal_commit: the bytes it changed, RAM and scratchpad), its results are kept, everything it
-// changed is put back (the bytes, the register exchange, VU0, the hardware registers, the kernel's state), then the port
+// changed is put back (the bytes, the register exchange, VU0, the hardware registers, the kernel's state, the SIF
+// clients, the IOP's reads in flight, the memory card), then the port
 // runs on the same state, and the two are compared: the changed bytes of RAM and the scratchpad (the frame packet's
 // chain among them: the chain's range, the cursor, compared on its own too), VU0's registers and memories, the hardware
-// registers, the result (v0, f0) and the callee-saved registers handed back. The port's results stay (the game goes on
+// registers, the result (v0, f0) and every register handed back. The port's results stay (the game goes on
 // with them). Nested points run their ports (a call checked runs the original and the port on the same callees).
 //
 //   RAC3_PORT_CHECK=all | <name>[,<name>..]   the points checked (render_frame, moby_pass, moby_pass_mode2, moby_draw_loop)

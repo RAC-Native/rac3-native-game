@@ -9,12 +9,16 @@
 #include <runtime/kernel/ee_journal.h>
 #include <runtime/kernel/ee_kernel.h>
 #include <runtime/kernel/ee_memory.h>
+#include <runtime/iop/iop_modules.h>
+#include <runtime/sif/sif_rpc.h>
+#include <game/lib/libmc.h>
 #include <runtime/vu/vu0.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -46,6 +50,8 @@ struct State {
     std::shared_ptr<KernelState> kernel;
     uint32_t sp = 0;
     uint64_t sa = 0;
+    std::map<uint32_t, uint32_t> sif;
+    std::shared_ptr<IopState> iop;
 };
 void save(State& s) {
     std::memcpy(s.xr, eer::g_xr, sizeof s.xr);
@@ -54,6 +60,8 @@ void save(State& s) {
     s.kernel = kernel_state_save();
     s.sp = ee_stack_ptr();
     s.sa = eer::sa_reg();
+    s.sif = sif_rpc_state_save();
+    s.iop = iop_state_save();
 }
 void restore(const State& s) {
     std::memcpy(eer::g_xr, s.xr, sizeof s.xr);
@@ -62,6 +70,8 @@ void restore(const State& s) {
     kernel_state_restore(s.kernel);
     ee_stack_ptr() = s.sp;
     eer::sa_reg() = s.sa;
+    sif_rpc_state_restore(s.sif);
+    iop_state_restore(s.iop);
 }
 // the bytes a run changed, put back
 void undo(const std::vector<EeByteRun>& runs) {
@@ -173,6 +183,7 @@ eer::TrRet check_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     hw_dma_flush();  // (the transfers started before: sent now, not by one of the two runs)
     State before;
     save(before);
+    mc_snapshot_take();
     const uint32_t cur0 = ee_read<uint32_t>(kCursor);
     const uint64_t sink0 = g_dma_sink_transfers, hash0 = g_dma_sink_hash;
     // the original
@@ -187,6 +198,7 @@ eer::TrRet check_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     g_dma_sink_hash = hash0;
     undo(ro);
     restore(before);
+    mc_snapshot_restore();
     // the port
     ee_journal_begin();
     const eer::TrRet q = port();
