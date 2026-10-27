@@ -8,6 +8,9 @@
 //   - shrub B's set-up starts too (its packets traced on shrub A, as the world check does);
 //   - ties: at each tie A draw start (0x000 / 0x002) whose template the batch MRP traces (tie_mrp.cpp: one per content), the
 //     run-time trace (the list, skeleton, culling table, kicks) against the exported draw's (check_tie);
+//   - mobys: at each moby draw start whose template the batch MRP traces (moby_draw_mrp.cpp), the run-time trace against the
+//     exported packet's (check_moby); at each skinning part the replacement decodes, the part's records against the exported
+//     packet's of the same vertex data (check_moby_skin);
 //   - tfrags: at every tfrag A draw start and tfrag B's 0x002 (tfrag_mrp.cpp), the image as the start finds it (from the buffer base: the qwords
 //     the exported entry's lists write, for the start's LOD) against the exported image; the view (qwords 5..8, the chain's)
 //     and the texture prims' A+D data counted apart, as above.
@@ -17,10 +20,17 @@
 #ifndef RAC3_MRP_MRP_ASSET_CHECK_H
 #define RAC3_MRP_MRP_ASSET_CHECK_H
 
-#include <mrp/tie_trace.h>
 #include <mrp/world_mrp.h>
 
 #include <cstdint>
+
+namespace rac3::mrpt {
+struct TieTrace;  // (tie_trace.h)
+}
+namespace rac3::mrpm {
+struct MobyTrace;    // (moby_trace.h)
+struct SkinPacket;   // (moby_mrp.h)
+}
 
 namespace rac3::mrpa {
 
@@ -42,6 +52,13 @@ void check_tfrag(const uint8_t* vu_mem, uint32_t base, uint32_t start, bool tfra
 // template made of another whose words alone differ, tie_mrp.cpp words_change): the list, the skeleton and the culling table as
 // VU1 memory has them now, the rest the trace's.
 void check_tie(uint32_t start, uint32_t setup, uint32_t buf, const mrpt::TieTrace& t, const uint8_t* vu_mem = nullptr);
+// A moby draw start's template traced at run time (moby_draw_mrp.cpp, once per new content: `t`, its trace on the game's state at
+// buffer base `b`): against the exported packets of the level's moby classes and the hero's armors (moby/level<N>, moby/armor),
+// the words the program read (the texture prims' A+D data counted apart, by register) and the kick program.
+void check_moby(uint32_t start, uint32_t b, const mrpm::MobyTrace& t);
+// A skinning record's part decoded at run time (moby_skin_mrp.cpp; `vd` its vertex data in EE RAM, `qwc` quadwords, `pk` the
+// decode): the exported packet of the same vertex data, its skinning's records compared. Once per distinct vertex data.
+void check_moby_skin(const uint8_t* vd, uint32_t qwc, const mrpm::SkinPacket& pk);
 void asset_check_report();
 
 }  // namespace rac3::mrpa

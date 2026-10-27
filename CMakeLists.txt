@@ -123,6 +123,7 @@ add_library(rac3_formats STATIC
     src/formats/level_core.cpp
     src/formats/mrp_textures.cpp
     src/formats/world_mrp.cpp
+    src/formats/moby_mrp.cpp
 )
 target_include_directories(rac3_formats PUBLIC src)
 target_link_libraries(rac3_formats PUBLIC rac3_io)
@@ -156,9 +157,12 @@ set(RAC3_HOST_SOURCES
     src/mrp/mrp_asset_check.cpp
     src/mrp/mrp_world_check.cpp
     src/mrp/moby_mrp.cpp
+    src/mrp/moby_skin_ref.cpp
+    src/mrp/moby_assets.cpp
     src/mrp/mrp_batch.cpp
     src/mrp/shrub_mrp.cpp
     src/mrp/moby_draw_mrp.cpp
+    src/mrp/moby_trace.cpp
     src/mrp/moby_skin_mrp.cpp
     src/mrp/tie_mrp.cpp
     src/mrp/tie_trace.cpp
@@ -216,5 +220,17 @@ if(_rac3_world_vu_there)
     target_link_libraries(rac3-worldexport PRIVATE rac3_formats rac3_runtime)
     if(WIN32)
         target_link_options(rac3-worldexport PRIVATE -static)
+    endif()
+endif()
+
+# ---- the setup's moby exporter (src/setup/moby_export.cpp; docs/formats/level-core.md "The mobys"): the levels' moby classes
+# and the hero's armors as rac1's <class>.mrpm (its version 2), each packet's draw start traced on the generated moby program
+# (so it exists once the code is generated; tools/setup.py runs it then) ----
+set(_rac3_moby_vu "${RAC3_GENERATED_SRC}/game/vu/vu1_moby.cpp" "${RAC3_GENERATED_SRC}/game/vu/vu1_moby_fast.cpp")
+if(EXISTS "${RAC3_GENERATED_SRC}/game/vu/vu1_moby.cpp" AND EXISTS "${RAC3_GENERATED_SRC}/game/vu/vu1_moby_fast.cpp")
+    add_executable(rac3-mobyexport src/setup/moby_export.cpp src/mrp/moby_assets.cpp src/mrp/moby_trace.cpp src/mrp/moby_skin_ref.cpp ${_rac3_moby_vu})
+    target_link_libraries(rac3-mobyexport PRIVATE rac3_formats rac3_runtime)
+    if(WIN32)
+        target_link_options(rac3-mobyexport PRIVATE -static)
     endif()
 endif()

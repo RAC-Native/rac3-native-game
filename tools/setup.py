@@ -185,6 +185,10 @@ def main():
     # world.mrpw, the shrub and tie packets traced on the generated shrub A and tie A programs (so after the generation)
     print("[setup] exporting the levels' worlds")
     subprocess.run([exe("rac3-worldexport"), iso, os.path.join(ASSETS, "generated", "mrp")], check=True)
+    # the mobys (docs/formats/level-core.md "The mobys"): the levels' moby classes, the hero's armors and the classes of the TOC's
+    # fourth header as rac1's <class>.mrpm, each packet traced on the generated moby program
+    print("[setup] exporting the mobys")
+    subprocess.run([exe("rac3-mobyexport"), iso, os.path.join(ASSETS, "generated", "mrp")], check=True)
     print("[setup] done: play with ./build/rac3-native (from the repository's root)")
 
 

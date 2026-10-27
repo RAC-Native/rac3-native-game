@@ -1,6 +1,10 @@
 // (testing) The world asset against what the game feeds its VU1 programs: see mrp_asset_check.h. Host code.
 #include <mrp/mrp_asset_check.h>
 
+#include <mrp/moby_assets.h>
+#include <mrp/moby_mrp.h>
+#include <mrp/moby_trace.h>
+#include <mrp/tie_trace.h>
 #include <mrp/world_assets.h>
 #include <runtime/kernel/ee_memory.h>
 
@@ -61,6 +65,12 @@ struct Level {
     std::unordered_map<uint64_t, std::vector<const mrpw::TieDraw*>> ties;  // its views by tie_key
     std::unordered_map<const mrpw::TieDraw*, std::pair<int32_t, const mrpw::TiePacket*>> tie_of;  // (its class, its packet)
     size_t packets = 0, images = 0, tie_draws = 0;
+    // mobys (moby/level<N> and moby/armor)
+    std::vector<mrp::MobyClass> mobys;
+    std::unordered_map<uint64_t, std::vector<const mrp::Packet*>> moby_by_key;    // by moby_key
+    std::unordered_map<uint64_t, std::vector<const mrp::Packet*>> moby_by_vdata;  // by the vertex data's hash
+    std::unordered_map<const mrp::Packet*, const mrp::MobyClass*> moby_of;
+    size_t moby_packets = 0;
 };
 
 struct Stats {
@@ -81,6 +91,17 @@ struct Stats {
     std::map<uint32_t, uint64_t> ti_ad_regs;
     std::map<std::pair<int32_t, int>, uint64_t> ti_dyn_by;  // (class, packet) -> draws with list words the game wrote anew
     std::set<const void*> ti_distinct;
+    // mobys (per template traced at run time; per distinct skinning part)
+    uint64_t mo_checked = 0, mo_failed = 0, mo_found = 0, mo_missing = 0, mo_differ = 0, mo_words = 0, mo_kv = 0, mo_ad = 0, mo_start_c = 0, mo_armor = 0, mo_toc3 = 0;
+    std::map<std::string, uint64_t> mo_why;
+    std::map<uint32_t, uint64_t> mo_ad_regs;
+    std::set<const void*> mo_distinct;
+    uint64_t mo_lod[4] = {};  // (high, low, metal, the packets past them)
+    uint64_t sk_checked = 0, sk_found = 0, sk_missing = 0, sk_differ = 0, sk_vertices = 0, sk_armor = 0, sk_toc3 = 0;
+    std::map<std::string, uint64_t> sk_why;
+    std::set<const void*> sk_distinct;
+    std::map<uint32_t, uint64_t> sk_missing_at;  // (by EE address >> 20)
+    std::map<int, size_t> level_mobys;
     int notes = 0;
 };
 
@@ -127,6 +148,35 @@ uint64_t tie_key(const mrpw::TieDraw& d) {
     }
     for (const auto& k : d.skel) h = mix(mix(h, k.off), k.w[2]);
     return h;
+}
+
+// an A+D qword of a texture prim (its register in lane 2: TEX1, CLAMP, TEX0, MIPTBP1), whose data the load and the frame write
+bool prim_ad(const std::array<uint32_t, 4>& w) {
+    const uint32_t r = w[2];
+    return w[3] == 0 && (r == 0x06 || r == 0x08 || r == 0x14 || r == 0x34);
+}
+// the first qword of a moby packet's texture prims: the header's (buffer qword 0x12d) y, from the header (0: none)
+uint32_t prims_at(const mrp::Packet& p) {
+    for (const mrp::Dep& d : p.deps)
+        if (d.qw == 0x12d) return d.w[1] > 2 && d.w[1] < 0xd3 ? 0x12d + d.w[1] : 0;
+    return 0;
+}
+// a moby packet record's key: the words its program read but the texture prims' A+D data (lanes x y of the qwords from prims_at)
+uint64_t moby_key(const mrp::Packet& p) {
+    uint64_t h = 0x4222325cbf29ce48ull;
+    const uint32_t pa = prims_at(p);
+    for (const mrp::Dep& d : p.deps) {
+        h = mix(mix(h, d.qw), d.mask);
+        const bool ad = pa != 0 && d.qw >= pa;
+        for (int l = 0; l < 4; ++l)
+            if (((d.mask >> l) & 1) != 0 && !(ad && l < 2)) h = mix(h, d.w[static_cast<size_t>(l)]);
+    }
+    return h;
+}
+uint64_t bytes_key(const uint8_t* b, size_t n) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i + 8 <= n; i += 8) h = mix(h, lo64(b + i));
+    return mix(h, n);
 }
 
 // the current level's asset (read when the game's level changes)
@@ -188,10 +238,27 @@ Level& level_now() {
                     ++g_lv.tie_draws;
                 }
             }
+    {  // the mobys: the level's classes and the hero's armors
+        std::vector<mrp::MobyClass> a;
+        const std::string mdir = g_dir.substr(0, g_dir.size() - 6) + "/moby";  // (g_dir: <dir>/world)
+        mrp::load_mobys(mdir, level, g_lv.mobys);
+        for (int extra : {mrp::kArmorDir, mrp::kToc3Dir}) {
+            mrp::load_mobys(mdir, extra, a);
+            for (auto& c : a) g_lv.mobys.push_back(std::move(c));
+        }
+        for (const mrp::MobyClass& c : g_lv.mobys)
+            for (const mrp::Packet& p : c.packets) {
+                g_lv.moby_of[&p] = &c;
+                if (p.kicks_ok) g_lv.moby_by_key[moby_key(p)].push_back(&p);
+                if (p.skin_ok) g_lv.moby_by_vdata[bytes_key(p.vdata.data(), p.vdata.size())].push_back(&p);
+                ++g_lv.moby_packets;
+            }
+        g_st.level_mobys[level] = g_lv.moby_packets;
+    }
     g_st.level_assets[level] = {g_lv.packets, g_lv.images};
     g_st.level_ties[level] = g_lv.tie_draws;
-    std::fprintf(stderr, "[mrp assets] level %d: %zu shrub packets, %zu tie draws, %zu tfrag images exported (%s)\n", level, g_lv.packets, g_lv.tie_draws, g_lv.images,
-                 g_dir.c_str());
+    std::fprintf(stderr, "[mrp assets] level %d: %zu shrub packets, %zu tie draws, %zu tfrag images, %zu moby packets (with the armors') exported (%s)\n", level,
+                 g_lv.packets, g_lv.tie_draws, g_lv.images, g_lv.moby_packets, g_dir.c_str());
     return g_lv;
 }
 
@@ -616,6 +683,182 @@ void check_tie(uint32_t start, uint32_t setup, uint32_t buf, const mrpt::TieTrac
     for (const auto& [r, n] : regs) g_st.ti_ad_regs[r] += n;
 }
 
+
+// orig: (none) a run-time moby trace `g` against an exported packet `e`: "" the same (the prims' A+D data counted into `ad`)
+std::string moby_diff(const mrp::Packet& g, const mrp::Packet& e, uint64_t& ad, std::map<uint32_t, uint64_t>& regs) {
+    ad = 0;
+    const uint32_t pa = prims_at(e);
+    const auto is_prim = [&](uint32_t qw) { return pa != 0 && qw >= pa; };
+    if (g.deps.size() != e.deps.size()) return "the words read: another count";
+    for (size_t k = 0; k < g.deps.size(); ++k) {
+        const mrp::Dep &a = g.deps[k], &b = e.deps[k];
+        if (a.qw != b.qw || a.mask != b.mask) return "the words read: another qword";
+        for (int l = 0; l < 4; ++l) {
+            if (((a.mask >> l) & 1) == 0 || a.w[static_cast<size_t>(l)] == b.w[static_cast<size_t>(l)]) continue;
+            if (l < 2 && is_prim(a.qw)) {
+                ++ad;
+                ++regs[a.w[2] & 0xff];
+                continue;
+            }
+            char buf[96];
+            std::snprintf(buf, sizeof buf, "word read %03x.%c", a.qw, "xyzw"[l]);
+            return buf;
+        }
+    }
+    if (g.ops.size() != e.ops.size()) return "the kicks' op count";
+    for (size_t i = 0; i < g.ops.size(); ++i) {
+        const mrp::KickOp &a = g.ops[i], &b = e.ops[i];
+        if (a.kind != b.kind || a.first != b.first || a.vertex != b.vertex) return "op " + std::to_string(i);
+        if (a.kind == mrp::KickKind::Tag && (a.qword[0] != b.qword[0] || a.qword[1] != b.qword[1] || a.qword[2] != b.qword[2])) return "op " + std::to_string(i) + "'s tag";
+        if (a.kind == mrp::KickKind::Ad && (a.qword[2] != b.qword[2] || a.qword[3] != b.qword[3])) return "op " + std::to_string(i) + "'s A+D register";
+        if (a.kind == mrp::KickKind::Ad && (a.qword[0] != b.qword[0] || a.qword[1] != b.qword[1])) ++ad;  // (its data: the load's and the frame's)
+    }
+    if (g.verts.size() != e.verts.size()) return "the kicked vertices' count";
+    for (size_t i = 0; i < g.verts.size(); ++i) {
+        const mrp::KickVertex &a = g.verts[i], &b = e.verts[i];
+        if (a.pos != b.pos || a.pord != b.pord || a.q != b.q || a.qord != b.qord || a.col != b.col || a.uv != b.uv || a.q1 != b.q1 || a.q1ord != b.q1ord ||
+            a.q2 != b.q2 || a.q2ord != b.q2ord || a.two != b.two || a.adc != b.adc)
+            return "kicked vertex " + std::to_string(i);
+    }
+    if (g.kicks != e.kicks || g.endq != e.endq || g.endq_ord != e.endq_ord) return "the kicks or the Q left";
+    return "";
+}
+
+// orig: (none)
+void check_moby(uint32_t start, uint32_t b, const mrpm::MobyTrace& t) {
+    if (!asset_check_on()) return;
+    std::lock_guard<std::mutex> lock(g_mu);
+    Level& lv = level_now();
+    ++g_st.mo_checked;
+    if (start == 0x00c) ++g_st.mo_start_c;
+    if (!t.ok) {
+        ++g_st.mo_failed;
+        return;
+    }
+    mrp::Packet g;
+    mrpm::moby_trace_record(t, g);
+    char buf[256];
+    const auto it = lv.moby_by_key.find(moby_key(g));
+    if (it == lv.moby_by_key.end()) {
+        ++g_st.mo_missing;
+        uint32_t h[4] = {};
+        if (!g.deps.empty()) std::memcpy(h, g.deps[0].w.data(), 16);
+        std::snprintf(buf, sizeof buf, "level %d: a moby draw (start %03x base %03x, header %08x %08x %08x %08x, %zu kicked vertices) the export lacks", lv.level, start, b, h[0],
+                      h[1], h[2], h[3], g.verts.size());
+        if (g_st.mo_missing <= 12) std::fprintf(stderr, "[mrp assets] %s\n", buf);
+        if (g_st.mo_missing <= 3) {  // (the nearest exported packet: the most words read alike from the first)
+            const mrp::Packet* bp = nullptr;
+            size_t best = 0;
+            for (const auto& c : lv.mobys)
+                for (const auto& e : c.packets) {
+                    size_t k = 0;
+                    while (k < e.deps.size() && k < g.deps.size() && e.deps[k].qw == g.deps[k].qw && e.deps[k].w == g.deps[k].w) ++k;
+                    if (k > best) {
+                        best = k;
+                        bp = &e;
+                    }
+                }
+            if (bp != nullptr) {
+                uint64_t a;
+                std::map<uint32_t, uint64_t> r;
+                const size_t k = best < g.deps.size() ? best : 0;
+                std::snprintf(buf, sizeof buf, "   nearest: class %d packet %u, %zu of %zu / %zu words alike; dep %zu qw %03x game %08x %08x %08x %08x export %08x %08x %08x %08x: %s",
+                              lv.moby_of[bp]->o_class, bp->index_in_lod, best, g.deps.size(), bp->deps.size(), k, g.deps[k].qw, g.deps[k].w[0], g.deps[k].w[1], g.deps[k].w[2],
+                              g.deps[k].w[3], k < bp->deps.size() ? bp->deps[k].w[0] : 0, k < bp->deps.size() ? bp->deps[k].w[1] : 0,
+                              k < bp->deps.size() ? bp->deps[k].w[2] : 0, k < bp->deps.size() ? bp->deps[k].w[3] : 0, moby_diff(g, *bp, a, r).c_str());
+                note(buf);
+            }
+        }
+        return;
+    }
+    const mrp::Packet* hit = nullptr;
+    std::string first;
+    uint64_t ad = 0;
+    std::map<uint32_t, uint64_t> regs;
+    for (const mrp::Packet* e : it->second) {
+        uint64_t a = 0;
+        std::map<uint32_t, uint64_t> r;
+        const std::string why = moby_diff(g, *e, a, r);
+        if (why.empty()) {
+            hit = e;
+            ad = a;
+            regs = r;
+            break;
+        }
+        if (first.empty()) first = why;
+    }
+    if (hit == nullptr) {
+        ++g_st.mo_differ;
+        ++g_st.mo_why[first];
+        const mrp::MobyClass* c = lv.moby_of[it->second[0]];
+        std::snprintf(buf, sizeof buf, "level %d: a moby draw (start %03x) differs from the export's (class %d%s lod %u packet %u): %s", lv.level, start, c->o_class,
+                      c->armor ? " (an armor)" : "", it->second[0]->lod, it->second[0]->index_in_lod, first.c_str());
+        note(buf);
+        return;
+    }
+    ++g_st.mo_found;
+    if (lv.moby_of[hit]->armor) ++g_st.mo_armor;
+    if (lv.moby_of[hit]->level < 0 && !lv.moby_of[hit]->armor) ++g_st.mo_toc3;
+    g_st.mo_distinct.insert(hit);
+    ++g_st.mo_lod[hit->lod & 3];
+    for (const mrp::Dep& d : hit->deps) g_st.mo_words += static_cast<uint64_t>(__builtin_popcount(d.mask));
+    g_st.mo_kv += hit->verts.size();
+    g_st.mo_ad += ad;
+    for (const auto& [r, n] : regs) g_st.mo_ad_regs[r] += n;
+}
+
+// orig: (none)
+void check_moby_skin(const uint8_t* vd, uint32_t qwc, const mrpm::SkinPacket& pk) {
+    if (!asset_check_on()) return;
+    const uint64_t key = bytes_key(vd, 16 * static_cast<size_t>(qwc));
+    std::lock_guard<std::mutex> lock(g_mu);
+    static std::set<uint64_t> seen;  // (once per distinct vertex data)
+    if (!seen.insert(key).second) return;
+    Level& lv = level_now();
+    ++g_st.sk_checked;
+    const auto it = lv.moby_by_vdata.find(key);
+    const mrp::Packet* hit = nullptr;
+    if (it != lv.moby_by_vdata.end())
+        for (const mrp::Packet* e : it->second)
+            if (e->vdata.size() == 16 * static_cast<size_t>(qwc) && std::memcmp(e->vdata.data(), vd, e->vdata.size()) == 0) hit = e;
+    char buf[200];
+    if (hit == nullptr) {
+        ++g_st.sk_missing;
+        std::snprintf(buf, sizeof buf, "level %d: a skinning part (%u qwords, %u slots, at %08x) the export lacks", lv.level, qwc, pk.n_slots,
+                      static_cast<uint32_t>(vd - ee_get_ram_base()));
+        if (g_st.sk_missing <= 12) std::fprintf(stderr, "[mrp assets] %s\n", buf);
+        ++g_st.sk_missing_at[static_cast<uint32_t>(vd - ee_get_ram_base()) >> 20];
+        return;
+    }
+    std::string why;
+    if (hit->n_slots != pk.n_slots || hit->tail != pk.tail) why = "the slots or the tail";
+    else if (hit->matrix_transfers != pk.matrix_transfers) why = "the matrix transfers";
+    else if (hit->duplicates != pk.duplicates) why = "the duplicates";
+    else if (hit->vertices.size() != pk.vertices.size()) why = "the vertices' count";
+    else
+        for (size_t k = 0; k < pk.vertices.size() && why.empty(); ++k) {
+            const mrpm::SkinVertex& a = pk.vertices[k];
+            const mrp::SkinVertex& e = hit->vertices[k];
+            if (static_cast<int>(a.kind) != static_cast<int>(e.kind) || a.joint != e.joint || a.cache_index != e.cache_index || std::memcmp(a.src, e.src, 3) != 0 ||
+                std::memcmp(a.weight, e.weight, 3) != 0 || a.store != e.store || a.blend_store != e.blend_store || std::memcmp(a.normal, e.normal, 2) != 0 ||
+                std::memcmp(a.pos, e.pos, sizeof a.pos) != 0)
+                why = "vertex " + std::to_string(k);
+        }
+    if (!why.empty()) {
+        ++g_st.sk_differ;
+        ++g_st.sk_why[why];
+        std::snprintf(buf, sizeof buf, "level %d: a skinning part differs from the export's (class %d lod %u packet %u): %s", lv.level, lv.moby_of[hit]->o_class, hit->lod,
+                      hit->index_in_lod, why.c_str());
+        note(buf);
+        return;
+    }
+    ++g_st.sk_found;
+    if (lv.moby_of[hit]->armor) ++g_st.sk_armor;
+    if (lv.moby_of[hit]->level < 0 && !lv.moby_of[hit]->armor) ++g_st.sk_toc3;
+    g_st.sk_distinct.insert(hit);
+    g_st.sk_vertices += pk.vertices.size();
+}
+
 // orig: (none)
 void asset_check_report() {
     if (g_on != 1) return;
@@ -654,6 +897,34 @@ void asset_check_report() {
                      "qwords whose x y z the game wrote anew %llu (of which the class's vertices in EE RAM differ from the disc's: %llu), A+D data %llu (by register:%s), list qwords past the chain's (the packets' before, the pipeline's last loads: the Q the draw leaves) %llu; tie draws exported per level:%s\n",
                      u(s.ti_checked), u(s.ti_derived), u(s.ti_failed), u(s.ti_found), s.ti_distinct.size(), u(s.ti_qwords), u(s.ti_kv), u(s.ti_setup_other), u(s.ti_differ),
                      why.empty() ? "none" : why.c_str(), u(s.ti_missing), u(s.ti_list_dyn), u(s.ti_list_ram), u(s.ti_ad_dyn), tr.empty() ? " none" : tr.c_str(), u(s.ti_past), lt.empty() ? " none" : lt.c_str());
+    }
+    {
+        std::string why, mr, sw, lm;
+        char b2[48];
+        for (const auto& [k, n] : s.mo_why) why += " " + k + " x" + std::to_string(n) + ";";
+        for (const auto& [r, n] : s.mo_ad_regs) {
+            std::snprintf(b2, sizeof b2, " 0x%02x x%llu;", r, u(n));
+            mr += b2;
+        }
+        for (const auto& [k, n] : s.sk_why) sw += " " + k + " x" + std::to_string(n) + ";";
+        for (const auto& [l, n] : s.level_mobys) lm += " " + std::to_string(l) + " (" + std::to_string(n) + ");";
+        std::fprintf(stderr,
+                     "[mrp assets] mobys: %llu templates traced at run time (%llu of start 0x00c; %llu not traced by the batch MRP): %llu found in the export (%zu distinct "
+                     "packets, %llu of the armors, %llu of the TOC's fourth header; %llu words read compared, %llu kicked vertices), %llu differ (%s), %llu the export lacks; apart: the texture prims' A+D data "
+                     "%llu words (by register:%s); found by LOD: high %llu, low %llu, metal %llu, past the metal ones %llu\n",
+                     u(s.mo_checked), u(s.mo_start_c), u(s.mo_failed), u(s.mo_found), s.mo_distinct.size(), u(s.mo_armor), u(s.mo_toc3), u(s.mo_words), u(s.mo_kv), u(s.mo_differ),
+                     why.empty() ? "none" : why.c_str(), u(s.mo_missing), u(s.mo_ad), mr.empty() ? " none" : mr.c_str(), u(s.mo_lod[0]), u(s.mo_lod[1]), u(s.mo_lod[2]), u(s.mo_lod[3]));
+        std::string ma;
+        for (const auto& [a, n] : s.sk_missing_at) {
+            std::snprintf(b2, sizeof b2, " 0x%x x%llu;", a, u(n));
+            ma += b2;
+        }
+        std::fprintf(stderr, "[mrp assets] mobys' skinning: the parts the export lacks by EE address (MB):%s\n", ma.empty() ? " none" : ma.c_str());
+        std::fprintf(stderr,
+                     "[mrp assets] mobys' skinning: %llu distinct parts decoded at run time: %llu found in the export (%zu distinct packets, %llu of the armors, %llu of the TOC's fourth header; %llu "
+                     "vertices compared), %llu differ (%s), %llu the export lacks; moby packets exported per level (with the armors'):%s\n",
+                     u(s.sk_checked), u(s.sk_found), s.sk_distinct.size(), u(s.sk_armor), u(s.sk_toc3), u(s.sk_vertices), u(s.sk_differ), sw.empty() ? "none" : sw.c_str(), u(s.sk_missing),
+                     lm.empty() ? " none" : lm.c_str());
     }
     std::string regs;
     char b[48];

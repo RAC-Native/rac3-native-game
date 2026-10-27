@@ -112,10 +112,17 @@ chain, the packet's head and entry, the set-up starts (0x008 and 0x00a leave the
 compares every template the batch MRP traces (and makes of another) with the export: the reference run 716, the tour 7,522, 0
 differences, none missing; the game wrote no list word anew on those routes (the TEX0 / CLAMP / TEX1 / MIPTBP1 data, counted
 apart, it does).
-- **M3d (mobys) will need:** the class header's new +0x48 record, the 12 textures with no data (the hero's, another file),
-  the hero's classes 0..2 (no packet table here, as in Going Commando), GC's vertex layout as `moby_mrp.cpp`'s
-  `skin_decode` reads it at run time, rac1's MRPM (`<class>.mrpm`) with each packet traced on the generated moby program
-  (`vu1_moby`, and set 8 for the strips), checked at `moby_draw_mrp`'s templates and the skinning's parts.
+**M3d (done)** the mobys as rac1's `<class>.mrpm` (its version 2), `rac3-mobyexport`: 51 levels' 7,031 classes (77,782
+packets), the hero's 35 armors from the TOC's fifth global header (its armor file: meshes and PIF2 textures, as MRPT) and
+three classes of its fourth; each packet's VIF list decoded, its skinning decoded by the replacement's decoder, its draw start
+0x00e traced on the generated moby program by the batch MRP's trace (`src/mrp/moby_trace.h`, moved out of `moby_draw_mrp.cpp`
+unchanged). Found on the way (level-core.md): the class header's `+0x48` is Going Commando's sequence table (`+0x0c` its
+count), not a new record; a class can have packets past its metal ones (to its `+0x10`); the 12 moby textures with no data
+are not the hero's (a global set in VRAM, its file not found). `RAC3_MRP_ASSET_CHECK` compares every moby template the batch
+MRP traces and every skinning part with the export: the reference run 258 templates and 212 parts, 0 differences, none
+missing; the tour 2,004 templates and 702 parts, 0 differences, 191 and 96 missing (classes the export does not have yet: the
+first skinned after the level's end trigger, from data not raw on the disc). Set 8 (rac1's program 7) does not start on level 1's routes (the strips 16 mobys' code builds each frame,
+no class data): no trace of it is exported or checked.
 
 Risks: each change to `hooks.txt` or a glued header rebuilds the 43 MB level unit (batch them); the low pairs of the map
 on central functions; RAC3's rewritten parts (ties, drop shadows, the GUI HUD); the depth the lens flare and the pause

@@ -1,5 +1,6 @@
 // See moby_skin_mrp.h.
 #include <mrp/moby_skin_mrp.h>
+#include <mrp/mrp_asset_check.h>
 
 #include <mrp/moby_mrp.h>
 #include <game/dispatch.h>
@@ -101,6 +102,7 @@ bool plan(uint32_t rec, uint32_t work, Record& r) {
             ++g_st.undecoded;
             return false;
         }
+        mrpa::check_moby_skin(ram(pt.vd), pt.qwc, pt.pk);  // (testing: RAC3_MRP_ASSET_CHECK, the moby asset's skinning)
         r.parts.push_back(std::move(pt));
     }
     if (r.parts.size() != r.count || r.parts.empty()) {

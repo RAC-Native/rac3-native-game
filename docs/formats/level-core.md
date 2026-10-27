@@ -180,13 +180,33 @@ renderer-port.md M0; not read yet).
 tags, the texture prims (4 A+D qwords each), then at the vertices' qword array A (s16 x y z, the GS slot) and array B
 (s16 s t h, w the colour index | 0x8000 a strip's end), n qwords each, as rac1's.
 
-**Moby class:** `+0x00` the packet table (0x80 typically; 0 for classes 0..2, the hero's and its gadgets', as in Going
-Commando), `+0x04` the high / low / metal packet counts, `+0x0c` bytes, `+0x14 / +0x18 / +0x1c` offsets (relocated;
-Going Commando: the skeleton, the joints' table), `+0x20` an offset, `+0x24` the scale, `+0x28` an offset, `+0x30` the
-bounding sphere, and **`+0x48` an offset (relocated) to a record at +0x50, new**: the header is 0x50 bytes or more where
-Going Commando's is 0x48. A packet table entry (16 bytes) reads as Going Commando's (the VIF list's offset and
-quadwords, the textures' UNPACK offset, the vertex data's offset and quadwords, the transfers); the vertex data's layout
-is GC's, as `src/mrp/moby_mrp.cpp` decodes it at run time.
+**Moby class:** `+0x00` the packet table (0x80 typically; 0 for the hero's classes 0..2, whose meshes come from other
+files, below), `+0x04` the high / low / metal packet counts, `+0x07` the first metal packet (high + low), `+0x0c` the
+sequences' count, `+0x10 / +0x14 / +0x18 / +0x1c` offsets (relocated; Going Commando: the skeleton, the joints' table),
+`+0x20` an offset (relocated) to a list of the class's texture prims (16 bytes each, the last word the address of a VIF
+list's prims UNPACK, bit 31 the list's end: what the load patches), `+0x24` the scale, `+0x28` an offset, `+0x30` the bounding
+sphere, and at **`+0x48` the sequences' offsets** (relocated; `+0x0c` of them): Going Commando's sequence table, not a record
+of RAC3's (on level 1, 107 of the 151 classes have their first sequence right after the table, 16-aligned; the hero's point
+into the animations loaded elsewhere). A packet table entry (16 bytes) reads as Going Commando's: `+0` the VIF list's offset,
+`+4` its quadwords, `+8` the vertex data's offset, `+0xc` its quadwords, `+0xf` the slots the skinning sends. **More packets
+than the counts:** when `+0x10` points past the counted entries, the entries up to it are packets too (level 1's class 7938:
+51 high, 28 low, 1 metal and 21 more), skinned and drawn as the others. The VIF list holds its own codes (Going Commando's): the
+UVs V2_16 masked to B + 0xc2.., the header and index list V4_8 signed to B + 0x12d.., the texture prims V4_32 (four qwords
+each) after them (B the buffer base, the codes' FLG); the vertex data's layout is GC's (`src/mrp/moby_mrp.h` skin_decode).
+
+**The hero's meshes and textures.** Class 0's packet table is set at run time to the **armor file**: the TOC's fifth global
+header (TOC + 0x1eb0 on NTSC, base sector 715401), Going Commando's `ARMOR.WAD` by sectors: per armor a (mesh, textures) pair,
+the mesh a 16-byte head (high / low / metal counts, the table's offset 0x10, the size) then the packets, the textures a count,
+their offsets, PIF2 images (T8, 256 CT32 colours in CSM1's order, the mips). Level 1 draws armor 0 (its mesh at EE 0x1f28000).
+35 armors on NTSC (pairs 0..69; 15 of them the same mesh), then 22 pairs of another layout (a full class header at their
+start, table at +0x450). Three more moby classes are asset files of the TOC's **fourth** global header (`asset_lookup_by_id`
+0x3a1630, ids 4000..5999), at its words 694 / 696 / 698 (base + 11649, + 11676, + 11700: a class header at their start), the
+first loaded at EE 0x1f0c000 on level 1 (skinned and drawn on the reference run); the same header then lists 32 PIF2 images
+(256 x 256) and sound (VAGp). **The 12 moby textures with no data are not the hero's:** their classes are 607, 608, 609, 1290,
+2675, 3696, 4661, 7550, 7643, 7738 (and the one of texture 142), on every level checked the same 12 records with the same texel
+offsets (packed one after another from 0x5000 to 0x1b800, mip 0 only), their palettes the level's; in EE RAM their classes'
+TEX0 address VRAM blocks 0x1040 (class 607) and 0x1190 (class 1290). *Hypothesis:* a set loaded once into VRAM; its file not
+found yet (not the armor file, not the fourth header's classes).
 
 **Tfrags:** `core_data` + index +0x08: the block (+0 the table's offset 0x40, +4 the count, 802), then RC1's / Going
 Commando's 0x40-byte entries: the bounding sphere, +0x10 the data's offset from the table (relocated), +0x14.. the
@@ -224,7 +244,7 @@ RAC3's files), rac1's exporter's method (milestone M3b):
   0x002 its culling test). One record per packet when 0x008 / 0x00a and 0x000 / 0x002 trace the same but for the start and
   the culling (everywhere). The pipelined loop reads two qwords past the vertices (its last DIV: the Q the draw leaves): there
   VU1 memory has the packets drawn before's (`TieDraw::chain`).
-- **Mobys** (M3d): `moby/level<n>/<class>.mrpm`, below.
+- **Mobys** (M3d): `moby/level<n>/<class>.mrpm`, § The mobys.
 
 51 levels: 688 shrub classes, 4,699 packets (all traced), 2,743 tie classes, 43,187 packets (43,290 draw records, 43,156
 traced: 134 of levels 3 and 6 whose last DIV is of no list qword, as the batch MRP's trace would find them), 27,582 tfrags;
@@ -268,10 +288,60 @@ One thing the check found: tfrag A's start 0x014 (the raw records with the guard
 the **near** image, not the far one `tfrag_lod_of` gave it (5,751 draws of 9 entries on the reference run): fixed (the
 program draws whatever image it finds; which image goes with which start is the tfrag pass's choice).
 
+## The mobys
+
+`rac3-mobyexport <iso> <out_dir> [level ...] [--dump]` (`src/setup/moby_export.cpp`; run by the setup after the code
+generation, into `assets/generated/mrp/moby/`, never committed) writes each level's moby classes as **rac1-native-game's moby
+asset** (`<class>.mrpm`, `src/formats/moby_mrp.h`), its version 2 (milestone M3d): rac1's class and packet records where
+RAC3's data fits them, the kick program in the batch MRP's terms and the skinning's tail where it does not. The level's moby
+textures beside them are `rac3-levelcore`'s (`textures.mrpt`, § Textures). With no level given it also writes the hero's
+armors (`moby/armor/<k>.mrpm` and `<k>.mrpt`: the mesh, the PIF2 textures as MRPT) and the fourth global header's classes
+(`moby/toc3/<word>.mrpm`). Per packet:
+
+- the entry, the VIF list and the vertex data as stored; the VIF list's UNPACKs decoded (the UVs, the header and index list,
+  the texture prims with their stored A+D); its VU1 image derived where it is used (`src/mrp/moby_assets.h`: the VIF list run at
+  a buffer base 0 with the pass's STCYCL 4 / 4, STMASK 0x20202020, STCOL 0x1000, as the moby pass's chain sets them);
+- the skinning's records, by the decoder the game's skinning replacement uses (`src/mrp/moby_mrp.h` skin_decode, moved to
+  `moby_skin_ref.cpp` unchanged): the matrix transfers, per unique vertex its kind, matrices, weights, joint, bind position,
+  normal angles and cache index, the duplicates, the tail;
+- the kick program of the draw start 0x00e, traced on the generated moby program by **the code the batch MRP traces its
+  templates with** (`src/mrp/moby_trace.h`, moved out of `moby_draw_mrp.cpp` unchanged), on a VU1 state set up as the pass
+  does (MSCAL 0x000, the GIF tags at buffer qwords 0x123 / 0x124 from the projection block's, the image): per kicked vertex the
+  slot of its position (and its sums' order), Q, colour, UV, STQ's Q or two, ADC; the tags and A+D kicked; the words the program
+  read (their qwords and lanes; the words derived from the image and the tags at load, the exporter checking they are the trace's).
+
+51 levels: 7,031 classes with a packet table, 77,782 packets (49,383 high, 11,197 low, 2,882 metal, 14,320 past the metal
+ones), all traced, 74,900 skinnings decoded (the metal packets' vertex data is of another layout); 35 armors (2,011 packets with
+the toc3 classes', 59 textures), 3 classes of the fourth header; 552 MB, 45 s. Level 1: 145 classes, 1,656 packets (907 high,
+222 low, 67 metal, 460 more). 238 class records with data have no packet table: classes 0, 1, 2, 71, 4677 and 4679 on 34
+levels, 5952 and 5953 on 17 (their meshes from elsewhere: the armors for class 0; 4677 and 4679 are ids of the fourth header's
+range, *hypothesis:* its three classes are theirs).
+
+**The check** (`RAC3_MRP_ASSET_CHECK`): at each moby draw start whose template the batch MRP traces (`moby_draw_mrp.cpp`), the
+run-time trace against the exported packets of the level, the armors and the fourth header's classes (found by the words read
+but the texture prims' A+D data): every word read (the prims' A+D data, which the load and the frame write, counted apart by
+the A+D qword's register byte; from the prims' qword the header's y names), every op and kicked vertex, the kicks and the Q
+left; at each skinning part the replacement decodes (`moby_skin_mrp.cpp`, once per distinct vertex data), the exported packet of
+the same vertex data and its records.
+
+| Run | Moby templates traced | Found (distinct; armors, toc3) | Words, kicked vertices compared | Differ | Lacking | Skinning parts: found / differ / lacking |
+|---|---|---|---|---|---|---|
+| the reference run | 258 | 258 (256; 73, 22) | 103,078; 30,427 | 0 | 0 | 212 / 0 / 0 (15,937 vertices) |
+| the teleport tour | 2,004 | 1,813 (685; 73, 22) | 676,525; 181,817 | 0 | 191 | 606 / 0 / 96 (45,148 vertices) |
+
+The texture prims' A+D data (the load's and the frame's) are counted apart: 656 words on the reference run, 17,576 on the
+tour. On the tour 447 of the draws found are of packets past the metal ones (class 7938's: the reason they are exported). What
+the export lacks on the tour: 96 parts whose vertex data is at EE 0x7xxxxx..0x8xxxxx (67; the first ones skinned after the
+level's end trigger, their bytes not found raw on the disc: data decompressed at run time), 0x1xxxxx (15) and
+0x15xxxxx..0x16xxxxx (14), and 191 draws; not identified yet (*hypothesis:* the end scene's classes).
+
 ## Open
 
 - Index 0x6c..0x84 and the new 0x90..0xbc.
-- The 12 moby textures with no data (the hero's? which file), and the 76 moby records with no data.
+- The 12 moby textures with no data (not the hero's: a global set in VRAM from 0x1040, its file not found), and the 76 moby
+  records with no data; the hero's classes 1 and 2 (no packet table: whether the fourth header's three classes are theirs); the armor file's 22 pairs of another
+  layout; what of the moby asset the metal packets are (none drawn by the moby program on level 1's routes) and set 8's draws
+  (none on level 1's routes: the strips 16 mobys' code builds each frame, no class data).
 - The tie packet head's last word (0xfffffff7 / 0xfffffff2: -9 / -14 by the texture count); the entry's +5 and +0xa..+0xd;
   the moby header's +0x48 record.
 - The streaming slots' decodes that are no texture (§ The check).
