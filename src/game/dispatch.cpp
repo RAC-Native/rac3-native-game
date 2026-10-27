@@ -91,6 +91,13 @@ void dispatch_set_hook(uint32_t addr, HookFn fn) {
     else hooks().erase(addr);
 }
 
+// orig: (none) the host's function at a hook point, nullptr when none
+HookFn dispatch_hook_of(uint32_t addr) {
+    const auto& h = hooks();
+    const auto it = h.find(addr);
+    return it == h.end() ? nullptr : it->second;
+}
+
 // orig: (helper) a call at a hook point (tools/codegen/gen/hooks.txt)
 eer::TrRet dispatch_hook(uint32_t addr, TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2,
                          uint64_t t3, float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
@@ -98,6 +105,22 @@ eer::TrRet dispatch_hook(uint32_t addr, TrFn orig, uint64_t a0, uint64_t a1, uin
     if (!h.empty())
         if (const auto it = h.find(addr); it != h.end()) return it->second(orig, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
     return orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
+}
+
+// orig: (helper) a hook point called from hand-written code
+eer::TrRet dispatch_hook_call(uint32_t addr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2,
+                              uint64_t t3, float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
+    const TrEntry* e = tr_find(addr);
+    if (e == nullptr) {
+        TODO_PORT(addr, "a hook point with no generated function");
+        return eer::TrRet{0, 0.0f};
+    }
+    eer::Q128 saved[32];
+    for (int r = 0; r < 32; ++r) saved[r] = eer::g_xr[r];
+    const eer::TrRet ret = dispatch_hook(addr, e->fn, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
+    for (int r = 0; r < 32; ++r)
+        if ((e->xmask >> r & 1u) == 0) eer::g_xr[r] = saved[r];
+    return ret;
 }
 
 // orig: (helper) a jalr of the original, from generated code

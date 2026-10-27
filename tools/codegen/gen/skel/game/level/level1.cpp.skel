@@ -571,7 +571,7 @@ using namespace eer;
 
 //@gen lv1_41fe18_tr
 
-//@gen lv1_4c1e50_tr
+//@gen dma_wait
 
 //@gen lv1_11fee0_tr
 
@@ -917,7 +917,7 @@ using namespace eer;
 
 //@gen lv1_41a098_tr
 
-//@gen lv1_40bd58_tr
+//@gen mem_copy128
 
 //@gen lv1_423698_tr
 
@@ -979,11 +979,11 @@ using namespace eer;
 
 //@gen lv1_44ac88_tr
 
-//@gen lv1_3febc8_tr
+//@gen fog_setup
 
 //@gen lv1_412c70_tr
 
-//@gen lv1_4c1af0_tr
+//@gen vif0_send
 
 //@gen lv1_4aec50_tr
 
@@ -1489,7 +1489,7 @@ using namespace eer;
 
 //@gen lv1_41fd40_tr
 
-//@gen lv1_4c21c0_tr
+//@gen packet_ref_1da2f0
 
 //@gen lv1_402380_tr
 
@@ -1497,7 +1497,7 @@ using namespace eer;
 
 //@gen lv1_40d310_tr
 
-//@gen lv1_4c1fe8_tr
+//@gen packet_ad
 
 //@gen lv1_40d7c0_tr
 
@@ -1917,7 +1917,7 @@ using namespace eer;
 
 //@gen lv1_412ca8_tr
 
-//@gen lv1_412d40_tr
+//@gen packet_ref_1d07b0
 
 //@gen lv1_412dc0_tr
 
@@ -1951,7 +1951,7 @@ using namespace eer;
 
 //@gen lv1_45b468_tr
 
-//@gen lv1_457270_tr
+//@gen mode_pending_is_hyp
 
 //@gen lv1_45bf98_tr
 
@@ -1989,7 +1989,7 @@ using namespace eer;
 
 //@gen lv1_41be58_tr
 
-//@gen lv1_4c78d8_tr
+//@gen sub_004c78d8
 
 //@gen lv1_4c9a70_tr
 
@@ -3469,7 +3469,7 @@ using namespace eer;
 
 //@gen lv1_44e620_tr
 
-//@gen lv1_4035f8_tr
+//@gen screen_tint
 
 //@gen lv1_4c3500_tr
 
@@ -3877,9 +3877,9 @@ using namespace eer;
 
 //@gen lv1_400df8_tr
 
-//@gen lv1_3fe8f8_tr
+//@gen render_view_setup
 
-//@gen lv1_437500_tr
+//@gen sub_00437500
 
 //@gen lv1_3feca8_tr
 
@@ -3889,9 +3889,9 @@ using namespace eer;
 
 //@gen lv1_3fee38_tr
 
-//@gen lv1_3ff920_tr
+//@gen zones_update
 
-//@gen lv1_4002a0_tr
+//@gen render_static_packets
 
 //@gen lv1_4a4768_tr
 
@@ -3935,7 +3935,7 @@ using namespace eer;
 
 //@gen lv1_4adbc0_tr
 
-//@gen lv1_4c2a38_tr
+//@gen packet_marker_hyp
 
 //@gen lv1_4b0964_tr
 
@@ -3969,17 +3969,17 @@ using namespace eer;
 
 //@gen lv1_4af6d0_tr
 
-//@gen lv1_4c2280_tr
+//@gen packet_ref_1d9df0
 
 //@gen lv1_40d530_tr
 
-//@gen lv1_401978_tr
+//@gen texture_block_begin
 
 //@gen lv1_4025b0_tr
 
-//@gen lv1_401aa8_tr
+//@gen texture_block_end
 
-//@gen lv1_4c2220_tr
+//@gen packet_ref_1d9dc0
 
 //@gen lv1_4a2200_tr
 
@@ -3989,21 +3989,21 @@ using namespace eer;
 
 //@gen lv1_4a2198_tr
 
-//@gen lv1_403518_tr
+//@gen sub_00403518
 
 //@gen lv1_402628_tr
 
 //@gen lv1_421dd0_tr
 
-//@gen lv1_4c1e98_tr
+//@gen packet_ref
 
 //@gen lv1_437f80_tr
 
-//@gen lv1_437ef8_tr
+//@gen spr_moby_fill
 
-//@gen lv1_437f20_tr
+//@gen spr_moby_save
 
-//@gen lv1_437f50_tr
+//@gen spr_moby_load
 
 //@gen lv1_43ea78_tr
 
@@ -4089,7 +4089,7 @@ using namespace eer;
 
 //@gen lv1_437b48_tr
 
-//@gen lv1_437c88_tr
+//@gen sub_00437c88
 
 //@gen lv1_4380c0_tr
 
@@ -4117,11 +4117,11 @@ using namespace eer;
 
 //@gen lv1_4026f0_tr
 
-//@gen lv1_4da990_tr
+//@gen packet_ref_1d0a50
 
-//@gen lv1_4daa10_tr
+//@gen packet_ref_1d2a50
 
-//@gen lv1_4db630_tr
+//@gen sub_004db630
 
 //@gen lv1_4027b8_tr
 
@@ -4137,9 +4137,9 @@ using namespace eer;
 
 //@gen lv1_3f4fe0_tr
 
-//@gen lv1_4130d8_tr
+//@gen packet_ref_1d0070
 
-//@gen lv1_403120_tr
+//@gen screen_bars
 
 //@gen lv1_41fc68_tr
 
@@ -4149,11 +4149,11 @@ using namespace eer;
 
 //@gen lv1_433370_tr
 
-//@gen lv1_41d750_tr
+//@gen hud_draw
 
 //@gen lv1_511a88_tr
 
-//@gen lv1_475248_tr
+//@gen sub_00475248
 
 //@gen lv1_512248_tr
 
@@ -4173,11 +4173,11 @@ using namespace eer;
 
 //@gen lv1_511ba8_tr
 
-//@gen lv1_4752b8_tr
+//@gen sub_004752b8
 
 //@gen lv1_511b18_tr
 
-//@gen lv1_475280_tr
+//@gen sub_00475280
 
 //@gen lv1_404e18_tr
 
@@ -4191,7 +4191,7 @@ using namespace eer;
 
 //@gen lv1_418ef8_tr
 
-//@gen lv1_418f00_tr
+//@gen help_draw
 
 //@gen lv1_4102d0_tr
 
@@ -4199,19 +4199,19 @@ using namespace eer;
 
 //@gen lv1_410648_tr
 
-//@gen lv1_402d50_tr
+//@gen sub_00402d50
 
-//@gen lv1_403398_tr
+//@gen screen_flash
 
-//@gen lv1_4adb20_tr
+//@gen world_tfrag_end
 
 //@gen lv1_4b4458_tr
 
 //@gen lv1_4b3368_tr
 
-//@gen lv1_4af610_tr
+//@gen world_tie_end
 
-//@gen lv1_4a2090_tr
+//@gen world_shrub_end
 
 //@gen lv1_4379e0_tr
 

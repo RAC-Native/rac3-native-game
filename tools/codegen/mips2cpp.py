@@ -444,6 +444,9 @@ def main():
         if line:
             hooks.add(int(line, 16))
     for t in hooks & set(glue):
+        if not re.search(r'\b\w+_tr\(', glue[t]):  # (a declared port's glue: the hook would silently not be there)
+            sys.exit('mips2cpp: %s: the hook point 0x%08x (tools/codegen/gen/hooks.txt) is a declared port here, not a helper: '
+                     '%s' % (o.name, t, glue[t]))
         glue[t] = re.sub(r'\b(\w+_tr)\(', lambda m: 'dispatch_hook(0x%xu, &%s, ' % (t, m.group(1)), glue[t], count=1)
     jts = {}
     for j in o.jt:

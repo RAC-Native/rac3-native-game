@@ -42,7 +42,16 @@ eer::TrRet dispatch_tr(uint32_t addr, uint64_t a0, uint64_t a1, uint64_t a2, uin
 using HookFn = eer::TrRet (*)(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2,
                               uint64_t t3, float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19);
 void dispatch_set_hook(uint32_t addr, HookFn fn);
+// The host's function set for `addr` (nullptr: none): a hook installed over another calls it in turn (the observers'
+// chains, src/mrp/frame_hooks.h).
+HookFn dispatch_hook_of(uint32_t addr);
 eer::TrRet dispatch_hook(uint32_t addr, TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2,
                          uint64_t t3, float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19);
+// A hook point called from hand-written code (a hand port calling a pass the host hooks): the hook set for `addr`, else
+// the generated function registered under it in the overlay in memory (a TODO_PORT returning 0 when there is none), as a
+// generated caller's call there runs it; the exchange's registers the callee does not hand back are left as they were.
+eer::TrRet dispatch_hook_call(uint32_t addr, uint64_t a0 = 0, uint64_t a1 = 0, uint64_t a2 = 0, uint64_t a3 = 0, uint64_t t0 = 0, uint64_t t1 = 0,
+                              uint64_t t2 = 0, uint64_t t3 = 0, float f0 = 0, float f12 = 0, float f13 = 0, float f14 = 0, float f15 = 0,
+                              float f16 = 0, float f17 = 0, float f18 = 0, float f19 = 0);
 
 }  // namespace rac3

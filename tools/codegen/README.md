@@ -45,6 +45,18 @@ the game) and the headers of `src/game/`. The fingerprint in `generated_sources.
 3. `python3 tools/codegen/generate_all.py --out assets/generated` (with the instruction comments, for reading), build,
    and prove the entries in an oracle batch (`docs/oracle.md`).
 
+A helper made an entry (level 1's for the renderer's hand ports: `src/game/render/packet.h`, `render_frame.h`,
+`src/game/ovl/moby_pass.h`, `src/game/math/vecmath.h`, `orig(level1):`): its `//@gen` line in the skeleton takes the
+entry's name, and every caller of the unit then calls it through its declaration. An entry takes no register of the
+exchange in and hands none back (`regflow.py`), so it must keep the ABI: its arguments the registers its code reads before
+writing them (its callees' included), a result only where a caller reads v0 / f0 after the call (a call in tail position
+returning a void function's v0 is not one), a 64-bit parameter where the code uses the register whole (`packet_ad`'s `sd`).
+A hand-written routine that saves the caller's s-registers anywhere but its own stack frame stays a helper: as an entry it
+would save its own zeros instead (0x4aec50 and 0x4a3d80 in the scratchpad, 0x439e00 in VU0's vf29..vf31, 0x4b3368 in the
+registers' upper halves); a hand port calls such a helper through `dispatch_tr`. Level 1's were read so (their live-in
+registers, their callers' liveness after the call, the routines' saves) and checked by EE memory and the scratchpad: the
+same dumps before and after (`docs/renderer-port.md`, M0).
+
 A callee without a declaration is transliterated as a helper of the unit (`<prefix><addr>_tr`), internal to its file
 (`static`): two units may both transliterate the same callee, each its own copy of the same code (the dispatcher keeps
 one of them for the game's indirect calls). A function several units call can still be declared once, as an entry of one
@@ -60,6 +72,28 @@ Hand-written routines that link into another register (`jalr <link>,<reg>`, leve
   of it (`mkall.py`'s `with_fragments`: 0x4a1c40's state machine 0x4a1e3c..0x4a1f84): its `jalr <link>,<reg>` goes to
   them through a switch (the dispatcher otherwise), and a `jr ra` holding the call's continuation (`move ra,<link>`)
   goes back there.
+
+## Hook points
+
+`gen/hooks.txt` lists the addresses where the host may step in: `mips2cpp.py` writes every generated call to one of them
+as `dispatch_hook(addr, &<helper>, ...)` (`src/game/dispatch.h`), which runs the host's function set for it
+(`dispatch_set_hook`) with the generated callee as its `orig`, or the callee itself when none is set. The host's function
+runs `orig` as it is (an observer: `src/mrp/frame_hooks.h` notes each pass's range of the frame's chain), instead of it
+(the MRP's skinning at 0x3f6ff0; a hand port), or around it. Level 1's are the skinning, the draw frame 0x4010d0, its
+passes (sky, tfrag, tie, shrub, the moby pass and its mode-2 form, the draw loop, the moby and drop shadows), its effects
+(particles, decals, lens flare, screen effects, set 8's setup, the five draw lists), the GUI's draw and the camera update
+(`docs/renderer-port.md`, M0).
+
+- A hook point must be a helper of its unit (the uniform ABI): an entry is called through its declaration, where no hook
+  can go, and the generator refuses a hook point that is one.
+- Hand-written code calls a hook point through `dispatch_hook_call(addr, a0, ...)`: the hook as a generated caller's
+  call runs it, else the helper registered under that address in the overlay in memory.
+- One function per address: a hook installed over another takes the one before it (`dispatch_hook_of`) and calls it in
+  turn (the frame hooks over the MRP's skinning).
+- The hook sees the call of every unit: the boot module's code sits at the same addresses as a level's
+  (`docs/reversing/overlay_layout.md`), so a level's hook checks `dispatch_overlay()` and passes the others through.
+- Adding one changes `hooks.txt` and so the fingerprint: the code is generated again, and every unit calling it is
+  rebuilt (level 1's 43 MB file: `-j1`, about 10 GB). Batch them.
 
 The COP2 instructions (VU0's macro mode) run through the VU interpreter's own
 routine (`ee_regs.h`: `cop2_k`, `lqc2_`, `sqc2_`, `vcallms_`), the oracle's semantics: `cop2_k<word>` is `cop2_` with

@@ -1,4 +1,31 @@
 # The host's hook points in the generated code (tools/codegen/mips2cpp.py): a call to one of these addresses goes
 # through dispatch_hook (src/game/dispatch.h), which runs the host's function when one is set (dispatch_set_hook),
-# else the generated callee as before. One address per line, with what the host does there.
-0x003f6ff0  # level 1: the mobys' skinning of a record (the MRP: src/mrp/moby_mrp.h)
+# else the generated callee as before. One address per line, with what the host does there. A hook point must be a
+# helper of its unit (the uniform ABI), never an entry (a declared port): the generator refuses one that is.
+# Hand-written code calls a hook point through dispatch_hook_call, which runs the hook as the generated callers do.
+0x003f6ff0  # level 1: the mobys' skinning of a record (the MRP: src/mrp/moby_mrp.h; the poses observed: src/mrp/frame_hooks.h)
+# level 1's draw frame and its passes (docs/renderer-port.md, M0 / M1: src/mrp/frame_hooks.h notes each one's range of the
+# frame's chain; the hand ports of M2 are installed here)
+0x004010d0  # the draw frame (rac1 render_frame); called by 0x4017f8 / 0x401820 / 0x401848 / 0x401878 / 0x4018d8 (the modes' draws), 0x3ef910, 0x4ab708, 0x4ac3f0, 0x4bcce0, 0x4c6c60
+0x00405768  # the sky (bit 0 of 0x1df9c4)
+0x004adbc0  # tfrag (bit 1)
+0x004af6d0  # tie (bit 2)
+0x004a2198  # shrub (bit 3)
+0x00438120  # the moby pass (bit 4; rac1 moby_pass)
+0x004009b8  # the moby pass in mode 2 (bit 4, 0x1d6694 == 2)
+0x0043ea78  # the moby draw loop (rac1 moby_draw_loop; from 0x438120 and 0x438040)
+0x00437b48  # the moby shadows (rac1 moby_shadows; from 0x4380c0)
+0x004a0830  # the drop shadows (rac1 drop_shadows_draw; from 0x437b48)
+0x0045e810  # the particles (rac1 particles_draw)
+0x00402830  # the decals (rac1 decals_draw)
+0x003f4068  # the lens flare (rac1 lens_flare_draw)
+0x003f4fe0  # the screen effects (rac1 screen_effects_draw)
+0x004051b8  # VU1 program set 8's setup (rac1 shadows_vu1_setup: its program 7)
+# the draw lists: functions called with their arguments (0x100 bytes after the functions), as many as the count
+0x004024e8  # the draw list 0x1e8500, count 0x1dfa08 (rac1 draw_list_d880; after the moby pass, before the lens flare)
+0x004025b0  # the draw list 0x1e8900, count 0x1dfa10 (rac1 draw_list_dc80; after the tie pass)
+0x00402628  # the draw list 0x1e8b00, count 0x1dfa14 (rac1 draw_list_de80; after the shrub pass)
+0x004026f0  # the draw list 0x1e8700, count 0x1dfa0c (after the particles)
+0x004027b8  # the draw list 0x1dfa18 (arguments 0x1dfa28), count 0x1dfa38 (before the screen effects)
+0x00433370  # the GUI's draw, the HUD among it (main_loop.md §5)
+0x003f3660  # the camera update (rac1 camera_update; from 0x4b5368, mode 17 and others): the debug menu's free camera after it
