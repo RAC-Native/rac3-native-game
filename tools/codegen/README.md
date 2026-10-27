@@ -32,8 +32,12 @@ assets/dumps/rac3_main.bin           (the setup: build/rac3-unpack, the ported l
 | `gen_common.py` | the function blocks of a generated file, the removal of the instruction comments, writes only when changed |
 
 The generators read only the game image, their committed inputs here (addresses, names, glue, skeletons: no bytes of
-the game) and the headers of `src/game/`. The fingerprint in `generated_sources.cmake` covers `tools/codegen/**` and
-`src/game/**/*.h`: when one changes, configuring asks for `./setup.sh`.
+the game) and the headers of `src/game/` — of those, only the lines naming an original (`orig: 0x...`,
+`orig(<image>): 0x...`) and the time points (`time point: 0x...`). The fingerprint in `generated_sources.cmake` covers
+`tools/codegen/**` and the headers of `src/game/` that have such a line: when one changes, configuring asks for
+`./setup.sh`. A header without one (a hand port's: its declarations carry no `orig:`, the addresses are on its
+definitions in the `.cpp`; `src/game/lib/orig_regs.h`, `dispatch.h`) is not an input and asks for no regeneration;
+CMake still reconfigures when any header of `src/game/` changes (it may gain such a line).
 
 ## Adding a unit
 

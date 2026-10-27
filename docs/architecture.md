@@ -73,7 +73,7 @@ as in rac1-native-game ([its Architecture page](https://github.com/RAC-Native/ra
   `RAC3_NO_GENERATED`), unpacks the game, runs `tools/codegen/generate_all.py --out assets/generated
   --no-insn-comments`, then configures and builds everything.
 - **The build.** `generate_all.py` also writes `assets/generated/src/generated_sources.cmake`: the list of the files and
-  a fingerprint of the generators and of the headers they read. `src/game/CMakeLists.txt` adds the files to
+  a fingerprint of the generators and of the headers they read (those with an `orig:` or `time point:` line). `src/game/CMakeLists.txt` adds the files to
   `rac3_game` (`RAC3_GENERATED_SRC` points elsewhere if needed); configuring fails with a message asking for
   `./setup.sh` when the list or a file is missing, or when the fingerprint no longer matches (a pull that changed a
   generator or a header).

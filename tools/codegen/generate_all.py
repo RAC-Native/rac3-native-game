@@ -20,7 +20,8 @@
 #                     removal), i.e. that --no-insn-comments compiles to the same object code
 # --list / --files    the units / every generated file (paths under src/, as in the repository's tree), nothing generated
 #                     (tools/git-hooks/pre-commit refuses to commit those paths)
-# --code-inputs       the fingerprint of the generated code's inputs, then those inputs, one per line (for CMake)
+# --code-inputs       the fingerprint of the generated code's inputs, then the files CMake watches (those inputs and every
+#                     header of src/game/), one per line
 # Environment: RAC3_ASSETS (default assets/): the game image (tools/codegen/image.py).
 import concurrent.futures
 import filecmp
@@ -28,6 +29,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -37,9 +39,15 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 W = os.path.abspath(os.path.join(HERE, '..', '..'))
 LIST = 'src/generated_sources.cmake'
-# The generated code's inputs: the generators and their committed inputs, and the headers whose `// orig:` declarations
-# they read (the entries' signatures, the callees' glue). (The game image they also read is the setup's own step.)
-CODE_INPUTS = ['tools/codegen/**/*', 'src/game/**/*.h']
+# The generated code's inputs: the generators and their committed inputs, and the headers of src/game/ with an `orig:` or
+# a `time point:` line, the lines the generators read there (mkall.py: the entries' signatures, the callees' glue, the
+# time points). (The game image they also read is the setup's own step.) A header with neither is not an input: mkall.py
+# looks at nothing else, so a hand port's header (its declarations without `orig:`, the addresses on its definitions in
+# the .cpp) changes nothing they make and asks for no regeneration. CMake still reconfigures when any header of
+# src/game/ changes (one may gain such a line): --code-inputs lists them all after the fingerprint.
+CODE_INPUTS = ['tools/codegen/**/*']
+HEADERS = 'src/game/**/*.h'
+HEADER_MARKER = re.compile(rb'orig(?:\(\w+\))?:\s*0x[0-9a-fA-F]|time point:\s*0x[0-9a-fA-F]')
 
 
 def units():
@@ -53,13 +61,26 @@ def units():
     return out
 
 
+def _files(pat):
+    out = set()
+    for p in glob.glob(os.path.join(W, pat), recursive=True):
+        if os.path.isfile(p) and '__pycache__' not in p.split(os.sep) and not p.endswith('.pyc'):
+            out.add(os.path.relpath(p, W).replace(os.sep, '/'))
+    return out
+
+
 def input_files():
+    """The files the fingerprint covers: the generators' own, and the headers with a line they read."""
     files = set()
     for pat in CODE_INPUTS:
-        for p in glob.glob(os.path.join(W, pat), recursive=True):
-            if os.path.isfile(p) and '__pycache__' not in p.split(os.sep) and not p.endswith('.pyc'):
-                files.add(os.path.relpath(p, W).replace(os.sep, '/'))
+        files |= _files(pat)
+    files |= {h for h in _files(HEADERS) if HEADER_MARKER.search(open(os.path.join(W, h), 'rb').read())}
     return sorted(files)
+
+
+def watched_files():
+    """The files whose change reconfigures the build (CMake): the inputs, and every header of src/game/."""
+    return sorted(set(input_files()) | _files(HEADERS))
 
 
 def fingerprint():
@@ -154,7 +175,7 @@ def main():
         return
     if '--code-inputs' in a:
         print(fingerprint())
-        for f in input_files():
+        for f in watched_files():
             print(os.path.join(W, f))
         return
     only = []
