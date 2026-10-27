@@ -6,6 +6,7 @@
 #include <runtime/gs/gs_emu.h>
 
 #include <map>
+#include <set>
 #include <vector>
 
 namespace rac3::gs {
@@ -58,6 +59,9 @@ struct Viewport {
     // (the modern view; off for the faithful reference) a font's glyph samples only the texels of its own cell: its bilinear
     // filtering, scaled up, no longer blends in the texels beyond it, the neighbouring glyphs (issue #76; see draw())
     bool sprite_clamp = false;
+    // a type-10 primitive (the world renderer's place, gs_emu.h WorldMark) drawn by the host: called with the drawing's context
+    // (host_bind sets the GL state for a GS state as the replica would); the GL state set again after it. nullptr: not drawn
+    void (*world_3d)(const Primitive& p, const struct HostDrawCtx& c) = nullptr;
     // (testing: the MRP's dual check, g_mrp_dual) 1: the batches drawn, their twins (the kicks' primitives) not; 2: the twins, not
     // the batches; 4: the twins alone; 5: the batches alone; 0: all
     int twins = 0;
@@ -115,6 +119,29 @@ void set_batch_drawer(uint32_t kind, const BatchDrawer& d);
 // (uDepthAB: a's high and low float parts, b's); 2, a render target's 1 - Z s (s = uDepthAB.x, 2^-32 / 2^-24 / 2^-16), the
 // float toward zero as the drawing's thread rounds. 0 when it does not link.
 unsigned batch_program(const char* vs);
+
+// (host, the world renderer: src/render/mrp_world_renderer.h) what a type-10 primitive's drawer is given: the drawing's frame
+struct HostDrawCtx {
+    Viewport v;
+    float fb_w = 640, fb_h = 448;
+    int screen_fbo = 0;
+    const std::set<uint32_t>* sampled = nullptr;  // (the frame pages sampled as textures this frame: render targets)
+    const DepthMap* depth = nullptr;
+};
+// The GL state of a GS state as the replica draws its own triangles of it (draw()): the target, its size and kind (the uniforms
+// uFb, uRt, uScaleX of the replica's vertex shader), the window depth's mode (as a batch's: 0 none, 0.5; 1 the screen's a + b Z;
+// 2 a render target's 1 - Z s, dab[0] s), the depth test, the AFAIL split (`split`: a Z pass with the colour masked, then the
+// colour with no Z writes and LEQUAL) and RGB_ONLY's kept alpha, the GS's fog on (RAC3_GS_FOG).
+struct HostState {
+    bool to_rt = false, ztest = false, zwrite = false, split = false, rgb_only = false, fog = false;
+    int ztst = 0, rt = 0, depth_mode = 0;
+    uint32_t fbmsk = 0;
+    float fbw = 0, fbh = 0, sx = 1.0f;
+    float dab[4] = {0, 0, 0, 0};
+};
+// Binds the target and sets what the replica sets for a primitive of state `st` (framebuffer and viewport, scissor, colour mask,
+// blending, the depth test and writes); false: the replica would not draw it (a page skipped)
+bool host_bind(const HostDrawCtx& c, const DrawState& st, HostState& out);
 
 uint32_t field(uint64_t v, int lo, int n);
 uint32_t texture_for(const Gs& gs, uint64_t tex0, uint64_t texa, const TexImage* img);

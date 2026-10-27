@@ -576,6 +576,91 @@ void blend_state(const DrawState& st, bool to_rt) {
     glBlendFuncSeparate(sf, df, GL_ONE, GL_ZERO);
 }
 
+// orig: (none) see gs_draw.h: draw_list's per-primitive decisions for a projected 3D primitive of state `st`, applied at once
+bool host_bind(const HostDrawCtx& c, const DrawState& st, HostState& o) {
+    const Viewport& v = c.v;
+    const uint32_t fbp = field(st.frame, 0, 9);
+    if (v.skip_fbp >= 0 && static_cast<int>(fbp) == v.skip_fbp) return false;
+    auto psm16 = [](uint32_t psm) { return psm == 0x02 || psm == 0x0a; };
+    const bool sampled = c.sampled != nullptr && c.sampled->count(fbp * 32) != 0;
+    o.to_rt = static_cast<int>(fbp) != v.screen_fbp &&
+              (sampled || (v.rt_min_fbp >= 0 && static_cast<int>(fbp) >= v.rt_min_fbp) ||
+               (v.screen_psm >= 0 && psm16(field(st.frame, 24, 6)) && !psm16(static_cast<uint32_t>(v.screen_psm))) ||
+               (v.screen_fbw > 0 && static_cast<int>(field(st.frame, 16, 6)) != v.screen_fbw));
+    const uint32_t ztst = field(st.test, 17, 2);
+    const bool rt_z = o.to_rt && field(st.test, 16, 1) != 0;
+    const double rt_zs = field(st.zbuf, 24, 4) == 0 ? 1.0 / 4294967296.0 : field(st.zbuf, 24, 4) == 1 ? 1.0 / 16777216.0 : 1.0 / 65536.0;
+    o.ztest = rt_z || (c.depth != nullptr && !o.to_rt && field(st.test, 16, 1) != 0 && ztst != 1);
+    o.ztst = static_cast<int>(ztst);
+    o.zwrite = o.ztest && field(st.zbuf, 32, 1) == 0;
+    o.fbmsk = field(st.frame, 32, 32);
+    const int ate = static_cast<int>(field(st.test, 0, 1)), atst = static_cast<int>(field(st.test, 1, 3)), afail = static_cast<int>(field(st.test, 12, 2));
+    static const bool no_split = std::getenv("RAC3_GS_AFAIL_SPLIT") != nullptr && std::atoi(std::getenv("RAC3_GS_AFAIL_SPLIT")) == 0;
+    o.split = !no_split && o.ztest && o.zwrite && ate != 0 && atst != 1 && afail != 0;
+    o.rgb_only = ate != 0 && atst == 0 && afail == 3;
+    static const bool s_fog = std::getenv("RAC3_GS_FOG") != nullptr;
+    o.fog = s_fog;
+    o.depth_mode = rt_z ? 2 : o.ztest ? 1 : 0;
+    o.dab[0] = o.dab[1] = o.dab[2] = o.dab[3] = 0.0f;
+    if (rt_z) {
+        o.dab[0] = static_cast<float>(rt_zs);
+    } else if (o.ztest) {
+        const float ah = static_cast<float>(c.depth->a), bh = static_cast<float>(c.depth->b);
+        o.dab[0] = ah;
+        o.dab[1] = static_cast<float>(c.depth->a - static_cast<double>(ah));
+        o.dab[2] = bh;
+        o.dab[3] = static_cast<float>(c.depth->b - static_cast<double>(bh));
+    }
+    int x0 = static_cast<int>(field(st.scissor, 0, 11)), x1 = static_cast<int>(field(st.scissor, 16, 11));
+    int y0 = static_cast<int>(field(st.scissor, 32, 11)), y1 = static_cast<int>(field(st.scissor, 48, 11));
+    if (o.to_rt) {
+        const int rw = std::max(64, static_cast<int>(field(st.frame, 16, 6)) * 64), rh = std::max(rw, 512);
+        RenderTarget& r = render_target(fbp, rw, rh);
+        if (rt_z) {
+            r.zbp = static_cast<int>(field(st.zbuf, 0, 9));
+            r.zpsm = field(st.zbuf, 24, 4);
+            r.zuse = ++g_zuse;
+            render_target_depth(r);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
+        glViewport(0, 0, r.w, r.h);
+        o.fbw = static_cast<float>(r.w);
+        o.fbh = static_cast<float>(r.h);
+        o.rt = 1;
+        o.sx = 1.0f;
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+    } else {
+        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(c.screen_fbo));
+        glViewport(v.x, v.y, v.w, v.h);
+        o.fbw = c.fb_w;
+        o.fbh = c.fb_h;
+        o.rt = 0;
+        o.sx = (v.xscale_3d != v.xscale || v.xscale < 1.0f) ? v.xscale_3d : v.xscale;
+        const float FB_W = c.fb_w, FB_H = c.fb_h, sx = o.sx;
+        auto wx = [&](float x) { return static_cast<float>(v.x) + ((std::clamp(x, 0.0f, FB_W) / FB_W * 2.0f - 1.0f) * sx + 1.0f) * 0.5f * static_cast<float>(v.w); };
+        const float sy = static_cast<float>(v.h) / FB_H;
+        const bool wide = sx < 1.0f && !v.cut_3d;
+        const int sx0 = wide && x0 <= 0 ? v.x : static_cast<int>(wx(static_cast<float>(x0)));
+        const int sx1 = wide && static_cast<float>(x1 + 1) >= FB_W ? v.x + v.w : static_cast<int>(wx(static_cast<float>(x1 + 1)));
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(sx0, static_cast<int>(static_cast<float>(v.y) + static_cast<float>(v.h) - static_cast<float>(y1 + 1) * sy), sx1 - sx0,
+                  static_cast<int>(static_cast<float>(y1 - y0 + 1) * sy));
+    }
+    const uint32_t m = o.fbmsk;
+    glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, (m & 0xff000000u) != 0xff000000u);
+    blend_state(st, o.to_rt);
+    if (o.ztest) {
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(ztst == 0 ? GL_NEVER : ztst == 1 ? GL_ALWAYS : ztst == 2 ? GL_LEQUAL : GL_LESS);
+        glDepthMask(o.zwrite ? GL_TRUE : GL_FALSE);
+    } else {
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+    }
+    return true;
+}
+
 void draw_init() {
     if (g_prog != 0) return;
     g_prog = glCreateProgram();
@@ -901,6 +986,32 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             cur_prog = g_prog;
             cur_rt = -2;
             dirty = true;
+            continue;
+        }
+        if (pr.type == 10) {  // the world renderer's place (gs_emu.h WorldMark): drawn by the host, the GL state set again after it
+            if (v.world_3d == nullptr || prim_filter == 1) continue;
+            close_batch();
+            HostDrawCtx hc;
+            hc.v = v;
+            hc.fb_w = FB_W;
+            hc.fb_h = FB_H;
+            hc.screen_fbo = screen_fbo;
+            hc.sampled = &sampled;
+            hc.depth = depth;
+            v.world_3d(pr, hc);
+            glUseProgram(g_prog);
+            cur_prog = g_prog;
+            glBindVertexArray(g_vao);
+            glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
+            for (GLuint u = 0; u < 8; ++u) glBindSampler(u, 0);
+            glActiveTexture(GL_TEXTURE0);
+            glEnable(GL_SCISSOR_TEST);
+            glDepthMask(GL_TRUE);
+            cur_rt = -2;
+            dirty = true;
+            screen_bound = false;
+            last_tex_valid = false;
+            host_run_fbp = -1;
             continue;
         }
         if (pr.type == 8) {  // the host's 3D here (the MRP's mobys drawn into a render target: the menus' item models)

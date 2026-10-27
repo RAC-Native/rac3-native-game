@@ -18,6 +18,7 @@ namespace rac3 {
 
 SprDmaObserver g_spr_dma_observer = nullptr;
 void (*g_gs_priv_sync)() = nullptr;
+Vif1StreamObserver g_vif1_stream_observer = nullptr;
 uint64_t g_dma_sink_transfers = 0;
 uint64_t g_dma_sink_hash = 0xcbf29ce484222325ull;
 namespace {
@@ -99,7 +100,7 @@ void dma_chain(int ch, uint32_t base) {
         g_regs[base] = chcr & ~0x100u;
         return;
     }
-    const bool keep = g_keep_sources && ch == 1 && g_sink != nullptr;
+    const bool keep = (g_keep_sources || g_vif1_stream_observer != nullptr) && ch == 1 && g_sink != nullptr;
     if (keep) g_sources.clear();
     if (mode == 0) {  // normal: QWC quadwords from MADR
         if (keep) g_sources.push_back({0, reg(base + 0x10)});
@@ -192,6 +193,8 @@ void dma_chain(int ch, uint32_t base) {
     // testing: RAC3_SKIP_SEG=<marker hex> drops the VIF1 runs that stop on a tag with that marker (bits 16-25: a pass)
     static const uint32_t skip_seg = std::getenv("RAC3_SKIP_SEG") ? static_cast<uint32_t>(std::strtoul(std::getenv("RAC3_SKIP_SEG"), nullptr, 16)) : 0;
     if (skip_seg != 0 && ch == 1 && ((static_cast<uint32_t>(seg_last_tag) >> 16) & 0x3ff) == skip_seg) stream.clear();
+    // (the host's world renderer: the stream's pieces before the sink has them, ee_hw_observe.h)
+    if (keep && g_vif1_stream_observer != nullptr && !stream.empty()) g_vif1_stream_observer(stream.data(), stream.size(), g_sources.data(), g_sources.size());
     g_regs[base + 0x30] = tadr;
     g_regs[base + 0x40] = asr0;
     g_regs[base + 0x50] = asr1;

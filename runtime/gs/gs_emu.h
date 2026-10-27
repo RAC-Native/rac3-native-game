@@ -82,12 +82,21 @@ struct HostBatch {
     virtual ~HostBatch() = default;
 };
 
+// (host) The world renderer's place (a Primitive of type 10, src/render/mrp_world_renderer.h): a world pass's range of the chain
+// met by vif1_stream with its pieces dry (Gs::set_stream_dry): the GS's registers as the range starts (the world's draws there are
+// drawn by the host from these and the range's own writes) and the pass (`pass`, the range's mark).
+struct WorldMark : HostBatch {
+    uint64_t regs[0x80] = {};
+    uint32_t pass = 0;
+};
+
 struct Primitive {
     // 0 point, 1 line, 2 line strip, 3 triangle, 4 strip, 5 fan, 6 sprite (assembled: 1 line, 3 triangle, 6 sprite);
     // (host) 7: IMAGE transfers into the frame (Gs::set_screen_area): `tex` the frame's picture after them
     // (fbw x 64 by the frame's height, CT32 as the memory holds it), two vertices at its corners;
     // (host) 8: the host's 3D drawn here (a skip range's host_3d in fx_id), no vertices;
     // (host) 9: an MRP batch (`batch`, HostBatch above), no vertices
+    // (host) 10: the world renderer's place (`batch` a WorldMark: the GS's registers then; fx_id its mark), no vertices
     int type = 0;
     DrawState st;
     std::vector<Vertex> v;  // 2 (line, sprite) or 3 (triangle)
@@ -138,6 +147,16 @@ public:
     // VIF1's data as it comes (a DMA transfer, a quadword stored into its FIFO): a stream, a command whose data has not
     // all come yet kept until it has (the VIF waits for it)
     void vif1_stream(const uint8_t* p, uint32_t bytes);
+    // (host, the world renderer: src/render/mrp_world_scene.h) the next vif1_stream call's spans [first, end) of its bytes that
+    // are a world pass's chain, drawn by the host: their VU1 side is not run (UNPACK, MPG and the program starts skipped; the VIF's
+    // registers set; DIRECT / DIRECTHL to the GIF as always: the GS's registers, the uploads, the EE's own GIF primitives). A span
+    // with a `mark` puts a type-10 primitive (WorldMark: the registers then, fx_id the mark) where its first code is met.
+    struct DrySpan {
+        uint32_t first = 0, end = 0;
+        uint32_t mark = 0;
+    };
+    void set_stream_dry(std::vector<DrySpan> spans) { dry_spans_ = std::move(spans); }
+    uint64_t dry_bytes() const { return dry_bytes_; }
     // Testing (the frame hooks' check, src/mrp/frame_hooks.h): while vif1_stream runs a VIF code, its offset in the bytes that
     // call was given (-1: a code of the bytes kept from the call before, a command whose data had not all come)
     int64_t vif1_code_at() const { return vif1_at_; }
@@ -295,6 +314,9 @@ private:
     // command whose data goes past n
     uint32_t vif_stream(const uint8_t* p, uint32_t bytes, bool tag_codes, uint32_t from = 0);
     int64_t vif1_at_ = -1, vif1_base_ = 0;  // (vif1_code_at; the bytes before the call's own in the stream run)
+    std::vector<DrySpan> dry_spans_;     // (set_stream_dry: the next vif1_stream call's)
+    size_t dry_at_ = 0;
+    uint64_t dry_bytes_ = 0;
     std::vector<uint8_t> vif1_pending_;  // (vif1_stream) the stream's bytes not used yet, from a quadword boundary
     uint32_t vif1_from_ = 0;             // where in them the next code is
 

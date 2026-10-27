@@ -262,6 +262,18 @@ uint64_t code_hash(const uint64_t* words, uint32_t n) {
     return h;
 }
 
+ProgramFn program_in(const uint64_t* micro, const char** name, uint64_t* hash) {
+    for (const Registered& r : registry()) {
+        if (r.addr + r.n > 2048) continue;
+        const uint64_t h = code_hash(micro + r.addr, r.n);
+        if (h != r.hash) continue;
+        if (name != nullptr) *name = r.name;
+        if (hash != nullptr) *hash = h;
+        return r.fn;
+    }
+    return nullptr;
+}
+
 void register_program(uint32_t addr, uint32_t n, uint64_t hash, ProgramFn fn, const char* name) {
     registry().push_back({addr, n, hash, fn, name});
     ++g_micro_gen;

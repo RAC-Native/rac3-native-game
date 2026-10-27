@@ -1044,6 +1044,13 @@ void Gs::gif(const uint8_t* p, uint32_t qwc) {
 }
 
 void Gs::vif1_stream(const uint8_t* p, uint32_t bytes) {
+    struct ClearDry {  // (the dry spans last for one call)
+        Gs& g;
+        ~ClearDry() {
+            g.dry_spans_.clear();
+            g.dry_at_ = 0;
+        }
+    } clear_dry{*this};
     if (vif1_pending_.empty()) {  // (the usual case: a whole transfer, nothing pending)
         vif1_base_ = 0;
         const uint32_t stop = vif_stream(p, bytes, false, 0);
@@ -1079,6 +1086,39 @@ uint32_t Gs::vif_stream(const uint8_t* p, uint32_t n, bool, uint32_t from) {
         static const bool mark_trace = std::getenv("RAC3_VU1_TRACE") != nullptr;  // testing: the passes' MARKs in the VU1 trace
         if (mark_trace && cmd == 0x07) std::fprintf(stderr, "[VU1] MARK %04x\n", imm);
         if (dry_) return n;  // (host, a skipped tag: its VIF codes and data are not processed)
+        // (host, set_stream_dry: a world pass's piece of the stream: its VU1 side not run, the world renderer's place marked)
+        if (!dry_spans_.empty() && vif1_at_ >= 0) {
+            const uint32_t o = static_cast<uint32_t>(vif1_at_);
+            while (dry_at_ < dry_spans_.size() && dry_spans_[dry_at_].end <= o) ++dry_at_;
+            if (dry_at_ < dry_spans_.size() && dry_spans_[dry_at_].first <= o) {
+                DrySpan& ds = dry_spans_[dry_at_];
+                if (ds.mark != 0) {
+                    if (scr_prim_ >= 0) screen_picture();
+                    auto wm = std::make_shared<WorldMark>();
+                    std::copy(regs_, regs_ + 0x80, wm->regs);
+                    wm->pass = ds.mark;
+                    Primitive pm;
+                    pm.type = 10;
+                    pm.fx_id = ds.mark;
+                    pm.batch = std::move(wm);
+                    prims_.push_back(std::move(pm));
+                    ds.mark = 0;
+                }
+                if (cmd != 0x50 && cmd != 0x51) {
+                    vu1::Vu1& vu = vu1::vu1_global();
+                    const uint32_t nb = vu1::vif_data_bytes(vu, code);
+                    if (nb != 0 && i + nb > n) return at;  // (its data not all here yet)
+                    if (cmd == 0x14 || cmd == 0x15 || cmd == 0x17 || cmd == 0x4a || cmd >= 0x60) {
+                        dry_bytes_ += 4 + nb;
+                        if (cmd == 0x14 || cmd == 0x15) vu.next_pc = imm;  // (MSCNT's place, as vif1_command keeps it)
+                    } else {
+                        vu1::vif1_command(vu, code, p + i, nullptr);
+                    }
+                    i += nb;
+                    continue;
+                }
+            }
+        }
         if (cmd == 0x50 || cmd == 0x51) {  // DIRECT / DIRECTHL: GIF data (qwords)
             const uint32_t q = imm == 0 ? 65536 : imm;
             i = (i + 15) & ~15u;
