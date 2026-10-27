@@ -34,6 +34,9 @@ GsReadback g_gs_readback = nullptr;
 bool g_gs_finish = false;  // GS CSR's FINISH (hw_gs_finish)
 
 // a source-chain or normal transfer on channel `ch` (0 VIF0, 1 VIF1, 2 GIF), the DMAC's walk of the tags
+bool g_keep_sources = false;          // (testing: hw_dma_sources)
+std::vector<DmaSource> g_sources;
+
 void dma_chain(int ch, uint32_t base) {
     uint32_t chcr = reg(base);
     const uint32_t mode = (chcr >> 2) & 3;
@@ -83,7 +86,10 @@ void dma_chain(int ch, uint32_t base) {
         g_regs[base] = chcr & ~0x100u;
         return;
     }
+    const bool keep = g_keep_sources && ch == 1 && g_sink != nullptr;
+    if (keep) g_sources.clear();
     if (mode == 0) {  // normal: QWC quadwords from MADR
+        if (keep) g_sources.push_back({0, reg(base + 0x10)});
         if (ch == 0) {  // VIF0: its codes (the micro programs' MPG)
             std::vector<uint32_t> words((reg(base + 0x20) & 0xffffu) * 4);
             for (size_t k = 0; k < words.size(); ++k) words[k] = ee_read<uint32_t>(((reg(base + 0x10) & 0x7ffffff0u) + 4 * static_cast<uint32_t>(k)) & 0x01fffffcu);
@@ -121,8 +127,13 @@ void dma_chain(int ch, uint32_t base) {
     if (ch == 0) {  // VIF0: VU0's micro programs (the VIF codes MPG), the whole chain
         vu0::vif0_send_chain(tadr, tte);
     }
+    uint32_t top = tadr;  // (testing: hw_dma_sources) the tag at the chain's own level
     for (int guard = 0; guard < 0x100000; ++guard) {
         const uint64_t tag = tag_at(tadr & 0xfffffff0u);
+        if (keep) {
+            if (asp == 0) top = tadr;
+            g_sources.push_back({static_cast<uint32_t>(stream.size()), top});
+        }
         seg_last_tag = tag;
         const uint32_t qwc = static_cast<uint32_t>(tag & 0xffff), id = static_cast<uint32_t>(tag >> 28) & 7;
         const bool irq = (tag >> 31) & 1;
@@ -259,6 +270,10 @@ void hw_write64(uint32_t addr, uint64_t value) {
 
 void hw_set_dma_sink(DmaSink sink) { g_sink = sink; }
 
+void hw_dma_sources_keep(bool on) { g_keep_sources = on; }
+
+const std::vector<DmaSource>& hw_dma_sources() { return g_sources; }
+
 void hw_set_gs_readback(GsReadback reader) { g_gs_readback = reader; }
 
 void hw_gs_finish() { g_gs_finish = true; }
@@ -274,6 +289,7 @@ bool hw_write128(uint32_t addr, uint64_t lo, uint64_t hi) {
         std::memcpy(words.data(), q, 16);
         vu0::vif0_send(words);
     } else if (g_sink != nullptr) {
+        if (g_keep_sources) g_sources.clear();  // (testing: hw_dma_sources, none for a FIFO's quadword)
         g_sink(a == 0x10005000u ? 1 : 2, q, 16);
     }
     return true;

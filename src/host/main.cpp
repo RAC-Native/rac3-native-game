@@ -27,6 +27,8 @@
 //   RAC3_MRP_TIE=0..4  the MRP's ties (src/mrp/tie_mrp.h): 0 off, 1 on (the default), 2 the draws' check, 3 the GPU's vertices checked, 4 dual
 //   RAC3_MRP_TFRAG=0..4  the MRP's terrain (src/mrp/tfrag_mrp.h): 0 off, 1 on (the default), 2 the draws' check, 3 the GPU's vertices checked, 4 dual
 //   RAC3_MRP_PROF=1  the VU1 starts' time per program and micro start, from frame RAC3_MRP_PROF_FROM (src/mrp/mrp_prof.h)
+//   RAC3_FRAME_HOOKS=1  the draw frame's hook points observed (each pass's range of the chain, the poses: src/mrp/frame_hooks.h);
+//                     RAC3_FRAME_HOOKS_CHECK=1 the VU1 starts placed in those ranges, frames RAC3_FRAME_HOOKS_FROM..RAC3_FRAME_HOOKS_TO
 //   RAC3_AUDIO_WAV=<file>  the sound (each vsync's mix of the game's IOP) written to a WAV file, 48 kHz stereo
 //   RAC3_SND_TRACE=1  the sound driver's commands and banks printed
 //   RAC3_PACE=1  a headless run paced to 60 Hz by the clock, as a window whose display's refresh does not divide into 60 Hz
@@ -45,6 +47,7 @@
 #include <host/host_pad.h>
 #include <game/lib/libmc.h>
 #include <game/vu/vu_programs.h>
+#include <mrp/frame_hooks.h>
 #include <mrp/moby_draw_mrp.h>
 #include <mrp/moby_mrp.h>
 #include <mrp/moby_skin_mrp.h>
@@ -142,10 +145,11 @@ bool pipeline_wanted() {
 }
 
 // orig: (none) the DMA sink on a thread of its own (gs_display.h): unless RAC3_SINK_THREAD=0, a testing mode as the pipelined
-// frame's, or RAC3_MRP_PROF (its times are per frame of the game's thread)
+// frame's, RAC3_MRP_PROF (its times are per frame of the game's thread) or RAC3_FRAME_HOOKS_CHECK (it reads the DMA's tags as the
+// sink runs)
 bool sink_thread_wanted() {
     if (const char* e = std::getenv("RAC3_SINK_THREAD"); e != nullptr && std::atoi(e) == 0) return false;
-    return !testing_draws_from_update() && std::getenv("RAC3_MRP_PROF") == nullptr;
+    return !testing_draws_from_update() && std::getenv("RAC3_MRP_PROF") == nullptr && std::getenv("RAC3_FRAME_HOOKS_CHECK") == nullptr;
 }
 
 // orig: (none) a testing mode that draws or reads the GL from the game's update, or the replica's primitives after the frame
@@ -377,6 +381,7 @@ int main(int /*argc*/, char** /*argv*/) {
     mrpt::tie_mrp_install();    // (the MRP's ties: RAC3_MRP_TIE, after the mobys')
     mrpf::tfrag_mrp_install();  // (the MRP's terrain: RAC3_MRP_TFRAG, after the ties')
     mrp::prof_install();        // (testing, RAC3_MRP_PROF=1: the VU1 starts timed; the outermost hook)
+    mrp::frame_hooks_install();  // (testing, RAC3_FRAME_HOOKS / _CHECK: the draw frame's hook points observed, after the skinning's)
     host::host_pad_init(window, headless);  // the keyboard and gamepads as port 0's DualShock 2 (src/game/lib/libpad.h)
 
 #ifdef RAC3_DEVTOOLS
@@ -426,6 +431,7 @@ int main(int /*argc*/, char** /*argv*/) {
             (void)attached;
             const prof::Job pj(prof::kWorkerGame);
             mrp::prof_frame(j.frame);
+            mrp::frame_hooks_frame(j.frame);
 #ifdef RAC3_DEVTOOLS
             static const uint64_t sample_from = std::getenv("RAC3_SAMPLE_FROM") ? std::strtoull(std::getenv("RAC3_SAMPLE_FROM"), nullptr, 10) : 0;
             if (j.frame == sample_from) devtools::sample_prof_start();  // (testing: RAC3_SAMPLE_PROF, from frame RAC3_SAMPLE_FROM)
@@ -605,6 +611,7 @@ int main(int /*argc*/, char** /*argv*/) {
         host::host_pad_frame(window, frame, menu_input);
         prof::end(ev_zone);
         mrp::prof_frame(frame);
+        mrp::frame_hooks_frame(frame);
 #ifdef RAC3_DEVTOOLS
         static const uint64_t sample_from = std::getenv("RAC3_SAMPLE_FROM") ? std::strtoull(std::getenv("RAC3_SAMPLE_FROM"), nullptr, 10) : 0;
         if (frame == sample_from) devtools::sample_prof_start();  // (testing: RAC3_SAMPLE_PROF, from frame RAC3_SAMPLE_FROM)
@@ -710,6 +717,7 @@ int main(int /*argc*/, char** /*argv*/) {
     rac3::mrpm::moby_skin_report();
     rac3::mrpf::tfrag_mrp_report();
     rac3::mrp::prof_report();
+    rac3::mrp::frame_hooks_report();
     prof::shutdown();  // (a pending trace written, the CSV closed)
 #ifdef RAC3_DEVTOOLS
     devtools::sample_prof_stop();

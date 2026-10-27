@@ -1045,6 +1045,7 @@ void Gs::gif(const uint8_t* p, uint32_t qwc) {
 
 void Gs::vif1_stream(const uint8_t* p, uint32_t bytes) {
     if (vif1_pending_.empty()) {  // (the usual case: a whole transfer, nothing pending)
+        vif1_base_ = 0;
         const uint32_t stop = vif_stream(p, bytes, false, 0);
         if (stop < bytes) {
             vif1_pending_.assign(p + (stop & ~15u), p + bytes);
@@ -1052,6 +1053,7 @@ void Gs::vif1_stream(const uint8_t* p, uint32_t bytes) {
         }
         return;
     }
+    vif1_base_ = static_cast<int64_t>(vif1_pending_.size());
     vif1_pending_.insert(vif1_pending_.end(), p, p + bytes);
     const uint32_t n = static_cast<uint32_t>(vif1_pending_.size());
     const uint32_t stop = vif_stream(vif1_pending_.data(), n, false, vif1_from_);
@@ -1068,6 +1070,7 @@ uint32_t Gs::vif_stream(const uint8_t* p, uint32_t n, bool, uint32_t from) {
     uint32_t i = from;
     while (i + 4 <= n) {
         const uint32_t at = i;
+        vif1_at_ = static_cast<int64_t>(at) >= vif1_base_ ? static_cast<int64_t>(at) - vif1_base_ : -1;
         const uint32_t code = r32(p + i);
         i += 4;
         const uint32_t cmd = (code >> 24) & 0x7f, imm = code & 0xffff;
@@ -1323,6 +1326,7 @@ void Gs::chain_walk(uint32_t tag, uint32_t end, Mem&& mem) {
             const uint8_t* d = mem(sub_addr(data), qwc * 16);
             if (d != nullptr) buf.insert(buf.end(), d, d + qwc * 16);
         }
+        vif1_base_ = INT64_MAX;  // (vif1_code_at: not a sink's stream)
         vif_stream(buf.data(), static_cast<uint32_t>(buf.size()), true);
         dry_ = false;
         if (stop) return;

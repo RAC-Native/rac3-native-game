@@ -15,6 +15,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 #include <unordered_map>
 
 namespace rac3 {
@@ -33,6 +34,15 @@ using DmaSink = void (*)(int channel, const uint8_t* bytes, size_t n);
 // data would be (VIF0: VU0's codes; VIF1 / GIF: the sink). false: not a FIFO address.
 bool hw_write128(uint32_t addr, uint64_t lo, uint64_t hi);
 void hw_set_dma_sink(DmaSink sink);
+// Testing (the frame hooks' check, src/mrp/frame_hooks.h): the VIF1 stream handed to the sink now, as the chain's pieces in
+// order: each one's offset in the stream and the address of the chain's tag it came from, at the chain's own level (a CALL's
+// callee's pieces carry the CALL's tag: the tags the game appended to the frame's packet). Kept only while
+// hw_dma_sources_keep(true); empty for a FIFO's quadword. The sink reads it while it runs (the sink on the game's thread).
+struct DmaSource {
+    uint32_t offset, tag;
+};
+void hw_dma_sources_keep(bool on);
+const std::vector<DmaSource>& hw_dma_sources();
 // The last value written to a GS privileged register (0x12000000 + offset), for the host's display.
 uint64_t hw_gs_priv(uint32_t offset);
 // The GS -> EE direction (libgraph's StoreImage, 0x12ce48 in RAC3): with BUSDIR (0x12001040) 1, a VIF1 transfer in

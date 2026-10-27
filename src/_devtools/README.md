@@ -56,8 +56,9 @@ menu), carried over to RAC3 tab by tab, its addresses RAC3's. How to open it and
 - **Hoverboard anywhere** (`dev_hoverboard.cpp`): R&C1's race board, not in RAC3.
 - **The free camera**: rac1 draws its world with its own view; here the MRP draws what the VU1 programs are given, projected
   by the game's camera, which the camera update 0x3f3660 writes every frame (a direct call from the game update 0x4b5368)
-  before the draw. It needs a hook point after that call (`tools/codegen/gen/hooks.txt`; the setup then makes the
-  generated code again) where the free camera's view replaces the camera's.
+  before the draw. The hook point is there now (0x3f3660 in `tools/codegen/gen/hooks.txt`; `src/mrp/frame_hooks.h`'s
+  `g_after_camera` runs after the update, with the frame hooks installed): the free camera's view replaces the camera's
+  there (to do).
 - **The checkpoint** (rac1 0x13e090), **the option volumes** (0x15edec / 0x15edf0) and **the sound slots** (0x13e5c0): no
   matched function uses them, so tools/xmatch found no RAC3 address (`docs/reversing/xmatch.md`).
 - **rac1's `item_give_quiet.h`** (an acquisition message a level's text table lacks, taken back): RAC3's `give_item` shows

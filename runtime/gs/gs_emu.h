@@ -138,6 +138,9 @@ public:
     // VIF1's data as it comes (a DMA transfer, a quadword stored into its FIFO): a stream, a command whose data has not
     // all come yet kept until it has (the VIF waits for it)
     void vif1_stream(const uint8_t* p, uint32_t bytes);
+    // Testing (the frame hooks' check, src/mrp/frame_hooks.h): while vif1_stream runs a VIF code, its offset in the bytes that
+    // call was given (-1: a code of the bytes kept from the call before, a command whose data had not all come)
+    int64_t vif1_code_at() const { return vif1_at_; }
     // The VIF1 DMA chain (source chain mode, tags with VIF codes) from `tag` (EE address), up
     // to `end` (its last tag + 1) when the chain has no END.
     void vif1_chain(uint32_t tag, uint32_t end);
@@ -291,6 +294,7 @@ private:
     // the codes from `from` (a 4-byte position, p 16-byte aligned); returns where it stopped: n, or the start of a
     // command whose data goes past n
     uint32_t vif_stream(const uint8_t* p, uint32_t bytes, bool tag_codes, uint32_t from = 0);
+    int64_t vif1_at_ = -1, vif1_base_ = 0;  // (vif1_code_at; the bytes before the call's own in the stream run)
     std::vector<uint8_t> vif1_pending_;  // (vif1_stream) the stream's bytes not used yet, from a quadword boundary
     uint32_t vif1_from_ = 0;             // where in them the next code is
 

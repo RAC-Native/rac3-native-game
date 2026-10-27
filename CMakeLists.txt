@@ -163,6 +163,7 @@ set(RAC3_HOST_SOURCES
     src/mrp/tfrag_mrp.cpp
     src/mrp/mrp_prof.cpp
     src/mrp/mrp_switches.cpp
+    src/mrp/frame_hooks.cpp
     src/host/audio_out.cpp
 )
 if(WIN32)
