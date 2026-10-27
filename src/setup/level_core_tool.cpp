@@ -4,7 +4,7 @@
 //   rac3-levelcore info <iso> <level> [classes] [textures] [gsram]   the container, the primary's ranges, the index
 //   rac3-levelcore export <iso> <out_dir> [level ...]                the textures as rac1's MRPT (default: every level)
 //   rac3-levelcore texcheck <out_dir> <level> <texdump> [from_id]    the GS replica's decodes found among the exported
-//   rac3-levelcore ramcheck <iso> <level> <ramdump>                  the index's tables and core_data found in EE RAM
+//   rac3-levelcore ramcheck <iso> <level> <ramdump>                  core_data and the class tables found in EE RAM
 //
 // texdump: what tools/gdb/dump_gs_textures.py writes from a running rac3-native (the GS replica's decoded textures).
 // ramdump: RAC3_RAMDUMP=<frame>,<file> of a headless run (32 MB of EE RAM, then the scratchpad).
@@ -323,7 +323,10 @@ int texcheck(const std::string& out_dir, int level, const std::string& dump_path
 
 // ---- ramcheck ----
 
-// where the index's tables and core_data's parts are in EE RAM (the game's copies), by content
+// The level's core as the game holds it in EE RAM: the index is not kept (the load turns it into its own tables), so
+// core_data is found by its texels (which the load leaves as they are: the textures' mips 0 and 1 are sent from there),
+// then each region compared as it is on the disc, and the class tables' pointers (core_data's base + the record's offset)
+// looked for.
 int ramcheck(const Disc& disc, int level, const std::string& dump_path) {
     LevelFiles f;
     LevelCore c;
@@ -334,54 +337,80 @@ int ramcheck(const Disc& disc, int level, const std::string& dump_path) {
         return 1;
     }
     ram.resize(32u * 1024 * 1024);
-    auto find = [&](const std::uint8_t* p, std::size_t n, std::size_t from = 0) -> long long {
-        if (n == 0) return -1;
-        const auto it = std::search(ram.begin() + static_cast<std::ptrdiff_t>(from), ram.end(), p, p + n);
-        return it == ram.end() ? -1 : static_cast<long long>(it - ram.begin());
-    };
-    auto report = [&](const char* what, const std::uint8_t* p, std::size_t n) {
-        const long long a = find(p, n);
-        if (a < 0) std::printf("  %-28s 0x%06zx bytes: not in RAM\n", what, n);
-        else std::printf("  %-28s 0x%06zx bytes: at 0x%07llx\n", what, n, a);
-        return a;
-    };
     std::printf("level %d against %s:\n", level, dump_path.c_str());
-    report("index (whole)", c.index.data(), c.index.size());
-    const long long ix = report("index head 0x00..0x90", c.index.data(), 0x90);
-    report("gs_ram table", c.index.data() + read_u32(c.index, 4), c.gs_ram_table.size() * 16);
-    report("moby class table", c.index.data() + read_u32(c.index, 0x1c), c.moby_classes.size() * 32);
-    report("tie class table", c.index.data() + read_u32(c.index, 0x24), c.tie_classes.size() * 32);
-    report("shrub class table", c.index.data() + read_u32(c.index, 0x2c), c.shrub_classes.size() * 48);
-    for (int k = 0; k < static_cast<int>(TextureKind::Count); ++k) {
-        const std::string w = std::string(texture_kind_name(static_cast<TextureKind>(k))) + " texture table";
-        report(w.c_str(), c.index.data() + read_u32(c.index, 0x34 + 8 * static_cast<std::size_t>(k)), c.textures[static_cast<std::size_t>(k)].size() * 16);
+    // core_data's base: where the texel block's first 1 KB is, less the texel base
+    const std::size_t probe = c.texel_base;
+    if (probe + 1024 > c.data.size()) return 1;
+    const auto it = std::search(ram.begin(), ram.end(), c.data.begin() + static_cast<std::ptrdiff_t>(probe), c.data.begin() + static_cast<std::ptrdiff_t>(probe + 1024));
+    if (it == ram.end() || static_cast<std::size_t>(it - ram.begin()) < probe) {
+        std::printf("  the texels are not in RAM\n");
+        return 1;
     }
-    (void)ix;
-    // core_data: its first 64 KB, and each class's first 256 bytes, and every texture's mip 0 (by its first 1 KB)
-    const long long cd = report("core_data's first 0x10000", c.data.data(), std::min<std::size_t>(c.data.size(), 0x10000));
-    if (cd >= 0) {
-        // the rest of core_data at the same base, in 64 KB pieces
+    const std::size_t base = static_cast<std::size_t>(it - ram.begin()) - probe;
+    std::printf("  core_data at 0x%07zx (to 0x%07zx)\n", base, base + c.data.size());
+    if (base + c.data.size() > ram.size()) return 1;
+    // its regions, by 64-byte pieces as on the disc
+    std::vector<std::pair<std::uint32_t, std::string>> regions = {{c.tfrags, "tfrags"},       {c.occlusion, "occlusion"},
+                                                                  {c.sky, "sky"},             {c.collision, "collision"},
+                                                                  {c.texel_base, "texels"},   {c.particle_bank, "particle bank"},
+                                                                  {c.effect_bank, "effect bank"}};
+    auto first = [](const std::vector<ClassRecord>& v) {
+        std::uint32_t m = 0xffffffffu;
+        for (const ClassRecord& r : v)
+            if (r.offset != 0) m = std::min(m, r.offset);
+        return m;
+    };
+    if (first(c.moby_classes) != 0xffffffffu) regions.push_back({first(c.moby_classes), "moby classes"});
+    if (first(c.tie_classes) != 0xffffffffu) regions.push_back({first(c.tie_classes), "tie classes"});
+    if (first(c.shrub_classes) != 0xffffffffu) regions.push_back({first(c.shrub_classes), "shrub classes"});
+    std::sort(regions.begin(), regions.end());
+    regions.push_back({static_cast<std::uint32_t>(c.data.size()), "end"});
+    for (std::size_t r = 0; r + 1 < regions.size(); ++r) {
+        const std::size_t a = regions[r].first, b = regions[r + 1].first;
         std::size_t same = 0, total = 0;
-        for (std::size_t o = 0; o < c.data.size(); o += 0x10000) {
-            const std::size_t n = std::min<std::size_t>(0x10000, c.data.size() - o);
-            if (static_cast<std::size_t>(cd) + o + n > ram.size()) break;
-            ++total;
-            if (std::memcmp(ram.data() + cd + o, c.data.data() + o, n) == 0) ++same;
+        for (std::size_t o = a; o < b; o += 64, ++total) {
+            const std::size_t n = std::min<std::size_t>(64, b - o);
+            if (std::memcmp(ram.data() + base + o, c.data.data() + o, n) == 0) ++same;
         }
-        std::printf("  core_data at 0x%07llx: %zu of %zu 64 KB pieces as decompressed\n", cd, same, total);
+        std::printf("  %-14s +0x%07zx..0x%07zx: %5.1f%% as on the disc\n", regions[r].second.c_str(), a, b, total ? 100.0 * static_cast<double>(same) / static_cast<double>(total) : 0.0);
     }
-    // the textures' mips 0 and 1 in RAM at core_data's base + texel base + texels
-    if (cd >= 0)
-        for (int k = 0; k < 4; ++k) {
-            int same = 0, with = 0;
-            for (const TextureRecord& t : c.textures[static_cast<std::size_t>(k)]) {
-                if (t.levels == 0) continue;
-                ++with;
-                const std::size_t a = static_cast<std::size_t>(cd) + c.texel_base + t.texels, n = static_cast<std::size_t>(t.width) * t.height;
-                if (a + n <= ram.size() && std::memcmp(ram.data() + a, c.data.data() + c.texel_base + t.texels, n) == 0) ++same;
-            }
-            std::printf("  %-6s textures' mip 0 at core_data + texel base + texels: %d of %d\n", texture_kind_name(static_cast<TextureKind>(k)), same, with);
+    // the textures' mips 0 and 1 where the game sends them from
+    for (int k = 0; k < 4; ++k) {
+        int same = 0, with = 0;
+        for (const TextureRecord& t : c.textures[static_cast<std::size_t>(k)]) {
+            if (t.levels == 0) continue;
+            ++with;
+            const std::size_t o = static_cast<std::size_t>(c.texel_base) + t.texels, n = static_cast<std::size_t>(t.width) * t.height * (t.levels >= 2 ? 5 : 4) / 4;
+            if (o + n <= c.data.size() && std::memcmp(ram.data() + base + o, c.data.data() + o, n) == 0) ++same;
         }
+        std::printf("  %-6s textures' mips 0 and 1 as decoded: %d of %d\n", texture_kind_name(static_cast<TextureKind>(k)), same, with);
+    }
+    // the class tables: the pointers (base + offset) of the classes with data, in the index's order (the records with no
+    // data in this level left out), one word each
+    auto pointers = [&](const char* kind, const std::vector<ClassRecord>& v) {
+        std::vector<std::uint32_t> want;
+        for (const ClassRecord& r : v)
+            if (r.offset != 0) want.push_back(static_cast<std::uint32_t>(base + r.offset));
+        if (want.empty()) return;
+        bool shown = false;
+        for (std::size_t a = 0; a + 4 * want.size() <= ram.size(); a += 4) {
+            std::uint32_t w;
+            std::memcpy(&w, ram.data() + a, 4);
+            if (w != want[0]) continue;
+            std::size_t same = 0;
+            for (std::size_t i = 0; i < want.size(); ++i) {
+                std::memcpy(&w, ram.data() + a + 4 * i, 4);
+                if (w == want[i]) ++same;
+            }
+            if (same * 2 < want.size()) continue;
+            std::printf("  %-5s class pointers at 0x%07zx: %zu of the %zu classes with data (of %zu records)\n", kind, a, same, want.size(), v.size());
+            shown = true;
+        }
+        if (!shown) std::printf("  %-5s class pointers: no table found\n", kind);
+    };
+    pointers("moby", c.moby_classes);
+    pointers("tie", c.tie_classes);
+    pointers("shrub", c.shrub_classes);
     return 0;
 }
 
