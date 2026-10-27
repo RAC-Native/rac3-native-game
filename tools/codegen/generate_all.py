@@ -39,7 +39,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 W = os.path.abspath(os.path.join(HERE, '..', '..'))
 LIST = 'src/generated_sources.cmake'
-# The generated code's inputs: the generators and their committed inputs, and the headers of src/game/ with an `orig:` or
+# The generated code's inputs: the generators and their committed inputs (not their .md documentation), and the headers of src/game/ with an `orig:` or
 # a `time point:` line, the lines the generators read there (mkall.py: the entries' signatures, the callees' glue, the
 # time points). (The game image they also read is the setup's own step.) A header with neither is not an input: mkall.py
 # looks at nothing else, so a hand port's header (its declarations without `orig:`, the addresses on its definitions in
@@ -73,7 +73,7 @@ def input_files():
     """The files the fingerprint covers: the generators' own, and the headers with a line they read."""
     files = set()
     for pat in CODE_INPUTS:
-        files |= _files(pat)
+        files |= {f for f in _files(pat) if not f.endswith('.md')}  # (the generators' documentation: not read)
     files |= {h for h in _files(HEADERS) if HEADER_MARKER.search(open(os.path.join(W, h), 'rb').read())}
     return sorted(files)
 
