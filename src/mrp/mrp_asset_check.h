@@ -6,6 +6,8 @@
 //     The texture prims' A+D data, which the level load and the frame rewrite (TEX0 / CLAMP / MIPTBP: the GS addresses), are
 //     compared by their register only, their data counted apart;
 //   - shrub B's set-up starts too (its packets traced on shrub A, as the world check does);
+//   - ties: at each tie A draw start (0x000 / 0x002) whose template the batch MRP traces (tie_mrp.cpp: one per content), the
+//     run-time trace (the list, skeleton, culling table, kicks) against the exported draw's (check_tie);
 //   - tfrags: at every tfrag A draw start and tfrag B's 0x002 (tfrag_mrp.cpp), the image as the start finds it (from the buffer base: the qwords
 //     the exported entry's lists write, for the start's LOD) against the exported image; the view (qwords 5..8, the chain's)
 //     and the texture prims' A+D data counted apart, as above.
@@ -15,6 +17,7 @@
 #ifndef RAC3_MRP_MRP_ASSET_CHECK_H
 #define RAC3_MRP_MRP_ASSET_CHECK_H
 
+#include <mrp/tie_trace.h>
 #include <mrp/world_mrp.h>
 
 #include <cstdint>
@@ -32,6 +35,13 @@ void check_shrub_b(const VUState& st, uint32_t start, VuNativeStep step_a);
 // A tfrag A draw start (`start`, a LOD's: world_mrp.h tfrag_lod_of) with the image at buffer base `base`; `tfrag_b`: a tfrag B
 // start (0x002, the near image).
 void check_tfrag(const uint8_t* vu_mem, uint32_t base, uint32_t start, bool tfrag_b = false);
+// A tie A draw start's template traced at run time (tie_mrp.cpp, once per new content: `t`, its trace on the game's state;
+// `setup` the set-up start before it, `buf` the output buffer): against the exported draws of the level's tie classes, field
+// by field (the list as the set-up start converted it, the skeleton, the culling table, the kick program); the list qwords' x y z
+// and the A+D data the game writes anew each frame (scrolled UVs, morph targets, TEX0 / MIPTBP1) counted apart. `vu_mem` (a
+// template made of another whose words alone differ, tie_mrp.cpp words_change): the list, the skeleton and the culling table as
+// VU1 memory has them now, the rest the trace's.
+void check_tie(uint32_t start, uint32_t setup, uint32_t buf, const mrpt::TieTrace& t, const uint8_t* vu_mem = nullptr);
 void asset_check_report();
 
 }  // namespace rac3::mrpa

@@ -140,18 +140,29 @@ The reference run (docs/status.md's pad script) to frame 3600, level 1 from abou
 ## The classes (for M3b..d)
 
 Read on level 1, the disc's header against the one in RAM after the load (which shows the offset fields: the load
-relocates them to pointers). The shrubs and the tfrags are exported (§ The world asset); ties and mobys not yet.
+relocates them to pointers). The shrubs, the tfrags and the ties are exported (§ The world asset); the mobys M3d's.
 
 **Tie class** (Going Commando's header, `GcUyaDlTieClassHeader`): `+0x00..+0x08` the three LODs' packet tables (offsets;
-0 for a LOD the class lacks: many classes have one or two), `+0x0c` the packet counts (bytes) then the texture count,
-`+0x10..+0x18` the distances (the load swaps +0x14 and +0x18 in RAM), `+0x1c` the ad-gif table (relocated), `+0x30`
-written at load (a run-time pointer), `+0x34` an offset (relocated), `+0x3c` written at load, `+0x40` the scale,
-`+0x44` **the class id** (o_class), `+0x48` a float (10.0), `+0x50` the bounding sphere. A packet table entry (16
-bytes): the data's offset from the table, then bytes as Going Commando's (shader count, ..., vert_ofs at +8, vert_size
-at +9). The packet's unpack header at +0x20 and the strips at +0x2c read as Going Commando's (level 1, class 5863:
-4 strips, strip 0 of 14 vertices at tag 6), but the first 16 bytes' last word is 0xfffffff7 where Going Commando's
-decoder reads a fourth texture destination: the packet variant of RAC3's own tie program (`src/mrp/tie_mrp.cpp`)
-to read there.
+0 for a LOD the class lacks: many classes have one or two), `+0x0c` the packet counts (bytes) then the texture count (`+0x0f`),
+`+0x10..+0x18` the distances (the load swaps +0x14 and +0x18 in RAM), `+0x1c` the ad-gif table (relocated; 0x50 bytes a
+texture), `+0x30` written at load (a run-time pointer), `+0x34` an offset (relocated), `+0x3c` written at load, `+0x40` the scale,
+`+0x44` **the class id** (o_class), `+0x48` a float (10.0), `+0x50` the bounding sphere. A packet table entry (16 bytes): `+0`
+the data's offset from the table, `+4` the texture count, `+6` the header's UNPACK size (its strips + 3) and `+7` its
+quadwords, `+8` the vertices' offset in quadwords (4) and `+9` their quadwords (`+5`, `+0xa..+0xd` not read by the chain).
+The packet (level 1, class 5863: 4 strips, strip 0 of 14 vertices at tag 6): `+0x00` Going Commando's texture destinations,
+but its last word is 0xfffffff7 with one texture, 0xfffffff2 with two (RAC3's tie program reads that head at VU1 qword 0);
+`+0x10` the textures' sources (offsets in the ad-gif table, multiples of 0x50); `+0x20` the unpack header and from `+0x2c` the
+strips, 4 bytes each, as Going Commando's; the vertices at `+0x40`.
+
+**The tie pass's chain** (level 1's frames, `RAC3_DMA_TAGS`; tie A is RAC3's own program, `src/mrp/tie_mrp.h`): at its start
+the 10 constant qwords to VU1 966..975 (the GIF tags, the output buffers' biases and addresses, the instance buffers 0xd6 /
+0x11c; static data of the level's code, level 1's 0x2ee9f0) and MSCALF 0x016; STROW 0x4b000000, OFFSET 0x46, STCYCL 4 / 4.
+Then per packet, REFs of the class's data in RAM: the head V4_32 to qword 0, each texture's ad-gif V4_32 to 1 + 5 k (the
+packet's `+0x10` source), the header V4_8 unsigned to 1 + 5 n, **MSCAL 0x006**, the vertices V4_16 to 48, a set-up start
+**0x008 or 0x00a** (both convert the list in place: ITOF; their lists and draws are the same in every class of the 51 levels),
+then per instance its 6 qwords V4_32 at TOPS + 0xd6 (the rows, m, the alpha, the culling's sign, the fog: the EE's) and its
+colours V4_8 at TOPS + 0xdc, and MSCAL 0x000 (0x002, with the culling, only after 0x00a; 0x010 then 0x012, the colours replaced,
+left to the program).
 
 **Shrub class:** as Going Commando's: `+0x00` the bounding sphere, `+0x10` the mip distance, `+0x20` the scale, `+0x24`
 the class id, `+0x28` the packet count (up to 120: level 28's class 3719), `+0x2c` **the normals' offset** (relocated;
@@ -201,10 +212,24 @@ RAC3's files), rac1's exporter's method (milestone M3b):
 - **Tfrags:** the 0x40-byte entry, its data, per LOD the chain's REFs (far: lod 2's list; mid: the shared list to lod 1's
   end; near: the shared list's common part, then lod 0's) and the colours' UNPACK; the images are derived where they are
   used (`src/mrp/world_assets.h`: the lists run on a VU1 memory, as rac1's `mrp_world_assets`).
-- **Ties** (M3c) and **mobys** (M3d): not yet; the tie vector is empty, the layout rac1's.
+- **Tie classes** (M3c), in a record of RAC3's own (the file's version 2; rac1's dinky / fat vertices and colour index lists
+  are RC1's tie program's): the header (0x80 bytes), the remap, the class's texture prims (the ad-gif table as stored), per
+  packet its entry, its data (head to the vertices' end), its textures' prims, and its **draws**: the packet's chain (above;
+  `src/mrp/world_assets.h` `tie_vif`, derived, not in the file) run on a VU1 state the pass's set-up left (its constants from
+  the level's code, MSCALF 0x016 on the generated tie A), then MSCAL 0x006 and each set-up start on the generated tie A, and the
+  instance draws 0x000 and 0x002 traced on it (`src/mrp/tie_trace.h`, **the same code** the batch MRP traces its templates with
+  at run time): the list as the set-up start converted it (from vi2, the qwords the kicks depend on), what of it the kicks read,
+  the skeleton (the tags and A+D the start kicks from the output buffer), the culling table (VU1 30..), the key's registers, and
+  the kick program (per kicked vertex its list sources for the position, Q, STQ's Q and UV, its colour, which morph, and for
+  0x002 its culling test). One record per packet when 0x008 / 0x00a and 0x000 / 0x002 trace the same but for the start and
+  the culling (everywhere). The pipelined loop reads two qwords past the vertices (its last DIV: the Q the draw leaves): there
+  VU1 memory has the packets drawn before's (`TieDraw::chain`).
+- **Mobys** (M3d): `moby/level<n>/<class>.mrpm`, below.
 
-51 levels: 688 shrub classes, 4,699 packets (all traced), 27,582 tfrags; 69 MB, 2 s. Level 1: 22 classes, 91 packets
-(3,698 kicked vertices), 802 tfrags (2,406 images).
+51 levels: 688 shrub classes, 4,699 packets (all traced), 2,743 tie classes, 43,187 packets (43,290 draw records, 43,156
+traced: 134 of levels 3 and 6 whose last DIV is of no list qword, as the batch MRP's trace would find them), 27,582 tfrags;
+273 MB (the ties 204), 12 s. Level 1: 22 shrub classes, 91 packets (3,698 kicked vertices), 78 tie classes, 1,432 packets
+(all traced), 802 tfrags (2,406 images); 8.8 MB.
 
 **The check** (`RAC3_MRP_ASSET_CHECK=1`, or `=<dir>`; `src/mrp/mrp_asset_check.h`): at each shrub A set-up start whose
 packet the batch MRP traces (`shrub_mrp.cpp`, once per packet content and start) and at each shrub B set-up start (once
@@ -213,12 +238,28 @@ packet's (every qword its VIF list writes) and the run-time trace's kick program
 kicked vertices); at **every** tfrag A draw start and tfrag B's 0x002, the image from the buffer base against the
 exported image of the start's LOD (every qword the lists write). The texture prims' A+D are compared by their register,
 their data counted apart: the level load and the frame rewrite TEX0 (0x06), CLAMP (0x08), TEX1 (0x14) and MIPTBP1 (0x34)
-(the GS addresses), every prim's four. The level's asset is read when the LEVEL header's level (0x1685e8) changes.
+(the GS addresses), every prim's four. **Ties:** at each tie A draw whose template the batch MRP traces (`tie_mrp.cpp`, once per
+content; and each template it makes of another whose list or A+D words alone differ, with the draw's words), the run-time
+trace against the exported draws of the level, field by field: the key's registers, the list (each qword whose x y z the
+kicks read; past the chain's two qwords, read only by the last DIV, counted apart), the skeleton, the culling table's words the
+loop reads, every op and kicked vertex, the colours and the Q left; list x y z and A+D data the game writes anew each frame
+(scrolled UVs, morph targets, TEX0 / MIPTBP1) counted apart. The level's asset is read when the LEVEL header's level
+(0x1685e8) changes.
 
 | Run | Shrub packets traced | Tfrag draws | Differ | The export lacks |
 |---|---|---|---|---|
 | the reference run (docs/status.md, 3450 frames) | 110 (54 distinct of level 1's 91; 14 shrub B set-ups), 10,558 qwords | 78,350 (2,253 tfrag B; 395 distinct entry LODs), 13.0 million qwords | 0 | 0 |
 | the teleport tour (`scratch/fix/tour.sh`, 21,000 frames, level 1) | 236 (80 distinct; 77 shrub B set-ups), 22,034 qwords | 667,744 (84,477 tfrag B; 1,364 distinct entry LODs), 112.5 million qwords | 0 | 0 |
+
+| Run | Tie templates traced at run time | Distinct draws | Qwords, kicked vertices compared | Differ | The export lacks | Apart: list words anew, A+D data, past the chain |
+|---|---|---|---|---|---|---|
+| the reference run | 716 (96 made of another) | 535 of level 1's 2,864 (1,432 records x two starts) | 88,465; 39,602 | 0 | 0 | 0; 4,201 (TEX0 1,062, CLAMP 1,015, TEX1 1,062, MIPTBP1 1,062); 1,305 |
+| the teleport tour | 7,522 (1,730 made of another) | 1,365 | 1.00 million; 428,516 | 0 | 0 | 0; 44,435; 21,431 |
+
+What the tie check found: two packets of a class can be the same but for their positions and UVs (the same list layout,
+skeleton and kicks): the batch MRP then makes one template of the other (`words_change`), and the check takes the exported
+draw with the fewest words the game would have written anew (none, on both runs: no tie of level 1's routes scrolls its UVs or
+morphs between frames there; its 1,730 templates made of another are such siblings and textures placed anew).
 
 Every packet and image the game sent is an exported one: none the export lacks (the runs stay on level 1; the other
 levels' assets are decoded and traced the same way, their check to come with a route through them).
@@ -231,6 +272,7 @@ program draws whatever image it finds; which image goes with which start is the 
 
 - Index 0x6c..0x84 and the new 0x90..0xbc.
 - The 12 moby textures with no data (the hero's? which file), and the 76 moby records with no data.
-- The tie packet's first 16 bytes; the moby header's +0x48 record.
+- The tie packet head's last word (0xfffffff7 / 0xfffffff2: -9 / -14 by the texture count); the entry's +5 and +0xa..+0xd;
+  the moby header's +0x48 record.
 - The streaming slots' decodes that are no texture (§ The check).
 - The sky (index +0x10) and the HUD banks: not decoded yet.

@@ -89,9 +89,35 @@ void tfrag_image(const TfragEntry& t, int lod, TfragImage& im) {
 }
 
 // orig: (none)
+std::vector<uint8_t> tie_vif(const TieClass& c, const TiePacket& p) {
+    std::vector<uint8_t> v;
+    auto code = [&](uint32_t x, const uint8_t* data = nullptr, size_t n = 0) {
+        const uint8_t* b = reinterpret_cast<const uint8_t*>(&x);
+        v.insert(v.end(), b, b + 4);
+        if (data != nullptr) v.insert(v.end(), data, data + n);
+    };
+    const uint32_t pn = static_cast<uint32_t>(p.prims.size()), hnum = p.entry[6], vofs = p.entry[8], vqwc = p.entry[9];
+    if (p.data.size() < 16 * (static_cast<size_t>(vofs) + vqwc) || p.data.size() < 0x20 + 4 * static_cast<size_t>(hnum)) return v;
+    code(0x05000000u);
+    code(0x6c010000u, p.data.data(), 16);
+    for (uint32_t t = 0; t < pn; ++t) {
+        const int32_t k = p.prims[t];
+        if (k < 0 || static_cast<size_t>(k) >= c.textures.size()) return {};
+        code(0x05000000u);
+        code(0x6c050000u | (1 + 5 * t), reinterpret_cast<const uint8_t*>(c.textures[static_cast<size_t>(k)].ad.data()), 0x50);
+    }
+    code(0x6e004000u | hnum << 16 | (1 + 5 * pn), p.data.data() + 0x20, 4 * static_cast<size_t>(hnum));
+    code(0x14000006u);
+    code(0x6d000030u | (2 * vqwc) << 16, p.data.data() + 16 * static_cast<size_t>(vofs), 16 * static_cast<size_t>(vqwc));
+    return v;
+}
+
+// orig: (none)
 void derive_images(World& w) {
     for (auto& c : w.shrubs)
         for (auto& p : c.packets) p.image = shrub_image(p);
+    for (auto& c : w.ties)
+        for (auto& p : c.packets) p.vif = tie_vif(c, p);
     for (auto& t : w.tfrags)
         for (int l = 0; l < 3; ++l) tfrag_image(t, l, t.lods[static_cast<size_t>(l)]);
 }

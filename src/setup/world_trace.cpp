@@ -9,6 +9,7 @@
 
 #include <game/vu/vu_programs.h>
 #include <mrp/world_assets.h>
+#include <mrp/tie_trace.h>
 #include <mrp/world_mrp.h>
 #include <runtime/vu/vu1.h>
 #include <runtime/vu/vu_interpreter.h>
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <memory>
 
 namespace rac3::mrpw {
@@ -27,6 +29,8 @@ template <typename T> T rd(const std::vector<uint8_t>& b, size_t at) {
     if (at + sizeof(T) <= b.size()) std::memcpy(&v, b.data() + at, sizeof(T));
     return v;
 }
+
+constexpr uint32_t kTiePassConsts = 966;  // (tie_trace.h kTop)
 
 void put(VUState& st, uint32_t qw, int lane, uint32_t v) { std::memcpy(&st.mem[((qw & 0x3ff) << 4) + 4 * static_cast<uint32_t>(lane)], &v, 4); }
 void putf(VUState& st, uint32_t qw, int lane, float f) {
@@ -188,6 +192,159 @@ bool decode_tfrag_block(const std::vector<uint8_t>& d, size_t block, World& w, s
     return true;
 }
 
+
+// ---- ties (M3c) ----
+
+// The tie pass's constants (VU1 966..975, its first UNPACK, then MSCALF 0x016): the A+D and vertex GIF tags, the output
+// buffers' biases and addresses, the instance buffers' (0xd6, 0x11c), more tags and biases. Static data of each level's code
+// (level 1: 0x2ee9f0), found in the overlay by its first qword (the A+D tag) and its fifth (the instance buffers).
+bool tie_consts(const std::vector<uint8_t>& ovl, std::array<uint32_t, 40>& c) {
+    static const uint32_t q0[4] = {5, 0x10000000u, 0xe, 0}, q4[4] = {0xd6, 0x11c, 0xd6, 0x11c};
+    for (size_t at = 0; at + 160 <= ovl.size(); at += 16)
+        if (std::memcmp(ovl.data() + at, q0, 16) == 0 && std::memcmp(ovl.data() + at + 0x40, q4, 16) == 0) {
+            std::memcpy(c.data(), ovl.data() + at, 160);
+            return true;
+        }
+    return false;
+}
+
+// The generated tie A program as the game runs it (src/game/vu/vu_programs.cpp vu1_start: the fast port, at most 2,000,000
+// instructions)
+void tie_a(VUState& vu, uint32_t start, const std::function<void(uint32_t)>& kick) {
+    vu.xgkick_hook = kick;
+    VuMicroRun r;
+    r.start(vu, nullptr, 2048, start, &vu1_tie_a_fast);
+    r.limit_issue(2000000);
+    while (r.pipe().issued < 2000000 && r.step()) {
+    }
+    r.finish();
+    vu.xgkick_hook = nullptr;
+}
+
+// A VIF list run on `vu` (UNPACKs and the like; a set-up start in it run on tie A)
+void vif_run(vu1::Vu1& vu, const std::vector<uint8_t>& v) {
+    for (size_t i = 0; i + 4 <= v.size();) {
+        uint32_t code;
+        std::memcpy(&code, v.data() + i, 4);
+        i += 4;
+        const uint32_t cmd = (code >> 24) & 0x7f, nb = vu1::vif_data_bytes(vu, code);
+        if (cmd == 0x14 || cmd == 0x15) {
+            tie_a(vu.st, code & 0xffff, nullptr);
+            continue;
+        }
+        if (i + nb > v.size()) break;
+        vu1::vif1_command(vu, code, v.data() + i, nullptr);
+        i += nb;
+    }
+}
+
+// A tie class at `off` of core_data: its header, prims, packets (each LOD's table at +0 / +4 / +8, its count at +0xc..; an
+// entry's data at the table + its +0), each packet's chain (as the tie pass sends it, level 1's frame chains: the head V4_32 to 0,
+// the texture prims V4_32 to 1 + 5 k, the header V4_8 unsigned to 1 + 5 n, MSCAL 0x006, the vertices V4_16 to 48, a set-up
+// start), then per set-up start (0x008, 0x00a) the instance draws traced (0x000; and 0x002 after 0x00a: the culling's)
+bool decode_tie_class(const std::vector<uint8_t>& d, size_t off, const vu1::Vu1& pass, TieClass& c, std::string& err) {
+    if (off + 0x80 > d.size()) {
+        err = "a class past core_data";
+        return false;
+    }
+    c.header.assign(d.begin() + static_cast<long>(off), d.begin() + static_cast<long>(off + 0x80));
+    std::memcpy(&c.scale, d.data() + off + 0x40, 4);
+    const uint32_t ntex = d[off + 0x0f], adgif = rd<uint32_t>(d, off + 0x1c);
+    if (ntex > 16 || off + adgif + 0x50 * ntex > d.size()) {
+        err = "an odd texture table";
+        return false;
+    }
+    for (uint32_t k = 0; k < ntex; ++k) {
+        TexturePrim tp;
+        tp.n = 5;
+        for (uint32_t r = 0; r < 5; ++r) {
+            tp.ad[r][0] = rd<uint64_t>(d, off + adgif + 0x50 * k + 0x10 * r);
+            tp.ad[r][1] = rd<uint64_t>(d, off + adgif + 0x50 * k + 0x10 * r + 8);
+        }
+        tp.local_texture = static_cast<int32_t>(k);
+        tp.texture = c.texture_remap[k & 15] != 0xff ? c.texture_remap[k & 15] : -1;
+        c.textures.push_back(tp);
+    }
+    for (uint32_t lod = 0; lod < 3; ++lod) {
+        const uint32_t table = rd<uint32_t>(d, off + 4 * lod), count = d[off + 0x0c + lod];
+        for (uint32_t k = 0; k < count; ++k) {
+            const size_t e = off + table + 16 * static_cast<size_t>(k);
+            if (table == 0 || e + 16 > d.size()) {
+                err = "a packet table past the data";
+                return false;
+            }
+            TiePacket p;
+            p.lod = static_cast<uint8_t>(lod);
+            p.index_in_lod = static_cast<uint8_t>(k);
+            std::memcpy(p.entry.data(), d.data() + e, 16);
+            const size_t pd = off + table + rd<uint32_t>(d, e);
+            const uint32_t pn = p.entry[4], hnum = p.entry[6], hqwc = p.entry[7], vofs = p.entry[8], vqwc = p.entry[9];
+            if (pn > 4 || hnum == 0 || pd + 16 * (static_cast<size_t>(vofs) + vqwc) > d.size() || 0x20 + 16 * hqwc > 16 * static_cast<size_t>(vofs) ||
+                4 * static_cast<size_t>(hnum) > 16 * hqwc || 2 * vqwc > 0xff) {
+                err = "a bad packet entry";
+                return false;
+            }
+            p.data.assign(d.begin() + static_cast<long>(pd), d.begin() + static_cast<long>(pd + 16 * (static_cast<size_t>(vofs) + vqwc)));
+            // the chain's unpacks of it (a texture's prim: the packet's +0x10 + 4 k, an offset in the class's prims)
+            for (uint32_t t = 0; t < pn; ++t) {
+                const uint32_t src = rd<uint32_t>(p.data, 0x10 + 4 * t);
+                if (src % 0x50 != 0 || src / 0x50 >= ntex) {
+                    err = "a packet's texture past the class's";
+                    return false;
+                }
+                p.prims.push_back(static_cast<int32_t>(src / 0x50));
+            }
+            p.vif = tie_vif(c, p);
+            // per set-up start, the draws traced on a copy of the pass's state
+            for (const uint16_t setup : {uint16_t{0x008}, uint16_t{0x00a}}) {
+                auto vu = std::make_unique<vu1::Vu1>(pass);
+                vif_run(*vu, p.vif);
+                tie_a(vu->st, setup, nullptr);
+                for (const uint16_t start : {uint16_t{0x000}, uint16_t{0x002}}) {
+                    if (start == 0x002 && setup != 0x00a) continue;
+                    mrpt::Layout L;
+                    const char* why = "";
+                    TieDraw dr;
+                    dr.setups = {setup};
+                    dr.starts = start == 0x002 ? 2 : 1;
+                    if (!mrpt::layout_of(vu->st, L, why)) {
+                        dr.kick_note = why;
+                    } else {
+                        // the instance the chain sends (V4_32 at TOPS + 0xd6: the rows, m, the alpha 0x80 the plain draw has, the
+                        // culling's sign, the fog; its colours V4_8 after it): the trace tags what it reads but the alpha
+                        put(vu->st, L.inst + 4, 1, 0x80);
+                        mrpt::TieTrace t;
+                        mrpt::tie_trace(vu->st, start, L, &tie_a, t);
+                        mrpt::tie_draw_of(t, setup, L.buf, dr);
+                        dr.chain = 2 * vqwc;
+                    }
+                    // (one record of the draws the same but for their start and set-up start)
+                    bool merged = false;
+                    for (TieDraw& m : p.draws)
+                        if (mrpt::tie_same_but_start(m, dr)) {
+                            if (std::find(m.setups.begin(), m.setups.end(), setup) == m.setups.end()) m.setups.push_back(setup);
+                            if (start == 0x002) {
+                                m.cullq = dr.cullq;
+                                for (size_t i = 0; i < m.verts.size(); ++i) {
+                                    m.verts[i].cull = dr.verts[i].cull;
+                                    m.verts[i].cull_a = dr.verts[i].cull_a;
+                                    m.verts[i].cull_b = dr.verts[i].cull_b;
+                                    m.verts[i].cull_bits = dr.verts[i].cull_bits;
+                                }
+                            }
+                            m.starts = static_cast<uint8_t>(m.starts | dr.starts);
+                            merged = true;
+                            break;
+                        }
+                    if (!merged) p.draws.push_back(std::move(dr));
+                }
+            }
+            c.packets.push_back(std::move(p));
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 // orig: (none)
@@ -215,9 +372,48 @@ bool trace_shrub_packet(ShrubPacket& p, std::string& note) {
 }
 
 // orig: (none)
-bool export_level(const formats::LevelCore& core, World& w, std::string& err, bool dump) {
+bool export_level(const formats::LevelCore& core, const std::vector<uint8_t>& overlay, World& w, std::string& err, bool dump) {
     w = World{};
     w.level = core.level;
+    // ties: the pass's state after its set-up (its constants, MSCALF 0x016; then the chain's STROW, BASE, OFFSET, STMOD, STCYCL)
+    if (!core.tie_classes.empty()) {
+        std::array<uint32_t, 40> k{};
+        if (!tie_consts(overlay, k)) {
+            err = "the tie pass's constants not in the level's code";
+            return false;
+        }
+        auto pass = std::make_unique<vu1::Vu1>();
+        pass->st.vf[0].f[3] = 1.0f;
+        pass->cl = pass->wl = 4;
+        for (uint32_t q = 0; q < 10; ++q)
+            for (int l = 0; l < 4; ++l) put(pass->st, kTiePassConsts + q, l, k[4 * q + static_cast<uint32_t>(l)]);
+        tie_a(pass->st, 0x016, nullptr);
+        const uint32_t row[4] = {0x4b000000u, 0x4b000000u, 0x4b000000u, 0x4b000000u};
+        vu1::vif1_command(*pass, 0x30000000u, reinterpret_cast<const uint8_t*>(row), nullptr);
+        for (uint32_t code : {0x03000000u, 0x02000046u, 0x05000000u, 0x01000404u}) vu1::vif1_command(*pass, code, nullptr, nullptr);
+        for (size_t i = 0; i < core.tie_classes.size(); ++i) {
+            const formats::ClassRecord& e = core.tie_classes[i];
+            if (e.offset == 0) continue;
+            TieClass c;
+            c.o_class = static_cast<int32_t>(e.id);
+            c.index = static_cast<uint32_t>(i);
+            c.texture_remap = e.textures;
+            std::string e2;
+            if (!decode_tie_class(core.data, e.offset, *pass, c, e2)) {
+                err = "tie class " + std::to_string(e.id) + ": " + e2;
+                return false;
+            }
+            if (dump) {
+                std::printf("tie %d (#%zu): %zu packets\n", c.o_class, i, c.packets.size());
+                for (const auto& p : c.packets)
+                    for (const auto& dr : p.draws)
+                        std::printf("  lod %u packet %u: set-up %03x%s draw%s%s: list %u (%u qwords, %u read), %zu ops, %zu kicked vertices, %u colours%s%s\n", p.lod, p.index_in_lod,
+                                    dr.setups.empty() ? 0 : dr.setups[0], dr.setups.size() > 1 ? " (and others)" : "", (dr.starts & 1) != 0 ? " 000" : "", (dr.starts & 2) != 0 ? " 002" : "", dr.l0, dr.n, dr.ext, dr.ops.size(), dr.verts.size(), dr.ncol, dr.kick_ok ? "" : " TRACE FAILED: ",
+                                    dr.kick_ok ? "" : dr.kick_note.c_str());
+            }
+            w.ties.push_back(std::move(c));
+        }
+    }
     for (size_t i = 0; i < core.shrub_classes.size(); ++i) {
         const formats::ClassRecord& e = core.shrub_classes[i];
         if (e.offset == 0) continue;

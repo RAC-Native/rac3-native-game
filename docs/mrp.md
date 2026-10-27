@@ -208,6 +208,7 @@ M5 alone: tfrag A 1.14 -> 0.35 ms a frame, tie A 0x002 0.69 -> 0.45 ms, the DMA 
 - `RAC3_MRP_PROF=1` (`src/mrp/mrp_prof.h`): each VU1 start timed by program and micro address (the program's run or the
   batch made in its place, the replica's share of its kicks), the DMA sink, the replica's primitives by source; from
   frame `RAC3_MRP_PROF_FROM` (2500).
-- `RAC3_MRP_ASSET_CHECK=1` (`src/mrp/mrp_asset_check.h`): the setup's world asset (shrub packets, tfrag images) against
-  what the game feeds shrub A / B and tfrag A / B ([level-core.md](formats/level-core.md) "The world asset").
+- `RAC3_MRP_ASSET_CHECK=1` (or `=<dir>`; `src/mrp/mrp_asset_check.h`): the setup's world asset (shrub packets, tie draws,
+  tfrag images) against what the game feeds shrub A / B and tfrag A / B and the tie templates the batch MRP traces (the same
+  trace, `src/mrp/tie_trace.h`) ([level-core.md](formats/level-core.md) "The world asset").
 - `RAC3_VU_FALLBACK=1`: the starts no port ran. `RAC3_FRAME_PROF=1`, `RAC3_SAMPLE_PROF=<file>` with `RAC3_SAMPLE_FROM`.

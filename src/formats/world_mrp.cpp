@@ -57,6 +57,8 @@ template <typename A> void io(A& a, TfragImage& t);
 template <typename A> void io(A& a, TfragEntry& t);
 template <typename A> void io(A& a, ShrubKickVertex& v);
 template <typename A> void io(A& a, TieKickVertex& v);
+template <typename A> void io(A& a, TieSkel& k);
+template <typename A> void io(A& a, TieDraw& d);
 
 // (a type with an io() goes field by field: no padding bytes in the file; the others raw)
 template <typename A, typename T> void vec(A& a, std::vector<T>& v) {
@@ -84,10 +86,18 @@ template <typename A> void io(A& a, ShrubKickVertex& v) {
 template <typename A> void io(A& a, TieKickVertex& v) {
     a.raw(v.pos);
     a.raw(v.q);
+    a.raw(v.q1);
     a.raw(v.uv);
     a.raw(v.colour);
-    a.raw(v.fat);
-    a.raw(v.colour2);
+    a.raw(v.morph);
+    a.raw(v.cull);
+    a.raw(v.cull_a);
+    a.raw(v.cull_b);
+    a.raw(v.cull_bits);
+}
+template <typename A> void io(A& a, TieSkel& k) {
+    a.raw(k.off);
+    a.raw(k.w);
 }
 template <typename A> void io(A& a, Op& o) {
     a.raw(o.kind);
@@ -118,21 +128,46 @@ template <typename A> void io(A& a, ShrubClass& c) {
     a.raw(c.texture_remap);
     vec(a, c.packets);
 }
+// a tie draw's ops: a vertex's without the qword it has none of
+template <typename A> void tie_ops(A& a, std::vector<Op>& v) {
+    size_t n = v.size();
+    a.size(n);
+    if (!a.ok) return;
+    v.resize(n);
+    for (auto& o : v) {
+        a.raw(o.kind);
+        a.raw(o.index);
+        if (o.kind != OpKind::Vertex) a.raw(o.tag);
+    }
+}
+template <typename A> void io(A& a, TieDraw& d) {
+    vec(a, d.setups);
+    a.raw(d.starts);
+    vec(a, d.regs);
+    a.raw(d.l0);
+    a.raw(d.n);
+    a.raw(d.ext);
+    a.raw(d.chain);
+    vec(a, d.list);
+    vec(a, d.wonly);
+    vec(a, d.skel);
+    vec(a, d.cullq);
+    tie_ops(a, d.ops);
+    vec(a, d.verts);
+    a.raw(d.kicks);
+    a.raw(d.ncol);
+    a.raw(d.endq);
+    a.raw(d.endq_morph);
+    a.raw(d.kick_ok);
+    str(a, d.kick_note);
+}
 template <typename A> void io(A& a, TiePacket& p) {
     a.raw(p.lod);
     a.raw(p.index_in_lod);
     a.raw(p.entry);
     vec(a, p.data);
     vec(a, p.prims);
-    a.raw(p.n_dinky);
-    a.raw(p.n_fat);
-    vec(a, p.dinky);
-    vec(a, p.fat);
-    vec(a, p.colour_index);
-    vec(a, p.ops);
-    vec(a, p.verts);
-    a.raw(p.kick_ok);
-    str(a, p.kick_note);
+    vec(a, p.draws);
 }
 template <typename A> void io(A& a, TieClass& c) {
     a.raw(c.o_class);

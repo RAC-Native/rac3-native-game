@@ -161,6 +161,7 @@ set(RAC3_HOST_SOURCES
     src/mrp/moby_draw_mrp.cpp
     src/mrp/moby_skin_mrp.cpp
     src/mrp/tie_mrp.cpp
+    src/mrp/tie_trace.cpp
     src/mrp/tfrag_mrp.cpp
     src/mrp/mrp_prof.cpp
     src/mrp/mrp_switches.cpp
@@ -197,13 +198,21 @@ if(WIN32)
 endif()
 
 # ---- the setup's world exporter (src/setup/world_export_tool.cpp; docs/formats/level-core.md "The world asset"): the
-# levels' tfrags and shrub classes as rac1's world.mrpw, the shrub packets traced on RAC3's ported shrub A program. It links
-# that one generated program (its exact and fast forms, two small units of their own), so it exists once the code is
+# levels' tfrags, shrub and tie classes as rac1's world.mrpw (the ties in a record of RAC3's own, the file's version 2), the shrub
+# packets traced on RAC3's ported shrub A program, the tie packets on its tie A. It links those generated programs (their exact
+# and fast forms, small units of their own), so it exists once the code is
 # generated (tools/setup.py runs it then); a build configured with RAC3_NO_GENERATED has it too when they are there ----
-set(_rac3_shrub_a "${RAC3_GENERATED_SRC}/game/vu/vu1_shrub_a.cpp" "${RAC3_GENERATED_SRC}/game/vu/vu1_shrub_a_fast.cpp")
-if(EXISTS "${RAC3_GENERATED_SRC}/game/vu/vu1_shrub_a.cpp" AND EXISTS "${RAC3_GENERATED_SRC}/game/vu/vu1_shrub_a_fast.cpp")
+set(_rac3_world_vu "${RAC3_GENERATED_SRC}/game/vu/vu1_shrub_a.cpp" "${RAC3_GENERATED_SRC}/game/vu/vu1_shrub_a_fast.cpp"
+    "${RAC3_GENERATED_SRC}/game/vu/vu1_tie_a.cpp" "${RAC3_GENERATED_SRC}/game/vu/vu1_tie_a_fast.cpp")
+set(_rac3_world_vu_there TRUE)
+foreach(_f IN LISTS _rac3_world_vu)
+    if(NOT EXISTS "${_f}")
+        set(_rac3_world_vu_there FALSE)
+    endif()
+endforeach()
+if(_rac3_world_vu_there)
     add_executable(rac3-worldexport src/setup/world_export_tool.cpp src/setup/world_trace.cpp src/mrp/world_assets.cpp src/mrp/world_mrp.cpp
-                   ${_rac3_shrub_a})
+                   src/mrp/tie_trace.cpp ${_rac3_world_vu})
     target_link_libraries(rac3-worldexport PRIVATE rac3_formats rac3_runtime)
     if(WIN32)
         target_link_options(rac3-worldexport PRIVATE -static)

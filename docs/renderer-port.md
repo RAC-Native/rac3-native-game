@@ -105,13 +105,13 @@ traces the shrub packets on the generated shrub A program): 51 levels, 4,699 shr
 the reference run 110 packets and 78,350 draws, the tour 236 packets and 667,744 draws, 0 differences, none missing (the
 texture prims' A+D data, which the load and the frame rewrite, compared by register). It found tfrag A's 0x014 drawing
 the near image (fixed in `tfrag_lod_of`). The shrub class's +0x2c is its 24 normals (the lit colours').
-- **M3c (ties) will need:** RAC3's tie packet read (tie A is its own program: the first 16 bytes' 0xfffffff7, the culling
-  table at VU1 qwords 30.. that 0x002 reads, the set-up starts 0x008 / 0x00a..0x010 that ITOF the lists in place, the
-  morphing vertices' three qwords), a `tie_image` of RAC3's chain (what the tie pass unpacks per class and per instance,
-  read from 0x4af6d0's chain range, M1), a kick trace on the generated tie A as `tie_mrp.cpp` traces at run time (which list
-  qword feeds each vertex, the morph, the colour), and so rac1's `TiePacket` widened (a version 2 of the file: the culling
-  table, the colour qwords per vertex instead of RC1's colour index lists); the check at `tie_mrp`'s template interning
-  (its words), with `words_change`'s dynamic words (scrolled UVs, morph targets, TEX0 / MIPTBP1) counted apart.
+**M3c (done)** the tie classes in `world.mrpw` (its version 2: a tie record of RAC3's own), traced on the generated tie A by
+the code the batch MRP traces its templates with (`src/mrp/tie_trace.h`, moved out of `tie_mrp.cpp` unchanged): 51 levels,
+2,743 classes, 43,187 packets (134 draws of levels 3 and 6 not traced: their last DIV is of no list qword). The tie pass's
+chain, the packet's head and entry, the set-up starts (0x008 and 0x00a leave the same list): level-core.md. `RAC3_MRP_ASSET_CHECK`
+compares every template the batch MRP traces (and makes of another) with the export: the reference run 716, the tour 7,522, 0
+differences, none missing; the game wrote no list word anew on those routes (the TEX0 / CLAMP / TEX1 / MIPTBP1 data, counted
+apart, it does).
 - **M3d (mobys) will need:** the class header's new +0x48 record, the 12 textures with no data (the hero's, another file),
   the hero's classes 0..2 (no packet table here, as in Going Commando), GC's vertex layout as `moby_mrp.cpp`'s
   `skin_decode` reads it at run time, rac1's MRPM (`<class>.mrpm`) with each packet traced on the generated moby program

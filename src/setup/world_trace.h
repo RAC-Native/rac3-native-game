@@ -6,14 +6,17 @@
 #include <formats/level_core.h>
 #include <formats/world_mrp.h>
 
+#include <cstdint>
 #include <string>
+#include <vector>
 
 namespace rac3::mrpw {
 
-// A level's world asset from its core: the shrub classes (each packet decoded and traced) and the tfrags (their three
-// images' lists); the tie classes are left empty (M3c). `dump`: what was found, to stdout. False with `err`: a class or
-// the tfrag block not as expected.
-bool export_level(const formats::LevelCore& core, World& w, std::string& err, bool dump);
+// A level's world asset from its core: the shrub classes (each packet decoded and traced), the tie classes (each packet's
+// chain run on the generated tie A, its draws traced: M3c; the pass's constants from the level's code, `overlay`) and the
+// tfrags (their three images' lists). `dump`: what was found, to stdout. False with `err`: a class or the tfrag block not as
+// expected.
+bool export_level(const formats::LevelCore& core, const std::vector<uint8_t>& overlay, World& w, std::string& err, bool dump);
 
 // The kick trace of one shrub packet (RAC3's ported shrub A program run on inputs that name their sources).
 bool trace_shrub_packet(ShrubPacket& p, std::string& note);

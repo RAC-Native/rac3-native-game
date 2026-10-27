@@ -11,8 +11,8 @@
 // pass's constants) is not in the asset. The VU1 images are not in the file: they are derived from the VIF lists where
 // they are used (src/mrp/world_assets.h).
 //
-// RAC3 (M3b): the tfrags and the shrub classes are exported; the tie classes (M3c: RAC3's own tie program and packet
-// variant) are not yet, their vector empty, the layout rac1's. Host code (no original function).
+// RAC3: the tfrags and the shrub classes as rac1's (M3b), the tie classes in a record of RAC3's own (M3c: its tie program and
+// packet are not RC1's), the file's version 2. Host code (no original function).
 #ifndef RAC3_FORMATS_WORLD_MRP_H
 #define RAC3_FORMATS_WORLD_MRP_H
 
@@ -24,7 +24,7 @@
 namespace rac3::mrpw {
 
 constexpr uint32_t kWorldMagic = 0x5750524du;  // "MRPW"
-constexpr uint32_t kWorldVersion = 1;
+constexpr uint32_t kWorldVersion = 2;  // (2: RAC3's tie record; 1 rac1's, never written with ties)
 
 // One step of the GS stream a program kicks.
 enum class OpKind : uint8_t {
@@ -86,44 +86,71 @@ struct ShrubClass {
     std::vector<ShrubPacket> packets;
 };
 
-// ---- ties: rac1's (RC1's tie A / B) layout, kept for M3c. RAC3's tie program is its own (src/mrp/tie_mrp.cpp: a packet
-// variant, the culling table at VU1 qwords 30..): M3c says what of these it keeps and what it adds (a version 2). ----
+// ---- ties: RAC3's own (version 2; M3c). RC1's tie A / B record (rac1's dinky / fat vertices, colour index lists) does not fit
+// RAC3's tie program (src/mrp/tie_mrp.h: Going Commando's packet with RAC3's head, the lists converted in place by a set-up
+// start, a colour qword per vertex, the culling table): the record is the packet as the chain sends it, what the set-up starts
+// leave in VU1 memory, and per draw start its kick program, traced as the batch MRP traces it at run time
+// (src/mrp/tie_trace.h: the same code). ----
 
-// A kicked vertex of a tie packet. The packet's vertices: first the "dinky" ones (two unpacked qwords: x, y, z, slot | s, t,
-// q, slot 2), then the "fat" ones (three: a delta (x, y, z, slot) the instance's morph factor scales, the base position, the
-// UV qword); per vertex a colour index entry (dinky: one byte, fat: three) in the packet's colour index list.
+// A kicked vertex of a tie draw: its sources (list qwords from vi2, 1-based; 0 none: the Q the program found), the colour
+// (the instance's colour qword, 1-based), which morph (position A m + B, A the qword before), and (0x002) its culling test.
 struct TieKickVertex {
-    uint16_t pos = 0;     // the vertex (dinky 0.., then fat) whose position the instance's rows transform
-    uint16_t q = 0;       // the vertex whose 1 / w the projection uses
-    uint16_t uv = 0;      // the vertex whose UV qword STQ takes
-    uint16_t colour = 0;  // the instance colour (0..63) the RGBA takes (fat: the first of its three)
-    uint8_t fat = 0;      // 1: a fat vertex (position base + delta x morph, colour c0 z + (c1 + c2) / 2 w)
-    uint8_t colour2[2] = {};  // fat: the other two colour indices
+    uint16_t pos = 0;     // the qword whose position the instance's rows transform
+    uint16_t q = 0;       // the qword whose P.w its Q divides 1 by
+    uint16_t q1 = 0;      // the qword whose P.w STQ's Q divides 1 by
+    uint16_t uv = 0;      // the qword whose s t q STQ takes
+    uint16_t colour = 0;  // the instance's colour
+    uint8_t morph = 0;    // bit 0: pos morphs, bit 1: q, bit 2: q1
+    uint8_t cull = 0;     // (0x002) bit 0: it closes a strip triangle the culling loop tests, bit 1: an odd one
+    uint16_t cull_a = 0, cull_b = 0;  // (0x002) the strip's two kicked vertices before it
+    uint16_t cull_bits = 0;           // (0x002) the strip's winding bits (the table's w)
+};
+// A buffer qword the draw kicks from memory (a GIF tag or an A+D the set-up start wrote): its offset from the output buffer
+struct TieSkel {
+    uint16_t off = 0;
+    std::array<uint32_t, 4> w{};
+};
+// A packet's draw starts (0x000; 0x002 the same with the culling) after its set-up starts, as the batch MRP's template has them:
+// one record for the starts and set-up starts whose traces are the same but for the start (and 0x002's culling).
+struct TieDraw {
+    std::vector<uint16_t> setups;  // the set-up starts before it (0x008, 0x00a)
+    uint8_t starts = 0;            // bit 0: 0x000, bit 1: 0x002 (the culling: the vertices' cull fields, `cullq`)
+    std::vector<uint32_t> regs;  // the key's registers (tie_trace.h key_regs): the start (0x000's here), vi2, vi5, vi14, the lists' ends - vi15
+    uint32_t l0 = 0, n = 0, ext = 0;  // the list's VU1 qword (vi2), its qwords to the next region, those the kicks depend on
+    uint32_t chain = 0;               // the list's qwords the packet's chain writes (its vertices' UNPACK); the kicks read past them
+                                      // (the program's pipeline, two qwords): there VU1 memory has the packets drawn before's (the
+                                      // export: what the pass's set-up leaves), their x y z read by no kick, their w the identity's
+    std::vector<uint8_t> list;        // ext qwords as the set-up start leaves them (x y z floats, w the output slot)
+    std::vector<uint8_t> wonly;       // per list qword (1-based, to ext): 1 the kicks read its w only
+    std::vector<TieSkel> skel;        // the tags and A+D it kicks from the buffer
+    std::vector<std::array<uint32_t, 4>> cullq;  // (0x002) VU1 qwords 30.. (the strips' count, per strip end x, start z, bits w)
+    std::vector<Op> ops;              // Tag / Texture (A+D: `tag` the qword, `index` its buffer offset) / Vertex
+    std::vector<TieKickVertex> verts;
+    uint32_t kicks = 0, ncol = 0;
+    uint16_t endq = 0;  // the Q it leaves (the qword of its last DIV, 0 the one found)
+    uint8_t endq_morph = 0;
+    bool kick_ok = false;
+    std::string kick_note;
 };
 
 struct TiePacket {
     uint8_t lod = 0, index_in_lod = 0;
-    std::array<uint8_t, 16> entry{};      // the class's packet entry (data offset relative to the entry list)
-    std::vector<uint8_t> data;             // the packet's data (from the entry's offset to the end of its colour index lists)
-    std::vector<uint8_t> image;            // the VU1 data memory the chain unpacks for it (absolute addresses 0..0x123; derived)
-    std::vector<int32_t> prims;            // per texture slot k (VU 1 + 5 k): the class texture prim it takes
-    uint32_t n_dinky = 0, n_fat = 0;
-    std::vector<std::array<int16_t, 8>> dinky;   // x, y, z, slot, s, t, q, slot 2 (as unpacked: V4_16 signed)
-    std::vector<std::array<int16_t, 12>> fat;    // delta x, y, z, slot; base x, y, z, -; s, t, q, slot 2
-    std::vector<std::array<uint8_t, 4>> colour_index;  // the list at 0xcc (the second, at 0xf8, adds 0x40 to each)
-    std::vector<Op> ops;
-    std::vector<TieKickVertex> verts;
-    bool kick_ok = false;
-    std::string kick_note;
+    std::array<uint8_t, 16> entry{};  // the class's packet entry (+0 the data's offset from the class; +4 the texture count, +6 / +7
+                                      // the header's UNPACK size / quadwords, +8 / +9 the vertices' offset (qwords) / quadwords)
+    std::vector<uint8_t> data;        // the packet's data, from its head to its vertices' end
+    std::vector<int32_t> prims;       // per texture k (VU1 1 + 5 k): the class texture prim the chain sends (+0x10 + 4 k / 0x50)
+    std::vector<uint8_t> vif;         // the chain's UNPACKs of the packet, as VIF codes and data (the head, the prims, the header, the
+                                      // vertices; the set-up start 0x006 between the header and the vertices): derived, not in the file
+    std::vector<TieDraw> draws;
 };
 
 struct TieClass {
     int32_t o_class = -1;
     uint32_t index = 0;
-    std::vector<uint8_t> header;   // 0x70 bytes as the file stores it
+    std::vector<uint8_t> header;   // 0x80 bytes as the file stores it
     std::array<uint8_t, 16> texture_remap{};
     float scale = 1.0f;
-    std::vector<TexturePrim> textures;  // the class's texture prims (0x50 bytes each from +0x2c)
+    std::vector<TexturePrim> textures;  // the class's texture prims (the ad-gif table at +0x1c, 0x50 bytes each)
     std::vector<TiePacket> packets;     // every LOD's
 };
 

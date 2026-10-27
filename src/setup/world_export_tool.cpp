@@ -42,7 +42,8 @@ int main(int argc, char** argv) {
         for (int l = 1; l < formats::kLevelSlots; ++l)
             if (disc.level_entry(l).level_sector != 0) levels.push_back(l);
     int failed = 0, done = 0;
-    size_t classes = 0, packets = 0, traced = 0, tfrags = 0, bytes = 0;
+    size_t classes = 0, packets = 0, traced = 0, tfrags = 0, bytes = 0, tie_classes = 0, tie_packets = 0, tie_draws = 0, tie_traced = 0;
+    int tt_notes = 0;
     for (int level : levels) {
         formats::LevelFiles f;
         formats::LevelCore core;
@@ -52,7 +53,8 @@ int main(int argc, char** argv) {
             continue;
         }
         mrpw::World w;
-        if (!mrpw::export_level(core, w, err, dump)) {
+        std::vector<uint8_t> overlay;
+        if (!formats::primary_range(f, formats::PrimaryRange::Overlay, overlay, err) || !mrpw::export_level(core, overlay, w, err, dump)) {
             std::fprintf(stderr, "level %d: %s\n", level, err.c_str());
             ++failed;
             continue;
@@ -66,13 +68,31 @@ int main(int argc, char** argv) {
             ++failed;
             continue;
         }
-        size_t np = 0, nt = 0;
+        size_t np = 0, nt = 0, tp = 0, td = 0, tt = 0;
         for (const auto& c : w.shrubs)
             for (const auto& p : c.packets) {
                 ++np;
                 if (p.kick_ok) ++nt;
             }
-        if (nt != np) ++failed;
+        for (const auto& c : w.ties)
+            for (const auto& p : c.packets) {
+                ++tp;
+                for (const auto& dr : p.draws) {
+                    ++td;
+                    if (dr.kick_ok) ++tt;
+                    else if (dump || tt_notes < 20) {
+                        ++tt_notes;
+                        std::fprintf(stderr, "level %d tie %d lod %u packet %u: set-up %03x draw %s: %s\n", level, c.o_class, p.lod, p.index_in_lod,
+                                     dr.setups.empty() ? 0 : dr.setups[0], (dr.starts & 2) != 0 ? "002" : "000",
+                                     dr.kick_note.c_str());
+                    }
+                }
+            }
+        if (nt != np || tt != td) ++failed;
+        tie_classes += w.ties.size();
+        tie_packets += tp;
+        tie_draws += td;
+        tie_traced += tt;
         classes += w.shrubs.size();
         packets += np;
         traced += nt;
@@ -80,7 +100,8 @@ int main(int argc, char** argv) {
         bytes += fs::file_size(file, ec);
         ++done;
     }
-    std::printf("%d levels' worlds exported to %s/world (%.1f MB): %zu shrub classes, %zu packets (%zu traced), %zu tfrags%s\n", done, argv[2],
-                static_cast<double>(bytes) / 1048576.0, classes, packets, traced, tfrags, failed != 0 ? "; with errors" : "");
+    std::printf("%d levels' worlds exported to %s/world (%.1f MB): %zu shrub classes, %zu packets (%zu traced), %zu tie classes, %zu packets, %zu draws (%zu traced), %zu tfrags%s\n",
+                done, argv[2], static_cast<double>(bytes) / 1048576.0, classes, packets, traced, tie_classes, tie_packets, tie_draws, tie_traced, tfrags,
+                failed != 0 ? "; with errors" : "");
     return failed == 0 ? 0 : 1;
 }
