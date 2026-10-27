@@ -1,0 +1,1062 @@
+// orig: (none) The MRP world renderer (see mrp_world_renderer.h): rac1-native-game's src/game/render/mrp_world_renderer.cpp, ported
+// for its projection 1 (the VU's onto the game's frame) inside the GS replica's order: the level's textures in arrays, the frame's
+// GPU data uploaded at its first world place, each world pass drawn at its WorldMark in runs of one GS state (rac1's batches with its
+// AFAIL second pass by GS state), the GS's GL state the replica's (gs_draw.h host_bind).
+#include <render/mrp_world_renderer.h>
+
+#include <formats/mrp_textures.h>
+#include <mrp/frame_hooks.h>
+#include <mrp/mrp_batch.h>
+#include <mrp/world_assets.h>
+#include <render/mrp_tfrag_gpu.h>
+#include <render/mrp_world_scene.h>
+#include <runtime/gs/gs_draw.h>
+#include <runtime/gs/gs_emu.h>
+#include <runtime/vu/vu_native.h>
+
+#include <glad/glad.h>
+#define GLFW_INCLUDE_NONE
+#include <GLFW/glfw3.h>
+#ifndef GL_SHADER_STORAGE_BUFFER
+#define GL_SHADER_STORAGE_BUFFER 0x90D2
+#endif
+#ifndef GL_DRAW_INDIRECT_BUFFER
+#define GL_DRAW_INDIRECT_BUFFER 0x8F3F
+#endif
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace rac3::mrpw {
+
+int g_mrp_world_projection = 1;
+int g_mrp_world_fog = 1;
+
+namespace {
+
+uint32_t fld(uint64_t v, int lo, int n) { return static_cast<uint32_t>((v >> lo) & ((1ull << n) - 1)); }
+
+// ---- the level: the textures ---------------------------------------------------------------------------------------------------
+
+struct Bucket {
+    uint32_t w = 0, h = 0, levels = 0;
+    GLuint tex = 0;
+    std::vector<std::pair<int, int>> textures;  // (table, index) per layer
+};
+struct TexRef {
+    int bucket = -1;
+    uint32_t layer = 0, mips = 1;
+};
+struct Level {
+    int id = -1;
+    bool loaded = false;
+    std::vector<formats::Texture> tex[3];  // tfrag, tie, shrub
+    std::vector<TexRef> ref[3];
+    std::vector<Bucket> buckets;
+};
+Level g_level;
+
+// orig: (none) the level's tfrag / tie / shrub textures (textures_<kind>.mrpt) to RGBA (palette[CSM1 index], the GS's 0..0x80 alpha
+// kept) in one texture array per size, every mip (rac1's load_textures)
+void load_textures(Level& L) {
+    static const char* names[3] = {"tfrag", "tie", "shrub"};
+    std::map<std::pair<uint32_t, uint32_t>, int> by_size;
+    for (int k = 0; k < 3; ++k) {
+        const std::string path = world_asset_dir() + "/" + level_dir_name(L.id) + "/textures_" + names[k] + ".mrpt";
+        std::string err;
+        if (!formats::read_textures(path, L.tex[k], err)) std::fprintf(stderr, "[mrpw] no %s textures %s (%s)\n", names[k], path.c_str(), err.c_str());
+        L.ref[k].assign(L.tex[k].size(), TexRef{});
+        for (size_t i = 0; i < L.tex[k].size(); ++i) {
+            const formats::Texture& t = L.tex[k][i];
+            if (t.width == 0 || t.height == 0 || t.mips.empty() || t.mips[0].size() < static_cast<size_t>(t.width) * t.height) continue;
+            auto [it, fresh] = by_size.insert({{t.width, t.height}, static_cast<int>(L.buckets.size())});
+            if (fresh) {
+                Bucket b;
+                b.w = t.width;
+                b.h = t.height;
+                L.buckets.push_back(b);
+            }
+            Bucket& b = L.buckets[static_cast<size_t>(it->second)];
+            L.ref[k][i].bucket = it->second;
+            L.ref[k][i].layer = static_cast<uint32_t>(b.textures.size());
+            L.ref[k][i].mips = static_cast<uint32_t>(std::min<size_t>(t.mips.size(), 4));
+            b.textures.push_back({k, static_cast<int>(i)});
+            b.levels = std::max<uint32_t>(b.levels, L.ref[k][i].mips);
+        }
+    }
+    auto csm1 = [](uint32_t i) { return ((i & 0x08) != 0) != ((i & 0x10) != 0) ? i ^ 0x18u : i; };
+    std::vector<uint32_t> px;
+    for (Bucket& b : L.buckets) {
+        uint32_t maxl = 1;
+        while ((b.w >> maxl) > 0 && (b.h >> maxl) > 0 && maxl < b.levels) ++maxl;
+        b.levels = std::max(1u, std::min(b.levels, maxl));
+        const uint32_t layers = static_cast<uint32_t>(b.textures.size());
+        glGenTextures(1, &b.tex);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, b.tex);
+        for (uint32_t l = 0; l < b.levels; ++l)
+            glTexImage3D(GL_TEXTURE_2D_ARRAY, static_cast<GLint>(l), GL_RGBA8, static_cast<GLsizei>(std::max(1u, b.w >> l)), static_cast<GLsizei>(std::max(1u, b.h >> l)),
+                         static_cast<GLsizei>(layers), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(b.levels) - 1);
+        for (size_t layer = 0; layer < b.textures.size(); ++layer) {
+            const formats::Texture& t = L.tex[b.textures[layer].first][static_cast<size_t>(b.textures[layer].second)];
+            uint32_t pal[256];
+            for (uint32_t i = 0; i < 256; ++i) pal[i] = t.palette[csm1(i)];
+            for (uint32_t l = 0; l < b.levels; ++l) {
+                const uint32_t w = std::max(1u, b.w >> l), h = std::max(1u, b.h >> l);
+                px.assign(static_cast<size_t>(w) * h, 0u);
+                if (l < t.mips.size() && t.mips[l].size() >= static_cast<size_t>(w) * h)
+                    for (size_t q = 0; q < px.size(); ++q) px[q] = pal[t.mips[l][q]];
+                glTexSubImage3D(GL_TEXTURE_2D_ARRAY, static_cast<GLint>(l), 0, 0, static_cast<GLint>(layer), static_cast<GLsizei>(w), static_cast<GLsizei>(h), 1, GL_RGBA,
+                                GL_UNSIGNED_BYTE, px.data());
+            }
+        }
+    }
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+}
+
+void free_level(Level& L) {
+    for (Bucket& b : L.buckets)
+        if (b.tex != 0) glDeleteTextures(1, &b.tex);
+    L = Level{};
+}
+
+// ---- the shaders ---------------------------------------------------------------------------------------------------------------
+
+// The replica's vertex of a kicked one (gs_emu.cpp packed / vertex_kick: the XYOFFSET off; gs_draw.cpp mk: the colour's bytes / 255
+// in the drawing thread's rounding, the window depth in double then a float toward zero; the replica's vertex shader on values the
+// compiler cannot see through: the same position) - as the batch MRP's programs (src/mrp/shrub_mrp.cpp) make it.
+const char* kVsHead = R"(#version 460 core
+layout(std430, binding = 0) readonly buffer Tpl { uint tw[]; };
+layout(std430, binding = 1) readonly buffer Rec { uint rw[]; };
+layout(std430, binding = 2) readonly buffer Strm { uint sv[]; };
+layout(std430, binding = 3) readonly buffer Tfv { uint tv[]; };
+uniform vec2 uOff;
+uniform uint uLaunder;
+uniform float uByte[256];
+uniform int uDepthMode;
+uniform vec4 uDepthAB;
+uniform vec2 uFb;
+uniform int uRt;
+uniform float uScaleX;
+uniform int uFlat;
+// a draw command's own words (per run: the command's baseInstance names them): the template's words, the record, the run's first corner
+layout(std430, binding = 4) readonly buffer Desc { uvec4 dsc[]; };
+int uKv, uLw, uPos, uUv, uRec, uFirst, uDyn, uDynAt;
+void load_desc() {
+    uvec4 a = dsc[2 * gl_BaseInstance], b = dsc[2 * gl_BaseInstance + 1];
+    uKv = int(a.x);
+    uLw = int(a.y);
+    uPos = int(a.y);
+    uUv = int(a.z);
+    uRec = int(a.w);
+    uFirst = int(b.x);
+    uDyn = int(b.y);
+    uDynAt = int(b.z);
+}
+out vec4 vColor;
+out vec3 vTex;
+out float vFog;
+flat out vec4 vClamp;
+invariant gl_Position;
+)";
+const char* kVsEmit = R"(
+void emit(uint X, uint Y, uint z, uint fog, uint c, float s, float t, float q) {
+    precise float x = (float(X & 0xffffu) - uOff.x) / 16.0;
+    precise float y = (float(Y & 0xffffu) - uOff.y) / 16.0;
+    if (q == 0.0) q = 1.0;
+    vColor = vec4(uByte[c & 0xffu], uByte[(c >> 8) & 0xffu], uByte[(c >> 16) & 0xffu], uByte[c >> 24]);
+    vTex = vec3(s, t, q);
+    vFog = float(fog);
+    vClamp = vec4(1.0, 1.0, float(uLaunder), float(uLaunder));
+    float d = 0.5;
+    if (uDepthMode != 0) {
+        double dd;
+        if (uDepthMode == 2) {
+            dd = clamp(1.0lf - double(uDepthAB.x) * double(z), 0.0lf, 1.0lf);
+        } else {
+            double da = double(uDepthAB.x) + double(uDepthAB.y), db = double(uDepthAB.z) + double(uDepthAB.w);
+            dd = clamp(da + db * double(z), 0.0lf, 1.0lf);
+        }
+        d = float(dd);
+        if (double(d) > dd) d = uintBitsToFloat(floatBitsToUint(d) - 1u);
+    }
+    vec2 aPos = vec2(uintBitsToFloat(floatBitsToUint(x) ^ uLaunder), uintBitsToFloat(floatBitsToUint(y) ^ uLaunder));
+    float aDepth = uintBitsToFloat(floatBitsToUint(d) ^ uLaunder);
+    float yy = uRt != 0 ? aPos.y / uFb.y * 2.0 - 1.0 : 1.0 - aPos.y / uFb.y * 2.0;
+    gl_Position = vec4((aPos.x / uFb.x * 2.0 - 1.0) * uScaleX, yy, aDepth * 2.0 - 1.0, 1.0);
+}
+)";
+// a GS stream's vertex (SceneFrame::sverts: X Y Z F, S T Q, RGBA; the flat triangles' colours made by the CPU)
+const char* kVsStream = R"(
+void main() {
+    int b = gl_VertexID * 8;
+    emit(sv[b], sv[b + 1], sv[b + 2], sv[b + 3], sv[b + 7], uintBitsToFloat(sv[b + 4]), uintBitsToFloat(sv[b + 5]), uintBitsToFloat(sv[b + 6]));
+}
+)";
+// the compute program's vertex (mrp_tfrag_gpu.h TfragGpuVertex: XYZF2's words at 4..7, S T Q at 8..10, RGBA at 12)
+const char* kVsTfrag = R"(
+void main() {
+    int b = gl_VertexID * 18;
+    emit(tv[b + 4], tv[b + 5], (tv[b + 6] >> 4) & 0xffffffu, (tv[b + 7] >> 4) & 0xffu, tv[b + 12], uintBitsToFloat(tv[b + 8]), uintBitsToFloat(tv[b + 9]),
+         uintBitsToFloat(tv[b + 10]));
+}
+)";
+// shrub A's instance draw (micro 0x063; shrub_mrp.cpp's model): the rows on the position (0x07a..0x07d), Q from its vertex's w,
+// STQ = (s t h) Q, XYZF2 = FTOI4(P Q), F the instance's; the colour the instance's (its alpha the instance's)
+const char* kVsShrub = R"(
+void xform(int rec, uint v, out uint o[4]) {
+    int a = uPos + int(v) * 4;
+    uint x = tw[a], y = tw[a + 1], z = tw[a + 2];
+    for (int l = 0; l < 4; ++l) {
+        uint acc = vu_mulr(rw[rec + 12 + l], 0x3f800000u);
+        acc = vu_madd(acc, rw[rec + l], x);
+        acc = vu_madd(acc, rw[rec + 4 + l], y);
+        o[l] = vu_madd(acc, rw[rec + 8 + l], z);
+    }
+}
+void main() {
+    load_desc();
+    uint k = tw[uKv + int(tw[gl_VertexID])];
+    int rec = uRec;
+    uint P[4], W[4];
+    xform(rec, k & 0xffu, P);
+    xform(rec, (k >> 8) & 0xffu, W);
+    uint q = floatBitsToUint(vu_div(0x3f800000u, W[3]));
+    int u = uUv + int((k >> 16) & 0xffu) * 4;
+    uint s = vu_mulr(tw[u], q), t = vu_mulr(tw[u + 1], q), h = vu_mulr(tw[u + 2], q);
+    uint X = vu_ftoi4(vu_mulr(P[0], q)), Y = vu_ftoi4(vu_mulr(P[1], q)), Z = vu_ftoi4(vu_mulr(P[2], q));
+    int c0 = uFirst + (gl_VertexID - uFirst) / 3 * 3;  // (the triangle's first corner)
+    uint c = rw[rec + 16 + int((uFlat != 0 ? tw[uKv + int(tw[c0 + 2])] : k) >> 24)];
+    emit(X, Y, (Z >> 4) & 0xffffffu, rw[rec + 40], c, uintBitsToFloat(s), uintBitsToFloat(t), uintBitsToFloat(h));
+}
+)";
+// tie A's instance draw (RAC3's program: tie_mrp.cpp's model, its culling 0x002 in the vertex shader)
+const char* kVsTie = R"(
+int R;
+uint vu_addr(uint a, uint b) { return vu_res(vu_add(vu_cop(a), vu_cop(b))); }
+uint lwv(uint s, int l) {
+    if (uDyn != 0) return rw[R + uDynAt + int(s - 1u) * 3 + l];
+    return tw[uLw + int(s - 1u) * 3 + l];
+}
+void pos_of(uint s, uint pm, out uint p[3]) {
+    for (int l = 0; l < 3; ++l) p[l] = pm == 0u ? lwv(s, l) : vu_addr(vu_mulr(lwv(s - 1u, l), rw[R + 16]), lwv(s, l));
+}
+void xform(uint p[3], out uint P[4]) {
+    for (int l = 0; l < 4; ++l) {
+        uint acc = vu_mulr(rw[R + 12 + l], 0x3f800000u);
+        acc = vu_madd(acc, rw[R + l], p[0]);
+        acc = vu_madd(acc, rw[R + 4 + l], p[1]);
+        P[l] = vu_madd(acc, rw[R + 8 + l], p[2]);
+    }
+}
+uint qof(uint s, uint pm);
+void xy_of(uint kv, out uint X, out uint Y) {
+    int ko = uKv + int(kv) * 5;
+    uint d0 = tw[ko];
+    uint pos = d0 & 0x7fffu, pm = (d0 >> 15) & 1u, qs = (d0 >> 16) & 0x7fffu, qm = d0 >> 31;
+    uint p[3];
+    pos_of(pos, pm, p);
+    uint P[4];
+    xform(p, P);
+    uint q = (qs == pos && qm == pm) ? floatBitsToUint(vu_div(0x3f800000u, P[3])) : qof(qs, qm);
+    X = vu_ftoi4(vu_mulr(P[0], q));
+    Y = vu_ftoi4(vu_mulr(P[1], q));
+}
+uint itof4w(uint w) {
+    int i = int(w);
+    uint m = i < 0 ? uint(-i) : uint(i);
+    int b = findMSB(m);
+    if (b > 23) m &= ~((1u << uint(b - 23)) - 1u);
+    float f = float(m) * 0.0625;
+    return floatBitsToUint(i < 0 ? -f : f);
+}
+uint subw(uint a, uint b) { return vu_res(vu_add(vu_cop(a), -vu_cop(b))); }
+bool culled(uint kc) {
+    int ko = uKv + int(kc) * 5;
+    uint c3 = tw[ko + 3];
+    if ((c3 & 1u) == 0u) return false;
+    uint c4 = tw[ko + 4];
+    uint xa, ya, xb, yb, xc, yc;
+    xy_of(c4 & 0xffffu, xa, ya);
+    xy_of(c4 >> 16, xb, yb);
+    xy_of(kc, xc, yc);
+    uint e1x = subw(itof4w(xb), itof4w(xa)), e1y = subw(itof4w(yb), itof4w(ya));
+    uint e2x = subw(itof4w(xc), itof4w(xb)), e2y = subw(itof4w(yc), itof4w(yb));
+    float pr = (c3 & 2u) != 0u ? vu_mul(vu_cop(e2x), vu_cop(e1y)) : vu_mul(vu_cop(e1x), vu_cop(e2y));
+    uint pat = ((floatBitsToUint(pr) & 0x80000000u) != 0u ? 0x20u : 0u) | (pr == 0.0 ? 0x02u : 0u);
+    uint cs = rw[R + 19], ew = c3 >> 16;
+    return pat == ((((cs | ew) & 0xffffu) - ((cs & ew) & 0xffffu)) & 0xffffu);
+}
+uint qof(uint s, uint pm) {
+    if (s == 0u) return rw[R + 18];
+    uint p[3];
+    pos_of(s, pm, p);
+    uint P[4];
+    xform(p, P);
+    return floatBitsToUint(vu_div(0x3f800000u, P[3]));
+}
+void main() {
+    load_desc();
+    R = uRec;
+    uint kv = tw[gl_VertexID];
+    int ko = uKv + int(kv) * 5;
+    uint d0 = tw[ko], d1 = tw[ko + 1];
+    uint pos = d0 & 0x7fffu, pm = (d0 >> 15) & 1u, qs = (d0 >> 16) & 0x7fffu, qm = d0 >> 31;
+    uint q1s = d1 & 0x7fffu, q1m = (d1 >> 15) & 1u, uv = d1 >> 16;
+    uint p[3];
+    pos_of(pos, pm, p);
+    uint P[4];
+    xform(p, P);
+    uint q = (qs == pos && qm == pm) ? floatBitsToUint(vu_div(0x3f800000u, P[3])) : qof(qs, qm);
+    uint X = vu_ftoi4(vu_mulr(P[0], q));
+    uint Y = vu_ftoi4(vu_mulr(P[1], q));
+    uint Z = vu_ftoi4(vu_mulr(P[2], q));
+    uint f = rw[R + 17];
+    uint q1 = (q1s == qs && q1m == qm) ? q : qof(q1s, q1m);
+    uint s = vu_mulr(lwv(uv, 0), q1), t = vu_mulr(lwv(uv, 1), q1), h = vu_mulr(lwv(uv, 2), q1);
+    int c0 = uFirst + (gl_VertexID - uFirst) / 3 * 3;
+    uint cs = uFlat != 0 ? tw[uKv + int(tw[c0 + 2]) * 5 + 2] : tw[ko + 2];
+    bool drop = culled(tw[c0 + 2]);
+    uint c = rw[R + 20 + int(cs - 1u)];
+    emit(X, Y, (Z >> 4) & 0xffffffu, (f >> 4) & 0xffu, c, uintBitsToFloat(s), uintBitsToFloat(t), uintBitsToFloat(h));
+    if (drop) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);  // (ADC: outside the clip volume, the triangle not drawn)
+}
+)";
+
+// The GS's fragment side: the replica's fragment shader (gs_draw.cpp FS: the texture functions, the alpha test and its fail modes
+// by two passes - uPass 0 the colour, 1 the Z -, the GS's mip level from Q, the fog, the render target's raw alpha and the blend's
+// source alpha), its texture the level's (an array layer, the level the GS picks sampled with MMAG's filter at level 0 and MMIN's
+// below, as the replica's level textures)
+const char* kFs = R"(#version 460 core
+in vec4 vColor;
+in vec3 vTex;
+in float vFog;
+flat in vec4 vClamp;
+uniform sampler2DArray uArr;
+uniform float uLayer;
+uniform int uWhite;
+uniform int uFge;
+uniform vec3 uFogCol;
+uniform int uTme, uTfx, uTcc, uAte, uAtst, uAref, uAfail, uRt;
+uniform int uPass;
+uniform int uMipN, uMipLcm, uMipMxl;
+uniform float uMipK, uMipL;
+layout(location = 0, index = 0) out vec4 FragColor;
+layout(location = 0, index = 1) out vec4 FragFactor;
+void main() {
+    vec4 c = vColor;
+    vec4 o = c;
+    if (uTme != 0) {
+        vec2 st = vTex.xy / vTex.z;
+        vec4 t;
+        if (uWhite != 0) {
+            t = vec4(128.0 / 255.0);
+        } else {
+            int idx = 0;
+            if (uMipN > 0) {
+                float lod = uMipLcm != 0 ? uMipK : log2(1.0 / max(abs(vTex.z), 1e-20)) * uMipL + uMipK;
+                int level = lod <= 0.0 ? 0 : min(int(floor(lod + 0.5)), uMipMxl);
+                idx = clamp(level, 0, uMipN);
+            }
+            if (vClamp.x <= vClamp.z) st = clamp(st, vClamp.xy, vClamp.zw);
+            t = textureLod(uArr, vec3(st, uLayer), float(idx));
+        }
+        if (uTfx == 0) { o.rgb = t.rgb * c.rgb * (255.0 / 128.0); o.a = uTcc != 0 ? t.a * c.a * (255.0 / 128.0) : c.a; }
+        else if (uTfx == 1) { o.rgb = t.rgb; o.a = uTcc != 0 ? t.a : c.a; }
+        else if (uTfx == 2) { o.rgb = t.rgb * c.rgb * (255.0 / 128.0) + c.a; o.a = uTcc != 0 ? t.a + c.a : c.a; }
+        else { o.rgb = t.rgb * c.rgb * (255.0 / 128.0) + c.a; o.a = uTcc != 0 ? t.a : c.a; }
+    }
+    o = clamp(o, 0.0, 1.0);
+    if (uFge != 0) {
+        float f = vFog / 255.0;
+        o.rgb = o.rgb * f + uFogCol * (1.0 - f);
+    }
+    float a = o.a * 255.0;
+    if (uAte != 0) {
+        bool pass = true;
+        if (uAtst == 0) pass = false;
+        else if (uAtst == 2) pass = a < float(uAref);
+        else if (uAtst == 3) pass = a <= float(uAref);
+        else if (uAtst == 4) pass = abs(a - float(uAref)) < 0.5;
+        else if (uAtst == 5) pass = a >= float(uAref);
+        else if (uAtst == 6) pass = a > float(uAref);
+        else if (uAtst == 7) pass = abs(a - float(uAref)) >= 0.5;
+        if (!pass && uPass == 0 && (uAfail == 0 || uAfail == 2)) discard;
+        if (!pass && uPass == 1 && uAfail != 2) discard;
+    }
+    FragColor = uRt != 0 ? o : vec4(o.rgb, min(o.a * (255.0 / 128.0), 1.0));
+    FragFactor = vec4(min(o.a * (255.0 / 128.0), 1.0));
+}
+)";
+
+enum Prog { kProgStream = 0, kProgTfrag = 1, kProgShrub = 2, kProgTie = 3, kProgs = 4 };
+struct Locs {
+    GLint off, launder, byte, depth_mode, depth_ab, fb, rt, scale_x, flat;
+    GLint layer, white, fge, fog_col, tme, tfx, tcc, ate, atst, aref, afail, pass, mip_n, mip_lcm, mip_mxl, mip_k, mip_l;
+};
+// (GL 4.3: the loader here is 3.3's)
+using PfnMultiDrawArraysIndirect = void(APIENTRYP)(GLenum, const void*, GLsizei, GLsizei);
+using PfnMultiDrawElementsIndirect = void(APIENTRYP)(GLenum, GLenum, const void*, GLsizei, GLsizei);
+PfnMultiDrawArraysIndirect p_mdai = nullptr;
+PfnMultiDrawElementsIndirect p_mdei = nullptr;
+GLuint g_prog[kProgs] = {};
+Locs g_loc[kProgs];
+GLuint g_samplers[16] = {};
+GLuint g_vao = 0, g_tfrag_vao = 0;
+GLuint g_rec_buf = 0, g_sv_buf = 0, g_desc_buf = 0, g_cmda_buf = 0, g_cmde_buf = 0;
+size_t g_rec_cap = 0, g_sv_cap = 0, g_desc_cap = 0, g_cmda_cap = 0, g_cmde_cap = 0;
+bool g_gl_tried = false, g_gl_ok = false;
+
+GLuint compile(GLenum type, const std::string& src) {
+    const GLuint sh = glCreateShader(type);
+    const char* p = src.c_str();
+    glShaderSource(sh, 1, &p, nullptr);
+    glCompileShader(sh);
+    GLint ok = 0;
+    glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[4096];
+        glGetShaderInfoLog(sh, sizeof log, nullptr, log);
+        std::fprintf(stderr, "[mrpw] shader: %s\n", log);
+    }
+    return sh;
+}
+
+bool init_gl() {
+    if (g_gl_tried) return g_gl_ok;
+    g_gl_tried = true;
+    p_mdai = reinterpret_cast<PfnMultiDrawArraysIndirect>(glfwGetProcAddress("glMultiDrawArraysIndirect"));
+    p_mdei = reinterpret_cast<PfnMultiDrawElementsIndirect>(glfwGetProcAddress("glMultiDrawElementsIndirect"));
+    if (p_mdai == nullptr || p_mdei == nullptr) return false;
+    const char* mains[kProgs] = {kVsStream, kVsTfrag, kVsShrub, kVsTie};
+    const GLuint fs = compile(GL_FRAGMENT_SHADER, kFs);
+    for (int i = 0; i < kProgs; ++i) {
+        const std::string vs = std::string(kVsHead) + mrp::kVuGlsl + kVsEmit + mains[i];
+        const GLuint v = compile(GL_VERTEX_SHADER, vs);
+        const GLuint p = glCreateProgram();
+        glAttachShader(p, v);
+        glAttachShader(p, fs);
+        glLinkProgram(p);
+        GLint ok = 0;
+        glGetProgramiv(p, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[4096];
+            glGetProgramInfoLog(p, sizeof log, nullptr, log);
+            std::fprintf(stderr, "[mrpw] program %d: %s\n", i, log);
+            return false;
+        }
+        g_prog[i] = p;
+        Locs& L = g_loc[i];
+        auto u = [p](const char* n) { return glGetUniformLocation(p, n); };
+        L = Locs{u("uOff"), u("uLaunder"), u("uByte"), u("uDepthMode"), u("uDepthAB"), u("uFb"), u("uRt"), u("uScaleX"), u("uFlat"),
+                 u("uLayer"), u("uWhite"), u("uFge"), u("uFogCol"), u("uTme"),
+                 u("uTfx"), u("uTcc"), u("uAte"), u("uAtst"), u("uAref"), u("uAfail"), u("uPass"), u("uMipN"), u("uMipLcm"), u("uMipMxl"), u("uMipK"), u("uMipL")};
+        glUseProgram(p);
+        glUniform1ui(L.launder, 0u);
+        glUniform1i(u("uArr"), 0);
+        mrp::set_byte_table(L.byte);  // (in the drawing's rounding: the replica's mk's)
+    }
+    glUseProgram(0);
+    for (uint32_t s = 0; s < 16; ++s) {
+        GLuint& sm = g_samplers[s];
+        glGenSamplers(1, &sm);
+        const bool mag = (s & 1) != 0, mn = (s & 2) != 0;
+        glSamplerParameteri(sm, GL_TEXTURE_MAG_FILTER, mag ? GL_LINEAR : GL_NEAREST);
+        glSamplerParameteri(sm, GL_TEXTURE_MIN_FILTER, mn ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST);
+        glSamplerParameteri(sm, GL_TEXTURE_WRAP_S, (s & 4) != 0 ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+        glSamplerParameteri(sm, GL_TEXTURE_WRAP_T, (s & 8) != 0 ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+    }
+    glGenVertexArrays(1, &g_vao);
+    glGenVertexArrays(1, &g_tfrag_vao);
+    glGenBuffers(1, &g_rec_buf);
+    glGenBuffers(1, &g_sv_buf);
+    glGenBuffers(1, &g_desc_buf);
+    glGenBuffers(1, &g_cmda_buf);
+    glGenBuffers(1, &g_cmde_buf);
+    g_gl_ok = tfrag_gpu_init() || !tfrag_gpu_enabled();
+    if (!g_gl_ok) std::fprintf(stderr, "[mrpw] the tfrag compute program did not build\n");
+    return g_gl_ok;
+}
+
+// ---- the frame -----------------------------------------------------------------------------------------------------------------
+
+struct Stats {
+    uint64_t frames = 0, marks = 0, marks_missed = 0, batches = 0, segs = 0, triangles = 0, tex_missing = 0, splits = 0, draw_calls = 0;
+    uint64_t tv_frames = 0, tv_verts = 0, tv_vbad = 0, tv_tris = 0, tv_tbad = 0;
+    double ms_prep = 0, ms_draw = 0;
+    int notes = 0;
+};
+Stats g_st;
+
+std::shared_ptr<WorldFrame> g_wf;  // the frame being drawn's
+uint64_t g_prepared = 0;           // its serial once its GPU data is up
+TfragGpuFrame g_tf;
+std::vector<uint32_t> g_tf_ntri;  // per tfrag draw its triangles
+
+void upload(GLuint buf, size_t& cap, const void* data, size_t bytes) {
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, buf);
+    const size_t want = std::max<size_t>(bytes, 16);
+    if (want > cap) cap = std::max(want, cap * 3 / 2);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(cap), nullptr, GL_STREAM_DRAW);
+    if (bytes != 0) glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(bytes), data);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
+// orig: (none) RAC3_MRPW_TFRAG_VERIFY: the compute program's vertices read back, compared with the CPU reference's (the scene's)
+void tfrag_verify(const SceneFrame& S) {
+    std::vector<uint8_t> verts;
+    std::vector<uint32_t> idx;
+    tfrag_gpu_readback(g_tf, sizeof(TfragGpuVertex), verts, idx);
+    ++g_st.tv_frames;
+    for (size_t d = 0; d < g_tf.draws.size() && d < S.tf_expect_at.size(); ++d) {
+        const TfragGpuDraw& gd = g_tf.draws[d];
+        const uint32_t e0 = S.tf_expect_at[d], e1 = d + 1 < S.tf_expect_at.size() ? S.tf_expect_at[d + 1] : static_cast<uint32_t>(S.tf_expect.size());
+        const uint32_t nv = (d + 1 < g_tf.draws.size() ? g_tf.draws[d + 1].vbase : g_tf.nverts) - gd.vbase;
+        if (nv != e1 - e0) {
+            g_st.tv_vbad += std::max(nv, e1 - e0);
+            continue;
+        }
+        for (uint32_t j = 0; j < nv; ++j) {
+            ++g_st.tv_verts;
+            TfragGpuVertex v;
+            std::memcpy(&v, verts.data() + static_cast<size_t>(gd.vbase + j) * sizeof v, sizeof v);
+            const auto& x = S.tf_expect[e0 + j];
+            uint32_t rgba[4] = {v.rgba & 0xff, (v.rgba >> 8) & 0xff, (v.rgba >> 16) & 0xff, v.rgba >> 24};
+            const bool same = x[2][0] == v.xyzf[0] && x[2][1] == v.xyzf[1] && x[2][2] == v.xyzf[2] && x[2][3] == v.xyzf[3] && x[0][0] == vun::u_of(v.s) &&
+                              x[0][1] == vun::u_of(v.t) && x[0][2] == vun::u_of(v.q) && (x[1][0] & 0xff) == rgba[0] && (x[1][1] & 0xff) == rgba[1] &&
+                              (x[1][2] & 0xff) == rgba[2] && (x[1][3] & 0xff) == rgba[3];
+            if (!same) {
+                ++g_st.tv_vbad;
+                if (g_st.notes++ < 10)
+                    std::fprintf(stderr, "[mrpw tfrag verify] draw %zu vertex %u: GPU xyzf %08x %08x %08x %08x stq %08x %08x %08x, CPU %08x %08x %08x %08x stq %08x %08x %08x\n", d, j,
+                                 v.xyzf[0], v.xyzf[1], v.xyzf[2], v.xyzf[3], vun::u_of(v.s), vun::u_of(v.t), vun::u_of(v.q), x[2][0], x[2][1], x[2][2], x[2][3], x[0][0], x[0][1],
+                                 x[0][2]);
+            }
+        }
+        // the triangles: (c - 2, c - 1, c) closing a strip, or (c, c, c) where the reference's closing vertex has ADC (F bit 15)
+        for (uint32_t t = 0; t < g_tf_ntri[d]; ++t) {
+            ++g_st.tv_tris;
+            const uint32_t* tr = idx.data() + gd.ibase + 3 * t;
+            const uint32_t c = tr[2];
+            if (c < gd.vbase || c >= gd.vbase + nv) {
+                ++g_st.tv_tbad;
+                continue;
+            }
+            const bool adc = ((S.tf_expect[e0 + c - gd.vbase][2][3] >> 15) & 1) != 0;
+            const bool ok = adc ? (tr[0] == c && tr[1] == c) : (c >= gd.vbase + 2 && tr[0] == c - 2 && tr[1] == c - 1);
+            if (!ok) ++g_st.tv_tbad;
+        }
+    }
+}
+
+}  // namespace
+
+namespace {
+
+// orig: (none) the frame's GPU data, at its first world place: the scene waited for, the level's textures (re)loaded, the
+// templates' new words, the records, the stream vertices, the tfrag draws dispatched (their vertices before any pass draws)
+bool prepare(WorldFrame& wf) {
+    if (g_prepared == wf.scene.serial && wf.scene.serial != 0) return wf.scene.ok;
+    const auto t0 = std::chrono::steady_clock::now();
+    wf.wait();
+    g_prepared = wf.scene.serial;
+    SceneFrame& S = wf.scene;
+    if (!S.ok || !init_gl()) return false;
+    const int level = wf.cap->level;
+    const WorldAssets* A = world_assets_for(level);
+    if (A == nullptr) return false;
+    if (!g_level.loaded || g_level.id != level) {
+        free_level(g_level);
+        g_level.id = level;
+        load_textures(g_level);
+        g_level.loaded = true;
+    }
+    ++g_st.frames;
+    // the tfrag draws: their slots (vertices, triangles), the plan's runs
+    g_tf = TfragGpuFrame{};
+    g_tf_ntri.clear();
+    const TfragFrame& T = S.tfrag;
+    const TfragLevel& tl = world_assets_tfrag(A);
+    for (const TfragDraw& d : T.draws) {
+        const TfragEntryGpu& e = tl.entries[d.entry];
+        const TfragPlan* pl = e.plan(d.lod, d.code, d.b);
+        TfragGpuDraw gd{};
+        gd.image = e.gpu_image[d.lod];
+        gd.nq = static_cast<uint32_t>(e.image[d.lod].size() / 16);
+        gd.plan = pl != nullptr ? pl->gpu_first : 0;
+        gd.colour = d.colour;
+        gd.col_addr = e.colour_addr[d.lod];
+        gd.col_count = e.colour_count[d.lod];
+        gd.view = d.view;
+        gd.consts = d.consts;
+        gd.vbase = g_tf.nverts;
+        gd.ibase = g_tf.nidx;
+        gd.rbase = static_cast<uint32_t>(g_tf.runs.size() / 4);
+        const uint32_t nv = pl != nullptr ? static_cast<uint32_t>(pl->verts.size()) : 0, nt = pl != nullptr ? pl->ntris : 0;
+        g_tf.nverts += nv;
+        g_tf.nidx += 3 * nt;
+        if (pl != nullptr) g_tf.runs.resize(g_tf.runs.size() + 4 * pl->runs.size(), 0);
+        g_tf.draws.push_back(gd);
+        g_tf_ntri.push_back(nt);
+    }
+    for (const auto& v : T.views) g_tf.vu_views.insert(g_tf.vu_views.end(), v.begin(), v.end());
+    for (const auto& c : T.consts) g_tf.consts.insert(g_tf.consts.end(), c.begin(), c.end());
+    g_tf.colours = T.colours;
+    if (!T.draws.empty() && tfrag_gpu_ready()) {
+        tfrag_gpu_level(tl);
+        tfrag_gpu_dispatch(g_tf, sizeof(TfragGpuVertex));
+        static const bool verify = std::getenv("RAC3_MRPW_TFRAG_VERIFY") != nullptr;
+        if (verify) tfrag_verify(S);
+    }
+    // per run its draw command (arrays: stream / shrub / tie; elements: tfrag) and words, the run's index its baseInstance
+    {
+        static std::vector<uint32_t> cmda, cmde, desc;
+        const size_t n = S.runs.size();
+        cmda.assign(4 * n, 0);
+        cmde.assign(5 * n, 0);
+        desc.assign(8 * n, 0);
+        for (size_t i = 0; i < n; ++i) {
+            const SceneRun& r = S.runs[i];
+            uint32_t* a = &cmda[4 * i];
+            uint32_t* e = &cmde[5 * i];
+            uint32_t* d = &desc[8 * i];
+            a[1] = e[1] = 1;
+            a[3] = e[4] = static_cast<uint32_t>(i);
+            switch (r.kind) {
+            case RunKind::Stream: a[0] = r.b; a[2] = r.a; break;
+            case RunKind::Tfrag: e[0] = 3 * r.c; e[2] = g_tf.draws[r.a].ibase + 3 * r.b; break;
+            case RunKind::Shrub:
+            case RunKind::Tie: {
+                const GpuDraw& g = S.gdraws[r.a];
+                const GpuTpl& t = *g.tpl;
+                const GpuTpl::Run& tr = t.runs[r.b];
+                const bool tie = r.kind == RunKind::Tie;
+                if (!tie && S.recs[g.rec + 41] != 0) break;  // (an instance whose F has ADC: none of its vertices drawn)
+                a[0] = tr.n;
+                a[2] = tr.first;
+                d[0] = t.kv;
+                d[1] = tie ? t.lw : t.pos;
+                d[2] = t.uv;
+                d[3] = g.rec;
+                d[4] = tr.first;
+                d[5] = g.dyn ? 1 : 0;
+                d[6] = tie ? kTieRecHead + g.tie->ncol : 0;
+                break;
+            }
+            }
+        }
+        upload(g_desc_buf, g_desc_cap, desc.data(), desc.size() * 4);
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmda_buf);
+        if (cmda.size() * 4 > g_cmda_cap) g_cmda_cap = std::max(cmda.size() * 4, g_cmda_cap * 3 / 2);
+        glBufferData(GL_DRAW_INDIRECT_BUFFER, static_cast<GLsizeiptr>(std::max<size_t>(g_cmda_cap, 16)), nullptr, GL_STREAM_DRAW);
+        if (!cmda.empty()) glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, static_cast<GLsizeiptr>(cmda.size() * 4), cmda.data());
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmde_buf);
+        if (cmde.size() * 4 > g_cmde_cap) g_cmde_cap = std::max(cmde.size() * 4, g_cmde_cap * 3 / 2);
+        glBufferData(GL_DRAW_INDIRECT_BUFFER, static_cast<GLsizeiptr>(std::max<size_t>(g_cmde_cap, 16)), nullptr, GL_STREAM_DRAW);
+        if (!cmde.empty()) glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, static_cast<GLsizeiptr>(cmde.size() * 4), cmde.data());
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+    }
+    upload(g_rec_buf, g_rec_cap, S.recs.data(), S.recs.size() * 4);
+    static_assert(sizeof(StreamVertex) == 32);
+    upload(g_sv_buf, g_sv_cap, S.sverts.data(), S.sverts.size() * sizeof(StreamVertex));
+    g_st.ms_prep += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return true;
+}
+
+// The GS state a run is drawn with (the replica's DrawState of its kick: gs_emu.cpp vertex_kick / host_group) and its level texture
+struct RunKey {
+    gs::DrawState st;
+    int32_t tex = -1;
+    uint8_t table = 0;
+    bool operator==(const RunKey& o) const {
+        const gs::DrawState &x = st, &y = o.st;
+        return x.prim == y.prim && x.tex0 == y.tex0 && x.tex1 == y.tex1 && x.clamp == y.clamp && x.alpha == y.alpha && x.test == y.test && x.scissor == y.scissor &&
+               x.texa == y.texa && x.fba == y.fba && x.frame == y.frame && x.zbuf == y.zbuf && x.colclamp == y.colclamp && x.pabe == y.pabe && x.fogcol == y.fogcol &&
+               x.dthe == y.dthe && x.miptbp1 == y.miptbp1 && x.xyoffset == y.xyoffset && tex == o.tex && table == o.table;
+    }
+};
+gs::DrawState state_of(const uint64_t* r) {
+    const uint64_t prim = fld(r[0x1a], 0, 1) ? r[0x00] : (r[0x1b] & ~7ull) | (r[0x00] & 7);
+    const int ctx = static_cast<int>(fld(prim, 9, 1));
+    gs::DrawState s;
+    s.prim = prim;
+    s.tex0 = r[0x06 + ctx];
+    s.clamp = r[0x08 + ctx];
+    s.tex1 = r[0x14 + ctx];
+    s.miptbp1 = r[0x34 + ctx];
+    s.alpha = r[0x42 + ctx];
+    s.test = r[0x47 + ctx];
+    s.scissor = r[0x40 + ctx];
+    s.fba = r[0x4a + ctx];
+    s.frame = r[0x4c + ctx];
+    s.zbuf = r[0x4e + ctx];
+    s.texa = r[0x3b];
+    s.colclamp = r[0x46];
+    s.pabe = r[0x49];
+    s.fogcol = r[0x3d];
+    s.dthe = r[0x45];
+    s.xyoffset = r[0x18 + ctx];
+    return s;
+}
+
+// orig: (none) a batch: the runs of one GS state, drawn as the replica draws a run of its triangles (gs_draw.cpp issue: the AFAIL
+// split's Z pass for all of them, then the colour)
+void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uint32_t>& runs, const SceneFrame& S) {
+    if (runs.empty()) return;
+    gs::HostState hs;
+    if (!gs::host_bind(c, k.st, hs)) return;
+    ++g_st.batches;
+    const gs::DrawState& st = k.st;
+    // the texture: the level's (its array, layer, the sampler of MMAG / MMIN / the wrap), the levels the GS may pick
+    const bool tme = fld(st.prim, 4, 1) != 0;
+    int white = 0;
+    float layer = 0;
+    int mip_n = 0;
+    if (tme) {
+        const TexRef* r = nullptr;
+        if (k.tex >= 0 && k.table < 3 && static_cast<size_t>(k.tex) < g_level.ref[k.table].size() && g_level.ref[k.table][static_cast<size_t>(k.tex)].bucket >= 0)
+            r = &g_level.ref[k.table][static_cast<size_t>(k.tex)];
+        if (r == nullptr) {
+            white = 1;
+            ++g_st.tex_missing;
+            static int shown = std::getenv("RAC3_MRPW_DEBUG") != nullptr ? 0 : 100;
+            if (shown++ < 20)
+                std::fprintf(stderr, "[mrpw dbg] texture not known: run kind %d table %d tex %d, TEX0 %016llx\n", static_cast<int>(S.runs[runs[0]].kind), k.table, k.tex,
+                             static_cast<unsigned long long>(st.tex0));
+        } else {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, g_level.buckets[static_cast<size_t>(r->bucket)].tex);
+            const uint32_t s = (fld(st.tex1, 5, 1) != 0 ? 1u : 0u) | (fld(st.tex1, 6, 3) >= 4 ? 2u : 0u) | (fld(st.clamp, 0, 2) == 0 ? 4u : 0u) | (fld(st.clamp, 2, 2) == 0 ? 8u : 0u);
+            glBindSampler(0, g_samplers[s]);
+            layer = static_cast<float>(r->layer);
+            const uint32_t mxl = std::min(fld(st.tex1, 2, 3), 3u);
+            const bool mipmapped = mxl != 0 && fld(st.prim, 8, 1) == 0 && fld(st.tex1, 6, 3) >= 2;
+            mip_n = mipmapped ? static_cast<int>(std::min(mxl, r->mips - 1)) : 0;
+            static const int dbg_mip = std::getenv("RAC3_MRPW_MIPDBG") != nullptr ? std::atoi(std::getenv("RAC3_MRPW_MIPDBG")) : -1;
+            if (dbg_mip >= 0) mip_n = std::min(mip_n, dbg_mip);
+        }
+    }
+    const int ctx = static_cast<int>(fld(st.prim, 9, 1));
+    (void)ctx;
+    const float offx = static_cast<float>(fld(st.xyoffset, 0, 16)), offy = static_cast<float>(fld(st.xyoffset, 32, 16));
+    const bool fog_on = g_mrp_world_fog == 2 ? hs.fog : g_mrp_world_fog != 0;
+    const int fge = fog_on && fld(st.prim, 5, 1) != 0 ? 1 : 0;
+    const uint32_t fogcol = fge != 0 ? static_cast<uint32_t>(st.fogcol & 0xffffff) : 0;
+    bool set[kProgs] = {};
+    auto use = [&](int pi, int pass) {
+        glUseProgram(g_prog[pi]);
+        const Locs& L = g_loc[pi];
+        if (!set[pi]) {
+            set[pi] = true;
+            glUniform2f(L.off, offx, offy);
+            glUniform1i(L.depth_mode, hs.depth_mode);
+            glUniform4f(L.depth_ab, hs.dab[0], hs.dab[1], hs.dab[2], hs.dab[3]);
+            glUniform2f(L.fb, hs.fbw, hs.fbh);
+            glUniform1i(L.rt, hs.rt);
+            glUniform1f(L.scale_x, hs.sx);
+            glUniform1i(L.flat, fld(st.prim, 3, 1) == 0 ? 1 : 0);
+            glUniform1f(L.layer, layer);
+            glUniform1i(L.white, white);
+            glUniform1i(L.fge, fge);
+            glUniform3f(L.fog_col, static_cast<float>(fogcol & 0xff) / 255.0f, static_cast<float>((fogcol >> 8) & 0xff) / 255.0f, static_cast<float>((fogcol >> 16) & 0xff) / 255.0f);
+            glUniform1i(L.tme, tme ? 1 : 0);
+            glUniform1i(L.tfx, static_cast<int>(fld(st.tex0, 35, 2)));
+            glUniform1i(L.tcc, static_cast<int>(fld(st.tex0, 34, 1)));
+            glUniform1i(L.ate, static_cast<int>(fld(st.test, 0, 1)));
+            glUniform1i(L.atst, static_cast<int>(fld(st.test, 1, 3)));
+            glUniform1i(L.aref, static_cast<int>(fld(st.test, 4, 8)));
+            glUniform1i(L.afail, static_cast<int>(fld(st.test, 12, 2)));
+            glUniform1i(L.mip_n, mip_n);
+            glUniform1i(L.mip_lcm, static_cast<int>(fld(st.tex1, 0, 1)));
+            glUniform1i(L.mip_mxl, static_cast<int>(std::min(fld(st.tex1, 2, 3), 3u)));
+            glUniform1f(L.mip_k, static_cast<float>(static_cast<int32_t>(fld(st.tex1, 32, 12) << 20) >> 20) / 16.0f);
+            glUniform1f(L.mip_l, static_cast<float>(1u << fld(st.tex1, 19, 2)));
+        }
+        glUniform1i(L.pass, pass);
+        return &L;
+    };
+    // the batch's runs in subranges of one kind (consecutive in the frame's runs: their commands consecutive; a run between them
+    // that draws nothing has a command of no vertices), one multi-draw each
+    auto draw_all = [&](int pass) {
+        size_t i = 0;
+        while (i < runs.size()) {
+            const RunKind kind = S.runs[runs[i]].kind;
+            size_t j = i + 1;
+            while (j < runs.size() && S.runs[runs[j]].kind == kind) ++j;
+            const uint32_t first = runs[i], last = runs[j - 1];
+            const GLsizei n = static_cast<GLsizei>(last - first + 1);
+            g_st.segs += static_cast<uint64_t>(j - i);
+            const int pi = kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kProgTie;
+            use(pi, pass);
+            if (kind == RunKind::Tfrag) {
+                glBindVertexArray(g_tfrag_vao);
+                glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmde_buf);
+                p_mdei(GL_TRIANGLES, GL_UNSIGNED_INT, reinterpret_cast<const void*>(static_cast<uintptr_t>(first) * 20), n, 20);
+            } else {
+                glBindVertexArray(g_vao);
+                glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmda_buf);
+                p_mdai(GL_TRIANGLES, reinterpret_cast<const void*>(static_cast<uintptr_t>(first) * 16), n, 16);
+            }
+            ++g_st.draw_calls;
+            i = j;
+        }
+    };
+    // (gs_draw.cpp issue)
+    if (hs.split) {
+        ++g_st.splits;
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        draw_all(1);
+        const uint32_t m = hs.fbmsk;
+        glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, (m & 0xff000000u) != 0xff000000u);
+        glDepthMask(GL_FALSE);
+        if (hs.ztst >= 2) glDepthFunc(GL_LEQUAL);
+    }
+    if (hs.rgb_only) {
+        const uint32_t m = hs.fbmsk;
+        glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, GL_FALSE);
+    }
+    draw_all(0);
+    if (hs.rgb_only) {
+        const uint32_t m = hs.fbmsk;
+        glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, (m & 0xff000000u) != 0xff000000u);
+    }
+    if (hs.split) {
+        glDepthMask(GL_TRUE);
+        glDepthFunc(hs.ztst == 0 ? GL_NEVER : hs.ztst == 1 ? GL_ALWAYS : hs.ztst == 2 ? GL_LEQUAL : GL_LESS);
+    }
+}
+
+}  // namespace
+
+void mrp_world_set_frame(std::shared_ptr<WorldFrame> wf) { g_wf = std::move(wf); }
+
+void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
+    ++g_st.marks;
+    const auto* wm = dynamic_cast<const gs::WorldMark*>(p.batch.get());
+    if (wm == nullptr || !g_wf) {
+        ++g_st.marks_missed;
+        return;
+    }
+    WorldFrame& wf = *g_wf;
+    if (!prepare(wf)) {
+        ++g_st.marks_missed;
+        return;
+    }
+    const SceneFrame& S = wf.scene;
+    const ScenePass* sp = nullptr;
+    for (const ScenePass& x : S.passes)
+        if (x.mark == wm->pass) sp = &x;
+    if (sp == nullptr) {
+        ++g_st.marks_missed;
+        return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, tpl_words().buffer());
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, g_rec_buf);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, g_sv_buf);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, tfrag_gpu_vbo());
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, g_desc_buf);
+    glBindVertexArray(g_tfrag_vao);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tfrag_gpu_ibo());
+    // the GS's registers as the range starts (the replica's), the range's writes applied in order up to each run
+    uint64_t regs[0x80];
+    std::memcpy(regs, wm->regs, sizeof regs);
+    int32_t tex[2] = {-1, -1};
+    uint8_t table[2] = {0, 0};
+    uint32_t w = sp->wfirst;
+    RunKey cur;
+    bool have = false;
+    std::vector<uint32_t> batch;
+    for (uint32_t ri = sp->run_first; ri < sp->run_first + sp->run_count; ++ri) {
+        const SceneRun& r = S.runs[ri];
+        for (; w < r.wend && w < S.writes.size(); ++w) {
+            const SceneWrite& sw = S.writes[w];
+            regs[sw.reg & 0x7f] = sw.v;
+            if (sw.reg == 0x06 || sw.reg == 0x07) {
+                tex[sw.reg - 0x06] = sw.tex;
+                table[sw.reg - 0x06] = sw.table;
+            }
+        }
+        if ((r.kind == RunKind::Stream && r.b == 0) || (r.kind == RunKind::Tfrag && r.c == 0)) continue;
+        if (r.kind == RunKind::Shrub && S.recs[S.gdraws[r.a].rec + 41] != 0) continue;  // (an instance whose F has ADC: drawn by none of its vertices)
+        if (r.kind == RunKind::Tfrag) g_st.triangles += r.c;
+        else if (r.kind == RunKind::Stream) g_st.triangles += r.b / 3;
+        else g_st.triangles += S.gdraws[r.a].tpl->runs[r.b].n / 3;
+        RunKey k;
+        k.st = state_of(regs);
+        const int ctx = static_cast<int>(fld(k.st.prim, 9, 1));
+        k.tex = tex[ctx];
+        k.table = table[ctx];
+        if (!have || !(k == cur)) {
+            draw_batch(c, cur, batch, S);
+            batch.clear();
+            cur = k;
+            have = true;
+        }
+        batch.push_back(ri);
+    }
+    draw_batch(c, cur, batch, S);
+    glBindVertexArray(0);
+    glUseProgram(0);
+    for (GLuint i = 0; i < 5; ++i) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, 0);
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    glBindSampler(0, 0);
+    g_st.ms_draw += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+namespace {
+struct TexCheck {
+    uint64_t prims = 0, tex0s = 0, same = 0, differ = 0, stale = 0, unknown = 0, by_prog[6] = {}, same_tbp0 = 0, differ_tbp0 = 0, lv_checked[3] = {}, lv_same[3] = {};
+    std::map<uint64_t, std::vector<uint32_t>> asset_img;  // (table << 32 | index) -> its level 0 as RGBA
+} g_tc;
+const std::vector<uint32_t>& asset_rgba(int table, int idx) {
+    auto& v = g_tc.asset_img[static_cast<uint64_t>(table) << 32 | static_cast<uint32_t>(idx)];
+    if (v.empty() && table >= 0 && table < 3 && idx >= 0 && static_cast<size_t>(idx) < g_level.tex[table].size()) {
+        const formats::Texture& t = g_level.tex[table][static_cast<size_t>(idx)];
+        auto csm1 = [](uint32_t i) { return ((i & 0x08) != 0) != ((i & 0x10) != 0) ? i ^ 0x18u : i; };
+        if (!t.mips.empty())
+            for (uint8_t b : t.mips[0]) v.push_back(t.palette[csm1(b)]);
+    }
+    return v;
+}
+}  // namespace
+
+// orig: (none) testing (RAC3_MRPW_TEXCHECK=1 with RAC3_MRPW_SCENE_CHECK=1: the replica runs the world's programs): each world triangle's
+// texture as the replica read it from its GS memory at the kick against the level texture the scene names for its TEX0
+void mrp_world_texcheck(const std::vector<gs::Primitive>& prims, const std::shared_ptr<WorldFrame>& wf) {
+    if (!wf) return;
+    wf->wait();
+    const SceneFrame& S = wf->scene;
+    if (!S.ok) return;
+    if (!g_level.loaded || g_level.id != wf->cap->level) {
+        free_level(g_level);
+        g_level.id = wf->cap->level;
+        if (init_gl()) load_textures(g_level);
+        g_level.loaded = true;
+    }
+    // per draw start: the scene's textured runs' (TEX0, level texture) against the replica's triangles' (TEX0, picture) of its kicks
+    const std::vector<CheckDraw>& real = wf->cap->real;
+    std::vector<std::vector<std::pair<uint64_t, std::pair<int, int>>>> mine(S.check.size());
+    {
+        uint64_t regs[0x80] = {};
+        regs[0x1a] = 1;  // (PRMODECONT: PRIM's attributes)
+        int32_t tex[2] = {-1, -1};
+        uint8_t table[2] = {0, 0};
+        uint32_t w = 0;
+        for (const ScenePass& sp : S.passes) {
+            w = std::max(w, sp.wfirst);
+            for (uint32_t ri = sp.run_first; ri < sp.run_first + sp.run_count; ++ri) {
+                const SceneRun& r = S.runs[ri];
+                for (; w < r.wend && w < S.writes.size(); ++w) {
+                    const SceneWrite& sw = S.writes[w];
+                    regs[sw.reg & 0x7f] = sw.v;
+                    if (sw.reg == 0x06 || sw.reg == 0x07) {
+                        tex[sw.reg - 0x06] = sw.tex;
+                        table[sw.reg - 0x06] = sw.table;
+                    }
+                }
+                const gs::DrawState st = state_of(regs);
+                if (fld(st.prim, 4, 1) == 0 || r.check >= mine.size()) continue;
+                const int ctx = static_cast<int>(fld(st.prim, 9, 1));
+                mine[r.check].push_back({st.tex0, {table[ctx], tex[ctx]}});
+            }
+        }
+    }
+    for (size_t i = 0; i < real.size() && i < mine.size(); ++i) {
+        std::set<std::pair<uint64_t, const gs::TexImage*>> seen;
+        for (uint32_t pi = real[i].prim_first; pi < real[i].prim_end && pi < prims.size(); ++pi) {
+            const gs::Primitive& p = prims[pi];
+            if (p.tex == nullptr || p.type != 3 || fld(p.st.prim, 4, 1) == 0) continue;
+            ++g_tc.prims;
+            if (!seen.insert({p.st.tex0, p.tex.get()}).second) continue;
+            ++g_tc.tex0s;
+            const std::pair<int, int>* m = nullptr;
+            for (const auto& [t0, tt] : mine[i])
+                if (t0 == p.st.tex0) m = &tt;
+            if (m == nullptr || m->second < 0) {
+                ++g_tc.unknown;
+                continue;
+            }
+            const std::vector<uint32_t>& a = asset_rgba(m->first, m->second);
+            const bool tbp0 = fld(p.st.tex0, 0, 14) == 0;
+            if (a == p.tex->px) {
+                ++g_tc.same;
+                if (tbp0) ++g_tc.same_tbp0;
+                continue;
+            }
+            ++g_tc.differ;
+            if (tbp0) ++g_tc.differ_tbp0;
+            int other_t = -1, other_i = -1;
+            for (int tb = 0; tb < 3 && other_t < 0; ++tb)
+                for (size_t q = 0; q < g_level.tex[tb].size() && other_t < 0; ++q)
+                    if (asset_rgba(tb, static_cast<int>(q)) == p.tex->px) other_t = tb, other_i = static_cast<int>(q);
+            if (other_t >= 0) ++g_tc.stale;
+            g_tc.by_prog[static_cast<int>(real[i].prog)]++;
+            {  // (its levels 1.. against the asset's)
+                const formats::Texture& at = g_level.tex[m->first][static_cast<size_t>(m->second)];
+                auto csm1 = [](uint32_t c) { return ((c & 0x08) != 0) != ((c & 0x10) != 0) ? c ^ 0x18u : c; };
+                for (int l = 0; l < p.mip_n && l < 3; ++l) {
+                    if (p.mip_tex[l] == nullptr || static_cast<size_t>(l + 1) >= at.mips.size()) continue;
+                    std::vector<uint32_t> lv;
+                    for (uint8_t b : at.mips[static_cast<size_t>(l + 1)]) lv.push_back(at.palette[csm1(b)]);
+                    ++g_tc.lv_checked[l];
+                    if (lv == p.mip_tex[l]->px) ++g_tc.lv_same[l];
+                }
+            }
+            static int shown = 0;
+            if (shown++ < 16) {
+                size_t nd = 0;
+                for (size_t q = 0; q < std::min(a.size(), p.tex->px.size()); ++q) nd += a[q] != p.tex->px[q] ? 1 : 0;
+                std::fprintf(stderr, "[mrpw texcheck] frame %llu draw %zu (%s %03x): TEX0 %016llx: the replica's %dx%d picture is not level texture %d/%d's (%zu of %zu texels differ)%s",
+                             static_cast<unsigned long long>(S.serial), i, program_name(real[i].prog), real[i].start, static_cast<unsigned long long>(p.st.tex0), p.tex->w,
+                             p.tex->h, m->first, m->second, nd, a.size(), other_t >= 0 ? "; it is level texture " : "\n");
+                if (other_t >= 0) std::fprintf(stderr, "%d/%d's\n", other_t, other_i);
+            }
+        }
+    }
+}
+
+bool mrp_world_install() {
+    mrp::g_pass_observer = [](int pass, uint32_t first, uint32_t end) { scene_note_pass(pass, first, end); };
+    mrp::g_frame_observer = [] { scene_frame_drawn(); };
+    if (const char* e = std::getenv("RAC3_MRPW_FOG")) g_mrp_world_fog = std::atoi(e);
+    return scene_install();
+}
+
+void mrp_world_report() {
+    scene_report();
+    if (g_tc.prims != 0)
+        std::fprintf(stderr, "[mrpw texcheck] %llu world triangles textured: %llu (draw, TEX0, picture), the level texture the scene names: %llu the same, %llu "
+                             "not (%llu of them another level texture's picture; tfrag A %llu, tie A %llu, tie B %llu, shrub A %llu), %llu with no level texture named\n",
+                     static_cast<unsigned long long>(g_tc.prims), static_cast<unsigned long long>(g_tc.tex0s), static_cast<unsigned long long>(g_tc.same),
+                     static_cast<unsigned long long>(g_tc.differ), static_cast<unsigned long long>(g_tc.stale), static_cast<unsigned long long>(g_tc.by_prog[0]),
+                     static_cast<unsigned long long>(g_tc.by_prog[2]), static_cast<unsigned long long>(g_tc.by_prog[3]), static_cast<unsigned long long>(g_tc.by_prog[4]),
+                     static_cast<unsigned long long>(g_tc.unknown));
+        std::fprintf(stderr, "[mrpw texcheck] of them at TBP 0: %llu the same, %llu not; of those not, their levels 1 / 2 / 3 the asset's: %llu of %llu, %llu of %llu, %llu of %llu\n",
+                     static_cast<unsigned long long>(g_tc.same_tbp0), static_cast<unsigned long long>(g_tc.differ_tbp0), static_cast<unsigned long long>(g_tc.lv_same[0]),
+                     static_cast<unsigned long long>(g_tc.lv_checked[0]), static_cast<unsigned long long>(g_tc.lv_same[1]), static_cast<unsigned long long>(g_tc.lv_checked[1]),
+                     static_cast<unsigned long long>(g_tc.lv_same[2]), static_cast<unsigned long long>(g_tc.lv_checked[2]));
+    if (g_st.frames == 0) return;
+    const double n = static_cast<double>(g_st.frames);
+    std::fprintf(stderr, "[mrpw] drawn: %llu frames, %llu world places (%llu not drawn), a frame %.1f batches, %.1f runs, %.1f draw calls, %.0f triangles; %llu batches with "
+                         "their texture not known; AFAIL two passes %llu; %.2f ms a frame preparing, %.2f drawing (CPU)\n",
+                 static_cast<unsigned long long>(g_st.frames), static_cast<unsigned long long>(g_st.marks), static_cast<unsigned long long>(g_st.marks_missed),
+                 static_cast<double>(g_st.batches) / n, static_cast<double>(g_st.segs) / n, static_cast<double>(g_st.draw_calls) / n, static_cast<double>(g_st.triangles) / n,
+                 static_cast<unsigned long long>(g_st.tex_missing), static_cast<unsigned long long>(g_st.splits), g_st.ms_prep / n, g_st.ms_draw / n);
+    if (g_st.tv_frames != 0)
+        std::fprintf(stderr, "[mrpw tfrag verify] %llu frames: %llu vertices, %llu differ; %llu triangles, %llu differ\n", static_cast<unsigned long long>(g_st.tv_frames),
+                     static_cast<unsigned long long>(g_st.tv_verts), static_cast<unsigned long long>(g_st.tv_vbad), static_cast<unsigned long long>(g_st.tv_tris),
+                     static_cast<unsigned long long>(g_st.tv_tbad));
+}
+
+}  // namespace rac3::mrpw

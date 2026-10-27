@@ -171,6 +171,11 @@ set(RAC3_HOST_SOURCES
     src/mrp/mrp_prof.cpp
     src/mrp/mrp_switches.cpp
     src/mrp/frame_hooks.cpp
+    # src/render/ : rac1-native-game's renderer (its src/game/render/), ported and adapted (docs/rendering.md, docs/renderer-port.md M4):
+    # the world's scene walked on a private VU1, drawn from the setup's assets inside the GS replica's order
+    src/render/mrp_world_scene.cpp
+    src/render/mrp_world_renderer.cpp
+    src/render/mrp_tfrag_gpu.cpp
     src/host/audio_out.cpp
 )
 if(WIN32)

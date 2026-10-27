@@ -2,6 +2,8 @@
 
 #include <host/frame_pipe.h>
 #include <mrp/mrp_batch.h>
+#include <render/mrp_world_renderer.h>
+#include <render/mrp_world_scene.h>
 #include <platform/platform.h>
 #include <profiler/host_profiler.h>
 #include <mrp/mrp_prof.h>
@@ -239,6 +241,7 @@ struct AsyncSink {
 };
 AsyncSink* g_async = nullptr;
 constexpr uint64_t kTakeMark = ~0ull;  // (a header's channel: a frame taken, its DisplayFrame's address in the other word)
+constexpr uint64_t kDryMark = ~1ull;   // (a header's channel: the next VIF1 stream's dry spans follow, the other word their count)
 std::mutex g_take_m;                    // (DisplayFrame::ready)
 std::condition_variable g_take_cv;
 void take_rest(DisplayFrame& f);
@@ -267,6 +270,13 @@ void sink_loop() {
                 if (head[0] == kTakeMark) {  // (a frame's end: gs_display_take)
                     take_rest(*reinterpret_cast<DisplayFrame*>(head[1]));
                     at += 16;
+                    continue;
+                }
+                if (head[0] == kDryMark) {  // (the world renderer's spans of the next VIF1 stream: gs_display_vif1_dry)
+                    std::vector<gs::Gs::DrySpan> spans(static_cast<size_t>(head[1]));
+                    if (!spans.empty()) std::memcpy(spans.data(), work.data() + at + 16, spans.size() * sizeof(gs::Gs::DrySpan));
+                    gs::gs_global().set_stream_dry(std::move(spans));
+                    at += 16 + ((static_cast<size_t>(head[1]) * sizeof(gs::Gs::DrySpan) + 15) & ~size_t{15});
                     continue;
                 }
                 sink_run(static_cast<int>(head[0]), work.data() + at + 16, static_cast<size_t>(head[1]));
@@ -299,6 +309,31 @@ void sink(int channel, const uint8_t* bytes, size_t n) {
     if (wake) a.cv.notify_all();
 }
 
+}  // namespace
+
+// orig: (none) (the world renderer, on the game's thread) the next VIF1 stream's dry spans, in the sink's order
+void gs_display_vif1_dry(const std::vector<gs::Gs::DrySpan>& spans) {
+    static_assert(sizeof(gs::Gs::DrySpan) == 12);
+    if (g_async == nullptr) {
+        gs::gs_global().set_stream_dry(spans);
+        return;
+    }
+    AsyncSink& a = *g_async;
+    bool wake = false;
+    {
+        const std::lock_guard<std::mutex> lk(a.m);
+        const size_t at = a.fill.size();
+        wake = at == 0;
+        const size_t body = (spans.size() * sizeof(gs::Gs::DrySpan) + 15) & ~size_t{15};
+        a.fill.resize(at + 16 + body);
+        const uint64_t head[2] = {kDryMark, static_cast<uint64_t>(spans.size())};
+        std::memcpy(a.fill.data() + at, head, 16);
+        if (!spans.empty()) std::memcpy(a.fill.data() + at + 16, spans.data(), spans.size() * sizeof(gs::Gs::DrySpan));
+    }
+    if (wake) a.cv.notify_all();
+}
+
+namespace {
 // orig: (none) the game's thread waits for the sink's thread to be done with what was sent
 double g_drain_ms = 0;  // (RAC3_FRAME_PROF: the game's thread's waits for the sink's)
 int g_drains = 0;
@@ -480,6 +515,13 @@ void gs_display_frame(int win_w, int win_h) {
     vp.screen_psm = static_cast<int>(d.psm);
     vp.screen_fbw = static_cast<int>(d.fbw);
     vp.screen_picture = picture;
+    if (mrpw::scene_installed()) {  // (the world renderer: the frame's scene, drawn at its places in the primitives)
+        std::shared_ptr<mrpw::WorldFrame> wf = mrpw::scene_take();
+        static const bool texcheck = std::getenv("RAC3_MRPW_TEXCHECK") != nullptr;
+        if (texcheck) mrpw::mrp_world_texcheck(gs.primitives(), wf);
+        mrpw::mrp_world_set_frame(std::move(wf));
+        vp.world_3d = &mrpw::mrp_world_draw_mark;
+    }
     int mw = 0, mh = 0;
     if (const std::vector<uint8_t>* movie = movie_hw_shown(mw, mh)) {  // a movie playing: its picture (libmovie.h)
         gs::TexImage img;
@@ -580,6 +622,7 @@ void gs_display_take(DisplayFrame& f) {
         f.movie_img.px.resize(static_cast<size_t>(mw) * static_cast<size_t>(mh));
         std::memcpy(f.movie_img.px.data(), movie->data(), f.movie_img.px.size() * 4);
     }
+    f.world = mrpw::scene_installed() ? mrpw::scene_take() : nullptr;  // (the world renderer's scene of the frame: its build under way)
     if (g_async == nullptr) {
         take_rest(f);
         return;
@@ -656,6 +699,10 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     d.h = f.h;
     g_drawn = d;
     gs::Viewport vp = frame_viewport(d, win_w, win_h);
+    if (mrpw::scene_installed()) {
+        mrpw::mrp_world_set_frame(f.world);
+        vp.world_3d = &mrpw::mrp_world_draw_mark;
+    }
     if (f.movie) {
         picture_scaled(f.movie_img, vp, 1.0f, 1.0f);
     } else {
@@ -664,6 +711,9 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
 }
 
 // orig: (none)
-void gs_display_release(DisplayFrame& f) { f.prims.clear(); }
+void gs_display_release(DisplayFrame& f) {
+    f.prims.clear();
+    f.world.reset();
+}
 
 }  // namespace rac3::host

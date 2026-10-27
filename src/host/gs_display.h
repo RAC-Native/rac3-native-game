@@ -6,7 +6,12 @@
 #include <runtime/gs/gs_emu.h>
 
 #include <cstdint>
+#include <memory>
 #include <vector>
+
+namespace rac3::mrpw {
+struct WorldFrame;
+}
 
 namespace rac3::host {
 
@@ -14,6 +19,9 @@ namespace rac3::host {
 // streams run there in their order while the game's thread goes on; the game's thread waits for it where it reads what the sink
 // makes: the frame taken, a GS -> EE transfer, CSR).
 void gs_display_init(bool async_sink = false);
+// (the world renderer, src/render/mrp_world_scene.h; the game's thread, before the VIF1 stream they belong to is sent) the next
+// VIF1 stream's spans the replica runs dry (gs_emu.h Gs::set_stream_dry), in the sink's order
+void gs_display_vif1_dry(const std::vector<gs::Gs::DrySpan>& spans);
 // The sink's thread done with what was sent (the reports at the end read its state); gs_display_stop ends it.
 void gs_display_sync();
 void gs_display_stop();
@@ -39,6 +47,7 @@ struct DisplayFrame {
     bool ready = false;    // taken (gs_display_wait)
     bool movie = false;    // a movie's picture instead (movie_img)
     gs::TexImage movie_img;
+    std::shared_ptr<mrpw::WorldFrame> world;  // the world renderer's scene of the frame (src/render/mrp_world_scene.h; null: none)
 };
 // On the game's thread: the frame taken into `f` (whose primitives must be empty: gs_display_draw leaves them so). With the sink
 // on its own thread the replica's part is taken there, after the transfers sent before: gs_display_wait waits for it.

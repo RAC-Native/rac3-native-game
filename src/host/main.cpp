@@ -16,7 +16,7 @@
 //   RAC3_ALARM=<seconds>  SIGALRM then (a hang: under gdb, `bt` shows where)
 //   RAC3_DEVMENU_SHOT=<tab>  the debug menu open on that tab (a headless screenshot of it)
 //   RAC3_DEVMENU_DO=<frame>:<action>[:<arg>],..  the debug menu's buttons pressed at those game frames (give:27, equip:27, retire:<class>,
-//                     freeze:<class>, unfreeze, kill, level:<n>, save, load, move:x/y/z, select:<class>, mrpoff:<layer>, hide:<layer>,
+//                     freeze:<class>, unfreeze, kill, level:<n>, save, load, move:x/y/z, select:<class>, mrpoff:<layer>, hide:<layer>, renderer:mrp1|batch,
 //                     filter:vu|batches|2d; src/_devtools/README.md)
 //   RAC3_PROFILER_DUMP=N  the host profiler's summary every N frames (stages, workers, threads, memory; src/profiler/host_profiler.h);
 //                     RAC3_PROFILER_CSV=<file> a row a frame; RAC3_PROFILER_TRACE=<file>[,<from>[,<frames>]] a Chrome trace (default
@@ -63,6 +63,8 @@
 #include <mrp/shrub_mrp.h>
 #include <mrp/tfrag_mrp.h>
 #include <mrp/tie_mrp.h>
+#include <render/mrp_world_renderer.h>
+#include <render/mrp_world_scene.h>
 #include <platform/platform.h>
 #include <profiler/host_profiler.h>
 #include <runtime/ee/ee_thread.h>
@@ -110,7 +112,7 @@ namespace {
 bool g_debug_tools = false;    // the debug tools asked for
 bool g_test_switches = false;  // the RAC3_* testing variables honoured (headless, or the debug tools)
 constexpr const char* PLAYER_ENV[] = {
-    "RAC3_DEBUG_TOOLS", "RAC3_HEADLESS", "RAC3_ISO", "RAC3_WINDOW", "RAC3_FULLSCREEN", "RAC3_VSYNC", "RAC3_NO_AUDIO", "RAC3_PIPELINE", "RAC3_SINK_THREAD",
+    "RAC3_DEBUG_TOOLS", "RAC3_HEADLESS", "RAC3_ISO", "RAC3_WINDOW", "RAC3_FULLSCREEN", "RAC3_VSYNC", "RAC3_NO_AUDIO", "RAC3_PIPELINE", "RAC3_SINK_THREAD", "RAC3_RENDERER",
 };
 
 // orig: (host) the gate, from the ELF's .init_array before the static initialisers (glibc passes argc / argv; on Windows
@@ -165,7 +167,7 @@ bool testing_draws_from_update() {
         const char* e = std::getenv(var);
         return e != nullptr && std::atoi(e) >= 2;
     };
-    if (std::getenv("RAC3_GS_DISPLAY") != nullptr || std::getenv("RAC3_WORLD_MRP_CHECK") != nullptr || check("RAC3_MRP_MOBY") ||
+    if (std::getenv("RAC3_GS_DISPLAY") != nullptr || std::getenv("RAC3_WORLD_MRP_CHECK") != nullptr || std::getenv("RAC3_MRPW_SCENE_CHECK") != nullptr || check("RAC3_MRP_MOBY") ||
         check("RAC3_MRP_TIE") || check("RAC3_MRP_TFRAG") || check("RAC3_MRP_SHRUB") || check("RAC3_MRP_MOBY_SKIN"))
         return true;
     return false;
@@ -354,6 +356,11 @@ int main(int /*argc*/, char** /*argv*/) {
                 disc_other_region() ? ", another region's build" : "");
 
     // EE memory with the boot ELF's image, as the PS2's kernel loads it; the IOP's modules up (runtime/iop/iop_modules.h)
+    if (std::getenv("RAC3_MRPW_SCENE_CHECK") != nullptr) {  // (testing: the real world programs run, their starts compared with the scene's)
+        setenv("RAC3_MRP_TFRAG", "0", 1);
+        setenv("RAC3_MRP_TIE", "0", 1);
+        setenv("RAC3_MRP_SHRUB", "0", 1);
+    }
     init_memory();
     g_ee_null_is_ram = true;
     vu1_programs_register();  // (the 3D's VU1 programs as C++: src/game/vu/vu_programs.h)
@@ -390,7 +397,10 @@ int main(int /*argc*/, char** /*argv*/) {
     mrp::prof_install();        // (testing, RAC3_MRP_PROF=1: the VU1 starts timed; the outermost hook)
     render_ports_install();         // (level 1's draw frame and moby pass ported by hand, at their hook points; RAC3_HAND_PORTS=0: the originals)
     host::port_check_install();     // (testing, RAC3_PORT_CHECK: each call of a hand port checked against the original, src/host/port_check.h)
-    mrp::frame_hooks_install();  // (testing, RAC3_FRAME_HOOKS / _CHECK: the draw frame's hook points observed, after the skinning's)
+    // the world renderer (src/render/mrp_world_renderer.h: rac1's, RAC3_RENDERER=mrp1 or the debug menu): the frame hooks' pass
+    // notes, the DMA's observer, the replica's world places
+    const bool world_renderer = mrpw::mrp_world_install();
+    mrp::frame_hooks_install(world_renderer);  // (the draw frame's hook points observed, after the skinning's: the world renderer's notes; RAC3_FRAME_HOOKS / _CHECK testing)
     host::host_pad_init(window, headless);  // the keyboard and gamepads as port 0's DualShock 2 (src/game/lib/libpad.h)
 
 #ifdef RAC3_DEVTOOLS
@@ -729,6 +739,7 @@ int main(int /*argc*/, char** /*argv*/) {
     rac3::mrpf::tfrag_mrp_report();
     rac3::mrp::prof_report();
     rac3::mrp::frame_hooks_report();
+    rac3::mrpw::mrp_world_report();
     rac3::host::port_check_report();
     prof::shutdown();  // (a pending trace written, the CSV closed)
 #ifdef RAC3_DEVTOOLS

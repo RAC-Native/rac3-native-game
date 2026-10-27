@@ -247,13 +247,13 @@ bool frame_hooks_on() { return g_on; }
 void frame_hooks_frame(uint64_t frame) { g_frame.store(frame, std::memory_order_relaxed); }
 
 // orig: (none)
-bool frame_hooks_install() {
+bool frame_hooks_install(bool force) {
     auto set = [](const char* v) {
         const char* e = std::getenv(v);
         return e != nullptr && std::atoi(e) != 0;
     };
     g_check = set("RAC3_FRAME_HOOKS_CHECK");
-    g_on = g_check || set("RAC3_FRAME_HOOKS");
+    g_on = g_check || set("RAC3_FRAME_HOOKS") || force;
     if (!g_on) return false;
     for (size_t i = 0; i < kN; ++i) {
         g_prev[i] = dispatch_hook_of(kPoints[i].addr);  // (the MRP's skinning at 0x3f6ff0: called from inside)

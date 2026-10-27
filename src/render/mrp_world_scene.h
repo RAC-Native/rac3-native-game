@@ -1,0 +1,201 @@
+// The MRP world's scene (rac1-native-game's src/game/render/mrp_world_scene.h, ported and adapted; docs/renderer-port.md M4):
+// what the frame's world passes (tfrag 0x4adbc0, tie 0x4af6d0, shrub 0x4a2198) asked VU1 to draw, decoded from the VU1 chain
+// they built - so the visibility, the LODs, the instances' rows, lit colours, fog and the LOD morphs are exactly the passes'
+// decisions - without running the world's draw programs. Host code (`// orig: (none)`), outside src/game/.
+//
+// RAC3's frame (docs/rendering.md):
+//  - the game's thread: the frame hooks (src/mrp/frame_hooks.h) note each world pass's range of the frame's packet
+//    (scene_note_pass); the draw frame done, its ranges wait for the packet's kick (the next frame's 0x4c1d30). At the kick the
+//    DMA's walk of the chain (runtime/kernel/ee_hw.cpp) hands the VIF1 stream and its pieces to scene_vif1_stream (ee_hw_observe.h):
+//    the pieces of the world ranges are copied (the capture: the bytes the DMA reads) and marked dry for the GS replica
+//    (gs_emu.h Gs::set_stream_dry: their VU1 side not run; a type-10 primitive, WorldMark, where each range starts: the place the
+//    world is drawn in the replica's order, with the GS's registers then);
+//  - the scene's worker: the capture walked on a private VU1 (runtime/vu: the same VIF unpacking), the set-up / constants starts
+//    run on the ported programs; at a draw start the VU1 memory is matched against the level's world asset
+//    (src/formats/world_mrp.h): tfrag A's draws for the GPU program (mrp_tfrag_gpu.h), shrub A's instances and tie A's
+//    (RAC3's own program: src/mrp/tie_trace.h's model) as records of the asset's kick programs, what the draw leaves in VU1
+//    memory / registers for the next starts applied by hand (the batch MRP's skip_state, src/mrp/*_mrp.cpp, shown by its draw
+//    check); the clipping programs (tfrag B, shrub B, tie B), tie A's colour-replacing starts and any draw the asset does not
+//    have run on the ported program on the private VU1, their kicks kept as GS streams. The GS register writes of the ranges'
+//    DIRECT packets kept in order.
+#ifndef RAC3_RENDER_MRP_WORLD_SCENE_H
+#define RAC3_RENDER_MRP_WORLD_SCENE_H
+
+#include <formats/world_mrp.h>
+#include <mrp/mrp_batch.h>
+#include <render/mrp_tfrag_gpu.h>
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace rac3 {
+struct DmaSource;
+}
+
+namespace rac3::mrpw {
+
+// The world programs, by the hash of their instructions.
+enum class Program : int { None = -1, TfragA = 0, TfragB = 1, TieA = 2, TieB = 3, ShrubA = 4, ShrubB = 5 };
+const char* program_name(Program p);
+
+// ---- the capture (the game's thread) ----
+
+// One world pass's range of the frame's chain as the DMA sent it: its VIF stream (the tags' VIF codes and data, in order)
+struct CaptureRange {
+    int pass = 0;               // 0 tfrag, 1 tie, 2 shrub (frame_hooks.h's numbers)
+    uint32_t first = 0, end = 0;  // the range's tags [first, end)
+    uint32_t mark = 0;          // the WorldMark's id of its place in the replica's primitives
+    std::vector<uint8_t> bytes;
+};
+struct CheckDraw {
+    Program prog = Program::None;
+    uint32_t start = 0;
+    std::vector<std::vector<std::array<uint32_t, 4>>> kicks;
+    bool run = false;  // (the scene's) run on the program: its kicks the walker's own
+    uint32_t prim_first = 0, prim_end = 0;  // (the real's) the replica's primitives its kicks made
+};
+struct Capture {
+    uint64_t serial = 0;  // the capture's number (its marks: serial << 2 | pass, see mark_of)
+    std::vector<CaptureRange> ranges;
+    int level = -1;
+    std::vector<CheckDraw> real;  // (RAC3_MRPW_SCENE_CHECK) the real passes' draw starts in the ranges, with their kicks
+};
+uint32_t mark_of(uint64_t serial, int pass);
+
+// ---- the scene (the worker) ----
+
+// A GS register write of the ranges (a DIRECT's A+D / PRIM / REGLIST, a template's A+D, a stream's), in order; a TEX0's level
+// texture (`tex` in table `table`: 0 tfrag, 1 tie, 2 shrub; -1 not known)
+struct SceneWrite {
+    uint8_t reg = 0;
+    uint64_t v = 0;
+    int32_t tex = -1;
+    uint8_t table = 0;
+};
+// What a run of triangles is made of: the GPU program's tfrag draw (TfragFrame), an instance draw of a shrub / tie template
+// (SceneFrame::gdraws), a GS stream's triangles (SceneFrame::sverts, 3 a triangle); the writes up to `wend` applied before them
+enum class RunKind : uint8_t { Tfrag = 0, Shrub = 1, Tie = 2, Stream = 3 };
+struct SceneRun {
+    RunKind kind = RunKind::Stream;
+    uint32_t wend = 0;
+    uint32_t a = 0, b = 0, c = 0;  // tfrag: the draw, its first triangle, triangles; shrub / tie: the draw, the template run; stream: first vertex, vertices
+    uint32_t check = ~0u;          // (RAC3_MRPW_SCENE_CHECK) its draw start in SceneFrame::check
+};
+// A GPU template (shrub A's packet, tie A's draw): the asset's kick program as the GS reads its kicks, in runs (each its writes
+// before it: a constant PRIM, or the draw's A+D value `slot`), its words in tpl_words(): per kicked vertex its sources (`kv`), the
+// shrub's positions and UVs (as the set-up start converts them: ITOF0, ITOF12), the tie's list x y z; the corners of each run
+struct GpuTpl {
+    int kind = 0;  // 1 shrub, 2 tie
+    bool ok = false;
+    const ShrubPacket* shrub = nullptr;
+    const TieDraw* tie = nullptr;
+    struct W {
+        uint8_t reg = 0;
+        bool ad = false;
+        uint32_t slot = 0;
+        uint64_t v = 0;
+    };
+    struct Run {
+        uint32_t first = 0, n = 0;  // (corner words in tpl_words())
+    };
+    std::vector<Run> runs;
+    std::vector<std::vector<W>> writes;  // per run
+    std::vector<W> tail_writes;          // after the last triangle
+    uint32_t kv = 0, lw = 0, pos = 0, uv = 0, ext = 0;
+    uint32_t nad = 0;                    // the draw's A+D values (shrub: 4 per texture prim; tie: per A+D qword it kicks)
+    std::vector<int32_t> slot_tex;       // per A+D slot its level texture (shrub)
+    std::vector<int32_t> prim_tex;       // (tie) per packet texture k (VU1 1 + 5 k) its level texture
+    std::vector<uint16_t> ad_off;        // (tie) per A+D slot its buffer offset
+    std::vector<std::pair<uint16_t, uint16_t>> rgbaq;  // (tie) per kicked vertex its RGBAQ qword in the buffer and its colour (skip_state)
+};
+mrp::GpuWords& tpl_words();
+// the records: shrub rows (16), colours (24 RGBA8), F, ADC, 2 spare; tie rows (16), m, F, the Q found, the culling's bits, the
+// colours (RGBA8), then (a draw whose list the game wrote anew) the list's x y z
+constexpr uint32_t kShrubRec = 44;
+constexpr uint32_t kTieRecHead = 20;
+struct GpuDraw {
+    const GpuTpl* tpl = nullptr;
+    const ShrubPacket* shrub = nullptr;
+    const TieDraw* tie = nullptr;
+    uint32_t rec = 0, nrec = 0;   // its record's words (SceneFrame::recs)
+    uint32_t inst = 0;            // (shrub) the instance in its packet's block
+    uint32_t ad = 0, nad = 0;     // its A+D values (SceneFrame::ad)
+    std::vector<int32_t> tex;     // (tie) per A+D slot the level texture of a TEX0
+    bool dyn = false;             // (tie) its list from the record
+};
+// A GS stream vertex (a kick's XYZF2 with the STQ / RGBAQ before it, as the GS registers took them)
+struct StreamVertex {
+    uint32_t x = 0, y = 0, z = 0, f = 0;  // XYZF2 / XYZ2: X, Y (16.4), Z (24 / 32 bits), F
+    float s = 0, t = 0, q = 1;            // ST, RGBAQ's Q
+    uint32_t rgba = 0;
+};
+struct ScenePass {
+    int pass = 0;
+    uint32_t mark = 0;
+    uint32_t run_first = 0, run_count = 0;
+    uint32_t wfirst = 0;  // its first write
+};
+struct SceneFrame {
+    uint64_t serial = 0;
+    std::vector<ScenePass> passes;
+    std::vector<SceneRun> runs;
+    std::vector<SceneWrite> writes;
+    std::vector<GpuDraw> gdraws;
+    std::vector<uint32_t> recs;
+    std::vector<std::array<uint32_t, 4>> ad;
+    std::vector<StreamVertex> sverts;
+    TfragFrame tfrag;
+    // (RAC3_MRPW_TFRAG_VERIFY) per tfrag draw the CPU reference's vertices (tfrag_kick on the walker's VU1 memory): STQ, RGBA, XYZF2
+    std::vector<std::array<std::array<uint32_t, 4>, 3>> tf_expect;
+    std::vector<uint32_t> tf_expect_at;  // per draw its first
+    uint64_t stream_other = 0;
+    // the counts (the report)
+    uint64_t draws[6] = {}, unknown[6] = {}, programs_run[6] = {}, setups = 0, unknown_program = 0, draw_starts = 0;
+    uint64_t tex_unknown = 0;
+    double ms = 0;
+    bool ok = false;
+    // (the check, RAC3_MRPW_SCENE_CHECK) per draw start in order: its program, start, and the kicks the CPU makes of it
+    std::vector<CheckDraw> check;
+};
+
+// ---- the frame (the host) ----
+
+// orig: (none) the world drawn by this renderer: RAC3_RENDERER=mrp1 (the debug menu's Rendering tab switches it); batch: the
+// batch MRP's (src/mrp/*_mrp.cpp, docs/mrp.md), the default
+extern std::atomic<int> g_world_renderer;  // 0 the batch MRP, 1 this renderer
+// orig: (none) installed (the host, after the frame hooks): the pass notes, the VIF1 stream observer. False: no assets.
+bool scene_install();
+bool scene_installed();
+// orig: (none) the frame hooks' pass notes (the game's thread)
+void scene_note_pass(int pass, uint32_t first, uint32_t end);
+void scene_frame_drawn();
+// orig: (none) the VIF1 stream observer (the game's thread, ee_hw_observe.h)
+void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, size_t npieces);
+
+// orig: (none) the frame's scene, built on the scene's worker: taken with the frame (gs_display_take, the game's thread),
+// waited for by the drawing (the GL's thread) when it meets the frame's first WorldMark
+struct WorldFrame {
+    std::shared_ptr<Capture> cap;
+    SceneFrame scene;
+    std::atomic<bool> done{false};
+    void wait() const;
+};
+std::shared_ptr<WorldFrame> scene_take();
+// orig: (none) the worker's builds waited for (the reports, the end)
+void scene_sync();
+// orig: (none) the summary to stderr (the host, at exit)
+void scene_report();
+
+// the level's world asset with its index and templates (loaded at its first use, any thread); the directory (RAC3_MRPW_DIR)
+struct WorldAssets;
+const WorldAssets* world_assets_for(int level);
+std::string world_asset_dir();
+const TfragLevel& world_assets_tfrag(const WorldAssets* a);
+
+}  // namespace rac3::mrpw
+
+#endif

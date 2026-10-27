@@ -76,9 +76,9 @@ extern MobyPoseObserver g_moby_pose_observer;
 extern FrameObserver g_frame_observer;
 extern FrameObserver g_after_camera;
 
-// Installs the hooks (RAC3_FRAME_HOOKS / RAC3_FRAME_HOOKS_CHECK; the host, after the MRP's own hooks: the skinning's is
+// Installs the hooks (RAC3_FRAME_HOOKS / RAC3_FRAME_HOOKS_CHECK, or `force`: the world renderer's notes, src/render/mrp_world_scene.h; the host, after the MRP's own hooks: the skinning's is
 // called from inside this one, the VU1 start hook is the outermost). Whether they are on.
-bool frame_hooks_install();
+bool frame_hooks_install(bool force = false);
 bool frame_hooks_on();
 // The host's frame counter (the host, at each frame's start: the check's frames).
 void frame_hooks_frame(uint64_t frame);

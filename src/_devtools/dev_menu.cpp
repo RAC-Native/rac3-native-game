@@ -7,6 +7,7 @@
 #include "dev_menu.h"
 #include "dev_profiler.h"
 
+#include <render/mrp_world_scene.h>
 #include <game/common.h>
 #include <game/dispatch.h>
 #include <game/lib/ee_regs.h>
@@ -688,6 +689,18 @@ void tab_camera() {
 }
 
 void tab_rendering() {
+    ImGui::SeparatorText("The world's renderer");
+    if (!mrpw::scene_installed()) {
+        ImGui::TextDisabled("rac1's world renderer is not installed (no world assets: ./setup.sh)");
+    } else {
+        int r = mrpw::g_world_renderer.load();
+        ImGui::RadioButton("Batch MRP (src/mrp)", &r, 0);
+        ImGui::SameLine();
+        ImGui::RadioButton("rac1's world renderer (src/render, RAC3_RENDERER=mrp1)", &r, 1);
+        mrpw::g_world_renderer.store(r);
+        ImGui::TextWrapped("rac1's: tfrag, tie and shrub drawn from the setup's assets with the scene its private VU1 decodes from the world passes' "
+                           "chain; the GS replica runs those ranges dry. The batch MRP's drawers below then see none of the world's starts.");
+    }
     ImGui::SeparatorText("MRP drawers (src/mrp)");
     ImGui::TextWrapped("Each drawer turns its VU1 program's draw starts into GPU batches inside the GS replica's order. Off: the program "
                        "itself runs and its kicks go to the GS replica (the faithful reference, the same picture). Hidden: its batches "
@@ -894,7 +907,7 @@ int dev_menu_game_frames() {
 namespace {
 // Testing (RAC3_DEVMENU_DO=<frame>:<action>[,..]): the menu's buttons pressed at those game frames (this function's calls),
 // for headless checks: give:<hex item>, equip:<hex item>, retire:<class>, freeze:<class>, unfreeze, kill, level:<n>,
-// save, load (the snapshot), move:<x>/<y>/<z> (a teleport), select:<class> (the Mobys tab's inspected moby), mrpoff:<layer>
+// save, load (the snapshot), move:<x>/<y>/<z> (a teleport), select:<class> (the Mobys tab's inspected moby), mrpoff:<layer>, renderer:mrp1|batch (the world renderer)
 // and hide:<layer> (mrp_switches.h's Layer: 0 tfrag, 1 tie, 2 shrub, 3 moby), filter:vu|batches|2d (the GS replica's)
 void testing_actions() {
     struct Act { uint64_t frame; std::string what, arg; };
@@ -939,6 +952,7 @@ void testing_actions() {
         else if (a.what == "load") g_req.snapshot = 2;
         else if (a.what == "select") for_each_moby([dec](uint32_t m) { if (g_selected == 0 && moby_class(m) == dec) g_selected = m; });
         else if (a.what == "mrpoff") mrp::layer_switch(dec).batches = false;
+        else if (a.what == "renderer") mrpw::g_world_renderer.store(a.arg == "mrp1" ? 1 : 0);
         else if (a.what == "hide") mrp::layer_switch(dec).shown = false;
         else if (a.what == "filter") {
             host::DisplayFilter& f = host::gs_display_filter();

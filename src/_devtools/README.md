@@ -116,7 +116,7 @@ objects counted, CSV export and a Chrome trace: as rac1's (its README has the de
 `RAC3_DEVMENU_SHOT=<tab>` opens the menu on that tab (the headless run's `screenshot.ppm` shows it).
 `RAC3_DEVMENU_DO=<frame>:<action>[,..]` presses the menu's buttons at those game frames: `give:<hex item>`,
 `equip:<hex item>`, `retire:<class>`, `freeze:<class>`, `unfreeze`, `kill`, `level:<n>`, `save`, `load`,
-`move:<x>/<y>/<z>`, `select:<class>`, `mrpoff:<layer>`, `hide:<layer>`, `filter:vu|batches|2d`. For example, from the repository's root:
+`move:<x>/<y>/<z>`, `select:<class>`, `mrpoff:<layer>`, `hide:<layer>`, `renderer:mrp1|batch`, `filter:vu|batches|2d`. For example, from the repository's root:
 
 ```bash
 RAC3_DEBUG_TOOLS=1 RAC3_PAD_SCRIPT="$(cat scratch/pads.txt)" RAC3_HEADLESS=1 RAC3_FRAMES=3300 \
