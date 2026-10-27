@@ -60,8 +60,8 @@ const StageInfo& stage_info(int s);
 
 // The worker threads whose jobs are timed (their busy wall time and their CPU time, per frame).
 // (kWorkerSink: the DMA sink's thread, its batches of VIF1 / GIF streams; kWorkerGame: the game thread's jobs, the update beside
-// the drawing)
-enum Worker : int { kWorkerSink, kWorkerGame, kWorkerCount };
+// the drawing; kWorkerJobs: the job pool's workers, src/jobs, their times summed)
+enum Worker : int { kWorkerSink, kWorkerGame, kWorkerJobs, kWorkerCount };
 const char* worker_name(int w);
 
 namespace detail {
@@ -87,7 +87,7 @@ struct Zone {
     Zone(const Zone&) = delete;
     Zone& operator=(const Zone&) = delete;
 };
-// A worker's job (RAII), on that worker's thread (`lane`: kept from rac1's job pool, 0 here).
+// A worker's job (RAII), on that worker's thread (`lane`: the job pool's worker, src/jobs; 0 for the others).
 struct Job {
     int w, lane;
     double t0 = 0, c0 = 0;

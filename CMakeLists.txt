@@ -109,6 +109,12 @@ add_library(rac3_profiler STATIC src/profiler/host_profiler.cpp)
 target_include_directories(rac3_profiler PUBLIC src)
 target_link_libraries(rac3_profiler PUBLIC rac3_platform glad glfw)
 
+# ---- src/jobs/ : the host's job pool (rac1-native-game's: its renderer's scene building spread over the cores; deterministic;
+# openly invented tooling). For the renderer carried over (docs/renderer-port.md); not linked by runtime/ or src/game/ ----
+add_library(rac3_jobs STATIC src/jobs/job_pool.cpp)
+target_include_directories(rac3_jobs PUBLIC src)
+target_link_libraries(rac3_jobs PUBLIC rac3_profiler)
+
 # ---- src/formats/ : decoders for the game's file formats (the level container and core; docs/formats/level-core.md).
 # Host code for the setup's export and the dev tools; not linked by the game ----
 add_library(rac3_formats STATIC
@@ -163,7 +169,7 @@ if(WIN32)
     list(APPEND RAC3_HOST_SOURCES src/platform/win32/rac3-native.rc)
 endif()
 add_executable(rac3-native ${RAC3_HOST_SOURCES})
-target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_profiler rac3_formats miniaudio_headers ${CMAKE_DL_LIBS})
+target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_profiler rac3_jobs rac3_formats miniaudio_headers ${CMAKE_DL_LIBS})
 if(RAC3_DEVTOOLS)
     target_link_libraries(rac3-native PRIVATE rac3_devtools)
     target_compile_definitions(rac3-native PRIVATE RAC3_DEVTOOLS=1)
