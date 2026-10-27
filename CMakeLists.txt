@@ -42,7 +42,7 @@ include(cmake/dependencies.cmake)
 # ---- src/platform/ : the operating system's calls, behind one interface (Linux: POSIX; Windows: Win32) ----
 if(WIN32)
     add_library(rac3_platform STATIC src/platform/platform_win32.cpp)
-    target_link_libraries(rac3_platform PUBLIC winmm)
+    target_link_libraries(rac3_platform PUBLIC winmm psapi)  # (timeBeginPeriod; GetProcessMemoryInfo, the profiler)
 else()
     add_library(rac3_platform STATIC src/platform/platform_posix.cpp)
 endif()
@@ -103,6 +103,12 @@ if(RAC3_MOVIES)
     endif()
 endif()
 
+# ---- src/profiler/ : the host's frame profiler (the debug menu's Profiler tab, RAC3_PROFILER_*; openly invented tooling,
+# after rac1-native-game's). Linked by the program and the debug tools only: not by runtime/ or src/game/ ----
+add_library(rac3_profiler STATIC src/profiler/host_profiler.cpp)
+target_include_directories(rac3_profiler PUBLIC src)
+target_link_libraries(rac3_profiler PUBLIC rac3_platform glad glfw)
+
 # ---- src/game/ : the game's code, ported (`// orig: 0xADDR`) ----
 add_subdirectory(src/game)
 
@@ -143,7 +149,7 @@ if(WIN32)
     list(APPEND RAC3_HOST_SOURCES src/platform/win32/rac3-native.rc)
 endif()
 add_executable(rac3-native ${RAC3_HOST_SOURCES})
-target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game miniaudio_headers ${CMAKE_DL_LIBS})
+target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_profiler miniaudio_headers ${CMAKE_DL_LIBS})
 if(RAC3_DEVTOOLS)
     target_link_libraries(rac3-native PRIVATE rac3_devtools)
     target_compile_definitions(rac3-native PRIVATE RAC3_DEVTOOLS=1)
