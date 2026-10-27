@@ -1,0 +1,181 @@
+# A level's container and core
+
+What the setup's exporter reads from a level (milestone M3a of [renderer-port.md](../renderer-port.md)), measured on the
+NTSC-U disc (SCUS-97353), level 1 unless said otherwise. RAC3 keeps Going Commando's layout almost field for field:
+rac2-native-game's `docs/formats/level-core.md` and `src/formats/level_core` were the starting point, and each field
+below was checked on RAC3's data (every level decodes; the numbers are level 1's) and, where the game keeps it, against
+what the running game holds (§ The check). Only layouts are given here, no disc contents.
+
+Code: `src/formats/` (the static library `rac3_formats`), `src/setup/level_core_tool.cpp` (`rac3-levelcore`).
+
+## The container
+
+The TOC and the level table are in [level_load.md](../reversing/level_load.md) §1–2: sector 1001, the level table at
+TOC + 0x7400 + 0x18 L (AUDIO, LEVEL, SCENE headers' sectors and sizes). 51 slots are used on NTSC (1..55; 39..55 have
+no AUDIO header).
+
+**The LEVEL header** (0x60 bytes; `level_read_headers` 0x13d310 keeps it at 0x1685e0) is Going Commando's `LEVELn.WAD`
+header: `+0x00` its size, `+0x04` the base sector, `+0x08` the level, `+0x0c` 0 (Going Commando's reverb), then
+(relative sector, sectors) pairs: `+0x10` the **primary** (Going Commando's `data`), `+0x18` the sound bank, `+0x20`
+the gameplay file, `+0x28` the occlusion, `+0x30/+0x38/+0x40` three chunks, `+0x48/+0x50/+0x58` their sound banks.
+Level 1: primary +0x314 (0x1f28 sectors), sound bank +0x1 (0x313), gameplay +0x223c (0x297), occlusion +0x24d3 (0xc);
+level 10 is the first with chunks.
+
+**The primary's head** (0x80 bytes) is Going Commando's data WAD: ten (offset, size) byte ranges, then `+0x50`
+0xffffffff (Going Commando's eleventh range, `transition_textures`, absent) and zeroes. Word 0 is the overlay's offset,
+so `load_overlay`'s `p + *p` (level_load.md §5) is range 0.
+
+| Range | | Level 1 (offset, size) | Stored |
+|---|---|---|---|
+| 0 | overlay (the code records) | 0x80, 0x3484a4 | raw |
+| 1 | `core_index` | 0x348540, 0x8990 | **raw** (WAD LZ in Going Commando) |
+| 2 | `gs_ram` | 0x350f00, 0x79800 | raw |
+| 3 | `hud_header` | 0x3ca700, 0x133c | raw |
+| 4..8 | `hud_banks` | 0x3cba40, 0xd676; 0x3d90c0, 0x202f9; three of 0x10 (empty streams) | WAD LZ |
+| 9 | `core_data` | 0x3f9480, 0xb9a735 (0x1312ee0 decompressed) | WAD LZ |
+
+The same on every level checked (2, 3, 10, 20, 40, 55): the HUD ranges have the same sizes on each.
+
+**WAD LZ** is Going Commando's stream ("WAD", the size, then packets): `src/formats/wad_lz` is rac2-native-game's
+(ReRAC's algorithm), unchanged.
+
+## The index (`core_index`)
+
+Going Commando's, the same offsets (the first table at 0xc0):
+
+| Offset | Field | Level 1 |
+|---|---|---|
+| 0x00 | `gs_ram` table: count, offset (16 bytes an entry) | 0x1c0 @ 0x5330 |
+| 0x08 | tfrags: offset in `core_data` | 0 |
+| 0x0c | occlusion | 0x21e340 |
+| 0x10 | sky | 0x29aec0 |
+| 0x14 | collision | 0x311640 |
+| 0x18 | moby classes: count, offset (32 bytes each) | 0xe3 @ 0xc0 |
+| 0x20 | tie classes (32 bytes each) | 0x4e @ 0x1d20 |
+| 0x28 | shrub classes (48 bytes each) | 0x16 @ 0x26e0 |
+| 0x30 | tfrag textures (16 bytes each) | 0x6d @ 0x2b00 |
+| 0x38 | moby textures | 0x8f @ 0x31d0 |
+| 0x40 | tie textures | 0xa6 @ 0x3ac0 |
+| 0x48 | shrub textures | 0x37 @ 0x4520 |
+| 0x50 | particle textures | 0x41 @ 0x4890 |
+| 0x58 | effect textures | 0x69 @ 0x4ca0 |
+| 0x60 | the textures' texels: base offset in `core_data` | 0x56cc80 |
+| 0x64 | the particle bank | 0xa1fa80 |
+| 0x68 | the effect bank | 0xa51680 |
+| 0x88 | `core_data` compressed size (= range 9's) | 0xb9a735 |
+| 0x8c | `core_data` decompressed size | 0x1312ee0 |
+
+Not identified: 0x6c..0x84 (level 1: 0x7010, 0x72a0, 0x7987a0, 0x8590, 0x11d8840, 0x8e, 0xe, the same kind of values
+as Going Commando's), and **0x90..0xbc, new in RAC3** (level 1: 0, 0, 0x4000, 0x400, 0xaed680, 0, 0, 0x8574, then zeroes;
+0xaed680 is 0x40 below the first moby class). Every table is back to back with the next, ending at the `gs_ram` table,
+and the decoder checks both sizes at 0x88 / 0x8c.
+
+Per level (`rac3-levelcore info`): level 1 227 moby, 78 tie, 22 shrub classes, 802 tfrags, textures tfrag 109, moby
+143, tie 166, shrub 55, particle 65, effect 105; level 8 2,876 tfrags; level 39 (multiplayer) 92 mobys, no ties or
+shrubs, one tfrag.
+
+## Class records
+
+As Going Commando's: the class data's offset in `core_data` (0: no data in this level), the class id (o_class), two
+zero words, 16 bytes of texture remap (the class's local texture → its kind's texture table, 0xff none). Shrubs: 16
+more bytes, zero on level 1. On level 1, 76 of the 227 moby records have no data (151 have); every tie and shrub has.
+
+## Textures
+
+A texture record (16 bytes), as Going Commando's:
+- **+0:** the texels' offset from the texel base (index +0x60).
+- **+4:** width | height << 16 (32..128 on level 1).
+- **+8:** low halfword the mip levels; high halfword the palette, in 256-byte pages of `gs_ram`.
+  - 3: mips 0 and 1 in `core_data` (mip 0 w × h, then mip 1), mip 2 in `gs_ram` at +12's page. Every tfrag, tie
+    and shrub texture, 120 moby textures.
+  - 1: mip 0 only (11 moby textures).
+  - 0: none in this level's data (12 moby textures on level 1, Going Commando had six: the hero's, from `ARMOR.WAD`;
+    their texel offsets, 0x5000..0x17800, are into another file: to find, with the hero's classes 0..2).
+- **+12:** low halfword mip 2's page (0xffff none), high halfword 0xffff.
+
+T8, linear; the palette 256 CT32 colours in the GS's CSM1 order, alpha 0..0x80. The `gs_ram` table's entries (format,
+width | height, offset, destination): 0x13 T8 for the small mips, 0 CT32 for the palettes, whose size field is 0. The
+particles' (palette, 0, texels, side) and effects' (palette, texels, width, height) records are Going Commando's, from
+their banks.
+
+**The export** (`rac3-levelcore export <iso> <dir>`, run by the setup into `assets/generated/mrp/`, never committed) writes
+rac1-native-game's MRPT format byte for byte (`src/formats/mrp_textures.h`; the palette kept in CSM1's order, as rac1's
+renderer reads it) where rac1's renderer looks for it:
+`world/level<n>/textures_{tfrag,tie,shrub}.mrpt`, `moby/level<n>/textures.mrpt`, and `fx/level<n>/textures_{particle,effect}.mrpt`
+(not in rac1). Every record is written, in the index's order (a texture with no data has no mips). 51 levels, 340 MB, 2 s.
+
+## The check
+
+**Against the GS replica.** `tools/gdb/dump_gs_textures.py` runs `rac3-native` under gdb and, at `exit()`, writes the
+replica's texture cache (`Gs::tex_snaps_`: every TEX0 / TEXA decoded in the run, its last decode, never cleared);
+`rac3-levelcore texcheck <dir> <level> <dump> [from_id]` looks for each T8 / CT32 image among the exported mips decoded
+through their palettes, by content. The images at TBP 0 are the frame read back as T8 by the screen effects (158 on
+level 1), left out.
+
+The reference run (docs/status.md's pad script) to frame 3600, level 1 from about 2950:
+
+- 348 distinct T8 images: **298 are exported mips** (mip 0: 56, mip 1: 72, mip 2: 170), of tfrag 67, tie 121, shrub 41,
+  moby 40, particle 2 and effect 12 textures. The same with the MRP off (`RAC3_MRP_TFRAG/SHRUB/TIE/MOBY=0`).
+- 5 of sizes no level texture has, and 8 decoded before the level (decodes 4..33: the title's).
+- 37 others, all in the streaming area (TBP 0x31fc..0x341c, where mips 0 and 1 are sent each frame) under a level
+  palette, in bursts (decodes 589..591, 849..860, 981..987, 1116, 1572..1584, 1705..1712, 1822..1824, 1875..1876): six are another exported
+  texture's indices under the new palette (the slot's texture before), the others no exported texture's. So the replica
+  decoded those slots before their texels arrived; whether the game draws so on the PS2 for a frame or the replica
+  orders the uploads late is open (the GS side, not the decode).
+- From frame 2900 on (`from_id` 1969) only eight textures are decoded anew (the rest kept in the cache), all exported.
+
+**Against EE RAM.** `rac3-levelcore ramcheck <iso> <level> <dump>` with `RAC3_RAMDUMP=3250,<file>` of the same run:
+
+- `core_data` is decompressed whole at **0x91e000** (to 0x1c30ee0). The level's region table at 0x1ea9c0.. holds its
+  parts' addresses: 0x91e000 (tfrags), 0xb3c340 occlusion, 0xbb8ec0 sky, 0xc2f640 collision, 0xe8ac80 texels,
+  0x133da80 particles, 0x136f680 effects, 0x140b6c0 / 0x18fd7c0 / 0x1ae1e00 the moby / tie / shrub classes (its
+  0x1ea9cc is the gameplay file's 0x51e000, [languages.md](../reversing/languages.md) §5).
+- As on the disc: occlusion, collision, the texels, both banks (100%), the sky 98.7%, the classes 95.8..97.4% (the load
+  turns their offsets into pointers and writes GS registers in), the tfrags 77.9%. Every texture's mips 0 and 1 are
+  in RAM as decoded (109 / 131 / 166 / 55): the game sends them to the GS from there.
+- The class pointer tables, one word per class with data, in the index's order: moby **0x1fd200** (151, ended by
+  0x1f0c000), tie **0x23c580** (78), shrub **0x2384f0** (22).
+- The index is not kept: the load makes its own tables of it.
+
+## The classes (for M3b..d)
+
+Read on level 1, the disc's header against the one in RAM after the load (which shows the offset fields: the load
+relocates them to pointers). Not exported yet.
+
+**Tie class** (Going Commando's header, `GcUyaDlTieClassHeader`): `+0x00..+0x08` the three LODs' packet tables (offsets;
+0 for a LOD the class lacks: many classes have one or two), `+0x0c` the packet counts (bytes) then the texture count,
+`+0x10..+0x18` the distances (the load swaps +0x14 and +0x18 in RAM), `+0x1c` the ad-gif table (relocated), `+0x30`
+written at load (a run-time pointer), `+0x34` an offset (relocated), `+0x3c` written at load, `+0x40` the scale,
+`+0x44` **the class id** (o_class), `+0x48` a float (10.0), `+0x50` the bounding sphere. A packet table entry (16
+bytes): the data's offset from the table, then bytes as Going Commando's (shader count, ..., vert_ofs at +8, vert_size
+at +9). The packet's unpack header at +0x20 and the strips at +0x2c read as Going Commando's (level 1, class 5863:
+4 strips, strip 0 of 14 vertices at tag 6), but the first 16 bytes' last word is 0xfffffff7 where Going Commando's
+decoder reads a fourth texture destination: the packet variant of RAC3's own tie program (`src/mrp/tie_mrp.cpp`)
+to read there.
+
+**Shrub class:** as Going Commando's: `+0x00` the bounding sphere, `+0x10` the mip distance, `+0x20` the scale, `+0x24`
+the class id, `+0x28` the packet count, `+0x2c` **an offset** (relocated; Going Commando's decoder does not read it),
+`+0x14 / +0x18` written at load; the packets' (offset, size) pairs at +0x40, the offset relocated to class + offset:
+there, 16 bytes of VIF codes, then the packet's header (texture prims, GIF tags, vertices, the vertices' quadword) at
+class + 0x10 + offset, as Going Commando's decoder reads it.
+
+**Moby class:** `+0x00` the packet table (0x80 typically; 0 for classes 0..2, the hero's and its gadgets', as in Going
+Commando), `+0x04` the high / low / metal packet counts, `+0x0c` bytes, `+0x14 / +0x18 / +0x1c` offsets (relocated;
+Going Commando: the skeleton, the joints' table), `+0x20` an offset, `+0x24` the scale, `+0x28` an offset, `+0x30` the
+bounding sphere, and **`+0x48` an offset (relocated) to a record at +0x50, new**: the header is 0x50 bytes or more where
+Going Commando's is 0x48. A packet table entry (16 bytes) reads as Going Commando's (the VIF list's offset and
+quadwords, the textures' UNPACK offset, the vertex data's offset and quadwords, the transfers); the vertex data's layout
+is GC's, as `src/mrp/moby_mrp.cpp` decodes it at run time.
+
+**Tfrags:** `core_data` + index +0x08: the block (+0 the table's offset 0x40, +4 the count, 802), then RC1's / Going
+Commando's 0x40-byte entries: the bounding sphere, +0x10 the data's offset from the table (relocated), +0x14.. the
+lists' halfwords, +0x20.. the sizes, +0x28 the texture count, +0x3a the entry's index (the load rewrites it). The program
+is RC1's (docs/mrp.md), so rac2-native-game's `decode_tfrags` (rac1's `decode_tfrag_block`) should apply as it is.
+
+## Open
+
+- Index 0x6c..0x84 and the new 0x90..0xbc.
+- The 12 moby textures with no data (the hero's? which file), and the 76 moby records with no data.
+- The tie packet's first 16 bytes; the moby header's +0x48 record; the shrub's +0x2c.
+- The streaming slots' decodes that are no texture (§ The check).
+- The sky (index +0x10) and the HUD banks: not decoded yet.
