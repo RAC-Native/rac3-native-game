@@ -116,6 +116,7 @@ add_library(rac3_formats STATIC
     src/formats/level_container.cpp
     src/formats/level_core.cpp
     src/formats/mrp_textures.cpp
+    src/formats/world_mrp.cpp
 )
 target_include_directories(rac3_formats PUBLIC src)
 target_link_libraries(rac3_formats PUBLIC rac3_io)
@@ -145,6 +146,7 @@ set(RAC3_HOST_SOURCES
     # replica's order, mrp_batch.h: the shrubs, the mobys, the ties, the terrain; mrp_prof.h the VU1 starts timed). Outside
     # src/game/ (no original function; its headers are not the generators')
     src/mrp/world_mrp.cpp
+    src/mrp/world_assets.cpp
     src/mrp/mrp_world_check.cpp
     src/mrp/moby_mrp.cpp
     src/mrp/mrp_batch.cpp
@@ -161,7 +163,7 @@ if(WIN32)
     list(APPEND RAC3_HOST_SOURCES src/platform/win32/rac3-native.rc)
 endif()
 add_executable(rac3-native ${RAC3_HOST_SOURCES})
-target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_profiler miniaudio_headers ${CMAKE_DL_LIBS})
+target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_profiler rac3_formats miniaudio_headers ${CMAKE_DL_LIBS})
 if(RAC3_DEVTOOLS)
     target_link_libraries(rac3-native PRIVATE rac3_devtools)
     target_compile_definitions(rac3-native PRIVATE RAC3_DEVTOOLS=1)
@@ -184,4 +186,18 @@ add_executable(rac3-levelcore src/setup/level_core_tool.cpp)
 target_link_libraries(rac3-levelcore PRIVATE rac3_formats)
 if(WIN32)
     target_link_options(rac3-levelcore PRIVATE -static)
+endif()
+
+# ---- the setup's world exporter (src/setup/world_export_tool.cpp; docs/formats/level-core.md "The world asset"): the
+# levels' tfrags and shrub classes as rac1's world.mrpw, the shrub packets traced on RAC3's ported shrub A program. It links
+# that one generated program (its exact and fast forms, two small units of their own), so it exists once the code is
+# generated (tools/setup.py runs it then); a build configured with RAC3_NO_GENERATED has it too when they are there ----
+set(_rac3_shrub_a "${RAC3_GENERATED_SRC}/game/vu/vu1_shrub_a.cpp" "${RAC3_GENERATED_SRC}/game/vu/vu1_shrub_a_fast.cpp")
+if(EXISTS "${RAC3_GENERATED_SRC}/game/vu/vu1_shrub_a.cpp" AND EXISTS "${RAC3_GENERATED_SRC}/game/vu/vu1_shrub_a_fast.cpp")
+    add_executable(rac3-worldexport src/setup/world_export_tool.cpp src/setup/world_trace.cpp src/mrp/world_assets.cpp src/mrp/world_mrp.cpp
+                   ${_rac3_shrub_a})
+    target_link_libraries(rac3-worldexport PRIVATE rac3_formats rac3_runtime)
+    if(WIN32)
+        target_link_options(rac3-worldexport PRIVATE -static)
+    endif()
 endif()

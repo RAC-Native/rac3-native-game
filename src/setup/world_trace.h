@@ -1,0 +1,23 @@
+// The world exporter's decoding of a level's tfrags and shrub classes, and the shrub packets' kick traces: see
+// world_trace.cpp. rac1-native-game's src/setup/world_trace.h, on RAC3's core (src/formats/level_core.h).
+#ifndef RAC3_SETUP_WORLD_TRACE_H
+#define RAC3_SETUP_WORLD_TRACE_H
+
+#include <formats/level_core.h>
+#include <formats/world_mrp.h>
+
+#include <string>
+
+namespace rac3::mrpw {
+
+// A level's world asset from its core: the shrub classes (each packet decoded and traced) and the tfrags (their three
+// images' lists); the tie classes are left empty (M3c). `dump`: what was found, to stdout. False with `err`: a class or
+// the tfrag block not as expected.
+bool export_level(const formats::LevelCore& core, World& w, std::string& err, bool dump);
+
+// The kick trace of one shrub packet (RAC3's ported shrub A program run on inputs that name their sources).
+bool trace_shrub_packet(ShrubPacket& p, std::string& note);
+
+}  // namespace rac3::mrpw
+
+#endif

@@ -11,14 +11,15 @@
 // The tfrag reference works on the VU1 data memory alone (the entry's lists as the chain unpacked them). The shrub
 // reference evaluates a packet's "kick program": the GS stream the program sends, as ops (a GIF tag, a texture prim's
 // A+D, a vertex) whose vertices name their inputs (the packet's vertex arrays). rac1 builds it offline from the disc
-// (its world asset); here it is traced at run time, from the packet a set-up start (micro 0x011 / 0x015) finds in VU1
-// memory (shrub_trace below). What changes per frame (the instance's matrix rows, its lit colours, alpha, fog; the
+// (its world asset), and so does RAC3's setup (src/setup/world_trace.cpp); here it is also traced at run time, from the
+// packet a set-up start (micro 0x011 / 0x015) finds in VU1 memory (shrub_trace below). What changes per frame (the instance's matrix rows, its lit colours, alpha, fog; the
 // pass's constants) the reference takes from VU1 memory / registers at the draw start.
 //
 // Host code (no original function: `// orig: (none)`); used by the in-game kick check (mrp_world_check.h).
 #ifndef RAC3_MRP_WORLD_MRP_H
 #define RAC3_MRP_WORLD_MRP_H
 
+#include <formats/world_mrp.h>
 #include <runtime/vu/vu_interpreter.h>
 
 #include <array>
@@ -29,46 +30,10 @@
 
 namespace rac3::mrpw {
 
-// One step of the GS stream a program kicks.
-enum class OpKind : uint8_t {
-    Tag = 0,      // a GIF tag (`tag`): PACKED with its NLOOP / PRIM / EOP as kicked
-    Texture = 1,  // the A+D data of the packet's texture prim `index`
-    Vertex = 2,   // a vertex (STQ, RGBAQ, XYZF2): `index` into the packet's vertex ops (`verts`)
-    Other = 3,    // another qword the GIF reads (`tag` holds it): never seen in the shipped data
-};
-struct Op {
-    OpKind kind = OpKind::Vertex;
-    uint16_t index = 0;
-    uint64_t tag[2] = {};
-};
-
-// A kicked vertex of a shrub packet: which of the packet's vertices fed it. The trace runs the ported program on tagged
-// inputs: position, Q, UV and colour index sources are what the program's pipeline really took.
-// A colour >= kTwiceBase reads VU1 memory at 2 x (the colours' base, block + 5) + (colour - kTwiceBase): in RC1's shrub A
-// the vertex after a mid-list end flag (the 0x8000 bit of a vertex's n) adds the base twice (the end path's IADD runs on
-// an index the pipeline had already based); the colour is then whatever that memory holds. RAC3's shrub A no longer
-// does (see above: the level 1 run traces none); kept as rac1 has it. (shrub B's kicks are checked against the plan
-// traced with shrub A.)
-constexpr uint16_t kTwiceBase = 0x200;
-struct ShrubKickVertex {
-    uint16_t pos = 0;     // the vertex whose position the instance's rows transform
-    uint16_t q = 0;       // the vertex whose 1 / w the projection uses
-    uint16_t uv = 0;      // the vertex whose (s, t, h) STQ takes
-    uint16_t colour = 0;  // the instance's lit colour index (0..23) the RGBA takes
-};
-
-// A shrub packet as its VIF list leaves it in VU1 memory before the set-up start (the three UNPACKs: the header + GIF
-// tags + texture prims; the positions (s16 x3, the GS slot offset); (s, t, h, n | stop)), and its kick program.
-struct ShrubPacket {
-    int32_t header[4] = {};                   // texture count, GIF tag count, vertex count, vertex offset (buffer-relative)
-    std::vector<std::array<int16_t, 4>> pos;  // x, y, z, slot offset
-    std::vector<std::array<int16_t, 4>> uv;   // s, t, h (/ 4096), n | 0x8000 (the end)
-    // the kick program (the no-clip program shrub A)
-    std::vector<Op> ops;
-    std::vector<ShrubKickVertex> verts;
-    bool kick_ok = false;
-    std::string kick_note;
-};
+// The kick program's types (Op, OpKind, ShrubKickVertex, kTwiceBase) and the shrub packet (ShrubPacket: its header, its
+// vertex arrays, its kick program; the asset's VIF list, image and texture prims, empty when traced at run time) are the
+// world asset's (src/formats/world_mrp.h, rac1-native-game's format): the packets the setup exports and the ones traced
+// at run time are the same records (RAC3_MRP_ASSET_CHECK compares them).
 
 // A kicked GIF packet as the CPU reference builds it: its qwords, each with what it is.
 struct Kicked {
