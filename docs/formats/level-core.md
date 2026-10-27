@@ -140,7 +140,7 @@ The reference run (docs/status.md's pad script) to frame 3600, level 1 from abou
 ## The classes (for M3b..d)
 
 Read on level 1, the disc's header against the one in RAM after the load (which shows the offset fields: the load
-relocates them to pointers). Not exported yet.
+relocates them to pointers). The shrubs and the tfrags are exported (§ The world asset); ties and mobys not yet.
 
 **Tie class** (Going Commando's header, `GcUyaDlTieClassHeader`): `+0x00..+0x08` the three LODs' packet tables (offsets;
 0 for a LOD the class lacks: many classes have one or two), `+0x0c` the packet counts (bytes) then the texture count,
@@ -154,10 +154,20 @@ decoder reads a fourth texture destination: the packet variant of RAC3's own tie
 to read there.
 
 **Shrub class:** as Going Commando's: `+0x00` the bounding sphere, `+0x10` the mip distance, `+0x20` the scale, `+0x24`
-the class id, `+0x28` the packet count, `+0x2c` **an offset** (relocated; Going Commando's decoder does not read it),
-`+0x14 / +0x18` written at load; the packets' (offset, size) pairs at +0x40, the offset relocated to class + offset:
-there, 16 bytes of VIF codes, then the packet's header (texture prims, GIF tags, vertices, the vertices' quadword) at
-class + 0x10 + offset, as Going Commando's decoder reads it.
+the class id, `+0x28` the packet count (up to 120: level 28's class 3719), `+0x2c` **the normals' offset** (relocated;
+Going Commando's decoder does not read it), `+0x14 / +0x18` written at load; the packets' (offset, size) pairs at
++0x40, the offset relocated to class + offset: there, 16 bytes of VIF codes, then the packet's header (texture prims,
+GIF tags, vertices, the vertices' quadword) at class + 0x10 + offset, as Going Commando's decoder reads it. At +0x2c,
+**24 normals**, 8 bytes each (s16 x y z, 32767 = 1, w 0), after the last packet: every one a unit vector in all 640
+classes of the 51 levels that have a next class to bound them, the class then padded (0xc0..0xf0 bytes from +0x2c to
+the next class). 24 is the count of an instance's lit colours (the instance block's 24 colours; a vertex's colour index,
+its UV's w, picks one): *hypothesis*, the EE lights them from these normals (the shrub lighting 0x4a3d80,
+renderer-port.md M0; not read yet).
+
+**Shrub packet** (as the shrub program finds it in VU1 memory before its set-up start 0x011 / 0x015, at buffer base
+122 - vi11: `src/mrp/world_mrp.h`): qword 0 the header (texture prims, GIF tags, vertices n, the vertices' qword), the
+tags, the texture prims (4 A+D qwords each), then at the vertices' qword array A (s16 x y z, the GS slot) and array B
+(s16 s t h, w the colour index | 0x8000 a strip's end), n qwords each, as rac1's.
 
 **Moby class:** `+0x00` the packet table (0x80 typically; 0 for classes 0..2, the hero's and its gadgets', as in Going
 Commando), `+0x04` the high / low / metal packet counts, `+0x0c` bytes, `+0x14 / +0x18 / +0x1c` offsets (relocated;
@@ -170,12 +180,57 @@ is GC's, as `src/mrp/moby_mrp.cpp` decodes it at run time.
 **Tfrags:** `core_data` + index +0x08: the block (+0 the table's offset 0x40, +4 the count, 802), then RC1's / Going
 Commando's 0x40-byte entries: the bounding sphere, +0x10 the data's offset from the table (relocated), +0x14.. the
 lists' halfwords, +0x20.. the sizes, +0x28 the texture count, +0x3a the entry's index (the load rewrites it). The program
-is RC1's (docs/mrp.md), so rac2-native-game's `decode_tfrags` (rac1's `decode_tfrag_block`) should apply as it is.
+is RC1's (docs/mrp.md), and rac1's `decode_tfrag_block` applies as it is (§ The world asset: every image the game sends
+is one it derives).
+
+## The world asset
+
+`rac3-worldexport <iso> <out_dir> [level ...] [--dump]` (`src/setup/world_export_tool.cpp`, `world_trace.cpp`; run by
+the setup after the code generation, into `assets/generated/mrp/world/level<n>/world.mrpw`, never committed) writes
+each level's world as **rac1-native-game's world asset, byte for byte** (`src/formats/world_mrp.h`: rac1's reader reads
+RAC3's files), rac1's exporter's method (milestone M3b):
+
+- **Shrub classes:** the header (0x40 bytes), the texture remap, per packet its VIF list (the class's bytes the chain
+  REFs) and what it unpacks (the header, the texture prims' A+D, arrays A and B), and its **kick program**: the ported
+  shrub A program (the generated `vu1_shrub_a_fast`, RAC3's: one instruction more than RC1's, `src/mrp/world_mrp.h`)
+  run from the pass's set-up (micro 0x000; its A+D tag and biases are RC1's, RAC3's static copies of them in the core
+  and level 1's code) through the set-up start 0x011 and a draw 0x063 of one instance, on inputs that name their source
+  (`src/mrp/world_mrp.cpp` `shrub_trace`, the same trace the batch MRP makes at run time): per kicked vertex which
+  packet vertex its position, Q and UV come from and which lit colour its RGBA is. The normals (+0x2c) are not in it
+  (rac1's format has no place for them; the instance's lit colours come from the frame).
+- **Tfrags:** the 0x40-byte entry, its data, per LOD the chain's REFs (far: lod 2's list; mid: the shared list to lod 1's
+  end; near: the shared list's common part, then lod 0's) and the colours' UNPACK; the images are derived where they are
+  used (`src/mrp/world_assets.h`: the lists run on a VU1 memory, as rac1's `mrp_world_assets`).
+- **Ties** (M3c) and **mobys** (M3d): not yet; the tie vector is empty, the layout rac1's.
+
+51 levels: 688 shrub classes, 4,699 packets (all traced), 27,582 tfrags; 69 MB, 2 s. Level 1: 22 classes, 91 packets
+(3,698 kicked vertices), 802 tfrags (2,406 images).
+
+**The check** (`RAC3_MRP_ASSET_CHECK=1`, or `=<dir>`; `src/mrp/mrp_asset_check.h`): at each shrub A set-up start whose
+packet the batch MRP traces (`shrub_mrp.cpp`, once per packet content and start) and at each shrub B set-up start (once
+per content, traced on shrub A as the world check does), the packet's VU1 image as the chain left it against the exported
+packet's (every qword its VIF list writes) and the run-time trace's kick program against the exported one (ops, GIF tags,
+kicked vertices); at **every** tfrag A draw start and tfrag B's 0x002, the image from the buffer base against the
+exported image of the start's LOD (every qword the lists write). The texture prims' A+D are compared by their register,
+their data counted apart: the level load and the frame rewrite TEX0 (0x06), CLAMP (0x08), TEX1 (0x14) and MIPTBP1 (0x34)
+(the GS addresses), every prim's four. The level's asset is read when the LEVEL header's level (0x1685e8) changes.
+
+| Run | Shrub packets traced | Tfrag draws | Differ | The export lacks |
+|---|---|---|---|---|
+| the reference run (docs/status.md, 3450 frames) | 110 (54 distinct of level 1's 91; 14 shrub B set-ups), 10,558 qwords | 78,350 (2,253 tfrag B; 395 distinct entry LODs), 13.0 million qwords | 0 | 0 |
+| the teleport tour (`scratch/fix/tour.sh`, 21,000 frames, level 1) | 236 (80 distinct; 77 shrub B set-ups), 22,034 qwords | 667,744 (84,477 tfrag B; 1,364 distinct entry LODs), 112.5 million qwords | 0 | 0 |
+
+Every packet and image the game sent is an exported one: none the export lacks (the runs stay on level 1; the other
+levels' assets are decoded and traced the same way, their check to come with a route through them).
+
+One thing the check found: tfrag A's start 0x014 (the raw records with the guard band, as 0x006 / 0x00c) is sent with
+the **near** image, not the far one `tfrag_lod_of` gave it (5,751 draws of 9 entries on the reference run): fixed (the
+program draws whatever image it finds; which image goes with which start is the tfrag pass's choice).
 
 ## Open
 
 - Index 0x6c..0x84 and the new 0x90..0xbc.
 - The 12 moby textures with no data (the hero's? which file), and the 76 moby records with no data.
-- The tie packet's first 16 bytes; the moby header's +0x48 record; the shrub's +0x2c.
+- The tie packet's first 16 bytes; the moby header's +0x48 record.
 - The streaming slots' decodes that are no texture (§ The check).
 - The sky (index +0x10) and the HUD banks: not decoded yet.

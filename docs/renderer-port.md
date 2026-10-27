@@ -98,6 +98,25 @@ regeneration and a rebuild of the level unit); it is installed at its hook point
 changes the fingerprint (a regeneration, cheap when the level's file comes out the same), and one of the four headers above
 also rebuilds the level unit: leave them as they are.
 
+**M3a (done)** the container, the core, the textures (`docs/formats/level-core.md`). **M3b (done)** the tfrags and the
+shrub classes as rac1's `world.mrpw`, byte for byte (`rac3-worldexport`, run by the setup after the code generation: it
+traces the shrub packets on the generated shrub A program): 51 levels, 4,699 shrub packets, 27,582 tfrags.
+`RAC3_MRP_ASSET_CHECK=1` checks every shrub packet the game sets up and every tfrag image it draws against the export:
+the reference run 110 packets and 78,350 draws, the tour 236 packets and 667,744 draws, 0 differences, none missing (the
+texture prims' A+D data, which the load and the frame rewrite, compared by register). It found tfrag A's 0x014 drawing
+the near image (fixed in `tfrag_lod_of`). The shrub class's +0x2c is its 24 normals (the lit colours').
+- **M3c (ties) will need:** RAC3's tie packet read (tie A is its own program: the first 16 bytes' 0xfffffff7, the culling
+  table at VU1 qwords 30.. that 0x002 reads, the set-up starts 0x008 / 0x00a..0x010 that ITOF the lists in place, the
+  morphing vertices' three qwords), a `tie_image` of RAC3's chain (what the tie pass unpacks per class and per instance,
+  read from 0x4af6d0's chain range, M1), a kick trace on the generated tie A as `tie_mrp.cpp` traces at run time (which list
+  qword feeds each vertex, the morph, the colour), and so rac1's `TiePacket` widened (a version 2 of the file: the culling
+  table, the colour qwords per vertex instead of RC1's colour index lists); the check at `tie_mrp`'s template interning
+  (its words), with `words_change`'s dynamic words (scrolled UVs, morph targets, TEX0 / MIPTBP1) counted apart.
+- **M3d (mobys) will need:** the class header's new +0x48 record, the 12 textures with no data (the hero's, another file),
+  the hero's classes 0..2 (no packet table here, as in Going Commando), GC's vertex layout as `moby_mrp.cpp`'s
+  `skin_decode` reads it at run time, rac1's MRPM (`<class>.mrpm`) with each packet traced on the generated moby program
+  (`vu1_moby`, and set 8 for the strips), checked at `moby_draw_mrp`'s templates and the skinning's parts.
+
 Risks: each change to `hooks.txt` or a glued header rebuilds the 43 MB level unit (batch them); the low pairs of the map
 on central functions; RAC3's rewritten parts (ties, drop shadows, the GUI HUD); the depth the lens flare and the pause
 menu read back; the sink thread (skips and captures fixed before the frame's kick); level overlays' data moving per level.
