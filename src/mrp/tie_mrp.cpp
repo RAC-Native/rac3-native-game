@@ -148,6 +148,7 @@ struct Template {
     uint32_t l0 = 0, ext = 0;
     std::vector<uint8_t> list;  // ext qwords
     std::vector<std::pair<uint16_t, Q4>> skel;  // (qwords from the buffer)
+    std::vector<std::pair<uint16_t, uint16_t>> rgbaq;  // per kicked vertex its RGBAQ qword (from the buffer) and its colour
     std::vector<Op> ops;
     uint32_t kicks = 0;
     std::vector<KV> kv;
@@ -775,6 +776,17 @@ std::unique_ptr<Template> trace(const VUState& st, uint32_t start, const Layout&
     for (uint32_t q = 0; q < t->ext; ++q) std::memcpy(&t->list[16 * q], &st.mem[((L.l0 + q) & 0x3ff) << 4], 16);
     for (const Op& o : t->ops)
         if (o.kind != OpKind::Vertex) t->skel.emplace_back(static_cast<uint16_t>((o.addr - L.buf) & 0x3ff), q4(st.mem.data(), o.addr));
+    {  // (a vertex's three qwords follow its tag, or the vertex before it, in the kick: STQ RGBAQ XYZF2)
+        uint32_t at = 0;
+        for (const Op& o : t->ops) {
+            if (o.kind != OpKind::Vertex) {
+                at = o.addr + 1u;
+                continue;
+            }
+            t->rgbaq.emplace_back(static_cast<uint16_t>((at + 1u - L.buf) & 0x3ff), t->kv[o.kv].col);
+            at += 3;
+        }
+    }
     // the template's list (real), checked on the real run: its kicks worked out from the template as the program kicked them
     t->lw.resize(3 * static_cast<size_t>(maxs));
     for (uint32_t s = 1; s <= maxs; ++s)
@@ -1398,8 +1410,12 @@ void expand(const Inputs& in, const TieBatch& b, std::vector<gs::Primitive>& out
 // rotated (0x001 MR32); the lists' ends rebased on the buffer (0x150..0x158: vi1 = base - vi15, vi15 = base, vi4 vi6 vi7 vi8
 // + vi1); vf27 the instance's qword 4, vf30.z its qword 5's z, vf30.w 0 (0x000, 0x143 FTOI0), vi9 the alpha; the end
 // (0x3b4..0x3bc): vi12 = vf30.w, vi1 the buffer, vf22 rotated (MR32), vf23.y 0, vi2 48, vi3 the next instance; Q the last
-// DIV's.
+// DIV's. In memory, the kicked vertices' RGBAQ (their colours, as the program stores them in the buffer): a later start reads
+// such a qword where its own data is not unpacked anew (a shrub A start 0x063 after a tie's draw in level 1's end scene, its
+// kick taking a colour the tie's buffer left; shown by mode 2). The STQ and XYZF2 qwords no later start was found reading.
 void skip_state(VUState& st, const Inputs& in) {
+    const uint32_t buf = st.vf[21].u[1] & 0x3ffu;
+    for (const auto& [off, col] : in.t->rgbaq) std::memcpy(&st.mem[((buf + off) & 0x3ffu) << 4], in.col[col - 1u].data(), 16);
     const VUVector o21 = st.vf[21];
     st.vf[21].u[0] = o21.u[1];
     st.vf[21].u[1] = o21.u[2];

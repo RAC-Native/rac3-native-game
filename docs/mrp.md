@@ -117,8 +117,14 @@ The playtest's teleport tour (`scratch/play/t5env.sh`, 20,000 frames to level 2'
 The pictures every 500 frames and EE memory at frame 12,000 are the same as before (but for the IOP clock's BCD minutes and
 hours); to frame 12,700, the draw check (mode 2, 4.63 million draws, 795 million qwords, 164 million triangles, the GS state
 after: 0 differences), the GPU check (514 million vertices: 0) and dual (11,520 frames: the whole frames 0 pixels; the batches
-alone one frame, 10,679, 10 pixels at the target's right edge, max 38: open). The following through later starts finds 78 shrub
-A starts (0x063, about frame 11,800) kicking otherwise: the same 78 before the change (open). The tower's few pixels the
+alone one frame, 10,679, 10 pixels at the target's right edge, max 38: open). The following through later starts found 78 shrub
+A starts (0x063, frames 11,818..11,936, level 1's end scene) kicking otherwise: each read one qword of a tie's output buffer
+(a kicked vertex's RGBAQ, the colour the program stores there) that the shrub's data does not unpack anew. `skip_state` now
+writes the kicked vertices' RGBAQ into the buffer as the program does (the template's `rgbaq`: per kicked vertex its qword
+and colour; the STQ and XYZF2 qwords, which no later start was found reading, are left): the following, 4.70 million later
+starts, 0 (with `RAC3_MRP_TFRAG=0`, as the check asks: with the terrain's batches on, one later start 0x002 (a clipping program's) between frames 2,000 and 3,000 kicks
+otherwise from the CLIP flags the terrain's skipped starts leave); the GPU check 514 million vertices 0, dual as before, the
+pictures (38, to 12,700, every part on against every part off) the same. The tower's few pixels the
 playtest found 5 levels apart at its frames 9,780..9,890 (10,230..10,340 now that the movies run at their speed) do not show:
 the batches against the program every 10 frames over 10,150..10,400 the same pictures (at 48dbf77 too), the dual check none
 there.
