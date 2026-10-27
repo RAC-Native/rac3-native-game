@@ -49,4 +49,20 @@ void gs_display_wait(DisplayFrame& f);
 void gs_display_draw(DisplayFrame& f, int win_w, int win_h);
 void gs_display_release(DisplayFrame& f);
 
+// (the debug menu's Rendering tab, src/_devtools) The pipelined frame's primitives left out of its drawing by kind, a debug view:
+// the VU1 programs' own kicks (the projected 3D no MRP drawer makes), the MRP's batches, the rest (the EE's GS packets: the 2D,
+// the HUD, the text, the sky). Set on the GL's thread. (The frames in a row, gs_display_frame, draw everything.)
+struct DisplayFilter {
+    bool hide_vu = false, hide_batches = false, hide_2d = false;
+};
+DisplayFilter& gs_display_filter();
+// The last frame drawn: its primitives by kind, its display (the GL's thread).
+struct DisplayStats {
+    size_t prims = 0, vu = 0, batches = 0, other = 0;
+    int w = 0, h = 0;
+    uint32_t fbp = 0, fbw = 0, psm = 0;
+    bool movie = false;
+};
+DisplayStats gs_display_stats();
+
 }  // namespace rac3::host

@@ -1,5 +1,7 @@
 // See shrub_mrp.h.
 #include <mrp/shrub_mrp.h>
+#include <profiler/host_profiler.h>
+#include <mrp/mrp_switches.h>
 
 #include <mrp/mrp_batch.h>
 #include <mrp/world_mrp.h>
@@ -1076,6 +1078,8 @@ bool g_vf_pending = false;
 
 // orig: (none) the drawer of a segment (gs_draw.h BatchDrawer: its group's GS state set, its program in use)
 void draw_segment(const gs::HostBatch& hb, size_t si, unsigned prog) {
+    RAC3_PROF_ZONE(kMrpShrub);  // (the profiler: this drawer's CPU side)
+    if (!mrp::layer_shown(mrp::kLayerShrub)) return;  // (the debug menu: this layer hidden)
     const ShrubBatch& b = static_cast<const ShrubBatch&>(hb);
     const gs::HostBatch::Segment& sg = b.segs[si];
     const gs::HostBatch::Group& g = b.groups[sg.group];
@@ -1245,6 +1249,7 @@ bool draw_start(vu1::Vu1& vu, const Inputs& in) {
 
 // orig: (none) the start hook (vu1::g_start_hook)
 bool on_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, const std::function<void(uint32_t)>& kick) {
+    if (g_mode == 1 && !mrp::layer_batches(mrp::kLayerShrub)) return g_prev ? g_prev(vu, start, hash, fn, kick) : false;  // (the debug menu: the program's own path)
     const bool shrub_a = hash == g_hash_a;
     if (shrub_a && start == 0x063) {
         ++g_st.draws;
@@ -1349,6 +1354,7 @@ void shrub_mrp_install() {
     }
     g_prev = vu1::g_start_hook;
     vu1::g_start_hook = &on_start;
+    if (g_mode == 1) mrp::layer_switch(mrp::kLayerShrub).installed = true;
     std::fprintf(stderr, "[mrp shrub] on (mode %d): shrub A's draw starts drawn as batches%s\n", g_mode,
                  g_mode == 2 ? " (checked: the program runs and draws)" : g_mode == 3 ? " (the GPU's vertices checked)" : g_mode == 4 ? " (dual: with the program's kicks, both pictures compared)" : "");
 }

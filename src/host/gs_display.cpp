@@ -3,6 +3,7 @@
 #include <host/frame_pipe.h>
 #include <mrp/mrp_batch.h>
 #include <platform/platform.h>
+#include <profiler/host_profiler.h>
 #include <mrp/mrp_prof.h>
 #include <runtime/gs/gs_draw.h>
 #include <runtime/gs/gs_emu.h>
@@ -244,6 +245,7 @@ void take_rest(DisplayFrame& f);
 
 void sink_loop() {
     platform::set_thread_name("rac3-sink");
+    prof::thread_name("DMA sink thread");
     ps2fpu::enter_ee_rounding();  // (the VU1's ports round as the game's thread)
     AsyncSink& a = *g_async;
     std::vector<uint8_t> work;
@@ -257,6 +259,7 @@ void sink_loop() {
             work.swap(a.fill);
             a.busy = true;
         }
+        const prof::Job pj(prof::kWorkerSink);  // (the profiler: the sink's busy time)
         try {
             for (size_t at = 0; at < work.size();) {
                 uint64_t head[2];
@@ -304,6 +307,7 @@ void sink_drain() {
     AsyncSink& a = *g_async;
     std::unique_lock<std::mutex> lk(a.m);
     if (!a.fill.empty() || a.busy) {
+        RAC3_PROF_ZONE(kSinkDrain);
         const auto t0 = std::chrono::steady_clock::now();
         a.cv.wait(lk, [&a] { return a.fill.empty() && !a.busy; });
         g_drain_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -610,8 +614,40 @@ void gs_display_wait(DisplayFrame& f) {
     }
 }
 
+namespace {
+DisplayFilter g_filter;
+DisplayStats g_stats;
+}  // namespace
+
+// orig: (none)
+DisplayFilter& gs_display_filter() { return g_filter; }
+// orig: (none)
+DisplayStats gs_display_stats() { return g_stats; }
+
 // orig: (none) gs_display_frame's drawing
 void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
+    {  // (the debug menu's numbers and its filter: a debug view)
+        DisplayStats st;
+        st.prims = f.prims.size();
+        for (const gs::Primitive& p : f.prims) {
+            if (p.type == 9) ++st.batches;
+            else if (p.vu) ++st.vu;
+            else ++st.other;
+        }
+        st.w = f.w;
+        st.h = f.h;
+        st.fbp = f.fbp;
+        st.fbw = f.fbw;
+        st.psm = f.psm;
+        st.movie = f.movie;
+        g_stats = st;
+        if (g_filter.hide_vu || g_filter.hide_batches || g_filter.hide_2d)
+            std::erase_if(f.prims, [](const gs::Primitive& p) {
+                if (p.type == 9) return g_filter.hide_batches;
+                if (p.type == 7 || p.type == 8) return false;  // (the frame's picture, the host's 3D place)
+                return p.vu ? g_filter.hide_vu : g_filter.hide_2d;
+            });
+    }
     Display d;
     d.fbp = f.fbp;
     d.fbw = f.fbw;

@@ -1,5 +1,7 @@
 // See tfrag_mrp.h.
 #include <mrp/tfrag_mrp.h>
+#include <profiler/host_profiler.h>
+#include <mrp/mrp_switches.h>
 
 #include <mrp/mrp_batch.h>
 #include <mrp/world_mrp.h>
@@ -1482,6 +1484,8 @@ void dispatch(const TfragBatch& b, unsigned prog) {
 
 // orig: (none) the drawer of a segment (gs_draw.h BatchDrawer: its group's GS state set, its program in use)
 void draw_segment(const gs::HostBatch& hb, size_t si, unsigned prog) {
+    RAC3_PROF_ZONE(kMrpTfrag);  // (the profiler: this drawer's CPU side)
+    if (!mrp::layer_shown(mrp::kLayerTfrag)) return;  // (the debug menu: this layer hidden)
     const TfragBatch& b = static_cast<const TfragBatch&>(hb);
     if (!b.fd->dispatched) dispatch(b, prog);
     const gs::HostBatch::Segment& sg = b.segs[si];
@@ -1616,6 +1620,7 @@ bool draw_start(vu1::Vu1& vu, uint32_t start, const Template& T, bool twin) {
 
 // orig: (none) the start hook (vu1::g_start_hook)
 bool on_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, const std::function<void(uint32_t)>& kick) {
+    if (g_mode == 1 && !mrp::layer_batches(mrp::kLayerTfrag)) return g_prev ? g_prev(vu, start, hash, fn, kick) : false;  // (the debug menu: the program's own path)
     if (hash == g_hash_a) {
         ++g_st.starts[start];
         if (mrpw::tfrag_lod_of(false, start) >= 0) {
@@ -1728,6 +1733,7 @@ void tfrag_mrp_install() {
     }
     g_prev = vu1::g_start_hook;
     vu1::g_start_hook = &on_start;
+    if (g_mode == 1) mrp::layer_switch(mrp::kLayerTfrag).installed = true;
     std::fprintf(stderr, "[mrp tfrag] on (mode %d): tfrag A's draws drawn as batches%s\n", g_mode,
                  g_mode == 2 ? " (checked: the program runs and draws)" : g_mode == 3 ? " (the GPU's vertices checked)" : g_mode == 4 ? " (dual: with the program's kicks, both pictures compared)" : "");
 }

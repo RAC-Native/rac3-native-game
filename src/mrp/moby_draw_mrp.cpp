@@ -1,5 +1,7 @@
 // See moby_draw_mrp.h.
 #include <mrp/moby_draw_mrp.h>
+#include <profiler/host_profiler.h>
+#include <mrp/mrp_switches.h>
 
 #include <mrp/moby_mrp.h>
 #include <mrp/mrp_batch.h>
@@ -1353,6 +1355,8 @@ bool g_vf_pending = false;
 
 // orig: (none) the drawer of a segment (gs_draw.h BatchDrawer: its group's GS state set, its program in use)
 void draw_segment(const gs::HostBatch& hb, size_t si, unsigned prog) {
+    RAC3_PROF_ZONE(kMrpMoby);  // (the profiler: this drawer's CPU side)
+    if (!mrp::layer_shown(mrp::kLayerMoby)) return;  // (the debug menu: this layer hidden)
     const MobyBatch& b = static_cast<const MobyBatch&>(hb);
     const gs::HostBatch::Segment& sg = b.segs[si];
     const gs::HostBatch::Group& g = b.groups[sg.group];
@@ -1510,6 +1514,7 @@ bool draw_start(vu1::Vu1& vu, const Inputs& in) {
 
 // orig: (none) the start hook (vu1::g_start_hook)
 bool on_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, const std::function<void(uint32_t)>& kick) {
+    if (g_mode == 1 && !mrp::layer_batches(mrp::kLayerMoby)) return g_prev ? g_prev(vu, start, hash, fn, kick) : false;  // (the debug menu: the program's own path)
     if (hash == g_hash) {
         ++g_st.starts[start < 0x10 ? start : 0xf];
         if (start == 0x00e || start == 0x00c) {
@@ -1614,6 +1619,7 @@ void moby_draw_install() {
     }
     g_prev = vu1::g_start_hook;
     vu1::g_start_hook = &on_start;
+    if (g_mode == 1) mrp::layer_switch(mrp::kLayerMoby).installed = true;
     std::fprintf(stderr, "[mrp moby] on (mode %d): the moby program's plain draw starts drawn as batches%s\n", g_mode,
                  g_mode == 3 ? " (checked: the program runs and draws)" : g_mode == 4 ? " (the GPU's vertices checked)" : g_mode == 5 ? " (dual: with the program's kicks, both pictures compared)" : "");
 }

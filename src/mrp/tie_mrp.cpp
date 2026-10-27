@@ -1,5 +1,7 @@
 // See tie_mrp.h.
 #include <mrp/tie_mrp.h>
+#include <profiler/host_profiler.h>
+#include <mrp/mrp_switches.h>
 
 #include <mrp/mrp_batch.h>
 #include <game/vu/vu_programs.h>
@@ -1943,6 +1945,8 @@ bool g_vf_pending = false;
 
 // orig: (none) the drawer of a segment (gs_draw.h BatchDrawer: its group's GS state set, its program in use)
 void draw_segment(const gs::HostBatch& hb, size_t si, unsigned prog) {
+    RAC3_PROF_ZONE(kMrpTie);  // (the profiler: this drawer's CPU side)
+    if (!mrp::layer_shown(mrp::kLayerTie)) return;  // (the debug menu: this layer hidden)
     const TieBatch& b = static_cast<const TieBatch&>(hb);
     const gs::HostBatch::Segment& sg = b.segs[si];
     const gs::HostBatch::Group& g = b.groups[sg.group];
@@ -2200,6 +2204,7 @@ bool draw_start(vu1::Vu1& vu, const Inputs& in) {
 
 // orig: (none) the start hook (vu1::g_start_hook)
 bool on_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, const std::function<void(uint32_t)>& kick) {
+    if (g_mode == 1 && !mrp::layer_batches(mrp::kLayerTie)) return g_prev ? g_prev(vu, start, hash, fn, kick) : false;  // (the debug menu: the program's own path)
     const int prog = hash == g_hash_a ? 1 : hash == g_hash_b ? 2 : 0;
     if (prog != 0) ++g_st.starts[{prog, start}];
     if (prog == 1 && (start == 0x000 || start == 0x002)) {
@@ -2315,6 +2320,7 @@ void tie_mrp_install() {
     }
     g_prev = vu1::g_start_hook;
     vu1::g_start_hook = &on_start;
+    if (g_mode == 1) mrp::layer_switch(mrp::kLayerTie).installed = true;
     std::fprintf(stderr, "[mrp tie] on (mode %d): tie A's instance draws (0x000, 0x002) drawn as batches%s\n", g_mode,
                  g_mode == 2 ? " (checked: the program runs and draws)" : g_mode == 3 ? " (the GPU's vertices checked)" : g_mode == 4 ? " (dual: with the program's kicks, both pictures compared)" : "");
 }

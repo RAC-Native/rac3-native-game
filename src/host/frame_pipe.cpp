@@ -2,6 +2,7 @@
 #include <host/frame_pipe.h>
 
 #include <platform/platform.h>
+#include <profiler/host_profiler.h>
 #include <runtime/ee/ps2_fpu.h>
 
 #include <condition_variable>
@@ -116,6 +117,7 @@ void gl_call(const std::function<void()>& fn) {
         fn();
         return;
     }
+    RAC3_PROF_ZONE(kGameDrawWait);
     std::unique_lock<std::mutex> lk(g_m);
     g_req = &fn;
     g_req_done = false;
