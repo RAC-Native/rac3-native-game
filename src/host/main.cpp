@@ -24,7 +24,8 @@
 //   RAC3_AUDIO_WAV=<file>  the sound (each vsync's mix of the game's IOP) written to a WAV file, 48 kHz stereo
 //   RAC3_SND_TRACE=1  the sound driver's commands and banks printed
 //   RAC3_PACE=1  a headless run paced to 60 Hz by the clock, as a window whose display's refresh does not divide into 60 Hz
-//   RAC3_FRAME_PROF=1  each 120 frames' mean update (of which the DMA sink), display and (pipelined) wall time per frame
+//   RAC3_FRAME_PROF=1  each 120 frames' mean update (of which the DMA sink), display and (pipelined) wall time per frame; each
+//                     update longer than a 60 Hz frame on a line of its own (pipelined)
 // The player's: RAC3_NO_AUDIO=1 no sound device (src/host/audio_out.h); RAC3_VSYNC=0 no vsync (the game still paced to 60 Hz by a
 // clock: Pacer below); RAC3_PIPELINE=0 the pipelined frame off (src/host/frame_pipe.h:
 // the game's update and the drawing of the frame before on two threads, the default; off in the testing modes that draw from the
@@ -423,6 +424,9 @@ int main(int /*argc*/, char** /*argv*/) {
             host::gs_display_take(j.df);
             j.update_ms = (glfwGetTime() - t0) * 1000.0;
             j.drain_ms = host::gs_display_drain_ms(&j.drains);
+            static const bool prof_slow = std::getenv("RAC3_FRAME_PROF") != nullptr;  // testing: each update past a 60 Hz frame
+            if (prof_slow && j.update_ms > 1000.0 / 60.0)
+                std::printf("[prof] frame %llu slow: update %.2f ms (waited for the sink %.2f)\n", static_cast<unsigned long long>(j.frame), j.update_ms, j.drain_ms);
             ++j.frame;
             testing_state_hook(j.frame);
             if (j.frame == dump_frame && !dump_file.empty()) {
