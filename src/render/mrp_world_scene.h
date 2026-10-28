@@ -1,4 +1,5 @@
-// The MRP world's scene (rac1-native-game's src/game/render/mrp_world_scene.h, ported and adapted; docs/renderer-port.md M4):
+// The MRP world's scene (rac1-native-game's src/game/render/mrp_world_scene.h, ported and adapted; docs/renderer-port.md M4, and
+// M5: the moby passes' ranges the same way, their draws found in the moby assets, mrp_moby_renderer.h / mrp_scene.h):
 // what the frame's world passes (tfrag 0x4adbc0, tie 0x4af6d0, shrub 0x4a2198) asked VU1 to draw, decoded from the VU1 chain
 // they built - so the visibility, the LODs, the instances' rows, lit colours, fog and the LOD morphs are exactly the passes'
 // decisions - without running the world's draw programs. Host code (`// orig: (none)`), outside src/game/.
@@ -21,6 +22,8 @@
 #ifndef RAC3_RENDER_MRP_WORLD_SCENE_H
 #define RAC3_RENDER_MRP_WORLD_SCENE_H
 
+#include <formats/moby_mrp.h>
+#include <formats/mrp_textures.h>
 #include <formats/world_mrp.h>
 #include <mrp/mrp_batch.h>
 #include <render/mrp_tfrag_gpu.h>
@@ -35,12 +38,19 @@
 namespace rac3 {
 struct DmaSource;
 }
+namespace rac3::mrpm {
+struct MrpFrame;
+struct MobyTplX;
+}
 
 namespace rac3::mrpw {
 
-// The world programs, by the hash of their instructions.
-enum class Program : int { None = -1, TfragA = 0, TfragB = 1, TieA = 2, TieB = 3, ShrubA = 4, ShrubB = 5 };
+// The world programs and the mobys' (M5), by the hash of their instructions.
+enum class Program : int { None = -1, TfragA = 0, TfragB = 1, TieA = 2, TieB = 3, ShrubA = 4, ShrubB = 5, Moby = 6 };
+constexpr int kPrograms = 7;
 const char* program_name(Program p);
+// The capture's range of the mobys (CaptureRange::pass; frame_hooks.h's 0..2 the world's)
+constexpr int kPassMobyRange = 3;
 
 // ---- the capture (the game's thread) ----
 
@@ -52,6 +62,14 @@ struct CaptureRange {
     std::vector<uint8_t> bytes;
     // per piece of it: its first byte in `bytes`, and the EE address its data (from its 17th byte) was read from (a REF's; 0: not known)
     std::vector<std::pair<uint32_t, uint32_t>> src;
+    // (the mobys' range, M5) per piece: drawn by this renderer (the replica runs it dry) or left to the replica; the mark of the dry
+    // stretch it begins (0: none); the scene's moby whose chain it is (-1: none); (RAC3_MRPM_FALLBACK_CHECK) a start in it checked
+    struct Piece {
+        uint32_t mark = 0;
+        int32_t moby = -1;
+        bool dry = false, fbcheck = false;
+    };
+    std::vector<Piece> pieces;
 };
 struct CheckDraw {
     Program prog = Program::None;
@@ -68,9 +86,14 @@ struct Capture {
     // docs/formats/level-core.md: in the core's index order), each class's first address; for the draws the asset has twice (the
     // same packet in two classes, their textures apart)
     std::vector<uint32_t> tie_class_ee, shrub_class_ee;
+    // (M5) the scene of the draw frame whose packet this is (mrp_scene.h: the mobys the draw loop drew, their classes); the moby
+    // ranges drawn by this renderer (every moby's class in the assets) or left to the replica
+    std::shared_ptr<const mrpm::MrpFrame> mobys;
+    bool mobys_dry = false;
     std::vector<CheckDraw> real;  // (RAC3_MRPW_SCENE_CHECK) the real passes' draw starts in the ranges, with their kicks
 };
 uint32_t mark_of(uint64_t serial, int pass);
+uint32_t moby_mark_of(uint64_t serial, uint32_t k);  // (a moby range's dry stretch k)
 
 // ---- the scene (the worker) ----
 
@@ -84,18 +107,18 @@ struct SceneWrite {
 };
 // What a run of triangles is made of: the GPU program's tfrag draw (TfragFrame), an instance draw of a shrub / tie template
 // (SceneFrame::gdraws), a GS stream's triangles (SceneFrame::sverts, 3 a triangle); the writes up to `wend` applied before them
-enum class RunKind : uint8_t { Tfrag = 0, Shrub = 1, Tie = 2, Stream = 3 };
+enum class RunKind : uint8_t { Tfrag = 0, Shrub = 1, Tie = 2, Stream = 3, Moby = 4 };
 struct SceneRun {
     RunKind kind = RunKind::Stream;
     uint32_t wend = 0;
-    uint32_t a = 0, b = 0, c = 0;  // tfrag: the draw, its first triangle, triangles; shrub / tie: the draw, the template run; stream: first vertex, vertices
+    uint32_t a = 0, b = 0, c = 0;  // tfrag: the draw, its first triangle, triangles; shrub / tie / moby: the draw, the template run; stream: first vertex, vertices
     uint32_t check = ~0u;          // (RAC3_MRPW_SCENE_CHECK) its draw start in SceneFrame::check
 };
 // A GPU template (shrub A's packet, tie A's draw): the asset's kick program as the GS reads its kicks, in runs (each its writes
 // before it: a constant PRIM, or the draw's A+D value `slot`), its words in tpl_words(): per kicked vertex its sources (`kv`), the
 // shrub's positions and UVs (as the set-up start converts them: ITOF0, ITOF12), the tie's list x y z; the corners of each run
 struct GpuTpl {
-    int kind = 0;  // 1 shrub, 2 tie
+    int kind = 0;  // 1 shrub, 2 tie, 3 moby
     bool ok = false;
     const ShrubPacket* shrub = nullptr;
     const TieDraw* tie = nullptr;
@@ -117,12 +140,20 @@ struct GpuTpl {
     std::vector<int32_t> prim_tex;       // (tie) per packet texture k (VU1 1 + 5 k) its level texture
     std::vector<uint16_t> ad_off;        // (tie) per A+D slot its buffer offset
     std::vector<std::pair<uint16_t, uint16_t>> rgbaq;  // (tie) per kicked vertex its RGBAQ qword in the buffer and its colour (skip_state)
+    // (moby) the asset's packet, its class's texture table; the CPU's side of the kick program (mrp_world_scene.cpp: the check's kicks,
+    // skip_state); ad_off and slot_tex above per A+D qword the kicks send (its buffer qword, the level texture of a TEX0)
+    const mrp::Packet* moby = nullptr;
+    uint8_t table = 0;
+    std::shared_ptr<const mrpm::MobyTplX> mx;
 };
 mrp::GpuWords& tpl_words();
 // the records: shrub rows (16), colours (24 RGBA8), F, ADC, 2 spare; tie rows (16), m, F, the Q found, the culling's bits, the
 // colours (RGBA8), then (a draw whose list the game wrote anew) the list's x y z
 constexpr uint32_t kShrubRec = 44;
 constexpr uint32_t kTieRecHead = 20;
+// the moby records (the batch MRP's, moby_draw_mrp.cpp): R0 R1 R2 T (16), the offset (x y z), the numerator, F, F with ADC, the Q
+// found, the colours' offset, then per slot its ITOF0'd position (3), then per slot its colour (RGBA8)
+constexpr uint32_t kMobyRecHead = 24;
 struct GpuDraw {
     const GpuTpl* tpl = nullptr;
     const ShrubPacket* shrub = nullptr;
@@ -160,7 +191,10 @@ struct SceneFrame {
     std::vector<uint32_t> tf_expect_at;  // per draw its first
     uint64_t stream_other = 0;
     // the counts (the report)
-    uint64_t draws[6] = {}, unknown[6] = {}, programs_run[6] = {}, setups = 0, unknown_program = 0, draw_starts = 0;
+    uint64_t draws[kPrograms] = {}, unknown[kPrograms] = {}, programs_run[kPrograms] = {}, setups = 0, unknown_program = 0, draw_starts = 0;
+    uint64_t moby_left = 0;         // (the mobys' draw starts in the replica's pieces: run here for the state, drawn by the replica)
+    uint64_t moby_other_class = 0;  // (a moby draw's packet found in another class than its moby's)
+    uint64_t moby_clip = 0, moby_lacking = 0, moby_tpl_bad = 0;  // (the moby draw starts left to their program: why)
     uint64_t tex_unknown = 0;
     double ms = 0;
     bool ok = false;
@@ -173,6 +207,8 @@ struct SceneFrame {
 // orig: (none) the world drawn by this renderer: RAC3_RENDERER=mrp1 (the debug menu's Rendering tab switches it); batch: the
 // batch MRP's (src/mrp/*_mrp.cpp, docs/mrp.md), the default
 extern std::atomic<int> g_world_renderer;  // 0 the batch MRP, 1 this renderer
+// orig: (none) (M5) the mobys drawn by this renderer too when it draws the world (RAC3_MRPM=0: the batch MRP's, as M4)
+extern std::atomic<int> g_moby_renderer;
 // orig: (none) installed (the host, after the frame hooks): the pass notes, the VIF1 stream observer. False: no assets.
 bool scene_install();
 bool scene_installed();
@@ -195,6 +231,19 @@ std::shared_ptr<WorldFrame> scene_take();
 void scene_sync();
 // orig: (none) the summary to stderr (the host, at exit)
 void scene_report();
+// orig: (none) the level's assets (the world's, the mobys', their textures' files) read on a thread of their own as soon as the
+// level is known (the game's thread, each frame: the LEVEL header's level 0x1685e8), not at its first frame drawn
+void scene_preload_level();
+// the textures read ahead (the world renderer takes them at its level's first frame: null, not read yet / another level): per table
+// (0..2 the world's tfrag / tie / shrub, mrpm::kTableMoby the level's mobys', kTableArmor + k armor file k's) its textures
+struct PreloadedTextures {
+    int level = -1;
+    std::vector<std::vector<formats::Texture>> tables;
+    double ms = 0;
+};
+std::shared_ptr<PreloadedTextures> scene_preloaded_textures(int level);
+// orig: (none) (mrp_world_renderer.cpp) the level's texture files read
+std::shared_ptr<PreloadedTextures> read_level_textures(int level);
 
 // the level's world asset with its index and templates (loaded at its first use, any thread); the directory (RAC3_MRPW_DIR)
 struct WorldAssets;

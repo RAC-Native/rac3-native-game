@@ -50,7 +50,7 @@ vertex layout. Each exported asset is checked against the batch MRP's templates 
 - **M2** hand ports checked against their originals in place: `render_frame`, the moby pass group, `moby_draw_loop`.
 - **M3** the assets: the container and core, textures, shrub and tfrag, ties, mobys.
 - **M4** the world on rac1's renderer (`mrp_world_scene`, `mrp_world_renderer`, `mrp_tfrag_gpu`), lighting stripped.
-- **M5** the mobys (`mrp_scene`, `mrp_moby_renderer`).
+- **M5** the mobys (`mrp_scene`, `mrp_moby_renderer`): done.
 - **M6** effects, set 8, the sky; the shared depth; the replica's skips.
 - **M7** drop shadows, the EE work skip, then LOD, widescreen, the lighting.
 
@@ -189,6 +189,27 @@ scene's draws against the real passes' starts and kicks (`RAC3_MRPW_SCENE_CHECK`
 the reference run 1.65 million draw starts, 352 million qwords, 0 differ; the tour 6.06 million starts, 1.26 billion qwords, 13
 tfrag B starts differ by an XYZF2's ADC bit (25 qwords: the clip flags tfrag A's drawn starts leave, the batch MRP's own
 residual, mrp.md). The pictures against the batch MRP: rendering.md "The pictures".
+
+**M5 (done, with `RAC3_RENDERER=mrp1`; `RAC3_MRPM=0` the batch MRP's mobys as M4; the default stays the batch MRP).** rac1's
+`mrp_scene` and `mrp_moby_renderer` ported to `src/render/` (no regeneration: nothing in `src/game/` or a glued header changed),
+adapted to RAC3 as M4's world ([rendering.md](rendering.md) "rac1's moby renderer in RAC3" has how): the scene from M2's hand
+ports' observers (`g_moby_draw_observer`: the moby, its class at +0xaa, its chain parts, its record; the pose observer at 0x3f6ff0
+matching each pose to its moby); the moby passes' ranges (0x438120, 0x4009b8) captured from the VIF1 stream, the draw loops'
+(0x43ea78) run dry in the replica (the double buffer still turned at each skipped start), a mark per stretch; the range walked on a
+VU1 of its own beside the world's; each plain draw start (0x00e / 0x00c) found in the setup's moby assets (the classes, the armors,
+the fourth header's) and checked word for word against what the program reads, drawn from the asset's kick program with the
+skinning's positions and colours as the chain holds them; the clipping starts and the packets the assets lack run on the program
+(the real path, their kicks drawn as the replica draws them). Textures: the asset's by the class's remap (or the armor's file),
+the GS replica's picture of the TEX0 at its UNPACK where the asset names none. Stripped for now (M7): rac1's GPU skinning from the
+poses and its lighting in the vertex shader (the skinning stays the EE's), the modern lighting, the LOD slider, the shadows' casters,
+projection 0, Vulkan. M4's asset and texture files are read at the level's load now (`rac3-preload`), not at its first frame.
+
+The proofs (details in rendering.md): the scene's moby draws against the real moby program's starts and kicks
+(`RAC3_MRPW_SCENE_CHECK`): the reference run 471,479 starts to frame 4000, the tour 2,998,721 to frame 20,000, 0 differ (the tour's
+one frame with another count is the level change); the replica's fallback 470,547 starts, 0 differ; batch mode's picture the same as
+before (0 pixels), M4's mode's too. The pictures against the batch MRP: the mobys alone differ by 0..1,029 pixels at the reference and
+tour frames compared (one by 7,861 at tour 10,500, by up to 4), from the textures' streamed levels as the world's (rendering.md). The
+timings: the frame the same as the batch MRP's, the sink's thread a third of its work.
 
 Risks: each change to `hooks.txt` or a glued header rebuilds the 43 MB level unit (batch them); the low pairs of the map
 on central functions; RAC3's rewritten parts (ties, drop shadows, the GUI HUD); the depth the lens flare and the pause

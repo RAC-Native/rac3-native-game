@@ -8,6 +8,7 @@
 #include <mrp/frame_hooks.h>
 #include <mrp/mrp_batch.h>
 #include <mrp/world_assets.h>
+#include <render/mrp_moby_renderer.h>
 #include <render/mrp_tfrag_gpu.h>
 #include <render/mrp_world_scene.h>
 #include <runtime/gs/gs_draw.h>
@@ -32,6 +33,7 @@
 #include <cstring>
 #include <map>
 #include <set>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -58,21 +60,56 @@ struct TexRef {
 struct Level {
     int id = -1;
     bool loaded = false;
-    std::vector<formats::Texture> tex[3];  // tfrag, tie, shrub
-    std::vector<TexRef> ref[3];
+    // per table: 0..2 tfrag, tie, shrub; mrpm::kTableMoby the level's mobys; mrpm::kTableArmor + k armor file k's
+    std::vector<std::vector<formats::Texture>> tex;
+    std::vector<std::vector<TexRef>> ref;
     std::vector<Bucket> buckets;
+    double ms_read = 0, ms_upload = 0;
+    bool preloaded = false;
 };
 Level g_level;
 
-// orig: (none) the level's tfrag / tie / shrub textures (textures_<kind>.mrpt) to RGBA (palette[CSM1 index], the GS's 0..0x80 alpha
-// kept) in one texture array per size, every mip (rac1's load_textures)
-void load_textures(Level& L) {
+}  // namespace
+
+// orig: (none) the texture tables' files of a level: the world's (textures_<kind>.mrpt) and the mobys' (mrp_moby_renderer.h)
+std::vector<std::pair<int, std::string>> level_texture_files(int level) {
     static const char* names[3] = {"tfrag", "tie", "shrub"};
-    std::map<std::pair<uint32_t, uint32_t>, int> by_size;
-    for (int k = 0; k < 3; ++k) {
-        const std::string path = world_asset_dir() + "/" + level_dir_name(L.id) + "/textures_" + names[k] + ".mrpt";
+    std::vector<std::pair<int, std::string>> out;
+    for (int k = 0; k < 3; ++k) out.emplace_back(k, world_asset_dir() + "/" + level_dir_name(level) + "/textures_" + names[k] + ".mrpt");
+    if (const mrpm::MobyAssets* MA = mrpm::moby_assets_for(level))
+        for (const auto& t : MA->textures) out.push_back(t);
+    return out;
+}
+// orig: (none) the files read (the level's load, on the preload's thread; or at its first frame drawn)
+std::shared_ptr<PreloadedTextures> read_level_textures(int level) {
+    const auto t0 = std::chrono::steady_clock::now();
+    auto pt = std::make_shared<PreloadedTextures>();
+    pt->level = level;
+    for (const auto& [table, path] : level_texture_files(level)) {
+        if (pt->tables.size() <= static_cast<size_t>(table)) pt->tables.resize(static_cast<size_t>(table) + 1);
         std::string err;
-        if (!formats::read_textures(path, L.tex[k], err)) std::fprintf(stderr, "[mrpw] no %s textures %s (%s)\n", names[k], path.c_str(), err.c_str());
+        if (!formats::read_textures(path, pt->tables[static_cast<size_t>(table)], err))
+            std::fprintf(stderr, "[mrpw] no textures %s (table %d: %s)\n", path.c_str(), table, err.c_str());
+    }
+    pt->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return pt;
+}
+
+namespace {
+
+// orig: (none) the level's textures (the world's, the mobys': read ahead by the level's load, else now) to RGBA (palette[CSM1 index],
+// the GS's 0..0x80 alpha kept) in one texture array per size, every mip (rac1's load_textures)
+void load_textures(Level& L) {
+    std::map<std::pair<uint32_t, uint32_t>, int> by_size;
+    std::shared_ptr<PreloadedTextures> pt = scene_preloaded_textures(L.id);
+    L.preloaded = pt != nullptr;
+    if (!pt) pt = read_level_textures(L.id);
+    L.ms_read = pt->ms;
+    const auto t0 = std::chrono::steady_clock::now();
+    L.tex = std::move(pt->tables);
+    if (L.tex.size() < 3) L.tex.resize(3);
+    L.ref.assign(L.tex.size(), {});
+    for (size_t k = 0; k < L.tex.size(); ++k) {
         L.ref[k].assign(L.tex[k].size(), TexRef{});
         for (size_t i = 0; i < L.tex[k].size(); ++i) {
             const formats::Texture& t = L.tex[k][i];
@@ -88,7 +125,7 @@ void load_textures(Level& L) {
             L.ref[k][i].bucket = it->second;
             L.ref[k][i].layer = static_cast<uint32_t>(b.textures.size());
             L.ref[k][i].mips = static_cast<uint32_t>(std::min<size_t>(t.mips.size(), 4));
-            b.textures.push_back({k, static_cast<int>(i)});
+            b.textures.push_back({static_cast<int>(k), static_cast<int>(i)});
             b.levels = std::max<uint32_t>(b.levels, L.ref[k][i].mips);
         }
     }
@@ -121,6 +158,9 @@ void load_textures(Level& L) {
         }
     }
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    L.ms_upload = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::fprintf(stderr, "[mrpw] level %d's textures: %zu tables, %zu arrays; read in %.0f ms (%s), made and uploaded in %.0f ms\n", L.id, L.tex.size(), L.buckets.size(),
+                 L.ms_read, L.preloaded ? "ahead, at the level's load" : "now", L.ms_upload);
 }
 
 void free_level(Level& L) {
@@ -398,7 +438,7 @@ void main() {
 }
 )";
 
-enum Prog { kProgStream = 0, kProgTfrag = 1, kProgShrub = 2, kProgTie = 3, kProgs = 4 };
+enum Prog { kProgStream = 0, kProgTfrag = 1, kProgShrub = 2, kProgTie = 3, kProgMoby = 4, kProgs = 5 };
 struct Locs {
     GLint off, launder, byte, depth_mode, depth_ab, fb, rt, scale_x, flat;
     GLint layer, white, fge, fog_col, tme, tfx, tcc, ate, atst, aref, afail, pass, mip_n, mip_lcm, mip_mxl, mip_k, mip_l;
@@ -437,7 +477,7 @@ bool init_gl() {
     p_mdai = reinterpret_cast<PfnMultiDrawArraysIndirect>(glfwGetProcAddress("glMultiDrawArraysIndirect"));
     p_mdei = reinterpret_cast<PfnMultiDrawElementsIndirect>(glfwGetProcAddress("glMultiDrawElementsIndirect"));
     if (p_mdai == nullptr || p_mdei == nullptr) return false;
-    const char* mains[kProgs] = {kVsStream, kVsTfrag, kVsShrub, kVsTie};
+    const char* mains[kProgs] = {kVsStream, kVsTfrag, kVsShrub, kVsTie, mrpm::kMobyVsMain};
     const GLuint fs = compile(GL_FRAGMENT_SHADER, kFs);
     for (int i = 0; i < kProgs; ++i) {
         const std::string vs = std::string(kVsHead) + mrp::kVuGlsl + kVsEmit + mains[i];
@@ -491,6 +531,7 @@ bool init_gl() {
 
 struct Stats {
     uint64_t frames = 0, marks = 0, marks_missed = 0, batches = 0, segs = 0, triangles = 0, tex_missing = 0, splits = 0, draw_calls = 0;
+    uint64_t gs_tex_batches = 0, gs_tex_mipmapped = 0, gs_tex_uploads = 0, moby_marks = 0;
     uint64_t tv_frames = 0, tv_verts = 0, tv_vbad = 0, tv_tris = 0, tv_tbad = 0;
     double ms_prep = 0, ms_draw = 0;
     int notes = 0;
@@ -634,6 +675,18 @@ bool prepare(WorldFrame& wf) {
             switch (r.kind) {
             case RunKind::Stream: a[0] = r.b; a[2] = r.a; break;
             case RunKind::Tfrag: e[0] = 3 * r.c; e[2] = g_tf.draws[r.a].ibase + 3 * r.b; break;
+            case RunKind::Moby: {
+                const GpuDraw& g = S.gdraws[r.a];
+                const GpuTpl& t = *g.tpl;
+                const GpuTpl::Run& tr = t.runs[r.b];
+                a[0] = tr.n;
+                a[2] = tr.first;
+                d[0] = t.kv;
+                d[2] = t.uv;
+                d[3] = g.rec;
+                d[4] = tr.first;
+                break;
+            }
             case RunKind::Shrub:
             case RunKind::Tie: {
                 const GpuDraw& g = S.gdraws[r.a];
@@ -708,6 +761,44 @@ gs::DrawState state_of(const uint64_t* r) {
     return s;
 }
 
+// ---- (M5) the moby textures the assets do not name: the pictures the dry moby pieces' prims had in the GS replica's memory
+// (gs_emu.h WorldMark::textures), the frame's so far; GL textures of them kept while they are used
+std::vector<std::pair<uint64_t, std::shared_ptr<const gs::TexImage>>> g_frame_gs_tex;
+struct GsTexGl {
+    GLuint tex = 0;
+    uint64_t used = 0;
+};
+std::unordered_map<uint64_t, GsTexGl> g_gs_tex_gl;  // by the picture's id
+const gs::TexImage* gs_texture(uint64_t tex0) {
+    for (size_t i = g_frame_gs_tex.size(); i-- > 0;)
+        if (g_frame_gs_tex[i].first == tex0 && g_frame_gs_tex[i].second) return g_frame_gs_tex[i].second.get();
+    for (size_t i = g_frame_gs_tex.size(); i-- > 0;)  // (the texture's registers, not TCC / TFX / the CLUT's)
+        if ((g_frame_gs_tex[i].first & 0x3fffffffffull) == (tex0 & 0x3fffffffffull) && g_frame_gs_tex[i].second) return g_frame_gs_tex[i].second.get();
+    return nullptr;
+}
+GLuint gs_texture_gl(const gs::TexImage& img) {
+    GsTexGl& e = g_gs_tex_gl[img.id];
+    e.used = g_st.frames;
+    if (e.tex != 0) return e.tex;
+    glGenTextures(1, &e.tex);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, e.tex);
+    glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, img.w, img.h, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.px.data());
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 0);
+    ++g_st.gs_tex_uploads;
+    return e.tex;
+}
+void gs_texture_frame() {  // (a frame's start: the old GL textures dropped)
+    g_frame_gs_tex.clear();
+    for (auto it = g_gs_tex_gl.begin(); it != g_gs_tex_gl.end();)
+        if (it->second.used + 120 < g_st.frames) {
+            glDeleteTextures(1, &it->second.tex);
+            it = g_gs_tex_gl.erase(it);
+        } else {
+            ++it;
+        }
+}
+
 // orig: (none) a batch: the runs of one GS state, drawn as the replica draws a run of its triangles (gs_draw.cpp issue: the AFAIL
 // split's Z pass for all of them, then the colour)
 void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uint32_t>& runs, const SceneFrame& S) {
@@ -723,9 +814,20 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     int mip_n = 0;
     if (tme) {
         const TexRef* r = nullptr;
-        if (k.tex >= 0 && k.table < 3 && static_cast<size_t>(k.tex) < g_level.ref[k.table].size() && g_level.ref[k.table][static_cast<size_t>(k.tex)].bucket >= 0)
+        if (k.tex >= 0 && k.table < g_level.ref.size() && static_cast<size_t>(k.tex) < g_level.ref[k.table].size() && g_level.ref[k.table][static_cast<size_t>(k.tex)].bucket >= 0)
             r = &g_level.ref[k.table][static_cast<size_t>(k.tex)];
-        if (r == nullptr) {
+        const gs::TexImage* gimg = r == nullptr && k.tex == mrpm::kSpecialTexture ? gs_texture(st.tex0) : nullptr;
+        if (gimg != nullptr) {  // (a moby texture the assets do not name: its picture from the GS replica's memory, level 0)
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, gs_texture_gl(*gimg));
+            const uint32_t s = (fld(st.tex1, 5, 1) != 0 ? 1u : 0u) | (fld(st.tex1, 6, 3) >= 4 ? 2u : 0u) | (fld(st.clamp, 0, 2) == 0 ? 4u : 0u) | (fld(st.clamp, 2, 2) == 0 ? 8u : 0u);
+            glBindSampler(0, g_samplers[s]);
+            layer = 0;
+            mip_n = 0;
+            ++g_st.gs_tex_batches;
+            const uint32_t mxl = std::min(fld(st.tex1, 2, 3), 3u);
+            if (mxl != 0 && fld(st.prim, 8, 1) == 0 && fld(st.tex1, 6, 3) >= 2) ++g_st.gs_tex_mipmapped;
+        } else if (r == nullptr) {
             white = 1;
             ++g_st.tex_missing;
             static int shown = std::getenv("RAC3_MRPW_DEBUG") != nullptr ? 0 : 100;
@@ -791,7 +893,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             const uint32_t first = runs[i], last = runs[j - 1];
             const GLsizei n = static_cast<GLsizei>(last - first + 1);
             g_st.segs += static_cast<uint64_t>(j - i);
-            const int pi = kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kProgTie;
+            const int pi = kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby;
             use(pi, pass);
             if (kind == RunKind::Tfrag) {
                 glBindVertexArray(g_tfrag_vao);
@@ -833,7 +935,10 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
 
 }  // namespace
 
-void mrp_world_set_frame(std::shared_ptr<WorldFrame> wf) { g_wf = std::move(wf); }
+void mrp_world_set_frame(std::shared_ptr<WorldFrame> wf) {
+    g_wf = std::move(wf);
+    gs_texture_frame();
+}
 
 void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
     ++g_st.marks;
@@ -843,6 +948,10 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         return;
     }
     WorldFrame& wf = *g_wf;
+    if (!wm->textures.empty()) {
+        g_frame_gs_tex.insert(g_frame_gs_tex.end(), wm->textures.begin(), wm->textures.end());
+        ++g_st.moby_marks;
+    }
     if (!prepare(wf)) {
         ++g_st.marks_missed;
         return;
@@ -912,13 +1021,13 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
 
 namespace {
 struct TexCheck {
-    uint64_t prims = 0, tex0s = 0, same = 0, differ = 0, stale = 0, unknown = 0, by_prog[6] = {}, same_tbp0 = 0, differ_tbp0 = 0, lv_checked[3] = {}, lv_same[3] = {}, palette_only = 0;
+    uint64_t prims = 0, tex0s = 0, same = 0, differ = 0, stale = 0, unknown = 0, by_prog[kPrograms] = {}, moby_same = 0, moby_differ = 0, moby_differ_tbp0 = 0, moby_special = 0, moby_lv[3][3] = {}, same_tbp0 = 0, differ_tbp0 = 0, lv_checked[3] = {}, lv_same[3] = {}, palette_only = 0;
     std::map<int, std::map<int, uint64_t>> pairs;  // (outside block 0) the named level texture -> the replica's picture's (-1 none)
     std::map<uint64_t, std::vector<uint32_t>> asset_img;  // (table << 32 | index) -> its level 0 as RGBA
 } g_tc;
 const std::vector<uint32_t>& asset_rgba(int table, int idx) {
     auto& v = g_tc.asset_img[static_cast<uint64_t>(table) << 32 | static_cast<uint32_t>(idx)];
-    if (v.empty() && table >= 0 && table < 3 && idx >= 0 && static_cast<size_t>(idx) < g_level.tex[table].size()) {
+    if (v.empty() && table >= 0 && static_cast<size_t>(table) < g_level.tex.size() && idx >= 0 && static_cast<size_t>(idx) < g_level.tex[table].size()) {
         const formats::Texture& t = g_level.tex[table][static_cast<size_t>(idx)];
         auto csm1 = [](uint32_t i) { return ((i & 0x08) != 0) != ((i & 0x10) != 0) ? i ^ 0x18u : i; };
         if (!t.mips.empty())
@@ -982,11 +1091,46 @@ void mrp_world_texcheck(const std::vector<gs::Primitive>& prims, const std::shar
                 if (t0 == p.st.tex0) m = &tt;
             if (m == nullptr || m->second < 0) {
                 ++g_tc.unknown;
+                if (m != nullptr && m->second == mrpm::kSpecialTexture) ++g_tc.moby_special;
                 continue;
             }
             const std::vector<uint32_t>& a = asset_rgba(m->first, m->second);
             const bool tbp0 = fld(p.st.tex0, 0, 14) == 0;
             const int named = m->first * 1000 + m->second;
+            if (real[i].prog == Program::Moby) {
+                ++(a == p.tex->px ? g_tc.moby_same : g_tc.moby_differ);
+                if (a != p.tex->px && fld(p.st.tex0, 0, 14) == 0) ++g_tc.moby_differ_tbp0;
+                {  // (the levels below: the replica's pictures of MIPTBP1's against the asset's)
+                    const formats::Texture& at = g_level.tex[m->first][static_cast<size_t>(m->second)];
+                    auto csm1 = [](uint32_t c) { return ((c & 0x08) != 0) != ((c & 0x10) != 0) ? c ^ 0x18u : c; };
+                    for (int l = 0; l < p.mip_n && l < 3; ++l) {
+                        if (p.mip_tex[l] == nullptr) continue;
+                        ++g_tc.moby_lv[l][0];
+                        if (static_cast<size_t>(l + 1) >= at.mips.size()) {
+                            ++g_tc.moby_lv[l][2];
+                            continue;
+                        }
+                        std::vector<uint32_t> lv;
+                        for (uint8_t b : at.mips[static_cast<size_t>(l + 1)]) lv.push_back(at.palette[csm1(b)]);
+                        if (lv == p.mip_tex[l]->px) ++g_tc.moby_lv[l][1];
+                    }
+                }
+                static int mshown = 0;
+                if (a != p.tex->px && fld(p.st.tex0, 0, 14) != 0 && mshown++ < 12) {
+                    const formats::Texture& at = g_level.tex[m->first][static_cast<size_t>(m->second)];
+                    size_t nd = 0;
+                    for (size_t q = 0; q < std::min(a.size(), p.tex->px.size()); ++q) nd += a[q] != p.tex->px[q] ? 1 : 0;
+                    bool fn = !at.mips.empty() && at.mips[0].size() == p.tex->px.size();
+                    std::map<uint8_t, uint32_t> col;
+                    for (size_t q = 0; fn && q < p.tex->px.size(); ++q) {
+                        const auto [it2, fresh] = col.insert({at.mips[0][q], p.tex->px[q]});
+                        if (!fresh && it2->second != p.tex->px[q]) fn = false;
+                    }
+                    std::fprintf(stderr, "[mrpw texcheck] moby draw %zu: TEX0 %016llx (TBP %04x, %dx%d), named %d/%d (%ux%u): %zu of %zu texels differ%s; first replica %08x asset %08x\n", i,
+                                 static_cast<unsigned long long>(p.st.tex0), fld(p.st.tex0, 0, 14), p.tex->w, p.tex->h, m->first, m->second, at.width, at.height, nd, a.size(),
+                                 fn ? " (the same texels under another palette)" : "", p.tex->px.empty() ? 0 : p.tex->px[0], a.empty() ? 0 : a[0]);
+                }
+            }
             if (a == p.tex->px) {
                 if (!tbp0) ++g_tc.pairs[named][named];
                 ++g_tc.same;
@@ -996,7 +1140,7 @@ void mrp_world_texcheck(const std::vector<gs::Primitive>& prims, const std::shar
             ++g_tc.differ;
             if (tbp0) ++g_tc.differ_tbp0;
             int other_t = -1, other_i = -1;
-            for (int tb = 0; tb < 3 && other_t < 0; ++tb)
+            for (int tb = 0; static_cast<size_t>(tb) < g_level.tex.size() && other_t < 0; ++tb)
                 for (size_t q = 0; q < g_level.tex[tb].size() && other_t < 0; ++q)
                     if (asset_rgba(tb, static_cast<int>(q)) == p.tex->px) other_t = tb, other_i = static_cast<int>(q);
             if (other_t >= 0) ++g_tc.stale;
@@ -1052,6 +1196,13 @@ void mrp_world_report() {
                      static_cast<unsigned long long>(g_tc.differ), static_cast<unsigned long long>(g_tc.stale), static_cast<unsigned long long>(g_tc.by_prog[0]),
                      static_cast<unsigned long long>(g_tc.by_prog[2]), static_cast<unsigned long long>(g_tc.by_prog[3]), static_cast<unsigned long long>(g_tc.by_prog[4]),
                      static_cast<unsigned long long>(g_tc.unknown));
+        std::fprintf(stderr, "[mrpw texcheck] mobys: %llu (draw, TEX0, picture) the level texture named, %llu not (%llu of them at TBP 0); %llu named the GS's picture (not compared)\n",
+                     static_cast<unsigned long long>(g_tc.moby_same), static_cast<unsigned long long>(g_tc.moby_differ), static_cast<unsigned long long>(g_tc.moby_differ_tbp0),
+                     static_cast<unsigned long long>(g_tc.moby_special));
+        std::fprintf(stderr, "[mrpw texcheck] mobys' levels 1 / 2 / 3 (MIPTBP1's) the asset's: %llu of %llu (%llu past the asset's mips), %llu of %llu (%llu), %llu of %llu (%llu)\n",
+                     static_cast<unsigned long long>(g_tc.moby_lv[0][1]), static_cast<unsigned long long>(g_tc.moby_lv[0][0]), static_cast<unsigned long long>(g_tc.moby_lv[0][2]),
+                     static_cast<unsigned long long>(g_tc.moby_lv[1][1]), static_cast<unsigned long long>(g_tc.moby_lv[1][0]), static_cast<unsigned long long>(g_tc.moby_lv[1][2]),
+                     static_cast<unsigned long long>(g_tc.moby_lv[2][1]), static_cast<unsigned long long>(g_tc.moby_lv[2][0]), static_cast<unsigned long long>(g_tc.moby_lv[2][2]));
         for (const auto& [named, act] : g_tc.pairs) {
             uint64_t tot = 0, own = 0;
             for (const auto& [x, n] : act) tot += n, own += x == named ? n : 0;
@@ -1075,6 +1226,10 @@ void mrp_world_report() {
                  static_cast<unsigned long long>(g_st.frames), static_cast<unsigned long long>(g_st.marks), static_cast<unsigned long long>(g_st.marks_missed),
                  static_cast<double>(g_st.batches) / n, static_cast<double>(g_st.segs) / n, static_cast<double>(g_st.draw_calls) / n, static_cast<double>(g_st.triangles) / n,
                  static_cast<unsigned long long>(g_st.tex_missing), static_cast<unsigned long long>(g_st.splits), g_st.ms_prep / n, g_st.ms_draw / n);
+    std::fprintf(stderr, "[mrpw] the mobys' textures the assets do not name: %llu batches drawn with the GS replica's picture (%llu of them mipmapped: level 0 "
+                         "drawn), %llu pictures uploaded; %llu places with such pictures\n",
+                 static_cast<unsigned long long>(g_st.gs_tex_batches), static_cast<unsigned long long>(g_st.gs_tex_mipmapped),
+                 static_cast<unsigned long long>(g_st.gs_tex_uploads), static_cast<unsigned long long>(g_st.moby_marks));
     if (g_st.tv_frames != 0)
         std::fprintf(stderr, "[mrpw tfrag verify] %llu frames: %llu vertices, %llu differ; %llu triangles, %llu differ\n", static_cast<unsigned long long>(g_st.tv_frames),
                      static_cast<unsigned long long>(g_st.tv_verts), static_cast<unsigned long long>(g_st.tv_vbad), static_cast<unsigned long long>(g_st.tv_tris),

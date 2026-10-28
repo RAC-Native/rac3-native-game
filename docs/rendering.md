@@ -10,9 +10,10 @@ generated) and decides what is drawn. Two renderers draw the 3D from those decis
 - **the batch MRP** ([mrp.md](mrp.md), `src/mrp/`, the default): the GS replica walks the frame's chain as the PS2's VIF1 /
   VU1 / GS would, and at each draw start of a VU1 program it knows (tfrag A, shrub A, tie A, the mobys' plain draws) it puts a
   GPU batch where the kicks' primitives would have gone. Pixel for pixel the picture of the ported VU1 programs.
-- **rac1's renderer** (`src/render/`, `RAC3_RENDERER=mrp1` or the debug menu's Rendering tab; M4: the world): tfrag, tie and shrub
-  drawn from the setup's assets (`assets/generated/mrp/world/level<N>/`) with a scene decoded from the world passes' chain on a
-  private VU1. The mobys, the particles, the effects, the sky and the 2D stay the batch MRP's and the replica's (M5, M6).
+- **rac1's renderer** (`src/render/`, `RAC3_RENDERER=mrp1` or the debug menu's Rendering tab; M4: the world, M5: the mobys): tfrag,
+  tie, shrub and the mobys drawn from the setup's assets (`assets/generated/mrp/world/level<N>/`, `assets/generated/mrp/moby/`) with
+  a scene decoded from the world passes' and the moby draw loops' chain on private VU1s. The particles, the effects, the sky and the
+  2D stay the replica's (M6).
 
 ## How the PS2 drew a frame
 
@@ -27,13 +28,15 @@ its kick happen in two different passes of the game's loop.
 
 ## The threads
 
-Three threads (status.md, `src/host/frame_pipe.h`, `gs_display.h`), and with rac1's renderer a fourth:
+Three threads (status.md, `src/host/frame_pipe.h`, `gs_display.h`), and with rac1's renderer a fourth and a fifth:
 
 - **the game's thread** runs the game's code; its DMA kicks are walked there (`runtime/kernel/ee_hw.cpp`, the DMAC's tags) and
   their streams handed to the sink;
 - **the DMA sink's thread** runs VIF1 / VU1 / the GS replica / the batch MRP on those streams, in their order;
 - **the GL's thread** draws the frame taken at the update's end (pipelined: frame N drawn while N + 1 updates);
-- **the scene's worker** (`rac3-wscene`, rac1's scene worker) builds the world's scene of a frame while the others go on.
+- **the scene's worker** (`rac3-wscene`, rac1's scene worker) builds the world's scene of a frame while the others go on;
+- **the mobys' walk** (`rac3-mscene`, M5) builds the mobys' part of it at the same time, on a VU1 of its own (and, once a level,
+  `rac3-preload` reads the level's assets and textures ahead, at its load).
 
 ## rac1's world renderer in RAC3 (M4)
 
@@ -192,14 +195,127 @@ run's busier gameplay 5..6), rac1's walk on the bytes the DMA read: the VIF unpa
 
 First sight: nothing is traced at run time (the batch MRP traces a tie or shrub template, or decodes a texture from GS memory,
 the first time one is drawn); the level's asset and textures are read once, at its first world frame (the asset 60..200 ms on
-the scene's worker, the textures on the GL's thread): to move into the level's load (M5).
+the scene's worker, the textures on the GL's thread): read at the level's load since M5 (`rac3-preload`; the textures' GL arrays
+still made at the first frame, 11 ms).
+
+## rac1's moby renderer in RAC3 (M5)
+
+rac1's `mrp_scene` and `mrp_moby_renderer` ported to `src/render/` (`mrp_scene.{h,cpp}`, `mrp_moby_renderer.{h,cpp}`), drawn the way
+M4 draws the world: captured from the VIF1 stream at the packet's kick, run dry in the replica, walked on a private VU1, drawn at
+marks in the replica's order with its GL state. On with the world (`RAC3_RENDERER=mrp1`; `RAC3_MRPM=0` or the Rendering tab's
+checkbox leave the mobys to the batch MRP, as M4).
+
+- **The scene** (`mrp_scene`, rac1's observers on M2's hand ports): `g_moby_draw_observer` (the draw loop 0x43ea78, at each moby's
+  skinning record) gives the moby, its class (+0xaa), flags, its chain parts [begin, end) in the frame packet, the record (the
+  scratchpad's copy: parts, light rows), the detail and the deferred pass; the frame hooks' pose observer (0x3f6ff0) matches each
+  pose to its moby by the ring's place. Kept with the draw frame's pass notes, it travels with the capture of that packet.
+- **The capture** (`mrp_world_scene.cpp` `scene_vif1_stream`): the frame hooks now note the moby passes (0x438120, 0x4009b8) and
+  the draw loop (0x43ea78) too. The pieces of a moby pass's range are captured whole (its program's MPG, its constants, the textures'
+  upload jump); those inside a draw loop's range are dry (each piece knows the scene's moby whose chain it is), a mark (a type-10
+  `WorldMark`) at each stretch of dry pieces. In those spans the replica still turns the VIF's double buffer at each skipped program
+  start (`DrySpan::dbuf`: TOPS / TOP / ITOP as a start does), and it reads the pictures of the TEX0s the V4-32 UNPACKs carry (the
+  texture prims' A+D) from its GS memory there (`WorldMark::textures`).
+- **The walk** (`rac3-mscene`, beside the world's): the moby range on a VU1 of its own (the moby program reads nothing the world's
+  ranges leave: the scene check below finds the same 0 differences walked apart as walked after them, `RAC3_MRPM_PARALLEL=0`). The
+  set-up starts (0x000) run on the ported program. At a plain draw start (0x00e at XTOP, 0x00c at 0x164) the packet the buffer
+  holds is found in the assets (`mrp_moby_renderer.cpp` `moby_find_packet`: first where the header's UNPACK read it last, else in
+  the scene's moby's class, else in any class) and checked word for word against what the program reads (the words the setup's
+  trace recorded, but the texture prims' A+D data, which the load and the frame rewrite); its template is the asset's kick program
+  (`make_moby_tpl`: the batch MRP's plan of the runs, each A+D qword placed in the prims, its register lanes as kicked: the program
+  writes a prim's first register itself); its record the constants (rows, offset, numerator, fog's floor, the Q found) and the
+  slots' positions and colours as the skinning left them in the chain. What it leaves is the batch MRP's `skip_state` (vi13 and
+  0x3d0.x, the header's first index, vf27 per kick, Q). The clipping starts (0x00a / 0x008) and any packet the assets lack run on
+  the program, their kicks GS streams (M4's), their textures named by the packet's prims.
+- **The textures**: the level's moby textures (`moby/level<N>/textures.mrpt`, table 3) through the class's remap, an armor's own
+  (`moby/armor/<k>.mrpt`, tables 4..) by the prim's local index; a prim the assets do not name (its stored TEX0 -1 / -2 / -3, a remap
+  of 0xff, the 12 textures with no data, the TOC's fourth header's classes) takes the replica's picture of its TEX0 read at its
+  UNPACK (level 0; a GL texture per picture, kept while used).
+- **The drawing** (`mrp_world_renderer.cpp`, the world's): a run kind more (`RunKind::Moby`), its vertex shader the batch MRP's
+  moby model on the world renderer's descriptors (`mrp_moby_renderer.cpp` `kMobyVsMain`), the replica's vertex and fragment.
+
+**The fallback.** A moby whose class the assets lack (on level 1, class 71: no packet table, its mesh elsewhere; class 3412 and
+6306, whose packets are the fourth header's and class 7938's, are found there) is drawn by its real program: its starts run on the
+walker's VU1, their kicks drawn as the replica draws them (GS streams, the GS memory's pictures). `RAC3_MRPM_FALLBACK=replica`
+leaves instead the whole frame's moby ranges to the replica when a moby's class is not in the assets (rather than one moby's
+draws: the moby program's starts leave state the next start reads - the Q, vi13, the output buffers - which the replica would not
+have for a moby after a dry one), and so does a frame whose assets are not loaded yet.
+
+Left out (rac1 has them; M7): rac1's GPU skinning from the poses and its "original lighting" in the vertex shader (the skinning
+stays the EE's, the game's routine or the batch MRP's CPU reference in its place; the poses are observed and matched, not used), the
+modern lighting, the LOD slider, the shadows' casters, the emissive surfaces, projection 0, Vulkan.
+
+### The proofs (M5)
+
+- **The scene against the real moby program** (`RAC3_MRPW_SCENE_CHECK=1`, the check M4's world has, now over the moby ranges too:
+  the replica runs every program, `RAC3_MRP_MOBY=0`; each moby draw start in the would-be dry spans recorded with its kicks; the
+  scene's: the CPU's kicks of the asset's template (`moby_trace.h` `kick_vertex`, the draw's A+D values), the walker's own for the
+  program runs; compared as the GS reads them, a GIF tag's REGS words past NREG left out - the moby program's A+D tag carries in its
+  high half what its buffer held, other programs' leftovers, which the walker's VU1 does not have):
+
+  | Run | Frames | Moby draw starts (from the assets / run) | Differ | The world's |
+  |---|---|---|---|---|
+  | the reference run, to 4000 | 1460 | 471,479 (454,589 / 16,890 the clipping's) | 0 | 0 of 1.64 million |
+  | the tour, to 20,000 | 13,252 | 2,998,721 (2,409,600 / 284,574 the clipping's, 304,547 the packets the assets lack) | 0 | 373 tfrag B starts (517 qwords: M4's ADC bit) |
+
+  One frame of the tour has another count of starts: 13,252, the level change (the capture reads level 2 at the kick, its scene is
+  not built; the replica's 7 moby starts there have no scene's). The moby range walked after the world's on one VU1
+  (`RAC3_MRPM_PARALLEL=0`) or on its own: the same 0 on the reference run.
+- **The replica's fallback** (`RAC3_MRPM_FALLBACK=replica RAC3_MRPM_FALLBACK_CHECK=1`: the frames whose moby ranges are left to the
+  replica, their starts against the walker's runs of them, which has the whole stream): the reference run to 4000, 1438 of 1460
+  frames left to it (classes 71 and 3412), 470,547 starts, 0 differ.
+- **The textures** (`RAC3_MRPW_TEXCHECK=1` with the scene check, now for the mobys): the reference run to 4000, 100,737 (draw, TEX0,
+  picture) the named level texture is the replica's picture; 309,371 not, all of them at TBP 0 (level 0 not resident, never
+  sampled: M4's world's case); 96,593 named the GS's picture. Their level 1 (MIPTBP1, the level the game streams) the asset's in
+  66,304 of 208,284 pairs to 3600, level 2 in 205,128: the streaming slots' question of M4.
+- Batch mode unchanged: the default run's picture at 3500 is M4's final one, 0 pixels; `RAC3_MRPM=0` (the world alone) M4's mrp1
+  picture, 0 pixels.
+
+### The pictures (M5)
+
+Against the batch MRP (`RAC3_GS_FOG=1`) and against M4's mode (`RAC3_RENDERER=mrp1 RAC3_MRPM=0`: the world the same, the mobys the
+batch MRP's), 960 x 720:
+
+| Frame | vs the batch MRP | vs M4's mode (the mobys alone) | M4's mode vs the batch MRP | What |
+|---|---|---|---|---|
+| reference 3000 | 19,439 (max 152) | 717 (max 2) | 20,101 | the world's textures (M4); a small moby's colours |
+| reference 3500 | 19,488 (152) | 1,029 (34) | 20,473 | a small moby at the right (its level 1, streamed) |
+| reference 4000 | 19,514 (152) | 880 (21) | 20,346 | the same |
+| tour 4500 | 79 (18) | 0 | 79 | a tie's edge (M4) |
+| tour 6000 | 1,039 (42) | 16,852 (23) | 17,891 | M4's "building's texture top right" is a moby's: now the replica's picture |
+| tour 7500 | 0 | 0 | 0 | |
+| tour 9000 | 9 (1) | 0 | 9 | |
+| tour 10500 | 147,922 (198) | 7,861 (4) | 155,783 | the dropship (M4); a Ranger under the smoke, by up to 4 (not identified) |
+| tour 12000 | 64,091 (154) | 284 (2) | 64,375 | the rocks, the domes' lamps (M4) |
+
+Pictures (scratch, not versioned): `scratch/fix/m5t_{mrp1,batch,m4}/shot_<frame>.ppm`, `scratch/m5r/{a5,b5,m4_}_<frame>.ppm`.
+
+### The timings (M5)
+
+`RAC3_FRAME_PROF=1`, milliseconds a frame (update / the sink's VIF, VU1, replica / display / wall), the machine's load 2.5..5.6:
+
+| Run | Batch MRP | rac1's world (M4's mode) | rac1's world and mobys |
+|---|---|---|---|
+| reference 3000..3720, run 1 | 9.5 / 8.5 / 5.8 / 11.7 | 11.0 / 4.0 / 3.5 / 11.0 | 11.7 / 3.3 / 5.7 / 11.7 |
+| run 2 | 10.2 / 8.7 / 4.3 / 9.3 | 11.3 / 5.3 / 4.8 / 11.7 | 11.0 / 3.3 / 6.7 / 11.3 |
+| run 3 | 9.7 / 9.0 / 5.0 / 11.3 | 10.8 / 7.0 / 4.8 / 9.7 | 11.7 / 3.3 / 5.2 / 9.8 |
+| the tour, to 12,100 | 7.3 / 6.4 / 3.2 / 8.3 | | 8.2 / 2.6 / 4.0 / 8.3 |
+
+The sink's thread does a third of the batch MRP's work (the mobys' ranges dry as well); the drawing about 1 ms more (it waits for
+the scene at its first mark); the frame (wall) the same. The scene: the world's walk 3.8 ms a frame over the tour, the mobys' 3.2 ms
+beside it on `rac3-mscene` (before it was walked apart, after the world's: 9..11 ms, the drawing waiting for it; about a quarter
+of the mobys' walk is the packets' word-for-word check). The level's world and moby assets and texture files are read at the level's load
+(115 ms on `rac3-preload`); the textures' arrays are made at the first frame drawn (11 ms on the GL's thread).
 
 ## Switches
 
 - `RAC3_RENDERER=mrp1|batch` (a player's switch; the debug menu's Rendering tab, `RAC3_DEVMENU_DO=<frame>:renderer:mrp1`):
   the world by rac1's renderer, or by the batch MRP (the default).
 - `RAC3_MRPW_FOG=0|1|2`; `RAC3_MRPW_DIR` the assets' directory; `RAC3_MRPW_TFRAG_GPU=0` the terrain's draws on their program.
-- Testing: `RAC3_MRPW_SCENE_CHECK=1` (the replica runs the world's programs, the batch MRP's world parts off; each draw
+- `RAC3_MRPM=0` the mobys left to the batch MRP (M4's mode; the Rendering tab's checkbox); `RAC3_MRPM_FALLBACK=replica` a frame whose
+  mobys' classes the assets lack left whole to the replica (default: those draws run on their program by the walker);
+  `RAC3_MRPM_PARALLEL=0` the moby range walked after the world's on its VU1; `RAC3_MRPM_DIR` the moby assets' directory.
+- Testing: `RAC3_MRPM_FALLBACK_CHECK=1` (the replica's moby starts in the ranges left to it against the walker's runs of them);
+  `RAC3_MRPW_SCENE_CHECK=1` (the replica runs the world's programs, the batch MRP's world parts off; each draw
   start's kicks against the scene's: the CPU's of the asset draws, the walker's own of the rest, as the GS reads them);
   `RAC3_MRPW_TFRAG_VERIFY=1` (the compute program's vertices and triangles read back against tfrag_kick on the walker's VU1
   memory); `RAC3_MRPW_TEXCHECK=1` with the scene check (each draw's triangles' textures as the replica read them against the

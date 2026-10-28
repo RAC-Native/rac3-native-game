@@ -167,7 +167,8 @@ bool testing_draws_from_update() {
         const char* e = std::getenv(var);
         return e != nullptr && std::atoi(e) >= 2;
     };
-    if (std::getenv("RAC3_GS_DISPLAY") != nullptr || std::getenv("RAC3_WORLD_MRP_CHECK") != nullptr || std::getenv("RAC3_MRPW_SCENE_CHECK") != nullptr || check("RAC3_MRP_MOBY") ||
+    if (std::getenv("RAC3_GS_DISPLAY") != nullptr || std::getenv("RAC3_WORLD_MRP_CHECK") != nullptr || std::getenv("RAC3_MRPW_SCENE_CHECK") != nullptr ||
+        std::getenv("RAC3_MRPM_FALLBACK_CHECK") != nullptr || check("RAC3_MRP_MOBY") ||
         check("RAC3_MRP_TIE") || check("RAC3_MRP_TFRAG") || check("RAC3_MRP_SHRUB") || check("RAC3_MRP_MOBY_SKIN"))
         return true;
     return false;
@@ -361,6 +362,8 @@ int main(int /*argc*/, char** /*argv*/) {
         setenv("RAC3_MRP_TIE", "0", 1);
         setenv("RAC3_MRP_SHRUB", "0", 1);
     }
+    if (std::getenv("RAC3_MRPW_SCENE_CHECK") != nullptr || std::getenv("RAC3_MRPM_FALLBACK_CHECK") != nullptr)
+        setenv("RAC3_MRP_MOBY", "0", 1);  // (the moby program's starts run, their kicks the real ones: the mobys' scene, or the replica's fallback, against them)
     init_memory();
     g_ee_null_is_ram = true;
     vu1_programs_register();  // (the 3D's VU1 programs as C++: src/game/vu/vu_programs.h)

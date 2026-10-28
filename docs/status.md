@@ -87,7 +87,11 @@ the boot ELF's loader, which unpacks the game.
     `RAC3_RENDERER=mrp1` or the debug menu's Rendering tab, the batch MRP the default): tfrag, tie and shrub drawn from the setup's
     assets with the scene a private VU1 decodes from the world passes' chain, inside the GS replica's order; its scene checked
     against the real programs' kicks (6 million draw starts of the tour, 13 tfrag B starts differing by an ADC bit) and its terrain's
-    compute program against the CPU reference (29 million vertices, 0 differing).
+    compute program against the CPU reference (29 million vertices, 0 differing). M5: rac1's moby renderer (`src/render/mrp_scene`,
+    `mrp_moby_renderer`): with `RAC3_RENDERER=mrp1` the mobys too, from the setup's moby assets with the scene M2's hand ports'
+    observers give and a private VU1 decodes from the draw loops' chain (the replica runs it dry); the clipping draws and the packets
+    the assets lack on their program, drawn as the replica draws them; checked against the real moby program's kicks (the tour to
+    frame 20,000: 3.0 million moby draw starts, 0 differing). The level's assets are read at its load, not at its first frame.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the

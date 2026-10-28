@@ -698,8 +698,11 @@ void tab_rendering() {
         ImGui::SameLine();
         ImGui::RadioButton("rac1's world renderer (src/render, RAC3_RENDERER=mrp1)", &r, 1);
         mrpw::g_world_renderer.store(r);
-        ImGui::TextWrapped("rac1's: tfrag, tie and shrub drawn from the setup's assets with the scene its private VU1 decodes from the world passes' "
-                           "chain; the GS replica runs those ranges dry. The batch MRP's drawers below then see none of the world's starts.");
+        bool mobys = mrpw::g_moby_renderer.load() != 0;
+        if (ImGui::Checkbox("The mobys too (RAC3_MRPM; off: the batch MRP's, as M4)", &mobys)) mrpw::g_moby_renderer.store(mobys ? 1 : 0);
+        ImGui::TextWrapped("rac1's: tfrag, tie, shrub and the mobys drawn from the setup's assets with the scene its private VU1 decodes from the "
+                           "chain (the mobys' draw loops' ranges; a moby class the assets lack run on its program there, its textures the GS's); "
+                           "the GS replica runs those ranges dry. The batch MRP's drawers below then see none of those starts.");
     }
     ImGui::SeparatorText("MRP drawers (src/mrp)");
     ImGui::TextWrapped("Each drawer turns its VU1 program's draw starts into GPU batches inside the GS replica's order. Off: the program "
