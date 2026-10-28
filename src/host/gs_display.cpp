@@ -313,7 +313,7 @@ void sink(int channel, const uint8_t* bytes, size_t n) {
 
 // orig: (none) (the world renderer, on the game's thread) the next VIF1 stream's dry spans, in the sink's order
 void gs_display_vif1_dry(const std::vector<gs::Gs::DrySpan>& spans) {
-    static_assert(sizeof(gs::Gs::DrySpan) == 12);
+    static_assert(sizeof(gs::Gs::DrySpan) == 16);
     if (g_async == nullptr) {
         gs::gs_global().set_stream_dry(spans);
         return;

@@ -1097,6 +1097,7 @@ uint32_t Gs::vif_stream(const uint8_t* p, uint32_t n, bool, uint32_t from) {
                     auto wm = std::make_shared<WorldMark>();
                     std::copy(regs_, regs_ + 0x80, wm->regs);
                     wm->pass = ds.mark;
+                    dry_mark_ = ds.dbuf ? wm : nullptr;
                     Primitive pm;
                     pm.type = 10;
                     pm.fx_id = ds.mark;
@@ -1110,7 +1111,25 @@ uint32_t Gs::vif_stream(const uint8_t* p, uint32_t n, bool, uint32_t from) {
                     if (nb != 0 && i + nb > n) return at;  // (its data not all here yet)
                     if (cmd == 0x14 || cmd == 0x15 || cmd == 0x17 || cmd == 0x4a || cmd >= 0x60) {
                         dry_bytes_ += 4 + nb;
+                        if (ds.dbuf && dry_mark_ && (cmd & 0x6f) == 0x6c) {  // (V4-32: the texture prims' A+D among them; their TEX0s' pictures now)
+                            for (uint32_t q = 0; q + 16 <= nb; q += 16) {
+                                uint32_t w[4];
+                                std::memcpy(w, p + i + q, 16);
+                                if (w[3] != 0 || (w[2] != 0x06 && w[2] != 0x07)) continue;
+                                const uint64_t t0 = static_cast<uint64_t>(w[0]) | static_cast<uint64_t>(w[1]) << 32;
+                                bool have = false;
+                                for (const auto& [x, img] : dry_mark_->textures) have = have || x == t0;
+                                if (!have) dry_mark_->textures.emplace_back(t0, texture_at_kick(t0, regs_[0x3b]));
+                            }
+                        }
                         if (cmd == 0x14 || cmd == 0x15) vu.next_pc = imm;  // (MSCNT's place, as vif1_command keeps it)
+                        if (ds.dbuf && (cmd == 0x14 || cmd == 0x15 || cmd == 0x17)) {  // (the double buffer turned, vu1.cpp start_program's)
+                            vu.top = vu.tops;
+                            vu.itop = vu.itops;
+                            vu.dbf = !vu.dbf;
+                            vu.tops = (vu.base + (vu.dbf ? vu.ofst : 0)) & 0x3ff;
+                            vu.st.xtop = vu.top;
+                        }
                     } else {
                         vu1::vif1_command(vu, code, p + i, nullptr);
                     }

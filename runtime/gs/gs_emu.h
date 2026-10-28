@@ -88,6 +88,9 @@ struct HostBatch {
 struct WorldMark : HostBatch {
     uint64_t regs[0x80] = {};
     uint32_t pass = 0;
+    // (a dry span with `dbuf`: the mobys') the pictures of the TEX0s its V4-32 UNPACKs carry (the texture prims' A+D) as the GS's
+    // memory holds them there (texture_at_kick with the TEXA then): the moby renderer's textures the assets do not name
+    std::vector<std::pair<uint64_t, std::shared_ptr<const struct TexImage>>> textures;
 };
 
 struct Primitive {
@@ -151,9 +154,12 @@ public:
     // are a world pass's chain, drawn by the host: their VU1 side is not run (UNPACK, MPG and the program starts skipped; the VIF's
     // registers set; DIRECT / DIRECTHL to the GIF as always: the GS's registers, the uploads, the EE's own GIF primitives). A span
     // with a `mark` puts a type-10 primitive (WorldMark: the registers then, fx_id the mark) where its first code is met.
+    // `dbuf`: its program starts still turn the VIF's double buffer (TOPS / TOP / ITOP, as a start does: the moby ranges, whose
+    // later pieces the replica may run)
     struct DrySpan {
         uint32_t first = 0, end = 0;
         uint32_t mark = 0;
+        bool dbuf = false;
     };
     void set_stream_dry(std::vector<DrySpan> spans) { dry_spans_ = std::move(spans); }
     uint64_t dry_bytes() const { return dry_bytes_; }
@@ -315,6 +321,7 @@ private:
     uint32_t vif_stream(const uint8_t* p, uint32_t bytes, bool tag_codes, uint32_t from = 0);
     int64_t vif1_at_ = -1, vif1_base_ = 0;  // (vif1_code_at; the bytes before the call's own in the stream run)
     std::vector<DrySpan> dry_spans_;     // (set_stream_dry: the next vif1_stream call's)
+    std::shared_ptr<WorldMark> dry_mark_;  // (the last mark of a `dbuf` span: the TEX0s' pictures go to it)
     size_t dry_at_ = 0;
     uint64_t dry_bytes_ = 0;
     std::vector<uint8_t> vif1_pending_;  // (vif1_stream) the stream's bytes not used yet, from a quadword boundary
