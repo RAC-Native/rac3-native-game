@@ -699,6 +699,11 @@ void Gs::vertex_kick(const Vertex& vin, bool draw) {
     default: queue_.clear(); return;
     }
     if (static_cast<int>(queue_.size()) < need) return;
+    if (draw && type != 0 && !no_prims_ && gif_dry_ != nullptr) {  // (host, a `gif` dry span: the host draws it; its texture's picture now)
+        ++dry_gif_kicks_;
+        if (bits(prim, 4, 1) != 0) dry_picture(*gif_dry_, regs_[0x06 + ctx]);
+        draw = false;
+    }
     if (draw && type != 0 && !no_prims_) {
         if (scr_prim_ >= 0) screen_picture();  // (the frame's picture put back before this primitive)
         Primitive p;
@@ -1043,6 +1048,24 @@ void Gs::gif(const uint8_t* p, uint32_t qwc) {
     }
 }
 
+// orig: (none) (host) the VIF code being taken is in a `gif` dry span (set_stream_dry)
+bool Gs::in_gif_span() const {
+    return !dry_spans_.empty() && vif1_at_ >= 0 && dry_at_ < dry_spans_.size() && dry_spans_[dry_at_].gif &&
+           dry_spans_[dry_at_].first <= static_cast<uint32_t>(vif1_at_) && static_cast<uint32_t>(vif1_at_) < dry_spans_[dry_at_].end;
+}
+
+// orig: (none) (host) a `gif` dry span's texture: its picture now, recorded in its mark unless it is the last recorded for that TEX0
+void Gs::dry_picture(WorldMark& m, uint64_t tex0) {
+    std::shared_ptr<const TexImage> img = texture_at_kick(tex0, regs_[0x3b]);
+    for (size_t i = m.textures.size(); i-- > 0;)
+        if (m.textures[i].first == tex0) {
+            if (m.textures[i].second == img || (m.textures[i].second && img && m.textures[i].second->id == img->id)) return;
+            ++dry_tex_changed_;
+            break;
+        }
+    m.textures.emplace_back(tex0, std::move(img));
+}
+
 void Gs::vif1_stream(const uint8_t* p, uint32_t bytes) {
     struct ClearDry {  // (the dry spans last for one call)
         Gs& g;
@@ -1097,7 +1120,7 @@ uint32_t Gs::vif_stream(const uint8_t* p, uint32_t n, bool, uint32_t from) {
                     auto wm = std::make_shared<WorldMark>();
                     std::copy(regs_, regs_ + 0x80, wm->regs);
                     wm->pass = ds.mark;
-                    dry_mark_ = ds.dbuf ? wm : nullptr;
+                    dry_mark_ = ds.dbuf || ds.gif ? wm : nullptr;
                     Primitive pm;
                     pm.type = 10;
                     pm.fx_id = ds.mark;
@@ -1105,7 +1128,7 @@ uint32_t Gs::vif_stream(const uint8_t* p, uint32_t n, bool, uint32_t from) {
                     prims_.push_back(std::move(pm));
                     ds.mark = 0;
                 }
-                if (cmd != 0x50 && cmd != 0x51) {
+                if (cmd != 0x50 && cmd != 0x51 && !ds.gif) {
                     vu1::Vu1& vu = vu1::vu1_global();
                     const uint32_t nb = vu1::vif_data_bytes(vu, code);
                     if (nb != 0 && i + nb > n) return at;  // (its data not all here yet)
@@ -1142,15 +1165,22 @@ uint32_t Gs::vif_stream(const uint8_t* p, uint32_t n, bool, uint32_t from) {
             const uint32_t q = imm == 0 ? 65536 : imm;
             i = (i + 15) & ~15u;
             if (i + q * 16 > n) return at;  // (its data not all here yet)
+            // (host, a `gif` dry span's: its primitives the host's, set_stream_dry)
+            if (in_gif_span() && dry_mark_) gif_dry_ = dry_mark_.get();
             gif(p + i, q);
+            gif_dry_ = nullptr;
             i += q * 16;
         } else {  // the VU1 side (cycle, masks, UNPACK, MPG, double buffer, program starts)
             vu1::Vu1& vu = vu1::vu1_global();
             const uint32_t nb = vu1::vif_data_bytes(vu, code);
             if (nb != 0 && i + nb > n) return at;  // (its data not all here yet)
-            vu1::vif1_command(vu, code, p + i, [this](const uint8_t* d, uint32_t q) {
+            // (host, a `gif` dry span's program: run, its kicks' primitives the host's, their pictures recorded)
+            WorldMark* const kick_dry = in_gif_span() ? dry_mark_.get() : nullptr;
+            vu1::vif1_command(vu, code, p + i, [this, kick_dry](const uint8_t* d, uint32_t q) {
                 vu_kick_ = true;
+                gif_dry_ = kick_dry;
                 gif(d, q);
+                gif_dry_ = nullptr;
                 vu_kick_ = false;
             });
             i += nb;

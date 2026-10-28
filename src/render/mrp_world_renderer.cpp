@@ -608,7 +608,7 @@ namespace {
 bool prepare(WorldFrame& wf) {
     if (g_prepared == wf.scene.serial && wf.scene.serial != 0) return wf.scene.ok;
     const auto t0 = std::chrono::steady_clock::now();
-    wf.wait();
+    wf.ready();
     g_prepared = wf.scene.serial;
     SceneFrame& S = wf.scene;
     if (!S.ok || !init_gl()) return false;
@@ -1041,7 +1041,7 @@ const std::vector<uint32_t>& asset_rgba(int table, int idx) {
 // texture as the replica read it from its GS memory at the kick against the level texture the scene names for its TEX0
 void mrp_world_texcheck(const std::vector<gs::Primitive>& prims, const std::shared_ptr<WorldFrame>& wf) {
     if (!wf) return;
-    wf->wait();
+    wf->ready();
     const SceneFrame& S = wf->scene;
     if (!S.ok) return;
     if (!g_level.loaded || g_level.id != wf->cap->level) {

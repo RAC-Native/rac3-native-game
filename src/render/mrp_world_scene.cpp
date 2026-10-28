@@ -93,11 +93,11 @@ std::deque<std::shared_ptr<WorldFrame>> g_ready;  // captured, not taken with a 
 }  // namespace
 
 const char* program_name(Program p) {
-    static const char* n[kPrograms] = {"tfrag A", "tfrag B", "tie A", "tie B", "shrub A", "shrub B", "mobys"};
+    static const char* n[kPrograms] = {"tfrag A", "tfrag B", "tie A", "tie B", "shrub A", "shrub B", "mobys", "particles", "set 8"};
     return p == Program::None ? "none" : n[static_cast<int>(p)];
 }
 
-uint32_t mark_of(uint64_t serial, int pass) { return static_cast<uint32_t>(((serial & 0x0fffffffu) << 2) | static_cast<uint64_t>(pass & 3)) | 0x40000000u; }
+uint32_t mark_of(uint64_t serial, int pass) { return static_cast<uint32_t>(((serial & 0x07ffffffu) << 3) | static_cast<uint64_t>(pass & 7)) | 0x40000000u; }
 
 namespace {
 std::mutex g_other_m;
@@ -108,11 +108,52 @@ uint32_t moby_mark_of(uint64_t serial, uint32_t k) { return 0x80000000u | static
 
 namespace {
 bool moby_note(int pass) { return pass == mrp::kPassMobys || pass == mrp::kPassMobys2 || pass == mrp::kPassMobyDraw; }
+// (M6) a frame hook's pass -> the capture's effects range (-1: not one)
+int fx_pass_of(int pass) {
+    if (pass == mrp::kPassSky) return kPassSkyRange;
+    if (pass == mrp::kPassParticles) return kPassParticleRange;
+    if (pass == mrp::kPassSet8) return kPassSet8Range;
+    return -1;
+}
+// (M6, RAC3_MRPW_FX=0: the effects left to the replica, as M5)
+bool fx_on() {
+    static const bool on = std::getenv("RAC3_MRPW_FX") == nullptr || std::atoi(std::getenv("RAC3_MRPW_FX")) != 0;
+    return on;
+}
+// the level and its class pointer tables as the draw frame left them (the packet is sent at the next frame's start: at a level's end
+// the level's number and tables are the next level's by then, docs/renderer-port.md M6)
+struct DrawnLevel {
+    int level = -1;
+    std::vector<uint32_t> tie_class_ee, shrub_class_ee;
+};
+DrawnLevel g_cur_level, g_pending_level;
+// (M6) the effects' notes of the packet whose world capture is complete (its frame drawn) while its last transfer is still to come,
+// and the frame they go to
+struct FxOpen {
+    std::shared_ptr<WorldFrame> wf;
+    std::vector<Note> notes;
+    uint32_t max_end = 0;
+};
+FxOpen g_fx_open;
+void fx_close();
 }  // namespace
 
+namespace {
+uint64_t g_fx_notes[3] = {}, g_fx_pieces[3] = {};  // (the report: the effects' non-empty notes, the pieces captured)
+}
 void scene_note_pass(int pass, uint32_t first, uint32_t end) {
     if (end <= first) return;
-    if ((pass < mrp::kPassTfrag || pass > mrp::kPassShrub) && !moby_note(pass)) return;
+    if (fx_pass_of(pass) >= 0) ++g_fx_notes[fx_pass_of(pass) - kPassSkyRange];
+    if ((pass < mrp::kPassTfrag || pass > mrp::kPassShrub) && !moby_note(pass) && !(fx_on() && fx_pass_of(pass) >= 0)) return;
+    if (g_cur.empty()) {  // (the draw frame's first note: its level)
+        g_cur_level.level = static_cast<int>(ee_read<uint32_t>(kLevelId));
+        g_cur_level.tie_class_ee.clear();
+        g_cur_level.shrub_class_ee.clear();
+        if (g_cur_level.level == 1) {  // (level 1's class pointer tables: docs/formats/level-core.md)
+            for (uint32_t k = 0; k < 78; ++k) g_cur_level.tie_class_ee.push_back(ee_read<uint32_t>(0x23c580 + 4 * k));
+            for (uint32_t k = 0; k < 22; ++k) g_cur_level.shrub_class_ee.push_back(ee_read<uint32_t>(0x2384f0 + 4 * k));
+        }
+    }
     g_cur.push_back(Note{pass, first & 0x01fffff0u, end & 0x01fffff0u, -1});
 }
 
@@ -124,6 +165,14 @@ void finish_capture() {
     auto wf = std::make_shared<WorldFrame>();
     wf->cap = std::move(g_cap);
     g_cap.reset();
+    // (M6) its effects' ranges stay open: the packet's last transfer (the particles, the 2D) comes after the next draw frame
+    fx_close();
+    g_fx_open.wf = wf;
+    for (const Note& r : g_pending)
+        if (fx_pass_of(r.pass) >= 0) {
+            g_fx_open.notes.push_back(r);
+            g_fx_open.max_end = std::max(g_fx_open.max_end, r.end);
+        }
     g_pending.clear();
     start_build(wf);
     g_ready.push_back(std::move(wf));
@@ -136,6 +185,7 @@ void scene_frame_drawn() {
     if (g_cap) finish_capture();
     g_pending.swap(g_cur);
     g_cur.clear();
+    g_pending_level = g_cur_level;
     mrpm::mrp_scene_frame_drawn();
     g_pending_mobys = mrpm::mrp_scene_pending();
 }
@@ -174,41 +224,79 @@ bool decide_mobys(int level) {
 
 void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, size_t npieces) {
     scene_preload_level();
-    if (g_world_renderer.load(std::memory_order_relaxed) == 0 || g_pending.empty() || npieces == 0) return;
+    if (g_world_renderer.load(std::memory_order_relaxed) == 0 || (g_pending.empty() && g_fx_open.notes.empty()) || npieces == 0) return;
     std::vector<gs::Gs::DrySpan> spans;
     std::vector<std::pair<uint32_t, uint32_t>> fb_spans;  // (RAC3_MRPM_FALLBACK_CHECK)
-    uint32_t max_end = 0;
-    for (const Note& r : g_pending) max_end = std::max(max_end, r.end);
-    bool past = false;
+    uint32_t max_end = 0;  // (the world's and the mobys' ranges: the effects' complete apart)
+    for (const Note& r : g_pending)
+        if (fx_pass_of(r.pass) < 0) max_end = std::max(max_end, r.end);
+    bool past = false, fx_past = false;
+    // (M6) an effects range's piece: into its capture's effects ranges, its span dry with its DIRECT primitives this renderer's
+    auto fx_piece = [&](Capture& c, Note& r, uint32_t tag, uint32_t o0, uint32_t o1) {
+        bool first = false;
+        if (r.range < 0) {
+            r.range = static_cast<int>(c.fx.size());
+            CaptureRange cr;
+            cr.pass = fx_pass_of(r.pass);
+            cr.first = r.first;
+            cr.end = r.end;
+            cr.mark = mark_of(c.serial, cr.pass);
+            c.fx.push_back(std::move(cr));
+            first = true;
+        }
+        CaptureRange& cr = c.fx[static_cast<size_t>(r.range)];
+        ++g_fx_pieces[cr.pass - kPassSkyRange];
+        cr.src.emplace_back(static_cast<uint32_t>(cr.bytes.size()), 0u);
+        (void)tag;
+        cr.bytes.insert(cr.bytes.end(), bytes + o0, bytes + o1);
+        if (!first && !spans.empty() && spans.back().end == o0 && spans.back().gif) spans.back().end = o1;
+        else spans.push_back(gs::Gs::DrySpan{o0, o1, first ? cr.mark : 0u, false, true});
+    };
     std::vector<uint32_t> last_end;  // per capture range: the stream offset its last piece ended at (the mobys' dry stretches)
     for (size_t i = 0; i < npieces; ++i) {
         const uint32_t tag = pieces[i].tag & 0x01fffff0u;
         const uint32_t o0 = pieces[i].offset, o1 = i + 1 < npieces ? pieces[i + 1].offset : static_cast<uint32_t>(n);
         if (tag >= max_end) past = true;
+        if (!g_fx_open.notes.empty() && g_fx_open.wf) {  // (the effects of the packet whose frame was drawn: its last transfer)
+            if (tag >= g_fx_open.max_end) fx_past = true;
+            Note* fh = nullptr;
+            for (Note& r : g_fx_open.notes)
+                if (tag >= r.first && tag < r.end) fh = &r;
+            if (fh != nullptr) {
+                if (o1 > o0) fx_piece(*g_fx_open.wf->cap, *fh, tag, o0, o1);
+                continue;
+            }
+        }
         Note* hit = nullptr;
         Note* moby_outer = nullptr;  // (the moby passes' ranges: the outermost; the draw loop's inside them dry)
         bool in_draw = false;
+        Note* fx_hit = nullptr;
         for (Note& r : g_pending) {
             if (tag < r.first || tag >= r.end) continue;
-            if (r.pass <= mrp::kPassShrub) {
+            if (fx_pass_of(r.pass) >= 0) {
+                fx_hit = &r;
+            } else if (r.pass <= mrp::kPassShrub) {
                 hit = &r;
             } else {
                 if (moby_outer == nullptr || r.end - r.first > moby_outer->end - moby_outer->first) moby_outer = &r;
                 if (r.pass == mrp::kPassMobyDraw) in_draw = true;
             }
         }
+        if (fx_hit != nullptr) hit = fx_hit;  // (an effects range inside another: the effects')
         if (hit == nullptr && moby_outer != nullptr && g_moby_renderer.load(std::memory_order_relaxed) != 0) hit = moby_outer;
         if (hit == nullptr || o1 <= o0) continue;
         if (!g_cap) {
             g_cap = std::make_shared<Capture>();
             g_cap->serial = ++g_serial;
-            g_cap->level = static_cast<int>(ee_read<uint32_t>(kLevelId));
-            if (g_cap->level == 1) {  // (level 1's class pointer tables: docs/formats/level-core.md)
-                for (uint32_t k = 0; k < 78; ++k) g_cap->tie_class_ee.push_back(ee_read<uint32_t>(0x23c580 + 4 * k));
-                for (uint32_t k = 0; k < 22; ++k) g_cap->shrub_class_ee.push_back(ee_read<uint32_t>(0x2384f0 + 4 * k));
-            }
+            g_cap->level = g_pending_level.level;  // (the draw frame's, not the kick's: DrawnLevel)
+            g_cap->tie_class_ee = g_pending_level.tie_class_ee;
+            g_cap->shrub_class_ee = g_pending_level.shrub_class_ee;
             g_cap->mobys = g_pending_mobys;
             g_cap->mobys_dry = decide_mobys(g_cap->level);
+        }
+        if (hit == fx_hit) {
+            fx_piece(*g_cap, *hit, tag, o0, o1);
+            continue;
         }
         bool first = false;
         if (hit->range < 0) {
@@ -217,7 +305,7 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
             cr.pass = hit->pass <= mrp::kPassShrub ? hit->pass : kPassMobyRange;
             cr.first = hit->first;
             cr.end = hit->end;
-            cr.mark = cr.pass == kPassMobyRange ? 0u : mark_of(g_cap->serial, hit->pass);
+            cr.mark = cr.pass == kPassMobyRange ? 0u : mark_of(g_cap->serial, cr.pass);
             g_cap->ranges.push_back(std::move(cr));
             first = true;
         }
@@ -230,7 +318,7 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
         }
         cr.bytes.insert(cr.bytes.end(), bytes + o0, bytes + o1);
         if (cr.pass != kPassMobyRange) {
-            if (!first && !spans.empty() && spans.back().end == o0) spans.back().end = o1;
+            if (!first && !spans.empty() && spans.back().end == o0 && !spans.back().gif) spans.back().end = o1;
             else spans.push_back(gs::Gs::DrySpan{o0, o1, first ? cr.mark : 0u});
             continue;
         }
@@ -260,7 +348,7 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
     if (g_check_mode) {  // (the check: the replica runs the world's programs, their starts in these spans recorded)
         g_check_spans.clear();
         for (const auto& sp : spans) g_check_spans.emplace_back(sp.first, sp.end);
-        g_check_target = g_cap;
+        g_check_target = g_cap ? g_cap : g_fx_open.wf ? g_fx_open.wf->cap : nullptr;  // (the effects of the frame drawn before: theirs)
     } else {
         if (!spans.empty()) host::gs_display_vif1_dry(spans);
         if (g_fb_check) {  // (the moby ranges left to the replica: its starts there recorded)
@@ -269,6 +357,7 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
         }
     }
     if (past && g_cap) finish_capture();  // (the stream went past the last world range: the frame's world is complete)
+    if (fx_past && !g_check_mode) fx_close();  // (and past the effects of the frame drawn before; the check's: at the take, its starts recorded)
 }
 
 std::string world_asset_dir() {
@@ -282,11 +371,17 @@ void check_compare(WorldFrame& wf);
 
 std::shared_ptr<WorldFrame> scene_take() {
     if (g_cap) finish_capture();
+    fx_close();
+    for (const auto& w : g_ready)  // (the effects of a frame whose capture was finished here)
+        if (!w->fx_started) {
+            g_fx_open.wf = w;
+            fx_close();
+        }
     if (g_ready.empty()) return nullptr;
     auto wf = std::move(g_ready.front());
     g_ready.pop_front();
     if (g_check_mode || g_fb_check) {
-        wf->wait();
+        wf->ready();
         check_compare(*wf);
     }
     return wf;
@@ -741,7 +836,7 @@ Program program_of(uint64_t hash) {
         const Vu1Program* progs = vu1_programs(n);
         const std::pair<const char*, Program> names[] = {{"tfrag A", Program::TfragA}, {"tfrag B", Program::TfragB}, {"tie A", Program::TieA},
                                                          {"tie B", Program::TieB},     {"shrub A", Program::ShrubA}, {"shrub B", Program::ShrubB},
-                                                         {"mobys", Program::Moby}};
+                                                         {"mobys", Program::Moby},     {"particles", Program::Particles}, {"set 8", Program::Set8}};
         for (int i = 0; i < n; ++i)
             for (const auto& [nm, p] : names)
                 if (std::strcmp(progs[i].name, nm) == 0) g_prog_hash[progs[i].hash] = p;
@@ -769,6 +864,8 @@ struct GsSide {
     };
     std::vector<V> queue;
     float cs = 0, ct = 0, cq = 1.0f;
+    float cu = 0, cv = 0;      // (UV, texels: an FST primitive's)
+    uint64_t tex0r[2] = {0, 0};  // (TEX0_1 / TEX0_2: an FST primitive's texture size)
     uint32_t crgba = 0, cfog = 0;
     uint64_t prim = 0, prmodecont = 1, prmode = 0;
     bool open = false;  // a stream run takes triangles (no write since)
@@ -798,6 +895,8 @@ struct GsSide {
         case 0x00: prim = v; queue.clear(); break;
         case 0x01: crgba = static_cast<uint32_t>(v); cq = vun::f_of(static_cast<uint32_t>(v >> 32)); break;
         case 0x02: cs = vun::f_of(static_cast<uint32_t>(v)); ct = vun::f_of(static_cast<uint32_t>(v >> 32)); break;
+        case 0x03: cu = static_cast<float>(bits(v, 0, 14)) / 16.0f; cv = static_cast<float>(bits(v, 16, 14)) / 16.0f; break;
+        case 0x06: case 0x07: tex0r[r - 0x06] = v; break;
         case 0x1a: prmodecont = v; break;
         case 0x1b: prmode = v; break;
         case 0x0a: cfog = bits(v, 56, 8); break;
@@ -809,7 +908,14 @@ struct GsSide {
     void vertex(uint32_t x, uint32_t y, uint32_t z, uint32_t fog, bool kick) {
         if (!draw) return;
         // (XYZF2's writes are vertices: not a state write, the run stays open)
-        queue.push_back(V{x, y, z, fog, cs, ct, cq, crgba});
+        float vs = cs, vt = ct, vq = cq;
+        if (bits(bits(prmodecont, 0, 1) ? prim : prmode, 8, 1) != 0) {  // FST: UV over the texture's size, Q 1 (gs_draw.cpp mk)
+            const uint64_t t0 = tex0r[bits(bits(prmodecont, 0, 1) ? prim : prmode, 9, 1)];
+            vs = cu / static_cast<float>(1u << std::min(10u, bits(t0, 26, 4)));
+            vt = cv / static_cast<float>(1u << std::min(10u, bits(t0, 30, 4)));
+            vq = 1.0f;
+        }
+        queue.push_back(V{x, y, z, fog, vs, vt, vq, crgba});
         const int type = static_cast<int>(prim & 7);
         size_t need = 0;
         switch (type) {
@@ -819,7 +925,37 @@ struct GsSide {
         default: queue.clear(); return;
         }
         if (queue.size() < need) return;
-        if (kick && need == 3) {
+        if (kick && type == 6) {  // a sprite: two triangles as the replica draws it (gs_draw.cpp: the second vertex's colour, Z, F, Q)
+            if (!open) {
+                SceneRun r;
+                r.kind = RunKind::Stream;
+                r.wend = static_cast<uint32_t>(f.writes.size());
+                r.a = static_cast<uint32_t>(f.sverts.size());
+                r.b = 0;
+                f.runs.push_back(r);
+                open = true;
+            }
+            const V& a = queue[queue.size() - 2];
+            const V& b = queue.back();
+            auto sv_of = [&](uint32_t x, uint32_t y, float s, float t) {
+                StreamVertex sv;
+                sv.x = x;
+                sv.y = y;
+                sv.z = b.z;
+                sv.f = b.f;
+                sv.s = s;
+                sv.t = t;
+                sv.q = b.q;
+                sv.rgba = b.rgba;
+                return sv;
+            };
+            const float aq = a.q != 0.0f ? a.q : 1.0f, bq = b.q != 0.0f ? b.q : 1.0f;
+            const float s0 = a.s / aq * bq, t0 = a.t / aq * bq;
+            const StreamVertex c0 = sv_of(a.x, a.y, s0, t0), c1 = sv_of(b.x, a.y, b.s, t0), c2 = sv_of(a.x, b.y, s0, b.t), c3 = sv_of(b.x, b.y, b.s, b.t);
+            for (const StreamVertex& c : {c0, c1, c2, c1, c3, c2}) f.sverts.push_back(c);
+            f.runs.back().b += 6;
+            ++f.fx_sprites;
+        } else if (kick && need == 3) {
             if (!open) {
                 SceneRun r;
                 r.kind = RunKind::Stream;
@@ -846,7 +982,8 @@ struct GsSide {
             }
             f.runs.back().b += 3;
         } else if (kick) {
-            ++f.stream_other;  // (points, lines, sprites in a world range: none seen)
+            ++f.stream_other;  // (points, lines: none seen in a world range; the effects' counted)
+            ++f.fx_lines;
         }
         switch (type) {
         case 2: queue.erase(queue.begin(), queue.end() - 1); break;
@@ -861,7 +998,7 @@ struct GsSide {
         case 0x0: write(0x00, w0 & 0x7ff); break;
         case 0x1: crgba = (w0 & 0xff) | ((w1 & 0xff) << 8) | ((w2 & 0xff) << 16) | ((w3 & 0xffu) << 24); break;
         case 0x2: cs = vun::f_of(w0); ct = vun::f_of(w1); cq = vun::f_of(w2); break;
-        case 0x3: break;
+        case 0x3: cu = static_cast<float>(w0 & 0x3fff) / 16.0f; cv = static_cast<float>(w1 & 0x3fff) / 16.0f; break;
         case 0x4: case 0xc: vertex(w0 & 0xffff, w1 & 0xffff, (w2 >> 4) & 0xffffff, (w3 >> 4) & 0xff, d == 0x4 && !((w3 >> 15) & 1)); break;
         case 0x5: case 0xd: vertex(w0 & 0xffff, w1 & 0xffff, w2, cfog, d == 0x5 && !((w3 >> 15) & 1)); break;
         case 0xa: cfog = (w3 >> 4) & 0xff; break;
@@ -1596,7 +1733,7 @@ struct Build {
     // the TEX0 values of the packet the draw start finds (its prims as VU1 memory holds them) -> the level texture, for its kicks
     void stream_textures(uint32_t start) {
         gs.tex_of.clear();
-        gs.tex_default = W.prog == Program::Moby ? mrpm::kSpecialTexture : -1;
+        gs.tex_default = W.prog == Program::Moby || W.prog == Program::Particles || W.prog == Program::Set8 ? mrpm::kSpecialTexture : -1;
         const VUState& st = W.vu.st;
         const uint8_t* m = st.mem.data();
         if (W.prog == Program::TfragA || W.prog == Program::TfragB) {
@@ -1756,7 +1893,7 @@ struct Build {
                                 (((W.prog == Program::TfragA || W.prog == Program::TfragB) && tfrag_lod_of(W.prog == Program::TfragB, start) >= 0) ||
                                  ((W.prog == Program::ShrubA || W.prog == Program::ShrubB) && start == 0x063) ||
                                  ((W.prog == Program::TieA || W.prog == Program::TieB) && (start == 0x000 || start == 0x002 || start == 0x012 || start == 0x014)) ||
-                                 moby_draw_start);
+                                 moby_draw_start || W.prog == Program::Particles || W.prog == Program::Set8);
         if (draw_start) {
             ++f.unknown[pi];  // (left to the program: its kicks drawn as the replica would)
             stream_textures(start);
@@ -1813,7 +1950,11 @@ struct Build {
                 if (moby && piece != nullptr && !piece->dry) {
                     direct.left = 0;  // (the replica's: its writes are in the GS registers the next mark carries)
                 } else {
-                    direct.draw = false;
+                    // (an effects range's: its primitives drawn here too, their textures the replica's pictures, gs_emu.h DrySpan::gif)
+                    direct.draw = fx_range(cr.pass);
+                    direct.tex_of.clear();
+                    direct.tex_default = direct.draw ? mrpm::kSpecialTexture : -1;
+                    direct.table = 0;
                     direct.gif(p + i, take / 16);
                 }
                 gs.open = false;
@@ -1825,8 +1966,10 @@ struct Build {
             if (cmd == 0x14 || cmd == 0x15) {
                 on_start(imm);
                 vu.next_pc = imm;
+                direct.open = false;
             } else if (cmd == 0x17) {
                 on_start(vu.next_pc);
+                direct.open = false;
             } else {
                 if (cmd == 0x4a) W.micro_dirty = true;
                 if (cmd >= 0x60) {  // (the EE address the data came from, per destination qword: the class data's)
@@ -1860,6 +2003,7 @@ std::condition_variable g_done_cv;
 struct Totals {
     uint64_t frames = 0, draws[kPrograms] = {}, unknown[kPrograms] = {}, programs_run[kPrograms] = {}, setups = 0, unknown_program = 0, runs = 0, writes = 0, svert = 0, other = 0;
     uint64_t moby_left = 0, moby_other_class = 0, moby_passes = 0, moby_clip = 0, moby_lacking = 0, moby_tpl_bad = 0;
+    uint64_t fx_sprites = 0, fx_lines = 0, fx_passes[3] = {}, fx_verts = 0;
     double moby_ms = 0;
     double ms = 0, ms_max = 0;
 };
@@ -2092,11 +2236,129 @@ void start_build(std::shared_ptr<WorldFrame> wf) {
     g_worker->cv.notify_all();
 }
 
+// ---- (M6) the effects' scene: their ranges walked on a VU1 of their own, on a thread of their own, once the packet's last
+// transfer is in (fx_close)
+
+Walker* g_fx_walker = nullptr;
+struct FxThread {
+    std::thread th;
+    std::mutex m;
+    std::condition_variable cv;
+    std::deque<std::shared_ptr<WorldFrame>> q;
+    bool busy = false;
+};
+FxThread* g_fx_thread = nullptr;
+struct FxTotals {
+    uint64_t frames = 0;
+    double ms = 0;
+} g_fx_tot;
+
+void fx_build(WorldFrame& wf) {
+    const auto t0 = std::chrono::steady_clock::now();
+    SceneFrame& f = wf.fx;
+    f.serial = wf.cap->serial;
+    if (g_fx_walker == nullptr || g_fx_walker->level != wf.cap->level) {
+        delete g_fx_walker;
+        g_fx_walker = new Walker();
+        g_fx_walker->vu.st.vf[0].f[3] = 1.0f;
+        g_fx_walker->level = wf.cap->level;
+    }
+    Build b(f, *g_fx_walker);
+    b.A = world_assets_for(wf.cap->level);
+    b.cap = wf.cap.get();
+    for (const CaptureRange& cr : wf.cap->fx) {
+        ScenePass sp;
+        sp.pass = cr.pass;
+        sp.mark = cr.mark;
+        sp.run_first = static_cast<uint32_t>(f.runs.size());
+        sp.wfirst = static_cast<uint32_t>(f.writes.size());
+        b.pass = cr.pass;
+        b.gs.open = false;
+        b.walk(cr);
+        sp.run_count = static_cast<uint32_t>(f.runs.size()) - sp.run_first;
+        f.passes.push_back(sp);
+    }
+    f.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    f.ok = true;
+    std::lock_guard<std::mutex> lk(g_tot_m);
+    ++g_fx_tot.frames;
+    g_fx_tot.ms += f.ms;
+    for (int k = 0; k < kPrograms; ++k) {
+        g_tot.unknown[k] += f.unknown[k];
+        g_tot.programs_run[k] += f.programs_run[k];
+    }
+    g_tot.fx_sprites += f.fx_sprites;
+    g_tot.fx_lines += f.fx_lines;
+    for (const ScenePass& sp : f.passes) {
+        ++g_tot.fx_passes[sp.pass - kPassSkyRange];
+        for (uint32_t r = sp.run_first; r < sp.run_first + sp.run_count; ++r)
+            if (f.runs[r].kind == RunKind::Stream) g_tot.fx_verts += f.runs[r].b;
+    }
+}
+
+void fx_thread_loop() {
+    platform::set_thread_name("rac3-fxscene");
+    ps2fpu::enter_ee_rounding();
+    FxThread& t = *g_fx_thread;
+    for (;;) {
+        std::shared_ptr<WorldFrame> wf;
+        {
+            std::unique_lock<std::mutex> lk(t.m);
+            t.cv.wait(lk, [&t] { return !t.q.empty(); });
+            wf = std::move(t.q.front());
+            t.q.pop_front();
+            t.busy = true;
+        }
+        try {
+            fx_build(*wf);
+        } catch (...) {
+            std::fprintf(stderr, "[mrpw] the effects' scene build failed\n");
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_done_m);
+            wf->fx_done.store(true);
+        }
+        g_done_cv.notify_all();
+        {
+            std::lock_guard<std::mutex> lk(t.m);
+            t.busy = false;
+        }
+        t.cv.notify_all();
+    }
+}
+
+// orig: (none) the open effects capture complete: its build started (the game's thread)
+void fx_close() {
+    std::shared_ptr<WorldFrame> wf = std::move(g_fx_open.wf);
+    g_fx_open = FxOpen{};
+    if (!wf || wf->fx_started) return;
+    wf->fx_started = true;
+    if (wf->cap->fx.empty()) return;
+    wf->fx_done.store(false);
+    if (g_fx_thread == nullptr) {
+        g_fx_thread = new FxThread;
+        g_fx_thread->th = std::thread(fx_thread_loop);
+        g_fx_thread->th.detach();
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_fx_thread->m);
+        g_fx_thread->q.push_back(std::move(wf));
+    }
+    g_fx_thread->cv.notify_all();
+}
+
 }  // namespace
 
 void WorldFrame::wait() const {
     std::unique_lock<std::mutex> lk(g_done_m);
-    g_done_cv.wait(lk, [this] { return done.load(); });
+    g_done_cv.wait(lk, [this] { return done.load() && fx_done.load(); });
+}
+
+void WorldFrame::ready() {
+    wait();
+    if (merged.load()) return;
+    if (scene.ok && fx.ok) merge_scene(scene, fx);
+    merged.store(true);
 }
 
 mrp::GpuWords& tpl_words() { return g_tw; }
@@ -2141,6 +2403,10 @@ std::shared_ptr<PreloadedTextures> scene_preloaded_textures(int level) {
 }
 
 void scene_sync() {
+    if (g_fx_thread != nullptr) {
+        std::unique_lock<std::mutex> lk(g_fx_thread->m);
+        g_fx_thread->cv.wait(lk, [] { return g_fx_thread->q.empty() && !g_fx_thread->busy; });
+    }
     if (g_worker == nullptr) return;
     std::unique_lock<std::mutex> lk(g_worker->m);
     g_worker->cv.wait(lk, [] { return g_worker->q.empty() && !g_worker->busy; });
@@ -2300,8 +2566,10 @@ void scene_report() {
                      static_cast<unsigned long long>(c.by_prog[1]), static_cast<unsigned long long>(c.differ_by_prog[2]), static_cast<unsigned long long>(c.by_prog[2]),
                      static_cast<unsigned long long>(c.differ_by_prog[3]), static_cast<unsigned long long>(c.by_prog[3]), static_cast<unsigned long long>(c.differ_by_prog[4]),
                      static_cast<unsigned long long>(c.by_prog[4]), static_cast<unsigned long long>(c.differ_by_prog[5]), static_cast<unsigned long long>(c.by_prog[5]));
-        std::fprintf(stderr, "[mrpw check] mobys: %llu/%llu (differ / compared)%s\n", static_cast<unsigned long long>(c.differ_by_prog[6]),
-                     static_cast<unsigned long long>(c.by_prog[6]), g_fb_check ? " (RAC3_MRPM_FALLBACK_CHECK: the starts the replica ran in the moby ranges left to it)" : "");
+        std::fprintf(stderr, "[mrpw check] mobys: %llu/%llu (differ / compared)%s; particles %llu/%llu, set 8 %llu/%llu\n", static_cast<unsigned long long>(c.differ_by_prog[6]),
+                     static_cast<unsigned long long>(c.by_prog[6]), g_fb_check ? " (RAC3_MRPM_FALLBACK_CHECK: the starts the replica ran in the moby ranges left to it)" : "",
+                     static_cast<unsigned long long>(c.differ_by_prog[7]), static_cast<unsigned long long>(c.by_prog[7]), static_cast<unsigned long long>(c.differ_by_prog[8]),
+                     static_cast<unsigned long long>(c.by_prog[8]));
     }
     if (g_fb_check && !g_check_mode) {
         const CheckTotals& c = g_ck;
@@ -2343,6 +2611,19 @@ void scene_report() {
                  static_cast<unsigned long long>(t.moby_lacking), static_cast<unsigned long long>(t.moby_tpl_bad), static_cast<unsigned long long>(t.moby_left),
                  static_cast<unsigned long long>(t.moby_other_class), static_cast<double>(t.moby_passes) / static_cast<double>(t.frames),
                  t.moby_ms / static_cast<double>(t.frames), std::getenv("RAC3_MRPM_PARALLEL") != nullptr && std::atoi(std::getenv("RAC3_MRPM_PARALLEL")) == 0 ? "after the world's" : "beside the world's");
+    std::fprintf(stderr, "[mrpw] scene: effects (M6): notes (not empty): the sky %llu, the particles %llu, set 8's setup %llu; pieces captured %llu, %llu, %llu\n",
+                 static_cast<unsigned long long>(g_fx_notes[0]), static_cast<unsigned long long>(g_fx_notes[1]), static_cast<unsigned long long>(g_fx_notes[2]),
+                 static_cast<unsigned long long>(g_fx_pieces[0]), static_cast<unsigned long long>(g_fx_pieces[1]), static_cast<unsigned long long>(g_fx_pieces[2]));
+    if (g_fx_tot.frames != 0)
+        std::fprintf(stderr, "[mrpw] scene: effects (M6): %llu frames' effects walked apart, %.3f ms a frame\n", static_cast<unsigned long long>(g_fx_tot.frames),
+                     g_fx_tot.ms / static_cast<double>(g_fx_tot.frames));
+    std::fprintf(stderr, "[mrpw] scene: effects (M6): ranges walked: the sky %llu, the particles %llu, set 8's setup %llu; starts: particles %llu, set 8 %llu; %llu "
+                         "stream vertices (%llu sprites as two triangles), %llu lines / points not drawn; the replica's DIRECT kicks left to this renderer %llu, a "
+                         "TEX0's picture changed within a frame %llu\n",
+                 static_cast<unsigned long long>(t.fx_passes[0]), static_cast<unsigned long long>(t.fx_passes[1]), static_cast<unsigned long long>(t.fx_passes[2]),
+                 static_cast<unsigned long long>(t.programs_run[7]), static_cast<unsigned long long>(t.programs_run[8]), static_cast<unsigned long long>(t.fx_verts),
+                 static_cast<unsigned long long>(t.fx_sprites), static_cast<unsigned long long>(t.fx_lines),
+                 static_cast<unsigned long long>(gs::gs_global().dry_gif_kicks()), static_cast<unsigned long long>(gs::gs_global().dry_tex_changed()));
     {
         std::lock_guard<std::mutex> lk(g_other_m);
         if (!g_other.empty()) {

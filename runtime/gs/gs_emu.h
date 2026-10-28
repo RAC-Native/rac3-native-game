@@ -156,13 +156,22 @@ public:
     // with a `mark` puts a type-10 primitive (WorldMark: the registers then, fx_id the mark) where its first code is met.
     // `dbuf`: its program starts still turn the VIF's double buffer (TOPS / TOP / ITOP, as a start does: the moby ranges, whose
     // later pieces the replica may run)
+    // `gif` (M6: the sky's and the effects' ranges, drawn by the world renderer from its walk of the same bytes): not dry - its VU1 side
+    // and its DIRECT packets taken as usual (the registers, the uploads, the programs run) - but its primitives (the DIRECT packets' and
+    // the programs' kicks) are the host's: none made; the picture of each textured kick's TEX0 (texture_at_kick, level 0) recorded in its
+    // mark's textures, a TEX0 again only when its picture changed
     struct DrySpan {
         uint32_t first = 0, end = 0;
         uint32_t mark = 0;
         bool dbuf = false;
+        bool gif = false;
     };
     void set_stream_dry(std::vector<DrySpan> spans) { dry_spans_ = std::move(spans); }
     uint64_t dry_bytes() const { return dry_bytes_; }
+    // (testing, the world renderer's report) the `gif` spans' kicks not made, and the times a TEX0 recorded in a mark came again with
+    // another picture (the renderer takes a TEX0's last picture of the frame)
+    uint64_t dry_gif_kicks() const { return dry_gif_kicks_; }
+    uint64_t dry_tex_changed() const { return dry_tex_changed_; }
     // Testing (the frame hooks' check, src/mrp/frame_hooks.h): while vif1_stream runs a VIF code, its offset in the bytes that
     // call was given (-1: a code of the bytes kept from the call before, a command whose data had not all come)
     int64_t vif1_code_at() const { return vif1_at_; }
@@ -321,7 +330,11 @@ private:
     uint32_t vif_stream(const uint8_t* p, uint32_t bytes, bool tag_codes, uint32_t from = 0);
     int64_t vif1_at_ = -1, vif1_base_ = 0;  // (vif1_code_at; the bytes before the call's own in the stream run)
     std::vector<DrySpan> dry_spans_;     // (set_stream_dry: the next vif1_stream call's)
-    std::shared_ptr<WorldMark> dry_mark_;  // (the last mark of a `dbuf` span: the TEX0s' pictures go to it)
+    std::shared_ptr<WorldMark> dry_mark_;  // (the last mark of a `dbuf` / `gif` span: the TEX0s' pictures go to it)
+    WorldMark* gif_dry_ = nullptr;         // (a `gif` span's DIRECT being taken: its kicks' pictures go to this mark, no primitive)
+    uint64_t dry_gif_kicks_ = 0, dry_tex_changed_ = 0;
+    void dry_picture(WorldMark& m, uint64_t tex0);
+    bool in_gif_span() const;
     size_t dry_at_ = 0;
     uint64_t dry_bytes_ = 0;
     std::vector<uint8_t> vif1_pending_;  // (vif1_stream) the stream's bytes not used yet, from a quadword boundary

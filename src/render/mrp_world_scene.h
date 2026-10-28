@@ -46,11 +46,17 @@ struct MobyTplX;
 namespace rac3::mrpw {
 
 // The world programs and the mobys' (M5), by the hash of their instructions.
-enum class Program : int { None = -1, TfragA = 0, TfragB = 1, TieA = 2, TieB = 3, ShrubA = 4, ShrubB = 5, Moby = 6 };
-constexpr int kPrograms = 7;
+// (M6) the particles' program and set 8 (rac1's program 7) too: run on the walker's VU1, their kicks drawn as GS streams.
+enum class Program : int { None = -1, TfragA = 0, TfragB = 1, TieA = 2, TieB = 3, ShrubA = 4, ShrubB = 5, Moby = 6, Particles = 7, Set8 = 8 };
+constexpr int kPrograms = 9;
 const char* program_name(Program p);
 // The capture's range of the mobys (CaptureRange::pass; frame_hooks.h's 0..2 the world's)
 constexpr int kPassMobyRange = 3;
+// (M6) the effects' ranges: the sky 0x405768 (the EE's GIF streams), the particles 0x45e810 (the particles' program and its GIF
+// streams), set 8's setup 0x4051b8 (its program's upload and constants). Their DIRECT packets' primitives are this renderer's too
+// (gs_emu.h DrySpan::gif): drawn from the walk's GS streams, their textures the GS replica's pictures at the kick (WorldMark::textures)
+constexpr int kPassSkyRange = 4, kPassParticleRange = 5, kPassSet8Range = 6;
+inline bool fx_range(int pass) { return pass >= kPassSkyRange && pass <= kPassSet8Range; }
 
 // ---- the capture (the game's thread) ----
 
@@ -91,6 +97,11 @@ struct Capture {
     std::shared_ptr<const mrpm::MrpFrame> mobys;
     bool mobys_dry = false;
     std::vector<CheckDraw> real;  // (RAC3_MRPW_SCENE_CHECK) the real passes' draw starts in the ranges, with their kicks
+    // (M6) the effects' ranges (kPassSkyRange..): captured apart, as they come - the packet's last transfer (the particles, the 2D)
+    // is sent after the next draw frame is done, when the world's capture is complete and its build under way - and walked apart
+    // (WorldFrame::fx), on a VU1 of their own; filled on the game's thread until the frame is taken (scene_take) or the stream went
+    // past them
+    std::vector<CaptureRange> fx;
 };
 uint32_t mark_of(uint64_t serial, int pass);
 uint32_t moby_mark_of(uint64_t serial, uint32_t k);  // (a moby range's dry stretch k)
@@ -196,6 +207,7 @@ struct SceneFrame {
     uint64_t moby_other_class = 0;  // (a moby draw's packet found in another class than its moby's)
     uint64_t moby_clip = 0, moby_lacking = 0, moby_tpl_bad = 0;  // (the moby draw starts left to their program: why)
     uint64_t tex_unknown = 0;
+    uint64_t fx_sprites = 0, fx_lines = 0;  // (M6) the effects' sprites (two triangles each) and lines / points (not drawn)
     double ms = 0;
     bool ok = false;
     // (the check, RAC3_MRPW_SCENE_CHECK) per draw start in order: its program, start, and the kicks the CPU makes of it
@@ -224,7 +236,14 @@ struct WorldFrame {
     std::shared_ptr<Capture> cap;
     SceneFrame scene;
     std::atomic<bool> done{false};
+    // (M6) the effects' scene (Capture::fx walked), merged into `scene` once both are built (ready())
+    SceneFrame fx;
+    std::atomic<bool> fx_done{true};
+    bool fx_started = false;  // (the game's thread: its build started)
+    std::atomic<bool> merged{false};
     void wait() const;
+    // orig: (none) both scenes built and the effects' merged into `scene` (the drawing's thread, or the check's: one at a time)
+    void ready();
 };
 std::shared_ptr<WorldFrame> scene_take();
 // orig: (none) the worker's builds waited for (the reports, the end)
