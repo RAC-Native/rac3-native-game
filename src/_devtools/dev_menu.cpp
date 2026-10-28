@@ -7,6 +7,7 @@
 #include "dev_menu.h"
 #include "dev_profiler.h"
 
+#include <render/mrp_world_renderer.h>
 #include <render/mrp_world_scene.h>
 #include <game/common.h>
 #include <game/dispatch.h>
@@ -700,9 +701,15 @@ void tab_rendering() {
         mrpw::g_world_renderer.store(r);
         bool mobys = mrpw::g_moby_renderer.load() != 0;
         if (ImGui::Checkbox("The mobys too (RAC3_MRPM; off: the batch MRP's, as M4)", &mobys)) mrpw::g_moby_renderer.store(mobys ? 1 : 0);
+        int pj = mrpw::g_mrp_world_projection;
+        ImGui::RadioButton("Projection 0 (the host's GL projection of the game's view)", &pj, 0);
+        ImGui::SameLine();
+        ImGui::RadioButton("Projection 1 (the VU's onto the game's frame; RAC3_MRPW_PROJ=1)", &pj, 1);
+        mrpw::g_mrp_world_projection = pj;
         ImGui::TextWrapped("rac1's: tfrag, tie, shrub and the mobys drawn from the setup's assets with the scene its private VU1 decodes from the "
                            "chain (the mobys' draw loops' ranges; a moby class the assets lack run on its program there, its textures the GS's); "
-                           "the GS replica runs those ranges dry. The batch MRP's drawers below then see none of those starts.");
+                           "the GS replica runs those ranges dry; the sky and the particles from its walk of their ranges, their textures the "
+                           "replica's pictures (M6). The batch MRP's drawers below then see none of those starts.");
     }
     ImGui::SeparatorText("MRP drawers (src/mrp)");
     ImGui::TextWrapped("Each drawer turns its VU1 program's draw starts into GPU batches inside the GS replica's order. Off: the program "

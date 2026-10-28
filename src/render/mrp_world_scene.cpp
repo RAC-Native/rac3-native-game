@@ -127,6 +127,7 @@ struct DrawnLevel {
     std::vector<uint32_t> tie_class_ee, shrub_class_ee;
 };
 DrawnLevel g_cur_level, g_pending_level;
+RenderView g_pending_view;  // (the draw frame's view, render_view.h)
 // (M6) the effects' notes of the packet whose world capture is complete (its frame drawn) while its last transfer is still to come,
 // and the frame they go to
 struct FxOpen {
@@ -186,6 +187,7 @@ void scene_frame_drawn() {
     g_pending.swap(g_cur);
     g_cur.clear();
     g_pending_level = g_cur_level;
+    g_pending_view = render_view_snapshot();
     mrpm::mrp_scene_frame_drawn();
     g_pending_mobys = mrpm::mrp_scene_pending();
 }
@@ -291,6 +293,7 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
             g_cap->level = g_pending_level.level;  // (the draw frame's, not the kick's: DrawnLevel)
             g_cap->tie_class_ee = g_pending_level.tie_class_ee;
             g_cap->shrub_class_ee = g_pending_level.shrub_class_ee;
+            g_cap->view = g_pending_view;
             g_cap->mobys = g_pending_mobys;
             g_cap->mobys_dry = decide_mobys(g_cap->level);
         }
@@ -826,8 +829,16 @@ struct Walker {
         Program prog;
     };
     std::vector<Seen> seen;
+    // (M6) the last start a skipped tfrag A draw: the state it started from, its program and start (tfrag B reads the flags it leaves)
+    std::unique_ptr<VUState> tfa_snap;
+    vu1::ProgramFn tfa_fn = nullptr;
+    uint32_t tfa_start = 0;
+    bool tfa_last = false;
+    Program prev_prog = Program::None;  // (testing, RAC3_MRPW_TFBDBG) the start before
+    uint32_t prev_start = 0;
 };
 Walker* g_walker = nullptr;
+uint64_t g_tfa_flag_runs = 0, g_tfa_flag_changed = 0;  // (the report: tfrag B starts given the flags of the A draw before them)
 std::map<uint64_t, Program> g_prog_hash;
 
 Program program_of(uint64_t hash) {
@@ -1862,10 +1873,43 @@ struct Build {
                     for (size_t i = r0; i < f.runs.size(); ++i) f.runs[i].check = static_cast<uint32_t>(f.check.size() - 1);
             }
         } tag_runs{f, runs0, checks0};
+        // (M6) a tfrag B start right after a tfrag A draw drawn by the GPU: the flags that draw leaves (its last strip change's FCSET, the
+        // MAC / status / clip flags of the instructions in flight; tfrag_mrp.cpp skip_state leaves them cleared), from that draw run on
+        // the program on a copy of the state it started from - tfrag B's first strip vertices' ADC reads the clip flags
+        const bool tfa_prev = W.tfa_last;
+        W.tfa_last = false;
+        static const char* tfb_dbg = std::getenv("RAC3_MRPW_TFBDBG");
+        if (tfb_dbg != nullptr && W.prog == Program::TfragB && f.serial >= static_cast<uint64_t>(std::atoll(tfb_dbg)) && f.serial < static_cast<uint64_t>(std::atoll(tfb_dbg)) + 15)
+            std::fprintf(stderr, "[tfbdbg] frame %llu check %zu: tfrag B %03x after %s %03x (an A draw skipped just before: %d) clip %06x\n", static_cast<unsigned long long>(f.serial),
+                         f.check.size(), start, program_name(W.prev_prog), W.prev_start, tfa_prev ? 1 : 0, W.vu.st.clipflag);
+        W.prev_prog = W.prog;
+        W.prev_start = start;
+        if (W.prog == Program::TfragB && tfa_prev && W.tfa_snap && W.tfa_fn != nullptr) {
+            VUState& st = W.vu.st;
+            VUState c = *W.tfa_snap;
+            W.tfa_fn(c, W.tfa_start, [](uint32_t) {});
+            if (c.clipflag != st.clipflag || c.clip_visible != st.clip_visible || c.macflag != st.macflag || c.statusflag != st.statusflag) ++g_tfa_flag_changed;
+            st.clipflag = c.clipflag;
+            st.clip_visible = c.clip_visible;
+            st.macflag = c.macflag;
+            st.mac_visible = c.mac_visible;
+            st.statusflag = c.statusflag;
+            st.status_visible = c.status_visible;
+            ++g_tfa_flag_runs;
+        }
         bool done = false;
         if (!g_run_all) switch (W.prog) {
             case Program::TfragA:
-                if (tfrag_lod_of(false, start) >= 0 && tfrag_gpu_enabled()) done = draw_tfrag(start);
+                if (tfrag_lod_of(false, start) >= 0 && tfrag_gpu_enabled()) {
+                    if (!W.tfa_snap) W.tfa_snap = std::make_unique<VUState>();
+                    *W.tfa_snap = W.vu.st;
+                    done = draw_tfrag(start);
+                    if (done) {
+                        W.tfa_fn = W.fn;
+                        W.tfa_start = start;
+                        W.tfa_last = true;
+                    }
+                }
                 break;
             case Program::ShrubA:
                 if (start == 0x063) done = draw_shrub(start);
@@ -2614,6 +2658,8 @@ void scene_report() {
     std::fprintf(stderr, "[mrpw] scene: effects (M6): notes (not empty): the sky %llu, the particles %llu, set 8's setup %llu; pieces captured %llu, %llu, %llu\n",
                  static_cast<unsigned long long>(g_fx_notes[0]), static_cast<unsigned long long>(g_fx_notes[1]), static_cast<unsigned long long>(g_fx_notes[2]),
                  static_cast<unsigned long long>(g_fx_pieces[0]), static_cast<unsigned long long>(g_fx_pieces[1]), static_cast<unsigned long long>(g_fx_pieces[2]));
+    std::fprintf(stderr, "[mrpw] scene: tfrag B starts after a tfrag A draw given that draw's flags (run on a copy): %llu (the flags other than skip_state's: %llu)\n",
+                 static_cast<unsigned long long>(g_tfa_flag_runs), static_cast<unsigned long long>(g_tfa_flag_changed));
     if (g_fx_tot.frames != 0)
         std::fprintf(stderr, "[mrpw] scene: effects (M6): %llu frames' effects walked apart, %.3f ms a frame\n", static_cast<unsigned long long>(g_fx_tot.frames),
                      g_fx_tot.ms / static_cast<double>(g_fx_tot.frames));

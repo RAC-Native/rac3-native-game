@@ -12,8 +12,9 @@ generated) and decides what is drawn. Two renderers draw the 3D from those decis
   GPU batch where the kicks' primitives would have gone. Pixel for pixel the picture of the ported VU1 programs.
 - **rac1's renderer** (`src/render/`, `RAC3_RENDERER=mrp1` or the debug menu's Rendering tab; M4: the world, M5: the mobys): tfrag,
   tie, shrub and the mobys drawn from the setup's assets (`assets/generated/mrp/world/level<N>/`, `assets/generated/mrp/moby/`) with
-  a scene decoded from the world passes' and the moby draw loops' chain on private VU1s. The particles, the effects, the sky and the
-  2D stay the replica's (M6).
+  a scene decoded from the world passes' and the moby draw loops' chain on private VU1s. M6 (in progress, renderer-port.md): the sky and the
+  particles from its walk of their ranges, the replica's pictures as their textures; projection 0 (`render_view.h`) the default;
+  the EE's other effects (decals, lens flare, screen effects) and the 2D stay the replica's.
 
 ## How the PS2 drew a frame
 
@@ -310,6 +311,8 @@ of the mobys' walk is the packets' word-for-word check). The level's world and m
 
 - `RAC3_RENDERER=mrp1|batch` (a player's switch; the debug menu's Rendering tab, `RAC3_DEVMENU_DO=<frame>:renderer:mrp1`):
   the world by rac1's renderer, or by the batch MRP (the default).
+- `RAC3_MRPW_PROJ=1` projection 1 (M4 / M5's), default 0 (render_view.h); `RAC3_MRPW_FX=0` the sky and particles left to the replica;
+  `RAC3_VIEW_FOV_SCALE` (testing) projection 0's field of view.
 - `RAC3_MRPW_FOG=0|1|2`; `RAC3_MRPW_DIR` the assets' directory; `RAC3_MRPW_TFRAG_GPU=0` the terrain's draws on their program.
 - `RAC3_MRPM=0` the mobys left to the batch MRP (M4's mode; the Rendering tab's checkbox); `RAC3_MRPM_FALLBACK=replica` a frame whose
   mobys' classes the assets lack left whole to the replica (default: those draws run on their program by the walker);

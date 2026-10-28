@@ -178,6 +178,7 @@ set(RAC3_HOST_SOURCES
     src/render/mrp_tfrag_gpu.cpp
     src/render/mrp_scene.cpp
     src/render/mrp_moby_renderer.cpp
+    src/render/render_view.cpp
     src/host/audio_out.cpp
 )
 if(WIN32)

@@ -312,6 +312,7 @@ void main() {
     uint X = vu_ftoi4(vu_addr(vu_mulr(P[0], q), rw[uRec + 16]));
     uint Y = vu_ftoi4(vu_addr(vu_mulr(P[1], q), rw[uRec + 17]));
     uint Z = vu_ftoi4(vu_addr(vu_mulr(P[2], q), rw[uRec + 18]));
+    gW = abs(uintBitsToFloat(P[3]));  // (projection 0's w, render_view.h)
     uint f = (d1 & (1u << 17)) != 0u ? rw[uRec + 21] : rw[uRec + 20];
     uint q1 = mqof(d1 & 0x7fu, (d1 >> 7) & 1u);
     bool two = (d1 & (1u << 16)) != 0u;

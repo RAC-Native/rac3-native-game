@@ -27,6 +27,7 @@
 #include <formats/world_mrp.h>
 #include <mrp/mrp_batch.h>
 #include <render/mrp_tfrag_gpu.h>
+#include <render/render_view.h>
 
 #include <array>
 #include <atomic>
@@ -85,9 +86,10 @@ struct CheckDraw {
     uint32_t prim_first = 0, prim_end = 0;  // (the real's) the replica's primitives its kicks made
 };
 struct Capture {
-    uint64_t serial = 0;  // the capture's number (its marks: serial << 2 | pass, see mark_of)
+    uint64_t serial = 0;  // the capture's number (its marks: serial << 3 | pass, see mark_of)
     std::vector<CaptureRange> ranges;
     int level = -1;
+    RenderView view;  // (M6) the game's view as the draw frame left it (render_view.h: projection 0)
     // the level's tie / shrub class data in EE memory as the class pointer tables give them (level 1's tables,
     // docs/formats/level-core.md: in the core's index order), each class's first address; for the draws the asset has twice (the
     // same packet in two classes, their textures apart)

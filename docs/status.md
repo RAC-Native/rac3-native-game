@@ -91,7 +91,10 @@ the boot ELF's loader, which unpacks the game.
     `mrp_moby_renderer`): with `RAC3_RENDERER=mrp1` the mobys too, from the setup's moby assets with the scene M2's hand ports'
     observers give and a private VU1 decodes from the draw loops' chain (the replica runs it dry); the clipping draws and the packets
     the assets lack on their program, drawn as the replica draws them; checked against the real moby program's kicks (the tour to
-    frame 20,000: 3.0 million moby draw starts, 0 differing). The level's assets are read at its load, not at its first frame.
+    frame 20,000: 3.0 million moby draw starts, 0 differing). The level's assets are read at its load, not at its first frame. M6 (in progress): the sky and the
+    particles drawn by it too (their ranges walked, the replica's pictures as textures), projection 0 from the game's view
+    (`src/render/render_view.h`) with the GS's Z as the shared depth; the pictures the same as M5's (0 pixels in projection 1).
+    
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the

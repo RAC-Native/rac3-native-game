@@ -39,7 +39,7 @@
 
 namespace rac3::mrpw {
 
-int g_mrp_world_projection = 1;
+int g_mrp_world_projection = 0;
 int g_mrp_world_fog = 1;
 
 namespace {
@@ -188,6 +188,10 @@ uniform vec2 uFb;
 uniform int uRt;
 uniform float uScaleX;
 uniform int uFlat;
+// (M6) projection 0 (render_view.h): the GL projection the host builds from the game's view; its NDC over the VU's, and the vertex's w
+uniform int uProj;
+uniform vec2 uNdc;
+float gW = 1.0;
 // a draw command's own words (per run: the command's baseInstance names them): the template's words, the record, the run's first corner
 layout(std430, binding = 4) readonly buffer Desc { uvec4 dsc[]; };
 int uKv, uLw, uPos, uUv, uRec, uFirst, uDyn, uDynAt;
@@ -202,9 +206,9 @@ void load_desc() {
     uDyn = int(b.y);
     uDynAt = int(b.z);
 }
-out vec4 vColor;
-out vec3 vTex;
-out float vFog;
+noperspective out vec4 vColor;
+noperspective out vec3 vTex;
+noperspective out float vFog;
 flat out vec4 vClamp;
 invariant gl_Position;
 )";
@@ -232,7 +236,13 @@ void emit(uint X, uint Y, uint z, uint fog, uint c, float s, float t, float q) {
     vec2 aPos = vec2(uintBitsToFloat(floatBitsToUint(x) ^ uLaunder), uintBitsToFloat(floatBitsToUint(y) ^ uLaunder));
     float aDepth = uintBitsToFloat(floatBitsToUint(d) ^ uLaunder);
     float yy = uRt != 0 ? aPos.y / uFb.y * 2.0 - 1.0 : 1.0 - aPos.y / uFb.y * 2.0;
-    gl_Position = vec4((aPos.x / uFb.x * 2.0 - 1.0) * uScaleX, yy, aDepth * 2.0 - 1.0, 1.0);
+    vec4 p = vec4((aPos.x / uFb.x * 2.0 - 1.0) * uScaleX, yy, aDepth * 2.0 - 1.0, 1.0);
+    if (uProj == 0) {  // (projection 0: the host's projection of the view point, its w the vertex's view depth; the GS's interpolation kept)
+        // (w a power of two: x w / w, z w / w exact, the screen point and the shared depth the very values the replica's own 3D has)
+        float w = (gW > 1e-30 && gW < 1e30) ? exp2(round(log2(gW))) : 1.0;
+        p = vec4(p.x * uNdc.x * w, p.y * uNdc.y * w, p.z * w, w);
+    }
+    gl_Position = p;
 }
 )";
 // a GS stream's vertex (SceneFrame::sverts: X Y Z F, S T Q, RGBA; the flat triangles' colours made by the CPU)
@@ -246,6 +256,7 @@ void main() {
 const char* kVsTfrag = R"(
 void main() {
     int b = gl_VertexID * 18;
+    gW = abs(uintBitsToFloat(tv[b + 3]));
     emit(tv[b + 4], tv[b + 5], (tv[b + 6] >> 4) & 0xffffffu, (tv[b + 7] >> 4) & 0xffu, tv[b + 12], uintBitsToFloat(tv[b + 8]), uintBitsToFloat(tv[b + 9]),
          uintBitsToFloat(tv[b + 10]));
 }
@@ -274,6 +285,7 @@ void main() {
     int u = uUv + int((k >> 16) & 0xffu) * 4;
     uint s = vu_mulr(tw[u], q), t = vu_mulr(tw[u + 1], q), h = vu_mulr(tw[u + 2], q);
     uint X = vu_ftoi4(vu_mulr(P[0], q)), Y = vu_ftoi4(vu_mulr(P[1], q)), Z = vu_ftoi4(vu_mulr(P[2], q));
+    gW = abs(uintBitsToFloat(W[3]));
     int c0 = uFirst + (gl_VertexID - uFirst) / 3 * 3;  // (the triangle's first corner)
     uint c = rw[rec + 16 + int((uFlat != 0 ? tw[uKv + int(tw[c0 + 2])] : k) >> 24)];
     emit(X, Y, (Z >> 4) & 0xffffffu, rw[rec + 40], c, uintBitsToFloat(s), uintBitsToFloat(t), uintBitsToFloat(h));
@@ -360,6 +372,7 @@ void main() {
     uint X = vu_ftoi4(vu_mulr(P[0], q));
     uint Y = vu_ftoi4(vu_mulr(P[1], q));
     uint Z = vu_ftoi4(vu_mulr(P[2], q));
+    gW = abs(uintBitsToFloat(P[3]));
     uint f = rw[R + 17];
     uint q1 = (q1s == qs && q1m == qm) ? q : qof(q1s, q1m);
     uint s = vu_mulr(lwv(uv, 0), q1), t = vu_mulr(lwv(uv, 1), q1), h = vu_mulr(lwv(uv, 2), q1);
@@ -377,9 +390,9 @@ void main() {
 // source alpha), its texture the level's (an array layer, the level the GS picks sampled with MMAG's filter at level 0 and MMIN's
 // below, as the replica's level textures)
 const char* kFs = R"(#version 460 core
-in vec4 vColor;
-in vec3 vTex;
-in float vFog;
+noperspective in vec4 vColor;
+noperspective in vec3 vTex;
+noperspective in float vFog;
 flat in vec4 vClamp;
 uniform sampler2DArray uArr;
 uniform float uLayer;
@@ -440,7 +453,7 @@ void main() {
 
 enum Prog { kProgStream = 0, kProgTfrag = 1, kProgShrub = 2, kProgTie = 3, kProgMoby = 4, kProgs = 5 };
 struct Locs {
-    GLint off, launder, byte, depth_mode, depth_ab, fb, rt, scale_x, flat;
+    GLint off, launder, byte, depth_mode, depth_ab, fb, rt, scale_x, flat, proj, ndc;
     GLint layer, white, fge, fog_col, tme, tfx, tcc, ate, atst, aref, afail, pass, mip_n, mip_lcm, mip_mxl, mip_k, mip_l;
 };
 // (GL 4.3: the loader here is 3.3's)
@@ -497,7 +510,7 @@ bool init_gl() {
         g_prog[i] = p;
         Locs& L = g_loc[i];
         auto u = [p](const char* n) { return glGetUniformLocation(p, n); };
-        L = Locs{u("uOff"), u("uLaunder"), u("uByte"), u("uDepthMode"), u("uDepthAB"), u("uFb"), u("uRt"), u("uScaleX"), u("uFlat"),
+        L = Locs{u("uOff"), u("uLaunder"), u("uByte"), u("uDepthMode"), u("uDepthAB"), u("uFb"), u("uRt"), u("uScaleX"), u("uFlat"), u("uProj"), u("uNdc"),
                  u("uLayer"), u("uWhite"), u("uFge"), u("uFogCol"), u("uTme"),
                  u("uTfx"), u("uTcc"), u("uAte"), u("uAtst"), u("uAref"), u("uAfail"), u("uPass"), u("uMipN"), u("uMipLcm"), u("uMipMxl"), u("uMipK"), u("uMipL")};
         glUseProgram(p);
@@ -539,6 +552,7 @@ struct Stats {
 Stats g_st;
 
 std::shared_ptr<WorldFrame> g_wf;  // the frame being drawn's
+float g_ndc[2] = {1.0f, 1.0f};     // (projection 0) the host's NDC over the VU's, the frame's view (render_view_ndc_scale)
 uint64_t g_prepared = 0;           // its serial once its GPU data is up
 TfragGpuFrame g_tf;
 std::vector<uint32_t> g_tf_ntri;  // per tfrag draw its triangles
@@ -862,6 +876,8 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             glUniform1i(L.rt, hs.rt);
             glUniform1f(L.scale_x, hs.sx);
             glUniform1i(L.flat, fld(st.prim, 3, 1) == 0 ? 1 : 0);
+            glUniform1i(L.proj, g_mrp_world_projection);
+            glUniform2f(L.ndc, g_ndc[0], g_ndc[1]);
             glUniform1f(L.layer, layer);
             glUniform1i(L.white, white);
             glUniform1i(L.fge, fge);
@@ -938,6 +954,8 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
 void mrp_world_set_frame(std::shared_ptr<WorldFrame> wf) {
     g_wf = std::move(wf);
     gs_texture_frame();
+    g_ndc[0] = g_ndc[1] = 1.0f;
+    if (g_wf && g_wf->cap) render_view_ndc_scale(g_wf->cap->view, g_ndc[0], g_ndc[1]);  // (projection 0's, render_view.h)
 }
 
 void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
@@ -1184,6 +1202,7 @@ bool mrp_world_install() {
     mrp::g_pass_observer = [](int pass, uint32_t first, uint32_t end) { scene_note_pass(pass, first, end); };
     mrp::g_frame_observer = [] { scene_frame_drawn(); };
     if (const char* e = std::getenv("RAC3_MRPW_FOG")) g_mrp_world_fog = std::atoi(e);
+    if (const char* e = std::getenv("RAC3_MRPW_PROJ")) g_mrp_world_projection = std::atoi(e) != 0 ? 1 : 0;
     return scene_install();
 }
 
