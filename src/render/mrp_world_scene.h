@@ -38,6 +38,7 @@
 
 namespace rac3 {
 struct DmaSource;
+struct VUState;
 }
 namespace rac3::mrpm {
 struct MrpFrame;
@@ -84,6 +85,10 @@ struct CheckDraw {
     std::vector<std::vector<std::array<uint32_t, 4>>> kicks;
     bool run = false;  // (the scene's) run on the program: its kicks the walker's own
     uint32_t prim_first = 0, prim_end = 0;  // (the real's) the replica's primitives its kicks made
+    std::string dbg;  // (the scene's, testing) the starts walked before it, for the report
+    std::shared_ptr<const VUState> st;  // (testing, RAC3_MRPW_TFBDBG: tfrag B) the VU1's state at the start
+    int64_t at = -1;    // (the real's, testing) the VIF code's offset in its stream and that stream's number (g_stream_serial)
+    uint64_t stream = 0;
 };
 struct Capture {
     uint64_t serial = 0;  // the capture's number (its marks: serial << 3 | pass, see mark_of)
@@ -98,7 +103,14 @@ struct Capture {
     // ranges drawn by this renderer (every moby's class in the assets) or left to the replica
     std::shared_ptr<const mrpm::MrpFrame> mobys;
     bool mobys_dry = false;
+    std::vector<CheckDraw> real_bstates;  // (testing, RAC3_MRPW_TFBDBG) the real tfrag B starts' VU1 states, in order
     std::vector<CheckDraw> real;  // (RAC3_MRPW_SCENE_CHECK) the real passes' draw starts in the ranges, with their kicks
+    // (RAC3_MRPW_SCENE_CHECK, for the report) the spans of the streams this capture took: stream number, [first, end) offsets, its range's pass
+    struct CheckSpan {
+        uint64_t stream;
+        uint32_t first, end;
+    };
+    std::vector<CheckSpan> check_spans;
     // (M6) the effects' ranges (kPassSkyRange..): captured apart, as they come - the packet's last transfer (the particles, the 2D)
     // is sent after the next draw frame is done, when the world's capture is complete and its build under way - and walked apart
     // (WorldFrame::fx), on a VU1 of their own; filled on the game's thread until the frame is taken (scene_take) or the stream went
@@ -214,6 +226,7 @@ struct SceneFrame {
     bool ok = false;
     // (the check, RAC3_MRPW_SCENE_CHECK) per draw start in order: its program, start, and the kicks the CPU makes of it
     std::vector<CheckDraw> check;
+    std::vector<CheckDraw> bstates;  // (testing, RAC3_MRPW_TFBDBG) each tfrag B start's VU1 state (set-ups included), in order
 };
 
 // ---- the frame (the host) ----

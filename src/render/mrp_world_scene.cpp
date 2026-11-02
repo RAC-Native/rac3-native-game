@@ -12,6 +12,9 @@
 #include <mrp/world_assets.h>
 #include <mrp/world_mrp.h>
 #include <runtime/ee/ps2_fpu.h>
+#include <bitset>
+#include <deque>
+#include <string>
 #include <runtime/gs/gs_emu.h>
 #include <runtime/kernel/ee_hw.h>
 #include <runtime/kernel/ee_hw_observe.h>
@@ -86,6 +89,7 @@ struct MobyCapStats {
     std::map<int, uint64_t> wet_by_class;
 } g_mcs;
 std::vector<std::pair<uint32_t, uint32_t>> g_check_spans;
+std::vector<Capture*> g_check_span_cap;  // (the check: each span's capture - a stream can carry the effects of the frame drawn before and the next packet's start)
 std::shared_ptr<Capture> g_check_target;
 uint64_t g_serial = 0;
 std::deque<std::shared_ptr<WorldFrame>> g_ready;  // captured, not taken with a frame yet (the game's thread)
@@ -224,10 +228,20 @@ bool decide_mobys(int level) {
     return true;
 }
 
+uint64_t g_stream_serial = 0;  // (the check: the streams seen, for the report)
+uint64_t g_level_change_skips = 0;  // (the level-change frames left to the replica)
+// (testing, RAC3_MRPW_TFBDBG=<serial>) the captures whose tfrag B starts' VU1 states are kept and compared (15 from that serial)
+bool tfb_window(uint64_t serial) {
+    static const char* e = std::getenv("RAC3_MRPW_TFBDBG");
+    if (e == nullptr) return false;
+    const uint64_t a = std::strtoull(e, nullptr, 10);
+    return serial >= a && serial < a + 15;
+}
 void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, size_t npieces) {
     scene_preload_level();
     if (g_world_renderer.load(std::memory_order_relaxed) == 0 || (g_pending.empty() && g_fx_open.notes.empty()) || npieces == 0) return;
     std::vector<gs::Gs::DrySpan> spans;
+    std::vector<Capture*> span_cap;  // (each span's capture: the check's)
     std::vector<std::pair<uint32_t, uint32_t>> fb_spans;  // (RAC3_MRPM_FALLBACK_CHECK)
     uint32_t max_end = 0;  // (the world's and the mobys' ranges: the effects' complete apart)
     for (const Note& r : g_pending)
@@ -251,10 +265,14 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
         cr.src.emplace_back(static_cast<uint32_t>(cr.bytes.size()), 0u);
         (void)tag;
         cr.bytes.insert(cr.bytes.end(), bytes + o0, bytes + o1);
-        if (!first && !spans.empty() && spans.back().end == o0 && spans.back().gif) spans.back().end = o1;
-        else spans.push_back(gs::Gs::DrySpan{o0, o1, first ? cr.mark : 0u, false, true});
+        if (!first && !spans.empty() && spans.back().end == o0 && spans.back().gif && span_cap.back() == &c) spans.back().end = o1;
+        else {
+            spans.push_back(gs::Gs::DrySpan{o0, o1, first ? cr.mark : 0u, false, true});
+            span_cap.push_back(&c);
+        }
     };
     std::vector<uint32_t> last_end;  // per capture range: the stream offset its last piece ended at (the mobys' dry stretches)
+    bool level_skip = false;
     for (size_t i = 0; i < npieces; ++i) {
         const uint32_t tag = pieces[i].tag & 0x01fffff0u;
         const uint32_t o0 = pieces[i].offset, o1 = i + 1 < npieces ? pieces[i + 1].offset : static_cast<uint32_t>(n);
@@ -287,6 +305,13 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
         if (fx_hit != nullptr) hit = fx_hit;  // (an effects range inside another: the effects')
         if (hit == nullptr && moby_outer != nullptr && g_moby_renderer.load(std::memory_order_relaxed) != 0) hit = moby_outer;
         if (hit == nullptr || o1 <= o0) continue;
+        // (the level-change frame: the packet kicked after the next level is in memory - its notes of the level before no longer
+        // the chain's layout; the frame left whole to the replica, as the faithful path draws it)
+        if (!g_cap && hit != fx_hit && static_cast<int>(ee_read<uint32_t>(kLevelId)) != g_pending_level.level) {
+            if (!level_skip) ++g_level_change_skips;
+            level_skip = true;
+        }
+        if (level_skip && hit != fx_hit) continue;
         if (!g_cap) {
             g_cap = std::make_shared<Capture>();
             g_cap->serial = ++g_serial;
@@ -321,8 +346,11 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
         }
         cr.bytes.insert(cr.bytes.end(), bytes + o0, bytes + o1);
         if (cr.pass != kPassMobyRange) {
-            if (!first && !spans.empty() && spans.back().end == o0 && !spans.back().gif) spans.back().end = o1;
-            else spans.push_back(gs::Gs::DrySpan{o0, o1, first ? cr.mark : 0u});
+            if (!first && !spans.empty() && spans.back().end == o0 && !spans.back().gif && span_cap.back() == g_cap.get()) spans.back().end = o1;
+            else {
+                spans.push_back(gs::Gs::DrySpan{o0, o1, first ? cr.mark : 0u});
+                span_cap.push_back(g_cap.get());
+            }
             continue;
         }
         // the mobys' range: the draw loops' pieces dry when the frame's mobys are all drawable here, a mark at each dry stretch
@@ -340,8 +368,11 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
         last_end[static_cast<size_t>(hit->range)] = o1;
         cr.pieces.push_back(pc);
         if (pc.dry) {
-            if (cont && !spans.empty() && spans.back().end == o0) spans.back().end = o1;
-            else spans.push_back(gs::Gs::DrySpan{o0, o1, pc.mark, true});
+            if (cont && !spans.empty() && spans.back().end == o0 && span_cap.back() == g_cap.get()) spans.back().end = o1;
+            else {
+                spans.push_back(gs::Gs::DrySpan{o0, o1, pc.mark, true});
+                span_cap.push_back(g_cap.get());
+            }
         }
         if (pc.fbcheck) {
             if (!fb_spans.empty() && fb_spans.back().second == o0) fb_spans.back().second = o1;
@@ -350,15 +381,22 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
     }
     if (g_check_mode) {  // (the check: the replica runs the world's programs, their starts in these spans recorded)
         g_check_spans.clear();
-        for (const auto& sp : spans) g_check_spans.emplace_back(sp.first, sp.end);
+        g_check_span_cap = span_cap;
+        ++g_stream_serial;
+        for (size_t k = 0; k < spans.size(); ++k) {
+            g_check_spans.emplace_back(spans[k].first, spans[k].end);
+            if (span_cap[k] != nullptr) span_cap[k]->check_spans.push_back(Capture::CheckSpan{g_stream_serial, spans[k].first, spans[k].end});
+        }
         g_check_target = g_cap ? g_cap : g_fx_open.wf ? g_fx_open.wf->cap : nullptr;  // (the effects of the frame drawn before: theirs)
     } else {
         if (!spans.empty()) host::gs_display_vif1_dry(spans);
         if (g_fb_check) {  // (the moby ranges left to the replica: its starts there recorded)
             g_check_spans = fb_spans;
+            g_check_span_cap.assign(fb_spans.size(), g_cap.get());
             g_check_target = g_cap;
         }
     }
+    if (level_skip && past) g_pending.clear();  // (the level change's packet: its notes dropped, nothing captured)
     if (past && g_cap) finish_capture();  // (the stream went past the last world range: the frame's world is complete)
     if (fx_past && !g_check_mode) fx_close();  // (and past the effects of the frame drawn before; the check's: at the take, its starts recorded)
 }
@@ -830,15 +868,33 @@ struct Walker {
     };
     std::vector<Seen> seen;
     // (M6) the last start a skipped tfrag A draw: the state it started from, its program and start (tfrag B reads the flags it leaves)
-    std::unique_ptr<VUState> tfa_snap;
-    vu1::ProgramFn tfa_fn = nullptr;
-    uint32_t tfa_start = 0;
+    // (the tfrag A draws drawn by the GPU since the last start run on the program: each one's program, start and the state it
+    // started from; a tfrag B start after them gets the state those draws would have left - their registers, flags and the
+    // memory they write (their output buffers, which tfrag B's last strip reads past its data), replayed on copies)
+    struct TfaDraw {
+        vu1::ProgramFn fn = nullptr;
+        uint32_t start = 0;
+        std::unique_ptr<VUState> st;
+        std::bitset<0x400> vif;  // the qwords the VIF's UNPACKs wrote between the draw before and this one's start
+    };
+    std::bitset<0x400> vif_dirty;  // (the qwords the VIF wrote since the last A draw's start)
+    std::vector<TfaDraw> tfa;  // (a pool: tfa_n in use)
+    size_t tfa_n = 0;
+    std::unique_ptr<VUState> tfa_c, tfa_d;  // (the replay's copies)
     bool tfa_last = false;
     Program prev_prog = Program::None;  // (testing, RAC3_MRPW_TFBDBG) the start before
     uint32_t prev_start = 0;
+    std::deque<std::string> trail;  // (testing, the check) the last starts walked, for a differing draw's report
 };
 Walker* g_walker = nullptr;
-uint64_t g_tfa_flag_runs = 0, g_tfa_flag_changed = 0;  // (the report: tfrag B starts given the flags of the A draw before them)
+uint64_t g_tfa_flag_runs = 0, g_tfa_flag_changed = 0, g_tfa_replayed = 0;  // (the report: tfrag B starts given the state of the A draws before them)
+size_t tfa_max() {  // (RAC3_MRPW_TFA_REPLAY: the A draws kept for the replay, the oldest dropped past it; 0 none)
+    static const size_t n = [] {
+        const char* e = std::getenv("RAC3_MRPW_TFA_REPLAY");
+        return e != nullptr ? static_cast<size_t>(std::atoi(e)) : size_t{16};
+    }();
+    return n;
+}
 std::map<uint64_t, Program> g_prog_hash;
 
 Program program_of(uint64_t hash) {
@@ -1071,6 +1127,10 @@ struct Build {
         c.prog = prog;
         c.start = start;
         c.run = run;
+        if (prog == Program::TfragB) {
+            for (const std::string& t : W.trail) c.dbg += t;
+            if (std::getenv("RAC3_MRPW_TFBDBG") != nullptr) c.st = std::make_shared<VUState>(W.vu.st);
+        }
         f.check.push_back(std::move(c));
     }
     // orig: (none) a start run on the program, its kicks the scene's GS stream (the walker's own kicks: what the replica would draw)
@@ -1884,29 +1944,45 @@ struct Build {
                          f.check.size(), start, program_name(W.prev_prog), W.prev_start, tfa_prev ? 1 : 0, W.vu.st.clipflag);
         W.prev_prog = W.prog;
         W.prev_start = start;
-        if (W.prog == Program::TfragB && tfa_prev && W.tfa_snap && W.tfa_fn != nullptr) {
-            VUState& st = W.vu.st;
-            VUState c = *W.tfa_snap;
-            W.tfa_fn(c, W.tfa_start, [](uint32_t) {});
-            if (c.clipflag != st.clipflag || c.clip_visible != st.clip_visible || c.macflag != st.macflag || c.statusflag != st.statusflag) ++g_tfa_flag_changed;
-            st.clipflag = c.clipflag;
-            st.clip_visible = c.clip_visible;
-            st.macflag = c.macflag;
-            st.mac_visible = c.mac_visible;
-            st.statusflag = c.statusflag;
-            st.status_visible = c.status_visible;
-            ++g_tfa_flag_runs;
+        if (g_check_on) {
+            char tb[96];
+            std::snprintf(tb, sizeof tb, " [%llu %s %03x clip %06x mac %04x st %03x%s]", static_cast<unsigned long long>(f.serial), program_name(W.prog), start,
+                          W.vu.st.clipflag, W.vu.st.macflag, W.vu.st.statusflag, tfa_prev ? " A-gpu before" : "");
+            if (W.trail.size() >= 6) W.trail.pop_front();
+            W.trail.emplace_back(tb);
+        }
+        if (W.prog == Program::TfragB && tfa_prev && W.tfa_n != 0) tfa_replay();
+        if (W.prog != Program::TfragA) W.tfa_n = 0;
+        if (W.prog == Program::TfragB && g_check_on && tfb_window(f.serial)) {
+            CheckDraw b;
+            b.prog = W.prog;
+            b.start = start;
+            b.st = std::make_shared<VUState>(W.vu.st);
+            for (const std::string& t : W.trail) b.dbg += t;
+            f.bstates.push_back(std::move(b));
         }
         bool done = false;
         if (!g_run_all) switch (W.prog) {
             case Program::TfragA:
                 if (tfrag_lod_of(false, start) >= 0 && tfrag_gpu_enabled()) {
-                    if (!W.tfa_snap) W.tfa_snap = std::make_unique<VUState>();
-                    *W.tfa_snap = W.vu.st;
+                    const size_t mx = tfa_max();
+                    if (mx != 0 && W.tfa_n == mx) {  // (the oldest dropped)
+                        std::rotate(W.tfa.begin(), W.tfa.begin() + 1, W.tfa.begin() + static_cast<std::ptrdiff_t>(mx));
+                        --W.tfa_n;
+                    }
+                    if (mx != 0) {
+                        if (W.tfa.size() <= W.tfa_n) W.tfa.emplace_back();
+                        Walker::TfaDraw& td = W.tfa[W.tfa_n];
+                        if (!td.st) td.st = std::make_unique<VUState>();
+                        *td.st = W.vu.st;
+                        td.vif = W.vif_dirty;
+                        W.vif_dirty.reset();
+                    }
                     done = draw_tfrag(start);
-                    if (done) {
-                        W.tfa_fn = W.fn;
-                        W.tfa_start = start;
+                    if (done && mx != 0) {
+                        W.tfa[W.tfa_n].fn = W.fn;
+                        W.tfa[W.tfa_n].start = start;
+                        ++W.tfa_n;
                         W.tfa_last = true;
                     }
                 }
@@ -1945,9 +2021,56 @@ struct Build {
         } else if (W.prog != Program::None) {
             ++f.setups;
         }
+        W.tfa_n = 0;  // (the state exact again from here: what the A draws before left is the walker's)
+        W.tfa_last = false;
         gs.draw = true;
         run(start, true);
         gs.open = false;
+    }
+
+    // orig: (none) the tfrag A draws drawn by the GPU since the last start run (W.tfa), replayed on their program on copies of the
+    // state each started from: each copy takes the registers and flags the replay before it left and, where the VIF wrote nothing
+    // between the two draws (the memory the same at their starts), that replay's memory; then the walker's state likewise
+    void tfa_replay() {
+        auto merge = [](VUState& dst, const std::bitset<0x400>& vif, const VUState& c) {
+            // dst: the state at a start (`vif`: the qwords the VIF wrote since the draw before); `c` the replay's state after that draw
+            dst.vf = c.vf;
+            dst.vi = c.vi;
+            dst.acc = c.acc;
+            dst.q = c.q;
+            dst.i = c.i;
+            dst.r = c.r;
+            dst.p = c.p;
+            dst.macflag = c.macflag;
+            dst.statusflag = c.statusflag;
+            dst.clipflag = c.clipflag;
+            dst.mac_visible = c.mac_visible;
+            dst.status_visible = c.status_visible;
+            dst.clip_visible = c.clip_visible;
+            for (size_t q = 0; q < 0x400; ++q)
+                if (!vif[q]) std::memcpy(&dst.mem[q * 16], &c.mem[q * 16], 16);
+        };
+        if (!W.tfa_c) W.tfa_c = std::make_unique<VUState>();
+        if (!W.tfa_d) W.tfa_d = std::make_unique<VUState>();
+        VUState& c = *W.tfa_c;
+        c = *W.tfa[0].st;
+        c.xgkick_hook = nullptr;
+        W.tfa[0].fn(c, W.tfa[0].start, [](uint32_t) {});
+        for (size_t k = 1; k < W.tfa_n; ++k) {
+            VUState& d = *W.tfa_d;
+            d = *W.tfa[k].st;
+            d.xgkick_hook = nullptr;
+            merge(d, W.tfa[k].vif, c);
+            W.tfa[k].fn(d, W.tfa[k].start, [](uint32_t) {});
+            std::swap(W.tfa_c, W.tfa_d);
+        }
+        VUState& st = W.vu.st;
+        const VUState& fin = *W.tfa_c;
+        if (fin.clipflag != st.clipflag || fin.clip_visible != st.clip_visible || fin.macflag != st.macflag || fin.statusflag != st.statusflag) ++g_tfa_flag_changed;
+        merge(st, W.vif_dirty, fin);
+        ++g_tfa_flag_runs;
+        g_tfa_replayed += W.tfa_n;
+        W.tfa_n = 0;
     }
 
     // orig: (none) a range's VIF codes (rac1's walk, on the bytes the DMA sent)
@@ -2021,6 +2144,10 @@ struct Build {
                     const auto& [po, pa] = sp < cr.src.size() ? cr.src[sp] : std::pair<uint32_t, uint32_t>{0, 0};
                     const uint32_t d = ((imm & 0x3ff) + ((imm & 0x8000) != 0 ? vu.tops : 0)) & 0x3ff;
                     W.unpack_src[d] = pa != 0 && i >= po + 16 ? pa + (i - po - 16) : 0;
+                    // (the qwords it writes: the tfrag A draws' replay keeps the VIF's writes, tfa_replay)
+                    const uint32_t num = ((code >> 16) & 0xff) != 0 ? (code >> 16) & 0xff : 256;
+                    const uint32_t cl = vu.cl, wl = vu.wl != 0 ? vu.wl : 1;
+                    for (uint32_t k = 0; k < num; ++k) W.vif_dirty.set((d + (cl >= wl ? (k / wl) * cl + k % wl : k)) & 0x3ff);
                 }
                 vu1::vif1_command(vu, code, p + i, nullptr);
             }
@@ -2467,15 +2594,27 @@ vu1::StartHook g_prev_start;
 bool check_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, const std::function<void(uint32_t)>& kick) {
     const Program pr = program_of(hash);
     const int64_t at = gs::gs_global().vif1_code_at();
-    bool in = false;
-    if (pr != Program::None && at >= 0 && g_check_target)
-        for (const auto& [a, b] : g_check_spans)
-            if (static_cast<uint32_t>(at) >= a && static_cast<uint32_t>(at) < b) in = true;
-    if (!in) return g_prev_start ? g_prev_start(vu, start, hash, fn, kick) : false;
+    Capture* target = nullptr;  // (the capture of the span the start is in)
+    if (pr != Program::None && at >= 0)
+        for (size_t k = 0; k < g_check_spans.size(); ++k)
+            if (static_cast<uint32_t>(at) >= g_check_spans[k].first && static_cast<uint32_t>(at) < g_check_spans[k].second)
+                target = k < g_check_span_cap.size() && g_check_span_cap[k] != nullptr ? g_check_span_cap[k] : g_check_target.get();
+    if (target == nullptr) return g_prev_start ? g_prev_start(vu, start, hash, fn, kick) : false;
     CheckDraw d;
     d.prog = pr;
     d.start = start;
     d.prim_first = static_cast<uint32_t>(gs::gs_global().primitives().size());
+    d.at = at;
+    d.stream = g_stream_serial;
+    static const bool st_dbg = std::getenv("RAC3_MRPW_TFBDBG") != nullptr;
+    if (st_dbg && pr == Program::TfragB) d.st = std::make_shared<VUState>(vu.st);
+    if (pr == Program::TfragB && tfb_window(target->serial)) {
+        CheckDraw b;
+        b.prog = pr;
+        b.start = start;
+        b.st = std::make_shared<VUState>(vu.st);
+        target->real_bstates.push_back(std::move(b));
+    }
     const std::function<void(uint32_t)> tap = [&](uint32_t addr) {
         const uint32_t qwc = vu1::gif_packet_qwc(vu.st, addr);
         std::vector<Q4> k(qwc);
@@ -2487,7 +2626,7 @@ bool check_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn,
     if (g_prev_start && g_prev_start(vu, start, hash, fn, tap)) r = true;
     else fn(vu.st, start, tap);
     d.prim_end = static_cast<uint32_t>(gs::gs_global().primitives().size());
-    if (!d.kicks.empty()) g_check_target->real.push_back(std::move(d));
+    if (!d.kicks.empty()) target->real.push_back(std::move(d));
     return r;
 }
 
@@ -2525,9 +2664,54 @@ void gs_view(const std::vector<Q4>& pk, std::vector<Q4>& out) {
     for (; i < pk.size(); ++i) out.push_back(pk[i]);
 }
 
+std::string state_diff_text(const VUState& x, const VUState& y) {
+    std::string o;
+    char t[160];
+    for (int r = 0; r < 32; ++r)
+        if (std::memcmp(&x.vf[r], &y.vf[r], 16) != 0) {
+            std::snprintf(t, sizeof t, " vf%d %08x %08x %08x %08x / %08x %08x %08x %08x", r, x.vf[r].u[0], x.vf[r].u[1], x.vf[r].u[2], x.vf[r].u[3], y.vf[r].u[0], y.vf[r].u[1],
+                          y.vf[r].u[2], y.vf[r].u[3]);
+            o += t;
+        }
+    for (int r = 0; r < 16; ++r)
+        if (x.vi[r] != y.vi[r]) {
+            std::snprintf(t, sizeof t, " vi%d %04x / %04x", r, x.vi[r] & 0xffff, y.vi[r] & 0xffff);
+            o += t;
+        }
+    if (std::memcmp(&x.acc, &y.acc, 16) != 0) o += " acc";
+    if (std::memcmp(&x.q, &y.q, 4) != 0) o += " q";
+    if (x.clipflag != y.clipflag || x.macflag != y.macflag || x.statusflag != y.statusflag || x.clip_visible != y.clip_visible) {
+        std::snprintf(t, sizeof t, " flags clip %06x/%06x mac %04x/%04x st %03x/%03x", x.clipflag, y.clipflag, x.macflag, y.macflag, x.statusflag, y.statusflag);
+        o += t;
+    }
+    int runs = 0;
+    for (uint32_t qa = 0; qa < 0x400 && runs < 12;) {
+        if (std::memcmp(&x.mem[qa * 16], &y.mem[qa * 16], 16) == 0) {
+            ++qa;
+            continue;
+        }
+        uint32_t qb = qa;
+        while (qb < 0x400 && std::memcmp(&x.mem[qb * 16], &y.mem[qb * 16], 16) != 0) ++qb;
+        std::snprintf(t, sizeof t, " mem %03x..%03x", qa, qb - 1);
+        o += t;
+        ++runs;
+        qa = qb;
+    }
+    return o;
+}
+
 void check_compare(WorldFrame& wf) {
     const std::vector<CheckDraw>& real = wf.cap->real;
     const std::vector<CheckDraw>& mine = wf.scene.check;
+    if (!wf.cap->real_bstates.empty() || !wf.scene.bstates.empty()) {  // (RAC3_MRPW_TFBDBG) the tfrag B starts' states, in order
+        const auto& ra = wf.cap->real_bstates;
+        const auto& sb = wf.scene.bstates;
+        std::fprintf(stderr, "[tfbdbg] frame %llu: %zu real tfrag B starts, the scene %zu\n", static_cast<unsigned long long>(wf.cap->serial), ra.size(), sb.size());
+        for (size_t i = 0; i < std::min(ra.size(), sb.size()); ++i) {
+            const std::string d = state_diff_text(*ra[i].st, *sb[i].st);
+            if (!d.empty()) std::fprintf(stderr, "[tfbdbg]   %zu: B %03x / %03x:%s\n[tfbdbg]     after:%s\n", i, ra[i].start, sb[i].start, d.c_str(), sb[i].dbg.c_str());
+        }
+    }
     CheckTotals& c = g_ck;
     ++c.frames;
     if (real.size() != mine.size()) {
@@ -2539,6 +2723,14 @@ void check_compare(WorldFrame& wf) {
             size_t k = 0;
             while (k < real.size() && k < mine.size() && real[k].prog == mine[k].prog && real[k].start == mine[k].start) ++k;
             if (k < real.size()) std::fprintf(stderr, "[mrpw check]   first apart at %zu: real %s %03x\n", k, program_name(real[k].prog), real[k].start);
+            for (size_t j = k > 2 ? k - 2 : 0; j < real.size() && j < k + 10; ++j)
+                std::fprintf(stderr, "[mrpw check]   real %zu: %s %03x at stream %llu offset %lld\n", j, program_name(real[j].prog), real[j].start,
+                             static_cast<unsigned long long>(real[j].stream), static_cast<long long>(real[j].at));
+            for (const Capture::CheckSpan& sp : wf.cap->check_spans)
+                std::fprintf(stderr, "[mrpw check]   span: stream %llu [%u, %u)\n", static_cast<unsigned long long>(sp.stream), sp.first, sp.end);
+            for (const CaptureRange& cr : wf.cap->ranges)
+                std::fprintf(stderr, "[mrpw check]   range: pass %d tags [%06x, %06x) %zu bytes, %zu pieces (%zu moby pieces, %d dry)\n", cr.pass, cr.first, cr.end, cr.bytes.size(),
+                             cr.src.size(), cr.pieces.size(), static_cast<int>(std::count_if(cr.pieces.begin(), cr.pieces.end(), [](const CaptureRange::Piece& p) { return p.dry; })));
             if (k < mine.size()) std::fprintf(stderr, "[mrpw check]   first apart at %zu: the scene %s %03x\n", k, program_name(mine[k].prog), mine[k].start);
         }
     }
@@ -2573,6 +2765,40 @@ void check_compare(WorldFrame& wf) {
                 std::fprintf(stderr, "[mrpw check] frame %llu draw %zu (%s %03x, %s): %zu / %zu qwords, %llu differ; first at %zu: real %08x %08x %08x %08x scene %08x %08x %08x %08x\n",
                              static_cast<unsigned long long>(wf.cap->serial), i, program_name(a.prog), a.start, b.run ? "run" : "asset", qa.size(), qb.size(),
                              static_cast<unsigned long long>(bad), q, x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3]);
+                if (!b.dbg.empty()) std::fprintf(stderr, "[mrpw check]   before it:%s\n", b.dbg.c_str());
+                if (a.st && b.st) {  // (RAC3_MRPW_TFBDBG) where the VU1's states at the start differ
+                    const VUState &x = *a.st, &y = *b.st;
+                    std::string o;
+                    char t[160];
+                    for (int r = 0; r < 32; ++r)
+                        if (std::memcmp(&x.vf[r], &y.vf[r], 16) != 0) {
+                            std::snprintf(t, sizeof t, " vf%d %08x %08x %08x %08x / %08x %08x %08x %08x", r, x.vf[r].u[0], x.vf[r].u[1], x.vf[r].u[2], x.vf[r].u[3], y.vf[r].u[0],
+                                          y.vf[r].u[1], y.vf[r].u[2], y.vf[r].u[3]);
+                            o += t;
+                        }
+                    for (int r = 0; r < 16; ++r)
+                        if (x.vi[r] != y.vi[r]) {
+                            std::snprintf(t, sizeof t, " vi%d %04x / %04x", r, x.vi[r] & 0xffff, y.vi[r] & 0xffff);
+                            o += t;
+                        }
+                    if (std::memcmp(&x.acc, &y.acc, 16) != 0) o += " acc";
+                    if (std::memcmp(&x.q, &y.q, 4) != 0) o += " q";
+                    if (std::memcmp(&x.p, &y.p, 4) != 0) o += " p";
+                    std::snprintf(t, sizeof t, " flags clip %06x/%06x vis %06x/%06x mac %04x/%04x vis %04x/%04x st %03x/%03x vis %03x/%03x", x.clipflag, y.clipflag, x.clip_visible,
+                                  y.clip_visible, x.macflag, y.macflag, x.mac_visible, y.mac_visible, x.statusflag, y.statusflag, x.status_visible, y.status_visible);
+                    o += t;
+                    int runs = 0;
+                    for (uint32_t qa = 0; qa < 0x400 && runs < 12;) {
+                        if (std::memcmp(&x.mem[qa * 16], &y.mem[qa * 16], 16) == 0) { ++qa; continue; }
+                        uint32_t qb = qa;
+                        while (qb < 0x400 && std::memcmp(&x.mem[qb * 16], &y.mem[qb * 16], 16) != 0) ++qb;
+                        std::snprintf(t, sizeof t, " mem %03x..%03x", qa, qb - 1);
+                        o += t;
+                        ++runs;
+                        qa = qb;
+                    }
+                    std::fprintf(stderr, "[mrpw check]   state (real / scene):%s\n", o.c_str());
+                }
             }
         }
     }
@@ -2580,6 +2806,19 @@ void check_compare(WorldFrame& wf) {
 }  // namespace
 
 bool scene_install() {
+    // the default (M6's end): this renderer when the setup exported the assets, the batch MRP for its own checks (RAC3_WORLD_MRP_CHECK,
+    // RAC3_MRP_<drawer>=2.., which check the batch MRP's draws); RAC3_RENDERER=batch|mrp1 (and the debug menu) choose
+    {
+        auto check_var = [](const char* n) {
+            const char* e = std::getenv(n);
+            return e != nullptr && std::atoi(e) >= 2;
+        };
+        std::error_code ec;
+        const bool assets = std::filesystem::is_directory(world_asset_dir(), ec);
+        const bool batch_checks = std::getenv("RAC3_WORLD_MRP_CHECK") != nullptr || check_var("RAC3_MRP_TIE") || check_var("RAC3_MRP_TFRAG") ||
+                                  check_var("RAC3_MRP_SHRUB") || check_var("RAC3_MRP_MOBY");
+        g_world_renderer.store(assets && !batch_checks ? 1 : 0);
+    }
     if (const char* e = std::getenv("RAC3_RENDERER")) g_world_renderer.store(std::strcmp(e, "mrp1") == 0 ? 1 : 0);
     if (const char* e = std::getenv("RAC3_MRPM")) g_moby_renderer.store(std::atoi(e) != 0 ? 1 : 0);
     g_vif1_stream_observer = &scene_vif1_stream;
@@ -2590,7 +2829,7 @@ bool scene_install() {
         g_world_renderer.store(1);
     }
     g_installed = true;
-    std::fprintf(stderr, "[mrpw] the world renderer installed (%s)\n", g_world_renderer.load() != 0 ? "on: RAC3_RENDERER=mrp1" : "off: the batch MRP draws the world");
+    std::fprintf(stderr, "[mrpw] the world renderer installed (%s)\n", g_world_renderer.load() != 0 ? "on (RAC3_RENDERER=batch: the batch MRP)" : "off: the batch MRP draws the world");
     return true;
 }
 bool scene_installed() { return g_installed; }
@@ -2658,8 +2897,12 @@ void scene_report() {
     std::fprintf(stderr, "[mrpw] scene: effects (M6): notes (not empty): the sky %llu, the particles %llu, set 8's setup %llu; pieces captured %llu, %llu, %llu\n",
                  static_cast<unsigned long long>(g_fx_notes[0]), static_cast<unsigned long long>(g_fx_notes[1]), static_cast<unsigned long long>(g_fx_notes[2]),
                  static_cast<unsigned long long>(g_fx_pieces[0]), static_cast<unsigned long long>(g_fx_pieces[1]), static_cast<unsigned long long>(g_fx_pieces[2]));
-    std::fprintf(stderr, "[mrpw] scene: tfrag B starts after a tfrag A draw given that draw's flags (run on a copy): %llu (the flags other than skip_state's: %llu)\n",
-                 static_cast<unsigned long long>(g_tfa_flag_runs), static_cast<unsigned long long>(g_tfa_flag_changed));
+    if (g_level_change_skips != 0)
+        std::fprintf(stderr, "[mrpw] scene: level-change frames left to the replica (their packet kicked after the next level loaded): %llu\n",
+                     static_cast<unsigned long long>(g_level_change_skips));
+    std::fprintf(stderr, "[mrpw] scene: tfrag B starts after tfrag A draws given the state those draws leave (replayed on copies): %llu, %llu draws replayed "
+                 "(the flags other than skip_state's: %llu)\n",
+                 static_cast<unsigned long long>(g_tfa_flag_runs), static_cast<unsigned long long>(g_tfa_replayed), static_cast<unsigned long long>(g_tfa_flag_changed));
     if (g_fx_tot.frames != 0)
         std::fprintf(stderr, "[mrpw] scene: effects (M6): %llu frames' effects walked apart, %.3f ms a frame\n", static_cast<unsigned long long>(g_fx_tot.frames),
                      g_fx_tot.ms / static_cast<double>(g_fx_tot.frames));

@@ -51,8 +51,9 @@ vertex layout. Each exported asset is checked against the batch MRP's templates 
 - **M3** the assets: the container and core, textures, shrub and tfrag, ties, mobys.
 - **M4** the world on rac1's renderer (`mrp_world_scene`, `mrp_world_renderer`, `mrp_tfrag_gpu`), lighting stripped.
 - **M5** the mobys (`mrp_scene`, `mrp_moby_renderer`): done.
-- **M6** effects, set 8, the sky; projection 0 and the shared depth (in progress: see below).
-- **M7** drop shadows, the EE work skip, then LOD, widescreen, the lighting.
+- **M6** effects, set 8, the sky; projection 0 and the shared depth: done.
+- **M7** the PC version's basic options (Graphics: the window, the widened view, the render resolution, texture detail; docs/settings.md),
+  then drop shadows, the EE work skip, LOD, the HUD's wide layout, the lighting.
 
 ## Progress
 
@@ -211,7 +212,7 @@ before (0 pixels), M4's mode's too. The pictures against the batch MRP: the moby
 tour frames compared (one by 7,861 at tour 10,500, by up to 4), from the textures' streamed levels as the world's (rendering.md). The
 timings: the frame the same as the batch MRP's, the sink's thread a third of its work.
 
-**M6 (in progress, paused 2026-10-28; with `RAC3_RENDERER=mrp1`).** Done and checked:
+**M6 (done, 2026-11-03; with `RAC3_RENDERER=mrp1`).** Done and checked:
 
 - **The sky and the particles** (`src/render/mrp_world_scene.cpp`, commit c611112): the frame hooks' sky (0x405768), particles
   (0x45e810) and set 8's setup (0x4051b8) ranges captured like the world's and walked on a VU1 of their own (`rac3-fxscene`): the
@@ -233,8 +234,28 @@ timings: the frame the same as the batch MRP's, the sink's thread a third of its
   over the game's, w the vertex's view depth (the VU's homogeneous w for tfrag / shrub / tie / mobys, rounded to a power of two so
   that the screen point and the depth stay exact), the attributes noperspective (the GS's interpolation); the shared depth is the
   GS's Z as the replica writes it (`render_gs_depth`), one buffer for this renderer's 3D and the replica's.
-- **tfrag B after a GPU-drawn tfrag A draw** gets that draw's flags (the draw run on a copy of the state it started from): exact
-  where it applies, but it does not remove the 373 tfrag B starts (they do not follow an A draw directly; see "next").
+- **tfrag B after GPU-drawn tfrag A draws** gets the state those draws leave: the A draws since the last start run on the program
+  (up to 16, `RAC3_MRPW_TFA_REPLAY`) are replayed on copies of the states they started from, each copy taking the registers, flags
+  and memory the replay before it left except the qwords the VIF's UNPACKs wrote between them (tracked per qword by the walker), and
+  the walker's state then takes the last replay's the same way (`Build::tfa_replay`). Over the tour 10,225 tfrag B starts follow A
+  draws, 142,464 draws replayed. It removed the differing starts of the tour's first 7,000 frames (frames 947, 4891 .. 6110: 11 of
+  the 373); the 362 left (frames 7292, 9759 .. 9781) start from VU1 state no world pass leaves: `RAC3_MRPW_TFBDBG=<serial>` compares
+  every tfrag B start's whole VU1 state with the real one's, and the first start of a group already differs in vf28 and memory
+  (0x05d..0x0a4, 0x323..0x34f, 0x3dd..0x3ff) that the previous frame's moby / particle / set 8 programs left on the real VU1 (vf28
+  0x28, 4, 0x45001000, 0; with the mobys walked on the world's VU1, `RAC3_MRPM_PARALLEL=0`, the mobys' 4.0, 4.0, 1.0, 1.0): tfrag B
+  reads them before writing them (an ADC bit of its first strip's vertices). Exact only with the walkers chained (the effects of
+  frame N, then the world of N + 1, on one VU1): not done, it would serialise the three walks.
+- **The level change** (tour capture 13,252): still 38 real starts against the scene's 31, the 7 missing moby 0x00e starts in the
+  last dry stretch of the moby range (stream offsets 137,916..145,820), the packet arriving in two kicks (the second carrying the
+  tfrag and tie ranges); the check's starts are now attributed to the capture of the span they are in (a stream can carry the
+  frame drawn before's effects and the next packet), which did not change it. One frame, not resolved; `RAC3_MRPW_SCENE_CHECK`
+  prints the spans and the real starts' offsets for such a frame.
+- **What rac1's renderer draws and what stays the replica's**: rac1 draws its particles, quads, decals, sparkles and program 7's
+  surfaces itself (`mrp_fx`: the effects' GS packets taken back to world space, in its own projection and depth). Here the sky, the
+  particles and set 8 are this renderer's (above); the EE's other effects (decals 0x402830, the lens flare 0x3f4068, the screen
+  effects 0x3f4fe0, the draw lists' callbacks) and the 2D stay the replica's: in projection 0 they are already in the frame's
+  projection and the shared GS depth (the game projects them on the EE with the same view), so drawing them again from world space
+  buys nothing until the modern lighting or a 3D apart from the 2D needs them (M7's later steps).
 
 Proofs: the reference run to 4000, the pictures at 3000 / 3500 / 4000: projection 1 the same as M5's mrp1 (0 pixels, with the sky's
 436,132 and the particles' 210,506 kicks drawn by this renderer); projection 0 against projection 1: 0, 8, 8 pixels (by 1); batch mode
@@ -247,13 +268,11 @@ Timings (tour to 12,100, `RAC3_FRAME_PROF=1`, a second run on the machine at the
 sink / display / wall ms: projection 0 mrp1 22.4 / 8.0 / 16.1 / 26.5, batch 22.6 / 19.5 / 12.7 / 28.2; the effects' walk 0.37 ms a
 frame on its own thread. Not measured yet: the interleaved timings on an idle machine.
 
-**Resume (next steps).** (1) The 373 tfrag B starts: find which start precedes them - `RAC3_MRPW_TFBDBG=<serial>` prints each tfrag B
-start's previous start for 15 captures from that serial (the check's "frame" is the capture serial, about host frame + 2540: serial
-9762 is near host frame 12,300): `RAC3_MRPW_TFBDBG=9760 RAC3_MRPW_SCENE_CHECK=1 scratch/fix/tour.sh build/rac3-native m6_tfbdbg 12500`;
-if a set-up start sits between, carry the A draw's clip flags across starts that do not write them. (2) The level change's 7 moby
-starts. (3) Timings: three interleaved reference runs 3000..3720, batch vs mrp1 (`scratch/m6/ref.sh`, `scratch/m6/prof.py`). (4)
-rendering.md's M6 section with these numbers. Helpers (not versioned): `scratch/m6/ref.sh <bin> <tag> <frames> [shots]`,
-`scratch/m6/cmp.py a.ppm b.ppm`, M5's binary `scratch/m6/rac3-native.m5`.
+**M6's proofs (final, 2026-11-03)**: the tour to 20,000 with `RAC3_MRPW_SCENE_CHECK=1`: 13,252 captures, 11,231,599 world draw
+starts (9,783,201 from the assets, 1,448,398 on their program, 2.82 billion qwords), 362 tfrag B starts differ (496 qwords; M6's
+pause: 373 / 517), tfrag A 0 / 583,267, tie A 0 / 5,877,845, tie B 0 / 543,415, shrub A 0 / 966,230, shrub B 0 / 26,238; the mobys 0 /
+2,998,752; particles 0 / 151,375; one capture with another count (the level change, above). The pictures at defaults: M6's (0
+pixels, batch and mrp1, reference 3000 / 3500 / 4000). Timings: rendering.md "The timings (M6)".
 
 Risks: each change to `hooks.txt` or a glued header rebuilds the 43 MB level unit (batch them); the low pairs of the map
 on central functions; RAC3's rewritten parts (ties, drop shadows, the GUI HUD); the depth the lens flare and the pause
