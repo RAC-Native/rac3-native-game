@@ -1,5 +1,8 @@
 #include <host/gs_display.h>
 
+#include <enhance/graphics.h>
+#include <render/view_widen.h>
+
 #include <host/frame_pipe.h>
 #include <mrp/mrp_batch.h>
 #include <render/mrp_world_renderer.h>
@@ -62,6 +65,8 @@ Display display() {
 GLuint g_pic_prog = 0, g_pic_tex = 0, g_pic_vao = 0;
 Display g_drawn;  // (the display of the frame being drawn: its registers as the frame's update left them)
 void picture_scaled(const gs::TexImage& img, const gs::Viewport& vp, float sx, float sy);
+gs::Viewport frame_viewport(const Display& d, int win_w, int win_h);
+gs::Viewport picture_box(const gs::Viewport& vp, int win_w, int win_h);
 void picture(const gs::TexImage& img, const gs::Viewport& vp) {
     const Display d = g_drawn;
     picture_scaled(img, vp, static_cast<float>(d.w) / static_cast<float>(img.w), static_cast<float>(d.h) / static_cast<float>(img.h));
@@ -104,6 +109,7 @@ void picture_scaled(const gs::TexImage& img, const gs::Viewport& vp, float sx, f
 }
 
 double g_sink_ms = 0;
+
 
 // (testing: the MRP's dual check, gs::g_mrp_dual) the frame drawn four times, each from the render targets and the window as
 // the frame starts (gs::rt_snapshot): the batches' primitives alone, the kicks' primitives the batches stand for (Primitive::twin
@@ -502,19 +508,8 @@ void gs_display_frame(int win_w, int win_h) {
                 }
         }
     }
-    // the frame's 4:3 area in the window
-    int vw = win_w, vh = win_h;
-    if (vw * 3 > vh * 4) vw = vh * 4 / 3;
-    else vh = vw * 3 / 4;
-    gs::Viewport vp;
-    vp.x = (win_w - vw) / 2;
-    vp.y = (win_h - vh) / 2;
-    vp.w = vw;
-    vp.h = vh;
-    vp.screen_fbp = static_cast<int>(d.fbp);
-    vp.screen_psm = static_cast<int>(d.psm);
-    vp.screen_fbw = static_cast<int>(d.fbw);
-    vp.screen_picture = picture;
+    // the frame's area in the window (4:3, or the view's shape: frame_viewport)
+    gs::Viewport vp = frame_viewport(d, win_w, win_h);
     if (mrpw::scene_installed()) {  // (the world renderer: the frame's scene, drawn at its places in the primitives)
         std::shared_ptr<mrpw::WorldFrame> wf = mrpw::scene_take();
         static const bool texcheck = std::getenv("RAC3_MRPW_TEXCHECK") != nullptr;
@@ -529,7 +524,7 @@ void gs_display_frame(int win_w, int win_h) {
         img.h = mh;
         img.px.resize(static_cast<size_t>(mw) * static_cast<size_t>(mh));
         std::memcpy(img.px.data(), movie->data(), img.px.size() * 4);
-        picture_scaled(img, vp, 1.0f, 1.0f);
+        picture_scaled(img, picture_box(vp, win_w, win_h), 1.0f, 1.0f);  // (a movie keeps its 4:3 box in a wider view)
     } else if (gs::g_mrp_dual) {
         dual_draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), vp);
     } else {
@@ -554,9 +549,24 @@ namespace {
 // orig: (none) the frame's 4:3 area in the window, as gs_display_frame's
 gs::Viewport frame_viewport(const Display& d, int win_w, int win_h) {
     int vw = win_w, vh = win_h;
-    if (vw * 3 > vh * 4) vw = vh * 4 / 3;
-    else vh = vw * 3 / 4;
     gs::Viewport vp;
+    // (M7, Options > Graphics: src/enhance/graphics.h) the view's shape: 4:3 (the original's: as before), 16:9 or the window's; the
+    // picture that shape with black bars or stretched to the window (Fit to Screen); the 3D widened over it (the game's projection
+    // widened while it draws, src/render/view_widen.h), the 2D kept on the 4:3 frame in its middle (Viewport::xscale)
+    const enhance::Graphics& g = enhance::graphics();
+    const float aspect = enhance::graphics_view_aspect(win_w, win_h), widen = aspect / (4.0f / 3.0f);
+    if (widen > 1.0001f) {
+        if (!g.stretch) {
+            if (static_cast<float>(vw) > static_cast<float>(vh) * aspect) vw = static_cast<int>(static_cast<float>(vh) * aspect + 0.5f);
+            else vh = static_cast<int>(static_cast<float>(vw) / aspect + 0.5f);
+        }
+        vp.xscale = 1.0f / widen;
+        vp.xscale_3d = 1.0f;
+    } else if (!g.stretch) {
+        if (vw * 3 > vh * 4) vw = vh * 4 / 3;
+        else vh = vw * 3 / 4;
+    }
+    mrpw::view_widen_set(widen > 1.0001f ? widen : 1.0f, static_cast<float>(g.fov) / 100.0f);
     vp.x = (win_w - vw) / 2;
     vp.y = (win_h - vh) / 2;
     vp.w = vw;
@@ -565,7 +575,23 @@ gs::Viewport frame_viewport(const Display& d, int win_w, int win_h) {
     vp.screen_psm = static_cast<int>(d.psm);
     vp.screen_fbw = static_cast<int>(d.fbw);
     vp.screen_picture = picture;
+    // (M7, Render Resolution) the 3D's targets: one pixel a GS pixel (Original), else that percent of the view's pixels
+    if (g.render_scale != 0 && d.w > 0 && d.h > 0) {
+        vp.rt_kx = static_cast<float>(vp.w) / static_cast<float>(d.w) * static_cast<float>(g.render_scale) / 100.0f;
+        vp.rt_ky = static_cast<float>(vp.h) / static_cast<float>(d.h) * static_cast<float>(g.render_scale) / 100.0f;
+    }
     return vp;
+}
+// orig: (none) the 4:3 box of a picture (a movie) inside the view `vp` (the view itself at 4:3)
+gs::Viewport picture_box(const gs::Viewport& vp, int win_w, int win_h) {
+    (void)win_w;
+    (void)win_h;
+    if (vp.xscale >= 1.0f) return vp;
+    gs::Viewport b = vp;
+    b.w = static_cast<int>(static_cast<float>(vp.w) * vp.xscale + 0.5f);
+    b.x = vp.x + (vp.w - b.w) / 2;
+    b.xscale = 1.0f;
+    return b;
 }
 }  // namespace
 
@@ -704,7 +730,7 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
         vp.world_3d = &mrpw::mrp_world_draw_mark;
     }
     if (f.movie) {
-        picture_scaled(f.movie_img, vp, 1.0f, 1.0f);
+        picture_scaled(f.movie_img, picture_box(vp, win_w, win_h), 1.0f, 1.0f);  // (a movie keeps its 4:3 box in a wider view)
     } else {
         gs::draw(gs::gs_global(), f.prims, f.fx_external, f.tex, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
     }

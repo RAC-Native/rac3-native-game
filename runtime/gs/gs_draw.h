@@ -26,6 +26,9 @@ struct DepthMap {
 struct Viewport {
     int x = 0, y = 0, w = 0, h = 0;
     float xscale = 1.0f, xscale_3d = 1.0f;
+    // (M7, Options > Graphics > Render Resolution) the frame-sized render targets' (the 3D's: FBW the screen's) GL pixels per GS
+    // pixel, across and down; 1 (the default): one per GS pixel, as the GS
+    float rt_kx = 1.0f, rt_ky = 1.0f;
     int screen_fbp = -1;  // the frame's own page (FRAME's FBP): the screen even when sampled
     // the display's format and width (DISPFB's PSM and FBW; -1 not known): a page drawn as CT16 / CT16S while the display is 24 or
     // 32 bits, or with another width than the display's, is never the screen: drawn into a target even when this frame does not

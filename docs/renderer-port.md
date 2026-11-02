@@ -274,6 +274,21 @@ pause: 373 / 517), tfrag A 0 / 583,267, tie A 0 / 5,877,845, tie B 0 / 543,415, 
 2,998,752; particles 0 / 151,375; one capture with another count (the level change, above). The pictures at defaults: M6's (0
 pixels, batch and mrp1, reference 3000 / 3500 / 4000). Timings: rendering.md "The timings (M6)".
 
+**M7 (in progress, from 2026-11-03).** The basic options of rac1's Graphics page, adapted (docs/settings.md "Graphics", rendering.md
+"The Graphics settings (M7)"); widescreen built on rac2-native-game's (the game sees only its own 4:3 projection), not rac1's:
+
+- done: `src/enhance/graphics.{h,cpp}` (rac1's preferences file and keys, `~/.config/rac3-native/graphics_options.txt`; nothing read
+  or written headless), the debug menu's Rendering tab's Graphics section (until the in-game page); Display, Window Size, V-Sync,
+  Frame Rate Cap; Render Resolution (the 3D's frame-sized targets at the window's pixels: before, the 3D was 512 x 448 at any window);
+  Aspect Ratio, Fit to Screen and Field of View (the widened view: the projection set-up 0x3ffac8 hand-ported and checked, run widened
+  over each draw frame and the game's own afterwards; the moby drawn flag kept as the 4:3 view's); Texture Detail Full (rac1's
+  renderer). Defaults: the pictures 0 pixels from before, both renderers.
+- not yet: the game's state in a widened view equal to 4:3 past frame 4400 of the tour (settings.md: what is found); the HUD's wide
+  layout (RAC3's GUI widgets' anchors); Level of Detail (rac1's shadow runs); the in-game pages and the removal of the game's own 16:9
+  and Progressive Scan rows (settings.md "The in-game pages": RAC3's Options table 0x2eb078 found, the plan); the pictures' settings in
+  the saves; rac1's performance work (rac1's docs/performance.md: of what is ported, the world's alpha test held opaque, the walker's
+  VU1 program lookup cache - the walker has one - and the packets' memo apply; none ported yet).
+
 Risks: each change to `hooks.txt` or a glued header rebuilds the 43 MB level unit (batch them); the low pairs of the map
 on central functions; RAC3's rewritten parts (ties, drop shadows, the GUI HUD); the depth the lens flare and the pause
 menu read back; the sink thread (skips and captures fixed before the frame's kick); level overlays' data moving per level.

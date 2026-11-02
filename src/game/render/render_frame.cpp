@@ -20,10 +20,15 @@
 #include <game/ovl/moby_pass_port.h>
 #include <game/render/packet.h>
 #include <game/render/render_frame.h>
+#include <game/render/render_frame_window.h>
 
 #include <cstdlib>
 
 namespace rac3 {
+
+void (*g_render_frame_open)() = nullptr;
+void (*g_render_frame_close)() = nullptr;
+const uint32_t* (*g_view_own_cull)() = nullptr;
 
 namespace {
 constexpr uint32_t kPassBits = 0x001df9c4;  // the passes' mask (the modes' draws store it: 0x100ff)
@@ -32,6 +37,7 @@ uint32_t passes() { return lw(kPassBits); }
 
 // orig: 0x004010d0
 void render_frame(OrigRegs& r) {
+    if (g_render_frame_open != nullptr) g_render_frame_open();  // (host, M7: the widened view's projection while the frame draws)
     const EeFrame frame(0x20);
     frame.save(0x8, r.r[R_S1]);
     frame.save(0x0, r.r[R_S0]);
@@ -232,6 +238,7 @@ void render_frame(OrigRegs& r) {
     r.r[R_RA] = ra_in;
     r.set(R_AT, 0x001e0000);
     sw(0x001dfc10, 0);
+    if (g_render_frame_close != nullptr) g_render_frame_close();  // (host: the game's own projection back)
 }
 
 // ---- the hooks ----

@@ -7,14 +7,20 @@ page: what is the same, what RAC3 does otherwise, and how far the port of rac1's
 In short: the game's own render code runs (level 1's draw frame 0x4010d0 and the moby pass ported by hand, the rest
 generated) and decides what is drawn. Two renderers draw the 3D from those decisions:
 
-- **the batch MRP** ([mrp.md](mrp.md), `src/mrp/`, the default): the GS replica walks the frame's chain as the PS2's VIF1 /
-  VU1 / GS would, and at each draw start of a VU1 program it knows (tfrag A, shrub A, tie A, the mobys' plain draws) it puts a
-  GPU batch where the kicks' primitives would have gone. Pixel for pixel the picture of the ported VU1 programs.
-- **rac1's renderer** (`src/render/`, `RAC3_RENDERER=mrp1` or the debug menu's Rendering tab; M4: the world, M5: the mobys): tfrag,
-  tie, shrub and the mobys drawn from the setup's assets (`assets/generated/mrp/world/level<N>/`, `assets/generated/mrp/moby/`) with
-  a scene decoded from the world passes' and the moby draw loops' chain on private VU1s. M6 (in progress, renderer-port.md): the sky and the
-  particles from its walk of their ranges, the replica's pictures as their textures; projection 0 (`render_view.h`) the default;
-  the EE's other effects (decals, lens flare, screen effects) and the 2D stay the replica's.
+- **rac1's renderer** (`src/render/`, the default since M6's end; M4: the world, M5: the mobys, M6: the sky, the particles,
+  projection 0): tfrag, tie, shrub and the mobys drawn from the setup's assets (`assets/generated/mrp/world/level<N>/`,
+  `assets/generated/mrp/moby/`) with a scene decoded from the world passes' and the moby draw loops' chain on private VU1s; the sky
+  and the particles from its walk of their ranges, the replica's pictures as their textures; projection 0 (`render_view.h`). The
+  EE's other effects (decals, lens flare, screen effects) and the 2D stay the replica's (renderer-port.md M6). Without the setup's
+  assets, and for the batch MRP's own checks, the batch MRP.
+- **the batch MRP** ([mrp.md](mrp.md), `src/mrp/`, `RAC3_RENDERER=batch` or the debug menu's Rendering tab): the GS replica walks
+  the frame's chain as the PS2's VIF1 / VU1 / GS would, and at each draw start of a VU1 program it knows (tfrag A, shrub A, tie A, the
+  mobys' plain draws) it puts a GPU batch where the kicks' primitives would have gone. Pixel for pixel the picture of the ported VU1
+  programs: the reference the pictures are compared with.
+
+Both draw into the GS replica's targets: the 3D into the frame-sized render target the game draws it in (page 244 on level 1), which
+the game copies to the screen in 32-pixel strips. Until M7 that target had the GS's resolution (512 x 512, the picture 512 x 448
+scaled to the window); Options > Graphics > Render Resolution now draws it at the window's (rendering's "The Graphics settings").
 
 ## How the PS2 drew a frame
 
@@ -307,10 +313,82 @@ beside it on `rac3-mscene` (before it was walked apart, after the world's: 9..11
 of the mobys' walk is the packets' word-for-word check). The level's world and moby assets and texture files are read at the level's load
 (115 ms on `rac3-preload`); the textures' arrays are made at the first frame drawn (11 ms on the GL's thread).
 
+## The sky, the particles, projection 0 (M6)
+
+renderer-port.md M6 has how (the effects' ranges captured and walked on a VU1 of their own, the shared depth in the GS's Z,
+projection 0 from the game's view). Its end (2026-11-03): the tfrag A draws' replay before a tfrag B start, the check's starts
+attributed to their span's capture, rac1's renderer the default.
+
+### The proofs (M6)
+
+| Run | Captures | World draw starts (assets / run) | Differ | Mobys | Particles |
+|---|---|---|---|---|---|
+| the reference run, to 4000 | 1460 | 2,115,817 (2,057,351 / 58,466) | 0 | 0 of 471,479 | 0 of 4,375 |
+| the tour, to 20,000 | 13,252 | 11,231,599 (9,783,201 / 1,448,398) | 362 tfrag B starts, 496 qwords (M6's pause: 373 / 517) | 0 of 2,998,752 | 0 of 151,375 |
+
+The 362: tfrag B's first strip's ADC bits, from VU1 state the previous frame's moby and effect programs left (vf28, three memory
+ranges), which the world's walker, walked apart from them, does not have (renderer-port.md M6). One tour capture has another count
+(the level change: 7 moby starts). Pictures: the defaults are M6's pause's (0 pixels at 3000 / 3500 / 4000, rac1's renderer and the
+batch MRP with `RAC3_GS_FOG=1`, both before and after M7's code).
+
+### The timings (M6)
+
+`RAC3_FRAME_PROF=1`, the reference run's gameplay frames 3000..3720, three runs of each interleaved on an idle machine (load
+2.4..3.0), milliseconds a frame (update / the sink's VIF, VU1, replica / display / wall):
+
+| Run | Batch MRP | rac1's renderer |
+|---|---|---|
+| 1 | 10.4 / 9.4 / 5.9 / 12.3 | 11.6 / 3.3 / 7.0 / 11.9 |
+| 2 | 10.3 / 8.4 / 5.4 / 11.3 | 11.9 / 3.6 / 7.0 / 12.1 |
+| 3 | 9.7 / 9.1 / 5.7 / 11.5 | 11.7 / 3.7 / 7.6 / 12.1 |
+
+The frame (wall) the same; the sink's thread does 40 % of the batch MRP's work; the game's thread about 1.5 ms more (the capture at
+the kick, the tfrag A draws' snapshots) and the drawing about 1.5 ms more (it waits for the scene at its first mark: the world's
+walk 4.5..4.7 ms a frame, the mobys' beside it). Headless, unpaced: at 60 Hz both leave the frame half idle.
+
+## The Graphics settings (M7)
+
+[settings.md](settings.md#graphics) has the rows; here what they do to the drawing.
+
+- **The view's shape** (`src/host/gs_display.cpp` `frame_viewport`): 4:3 (as before), 16:9 or the window's, with black bars or
+  stretched. Wider than 4:3: `Viewport::xscale` = 4:3 over the view's shape (the 2D drawn on the 4:3 frame in the middle, rac1's
+  rule; a 2D primitive over the frame's whole width or height reaches the view's edges), `xscale_3d` 1 (the projected 3D, and now
+  the strips that copy the 3D's frame-sized target to the screen, over the view's whole width). Movies keep their 4:3 box.
+- **The widened view** (`src/render/view_widen.{h,cpp}`): at the draw frame's start (its hand port calls the host,
+  `src/game/render/render_frame_window.h`), RAC3's projection set-up 0x3ffac8 runs again as a hand port (`projection_setup_scaled`:
+  the game derives its y tangent from x, so the original cannot widen x alone) with x times the widening and the field of view, y
+  times the field of view, on a journal; the frame draws in that view (the VU programs' constants, the passes' culling, the EE's
+  effects); at its end the game's x tangent is put back and its own set-up run again. The port is checked against the original at
+  every draw frame (`RAC3_VIEW_PROJ_CHECK=1`: the reference run to 4000, over 1,000 draw frames, every byte both write the same).
+  Projection 0 takes the window's tangents (`view_window_tangents`), so its NDC scale stays 1: the VU's screen points are already
+  the widened view's. The moby draw loop's drawn flag is kept as the game's view decides it (`g_view_own_cull`). The game's state:
+  settings.md "The game's state in a widened view" (not yet equal past frame 4400 of the tour).
+- **Render Resolution**: the frame-sized render targets (FBW the display's) at the view's pixels times the percentage
+  (`RenderTarget::kx / ky`; a target's GS size kept as `lw / lh`, its drawing's `uFb`, its sampling's texel units, its scissors scaled,
+  its depth read back for the lens flare and its colour for the pause menu's stored picture in GS pixels, the nearest). Before M7 the
+  3D was drawn at 512 x 512 whatever the window (found here: the world renderer's marks into that target, `RAC3_MRPW_TARGETDBG=1`).
+- **Texture Detail Full** (rac1's renderer): the GPU's level of detail from the texture coordinates' derivatives over the levels
+  the texture has (`textureQueryLod`, clamped to its `uMipN`); Original the GS's level from Q, as before.
+- **The window** (`src/host/main.cpp`): Display, Window Size, V-Sync and the Frame Rate Cap applied at the start and when they
+  change (`Pacer::apply`; at 30 two game frames a picture, the game still 60 a second).
+
+### The proofs (M7)
+
+- The defaults: the reference run's pictures at 3000 / 3500 / 4000, rac1's renderer and the batch MRP (`RAC3_GS_FOG=1`), against M6's
+  pause's: 0 pixels each, before and after the render targets' scaling and the widened view's code. A headless run reads no
+  preferences.
+- Render Resolution x1.50 and Texture Detail Full at 1280 x 960: EE memory at frame 3500 the same as the defaults' (8 bytes: the IOP
+  clock's minutes, as between any two runs).
+- The widened view, pictures at frame 3500 (scratch, not versioned: `scratch/m7/s*_3500.png`): 16:9 (1280 x 720), 21:9 (1680 x 720),
+  32:9 (2560 x 720), 16:9 with the field of view x1.50, the batch MRP at 16:9, 16:9 at x0.50 / x1.00: the scene wider, its proportions
+  the 4:3 picture's, the subtitles' box and the HUD on the 4:3 frame in the middle. The game's state: settings.md.
+
 ## Switches
 
 - `RAC3_RENDERER=mrp1|batch` (a player's switch; the debug menu's Rendering tab, `RAC3_DEVMENU_DO=<frame>:renderer:mrp1`):
-  the world by rac1's renderer, or by the batch MRP (the default).
+  rac1's renderer (the default when the setup exported its assets) or the batch MRP (the default for the batch MRP's checks).
+- `RAC3_GRAPHICS="key value,.."` (testing) the Graphics settings for a run (settings.md); `RAC3_VIEW_PROJ_CHECK=1` the projection
+  set-up's hand port against 0x3ffac8 at each draw frame; `RAC3_MRPW_TARGETDBG=1` where the world renderer's marks draw.
 - `RAC3_MRPW_PROJ=1` projection 1 (M4 / M5's), default 0 (render_view.h); `RAC3_MRPW_FX=0` the sky and particles left to the replica;
   `RAC3_VIEW_FOV_SCALE` (testing) projection 0's field of view.
 - `RAC3_MRPW_FOG=0|1|2`; `RAC3_MRPW_DIR` the assets' directory; `RAC3_MRPW_TFRAG_GPU=0` the terrain's draws on their program.
@@ -323,4 +401,5 @@ of the mobys' walk is the packets' word-for-word check). The level's world and m
   `RAC3_MRPW_TFRAG_VERIFY=1` (the compute program's vertices and triangles read back against tfrag_kick on the walker's VU1
   memory); `RAC3_MRPW_TEXCHECK=1` with the scene check (each draw's triangles' textures as the replica read them against the
   level textures the scene names); `RAC3_MRPW_RUN=1` (every draw start run on its program: the walker's own reference);
-  `RAC3_MRPW_DEBUG=1`.
+  `RAC3_MRPW_DEBUG=1`; `RAC3_MRPW_TFA_REPLAY=<n>` the tfrag A draws replayed before a tfrag B start (16; 0 none);
+  `RAC3_MRPW_TFBDBG=<capture>` (with the scene check) each tfrag B start's VU1 state against the real one's, 15 captures from that one.

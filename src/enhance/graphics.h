@@ -1,0 +1,69 @@
+// The Graphics settings (rac1-native-game's src/game/enhance/graphics.h, adapted; docs/settings.md): the PC version's picture and
+// window settings, kept as the player's preferences (~/.config/rac3-native/graphics_options.txt, rac1's file and keys). Render side
+// only: none of them changes the game's state. Not a port: host code, outside src/game/ (no regeneration).
+//
+// M7's first step: the basic rows (Display, Window Size, V-Sync, Frame Rate Cap, Render Resolution, Aspect Ratio, Fit to Screen,
+// HUD, Field of View, Level of Detail, Texture Detail), set from the preferences file and the debug menu's Rendering tab; the
+// in-game Graphics page (built from the game's own menu widgets, as rac1's) is a later step (docs/settings.md "The in-game pages").
+// Every default is the original's picture ("Original"): with them the frame is drawn as before this module.
+#ifndef RAC3_ENHANCE_GRAPHICS_H
+#define RAC3_ENHANCE_GRAPHICS_H
+
+#include <cstdint>
+#include <string>
+
+namespace rac3::enhance {
+
+enum Aspect : int { kAspect43 = 0, kAspect169 = 1, kAspectFill = 2 };
+enum Hud : int { kHud43 = 0, kHud169 = 1, kHud219 = 2, kHud329 = 3, kHudFit = 4 };
+
+struct Graphics {
+    // the window's (the machine's: preferences only)
+    bool fullscreen = false;
+    int win_w = 960, win_h = 720;  // the size in window mode
+    bool vsync = true;
+    int fps_cap = 60;  // 30, 60, 120, 144, 240; 0 unlimited
+    // the picture's
+    int render_scale = 0;    // the 3D's resolution: 0 Original (the GS's, 512 x 448: the frame-sized render targets one pixel a GS pixel), else
+                             // percent of the window's (50..200, steps of 25); the 2D always at the window's
+    int aspect = kAspect43;  // 4:3 Original, 16:9, Fill Screen (the window's shape, 4:3 .. 32:9)
+    bool stretch = false;    // Fit to Screen: black bars (false) or stretched
+    int hud = kHud43;
+    int fov = 100;           // percent of the original's (75..150)
+    int lod = 0;             // 0 Original, 25 Low, 50 Medium, 75 High, 100 Maximum
+    bool texture_full = false;  // Texture Detail: Full (the GPU's mip choice) or Original (PS2: the GS's), the default
+    bool operator==(const Graphics&) const = default;
+};
+
+// The lists the rows step through (rac1's)
+inline constexpr int kScales[] = {0, 50, 75, 100, 125, 150, 175, 200};
+inline constexpr int kFovs[] = {75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 130, 140, 150};
+inline constexpr int kLods[] = {0, 25, 50, 75, 100};
+inline constexpr int kCaps[] = {30, 60, 120, 144, 240, 0};
+struct Size {
+    int w, h;
+};
+inline constexpr Size kSizes[] = {{640, 480},   {854, 480},   {800, 600},   {1024, 576},  {960, 720},   {1024, 768},  {1280, 720},  {1280, 960},
+                                  {1366, 768},  {1600, 900},  {1600, 1200}, {1920, 1080}, {2560, 1080}, {2560, 1440}, {3440, 1440}, {3840, 2160}};
+// the HUD's widths (Hud): 4:3 (0: the original), 16:9, 21:9 (64:27, an ultrawide 2560 x 1080's), 32:9, the view's whole width
+inline constexpr float kHudAspects[] = {0.0f, 16.0f / 9.0f, 64.0f / 27.0f, 32.0f / 9.0f, 1.0e6f};
+
+// The preferences read (once, at the start; nothing read or written while the enhancements are off - a headless run, which keeps
+// every setting at its default), then RAC3_GRAPHICS (testing: "key value,key value": the preferences file's keys) applied
+const Graphics& graphics();
+void graphics_load(bool enhancements);
+// A change (the debug menu): the settings replaced, the preferences written at the next graphics_frame; the serial bumped
+void graphics_set(const Graphics& g);
+uint32_t graphics_serial();
+// Once a host frame: the preferences written when changed
+void graphics_frame();
+// A setting given as "key value" or "key=value" (the preferences file's keys) applied to `g`; false: not understood
+bool graphics_apply(Graphics& g, const std::string& item);
+// The preferences file's path ($RAC3_GRAPHICS_FILE, else the config directory's graphics_options.txt)
+std::string graphics_prefs_path();
+// The view's shape for a window w x h: 4:3, 16:9, or the window's own (Fill Screen, 4:3 .. 32:9)
+float graphics_view_aspect(int win_w, int win_h);
+
+}  // namespace rac3::enhance
+
+#endif

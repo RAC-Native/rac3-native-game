@@ -179,6 +179,8 @@ set(RAC3_HOST_SOURCES
     src/render/mrp_scene.cpp
     src/render/mrp_moby_renderer.cpp
     src/render/render_view.cpp
+    src/render/view_widen.cpp
+    src/enhance/graphics.cpp  # (M7: the Graphics settings, rac1's preferences; docs/settings.md)
     src/host/audio_out.cpp
 )
 if(WIN32)

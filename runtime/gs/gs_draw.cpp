@@ -138,7 +138,9 @@ GLuint g_prog = 0, g_vao = 0, g_vbo = 0;
 // a texture, e.g. the menus' render-to-texture): a GL framebuffer per frame base page.
 struct RenderTarget {
     GLuint fbo = 0, tex = 0;
-    int w = 0, h = 0;
+    int w = 0, h = 0;      // its texture's size (the GL's pixels)
+    int lw = 0, lh = 0;    // its size in GS pixels (the GS's frame: FBW x 64, at least 512 high)
+    float kx = 1, ky = 1;  // (M7, Viewport::rt_kx / rt_ky) the GL's pixels per GS pixel: 1 but for a frame-sized target drawn at a higher resolution
     GLuint depth = 0;  // a depth buffer, attached when the host draws its 3D into the target (Viewport::host_3d)
     int depth_w = 0, depth_h = 0;
     // the Z buffer its Z-tested primitives last used (ZBUF's ZBP and PSM), and when (rt_read_z: the target drawn last with a ZBP)
@@ -178,17 +180,36 @@ void render_target_depth(RenderTarget& r) {
     }
 }
 std::map<uint32_t, RenderTarget> g_rt;
+// (M7) the frame-sized targets' resolution (Viewport::rt_kx / rt_ky, set by draw()) and the frame's width in 64 pixels (the targets of
+// that width are scaled: the 3D's, the screen's copies; the half-size ones - the bloom's - and the menus' are not)
+float g_rt_kx = 1.0f, g_rt_ky = 1.0f;
+int g_rt_fbw = -1;
+// orig: (none) the scale a target `w` x `h` GS pixels gets now
+void rt_scale_of(int w, float& kx, float& ky) {
+    const bool sc = g_rt_fbw > 0 && w == g_rt_fbw * 64;
+    kx = sc ? g_rt_kx : 1.0f;
+    ky = sc ? g_rt_ky : 1.0f;
+}
+// orig: (none) whether the target at `fbp` must be (re)made for `w` x `h` GS pixels at the scale now
+bool rt_stale(const RenderTarget& r, int w, int h) {
+    float kx = 1, ky = 1;
+    rt_scale_of(w, kx, ky);
+    return r.fbo == 0 || r.lw != w || r.lh != h || r.kx != kx || r.ky != ky;
+}
 RenderTarget& render_target(uint32_t fbp, int w, int h) {
     RenderTarget& r = g_rt[fbp];
-    if (r.fbo != 0 && r.w == w && r.h == h) return r;
+    if (!rt_stale(r, w, h)) return r;
     if (r.fbo == 0) {
         glGenFramebuffers(1, &r.fbo);
         glGenTextures(1, &r.tex);
     }
-    r.w = w;
-    r.h = h;
+    rt_scale_of(w, r.kx, r.ky);
+    r.lw = w;
+    r.lh = h;
+    r.w = r.kx == 1.0f ? w : static_cast<int>(std::lround(static_cast<float>(w) * r.kx));
+    r.h = r.ky == 1.0f ? h : static_cast<int>(std::lround(static_cast<float>(h) * r.ky));
     glBindTexture(GL_TEXTURE_2D, r.tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, r.w, r.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r.tex, 0);
     if (r.depth != 0) render_target_depth(r);  // (the depth buffer resized with it, the framebuffer stays complete)
@@ -270,11 +291,21 @@ void rt_read(std::map<uint32_t, RtPicture>& out) {
     for (const auto& [page, r] : g_rt) {
         if (r.fbo == 0) continue;
         RtPicture& p = out[page];
-        p.w = r.w;
-        p.h = r.h;
-        p.px.resize(static_cast<size_t>(r.w) * static_cast<size_t>(r.h) * 4);
+        p.w = r.lw;
+        p.h = r.lh;
+        std::vector<uint8_t> phys(static_cast<size_t>(r.w) * static_cast<size_t>(r.h) * 4);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, r.fbo);
-        glReadPixels(0, 0, r.w, r.h, GL_RGBA, GL_UNSIGNED_BYTE, p.px.data());
+        glReadPixels(0, 0, r.w, r.h, GL_RGBA, GL_UNSIGNED_BYTE, phys.data());
+        if (r.w == r.lw && r.h == r.lh) {
+            p.px = std::move(phys);
+            continue;
+        }
+        p.px.resize(static_cast<size_t>(r.lw) * static_cast<size_t>(r.lh) * 4);  // (a scaled target: its GS pixels, the nearest)
+        for (int y = 0; y < r.lh; ++y)
+            for (int x = 0; x < r.lw; ++x) {
+                const int px = std::min(r.w - 1, static_cast<int>((static_cast<float>(x) + 0.5f) * r.kx)), py = std::min(r.h - 1, static_cast<int>((static_cast<float>(y) + 0.5f) * r.ky));
+                std::memcpy(&p.px[(static_cast<size_t>(y) * static_cast<size_t>(r.lw) + static_cast<size_t>(x)) * 4], &phys[(static_cast<size_t>(py) * static_cast<size_t>(r.w) + static_cast<size_t>(px)) * 4], 4);
+            }
     }
     glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(fb));
 }
@@ -286,14 +317,26 @@ bool rt_read_z(uint32_t zbp, int x, int y, int w, int h, std::vector<uint32_t>& 
     if (t == nullptr || w <= 0 || h <= 0) return false;
     z.assign(static_cast<size_t>(w) * static_cast<size_t>(h), 0u);
     // (the part inside the target; the rest 0)
-    const int x0 = std::max(x, 0), y0 = std::max(y, 0), x1 = std::min(x + w, t->w), y1 = std::min(y + h, t->h);
+    const int x0 = std::max(x, 0), y0 = std::max(y, 0), x1 = std::min(x + w, t->lw), y1 = std::min(y + h, t->lh);
     if (x1 <= x0 || y1 <= y0) return true;
     std::vector<float> d(static_cast<size_t>(x1 - x0) * static_cast<size_t>(y1 - y0));
     GLint fb = 0;
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &fb);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, t->fbo);
-    glReadPixels(x0, y0, x1 - x0, y1 - y0, GL_DEPTH_COMPONENT, GL_FLOAT, d.data());
+    if (t->w == t->lw && t->h == t->lh) {
+        glReadPixels(x0, y0, x1 - x0, y1 - y0, GL_DEPTH_COMPONENT, GL_FLOAT, d.data());
+    } else {  // (a scaled target: each GS pixel's depth the nearest of its pixels)
+        const int px0 = static_cast<int>(static_cast<float>(x0) * t->kx), py0 = static_cast<int>(static_cast<float>(y0) * t->ky);
+        const int px1 = std::min(t->w, static_cast<int>(std::ceil(static_cast<float>(x1) * t->kx))), py1 = std::min(t->h, static_cast<int>(std::ceil(static_cast<float>(y1) * t->ky)));
+        std::vector<float> pd(static_cast<size_t>(px1 - px0) * static_cast<size_t>(py1 - py0));
+        glReadPixels(px0, py0, px1 - px0, py1 - py0, GL_DEPTH_COMPONENT, GL_FLOAT, pd.data());
+        for (int yy = y0; yy < y1; ++yy)
+            for (int xx = x0; xx < x1; ++xx) {
+                const int px = std::clamp(static_cast<int>((static_cast<float>(xx) + 0.5f) * t->kx), px0, px1 - 1), py = std::clamp(static_cast<int>((static_cast<float>(yy) + 0.5f) * t->ky), py0, py1 - 1);
+                d[static_cast<size_t>(yy - y0) * static_cast<size_t>(x1 - x0) + static_cast<size_t>(xx - x0)] = pd[static_cast<size_t>(py - py0) * static_cast<size_t>(px1 - px0) + static_cast<size_t>(px - px0)];
+            }
+    }
     glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(fb));
     // window depth d = 1 - Z s (draw(): s 2^-32 / 2^-24 / 2^-16 by ZBUF's PSM): Z = (1 - d) / s, the nearest, within the format
     const double s = t->zpsm == 0 ? 1.0 / 4294967296.0 : t->zpsm == 1 ? 1.0 / 16777216.0 : 1.0 / 65536.0;
@@ -624,12 +667,15 @@ bool host_bind(const HostDrawCtx& c, const DrawState& st, HostState& o) {
         }
         glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
         glViewport(0, 0, r.w, r.h);
-        o.fbw = static_cast<float>(r.w);
-        o.fbh = static_cast<float>(r.h);
+        o.fbw = static_cast<float>(r.lw);
+        o.fbh = static_cast<float>(r.lh);
         o.rt = 1;
         o.sx = 1.0f;
         glEnable(GL_SCISSOR_TEST);
-        glScissor(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+        if (r.kx == 1.0f && r.ky == 1.0f) glScissor(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+        else glScissor(static_cast<int>(std::lround(static_cast<float>(x0) * r.kx)), static_cast<int>(std::lround(static_cast<float>(y0) * r.ky)),
+                       static_cast<int>(std::lround(static_cast<float>(x1 + 1) * r.kx)) - static_cast<int>(std::lround(static_cast<float>(x0) * r.kx)),
+                       static_cast<int>(std::lround(static_cast<float>(y1 + 1) * r.ky)) - static_cast<int>(std::lround(static_cast<float>(y0) * r.ky)));
     } else {
         glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(c.screen_fbo));
         glViewport(v.x, v.y, v.w, v.h);
@@ -714,6 +760,9 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     Viewport v;
     if (vp != nullptr) v = *vp;
     else { v.w = win_w; v.h = win_h; }
+    g_rt_kx = v.rt_kx;
+    g_rt_ky = v.rt_ky;
+    g_rt_fbw = v.screen_fbw;
     GLint depth_func = GL_LESS;
     glGetIntegerv(GL_DEPTH_FUNC, &depth_func);
     glUseProgram(g_prog);
@@ -966,10 +1015,23 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             close_batch();
             glBindTexture(GL_TEXTURE_2D, rt->second.tex);  // (the target's rows from its row 0, as the memory's)
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, pr.tex->w);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, std::min(pr.tex->w, rt->second.w), std::min(pr.tex->h, rt->second.h), GL_RGBA,
-                            GL_UNSIGNED_BYTE, pr.tex->px.data());
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            const RenderTarget& rr = rt->second;
+            if (rr.w == rr.lw && rr.h == rr.lh) {
+                glPixelStorei(GL_UNPACK_ROW_LENGTH, pr.tex->w);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, std::min(pr.tex->w, rt->second.w), std::min(pr.tex->h, rt->second.h), GL_RGBA,
+                                GL_UNSIGNED_BYTE, pr.tex->px.data());
+                glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            } else {  // (a scaled target: the picture's GS pixels each over its pixels)
+                const int lw = std::min(pr.tex->w, rr.lw), lh = std::min(pr.tex->h, rr.lh);
+                const int pw = static_cast<int>(std::lround(static_cast<float>(lw) * rr.kx)), ph = static_cast<int>(std::lround(static_cast<float>(lh) * rr.ky));
+                std::vector<uint32_t> up(static_cast<size_t>(pw) * static_cast<size_t>(ph));
+                for (int y = 0; y < ph; ++y)
+                    for (int x = 0; x < pw; ++x) {
+                        const int sx2 = std::min(lw - 1, static_cast<int>(static_cast<float>(x) / rr.kx)), sy2 = std::min(lh - 1, static_cast<int>(static_cast<float>(y) / rr.ky));
+                        std::memcpy(&up[static_cast<size_t>(y) * static_cast<size_t>(pw) + static_cast<size_t>(x)], &pr.tex->px[static_cast<size_t>(sy2) * static_cast<size_t>(pr.tex->w) + static_cast<size_t>(sx2)], 4);
+                    }
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, std::min(pw, rr.w), std::min(ph, rr.h), GL_RGBA, GL_UNSIGNED_BYTE, up.data());
+            }
             dirty = true;
             continue;
         }
@@ -1033,7 +1095,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 glClearDepth(1.0);
                 glClear(GL_DEPTH_BUFFER_BIT);
             }
-            v.host_3d(pr, r.w, r.h, first);
+            v.host_3d(pr, r.lw, r.lh, first);
             host_run_fbp = static_cast<int>(tfbp);
             glUseProgram(g_prog);
             cur_prog = g_prog;
@@ -1131,7 +1193,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             // such primitives reads a copy of the target made when the run begins (rt_read_copy, below), the same each time
             const bool feedback = from_rt && to_rt && field(st.tex0, 0, 14) / 32 == fbp;
             // texel units of the sampled texture: a render target is larger than the TEX0 size
-            const float sw = from_rt ? static_cast<float>(src_rt->second.w) : tw, sh = from_rt ? static_cast<float>(src_rt->second.h) : th;
+            const float sw = from_rt ? static_cast<float>(src_rt->second.lw) : tw, sh = from_rt ? static_cast<float>(src_rt->second.lh) : th;
             auto mk = [&](const Vertex& v) {
                 V o{v.x, v.y, v.r / 255.0f, v.g / 255.0f, v.b / 255.0f, v.a / 255.0f, 0, 0, 1, 0.5f, static_cast<float>(v.fog)};
                 if (rt_z) o.d = static_cast<float>(std::clamp(1.0 - rt_zs * static_cast<double>(v.z), 0.0, 1.0));
@@ -1146,7 +1208,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 rw = std::max(64, static_cast<int>(field(st.frame, 16, 6)) * 64);
                 rh = std::max(rw, 512);
                 const auto it = g_rt.find(fbp);
-                if (it == g_rt.end() || it->second.fbo == 0 || it->second.w != rw || it->second.h != rh) {
+                if (it == g_rt.end() || rt_stale(it->second, rw, rh)) {
                     close_batch();  // (re)creating the target: it binds and clears it
                     cur_rt = -2;
                     dirty = true;
@@ -1177,6 +1239,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                         if (q.z != 0 && d > 0.0 && d < 1.0) proj3d = true;
                     }
             }
+            // (M7, the widened view) a copy of a frame-sized target (the 3D drawn there, copied to the screen in strips): the 3D's
+            if (!to_rt && from_rt && src_rt->second.lw == v.screen_fbw * 64 && (v.xscale_3d != v.xscale || v.xscale < 1.0f)) proj3d = true;
             const bool crop_3d = proj3d;  // (the 3D the crop leaves alone)
             if (!(v.xscale_3d != v.xscale || v.xscale < 1.0f)) proj3d = false;  // (the widescreen's 3D scale: as before the crop)
             if (p.sub != 0) {  // (a substituted range, see Primitive::sub: the substitute's projected 3D, the real range's 2D)
@@ -1408,7 +1472,14 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 if (x1 < x0 || y1 < y0) continue;
             }
             if (to_rt) {
-                k.sc[0] = x0; k.sc[1] = y0; k.sc[2] = x1 - x0 + 1; k.sc[3] = y1 - y0 + 1;
+                const RenderTarget& r = g_rt[fbp];
+                if (r.kx == 1.0f && r.ky == 1.0f) {
+                    k.sc[0] = x0; k.sc[1] = y0; k.sc[2] = x1 - x0 + 1; k.sc[3] = y1 - y0 + 1;
+                } else {  // (a scaled target: its pixels)
+                    const int a0 = static_cast<int>(std::lround(static_cast<float>(x0) * r.kx)), a1 = static_cast<int>(std::lround(static_cast<float>(x1 + 1) * r.kx));
+                    const int b0 = static_cast<int>(std::lround(static_cast<float>(y0) * r.ky)), b1 = static_cast<int>(std::lround(static_cast<float>(y1 + 1) * r.ky));
+                    k.sc[0] = a0; k.sc[1] = b0; k.sc[2] = a1 - a0; k.sc[3] = b1 - b0;
+                }
             } else {
                 // the frame's edges cut what is beyond them (a 4:3 frame narrower than the window)
                 auto wx = [&](float x) { return static_cast<float>(v.x) + ((std::clamp(x, 0.0f, FB_W) / FB_W * 2.0f - 1.0f) * sx + 1.0f) * 0.5f * static_cast<float>(v.w); };
@@ -1438,8 +1509,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                         const RenderTarget& r = g_rt[fbp];
                         glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
                         glViewport(0, 0, r.w, r.h);
-                        cur_fbw = static_cast<float>(r.w);
-                        cur_fbh = static_cast<float>(r.h);
+                        cur_fbw = static_cast<float>(r.lw);
+                        cur_fbh = static_cast<float>(r.lh);
                         cur_rtflag = 1;
                     } else {
                         glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(screen_fbo));

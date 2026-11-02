@@ -37,6 +37,9 @@
 //   RAC3_AUDIO_WAV=<file>  the sound (each vsync's mix of the game's IOP) written to a WAV file, 48 kHz stereo
 //   RAC3_SND_TRACE=1  the sound driver's commands and banks printed
 //   RAC3_PACE=1  a headless run paced to 60 Hz by the clock, as a window whose display's refresh does not divide into 60 Hz
+//   RAC3_GRAPHICS="key value,.."  the Graphics settings for a test run (graphics_options.txt's keys: aspect 2, fov 120, render_scale 50,
+//                     texture_detail 0 ...; src/enhance/graphics.h); RAC3_VIEW_PROJ_CHECK=1 the projection set-up's hand port checked
+//                     against 0x3ffac8 at each draw frame (src/render/view_widen.h)
 //   RAC3_FRAME_PROF=1  each 120 frames' mean update (of which the DMA sink), display and (pipelined) wall time per frame; each
 //                     update longer than a 60 Hz frame on a line of its own (pipelined)
 // The player's: RAC3_NO_AUDIO=1 no sound device (src/host/audio_out.h); RAC3_VSYNC=0 no vsync (the game still paced to 60 Hz by a
@@ -46,6 +49,7 @@
 // GS replica / the MRP's batches) on the game's thread instead of its own (src/host/gs_display.h; off too in those testing modes and
 // with RAC3_MRP_PROF)
 #include <game/loader/loader.h>
+#include <enhance/graphics.h>
 #include <host/audio_out.h>
 #include <host/frame_pipe.h>
 #include <host/gs_display.h>
@@ -55,6 +59,8 @@
 #include <mrp/frame_hooks.h>
 #include <host/port_check.h>
 #include <game/render/render_frame_port.h>
+#include <game/render/render_frame_window.h>
+#include <render/view_widen.h>
 #include <mrp/moby_draw_mrp.h>
 #include <mrp/moby_mrp.h>
 #include <mrp/moby_skin_mrp.h>
@@ -113,6 +119,7 @@ bool g_debug_tools = false;    // the debug tools asked for
 bool g_test_switches = false;  // the RAC3_* testing variables honoured (headless, or the debug tools)
 constexpr const char* PLAYER_ENV[] = {
     "RAC3_DEBUG_TOOLS", "RAC3_HEADLESS", "RAC3_ISO", "RAC3_WINDOW", "RAC3_FULLSCREEN", "RAC3_VSYNC", "RAC3_NO_AUDIO", "RAC3_PIPELINE", "RAC3_SINK_THREAD", "RAC3_RENDERER",
+    "RAC3_GRAPHICS_FILE",
 };
 
 // orig: (host) the gate, from the ELF's .init_array before the static initialisers (glibc passes argc / argv; on Windows
@@ -183,6 +190,10 @@ struct Pacer {
     double next = 0.0;    // the next step (glfwGetTime)
     static constexpr double kStep = 1.0 / 60.0;
 
+    // the game frames a picture holds (Options > Graphics > Frame Rate Cap: 2 at 30, else 1: the game always runs at 60 Hz)
+    int steps = 1;
+    double step() const { return kStep * steps; }
+
     void init(bool headless) {
         if (headless) {
             glfwSwapInterval(0);
@@ -190,8 +201,13 @@ struct Pacer {
             next = glfwGetTime();
             return;
         }
-        const char* ev = std::getenv("RAC3_VSYNC");
-        const bool vsync = ev == nullptr || std::atoi(ev) != 0;
+        apply();
+    }
+    // the Graphics settings' V-Sync and Frame Rate Cap applied (at the start, and when they change)
+    void apply() {
+        const enhance::Graphics& g = enhance::graphics();
+        const bool vsync = g.vsync;
+        steps = g.fps_cap == 30 ? 2 : 1;
         int hz = 0;
         if (GLFWmonitor* m = glfwGetPrimaryMonitor())
             if (const GLFWvidmode* mode = glfwGetVideoMode(m)) hz = mode->refreshRate;
@@ -199,10 +215,11 @@ struct Pacer {
         const bool divides = mult >= 1 && std::abs(hz - 60 * mult) <= mult;
         timed = !vsync || !divides;
         watch = !timed;
-        glfwSwapInterval(!vsync ? 0 : divides ? mult : 1);
-        std::printf("[host] display %d Hz: %s\n", hz,
+        watch_n = 0;
+        glfwSwapInterval(!vsync ? 0 : divides ? mult * steps : 1);
+        std::printf("[host] display %d Hz, V-Sync %s, %d pictures a second at most: %s\n", hz, vsync ? "on" : "off", 60 / steps,
                     timed ? (vsync ? "the game paced to 60 Hz by the clock, the swap on the display's refresh" : "the game paced to 60 Hz by the clock, no vsync")
-                          : mult == 1 ? "a frame per refresh" : "a frame every few refreshes");
+                          : mult * steps == 1 ? "a frame per refresh" : "a picture every few refreshes");
         next = glfwGetTime();
     }
     // before a picture's swap: the clock's next step waited for (most of it asleep)
@@ -219,7 +236,7 @@ struct Pacer {
             const double now = glfwGetTime();
             if (watch_n++ == 0) watch_t0 = now;
             if (watch_n == 121) {
-                if ((now - watch_t0) / 120.0 < 1.0 / 70.0) {
+                if ((now - watch_t0) / 120.0 < step() * 60.0 / 70.0) {
                     timed = true;
                     next = now;
                     std::printf("[host] the swap interval does not hold the frames to the display's refresh: the game paced to 60 Hz by the clock\n");
@@ -228,11 +245,11 @@ struct Pacer {
             }
             return;
         }
-        next += kStep;
+        next += step();
         double now = glfwGetTime();
         if (now > next + 0.001) ++late;
         late_max = std::max(late_max, now - next);
-        if (now > next + 2 * kStep) next = now;  // (late by more than two frames: the steps start again from now)
+        if (now > next + 2 * step()) next = now;  // (late by more than two frames: the steps start again from now)
         while (now < next) {
             const double left = next - now;
             if (left > 0.0015) std::this_thread::sleep_for(std::chrono::microseconds(static_cast<int64_t>((left - 0.001) * 1e6)));
@@ -383,13 +400,42 @@ int main(int /*argc*/, char** /*argv*/) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     if (headless) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    int win_w = 960, win_h = 720;
-    if (const char* ws = std::getenv("RAC3_WINDOW")) std::sscanf(ws, "%dx%d", &win_w, &win_h);
-    GLFWwindow* window = glfwCreateWindow(win_w, win_h, "Ratchet & Clank: Up Your Arsenal", nullptr, nullptr);
+    // the Graphics settings (src/enhance/graphics.h): the player's preferences, none read in a headless run (every setting its
+    // default, the original's picture) but RAC3_GRAPHICS (testing) and the window's RAC3_WINDOW
+    enhance::graphics_load(!headless);
+    const enhance::Graphics g0 = enhance::graphics();
+    GLFWmonitor* fs_monitor = g0.fullscreen && !headless ? glfwGetPrimaryMonitor() : nullptr;
+    const GLFWvidmode* fs_mode = fs_monitor != nullptr ? glfwGetVideoMode(fs_monitor) : nullptr;
+    GLFWwindow* window = glfwCreateWindow(fs_mode != nullptr ? fs_mode->width : g0.win_w, fs_mode != nullptr ? fs_mode->height : g0.win_h,
+                                          "Ratchet & Clank: Up Your Arsenal", fs_mode != nullptr ? fs_monitor : nullptr, nullptr);
     if (window == nullptr) { std::fprintf(stderr, "rac3-native: no OpenGL 4.6 window\n"); return 1; }
     glfwMakeContextCurrent(window);
     Pacer pacer;
     pacer.init(headless);
+    // the Graphics settings' window rows applied when they change (the debug menu), the preferences written
+    uint32_t gfx_serial = enhance::graphics_serial();
+    enhance::Graphics gfx_last = g0;
+    auto display_settings = [&] {
+        enhance::graphics_frame();
+        const uint32_t sn = enhance::graphics_serial();
+        if (sn == gfx_serial) return;
+        gfx_serial = sn;
+        const enhance::Graphics g = enhance::graphics();
+        if (!headless && (g.fullscreen != gfx_last.fullscreen || (!g.fullscreen && (g.win_w != gfx_last.win_w || g.win_h != gfx_last.win_h)))) {
+            GLFWmonitor* m = glfwGetPrimaryMonitor();
+            const GLFWvidmode* mode = m != nullptr ? glfwGetVideoMode(m) : nullptr;
+            if (g.fullscreen && mode != nullptr) {
+                glfwSetWindowMonitor(window, m, 0, 0, mode->width, mode->height, mode->refreshRate);
+            } else {
+                const int x = mode != nullptr ? std::max(0, (mode->width - g.win_w) / 2) : 64, y = mode != nullptr ? std::max(0, (mode->height - g.win_h) / 2) : 64;
+                glfwSetWindowMonitor(window, nullptr, x, y, g.win_w, g.win_h, 0);
+            }
+            std::printf("[host] the window: %s %dx%d\n", g.fullscreen ? "fullscreen" : "window", g.fullscreen && mode != nullptr ? mode->width : g.win_w,
+                        g.fullscreen && mode != nullptr ? mode->height : g.win_h);
+        }
+        if (!headless && (g.vsync != gfx_last.vsync || g.fps_cap != gfx_last.fps_cap || g.fullscreen != gfx_last.fullscreen)) pacer.apply();
+        gfx_last = g;
+    };
     if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) { std::fprintf(stderr, "rac3-native: GL load failed\n"); return 1; }
 
     host::gs_display_init(sink_thread_wanted());  // the GS replica fed by the game's DMA, drawn each frame
@@ -398,6 +444,9 @@ int main(int /*argc*/, char** /*argv*/) {
     mrpt::tie_mrp_install();    // (the MRP's ties: RAC3_MRP_TIE, after the mobys')
     mrpf::tfrag_mrp_install();  // (the MRP's terrain: RAC3_MRP_TFRAG, after the ties')
     mrp::prof_install();        // (testing, RAC3_MRP_PROF=1: the VU1 starts timed; the outermost hook)
+    g_render_frame_open = &mrpw::view_window_open;    // (M7: the widened view's window over each draw frame, src/render/view_widen.h)
+    g_render_frame_close = &mrpw::view_window_close;
+    g_view_own_cull = &mrpw::view_window_own_cull;    // (the moby draw loop's drawn flag as the game's own view decides it)
     render_ports_install();         // (level 1's draw frame and moby pass ported by hand, at their hook points; RAC3_HAND_PORTS=0: the originals)
     host::port_check_install();     // (testing, RAC3_PORT_CHECK: each call of a hand port checked against the original, src/host/port_check.h)
     // the world renderer (src/render/mrp_world_renderer.h: rac1's, RAC3_RENDERER=mrp1 or the debug menu): the frame hooks' pass
@@ -579,6 +628,8 @@ int main(int /*argc*/, char** /*argv*/) {
             devtools::dev_menu_poll(window);
             game_frames = devtools::dev_menu_game_frames();  // (pause, single step, speed)
 #endif
+            display_settings();
+            if (game_frames == 1) game_frames = pacer.steps;  // (Frame Rate Cap 30: two game frames a picture)
             prof::frame_steps(game_frames);
             bool menu_input = false, in_a_row = false;
 #ifdef RAC3_DEVTOOLS
@@ -626,6 +677,8 @@ int main(int /*argc*/, char** /*argv*/) {
         devtools::dev_menu_poll(window);
         game_frames = devtools::dev_menu_game_frames();  // (pause, single step, speed)
 #endif
+        display_settings();
+        if (game_frames == 1) game_frames = pacer.steps;  // (Frame Rate Cap 30: two game frames a picture)
         prof::frame_steps(game_frames);
         bool menu_input = false;
 #ifdef RAC3_DEVTOOLS

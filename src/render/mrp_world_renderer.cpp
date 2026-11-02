@@ -4,6 +4,8 @@
 // AFAIL second pass by GS state), the GS's GL state the replica's (gs_draw.h host_bind).
 #include <render/mrp_world_renderer.h>
 
+#include <enhance/graphics.h>
+
 #include <formats/mrp_textures.h>
 #include <mrp/frame_hooks.h>
 #include <mrp/mrp_batch.h>
@@ -403,6 +405,8 @@ uniform int uTme, uTfx, uTcc, uAte, uAtst, uAref, uAfail, uRt;
 uniform int uPass;
 uniform int uMipN, uMipLcm, uMipMxl;
 uniform float uMipK, uMipL;
+uniform int uMipFull;  // (M7, Options > Graphics > Texture Detail: Full) the GPU's own mip choice (its LOD from the derivatives), over the
+                       // levels the texture has (uMipN: the array's levels past them are another texture's or none)
 layout(location = 0, index = 0) out vec4 FragColor;
 layout(location = 0, index = 1) out vec4 FragFactor;
 void main() {
@@ -421,7 +425,8 @@ void main() {
                 idx = clamp(level, 0, uMipN);
             }
             if (vClamp.x <= vClamp.z) st = clamp(st, vClamp.xy, vClamp.zw);
-            t = textureLod(uArr, vec3(st, uLayer), float(idx));
+            if (uMipFull != 0) t = textureLod(uArr, vec3(st, uLayer), clamp(textureQueryLod(uArr, st).y, 0.0, float(uMipN)));
+            else t = textureLod(uArr, vec3(st, uLayer), float(idx));
         }
         if (uTfx == 0) { o.rgb = t.rgb * c.rgb * (255.0 / 128.0); o.a = uTcc != 0 ? t.a * c.a * (255.0 / 128.0) : c.a; }
         else if (uTfx == 1) { o.rgb = t.rgb; o.a = uTcc != 0 ? t.a : c.a; }
@@ -454,7 +459,7 @@ void main() {
 enum Prog { kProgStream = 0, kProgTfrag = 1, kProgShrub = 2, kProgTie = 3, kProgMoby = 4, kProgs = 5 };
 struct Locs {
     GLint off, launder, byte, depth_mode, depth_ab, fb, rt, scale_x, flat, proj, ndc;
-    GLint layer, white, fge, fog_col, tme, tfx, tcc, ate, atst, aref, afail, pass, mip_n, mip_lcm, mip_mxl, mip_k, mip_l;
+    GLint layer, white, fge, fog_col, tme, tfx, tcc, ate, atst, aref, afail, pass, mip_n, mip_lcm, mip_mxl, mip_k, mip_l, mip_full;
 };
 // (GL 4.3: the loader here is 3.3's)
 using PfnMultiDrawArraysIndirect = void(APIENTRYP)(GLenum, const void*, GLsizei, GLsizei);
@@ -512,7 +517,7 @@ bool init_gl() {
         auto u = [p](const char* n) { return glGetUniformLocation(p, n); };
         L = Locs{u("uOff"), u("uLaunder"), u("uByte"), u("uDepthMode"), u("uDepthAB"), u("uFb"), u("uRt"), u("uScaleX"), u("uFlat"), u("uProj"), u("uNdc"),
                  u("uLayer"), u("uWhite"), u("uFge"), u("uFogCol"), u("uTme"),
-                 u("uTfx"), u("uTcc"), u("uAte"), u("uAtst"), u("uAref"), u("uAfail"), u("uPass"), u("uMipN"), u("uMipLcm"), u("uMipMxl"), u("uMipK"), u("uMipL")};
+                 u("uTfx"), u("uTcc"), u("uAte"), u("uAtst"), u("uAref"), u("uAfail"), u("uPass"), u("uMipN"), u("uMipLcm"), u("uMipMxl"), u("uMipK"), u("uMipL"), u("uMipFull")};
         glUseProgram(p);
         glUniform1ui(L.launder, 0u);
         glUniform1i(u("uArr"), 0);
@@ -819,6 +824,13 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     if (runs.empty()) return;
     gs::HostState hs;
     if (!gs::host_bind(c, k.st, hs)) return;
+    {  // (testing, RAC3_MRPW_TARGETDBG: where the marks draw, once a few frames)
+        static const bool dbg = std::getenv("RAC3_MRPW_TARGETDBG") != nullptr;
+        static int n = 0;
+        if (dbg && (n++ % 5000) == 0)
+            std::fprintf(stderr, "[mrpw] mark drawn into %s %gx%g, sx %g, viewport %d,%d %dx%d\n", hs.to_rt ? "a render target" : "the screen", hs.fbw, hs.fbh, hs.sx, c.v.x,
+                         c.v.y, c.v.w, c.v.h);
+    }
     ++g_st.batches;
     const gs::DrawState& st = k.st;
     // the texture: the level's (its array, layer, the sampler of MMAG / MMIN / the wrap), the levels the GS may pick
@@ -890,6 +902,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             glUniform1i(L.aref, static_cast<int>(fld(st.test, 4, 8)));
             glUniform1i(L.afail, static_cast<int>(fld(st.test, 12, 2)));
             glUniform1i(L.mip_n, mip_n);
+            glUniform1i(L.mip_full, enhance::graphics().texture_full ? 1 : 0);  // (M7, Texture Detail: Full)
             glUniform1i(L.mip_lcm, static_cast<int>(fld(st.tex1, 0, 1)));
             glUniform1i(L.mip_mxl, static_cast<int>(std::min(fld(st.tex1, 2, 3), 3u)));
             glUniform1f(L.mip_k, static_cast<float>(static_cast<int32_t>(fld(st.tex1, 32, 12) << 20) >> 20) / 16.0f);

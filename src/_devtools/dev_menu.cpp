@@ -7,6 +7,7 @@
 #include "dev_menu.h"
 #include "dev_profiler.h"
 
+#include <enhance/graphics.h>
 #include <render/mrp_world_renderer.h>
 #include <render/mrp_world_scene.h>
 #include <game/common.h>
@@ -689,7 +690,94 @@ void tab_camera() {
                        "free camera's view there: src/_devtools/README.md.");
 }
 
+// orig: (none) the Graphics settings (src/enhance/graphics.h, rac1's Options > Graphics rows; kept in graphics_options.txt): the
+// basic rows until the in-game Graphics page exists (docs/settings.md)
+void graphics_rows() {
+    ImGui::SeparatorText("Graphics (the player's settings: graphics_options.txt)");
+    enhance::Graphics g = enhance::graphics();
+    auto combo = [](const char* label, int& v, const char* const* names, int n) {
+        int i = std::clamp(v, 0, n - 1);
+        if (ImGui::Combo(label, &i, names, n)) v = i;
+    };
+    auto list = [](const char* label, int& v, const int* vals, int n, const char* fmt) {
+        int i = 0;
+        for (int k = 0; k < n; ++k)
+            if (vals[k] == v) i = k;
+        char cur[32];
+        std::snprintf(cur, sizeof cur, fmt, vals[i]);
+        if (ImGui::BeginCombo(label, cur)) {
+            for (int k = 0; k < n; ++k) {
+                char t[32];
+                std::snprintf(t, sizeof t, fmt, vals[k]);
+                if (ImGui::Selectable(t, k == i)) v = vals[k];
+            }
+            ImGui::EndCombo();
+        }
+    };
+    int disp = g.fullscreen ? 1 : 0;
+    static const char* const kDisp[] = {"Window", "Fullscreen"};
+    combo("Display", disp, kDisp, 2);
+    g.fullscreen = disp != 0;
+    {
+        char cur[32];
+        std::snprintf(cur, sizeof cur, "%dx%d", g.win_w, g.win_h);
+        if (ImGui::BeginCombo("Window Size", cur)) {
+            for (const enhance::Size& z : enhance::kSizes) {
+                char t[32];
+                std::snprintf(t, sizeof t, "%dx%d", z.w, z.h);
+                if (ImGui::Selectable(t, z.w == g.win_w && z.h == g.win_h)) {
+                    g.win_w = z.w;
+                    g.win_h = z.h;
+                }
+            }
+            ImGui::EndCombo();
+        }
+    }
+    ImGui::Checkbox("V-Sync", &g.vsync);
+    {
+        int i = 0;
+        for (int k = 0; k < 6; ++k)
+            if (enhance::kCaps[k] == g.fps_cap) i = k;
+        static const char* const kCapNames[] = {"30", "60", "120", "144", "240", "Unlimited"};
+        if (ImGui::Combo("Frame Rate Cap", &i, kCapNames, 6)) g.fps_cap = enhance::kCaps[i];
+    }
+    {
+        int i = 0;
+        for (int k = 0; k < 8; ++k)
+            if (enhance::kScales[k] == g.render_scale) i = k;
+        static const char* const kScaleNames[] = {"Original (the GS's)", "x0.50", "x0.75", "x1.00", "x1.25", "x1.50", "x1.75", "x2.00"};
+        if (ImGui::Combo("Render Resolution", &i, kScaleNames, 8)) g.render_scale = enhance::kScales[i];
+    }
+    static const char* const kAspects[] = {"4:3 Original", "16:9", "Fill Screen"};
+    combo("Aspect Ratio", g.aspect, kAspects, 3);
+    int fit = g.stretch ? 1 : 0;
+    static const char* const kFit[] = {"Black Bars", "Stretch"};
+    combo("Fit to Screen", fit, kFit, 2);
+    g.stretch = fit != 0;
+    static const char* const kHuds[] = {"4:3 Original", "16:9", "21:9", "32:9", "Fit Screen"};
+    ImGui::BeginDisabled();  // (not yet: the HUD's side elements in RAC3's GUI are not found yet - docs/settings.md)
+    combo("HUD (not yet)", g.hud, kHuds, 5);
+    ImGui::EndDisabled();
+    list("Field of View", g.fov, enhance::kFovs, 13, "x%d %%");
+    {
+        int i = 0;
+        for (int k = 0; k < 5; ++k)
+            if (enhance::kLods[k] == g.lod) i = k;
+        static const char* const kLodNames[] = {"Original", "Low", "Medium", "High", "Maximum"};
+        ImGui::BeginDisabled();  // (not yet: rac1's shadow runs of the passes - docs/settings.md)
+        if (ImGui::Combo("Level of Detail (not yet)", &i, kLodNames, 5)) g.lod = enhance::kLods[i];
+        ImGui::EndDisabled();
+    }
+    int tex = g.texture_full ? 0 : 1;
+    static const char* const kTex[] = {"Full", "Original (PS2)"};
+    combo("Texture Detail", tex, kTex, 2);
+    g.texture_full = tex == 0;
+    enhance::graphics_set(g);
+    ImGui::TextDisabled("Kept in %s (not in a headless run). Every default is the original's picture.", enhance::graphics_prefs_path().c_str());
+}
+
 void tab_rendering() {
+    graphics_rows();
     ImGui::SeparatorText("The world's renderer");
     if (!mrpw::scene_installed()) {
         ImGui::TextDisabled("rac1's world renderer is not installed (no world assets: ./setup.sh)");
@@ -918,7 +1006,8 @@ namespace {
 // Testing (RAC3_DEVMENU_DO=<frame>:<action>[,..]): the menu's buttons pressed at those game frames (this function's calls),
 // for headless checks: give:<hex item>, equip:<hex item>, retire:<class>, freeze:<class>, unfreeze, kill, level:<n>,
 // save, load (the snapshot), move:<x>/<y>/<z> (a teleport), select:<class> (the Mobys tab's inspected moby), mrpoff:<layer>, renderer:mrp1|batch (the world renderer)
-// and hide:<layer> (mrp_switches.h's Layer: 0 tfrag, 1 tie, 2 shrub, 3 moby), filter:vu|batches|2d (the GS replica's)
+// and hide:<layer> (mrp_switches.h's Layer: 0 tfrag, 1 tie, 2 shrub, 3 moby), filter:vu|batches|2d (the GS replica's), gfx:<key>=<value> (a
+// Graphics setting: graphics_options.txt's keys, e.g. gfx:aspect=2)
 void testing_actions() {
     struct Act { uint64_t frame; std::string what, arg; };
     static std::vector<Act> acts;
@@ -963,6 +1052,11 @@ void testing_actions() {
         else if (a.what == "select") for_each_moby([dec](uint32_t m) { if (g_selected == 0 && moby_class(m) == dec) g_selected = m; });
         else if (a.what == "mrpoff") mrp::layer_switch(dec).batches = false;
         else if (a.what == "renderer") mrpw::g_world_renderer.store(a.arg == "mrp1" ? 1 : 0);
+        else if (a.what == "gfx") {  // (gfx:<key>=<value>: a Graphics setting, as RAC3_GRAPHICS's keys)
+            enhance::Graphics g = enhance::graphics();
+            enhance::graphics_apply(g, a.arg);
+            enhance::graphics_set(g);
+        }
         else if (a.what == "hide") mrp::layer_switch(dec).shown = false;
         else if (a.what == "filter") {
             host::DisplayFilter& f = host::gs_display_filter();

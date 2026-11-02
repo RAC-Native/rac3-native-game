@@ -1,6 +1,7 @@
 // The host renderer's view (render_view.h; rac1-native-game's src/game/render/render_view.cpp, adapted). Host code.
 #include <render/render_view.h>
 
+#include <render/view_widen.h>
 #include <runtime/kernel/ee_memory.h>
 
 #include <cmath>
@@ -27,6 +28,7 @@ RenderView render_view_snapshot() {
     for (int i = 0; i < 3; ++i) v.cam[i] = ee_read<float>(kCamPos + 4 * i);
     v.tx = ee_read<float>(kTangents);
     v.ty = ee_read<float>(kTangents + 4);
+    view_window_tangents(v.tx, v.ty);  // (M7: the widened view's, when the frame was drawn in it)
     v.offx = ee_read<float>(kScreenOff);
     v.offy = ee_read<float>(kScreenOff + 4);
     v.ok = std::isfinite(v.tx) && std::isfinite(v.ty) && v.tx > 0.0f && v.ty > 0.0f;
