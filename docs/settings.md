@@ -54,9 +54,11 @@ the preferences as rac1's page does).
   with the game's own constants, `moby_draw.cpp` `moby_outside_own`). Checked over the tour at 16:9 against 4:3 (`RAC3_STATE_LOG=50`:
   Ratchet's position, the bolts, the mode): the same to frame 4400; at 4450 the bolts differ by one (EE memory at 3100 the same but
   for the drawing's own data; at 3700 the sound driver's command buffers 0x15c3c0 / 0x15d3c0 are a frame apart and objects at
-  0x1a3170.. (0x80 bytes each) differ). The view rows 0x1e2940.. (the draw frame's `render_view_setup`, made from the widened
-  projection) and the world passes' lists 0x23a000..0x243000 also keep the widened frame's values until the next draw: which of them
-  the update reads is not found yet. Until it is, Aspect Ratio and Field of View change the game's course (not its rules) and are
+  0x1a3170.. (0x80 bytes each) differ). The view's matrices (0x1e2900.., 0x1e7880..: the draw frame's `render_view_setup` 0x3fe8f8, from the
+  widened projection) are made again from the game's own at the end too; that changed nothing in the check. At 3300 the sound
+  driver's command buffers (0x15c3c0.., pointed at by 0x1d4dc0..) already differ: the game asked for other sounds between 3100 and
+  3300, so something the frame's drawing leaves and the update reads is still the widened view's (candidates: the world passes'
+  lists 0x23a000..0x243000, the effects' and particles' state; the mobys' flags other than +0x31): not found yet. Until it is, Aspect Ratio and Field of View change the game's course (not its rules) and are
   for trying out; at 4:3 and x1.00 nothing of this runs.
 - **HUD**: rac1 and rac2 move the HUD's side elements toward the picture's edges from notes of the HUD's packets taken where the
   game draws each element (rac1: its 13 slots, rac2: its slots and widgets). RAC3's HUD is a widget tree in the GUI object

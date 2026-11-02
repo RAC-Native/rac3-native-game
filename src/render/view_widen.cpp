@@ -352,7 +352,12 @@ void view_window_close() {
     // (the game's 0x3ffac8: what the 4:3 frame ends with - the GUI's draw 0x433370 sets its projection up and back from +0xb0, so
     // the frame's last set-up is from that tangent; the bytes the widened set-up alone changed are its outputs, all made again)
     if (lwf(P + 0xb0) == g_tx) swf(P + 0xb0, g_own_x);
-    if (dispatch_overlay() == 1) dispatch_tr(0x003ffac8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    if (dispatch_overlay() == 1) {
+        dispatch_tr(0x003ffac8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        // and the view's matrices the draw frame made at its start from the widened projection (render_view_setup 0x3fe8f8: the view
+        // rows 0x1e2900.., 0x1e7880..; globals only), made again from the game's own
+        dispatch_tr(0x003fe8f8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
     g_runs.clear();
 }
 
