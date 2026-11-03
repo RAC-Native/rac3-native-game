@@ -50,6 +50,7 @@ const char* const kPassNames[kPassCount] = {"tfrag",        "tie",          "shr
                                             "list 0x1e8700", "list 0x1dfa18", "hud",       "frame"};
 
 bool g_on = false, g_check = false;
+bool g_quiet = false;  // (frame_hooks_quiet)
 HookFn g_prev[kN] = {};
 uint64_t g_calls[kN] = {}, g_other_overlay = 0;
 std::vector<PassRange> g_cur, g_last;  // the ranges being noted; those of the last draw frame completed
@@ -191,6 +192,7 @@ eer::TrRet on_call(size_t i, TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, u
         ++g_other_overlay;
         return run();
     }
+    if (g_quiet) return run();
     ++g_calls[i];
     const int kind = kPoints[i].kind;
     if (kind == kPose) {
@@ -244,6 +246,7 @@ const char* pass_name(int pass) { return pass >= 0 && pass < kPassCount ? kPassN
 const std::vector<PassRange>& frame_passes() { return g_last; }
 const std::vector<Pose>& frame_poses() { return g_last_poses; }
 bool frame_hooks_on() { return g_on; }
+void frame_hooks_quiet(bool quiet) { g_quiet = quiet; }
 void frame_hooks_frame(uint64_t frame) { g_frame.store(frame, std::memory_order_relaxed); }
 
 // orig: (none)

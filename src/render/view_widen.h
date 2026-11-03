@@ -1,16 +1,26 @@
-// The widened view (M7: Options > Graphics > Aspect Ratio and Field of View; rac2-native-game's docs/widescreen.md and
-// rac1-native-game's render_view_projection, adapted): the game only ever sees its own 4:3 projection; a wider one (Hor+) exists only
-// while a draw frame runs. Host code (`// orig: (none)`), outside src/game/: no regeneration.
+// The widened view (M7: Options > Graphics > Aspect Ratio and Field of View; rac2-native-game's docs/widescreen.md and rac1-native-game's
+// shadow runs, adapted): the game's state is the 4:3 game's - EE memory, the registers, VU0, the hardware's (but one value, below) -
+// and the picture is the frame drawn in a wider projection (Hor+). Host code (`// orig: (none)`), outside src/game/: no regeneration.
 //
-// At the draw frame's start (0x4010d0, the hand port in src/game/render/render_frame.cpp calls view_window_open) the projection block
-// 0x1e7600 is set up again by projection_setup_scaled (a hand port of RAC3's projection set-up 0x3ffac8, rac1's 0x1f7980 -
-// xmatch.md), its x tangent +0xb0 times the view's widening and the field of view's scale, its y tangent +0xb4 times the field of
-// view's scale (the game derives +0xb4 from +0xb0: the original function cannot widen one without the other); the bytes it changes
-// are journaled. Everything the frame draws is then culled and projected wider: the world passes, the moby pass, the VU programs'
-// constants, the effects. At the draw frame's end (view_window_close) those bytes get the game's own values back, so the update
-// that follows reads the 4:3 projection (the proof: EE memory at 4:3 and widened the same, docs/rendering.md "The widened view").
+// The draw frame (0x4010d0, the outermost hook there) runs twice from the same state when the view is not the original's:
+//   1. the picture: on a journal of EE memory, the projection block 0x1e7600 set up again by projection_setup_scaled (a hand port of
+//      RAC3's projection set-up 0x3ffac8, rac1's 0x1f7980 - xmatch.md) with its x tangent +0xb0 times the view's widening and the
+//      field of view's scale, its y tangent +0xb4 times the field of view's scale (the game derives +0xb4 from +0xb0: the original
+//      function cannot widen one without the other); everything the frame draws is culled and projected wider (the world passes,
+//      the moby pass, the VU programs' constants, the effects); its transfers go to the DMA sink, the host's observers note it;
+//      then every byte it changed is put back and the registers, VU0, the hardware's and the kernel's state with them
+//      (src/host/ee_run_state.h);
+//   2. the game's own: the same frame in the game's own projection, quietly (no transfer to the sink, no observer): what it leaves
+//      is the game's state, as at 4:3.
+// The frame packet both runs built is sent later, in parts (the next frame's start, 0x4c1d30, sends the first; the game's DMA
+// handler each next one, the DMAC stopping at the packet's IRQ tags; main_loop.md §3): at each part's start (ee_hw_observe.h
+// g_dma_kick_observer) the widened run's part is walked first into the sink (hw_dma_walk_copy) from memory as that run left it -
+// the packet and the scratchpad the widened run's, elsewhere its bytes wherever memory still holds what the game's run left there -
+// memory is put back, and the game's own transfer runs silent (hw_dma_silence). So the sink draws the widened frame while the game
+// reads only its own. The game's occlusion queries read the widened picture's depth where it has the 4:3 point
+// (view_picture_scale; settings.md: the sun flare's share, the one value the picture gives the game).
 //
-// With the defaults (4:3, field of view x1.00) nothing is done: the window is never opened.
+// With the defaults (4:3, field of view x1.00) the hook only calls the draw frame: nothing else runs.
 #ifndef RAC3_RENDER_VIEW_WIDEN_H
 #define RAC3_RENDER_VIEW_WIDEN_H
 
@@ -21,14 +31,14 @@ namespace rac3::mrpw {
 // orig: (none) the widening (>= 1: the view's aspect over 4:3) and the field of view's scale the next draw frames take; set by the
 // host from the Graphics settings each frame (any thread)
 void view_widen_set(float widen, float fov);
-// orig: (none) the draw frame's start and end (the game's thread, render_frame)
-void view_window_open();
-void view_window_close();
-// orig: (none) while the window is open: the game's own (4:3) words of 0x1e76b0 and 0x1e77f0 (the moby draw loop's culling constants
-// vf20 / vf22), else nullptr (render_frame_window.h g_view_own_cull)
-const uint32_t* view_window_own_cull();
+// orig: (none) the hook at the draw frame 0x4010d0, outside every other there (the host, after the frame hooks' install)
+void view_widen_install();
 // orig: (none) the x / y tangents the last draw frame was drawn with (false: its own, the window not opened): render_view_snapshot
 bool view_window_tangents(float& tx, float& ty);
+// orig: (none) the last draw frame's picture's scale over the game's own view (false: not widened): its x and y tangents over the
+// game's. A point of the game's 4:3 frame at (x, y) is in the widened picture at (c + (x - c) / sx, cy + (y - cy) / sy) about the
+// screen's centre (the GS's Z read back for the game's occlusion queries, src/host/gs_display.cpp)
+bool view_picture_scale(float& sx, float& sy);
 
 // orig: 0x003ffac8 (hand port, RAC3's projection set-up, rac1's projection_setup 0x1f7980) the projection block 0x1e7600 derived
 // from its x tangent +0xb0: the y tangent (x times 0.755, 0.775 when 0x143950 is 0; over 4/3 with the game's 16:9 option 0x1439fd),

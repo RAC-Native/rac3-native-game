@@ -354,15 +354,21 @@ walk 4.5..4.7 ms a frame, the mobys' beside it). Headless, unpaced: at 60 Hz bot
   stretched. Wider than 4:3: `Viewport::xscale` = 4:3 over the view's shape (the 2D drawn on the 4:3 frame in the middle, rac1's
   rule; a 2D primitive over the frame's whole width or height reaches the view's edges), `xscale_3d` 1 (the projected 3D, and now
   the strips that copy the 3D's frame-sized target to the screen, over the view's whole width). Movies keep their 4:3 box.
-- **The widened view** (`src/render/view_widen.{h,cpp}`): at the draw frame's start (its hand port calls the host,
-  `src/game/render/render_frame_window.h`), RAC3's projection set-up 0x3ffac8 runs again as a hand port (`projection_setup_scaled`:
-  the game derives its y tangent from x, so the original cannot widen x alone) with x times the widening and the field of view, y
-  times the field of view, on a journal; the frame draws in that view (the VU programs' constants, the passes' culling, the EE's
-  effects); at its end the game's x tangent is put back and its own set-up run again. The port is checked against the original at
-  every draw frame (`RAC3_VIEW_PROJ_CHECK=1`: the reference run to 4000, over 1,000 draw frames, every byte both write the same).
-  Projection 0 takes the window's tangents (`view_window_tangents`), so its NDC scale stays 1: the VU's screen points are already
-  the widened view's. The moby draw loop's drawn flag is kept as the game's view decides it (`g_view_own_cull`). The game's state:
-  settings.md "The game's state in a widened view" (not yet equal past frame 4400 of the tour).
+- **The widened view** (`src/render/view_widen.{h,cpp}`): the draw frame (0x4010d0, the outermost hook) runs twice from the same
+  state: widened on a journal (RAC3's projection set-up 0x3ffac8 run again as a hand port, `projection_setup_scaled`: the game
+  derives its y tangent from x, so the original cannot widen x alone; x times the widening and the field of view, y times the field
+  of view; the frame draws in that view: the VU programs' constants, the passes' culling, the EE's effects, the frame hooks' notes
+  and the observers), its bytes and the registers, VU0, the hardware's and the kernel's state then put back; then in the game's own
+  view, quietly (`hw_dma_quiet`: the FIFOs' quadwords dropped; its transfers silent, `hw_dma_silence`; the frame hooks quiet, the
+  moby draw observer off). The packet (sent at the next frame's start in five parts, the DMAC stopping at its IRQ tags; the game's
+  DMA handler starts each next part) goes to the sink as the widened run built it: at each part's start (`g_dma_kick_observer`) the
+  widened run's part is walked from memory as that run left it (`hw_dma_walk_copy`: the DMAC's registers left as they are, no
+  interrupt; the packet, the scratchpad and the bytes the game has not written since), memory put back, and the game's own transfer
+  walked silent. The port of 0x3ffac8 is checked against the original at every draw frame (`RAC3_VIEW_PROJ_CHECK=1`: the reference
+  run to 4000, over 1,000 draw frames, every byte both write the same). Projection 0 takes the widened run's tangents
+  (`view_window_tangents`), so its NDC scale stays 1: the VU's screen points are already the widened view's. Testing:
+  `RAC3_VIEW_DEBUG=1` (every 60 draw frames: the runs' bytes, the pages that differ, the packet's parts), `RAC3_VIEW_FORCE=1` (the two
+  runs at 4:3 too: the picture as the game's own).
 - **Render Resolution**: the frame-sized render targets (FBW the display's) at the view's pixels times the percentage
   (`RenderTarget::kx / ky`; a target's GS size kept as `lw / lh`, its drawing's `uFb`, its sampling's texel units, its scissors scaled,
   its depth read back for the lens flare and its colour for the pause menu's stored picture in GS pixels, the nearest). Before M7 the
@@ -381,14 +387,26 @@ walk 4.5..4.7 ms a frame, the mobys' beside it). Headless, unpaced: at 60 Hz bot
   clock's minutes, as between any two runs).
 - The widened view, pictures at frame 3500 (scratch, not versioned: `scratch/m7/s*_3500.png`): 16:9 (1280 x 720), 21:9 (1680 x 720),
   32:9 (2560 x 720), 16:9 with the field of view x1.50, the batch MRP at 16:9, 16:9 at x0.50 / x1.00: the scene wider, its proportions
-  the 4:3 picture's, the subtitles' box and the HUD on the 4:3 frame in the middle. The game's state: settings.md.
+  the 4:3 picture's, the subtitles' box and the HUD on the 4:3 frame in the middle. With the two runs (scratch/m7c): 16:9 and 32:9 at
+  3500 / 4000 the scene wider with every moby (Ratchet, the enemies, the crates, the shots).
+- The widened view's game state (settings.md): `RAC3_RAMHASH=1` and `RAC3_RAMDUMPS`, 4:3 against 16:9, 32:9 (Fill Screen at
+  1920 x 540) and the field of view x1.50, one run at a time: the reference run to 4000, every frame's hash the same, the dumps at
+  3000 / 3500 / 4000 the same but for the IOP clock's 4 bytes (0x140b05, 0x140b06, 0x1d4be1, 0x1d4be2); peak memory 0.60 GB at 4:3,
+  0.65 GB widened (48 s at 4:3, 70 - 84 s widened, unpaced). The tour to 20,000: every frame's hash the same but frames 10,425 to
+  10,428 in each widened view (the sun flare's occlusion share 0x1e1a88 and the flare's sprites: settings.md), the dumps at 10,000
+  and 20,000 the same but for the IOP clock's bytes; peak memory 0.88 GB at 4:3, 0.90 - 0.94 GB widened (244 s at 4:3, 476 - 506 s
+  widened). The 4:3 runs before and after this work: the same hashes at every frame (the hand port of the Options page's start, off
+  headless, does the original's work).
+- The lens flare's occlusion queries in a widened picture (`store_z_hook`): read where the widened picture has the 4:3 point; the tour
+  at 16:9 differed from 4:3 at 552 frames without that, 4 with it.
 
 ## Switches
 
 - `RAC3_RENDERER=mrp1|batch` (a player's switch; the debug menu's Rendering tab, `RAC3_DEVMENU_DO=<frame>:renderer:mrp1`):
   rac1's renderer (the default when the setup exported its assets) or the batch MRP (the default for the batch MRP's checks).
 - `RAC3_GRAPHICS="key value,.."` (testing) the Graphics settings for a run (settings.md); `RAC3_VIEW_PROJ_CHECK=1` the projection
-  set-up's hand port against 0x3ffac8 at each draw frame; `RAC3_MRPW_TARGETDBG=1` where the world renderer's marks draw.
+  set-up's hand port against 0x3ffac8 at each draw frame; `RAC3_VIEW_DEBUG=1`, `RAC3_VIEW_FORCE=1` the widened view's two runs (above);
+  `RAC3_RAMHASH=1`, `RAC3_RAMDUMPS=<f1>,..:<prefix>` EE RAM hashed after every frame, dumped at those frames; `RAC3_MRPW_TARGETDBG=1` where the world renderer's marks draw.
 - `RAC3_MRPW_PROJ=1` projection 1 (M4 / M5's), default 0 (render_view.h); `RAC3_MRPW_FX=0` the sky and particles left to the replica;
   `RAC3_VIEW_FOV_SCALE` (testing) projection 0's field of view.
 - `RAC3_MRPW_FOG=0|1|2`; `RAC3_MRPW_DIR` the assets' directory; `RAC3_MRPW_TFRAG_GPU=0` the terrain's draws on their program.

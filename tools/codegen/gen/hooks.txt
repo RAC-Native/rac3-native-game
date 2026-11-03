@@ -28,4 +28,6 @@
 0x004026f0  # the draw list 0x1e8700, count 0x1dfa0c (after the particles)
 0x004027b8  # the draw list 0x1dfa18 (arguments 0x1dfa28), count 0x1dfa38 (before the screen effects)
 0x00433370  # the GUI's draw, the HUD among it (main_loop.md §5)
+# the GUI's pages (docs/settings.md "The in-game pages")
+0x0048ce58  # the Options page's start (its rows' count 0x1d8d90, the table 0x2eb078; called by 0x48c378): src/game/ovl/options_page.h
 0x003f3660  # the camera update (rac1 camera_update; from 0x4b5368, mode 17 and others): the debug menu's free camera after it

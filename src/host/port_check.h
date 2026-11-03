@@ -9,7 +9,8 @@
 // registers, the result (v0, f0) and every register handed back. The port's results stay (the game goes on
 // with them). Nested points run their ports (a call checked runs the original and the port on the same callees).
 //
-//   RAC3_PORT_CHECK=all | <name>[,<name>..]   the points checked (render_frame, moby_pass, moby_pass_mode2, moby_draw_loop)
+//   RAC3_PORT_CHECK=all | <name>[,<name>..]   the points checked (render_frame, moby_pass, moby_pass_mode2, moby_draw_loop,
+//                                              options_page_start)
 //   RAC3_PORT_CHECK_FROM / _TO                 the frames (default 2900..4500)
 //   RAC3_PORT_CHECK_DIFFS=n                    differing calls described (default 8)
 // A summary per point at exit (calls checked, calls differing, bytes compared); a line per differing call.

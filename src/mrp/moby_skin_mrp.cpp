@@ -30,6 +30,8 @@ int g_mode = 0;
 bool g_on = false;  // the replacement
 
 uint8_t* ram(uint32_t a) { return ee_get_ram_base() + (a & 0x1ffffffu); }
+// (a write's bytes: through the journal when one is on - the widened view's two draw frames, src/render/view_widen.h)
+uint8_t* ram_w(uint32_t a, size_t n) { return static_cast<uint8_t*>(ee_ram_ptr_write(a & 0x1ffffffu, static_cast<uint32_t>(n))); }
 uint8_t* spr() { return ee_get_scratchpad_base(); }
 template <class T>
 T rd(const uint8_t* b, size_t at) {
@@ -146,7 +148,7 @@ void replace(Record& r, const eer::Q128& ra) {
             const bool wide = n - 1 >= pt.pk.vertices.size() || ((6 * (n - 1) + 6) & 7) != 0;
             if (n > 0 && wide && at + 8 > pt.out.size() && ob + at + 8 <= s + 0x3800) std::memcpy(ob + at + 6, &pt.pos[n - 1][3], 2);
         }
-        std::memcpy(ram(pt.w1 & 0x1ffffff0u), pt.out.data(), pt.out.size());
+        std::memcpy(ram_w(pt.w1 & 0x1ffffff0u, pt.out.size()), pt.out.data(), pt.out.size());
     }
     const size_t n = r.parts.size();
     wr<uint32_t>(s, 0x1fc0, 0x70001c80u + 8 * static_cast<uint32_t>(n));
@@ -173,7 +175,7 @@ void replace(Record& r, const eer::Q128& ra) {
     // the state written back: VU0's matrices, the vertex cache entries
     for (int q = 0; q < 256; ++q)
         if (st->written[static_cast<size_t>(q)]) std::memcpy(&v0.mem[16 * static_cast<size_t>(q)], st->vu0[static_cast<size_t>(q)].data(), 16);
-    uint8_t* c = ram(r.work);
+    uint8_t* c = ram_w(r.work, 0x2000);
     for (int e = 0; e < 512; ++e)
         if (st->cache_written[static_cast<size_t>(e)]) {
             std::memcpy(c + 16 * e, st->cache_pos[static_cast<size_t>(e)].data(), 8);

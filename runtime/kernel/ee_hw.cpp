@@ -17,6 +17,7 @@
 namespace rac3 {
 
 SprDmaObserver g_spr_dma_observer = nullptr;
+DmaKickObserver g_dma_kick_observer = nullptr;
 void (*g_gs_priv_sync)() = nullptr;
 Vif1StreamObserver g_vif1_stream_observer = nullptr;
 uint64_t g_dma_sink_transfers = 0;
@@ -34,6 +35,8 @@ namespace {
 std::unordered_map<uint32_t, uint32_t> g_regs;
 std::unordered_map<uint32_t, uint64_t> g_gs_priv;
 
+uint32_t base_of(int ch) { return ch == 0 ? 0x10008000u : ch == 1 ? 0x10009000u : 0x1000a000u; }
+
 uint32_t reg(uint32_t a) {
     const auto it = g_regs.find(a);
     return it == g_regs.end() ? 0u : it->second;
@@ -41,6 +44,8 @@ uint32_t reg(uint32_t a) {
 
 DmaSink g_sink = nullptr;
 uint32_t g_dma_pending = 0;  // (hw_dma_flush)
+uint32_t g_dma_silent = 0;   // (hw_dma_silence: bit ch, that channel's next walk hands nothing on)
+bool g_dma_quiet = false;    // (hw_dma_quiet)
 GsReadback g_gs_readback = nullptr;
 bool g_gs_finish = false;  // GS CSR's FINISH (hw_gs_finish)
 
@@ -49,6 +54,10 @@ bool g_keep_sources = false;          // (testing: hw_dma_sources)
 std::vector<DmaSource> g_sources;
 
 void dma_chain(int ch, uint32_t base) {
+    // a silent walk (hw_dma_silence): the DMAC's work as always, nothing handed to the sink or the observers
+    const bool silent = (g_dma_silent >> ch & 1u) != 0;
+    g_dma_silent &= ~(1u << ch);
+    const DmaSink sink = silent ? nullptr : g_sink;
     uint32_t chcr = reg(base);
     const uint32_t mode = (chcr >> 2) & 3;
     const bool tte = (chcr & 0x40u) != 0, tie = (chcr & 0x80u) != 0;
@@ -64,7 +73,7 @@ void dma_chain(int ch, uint32_t base) {
     };
     auto tag_at = [&](uint32_t a) { return static_cast<uint64_t>(word_at(a)) | static_cast<uint64_t>(word_at(a + 4)) << 32; };
     auto copy = [&](uint32_t addr, uint32_t bytes) {
-        if (g_sink == nullptr || ch == 0) return;
+        if (sink == nullptr || ch == 0) return;
         const size_t at = stream.size();
         stream.resize(at + bytes);
         // (main memory without its wrap or the null page: its bytes at once, as word_at's words; not while the journal is on)
@@ -84,13 +93,14 @@ void dma_chain(int ch, uint32_t base) {
     struct Flush {  // (the stream handed on as the transfer stops, whatever path it stops by)
         std::vector<uint8_t>& s;
         int ch;
+        DmaSink to;
         ~Flush() {
-            if (g_sink != nullptr && !s.empty()) {
+            if (to != nullptr && !s.empty()) {
                 sink_note(ch, s.data(), s.size());
-                g_sink(ch, s.data(), s.size());
+                to(ch, s.data(), s.size());
             }
         }
-    } flush{stream, ch};
+    } flush{stream, ch, sink};
     if (mode == 0 && ch == 1 && (chcr & 1u) == 0) {  // normal, VIF1 to memory: the GS's local memory read (BUSDIR 1)
         const uint32_t madr = reg(base + 0x10) & 0x01fffff0u, qwc = reg(base + 0x20) & 0xffffu;
         if (g_gs_readback != nullptr && (hw_gs_priv(0x1040) & 1u) != 0 && qwc != 0)
@@ -100,7 +110,7 @@ void dma_chain(int ch, uint32_t base) {
         g_regs[base] = chcr & ~0x100u;
         return;
     }
-    const bool keep = (g_keep_sources || g_vif1_stream_observer != nullptr) && ch == 1 && g_sink != nullptr;
+    const bool keep = (g_keep_sources || g_vif1_stream_observer != nullptr) && ch == 1 && sink != nullptr;
     if (keep) g_sources.clear();
     if (mode == 0) {  // normal: QWC quadwords from MADR
         if (keep) g_sources.push_back({0, reg(base + 0x10)});
@@ -285,6 +295,7 @@ void hw_write64(uint32_t addr, uint64_t value) {
 }
 
 void hw_set_dma_sink(DmaSink sink) { g_sink = sink; }
+DmaSink hw_dma_sink() { return g_sink; }
 
 void hw_dma_sources_keep(bool on) { g_keep_sources = on; }
 
@@ -304,7 +315,7 @@ bool hw_write128(uint32_t addr, uint64_t lo, uint64_t hi) {
         std::vector<uint32_t> words(4);
         std::memcpy(words.data(), q, 16);
         vu0::vif0_send(words);
-    } else if (g_sink != nullptr) {
+    } else if (g_sink != nullptr && !g_dma_quiet) {
         if (g_keep_sources) g_sources.clear();  // (testing: hw_dma_sources, none for a FIFO's quadword)
         sink_note(a == 0x10005000u ? 1 : 2, q, 16);
         g_sink(a == 0x10005000u ? 1 : 2, q, 16);
@@ -355,6 +366,7 @@ void hw_write32(uint32_t addr, uint32_t value) {
     if ((value & 0x100u) != 0 && (addr == 0x10008000u || addr == 0x10009000u || addr == 0x1000a000u)) {
         const int ch = addr == 0x10008000u ? 0 : addr == 0x10009000u ? 1 : 2;
         g_dma_pending |= 1u << ch;
+        if (g_dma_kick_observer != nullptr) g_dma_kick_observer(ch, reg(base_of(ch) + 0x30));
         return;
     }
     if ((value & 0x100u) != 0 && (addr == 0x1000b000u || addr == 0x1000b400u || addr == 0x1000c000u || addr == 0x1000c400u ||
@@ -368,6 +380,8 @@ void hw_write32(uint32_t addr, uint32_t value) {
 
 void hw_reset() {
     g_dma_pending = 0;
+    g_dma_silent = 0;
+    g_dma_quiet = false;
     g_gs_finish = false;
     g_regs.clear();
     g_gs_priv.clear();
@@ -384,6 +398,43 @@ void hw_state_restore(const HwState& s) {
     g_regs = s.regs;
     g_gs_priv = s.gs_priv;
     g_dma_pending = s.dma_pending;
+}
+
+uint32_t hw_dma_silent() { return g_dma_silent; }
+void hw_dma_silent_set(uint32_t channels) { g_dma_silent = channels; }
+
+void hw_dma_quiet(bool on) { g_dma_quiet = on; }
+
+void hw_dma_silence(uint32_t channels) { g_dma_silent |= channels & g_dma_pending; }
+
+uint32_t hw_dma_pending() { return g_dma_pending; }
+
+uint32_t hw_dma_chcr(int ch) { return reg(base_of(ch)); }
+
+void hw_dma_walk_copy(int ch, uint32_t tadr, uint32_t chcr) {
+    if (ch < 0 || ch > 2) return;
+    const uint32_t base = base_of(ch);
+    const uint32_t keep_regs[] = {base, base + 0x10, base + 0x20, base + 0x30, base + 0x40, base + 0x50};
+    uint32_t saved[6];
+    bool had[6];
+    for (int i = 0; i < 6; ++i) {
+        const auto it = g_regs.find(keep_regs[i]);
+        had[i] = it != g_regs.end();
+        saved[i] = had[i] ? it->second : 0;
+    }
+    const uint32_t silent = g_dma_silent;
+    g_dma_silent &= ~(1u << ch);
+    if (chcr != 0) {
+        g_regs[base] = chcr | 0x100u;
+        g_regs[base + 0x30] = tadr;
+        g_regs[base + 0x20] = 0;
+    }
+    dma_chain(ch, base);
+    g_dma_silent = silent;
+    for (int i = 0; i < 6; ++i) {
+        if (had[i]) g_regs[keep_regs[i]] = saved[i];
+        else g_regs.erase(keep_regs[i]);
+    }
 }
 
 }  // namespace rac3

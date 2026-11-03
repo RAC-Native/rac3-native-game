@@ -7,7 +7,10 @@
 // Environment (testing; honoured only with --debug-tools / RAC3_DEBUG_TOOLS=1 or in a headless run):
 //   RAC3_HEADLESS=1   no visible window (automated runs)       RAC3_FRAMES=N   stop after N frames (headless default 300)
 //   RAC3_SHOTS=f1,..  screenshots shot_<f>.ppm at those frames  (a headless run also writes screenshot.ppm at its end)
+//   RAC3_OPTIONS_TRIM=0|1  the Options page's 16:9 and Progressive Scan rows left out (1, the default with a window) or not (0, headless)
 //   RAC3_RAMDUMP=<frame>,<file>  the 32 MB of EE RAM and the 16 KB scratchpad written at that frame's end (the oracle's dumps)
+//   RAC3_RAMDUMPS=<f1>,<f2>..:<prefix>  the same at each of those frames, to <prefix>_<f>.bin; RAC3_RAMHASH=1 EE RAM hashed after every
+//                     frame, a line [ramhash] (the whole, then each MB; testing_ram_hook): a setting's runs compared with the original's
 //   RAC3_STATE_LOG=N  every N frames a line [state]: the mode (0x1d6694), Ratchet's position (0x1a4c60), the hero's state (0x1a71c4),
 //                     the bolts (0x142660), the level (0x1d545c), and the words RAC3_WATCH=<hexaddr>[:f|b|h],.. names (testing_state_hook)
 //   RAC3_POKE=<from>[-<to>]:<hexaddr>=<value>[;..],..  EE RAM written at those frames' end (a value with '.' a float, else a word);
@@ -39,7 +42,8 @@
 //   RAC3_PACE=1  a headless run paced to 60 Hz by the clock, as a window whose display's refresh does not divide into 60 Hz
 //   RAC3_GRAPHICS="key value,.."  the Graphics settings for a test run (graphics_options.txt's keys: aspect 2, fov 120, render_scale 50,
 //                     texture_detail 0 ...; src/enhance/graphics.h); RAC3_VIEW_PROJ_CHECK=1 the projection set-up's hand port checked
-//                     against 0x3ffac8 at each draw frame (src/render/view_widen.h)
+//                     against 0x3ffac8 at each draw frame (src/render/view_widen.h); RAC3_VIEW_DEBUG=1 the widened view's two runs and
+//                     the packet's parts every 60 draw frames; RAC3_VIEW_FORCE=1 the two runs at 4:3 too
 //   RAC3_FRAME_PROF=1  each 120 frames' mean update (of which the DMA sink), display and (pipelined) wall time per frame; each
 //                     update longer than a 60 Hz frame on a line of its own (pipelined)
 // The player's: RAC3_NO_AUDIO=1 no sound device (src/host/audio_out.h); RAC3_VSYNC=0 no vsync (the game still paced to 60 Hz by a
@@ -59,7 +63,7 @@
 #include <mrp/frame_hooks.h>
 #include <host/port_check.h>
 #include <game/render/render_frame_port.h>
-#include <game/render/render_frame_window.h>
+#include <game/ovl/options_page.h>
 #include <render/view_widen.h>
 #include <mrp/moby_draw_mrp.h>
 #include <mrp/moby_mrp.h>
@@ -334,6 +338,62 @@ void testing_state_hook(uint64_t frame) {
     std::fflush(stdout);
 }
 
+// orig: (none) testing (RAC3_RAMDUMPS, RAC3_RAMHASH): EE memory after a frame's update on the game's thread - written to files at
+// those frames (RAC3_RAMDUMPS=<f1>,<f2>..:<prefix>: <prefix>_<f>.bin, RAM then the scratchpad, as RAC3_RAMDUMP), or hashed every
+// frame (RAC3_RAMHASH=1: a line [ramhash] <frame> <hash of all> then one hash per MB; the IOP clock's BCD bytes 0x140b00.. and
+// 0x1d4be0.. left out, the only bytes two runs of the same input differ in). Proving that a setting leaves the game's state as it is.
+void testing_ram_hook(uint64_t frame) {
+    static bool read = false, hash = false;
+    static std::set<uint64_t> dumps;
+    static std::string prefix;
+    if (!read) {
+        read = true;
+        if (const char* e = std::getenv("RAC3_RAMDUMPS")) {
+            const char* c = std::strchr(e, ':');
+            prefix = c != nullptr ? c + 1 : "ramdump";
+            for (const char* p = e; *p != '\0' && *p != ':';) {
+                char* q = nullptr;
+                dumps.insert(std::strtoull(p, &q, 10));
+                if (q == p || *q != ',') break;
+                p = q + 1;
+            }
+        }
+        const char* h = std::getenv("RAC3_RAMHASH");
+        hash = h != nullptr && std::atoi(h) != 0;
+    }
+    if (dumps.count(frame) != 0) {
+        const std::string file = prefix + "_" + std::to_string(frame) + ".bin";
+        std::ofstream out(file, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(ee_get_ram_base()), 32 * 1024 * 1024);
+        out.write(reinterpret_cast<const char*>(ee_get_scratchpad_base()), 16 * 1024);
+        std::printf("[host] RAM dump at frame %llu: %s\n", static_cast<unsigned long long>(frame), file.c_str());
+    }
+    if (!hash) return;
+    const u8* ram = ee_get_ram_base();
+    uint64_t all = 0xcbf29ce484222325ull, mb[32];
+    for (uint32_t m = 0; m < 32; ++m) {
+        uint64_t h = 0x9e3779b97f4a7c15ull ^ m;
+        for (uint32_t a = m << 20; a < (m + 1) << 20; a += 8) {
+            uint64_t w;
+            std::memcpy(&w, ram + a, 8);
+            if ((a & ~15u) == 0x140b00u || (a & ~15u) == 0x1d4be0u) w = 0;
+            h = (h ^ w) * 0x100000001b3ull;
+            h ^= h >> 29;
+        }
+        mb[m] = h;
+        all = (all ^ h) * 0x100000001b3ull;
+    }
+    std::string line = "[ramhash] " + std::to_string(frame) + " ";
+    char t[24];
+    std::snprintf(t, sizeof t, "%016llx", static_cast<unsigned long long>(all));
+    line += t;
+    for (uint32_t m = 0; m < 32; ++m) {
+        std::snprintf(t, sizeof t, " %08x", static_cast<unsigned>(mb[m] ^ (mb[m] >> 32)));
+        line += t;
+    }
+    std::printf("%s\n", line.c_str());
+}
+
 void save_ppm(const char* path, int w, int h) {
     std::vector<unsigned char> px(static_cast<size_t>(w) * h * 3);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -444,15 +504,18 @@ int main(int /*argc*/, char** /*argv*/) {
     mrpt::tie_mrp_install();    // (the MRP's ties: RAC3_MRP_TIE, after the mobys')
     mrpf::tfrag_mrp_install();  // (the MRP's terrain: RAC3_MRP_TFRAG, after the ties')
     mrp::prof_install();        // (testing, RAC3_MRP_PROF=1: the VU1 starts timed; the outermost hook)
-    g_render_frame_open = &mrpw::view_window_open;    // (M7: the widened view's window over each draw frame, src/render/view_widen.h)
-    g_render_frame_close = &mrpw::view_window_close;
-    g_view_own_cull = &mrpw::view_window_own_cull;    // (the moby draw loop's drawn flag as the game's own view decides it)
     render_ports_install();         // (level 1's draw frame and moby pass ported by hand, at their hook points; RAC3_HAND_PORTS=0: the originals)
+    {  // (M7) the Options page without the game's own 16:9 and Progressive Scan rows: with the enhancements (not headless; testing:
+       // RAC3_OPTIONS_TRIM=1 / 0), src/game/ovl/options_page.h
+        const char* t = std::getenv("RAC3_OPTIONS_TRIM");
+        options_rows_trim(t != nullptr ? std::atoi(t) != 0 : !headless);
+    }
     host::port_check_install();     // (testing, RAC3_PORT_CHECK: each call of a hand port checked against the original, src/host/port_check.h)
     // the world renderer (src/render/mrp_world_renderer.h: rac1's, RAC3_RENDERER=mrp1 or the debug menu): the frame hooks' pass
     // notes, the DMA's observer, the replica's world places
     const bool world_renderer = mrpw::mrp_world_install();
     mrp::frame_hooks_install(world_renderer);  // (the draw frame's hook points observed, after the skinning's: the world renderer's notes; RAC3_FRAME_HOOKS / _CHECK testing)
+    mrpw::view_widen_install();  // (M7: the widened view's two draw frames, the outermost hook of 0x4010d0: src/render/view_widen.h)
     host::host_pad_init(window, headless);  // the keyboard and gamepads as port 0's DualShock 2 (src/game/lib/libpad.h)
 
 #ifdef RAC3_DEVTOOLS
@@ -543,6 +606,7 @@ int main(int /*argc*/, char** /*argv*/) {
                 std::printf("[prof] frame %llu slow: update %.2f ms (waited for the sink %.2f)\n", static_cast<unsigned long long>(j.frame), j.update_ms, j.drain_ms);
             ++j.frame;
             testing_state_hook(j.frame);
+            testing_ram_hook(j.frame);
             if (j.frame == dump_frame && !dump_file.empty()) {
                 std::ofstream out(dump_file, std::ios::binary);
                 out.write(reinterpret_cast<const char*>(ee_get_ram_base()), 32 * 1024 * 1024);
@@ -756,6 +820,7 @@ int main(int /*argc*/, char** /*argv*/) {
         ++frame;
         const int gf_zone = prof::begin(prof::kGameFrames);
         testing_state_hook(frame);
+        testing_ram_hook(frame);
         if (frame == dump_frame && !dump_file.empty()) {
             std::ofstream out(dump_file, std::ios::binary);
             out.write(reinterpret_cast<const char*>(ee_get_ram_base()), 32 * 1024 * 1024);

@@ -3,6 +3,9 @@
 #include <enhance/graphics.h>
 #include <render/view_widen.h>
 
+#include <bit>
+#include <cmath>
+
 #include <host/frame_pipe.h>
 #include <mrp/mrp_batch.h>
 #include <render/mrp_world_renderer.h>
@@ -17,6 +20,7 @@
 #include <runtime/ee/ps2_fpu.h>
 #include <runtime/kernel/ee_hw.h>
 #include <runtime/kernel/ee_hw_observe.h>
+#include <runtime/kernel/ee_memory.h>
 
 #include <glad/glad.h>
 
@@ -411,7 +415,26 @@ void store_hook(uint32_t bp, uint32_t, uint32_t) {
 bool store_z_hook(uint32_t bp, uint32_t x, uint32_t y, uint32_t w, uint32_t h, std::vector<uint32_t>& z) {
     if (bp % 32 != 0) return false;
     bool ok = false;
-    gl_call([&] { ok = gs::rt_read_z(bp / 32, static_cast<int>(x), static_cast<int>(y), static_cast<int>(w), static_cast<int>(h), z); });
+    float sx = 1.0f, sy = 1.0f;
+    if (mrpw::view_picture_scale(sx, sy) && w != 0 && h != 0) {
+        // (M7: the picture drawn in the widened view) the game asks for its 4:3 frame's pixels (its occlusion queries, 0x405580: the
+        // lens flare's): each read where the widened picture has that point, about the screen's centre (0x1e7790's: 256, 208), the
+        // nearest pixel. The answer is the widened picture's, not the 4:3 one's: settings.md "The game's state in a widened view".
+        const float cx = std::bit_cast<float>(ee_read<uint32_t>(0x001e7790)) / 4.0f, cy = std::bit_cast<float>(ee_read<uint32_t>(0x001e7794)) / 4.0f;
+        auto mx = [&](uint32_t i) { return static_cast<int>(std::floor(cx + (static_cast<float>(x + i) + 0.5f - cx) / sx)); };
+        auto my = [&](uint32_t j) { return static_cast<int>(std::floor(cy + (static_cast<float>(y + j) + 0.5f - cy) / sy)); };
+        const int bx0 = mx(0), bx1 = mx(w - 1) + 1, by0 = my(0), by1 = my(h - 1) + 1;
+        std::vector<uint32_t> at;
+        gl_call([&] { ok = gs::rt_read_z(bp / 32, bx0, by0, bx1 - bx0, by1 - by0, at); });
+        if (ok) {
+            z.assign(static_cast<size_t>(w) * h, 0u);
+            for (uint32_t j = 0; j < h; ++j)
+                for (uint32_t i = 0; i < w; ++i)
+                    z[static_cast<size_t>(j) * w + i] = at[static_cast<size_t>(my(j) - by0) * static_cast<size_t>(bx1 - bx0) + static_cast<size_t>(mx(i) - bx0)];
+        }
+    } else {
+        gl_call([&] { ok = gs::rt_read_z(bp / 32, static_cast<int>(x), static_cast<int>(y), static_cast<int>(w), static_cast<int>(h), z); });
+    }
     static const bool trace = std::getenv("RAC3_GS_STORE_TRACE") != nullptr;
     if (trace) {
         uint32_t lo = ~0u, hi = 0, zero = 0;

@@ -2,6 +2,11 @@
 #include <render/view_widen.h>
 
 #include <game/common.h>
+#include <game/ovl/moby_draw.h>
+#include <host/ee_run_state.h>
+#include <mrp/frame_hooks.h>
+#include <runtime/kernel/ee_hw.h>
+#include <runtime/kernel/ee_hw_observe.h>
 #include <game/dispatch.h>
 #include <game/lib/ee_regs.h>
 #include <runtime/kernel/ee_journal.h>
@@ -14,6 +19,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <unordered_map>
 #include <vector>
 
 namespace rac3::mrpw {
@@ -34,13 +41,9 @@ void mem_copy(uint32_t a0, uint32_t a1, uint32_t a2) { dispatch_tr(0x0040bcb8, a
 void lod_bands_set() { dispatch_tr(0x004ad818, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0); }
 
 std::atomic<float> g_widen{1.0f}, g_fov{1.0f};
-bool g_open = false;
-std::vector<EeByteRun> g_runs;  // the bytes the widened set-up changed, put back at the frame's end
 float g_tx = 0, g_ty = 0;
-bool g_last = false;  // (the last draw frame's tangents were the window's)
-uint64_t g_opened = 0;
-uint32_t g_own_cull[8] = {};
-float g_own_x = 0.0f;  // (the game's own x tangent when the window opened)  // (the game's own words of 0x1e76b0 and 0x1e77f0, from the journal's bytes before)
+float g_sx = 1, g_sy = 1;  // (the last widened draw frame's tangents over the game's: view_picture_scale)
+bool g_last = false;  // (the last draw frame was drawn widened: its tangents g_tx / g_ty)
 }  // namespace
 
 // orig: 0x003ffac8 (hand port; see view_widen.h)
@@ -298,70 +301,322 @@ bool projection_setup_check() {
     return same;
 }
 
+
+// ---- the two draw frames, and the picture the frame's packet is sent as ----
+
+namespace {
+
+constexpr uint32_t kFrame = 0x004010d0;    // the draw frame
+constexpr uint32_t kCursor = 0x001e10e8;   // the frame packet's write pointer
+constexpr uint32_t kBuffers = 0x001e10e0;  // the two packet buffers' starts (main_loop.md §3, 0x4c1cb0)
+constexpr uint32_t kCurrent = 0x001e10f4;  // the one being written
+constexpr uint32_t kPage = 4096;
+constexpr uint32_t kSpr = 0x4000;
+
+HookFn g_prev = nullptr;
+bool g_debug = false;
+int g_run = 0;  // the draw frame's run going on: 0 none, 1 the widened, 2 the game's own
+uint64_t g_frames = 0, g_skipped = 0, g_segs = 0, g_segs_missing = 0, g_bytes = 0;
+
+// What the draw frame drawn widened left in EE memory beside what the game's own run left: per 4 KB page where they differ, the
+// page as the game's run left it (`own`) and as the widened run left it (`wide`: its bytes where it wrote, the bytes before the
+// frame where only the game's run wrote); the scratchpad likewise
+struct PageImg {
+    uint8_t own[kPage], wide[kPage];
+    std::vector<std::pair<uint16_t, uint16_t>> diffs;  // (the runs of bytes where they differ: offset, length)
+};
+struct Picture {
+    std::unordered_map<uint32_t, std::unique_ptr<PageImg>> pages;  // by page number
+    std::vector<uint8_t> spr_own, spr_wide;                        // (empty: alike)
+    uint32_t base = 0;                                             // the frame packet's buffer
+    uint32_t own_end = 0, wide_end = 0;                            // the packet's write pointer after each run
+    // the packet is sent in parts (its tags with IRQ stop the DMAC; the game's DMA handler starts it again): where each part
+    // starts in the game's packet and in the widened one, and the parts sent
+    std::vector<uint32_t> own_parts, wide_parts;
+    uint32_t sent = 0;  // (bit k: part k)
+    bool plain = false;  // (a draw frame not widened: its packet as it is)
+};
+std::vector<std::unique_ptr<Picture>> g_pics;  // the draw frames' pictures whose packets are not all sent (the latest last)
+
+// orig: (none) where the packet's parts start: the tags from `base` walked as the DMAC walks a source chain with TIE (channel 1,
+// 0x4c1d30's), each tag with IRQ ending a part; the walk ends at an END / REFE tag or at `end` (the packet's end: its closing tag)
+std::vector<uint32_t> parts_of(uint32_t base, uint32_t end) {
+    std::vector<uint32_t> parts{base};
+    uint32_t tadr = base, asr[2] = {0, 0};
+    int asp = 0;
+    for (int guard = 0; guard < 0x40000; ++guard) {
+        if ((tadr & 0x01fffff0u) == (end & 0x01fffff0u) && asp == 0) break;
+        const uint64_t tag = ee_read<uint64_t>(tadr & 0x01fffff0u);
+        const uint32_t qwc = static_cast<uint32_t>(tag & 0xffff), id = static_cast<uint32_t>(tag >> 28) & 7;
+        const uint32_t addr = static_cast<uint32_t>(tag >> 32) & 0xfffffff0u;
+        uint32_t next = tadr + 16;
+        bool stop = false;
+        switch (id) {
+        case 0: case 7: stop = true; break;
+        case 1: next = tadr + 16 + qwc * 16; break;
+        case 2: next = addr; break;
+        case 3: case 4: break;
+        case 5:
+            if (asp < 2) asr[asp++] = tadr + 16 + qwc * 16;
+            next = addr;
+            break;
+        case 6:
+            if (asp > 0) next = asr[--asp];
+            else stop = true;
+            break;
+        default: break;
+        }
+        if (stop) break;
+        tadr = next;
+        if ((tag >> 31) & 1) {
+            if (asp != 0) break;  // (a part ending inside a CALL: not met; the rest sent as one part)
+            parts.push_back(tadr);
+        }
+    }
+    return parts;
+}
+
+// orig: (none) the picture from the two runs' journals (memory is now the game's run's)
+std::unique_ptr<Picture> picture_make(const std::vector<EeByteRun>& wide, const std::vector<EeByteRun>& own, uint32_t own_end) {
+    auto pic = std::make_unique<Picture>();
+    const uint8_t* ram = ee_get_ram_base();
+    const uint8_t* spr = ee_get_scratchpad_base();
+    std::vector<uint8_t> spr_wide(spr, spr + kSpr);
+    auto page = [&](uint32_t a) -> PageImg& {
+        auto& slot = pic->pages[a / kPage];
+        if (!slot) {
+            slot = std::make_unique<PageImg>();
+            std::memcpy(slot->own, ram + (a & ~(kPage - 1)), kPage);
+            std::memcpy(slot->wide, slot->own, kPage);
+        }
+        return *slot;
+    };
+    // the bytes the game's run wrote were, before it, as before the widened run; then the widened run's own bytes
+    auto apply = [&](const std::vector<EeByteRun>& runs, bool after) {
+        for (const EeByteRun& r : runs) {
+            const std::vector<u8>& v = after ? r.after : r.before;
+            if (r.addr >= 0x70000000u) {
+                const uint32_t o = r.addr - 0x70000000u;
+                if (o < kSpr) std::memcpy(spr_wide.data() + o, v.data(), std::min<size_t>(v.size(), kSpr - o));
+                continue;
+            }
+            if (r.addr >= 0x02000000u) continue;
+            for (uint32_t k = 0; k < v.size();) {
+                const uint32_t a = r.addr + k, o = a % kPage, len = std::min<uint32_t>(kPage - o, static_cast<uint32_t>(v.size()) - k);
+                std::memcpy(page(a).wide + o, v.data() + k, len);
+                k += len;
+            }
+        }
+    };
+    apply(own, false);
+    apply(wide, true);
+    // the pages alike dropped (but the one the game closes its packet in: its closing tag is read over with the widened bytes)
+    for (auto it = pic->pages.begin(); it != pic->pages.end();) {
+        PageImg& p = *it->second;
+        for (uint32_t o = 0; o < kPage;) {
+            if (p.own[o] == p.wide[o]) {
+                ++o;
+                continue;
+            }
+            uint32_t e = o + 1;
+            while (e < kPage && p.own[e] != p.wide[e]) ++e;
+            p.diffs.emplace_back(static_cast<uint16_t>(o), static_cast<uint16_t>(e - o));
+            o = e;
+        }
+        const bool keep = !p.diffs.empty() || it->first == own_end / kPage;
+        it = keep ? std::next(it) : pic->pages.erase(it);
+    }
+    if (std::memcmp(spr_wide.data(), spr, kSpr) != 0) {
+        pic->spr_own.assign(spr, spr + kSpr);
+        pic->spr_wide = std::move(spr_wide);
+    }
+    return pic;
+}
+
+// orig: (none) part `k` of the picture's packet sent (its copy, to the sink and the observers) as the widened run left memory: the
+// packet's bytes the widened run's (its closing tag after its own end), elsewhere the widened run's bytes where memory still holds
+// what the game's run left there (what was written since stays); then memory as it was
+void part_send(Picture& pic, size_t k, uint32_t chcr) {
+    pic.sent |= 1u << k;
+    if (k >= pic.wide_parts.size()) {
+        ++g_segs_missing;
+        return;
+    }
+    uint8_t* ram = ee_get_ram_base();
+    uint8_t* spr = ee_get_scratchpad_base();
+    const uint32_t lo = pic.base & 0x01fffff0u, hi = pic.wide_end & 0x01fffff0u;
+    std::vector<uint8_t> saved;  // the pages changed, as they were
+    std::vector<uint32_t> saved_pn;
+    saved.reserve((pic.pages.size() + 2) * kPage);
+    auto save = [&](uint32_t pn) {
+        for (const uint32_t s : saved_pn)
+            if (s == pn) return;
+        saved_pn.push_back(pn);
+        saved.insert(saved.end(), ram + pn * kPage, ram + (pn + 1) * kPage);
+    };
+    for (const auto& [pn, p] : pic.pages) {
+        saved_pn.push_back(pn);
+        saved.insert(saved.end(), ram + pn * kPage, ram + (pn + 1) * kPage);
+        uint8_t* m = ram + pn * kPage;
+        // the packet's bytes the widened run's; elsewhere where memory still holds what the game's run left there
+        const uint32_t a0 = pn * kPage, f0 = std::max(a0, lo), f1 = std::min(a0 + kPage, hi);
+        if (f0 < f1) std::memcpy(m + (f0 - a0), p->wide + (f0 - a0), f1 - f0);
+        for (const auto& [o, n] : p->diffs)
+            for (uint32_t b = o; b < static_cast<uint32_t>(o) + n; ++b) {
+                const uint32_t a = a0 + b;
+                if ((a < f0 || a >= f1) && m[b] == p->own[b]) m[b] = p->wide[b];
+            }
+        g_bytes += p->diffs.size();
+    }
+    if (hi + 16 <= 0x02000000u) {  // the closing tag (0x4c1d30's: END, qwc 0)
+        save(hi / kPage);
+        if (hi % kPage + 16 > kPage) save(hi / kPage + 1);
+        const uint32_t tag[4] = {0x70000000u, 0, 0, 0};
+        std::memcpy(ram + hi, tag, 16);
+    }
+    std::vector<uint8_t> spr_saved;
+    if (!pic.spr_wide.empty()) {
+        spr_saved.assign(spr, spr + kSpr);
+        for (uint32_t o = 0; o < kSpr; ++o)
+            if (spr[o] == pic.spr_own[o]) spr[o] = pic.spr_wide[o];
+    }
+    hw_dma_walk_copy(1, pic.wide_parts[k], chcr & ~0x30u);
+    if (!spr_saved.empty()) std::memcpy(spr, spr_saved.data(), kSpr);
+    for (size_t i = 0; i < saved_pn.size(); ++i) std::memcpy(ram + saved_pn[i] * kPage, saved.data() + i * kPage, kPage);
+    ++g_segs;
+}
+
+// orig: (none) the game starts a transfer (ee_hw_observe.h g_dma_kick_observer). A part of a widened frame's packet (0x4c1d30 at the
+// next frame's start sends the first; the game's DMA handler the others, as the DMAC stops at each): its copy sent, the widened
+// run's part, unless sent already; the game's own transfer silent. In the game's own run of a draw frame, every transfer silent.
+void on_kick(int ch, uint32_t tadr) {
+    if (ch == 1 && !g_pics.empty()) {
+        const uint32_t t = tadr & 0x01fffff0u;
+        for (size_t i = 0; i < g_pics.size(); ++i) {
+            Picture& pic = *g_pics[i];
+            const auto it = std::find(pic.own_parts.begin(), pic.own_parts.end(), t);
+            if (it == pic.own_parts.end()) continue;
+            const size_t k = static_cast<size_t>(it - pic.own_parts.begin());
+            if (k == 0) g_pics.erase(g_pics.begin(), g_pics.begin() + static_cast<std::ptrdiff_t>(i));  // (the earlier ones' packets are done)
+            Picture& p = *g_pics[k == 0 ? 0 : i];
+            if (p.plain) return;  // (a packet drawn in the game's view: as it is)
+            if ((p.sent >> k & 1u) == 0 && !(ee_journal_active() && g_run == 0)) part_send(p, k, hw_dma_chcr(1));
+            hw_dma_silence(1u << 1);
+            return;
+        }
+    }
+    // (a transfer the draw frame starts itself: the game's run's not shown; the widened run's sent when that run ends)
+    if (g_run == 2) hw_dma_silence(1u << ch);
+}
+
+// orig: (none) the draw frame 0x4010d0 (the outermost hook): with the defaults as it is; widened, twice (view_widen.h)
+eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3,
+                      float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
+    auto run = [&]() {
+        return g_prev != nullptr ? g_prev(orig, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19)
+                                 : orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
+    };
+    static const bool check = std::getenv("RAC3_VIEW_PROJ_CHECK") != nullptr;
+    if (check) projection_setup_check();
+    const float w = g_widen.load(std::memory_order_relaxed), f = g_fov.load(std::memory_order_relaxed);
+    // the game's own 16:9 option (0x1439fd, for a 16:9 TV: its y tangent over 4/3, an anamorphic picture) is not followed: the
+    // Graphics page's Aspect Ratio makes the picture's shape; the byte is left as it is (the game's state), its crop undone here
+    const bool game_wide = lbu(0x001439fd) != 0;
+    static const bool force = std::getenv("RAC3_VIEW_FORCE") != nullptr;  // (testing: the two runs at 4:3 too)
+    if ((w == 1.0f && f == 1.0f && !game_wide && !force) || dispatch_overlay() != 1 || ee_journal_active() || !(lwf(P + 0xb0) > 0.0f)) {
+        if (g_debug && (w != 1.0f || f != 1.0f) && ++g_skipped % 60 == 1)
+            std::fprintf(stderr, "[view] draw frame not widened (%llu): overlay %d, journal %d, tangent %g\n", static_cast<unsigned long long>(g_skipped),
+                         dispatch_overlay(), ee_journal_active() ? 1 : 0, static_cast<double>(lwf(P + 0xb0)));
+        g_last = false;
+        if (g_pics.empty() || dispatch_overlay() != 1) return run();
+        // (the widened view turned off: the packets of the widened draw frames before sent as their pictures, this one as it is)
+        const eer::TrRet r = run();
+        auto pic = std::make_unique<Picture>();
+        pic->plain = true;
+        pic->base = lw(kBuffers + 4 * lw(kCurrent));
+        pic->own_parts = {pic->base & 0x01fffff0u};
+        while (g_pics.size() >= 2) g_pics.erase(g_pics.begin());
+        g_pics.push_back(std::move(pic));
+        if (g_pics.front()->plain) g_pics.clear();
+        return r;
+    }
+    host::EeRunState before;
+    host::ee_run_save(before);
+    // 1. the picture: the frame drawn in the widened projection; the transfers started before it are silent if it makes them run
+    // (they run in the game's own run or after it, as at 4:3); what it changed then put back, memory and the rest
+    hw_dma_silence(hw_dma_pending());
+    std::vector<EeByteRun> wide, own;
+    ee_journal_begin();
+    projection_setup_scaled(w * f, game_wide ? f * (4.0f / 3.0f) : f);
+    g_sx = w * f;
+    g_sy = game_wide ? f * (4.0f / 3.0f) : f;
+    g_tx = lwf(P + 0xb0);
+    g_ty = lwf(P + 0xb4);
+    g_last = true;
+    g_run = 1;
+    run();
+    g_run = 0;
+    if (hw_dma_pending() != 0) hw_dma_flush();  // (a transfer it started: sent now, with the picture; those before it silent)
+    const uint32_t base = lw(kBuffers + 4 * lw(kCurrent)), wide_end = lw(kCursor);
+    std::vector<uint32_t> wide_parts = parts_of(base, wide_end);
+    ee_journal_commit(wide);
+    host::ee_run_undo(wide);
+    host::ee_run_restore(before);
+    // 2. the game's own: the same frame from the same state in its own projection, nothing of it shown (the transfers it starts
+    // silent, the FIFOs' quadwords dropped, no observer of its drawing); what it leaves is the game's state, as at 4:3
+    const auto spr_obs = g_spr_dma_observer;
+    const auto moby_obs = g_moby_draw_observer;
+    g_spr_dma_observer = nullptr;
+    g_moby_draw_observer = nullptr;
+    mrp::frame_hooks_quiet(true);
+    hw_dma_quiet(true);
+    g_run = 2;
+    ee_journal_begin();
+    const eer::TrRet ret = run();
+    const uint32_t own_end = lw(kCursor);
+    ee_journal_commit(own);
+    g_run = 0;
+    hw_dma_quiet(false);
+    mrp::frame_hooks_quiet(false);
+    g_spr_dma_observer = spr_obs;
+    g_moby_draw_observer = moby_obs;
+    // the picture the packet is sent as (on_kick)
+    std::unique_ptr<Picture> pic = picture_make(wide, own, own_end);
+    pic->base = base;
+    pic->own_end = own_end;
+    pic->wide_end = wide_end;
+    pic->own_parts = parts_of(base, own_end);
+    for (uint32_t& a : pic->own_parts) a &= 0x01fffff0u;
+    pic->wide_parts = std::move(wide_parts);
+    if (g_debug && g_frames % 60 == 0)
+        std::fprintf(stderr, "[view] frame %llu: %zu / %zu runs, %zu pages differ, packet %06x..%06x own (%zu parts) / %06x widened (%zu parts); parts sent %llu, missing %llu, runs swapped %llu\n",
+                     static_cast<unsigned long long>(g_frames), wide.size(), own.size(), pic->pages.size(), base, own_end, pic->own_parts.size(), wide_end,
+                     pic->wide_parts.size(), static_cast<unsigned long long>(g_segs), static_cast<unsigned long long>(g_segs_missing), static_cast<unsigned long long>(g_bytes));
+    while (g_pics.size() >= 2) g_pics.erase(g_pics.begin());
+    g_pics.push_back(std::move(pic));
+    if (g_frames++ == 0) std::printf("[view] the widened view: x %.3f, y %.3f (the draw frame drawn widened for the picture, then in the game's own view)\n", w * f, f);
+    return ret;
+}
+}  // namespace
+
 void view_widen_set(float widen, float fov) {
     g_widen.store(widen, std::memory_order_relaxed);
     g_fov.store(fov, std::memory_order_relaxed);
 }
 
-void view_window_open() {
-    static const bool check = std::getenv("RAC3_VIEW_PROJ_CHECK") != nullptr;
-    if (check) projection_setup_check();
-    g_last = false;
-    const float w = g_widen.load(std::memory_order_relaxed), f = g_fov.load(std::memory_order_relaxed);
-    // the game's own 16:9 option (0x1439fd, for a 16:9 TV: its y tangent over 4/3, an anamorphic picture) is not followed: the
-    // Graphics page's Aspect Ratio makes the picture's shape; the byte is left as it is (the game's state), its crop undone here
-    const bool game_wide = lbu(0x001439fd) != 0;
-    if ((w == 1.0f && f == 1.0f && !game_wide) || g_open || dispatch_overlay() != 1 || ee_journal_active() || !(lwf(P + 0xb0) > 0.0f)) return;
-    g_runs.clear();
-    ee_journal_begin();
-    projection_setup_scaled(w * f, game_wide ? f * (4.0f / 3.0f) : f);
-    ee_journal_commit(g_runs);
-    std::erase_if(g_runs, [](const EeByteRun& r) { return on_stack(r.addr); });
-    g_own_x = 0.0f;  // (the game's own x tangent: the journal's bytes before at +0xb0, else the bytes now)
-    {
-        uint8_t xb[4];
-        for (uint32_t k = 0; k < 4; ++k) xb[k] = ee_read<uint8_t>(P + 0xb0 + k);
-        for (const EeByteRun& r : g_runs)
-            for (size_t k = 0; k < r.before.size(); ++k) {
-                const uint32_t a = r.addr + static_cast<uint32_t>(k);
-                if (a >= P + 0xb0 && a < P + 0xb4) xb[a - (P + 0xb0)] = r.before[k];
-            }
-        std::memcpy(&g_own_x, xb, 4);
-    }
-    g_tx = lwf(P + 0xb0);
-    g_ty = lwf(P + 0xb4);
-    // the game's own culling constants: the bytes now, but where the widened set-up changed them, as they were
-    uint8_t own[32];
-    for (uint32_t i = 0; i < 16; ++i) own[i] = ee_read<uint8_t>(0x001e76b0 + i), own[16 + i] = ee_read<uint8_t>(0x001e77f0 + i);
-    for (const EeByteRun& r : g_runs)
-        for (size_t i = 0; i < r.before.size(); ++i) {
-            const uint32_t a = r.addr + static_cast<uint32_t>(i);
-            if (a >= 0x001e76b0 && a < 0x001e76c0) own[a - 0x001e76b0] = r.before[i];
-            if (a >= 0x001e77f0 && a < 0x001e7800) own[16 + a - 0x001e77f0] = r.before[i];
-        }
-    std::memcpy(g_own_cull, own, 32);
-    g_open = true;
-    g_last = true;
-    if (g_opened++ == 0) std::printf("[view] the widened view: x %.3f, y %.3f (the game's projection widened while it draws)\n", w * f, f);
+void view_widen_install() {
+    g_debug = std::getenv("RAC3_VIEW_DEBUG") != nullptr;
+    g_prev = dispatch_hook_of(kFrame);
+    dispatch_set_hook(kFrame, &frame_hook);
+    g_dma_kick_observer = &on_kick;
 }
 
-void view_window_close() {
-    if (!g_open) return;
-    g_open = false;
-    // the game's own projection back: its x tangent (unless the frame wrote one of its own since), and the set-up run again from it
-    // (the game's 0x3ffac8: what the 4:3 frame ends with - the GUI's draw 0x433370 sets its projection up and back from +0xb0, so
-    // the frame's last set-up is from that tangent; the bytes the widened set-up alone changed are its outputs, all made again)
-    if (lwf(P + 0xb0) == g_tx) swf(P + 0xb0, g_own_x);
-    if (dispatch_overlay() == 1) {
-        dispatch_tr(0x003ffac8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-        // and the view's matrices the draw frame made at its start from the widened projection (render_view_setup 0x3fe8f8: the view
-        // rows 0x1e2900.., 0x1e7880..; globals only), made again from the game's own
-        dispatch_tr(0x003fe8f8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    }
-    g_runs.clear();
+bool view_picture_scale(float& sx, float& sy) {
+    if (!g_last) return false;
+    sx = g_sx;
+    sy = g_sy;
+    return true;
 }
-
-const uint32_t* view_window_own_cull() { return g_open ? g_own_cull : nullptr; }
 
 bool view_window_tangents(float& tx, float& ty) {
     if (!g_last) return false;

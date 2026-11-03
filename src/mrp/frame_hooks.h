@@ -80,6 +80,9 @@ extern FrameObserver g_after_camera;
 // called from inside this one, the VU1 start hook is the outermost). Whether they are on.
 bool frame_hooks_install(bool force = false);
 bool frame_hooks_on();
+// While quiet (the widened view's second draw frame, src/render/view_widen.h: the game's own, whose drawing is not shown) the
+// hooks only run their functions: no ranges, poses or frames noted, no observer called.
+void frame_hooks_quiet(bool quiet);
 // The host's frame counter (the host, at each frame's start: the check's frames).
 void frame_hooks_frame(uint64_t frame);
 // The hooks' calls and the check's summary to stderr (the host, at exit).

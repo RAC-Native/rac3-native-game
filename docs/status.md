@@ -95,8 +95,10 @@ the boot ELF's loader, which unpacks the game.
     particles drawn by it too (their ranges walked, the replica's pictures as textures), projection 0 from the game's view
     (`src/render/render_view.h`) with the GS's Z as the shared depth; rac1's renderer is now the default (`RAC3_RENDERER=batch` the
     batch MRP). M7 (in progress): the Graphics settings ([settings.md](settings.md#graphics)): the window's rows, the 3D at the
-    window's resolution, the widened view (16:9 to 32:9, the field of view), texture detail; kept in `graphics_options.txt`, set from
-    the debug menu until the in-game pages exist.
+    window's resolution, the widened view (16:9 to 32:9, the field of view; the game's state the same as at 4:3, EE memory byte for
+    byte at every frame: each draw frame run twice, widened for the picture and in the game's own view), texture detail; kept in
+    `graphics_options.txt`, set from the debug menu until the in-game pages exist; the game's own 16:9 and Progressive Scan rows
+    no longer offered (Audio / Visual).
     
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes

@@ -21,45 +21,60 @@ the preferences as rac1's page does).
 | V-Sync (`vsync`) | Off, On | On | done (the swap interval; the game still paced to 60 Hz, `Pacer`) |
 | Frame Rate Cap (`fps_cap`) | 30, 60, 120, 144, 240, Unlimited | 60 | done: 30 shows every second game frame (two game frames a picture); above 60 nothing changes (the game makes 60 pictures a second) |
 | Render Resolution (`render_scale`) | Original (the GS's: 512 x 448), x0.50 to x2.00 of the window's | Original | done: the 3D's targets (below) |
-| Aspect Ratio (`aspect`) | 4:3 Original, 16:9, Fill Screen (the window's shape, 4:3 to 32:9) | 4:3 Original | the picture done; the game's state not yet the same as at 4:3 (below) |
+| Aspect Ratio (`aspect`) | 4:3 Original, 16:9, Fill Screen (the window's shape, 4:3 to 32:9) | 4:3 Original | done: the game's state the same as at 4:3 but the sun flare's occlusion (below) |
 | Fit to Screen (`fit`) | Black Bars, Stretch | Black Bars | done |
 | HUD (`hud`) | 4:3 Original, 16:9, 21:9, 32:9, Fit Screen | 4:3 Original | the 4:3 HUD only (below) |
 | Field of View (`fov`) | x0.75 to x1.50 of the original's, both angles | x1.00 | as Aspect Ratio (the widened view's) |
 | Level of Detail (`lod`) | Original, Low, Medium, High, Maximum | Original | Original only (below) |
 | Texture Detail (`texture_detail`) | Full (the GPU's mip choice over every level), Original (PS2: the GS's level from Q) | Original | done in rac1's renderer (`RAC3_RENDERER=mrp1`); the batch MRP always Original |
 
-- **The widened view** (Aspect Ratio, Field of View; `src/render/view_widen.h`): built on rac2-native-game's widescreen
-  (its docs/widescreen.md) rather than rac1's: the game only ever sees its own 4:3 projection; a wider one (Hor+) exists only while
-  a draw frame runs. At the draw frame's start (0x4010d0's hand port) the projection block 0x1e7600 is set up again by a hand port of
-  RAC3's projection set-up 0x3ffac8 (rac1's 0x1f7980) with its x tangent times the widening and the field of view, its y tangent
-  times the field of view (the game derives y from x: the original function cannot widen one alone); the bytes it changed are
-  journaled and put back at the draw frame's end. Everything the frame draws is culled and projected in that view (the world, the
-  mobys, the VU programs' constants, the EE's effects); rac1's renderer's projection 0 and the GS replica's projected 3D are drawn
-  over the view's whole width, the 2D (HUD, menus, text) on the 4:3 frame in its middle (`Viewport::xscale`). Movies keep their
-  4:3 box. The view's shape is 4:3, 16:9 or the window's (Fill Screen), shown with black bars or stretched (Fit to Screen).
+- **The widened view** (Aspect Ratio, Field of View; `src/render/view_widen.h`): built on rac2-native-game's widescreen (its
+  docs/widescreen.md) and rac1's shadow runs: the game only ever sees its own 4:3 projection. When the view is not the original's,
+  each draw frame (0x4010d0, the outermost hook there) runs twice from the same state. First the picture: on a journal of EE memory,
+  the projection block 0x1e7600 set up again by a hand port of RAC3's projection set-up 0x3ffac8 (rac1's 0x1f7980) with its x
+  tangent times the widening and the field of view, its y tangent times the field of view (the game derives y from x: the original
+  function cannot widen one alone); everything the frame draws is culled and projected in that view (the world, the mobys, the VU
+  programs' constants, the EE's effects); then every byte it changed is put back with the registers, VU0, the hardware's and the
+  kernel's state (`src/host/ee_run_state.h`). Then the game's own: the same frame in its own projection, nothing of it shown (the
+  transfers it starts silent, the FIFOs' quadwords dropped, no observer of its drawing): what it leaves is the game's state, as at
+  4:3. The packet both runs built is sent later, in parts (the next frame's start, 0x4c1d30, sends the first; the game's DMA handler
+  each next one, the DMAC stopping at the packet's IRQ tags 0x92010000 .. 0x92080000): at each part's start (`g_dma_kick_observer`)
+  the widened run's part is sent first, from memory as that run left it (the packet and the scratchpad; elsewhere its bytes where
+  memory still holds the game's run's), memory is put back and the game's own transfer runs silent. rac1's renderer's projection 0
+  and the GS replica's projected 3D are drawn over the view's whole width, the 2D (HUD, menus, text) on the 4:3 frame in its middle
+  (`Viewport::xscale`). Movies keep their 4:3 box. The view's shape is 4:3, 16:9 or the window's (Fill Screen), shown with black
+  bars or stretched (Fit to Screen). The cost: the draw frame's EE work twice (the reference run to 4000: 48 s at 4:3, 74 s at
+  16:9, headless and unpaced).
 - **The game's own 16:9 option** (Options > 16:9 (WIDESCREEN), its byte 0x1439fd: the projection's y tangent over 4/3, an
   anamorphic picture for a 16:9 TV; 0x3ffac8 reads it) is not followed, as rac2's (its 10935a8): the byte is left as the game has
   it (the game's state), and while the widened view's window is open its crop is undone (y times 4/3). Its menu row and Progressive
-  Scan's are to be removed with the in-game pages (below).
+  Scan's are not offered (Pause > Options > Audio / Visual, below), as rac2's 176415d: with the enhancements (a window), never in a
+  headless run.
 - **Render Resolution**: RAC3 draws its 3D into a frame-sized render target (512 x 512, page 244 on level 1) that it copies to the
   screen in 32-pixel strips; the GS replica made that target at the GS's resolution, so the 3D was 512 x 448 scaled to the window
   whatever the window's size (both renderers). Original keeps that (the default: the pictures as before). Another value makes the
   frame-sized targets that fraction of the view's pixels (`Viewport::rt_kx / rt_ky`, `gs_draw.cpp` `RenderTarget::kx / ky`: the
   targets' drawing, scissors, the strips' sampling, the lens flare's depth reads and the pause menu's stored picture in the GS's
   pixels as before); the 2D is drawn at the window's resolution as it always was. (rac2's c0e3e73a: the same split.)
-- **The game's state in a widened view**: the game must see only its own 4:3 projection (rac2's proof: every `rand` call the same).
-  Done so far: the projection block 0x1e7600 and the copies the set-up writes are the game's own again at the draw frame's end (the
-  set-up run again from the game's own x tangent: the frame's last set-up is the GUI's, from that tangent); the moby draw loop's
-  drawn flag +0x31 (which the mobys' updates read the next frame) is set as the 4:3 view decides it (the side test done again on VU0
-  with the game's own constants, `moby_draw.cpp` `moby_outside_own`). Checked over the tour at 16:9 against 4:3 (`RAC3_STATE_LOG=50`:
-  Ratchet's position, the bolts, the mode): the same to frame 4400; at 4450 the bolts differ by one (EE memory at 3100 the same but
-  for the drawing's own data; at 3700 the sound driver's command buffers 0x15c3c0 / 0x15d3c0 are a frame apart and objects at
-  0x1a3170.. (0x80 bytes each) differ). The view's matrices (0x1e2900.., 0x1e7880..: the draw frame's `render_view_setup` 0x3fe8f8, from the
-  widened projection) are made again from the game's own at the end too; that changed nothing in the check. At 3300 the sound
-  driver's command buffers (0x15c3c0.., pointed at by 0x1d4dc0..) already differ: the game asked for other sounds between 3100 and
-  3300, so something the frame's drawing leaves and the update reads is still the widened view's (candidates: the world passes'
-  lists 0x23a000..0x243000, the effects' and particles' state; the mobys' flags other than +0x31): not found yet. Until it is, Aspect Ratio and Field of View change the game's course (not its rules) and are
-  for trying out; at 4:3 and x1.00 nothing of this runs.
+- **The game's state in a widened view**: the same as at 4:3, byte for byte, but for one value the picture itself gives (below). Before
+  the two runs above the widened projection was undone at the frame's end and the moby draw loop's drawn flag +0x31 kept as the 4:3
+  view's, and the game still went another way from about frame 3100 of the tour (the frame's drawing leaves more than the update
+  could be kept from reading). Proved with `RAC3_RAMHASH=1` (EE RAM hashed after every frame, the IOP clock's BCD bytes 0x140b00..
+  and 0x1d4be0.. left out, the only bytes two runs of the same input differ in) and `RAC3_RAMDUMPS` (EE RAM and the scratchpad at
+  some frames), 4:3 against 16:9, 32:9 (Fill Screen at 1920 x 540) and the field of view x1.50, one run at a time:
+  - the reference run (scratch/pads.txt) to frame 4000: every frame's hash the same; the dumps at 3000, 3500, 4000 the same but for
+    the IOP clock's bytes;
+  - the tour (scratch/fix/tour.sh's input) to frame 20,000: every frame's hash the same but frames 10,425 to 10,428 (all three
+    views); the dumps at 10,000 and 20,000 the same but for the IOP clock's bytes.
+
+  **The exception: the sun's lens flare's occlusion.** The flare (0x34ee28) asks the GS how much of the sun's 16 x 8 pixels nothing
+  was drawn at (an occlusion query, 0x405580 at the next frame's start: the GS's depth read back into EE memory) and keeps the share
+  at 0x1e1a88, which scales its sprites. The GS holds the widened picture, which has the sun elsewhere and narrower: the query reads
+  where the widened picture has the 4:3 frame's point (`src/host/gs_display.cpp` `store_z_hook`, `view_picture_scale`), so the share
+  is the 4:3 one wherever the sun is wholly seen or wholly hidden; while it is partly hidden the two pictures' pixels differ and so
+  may the share (the tour: four frames, 0x1e1a88 and the flare's sprites in the packet, the game's course the same afterwards).
+  Exact would need the 4:3 picture's depth, which is not drawn. Without the mapping the flare read the wrong place of the widened
+  picture (552 frames of the tour differed, and the flare was drawn dimmed or hidden wrongly).
 - **HUD**: rac1 and rac2 move the HUD's side elements toward the picture's edges from notes of the HUD's packets taken where the
   game draws each element (rac1: its 13 slots, rac2: its slots and widgets). RAC3's HUD is a widget tree in the GUI object
   `*(0x1d67c8)` (`docs/reversing/main_loop.md`: `BackAmmo`, `BoltText`, `QSelBack` ..., drawn by 0x433370); its elements' anchors
@@ -87,20 +102,31 @@ cross-game map pairs almost none of rac1's menu code with RAC3's (`assets/genera
 
 | | RAC3 | |
 |---|---|---|
-| The Options page's rows | a table of 8 entries of 0xc bytes at **0x2eb078** (level data): the row's text id, its action function, its number | Sound 0x146 (0x48d9e8), Subtitles 0x148 (0x48da30), Music Volume 0x234 (0x48da70), Effects Volume 0x233 (0x48dae8), **16:9 (WIDESCREEN) 0x508 (0x48dbe0)**, **PROGRESSIVE SCAN 0x509 (0x48dc28)**, Text 0x18e (0x48db60), Voice 0x18d (0x48dba0) |
+| The Audio / Visual page's rows (Pause > Options > Audio / Visual) | a table of 8 entries of 0xc bytes at **0x2eb078** (level data): the row's text id, its action function, its number | Sound 0x146 (0x48d9e8), Subtitles 0x148 (0x48da30), Music Volume 0x234 (0x48da70), Effects Volume 0x233 (0x48dae8), **16:9 (WIDESCREEN) 0x508 (0x48dbe0)**, **PROGRESSIVE SCAN 0x509 (0x48dc28)**, Text 0x18e (0x48db60), Voice 0x18d (0x48dba0) |
 | Their count | **0x1d8d90**, set to 8 by the page's start 0x48ce58 (called by 0x48c378, a GUI callback: registered, reached by address) before it makes the rows' widgets (0x494dd0 / 0x4950a8 / 0x495f40) | |
 | The rows' values each frame | 0x48d1a8: per entry, by its text id, the value's text (0x175 / 0x176 On / Off) from the settings | 16:9: byte **0x1439fd** (0x143950 + 0xad); Progressive Scan: word **0x1d5520** (the 480p mode); Voice 0x143954, Text 0x143955 (On / Off) ... |
 | The 16:9 action | 0x48dbe0 toggles 0x1439fd and runs the projection set-up 0x3ffac8 | |
 
-**The plan.** (1) Remove 16:9 and Progressive Scan as rac2's 176415d: before the page's start makes its widgets, the table's last
-two rows (Text, Voice) moved up into 4 and 5 and the count made 6. The count is written inside 0x48ce58, which is called directly
-(not through the dispatcher), so it needs either a hook point at 0x48ce58 (`tools/codegen/gen/hooks.txt`: one regeneration of the
-level unit) or a hand port of 0x48c378 (a dispatcher callback: no regeneration) that runs 0x48ce58's work with the table rewritten.
-The bytes 0x1439fd and 0x1d5520 stay as the game has them. (2) Graphics, Controls and Advanced as rows of that table pointing to pages
-of ours made as the game makes its Options page (a GUI page from the same widgets: the page's start's calls above, its title, its
-rows' label / value widgets), their values from `graphics.h`; Left / Right stepping a row as the volume rows do (0x48da70). This
-needs RAC3's GUI page and widget structures read (0x494dd0, 0x4950a8, 0x4962e0, 0x494450, 0x513548 / 0x5136d8 / 0x514d50): a step
-of its own (not started).
+**16:9 and Progressive Scan removed (done).** The page's start 0x48ce58 is a hook point (`tools/codegen/gen/hooks.txt`) with a hand
+port (`src/game/ovl/options_page.{h,cpp}`, `options_page_start`, installed with the other hand ports): with the rows trimmed it
+moves the table's Text and Voice rows (entries 6, 7) up over 16:9 and Progressive Scan (4, 5) and writes the count 6 instead of 8,
+before the page's list widget is made; the rest of the page (its values 0x48d1a8, the cursor, the rows' actions by the table) follows
+the count and the table. The page shows Sound, Subtitles, Music Volume, Effects Volume, Helpdesk Text, Helpdesk Voice, two empty
+bars below (the frame keeps its 8 bars, as rac2's page keeps an empty one); the cursor stops at Helpdesk Voice, whose toggle is
+0x143954's. The bytes 0x1439fd and 0x1d5520 stay as the game has them (a save may hold 16:9 on: the widened view undoes its crop).
+On with the enhancements (a window); off in headless runs, where the port does the original's work: checked against 0x48ce58
+(`RAC3_PORT_CHECK=options_page_start`, the page opened twice: 2 calls, 0 differ, 4,037 bytes). Testing: `RAC3_OPTIONS_TRIM=1 / 0`.
+The level's table is level data: other levels' pages need their own addresses (only level 1's code is generated).
+
+**The next pages (not started).** Graphics, Controls and Advanced as rows of that table pointing to pages of ours made as the game
+makes its Options pages (a GUI page from the same widgets: the page's start's calls above, its title, its rows' label / value
+widgets), their values from `graphics.h`; Left / Right stepping a row as the volume rows do (0x48da70). What is known so far:
+0x494dd0(i) is the page's i-th widget slot (0x236868 + i * 0xb4, three of them made at the first call), 0x494ee0 makes the rows'
+list from a description on the stack (the rows' count and a cap of 8, the list's place from 0x1d8dac..0x1d8dc0), 0x495f40 /
+0x495f60 / 0x495850 / 0x495648 the labels' places, sizes and texts. Still to read: the page's callbacks (0x48c378 and the
+dispatcher's), its input (0x48d030, 0x48cb78), how a page is entered and left, and texts of our own in the game's text bank
+(0x1c35000.., the English bank at 0x1c48000).
+
 ## Debug tools
 
 The debug tools are for development and testing. They are off unless asked for with `--debug-tools` on the command line or

@@ -18,17 +18,13 @@
 #include <game/ovl/moby_draw.h>
 #include <game/ovl/moby_pass.h>
 #include <game/ovl/moby_pass_port.h>
+#include <game/ovl/options_page.h>
 #include <game/render/packet.h>
 #include <game/render/render_frame.h>
-#include <game/render/render_frame_window.h>
 
 #include <cstdlib>
 
 namespace rac3 {
-
-void (*g_render_frame_open)() = nullptr;
-void (*g_render_frame_close)() = nullptr;
-const uint32_t* (*g_view_own_cull)() = nullptr;
 
 namespace {
 constexpr uint32_t kPassBits = 0x001df9c4;  // the passes' mask (the modes' draws store it: 0x100ff)
@@ -37,7 +33,6 @@ uint32_t passes() { return lw(kPassBits); }
 
 // orig: 0x004010d0
 void render_frame(OrigRegs& r) {
-    if (g_render_frame_open != nullptr) g_render_frame_open();  // (host, M7: the widened view's projection while the frame draws)
     const EeFrame frame(0x20);
     frame.save(0x8, r.r[R_S1]);
     frame.save(0x0, r.r[R_S0]);
@@ -238,7 +233,6 @@ void render_frame(OrigRegs& r) {
     r.r[R_RA] = ra_in;
     r.set(R_AT, 0x001e0000);
     sw(0x001dfc10, 0);
-    if (g_render_frame_close != nullptr) g_render_frame_close();  // (host: the game's own projection back)
 }
 
 // ---- the hooks ----
@@ -250,6 +244,7 @@ const PortPoint kPoints[] = {
     {0x00438120, "moby_pass", &port_hook<&moby_pass, 1, kLive_438120>},
     {0x004009b8, "moby_pass_mode2", &port_hook<&moby_pass_mode2, 1, kLive_4009b8>},
     {0x0043ea78, "moby_draw_loop", &port_hook<&moby_draw_loop, 1, kLive_43ea78>},
+    {0x0048ce58, "options_page_start", &port_hook<&options_page_start, 1, kLive_48ce58>},  // (M7: options_page.h)
 };
 }  // namespace
 

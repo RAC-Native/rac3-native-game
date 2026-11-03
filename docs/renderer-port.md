@@ -280,12 +280,14 @@ pixels, batch and mrp1, reference 3000 / 3500 / 4000). Timings: rendering.md "Th
 - done: `src/enhance/graphics.{h,cpp}` (rac1's preferences file and keys, `~/.config/rac3-native/graphics_options.txt`; nothing read
   or written headless), the debug menu's Rendering tab's Graphics section (until the in-game page); Display, Window Size, V-Sync,
   Frame Rate Cap; Render Resolution (the 3D's frame-sized targets at the window's pixels: before, the 3D was 512 x 448 at any window);
-  Aspect Ratio, Fit to Screen and Field of View (the widened view: the projection set-up 0x3ffac8 hand-ported and checked, run widened
-  over each draw frame and the game's own afterwards; the moby drawn flag kept as the 4:3 view's); Texture Detail Full (rac1's
-  renderer). Defaults: the pictures 0 pixels from before, both renderers.
-- not yet: the game's state in a widened view equal to 4:3 past frame 4400 of the tour (settings.md: what is found); the HUD's wide
-  layout (RAC3's GUI widgets' anchors); Level of Detail (rac1's shadow runs); the in-game pages and the removal of the game's own 16:9
-  and Progressive Scan rows (settings.md "The in-game pages": RAC3's Options table 0x2eb078 found, the plan); the pictures' settings in
+  Aspect Ratio, Fit to Screen and Field of View (the widened view: the projection set-up 0x3ffac8 hand-ported and checked; each
+  draw frame run twice, widened for the picture then in the game's own view for the game's state, the packet's parts sent as the
+  widened run built them: EE memory the same as at 4:3 at every frame, settings.md); Texture Detail Full (rac1's renderer).
+  Defaults: the pictures 0 pixels from before, both renderers. The game's own 16:9 and Progressive Scan rows off the Audio / Visual
+  page (its start 0x48ce58 hand-ported at a new hook point, settings.md "The in-game pages").
+- not yet: the HUD's wide
+  layout (RAC3's GUI widgets' anchors); Level of Detail (rac1's shadow runs); the in-game Graphics, Controls and Advanced pages
+  (settings.md "The in-game pages": what is read of RAC3's GUI pages so far); the pictures' settings in
   the saves; rac1's performance work (rac1's docs/performance.md: of what is ported, the world's alpha test held opaque, the walker's
   VU1 program lookup cache - the walker has one - and the packets' memo apply; none ported yet).
 

@@ -1,6 +1,8 @@
 // See port_check.h.
 #include <host/port_check.h>
 
+#include <host/ee_run_state.h>
+
 #include <game/dispatch.h>
 #include <game/lib/ee_regs.h>
 #include <game/render/render_frame_port.h>
@@ -43,43 +45,10 @@ bool g_on = false;
 int g_depth = 0;
 uint64_t g_frame = 0, g_from = 2900, g_to = 4500, g_described = 0, g_describe = 8;
 
-struct State {
-    eer::Q128 xr[32];
-    vu0::Vu0 vu0;
-    HwState hw;
-    std::shared_ptr<KernelState> kernel;
-    uint32_t sp = 0;
-    uint64_t sa = 0;
-    std::map<uint32_t, uint32_t> sif;
-    std::shared_ptr<IopState> iop;
-};
-void save(State& s) {
-    std::memcpy(s.xr, eer::g_xr, sizeof s.xr);
-    s.vu0 = vu0::global();
-    s.hw = hw_state_save();
-    s.kernel = kernel_state_save();
-    s.sp = ee_stack_ptr();
-    s.sa = eer::sa_reg();
-    s.sif = sif_rpc_state_save();
-    s.iop = iop_state_save();
-}
-void restore(const State& s) {
-    std::memcpy(eer::g_xr, s.xr, sizeof s.xr);
-    vu0::global() = s.vu0;
-    hw_state_restore(s.hw);
-    kernel_state_restore(s.kernel);
-    ee_stack_ptr() = s.sp;
-    eer::sa_reg() = s.sa;
-    sif_rpc_state_restore(s.sif);
-    iop_state_restore(s.iop);
-}
-// the bytes a run changed, put back
-void undo(const std::vector<EeByteRun>& runs) {
-    for (const EeByteRun& r : runs) {
-        u8* p = r.addr >= 0x70000000u ? ee_get_scratchpad_base() + (r.addr - 0x70000000u) : ee_get_ram_base() + r.addr;
-        std::memcpy(p, r.before.data(), r.before.size());
-    }
-}
+using State = EeRunState;
+void save(State& s) { ee_run_save(s); }
+void restore(const State& s) { ee_run_restore(s); }
+void undo(const std::vector<EeByteRun>& runs) { ee_run_undo(runs); }
 uint64_t run_bytes(const std::vector<EeByteRun>& runs) {
     uint64_t n = 0;
     for (const EeByteRun& r : runs) n += r.after.size();
