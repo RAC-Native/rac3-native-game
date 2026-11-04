@@ -493,7 +493,9 @@ void part_send(Picture& pic, size_t k, uint32_t chcr) {
 // orig: (none) the game starts a transfer (ee_hw_observe.h g_dma_kick_observer). A part of a widened frame's packet (0x4c1d30 at the
 // next frame's start sends the first; the game's DMA handler the others, as the DMAC stops at each): its copy sent, the widened
 // run's part, unless sent already; the game's own transfer silent. In the game's own run of a draw frame, every transfer silent.
+bool tie_send(int ch, uint32_t tadr);
 void on_kick(int ch, uint32_t tadr) {
+    if (tie_send(ch, tadr)) return;
     if (ch == 1 && !g_pics.empty()) {
         const uint32_t t = tadr & 0x01fffff0u;
         for (size_t i = 0; i < g_pics.size(); ++i) {
@@ -517,6 +519,18 @@ void on_kick(int ch, uint32_t tadr) {
 
 uint32_t g_own_cull[8] = {};   // (the game's own VU0 culling constants while the window is open: 0x1e76b0, 0x1e77f0)
 bool g_window = false;          // (the window open: the frame drawing in the widened projection)
+// (the tie pass's two histories: tie_hook)
+std::unordered_map<uint32_t, uint8_t> g_tie_pic;      // the bytes the widened runs left, their values (the picture's history)
+std::unordered_map<uint32_t, uint8_t> g_tie_own_end;  // the game's own values put in at the last frame's end
+std::unordered_map<uint32_t, uint8_t> g_tie_own;      // this frame: the game's own run's values (its writes, and the bytes before)
+std::unordered_map<uint32_t, uint8_t> g_tie_after;    // this frame: the values the widened run left
+struct TieSwap {
+    uint32_t a;
+    uint8_t own, pic;
+};
+std::vector<TieSwap> g_tie_send;  // the last frame's packet: the bytes its transfers read as the widened run left them
+uint32_t g_tie_lo = 0, g_tie_hi = 0;  // (the tie instances: *(0x1e0f54) .. *(0x1e0f58), records of 0x20 bytes)
+bool tie_lasting(uint32_t a) { return a >= g_tie_lo && a < g_tie_hi; }
 float g_own_x = 0.0f;           // (the game's own x tangent when the window opened)
 constexpr uint32_t kStackSave = 0x4000;  // (the EE stack's bytes below sp the host's calls of the game's functions use)
 std::vector<uint8_t> g_stack;
@@ -531,12 +545,23 @@ void stack_restore() {
     std::memcpy(ee_get_ram_base() + (sp - kStackSave), g_stack.data(), kStackSave);
 }
 
+// the bytes the widened set-up changed, with the game's own values (before) and the widened ones (after): the tie pass's run in the
+// game's own view puts the game's back for its time (tie_hook); empty when a journal was on (the double run's first run)
+std::vector<EeByteRun> g_setup_runs;
+
 // orig: (none) the window opens (the draw frame's start): the game's own values kept, the projection set up widened
 void window_open(float xs, float ys) {
     g_own_x = lwf(P + 0xb0);
     for (uint32_t i = 0; i < 4; ++i) g_own_cull[i] = lw(0x001e76b0 + 4 * i), g_own_cull[4 + i] = lw(0x001e77f0 + 4 * i);
     stack_save();
+    g_setup_runs.clear();
+    const bool journal = !ee_journal_active();
+    if (journal) ee_journal_begin();
     projection_setup_scaled(xs, ys);
+    if (journal) {
+        ee_journal_commit(g_setup_runs);
+        std::erase_if(g_setup_runs, [](const EeByteRun& r) { return on_stack(r.addr); });
+    }
     stack_restore();
     g_sx = xs;
     g_sy = ys;
@@ -550,8 +575,11 @@ void window_open(float xs, float ys) {
 // of its own since) and the set-up 0x3ffac8 run from it (the 4:3 frame ends with the game's set-up from that tangent: the GUI's draw
 // 0x433370 sets its projection up and back from +0xb0), the view's matrices the frame made at its start from the widened projection
 // (render_view_setup 0x3fe8f8: 0x1e2900.., 0x1e7880..) made again from the game's own
+void tie_own_apply();
+
 void window_close() {
     g_window = false;
+    tie_own_apply();
     if (lwf(P + 0xb0) == g_tx) swf(P + 0xb0, g_own_x);
     stack_save();
     dispatch_tr(0x003ffac8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -560,6 +588,173 @@ void window_close() {
 }
 
 const uint32_t* own_cull() { return g_window ? g_own_cull : nullptr; }
+
+// ---- the tie pass: what it leaves in the tie instances, the game's own view's ----
+
+// The tie pass (0x4af6d0; its loop 0x4afa28 and 0x4b2aa0) writes into each tie instance it draws (the records of 0x20 bytes from
+// *(0x1e0f54) to *(0x1e0f58)) its +0x14 / +0x16 / +0x1f (values from the instance's projected size), and the game's update reads
+// them (0x319aa8). In the widened view more instances are drawn and the values differ: the pass is run first in the game's own view
+// on a journal, quietly (the projection's bytes the game's, the view's matrices made again from them: render_view_setup 0x3fe8f8),
+// the instances' bytes kept, everything else put back; then widened for the picture; then the instances' bytes as the game's own
+// view left them.
+HookFn g_prev_tie = nullptr;
+bool g_tie_rerun = true;
+uint64_t g_tie_runs = 0;
+
+eer::TrRet tie_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3,
+                    float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
+    auto run = [&]() {
+        return g_prev_tie != nullptr ? g_prev_tie(orig, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19)
+                                     : orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
+    };
+    const uint32_t lo = lw(0x001e0f54), hi = lw(0x001e0f58);
+    if (!g_window || !g_tie_rerun || g_setup_runs.empty() || ee_journal_active() || lo == 0 || hi <= lo || hi > 0x02000000u) return run();
+    if (hw_dma_pending() != 0) hw_dma_flush();  // (the frame's transfers started before: sent now, once)
+    g_tie_send.clear();  // (the last frame's packet sent)
+    if (lo != g_tie_lo || hi != g_tie_hi) {  // (another level's instances: no history)
+        g_tie_pic.clear();
+        g_tie_own_end.clear();
+        g_tie_lo = lo;
+        g_tie_hi = hi;
+    }
+    {  // (a byte the game wrote since the last frame's end: the game's, in both histories)
+        const uint8_t* m = ee_get_ram_base();
+        for (auto& [a, v] : g_tie_pic) {
+            const auto it = g_tie_own_end.find(a);
+            if (it != g_tie_own_end.end() && m[a] != it->second) v = m[a];
+        }
+    }
+    host::EeRunState before;
+    host::ee_run_save(before);
+    const auto spr_obs = g_spr_dma_observer;
+    const auto moby_obs = g_moby_draw_observer;
+    g_spr_dma_observer = nullptr;
+    g_moby_draw_observer = nullptr;
+    mrp::frame_hooks_quiet(true);
+    hw_dma_quiet(true);
+    static int checks = 0;
+    std::vector<uint8_t> snap, snap_spr;
+    const bool check = g_debug && checks < 5;
+    if (check) {
+        snap.assign(ee_get_ram_base(), ee_get_ram_base() + 0x02000000u);
+        snap_spr.assign(ee_get_scratchpad_base(), ee_get_scratchpad_base() + 0x4000);
+    }
+    std::vector<EeByteRun> runs;
+    g_run = 2;  // (the transfers it starts silent: on_kick)
+    ee_journal_begin();
+    static const int dbg = std::getenv("RAC3_VIEW_TIE_DBG") != nullptr ? std::atoi(std::getenv("RAC3_VIEW_TIE_DBG")) : 0;
+    if ((dbg & 1) == 0) {
+        if ((dbg & 4) == 0)
+            for (const EeByteRun& r : g_setup_runs)
+                for (size_t i = 0; i < r.before.size(); ++i) ee_write<uint8_t>(r.addr + static_cast<uint32_t>(i), r.before[i]);
+        if ((dbg & 8) == 0) {
+            stack_save();
+            dispatch_tr(0x003fe8f8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            stack_restore();
+        }
+    }
+    if ((dbg & 2) == 0) run();
+    ee_journal_commit(runs);
+    host::ee_run_undo(runs);
+    host::ee_run_restore(before);
+    g_run = 0;
+    if (check) {
+        ++checks;
+        const uint8_t* m = ee_get_ram_base();
+        int shown = 0;
+        size_t n = 0;
+        for (uint32_t a = 0; a < 0x02000000u; ++a)
+            if (m[a] != snap[a]) {
+                if (shown++ < 12) std::fprintf(stderr, "[view] tie check: %06x %02x (was %02x)\n", a, m[a], snap[a]);
+                ++n;
+            }
+        size_t ns = 0;
+        for (uint32_t a = 0; a < 0x4000; ++a) ns += ee_get_scratchpad_base()[a] != snap_spr[a];
+        std::fprintf(stderr, "[view] tie check: %zu RAM bytes, %zu scratchpad bytes not put back (%zu runs)\n", n, ns, runs.size());
+    }
+    hw_dma_quiet(false);
+    mrp::frame_hooks_quiet(false);
+    g_spr_dma_observer = spr_obs;
+    g_moby_draw_observer = moby_obs;
+    static const bool trace = std::getenv("RAC3_VIEW_TIE_TRACE") != nullptr;
+    if (trace) std::fprintf(stderr, "[tie] quiet run done: %zu runs\n", runs.size());
+    // the game's own run's lasting bytes (and the picture's ones it did not write, as they were before: the game's)
+    g_tie_own.clear();
+    for (const EeByteRun& r : runs)
+        for (size_t i = 0; i < r.after.size(); ++i)
+            if (tie_lasting(r.addr + static_cast<uint32_t>(i))) g_tie_own[r.addr + static_cast<uint32_t>(i)] = r.after[i];
+    // the widened run from the picture's history
+    uint8_t* m = ee_get_ram_base();
+    for (const auto& [a, v] : g_tie_pic) {
+        g_tie_own.emplace(a, m[a]);
+        m[a] = v;
+    }
+    std::vector<EeByteRun> wide;
+    if (trace) std::fprintf(stderr, "[tie] own %zu bytes, picture %zu; the widened run\n", g_tie_own.size(), g_tie_pic.size());
+    ee_journal_begin();
+    const eer::TrRet ret = run();
+    ee_journal_commit(wide);
+    if (trace) std::fprintf(stderr, "[tie] widened run done: %zu runs\n", wide.size());
+    // (the values right after it: a byte the frame writes again later is the frame's, tie_own_apply)
+    for (const EeByteRun& r : wide)
+        for (size_t i = 0; i < r.after.size(); ++i) {
+            const uint32_t a = r.addr + static_cast<uint32_t>(i);
+            if (!tie_lasting(a)) continue;
+            g_tie_own.emplace(a, r.before[i]);
+            g_tie_pic[a] = 0;  // (its value taken at the frame's end)
+        }
+    g_tie_after.clear();
+    for (const auto& [a, v] : g_tie_own) g_tie_after[a] = m[a];
+    if (g_debug && g_tie_runs % 60 == 0)
+        std::fprintf(stderr, "[view] tie pass run in the game's own view (%llu): %zu runs, instances %06x..%06x\n", static_cast<unsigned long long>(g_tie_runs), runs.size(), lo, hi);
+    ++g_tie_runs;
+    return ret;
+}
+
+// orig: (none) the draw frame's end: the picture's history taken from memory, the game's own values put in; the bytes where they differ
+// kept for the packet's transfers (tie_send)
+void tie_own_apply() {
+    if (g_tie_own.empty()) return;
+    static const bool trace = std::getenv("RAC3_VIEW_TIE_TRACE") != nullptr;
+    if (trace) std::fprintf(stderr, "[tie] the frame's end: %zu bytes\n", g_tie_own.size());
+    uint8_t* m = ee_get_ram_base();
+    g_tie_send.clear();
+    g_tie_own_end.clear();
+    for (const auto& [a, own] : g_tie_own) {
+        const uint8_t pic = m[a];
+        if (pic != g_tie_after[a]) {  // (written since by the frame: the frame's, in both histories)
+            if (g_tie_pic.count(a) != 0) g_tie_pic[a] = pic;
+            g_tie_own_end[a] = pic;
+            continue;
+        }
+        if (g_tie_pic.count(a) != 0) g_tie_pic[a] = pic;
+        m[a] = own;
+        g_tie_own_end[a] = own;
+        if (own != pic) g_tie_send.push_back({a, own, pic});
+    }
+    g_tie_own.clear();
+}
+
+// orig: (none) a transfer of the frame packet (VIF1) started while the last frame's tie bytes differ: walked now (its copy to the sink)
+// with the widened run's bytes where memory still holds the game's, then memory as it was; the transfer itself silent
+bool tie_send(int ch, uint32_t tadr) {
+    if (ch != 1 || g_tie_send.empty() || g_run != 0 || ee_journal_active()) return false;
+    const uint32_t t = tadr & 0x01fffff0u, chcr = hw_dma_chcr(1);
+    if (((chcr >> 2) & 3u) != 1u || t < 0x0051e000u || t >= 0x0089e000u) return false;  // (a source chain in the frame packets only)
+    uint8_t* m = ee_get_ram_base();
+    std::vector<const TieSwap*> swapped;
+    for (const TieSwap& t : g_tie_send)
+        if (m[t.a] == t.own) {
+            m[t.a] = t.pic;
+            swapped.push_back(&t);
+        }
+    static const bool trace = std::getenv("RAC3_VIEW_TIE_TRACE") != nullptr;
+    if (trace) std::fprintf(stderr, "[tie] send %06x: %zu bytes swapped\n", t, swapped.size());
+    hw_dma_walk_copy(1, tadr, chcr & ~0x30u);
+    for (const TieSwap* t : swapped) m[t->a] = t->own;
+    hw_dma_silence(1u << 1);
+    return true;
+}
 
 // ---- the oracle (RAC3_VIEW_RUNS=2): the double run, and what the single run leaves that the game's own does not ----
 
@@ -797,14 +992,21 @@ void view_widen_install() {
     g_prev = dispatch_hook_of(kFrame);
     dispatch_set_hook(kFrame, &frame_hook);
     g_view_own_cull = &own_cull;
-    if (g_double) g_dma_kick_observer = &on_kick;
+    if (const char* e = std::getenv("RAC3_VIEW_TIE_RERUN")) g_tie_rerun = std::atoi(e) != 0;  // (testing: 0 the tie pass once, widened)
+    g_prev_tie = dispatch_hook_of(0x004af6d0);
+    dispatch_set_hook(0x004af6d0, &tie_hook);
+    g_dma_kick_observer = &on_kick;  // (the double run's packet parts; the transfers of the runs not shown silent)
 }
 
 void view_widen_report() {
     if (g_oracle) oracle_print("at exit");
 }
 
-void view_widen_frame(uint64_t frame) { g_host_frame = frame; }
+void view_widen_frame(uint64_t frame) {
+    g_host_frame = frame;
+    static const uint64_t stop = std::getenv("RAC3_ACCESS_MAP_TO") != nullptr ? std::strtoull(std::getenv("RAC3_ACCESS_MAP_TO"), nullptr, 10) : 0;
+    if (stop != 0 && frame == stop) ee_read_watch_stop();
+}
 
 bool view_picture_scale(float& sx, float& sy) {
     if (!g_last) return false;

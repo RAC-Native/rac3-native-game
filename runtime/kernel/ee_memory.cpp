@@ -95,7 +95,8 @@ void watch_note(u32 vaddr) {
     if (it == g_watch.begin() || vaddr >= std::prev(it)->hi) return;
     WatchKey k{};
     k.phase = g_watch_phase;
-    k.line = vaddr & ~15u;
+    static const bool exact = std::getenv("RAC3_WATCH_EXACT") != nullptr;  // (testing: the address itself, not its line)
+    k.line = exact ? vaddr : vaddr & ~15u;
     if (g_watch_phase == 0 || g_watch_writes) {  // (the draw frame's reads counted by line only)
         void* bt[8] = {};
         const int n = backtrace(bt, 8);
@@ -114,7 +115,12 @@ void fast_path_update(bool journal_on) {
 }
 }  // namespace
 
-void ee_read_watch_phase(int phase) { g_watch_phase = phase; }
+bool g_watch_stopped = false;
+void ee_read_watch_phase(int phase) { g_watch_phase = g_watch_stopped ? -1 : phase; }
+void ee_read_watch_stop() {
+    g_watch_stopped = true;
+    g_watch_phase = -1;
+}
 
 void ee_read_watch_report() {
     if (!g_access.empty() && g_access_file != nullptr) {

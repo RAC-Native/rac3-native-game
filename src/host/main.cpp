@@ -103,6 +103,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <set>
 #include <string>
 #include <thread>
@@ -381,6 +382,19 @@ void testing_ram_hook(uint64_t frame) {
                 if (std::strncmp(p, "packets", 7) == 0) {
                     mask_packets = true;
                     p += 7;
+                } else if (std::strncmp(p, "map:", 4) == 0) {  // (an access map, RAC3_ACCESS_MAP: the lines never read outside the draw frame)
+                    const char* q = p + 4;
+                    while (*q != '\0' && *q != ',') ++q;
+                    std::ifstream in(std::string(p + 4, q), std::ios::binary);
+                    std::vector<char> map((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                    for (size_t l = 0; l < map.size(); ++l) {
+                        const uint8_t c = static_cast<uint8_t>(map[l]);
+                        if ((c & 1) == 0 || (c & 2) != 0) continue;
+                        const uint32_t a = static_cast<uint32_t>(l * 16);
+                        if (!mask.empty() && mask.back().second == a) mask.back().second = a + 16;
+                        else mask.emplace_back(a, a + 16);
+                    }
+                    p = q;
                 } else {
                     char* q = nullptr;
                     const uint32_t lo = static_cast<uint32_t>(std::strtoul(p, &q, 16));
