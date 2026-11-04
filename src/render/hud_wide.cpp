@@ -204,4 +204,6 @@ void hud_wide_set(bool on, bool wide) {
     g_wide.store(wide, std::memory_order_relaxed);
 }
 
+void hud_wide_packet_unnoted() { g_notes.clear(); }
+
 }  // namespace rac3::mrpw

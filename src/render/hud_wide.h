@@ -25,6 +25,9 @@ void hud_wide_install();
 // widened view: the HUD block's bytes are the 2D the frame-sized target narrows, the 3D section's - the sky, the passes, the effects,
 // all projected in the widened view - are not, gs_draw.cpp); the host, each frame, any thread
 void hud_wide_set(bool on, bool wide);
+// orig: (none) the frame start sends a packet no draw frame built (the pause menu's: mode 3's 0x401918 draws without 0x4010d0;
+// view_widen.cpp on_kick): the notes dropped, the draw frames' packets they were taken for all sent (their buffers now hold others)
+void hud_wide_packet_unnoted();
 
 }  // namespace rac3::mrpw
 

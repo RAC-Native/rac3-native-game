@@ -298,6 +298,7 @@ pixels, batch and mrp1, reference 3000 / 3500 / 4000). Timings: rendering.md "Th
   rac1's performance work that applies: the EE journal's pages appended as they are (rac1's PERF_COPIES; the picture's run journals
   every draw frame) and the XGKICK's packet read in place (PERF_XGKICK); the VU1 port lookup cache was there already (`code_is`), the
   GS replica's page tables and CLUT decoding too.
+- M9 (2026-11-04, rendering.md "M9" and "The pause menu in a view already widened"): the pause menu in a widened view (was black).
 - not yet: the in-game Advanced page and the main menu's Options; the pictures' settings in the saves; of rac1's performance work, the
   world's alpha test held opaque (rac1's renderer's opaque runs: the texels' and the vertex colours' alpha, not in RAC3's port of the
   renderer) and the tie / shrub packets' memo (the walker's runs reused).

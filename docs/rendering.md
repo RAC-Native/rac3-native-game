@@ -511,13 +511,27 @@ the 3D section in widened views (M7's pictures): at the tour's 9000 at 32:9 the 
 the case, and the green beam's piece toward the middle; now at their places in the widened view (8,483 and 33,803 pixels changed at the
 tour's 5000 and 9000). At 4:3 nothing changes (the target's 2D is narrowed only in a widened view).
 
-### Found, not fixed: the pause menu black in a view already widened
+### The pause menu in a view already widened (fixed, 2026-11-04)
 
-Pausing (START) while the view is already widened (16:9 or 32:9 from the start) gives a fully black picture in the headless
-screenshots for as long as the menu is open (`scratch/m8/pause_test.sh`: the reference run's pads, START at 3000; the same with the
-build before M8, e56b6f5); at 4:3 the menu shows, and M7's page test, which widened the view from the Graphics page with the menu
-already open, showed it too. **Not verified in a window** (every run here headless): whether a player sees it so. Not traced: the
-pause menu draws over the frame stored when it opened (the GS's local -> host transfer of the frame-sized target, `gs_store.h`).
+Pausing (START) while the view was already widened (16:9 or 32:9) gave a fully black picture for as long as the menu was open
+(`scratch/m8/pause_test.sh`; the same with the build before M8). The cause: the pause menu (mode 3, 0x401918) draws without the draw
+frame 0x4010d0, so no new picture was made, and the widened view's kick observer (`view_widen.cpp` `on_kick`) took the pause menu's
+packets - built in the same two packet buffers - for the last two draw frames' packets: their first part already sent, so nothing was
+sent, and the game's own transfer silenced. The fix: a frame start (0x4c1d30) sending a packet from a buffer whose picture's first part
+went already is a packet no draw frame built: that picture and the earlier ones are dropped and the transfer goes as it is. The HUD's
+notes (`hud_wide.cpp`) had the same stale match - the menu's primitives taken for the 3D section (side 5) and not narrowed, the menu
+stretched with the view - and are dropped there too (`hud_wide_packet_unnoted`).
+
+Proofs (`scratch/m9`, the reference run's pads, START at 3000 and 3300): the pictures at 16:9 (1280 x 720) and 32:9 (1920 x 540): the
+stored frame (the widened scene, darkened) over the view, the menu on the 4:3 frame in the middle; back in the game at 3400 the widened
+scene. 4:3: the pause pictures at 2990 / 3100 / 3200 0 pixels from before (main 33e7f2f), RAM the same at every frame (3,216 frames);
+the reference run to 4000, 4:3 against 33e7f2f and 32:9 against 4:3, every frame the same. **The game's state during and after a pause
+in a widened view**: the pause menu stores the frame (512 x 416, CT24) into EE memory at 0x6dc000..0x778000 (the second packet buffer's
+end), read back from the host's picture, so those 638,976 bytes are the widened picture's pixels; they are only sent back to the GS
+and stay in memory after the pause until packets overwrite them. They differ between the two renderers at 4:3 as well (rac1's renderer
+against the batch MRP, the same run: 797 frames differ there and only there): they are the picture, not the game's state. With them
+left out (`RAC3_RAMHASH_MASK=6dc000-778000`), the run with the pause to 3800: 16:9 and 32:9 the same as 4:3 at every frame (3,799 /
+3,798 frames). Peak 0.64 / 0.67 / 0.69 GB (4:3 / 16:9 / 32:9). **Not verified in a window** (every run headless).
 
 ## Switches
 

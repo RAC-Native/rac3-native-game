@@ -1,5 +1,6 @@
 // The widened view (view_widen.h). Host code, and the hand port of RAC3's projection set-up 0x3ffac8.
 #include <render/view_widen.h>
+#include <render/hud_wide.h>
 #include <render/view_lod.h>
 
 #include <game/common.h>
@@ -505,6 +506,14 @@ void on_kick(int ch, uint32_t tadr) {
             const auto it = std::find(pic.own_parts.begin(), pic.own_parts.end(), t);
             if (it == pic.own_parts.end()) continue;
             const size_t k = static_cast<size_t>(it - pic.own_parts.begin());
+            if (k == 0 && (pic.sent & 1u) != 0 && g_run == 0 && !ee_journal_active()) {
+                // the frame start (0x4c1d30) sends a packet from this buffer again, the picture's sent already: a packet no draw frame
+                // built (the pause menu's, mode 3's 0x401918 draws without 0x4010d0): this picture and the earlier ones are done, the
+                // transfer goes as it is
+                g_pics.erase(g_pics.begin(), g_pics.begin() + static_cast<std::ptrdiff_t>(i) + 1);
+                hud_wide_packet_unnoted();  // (the HUD's notes were taken for the draw frames' packets: not this one's)
+                return;
+            }
             if (k == 0) g_pics.erase(g_pics.begin(), g_pics.begin() + static_cast<std::ptrdiff_t>(i));  // (the earlier ones' packets are done)
             Picture& p = *g_pics[k == 0 ? 0 : i];
             if (p.plain) return;  // (a packet drawn in the game's view: as it is)
