@@ -419,7 +419,13 @@ walk 4.5..4.7 ms a frame, the mobys' beside it). Headless, unpaced: at 60 Hz bot
   window too); 16:9, 21:9 (1680 x 720) and 32:9 (1920 x 540) at the tour's 5000 / 9000: the world, the mobys (the enemies, the
   crates, the shots), the sky and the particles (the acid's green clouds) over the bands, the HUD on the 4:3 frame in the middle
   (before: stretched with the 3D). Seen and not fixed: at the tour's 13,000 (the level's end cutscene) a narrow column without
-  the sky left of the middle at 16:9 and 32:9.
+  the sky left of the middle at 16:9 and 32:9. Narrowed down (2026-11-04, headless tour to 13,000 at 32:9, 1920 x 540): the
+  column is black (nothing drawn: neither the sky nor anything behind), x 849..867 at the picture's row 30, 838..873 at row 200,
+  just right of the edge of the big dark moby on the left, with a 4-pixel black band at the right edge (x 1916..1919) too; **the
+  same pixels with the batch MRP** (`RAC3_RENDERER=batch`): not rac1's renderer's, but in what the widened run's EE / VU1 output
+  gives both renderers (the sky's EE packets, the clipping draws, or the frame-sized target's strips). Not fixed; the next step
+  would be the draws covering that column in the replica's trace (`RAC3_GS_DISPLAY`) at frame 13,000. (`RAC3_DEVMENU_DO`'s
+  `hide` / `filter` did not act in that headless run: the debug menu's actions need its tools.)
   The single run (`RAC3_VIEW_RUNS=1`), the tour 4:3 against 16:9 with `RAC3_RAMHASH_MASK` (settings.md "The single run"): 3,540
   frames of 19,531 differ, the first at 3079 (378 s at 4:3, 418 s at 16:9).
 - The lens flare's occlusion queries in a widened picture (`store_z_hook`): read where the widened picture has the 4:3 point; the tour
