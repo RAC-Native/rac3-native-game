@@ -1,5 +1,6 @@
 // The widened view (view_widen.h). Host code, and the hand port of RAC3's projection set-up 0x3ffac8.
 #include <render/view_widen.h>
+#include <render/view_lod.h>
 
 #include <game/common.h>
 #include <game/ovl/moby_draw.h>
@@ -921,7 +922,8 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     // Graphics page's Aspect Ratio makes the picture's shape; the byte is left as it is (the game's state), its crop undone here
     const bool game_wide = lbu(0x001439fd) != 0;
     static const bool force = std::getenv("RAC3_VIEW_FORCE") != nullptr;  // (testing: the widened view's code at 4:3 too)
-    if ((w == 1.0f && f == 1.0f && !game_wide && !force) || dispatch_overlay() != 1 || ee_journal_active() || !(lwf(P + 0xb0) > 0.0f)) {
+    const float lod = view_lod();  // (M8: Level of Detail, the picture's run only: view_lod.h; the double run at 4:3 too)
+    if ((w == 1.0f && f == 1.0f && !game_wide && !force && (lod == 1.0f || !g_double)) || dispatch_overlay() != 1 || ee_journal_active() || !(lwf(P + 0xb0) > 0.0f)) {
         if (g_debug && (w != 1.0f || f != 1.0f) && ++g_skipped % 60 == 1)
             std::fprintf(stderr, "[view] draw frame not widened (%llu): overlay %d, journal %d, tangent %g\n", static_cast<unsigned long long>(g_skipped),
                          dispatch_overlay(), ee_journal_active() ? 1 : 0, static_cast<double>(lwf(P + 0xb0)));
@@ -957,6 +959,7 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     ee_journal_begin();
     g_run = 1;
     window_open(xs, ys);
+    view_lod_patch(lod);  // (M8: the distances the passes read scaled, on the journal: put back with the rest)
     run();
     window_close();
     g_run = 0;
@@ -1045,6 +1048,8 @@ bool view_picture_scale(float& sx, float& sy) {
     sy = g_sy;
     return true;
 }
+
+int view_widen_run() { return g_run; }
 
 bool view_window_tangents(float& tx, float& ty) {
     if (!g_last) return false;

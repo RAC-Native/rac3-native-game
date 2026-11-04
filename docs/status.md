@@ -99,7 +99,8 @@ the boot ELF's loader, which unpacks the game.
     byte at every frame: each draw frame run twice, widened for the picture and in the game's own view; a single run with targeted
     fixes as a testing mode, not exact yet; the HUD kept 4:3 in the middle), texture detail; kept in
     `graphics_options.txt`, set from the in-game Graphics page (Pause > Options > Graphics, the game's own Audio / Visual screen with our rows) and the debug menu; the game's own 16:9 and Progressive Scan rows
-    no longer offered (Audio / Visual).
+    no longer offered (Audio / Visual). M8: the HUD's corner panels to the wide picture's corners (the HUD row), Level of Detail (the
+    passes' LOD distances scaled in the widened view's picture run), two of rac1's performance changes ([rendering.md](rendering.md#m8-the-huds-wide-layout-level-of-detail-the-sky-gap-performance-2026-11-04)).
     
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes

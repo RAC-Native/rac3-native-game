@@ -26,6 +26,10 @@ struct DepthMap {
 struct Viewport {
     int x = 0, y = 0, w = 0, h = 0;
     float xscale = 1.0f, xscale_3d = 1.0f;
+    // (M8, Options > Graphics > HUD) a HUD wider than 4:3: its box's width over the 4:3 frame's (1: the frame, the original). The HUD
+    // elements anchored to a side (Primitive::hud 1 / 2) are moved toward it by the frame's half width times (min(hud_widen, 1 /
+    // xscale) - 1) before the narrowing, in whole window pixels, their scissor with them: to the box's edges
+    float hud_widen = 1.0f;
     // (M7, Options > Graphics > Render Resolution) the frame-sized render targets' (the 3D's: FBW the screen's) GL pixels per GS
     // pixel, across and down; 1 (the default): one per GS pixel, as the GS
     float rt_kx = 1.0f, rt_ky = 1.0f;

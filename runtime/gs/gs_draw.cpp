@@ -1001,12 +1001,75 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             std::fprintf(stderr, "[gs-dbg] frame %d: %d vu triangles, %d wider / taller than 1500 px\n", frames, n3, huge);
         }
     }
+    // testing (RAC3_GS_PROBE=<x>,<y>[,<x2>,<y2>], RAC3_GS_PROBE_FILE=<file>): at each drawing the file written anew with the primitives
+    // covering the GS point (x, y) of the frame they are drawn into (its index, type, the VU's / an effect's / a moby's, FRAME's page, its
+    // box, colour, Z) and the marks and batches (types 7..10) in the order: at the run's end it holds the last drawing's
+    static const char* s_probe = std::getenv("RAC3_GS_PROBE");
+    if (s_probe != nullptr) {
+        static int draws = 0;
+        ++draws;
+        float pt[4] = {0, 0, -1, -1};
+        std::sscanf(s_probe, "%f,%f,%f,%f", &pt[0], &pt[1], &pt[2], &pt[3]);
+        const char* fn = std::getenv("RAC3_GS_PROBE_FILE");
+        if (FILE* pf = std::fopen(fn != nullptr ? fn : "gs_probe.txt", "w")) {
+            std::fprintf(pf, "drawing %d: %zu primitives\n", draws, prims.size());
+            for (size_t i = 0; i < prims.size(); ++i) {
+                const Primitive& p = prims[i];
+                const int fb = static_cast<int>(field(p.st.frame, 0, 9));
+                if (p.type >= 7) {
+                    std::fprintf(pf, "  #%zu type %d fbp %d fx_id %u vu %d\n", i, p.type, fb, p.fx_id, p.vu ? 1 : 0);
+                    continue;
+                }
+                if (p.v.empty()) continue;
+                float x0 = p.v[0].x, x1 = x0, y0 = p.v[0].y, y1 = y0;
+                for (const Vertex& q : p.v) x0 = std::min(x0, q.x), x1 = std::max(x1, q.x), y0 = std::min(y0, q.y), y1 = std::max(y1, q.y);
+                for (int k = 0; k < 2; ++k) {
+                    const float px = pt[2 * k], py = pt[2 * k + 1];
+                    if (px < 0 || px < x0 || px > x1 || py < y0 || py > y1) continue;
+                    std::fprintf(pf, "  pt%d #%zu hud %u/%u type %d vu %d (start %03x) moby %d fx %u fbp %d box %.1f..%.1f x %.1f..%.1f rgba %02x%02x%02x%02x z %u tex %d test %llx\n",
+                                 k, i, p.hud, p.hud_id, p.type, p.vu ? 1 : 0, p.vu_start, p.moby ? 1 : 0, p.fx, fb, x0, x1, y0, y1, static_cast<int>(p.v[0].r),
+                                 static_cast<int>(p.v[0].g), static_cast<int>(p.v[0].b), static_cast<int>(p.v[0].a), p.v[0].z,
+                                 field(p.st.prim, 4, 1) != 0 ? 1 : 0, static_cast<unsigned long long>(p.st.test));
+                    if (p.tex != nullptr && !p.tex->px.empty()) {  // (the texture as the kick read it: TEX0, size, its texels' mean)
+                        uint64_t sum[4] = {};
+                        for (uint32_t t : p.tex->px)
+                            for (int c = 0; c < 4; ++c) sum[c] += (t >> (8 * c)) & 0xff;
+                        const uint64_t n = p.tex->px.size();
+                        std::fprintf(pf, "      tex0 %016llx %dx%d mean %02llx%02llx%02llx%02llx id %llu\n", static_cast<unsigned long long>(p.st.tex0), p.tex->w, p.tex->h,
+                                     static_cast<unsigned long long>(sum[0] / n), static_cast<unsigned long long>(sum[1] / n), static_cast<unsigned long long>(sum[2] / n),
+                                     static_cast<unsigned long long>(sum[3] / n), static_cast<unsigned long long>(p.tex->id));
+                    }
+                    if (p.vu)
+                        for (const Vertex& q : p.v)
+                            std::fprintf(pf, "      v %.2f %.2f z %u q %g st %g %g rgba %02x%02x%02x%02x\n", q.x, q.y, q.z, q.q, q.s, q.t, q.r, q.g, q.b, q.a);
+                }
+            }
+            std::fclose(pf);
+        }
+    }
     const size_t prim_end = std::min(to, prims.size());
     int host_run_fbp = -1;  // the target of the run of type-8 primitives the last primitive belonged to (-1: none)
     std::vector<Primitive> fakes;  // (a batch's groups as primitives of their state)
     std::vector<uint8_t> fake_made;
+    // (M8) the frame's sections noted (src/render/hud_wide.h): its marker among the primitives
+    bool hud_marked = false;
+    for (size_t pi = from; pi < std::min(to, prims.size()) && !hud_marked; ++pi) hud_marked = prims[pi].type == 11;
+    // (testing, RAC3_GS_PROBE_SKIP=<i>,..: those primitives of every drawing not drawn - which of them makes a pixel)
+    static const std::vector<size_t> s_skip = [] {
+        std::vector<size_t> v;
+        if (const char* e = std::getenv("RAC3_GS_PROBE_SKIP"))
+            for (const char* q = e; *q != 0;) {
+                char* end = nullptr;
+                v.push_back(static_cast<size_t>(std::strtoul(q, &end, 10)));
+                q = *end == ',' ? end + 1 : end;
+                if (end == q && *q != 0) break;
+            }
+        return v;
+    }();
     for (size_t pi = from; pi < prim_end; ++pi) {
+        if (!s_skip.empty() && std::find(s_skip.begin(), s_skip.end(), pi) != s_skip.end()) continue;
         const Primitive& pr = prims[pi];
+        if (pr.type == 11) continue;  // (the sections' marker: nothing to draw)
         if ((v.twins == 1 && pr.twin == 2) || (v.twins == 2 && pr.twin == 1) || (v.twins == 4 && pr.twin != 2) || (v.twins == 5 && pr.twin != 1)) continue;  // (the dual check's other picture)
         if (pr.fx && fx_external) continue;  // (the MRP's)
         if (pr.type == 7 && static_cast<int>(field(pr.st.frame, 0, 9)) != v.screen_fbp) {  // into a render target (Gs::set_picture_area)
@@ -1262,7 +1325,11 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     y1 = std::max(y1, q.y);
                 }
                 if (!p.v.empty() && y0 <= 0.0f && y1 >= FB_H * 0.9f) p3 = true;
-                rt_2d = !p3;
+                // (M8) with the frame's sections noted (a type-11 marker, src/render/hud_wide.h) the 2D is the HUD block's primitives
+                // only (Primitive::hud 1..3): what the 3D section draws without a depth test (the EE's quads, projected in the widened
+                // view) is not narrowed - narrowed, the level-end cutscene's monitor quad, outside the 4:3 view and drawn only in the
+                // widened one, left a black column right of the wall at 16:9 and 32:9
+                rt_2d = !p3 && (!hud_marked || (p.hud >= 1 && p.hud <= 3));
             }
             const bool crop_3d = proj3d;  // (the 3D the crop leaves alone)
             if (!(v.xscale_3d != v.xscale || v.xscale < 1.0f)) proj3d = false;  // (the widescreen's 3D scale: as before the crop)
@@ -1380,6 +1447,17 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                         else if (q.x >= FB_W) q.x = FB_W * 0.5f * (1.0f + 1.0f / sx);
                     }
                 }
+            }
+            // (M8) a HUD wider than 4:3 (Viewport::hud_widen): an element anchored to the frame's left / right side moved toward the
+            // view's edges, in whole window pixels (the 2D on the screen or in the frame-sized target, narrowed: not the 3D, not a
+            // primitive over the frame's whole width or height)
+            float hud_dx = 0.0f;
+            if (v.hud_widen > 1.0001f && (p.hud == 1 || p.hud == 2) && (!to_rt || rt_2d) && !proj3d && !p.vu && !full_span && sx < 1.0f &&
+                !verts.empty()) {
+                const float shift = FB_W * 0.5f * (std::min(v.hud_widen, 1.0f / sx) - 1.0f);
+                const float kx = sx * static_cast<float>(v.w) / FB_W;
+                hud_dx = std::round(shift * kx) / kx * (p.hud == 1 ? -1.0f : 1.0f);
+                for (V& q : verts) q.x += hud_dx;
             }
             // the textures (a stale one is uploaded now: the waiting batch is drawn first)
             Key k;
@@ -1503,6 +1581,15 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     const int b0 = static_cast<int>(std::lround(static_cast<float>(y0) * r.ky)), b1 = static_cast<int>(std::lround(static_cast<float>(y1 + 1) * r.ky));
                     k.sc[0] = a0; k.sc[1] = b0; k.sc[2] = a1 - a0; k.sc[3] = b1 - b0;
                 }
+            } else if (hud_dx != 0.0f) {  // (a HUD side element moved: its scissor with it, inside the view)
+                auto wxu = [&](float x) { return static_cast<float>(v.x) + ((x / FB_W * 2.0f - 1.0f) * sx + 1.0f) * 0.5f * static_cast<float>(v.w); };
+                const float sy = static_cast<float>(v.h) / FB_H;
+                const int sx0 = std::clamp(static_cast<int>(wxu(static_cast<float>(x0) + hud_dx)), v.x, v.x + v.w);
+                const int sx1 = std::clamp(static_cast<int>(wxu(static_cast<float>(x1 + 1) + hud_dx)), v.x, v.x + v.w);
+                k.sc[0] = sx0;
+                k.sc[1] = static_cast<int>(static_cast<float>(v.y) + static_cast<float>(v.h) - static_cast<float>(y1 + 1) * sy);
+                k.sc[2] = std::max(0, sx1 - sx0);
+                k.sc[3] = static_cast<int>(static_cast<float>(y1 - y0 + 1) * sy);
             } else {
                 // the frame's edges cut what is beyond them (a 4:3 frame narrower than the window)
                 auto wx = [&](float x) { return static_cast<float>(v.x) + ((std::clamp(x, 0.0f, FB_W) / FB_W * 2.0f - 1.0f) * sx + 1.0f) * 0.5f * static_cast<float>(v.w); };

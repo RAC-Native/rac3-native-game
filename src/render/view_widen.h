@@ -46,6 +46,9 @@ void view_widen_install();
 // orig: (none) the host's frame counter (the oracle's notes); the oracle's summary at exit (RAC3_VIEW_ORACLE)
 void view_widen_frame(uint64_t frame);
 void view_widen_report();
+// orig: (none) the draw frame's run going on (the game's thread): 0 none or the single run, 1 the widened (the picture's), 2 the game's
+// own (its drawing not shown: src/render/hud_wide.h notes nothing there)
+int view_widen_run();
 // orig: (none) the x / y tangents the last draw frame was drawn with (false: its own, the window not opened): render_view_snapshot
 bool view_window_tangents(float& tx, float& ty);
 // orig: (none) the last draw frame's picture's scale over the game's own view (false: not widened): its x and y tangents over the

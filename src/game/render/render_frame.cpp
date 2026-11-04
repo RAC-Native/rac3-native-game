@@ -21,12 +21,22 @@
 #include <game/ovl/options_page.h>
 #include <game/render/packet.h>
 #include <game/render/render_frame.h>
+#include <game/render/render_frame_window.h>
 
 #include <cstdlib>
 
 namespace rac3 {
 
+void (*g_hud_part_observer)(int part, bool after) = nullptr;
+
 namespace {
+// (host) a HUD block's call between the observer's notes (render_frame_window.h)
+template <class F>
+void hud_part(int part, F&& f) {
+    if (g_hud_part_observer != nullptr) g_hud_part_observer(part, false);
+    f();
+    if (g_hud_part_observer != nullptr) g_hud_part_observer(part, true);
+}
 constexpr uint32_t kPassBits = 0x001df9c4;  // the passes' mask (the modes' draws store it: 0x100ff)
 uint32_t passes() { return lw(kPassBits); }
 }  // namespace
@@ -40,6 +50,8 @@ void render_frame(OrigRegs& r) {
     frame.save(0x10, ra_in);
     const uint32_t camera = r.w(R_A0);
     r.move(R_S1, R_A0);  // (s1: the camera, for the callees that keep it)
+    if (g_hud_part_observer != nullptr) g_hud_part_observer(0, false);  // (host: the draw frame's start)
+    if (g_hud_part_observer != nullptr) g_hud_part_observer(10, false);  // (host: the frame's 3D section, up to the HUD block)
 
     const uint32_t lv = lw(0x001e0e70);
     if (lv == 0 || lh(lv + 4) != 0 || (lbu(kPassBits) & 1) == 0) packet_ref_1d07b0(0);
@@ -136,6 +148,7 @@ void render_frame(OrigRegs& r) {
         texture_block_end();
     }
     packet_ref_1d0070();
+    if (g_hud_part_observer != nullptr) g_hud_part_observer(10, true);
     texture_block_begin(0);
     packet_ref_1d9df0();
     if ((passes() & 0x180) != 0 && mode_pending_is_hyp(3) == 0) {  // the HUD and the screen overlays
@@ -146,17 +159,17 @@ void render_frame(OrigRegs& r) {
         if ((passes() & 0x80) != 0) {
             sub_004c78d8(0);
             r.set(R_A0, 0);
-            r.hook(0x00433370, 0x004014bc, 0x0300fff0u);  // the GUI's draw
+            hud_part(1, [&] { r.hook(0x00433370, 0x004014bc, 0x0300fff0u); });  // the GUI's draw
             r.set(R_S0, lw(0x001dfdb8));     // (kept across rac1's hud_draw)
-            hud_draw();
+            hud_part(2, [] { hud_draw(); });
             sw(0x001dfdb8, r.w(R_S0));
-            sub_00475248();
-            sub_004752b8(lw(0x001d52f0));
-            sub_00475280();
-            help_draw();
+            hud_part(3, [] { sub_00475248(); });
+            hud_part(4, [] { sub_004752b8(lw(0x001d52f0)); });
+            hud_part(5, [] { sub_00475280(); });
+            hud_part(6, [] { help_draw(); });
         }
     }
-    if (lw(0x001d6694) == 2) sub_00402d50();  // (rac1: the cutscene's subtitles)
+    if (lw(0x001d6694) == 2) hud_part(7, [] { sub_00402d50(); });  // (rac1: the cutscene's subtitles)
     texture_block_end();
     if ((passes() & 0x40) != 0) {  // the tints, the fades, the flash
         packet_ad(0x42, 0x8000000044ull);

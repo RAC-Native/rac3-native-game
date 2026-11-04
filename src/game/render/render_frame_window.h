@@ -12,6 +12,12 @@ namespace rac3 {
 // (+0x31, which the mobys' updates read) is kept as the 4:3 view decides it (moby_draw.cpp)
 extern const uint32_t* (*g_view_own_cull)();
 
+// (M8, a HUD wider than 4:3: src/render/hud_wide.h) the draw frame's HUD block (render_frame.cpp), around each of its calls: `part`
+// 1 the GUI's draw 0x433370, 2 the HUD slots 0x41d750, 3 0x475248, 4 the GUI screens 0x4752b8, 5 0x475280, 6 the help messages
+// 0x418f00, 7 the cutscene's subtitles 0x402d50 (mode 2); before (`after` false) and after it; 0 (before) the draw frame's start,
+// 10 its 3D section (from its start to the HUD block). Nothing of the game's state is read or changed by it. nullptr: none.
+extern void (*g_hud_part_observer)(int part, bool after);
+
 }  // namespace rac3
 
 #endif

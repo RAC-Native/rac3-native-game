@@ -181,6 +181,8 @@ set(RAC3_HOST_SOURCES
     src/render/mrp_moby_renderer.cpp
     src/render/render_view.cpp
     src/render/view_widen.cpp
+    src/render/hud_wide.cpp
+    src/render/view_lod.cpp
     src/enhance/graphics.cpp  # (M7: the Graphics settings, rac1's preferences; docs/settings.md)
     src/enhance/graphics_page.cpp  # (M7: the in-game Graphics page, src/game/ovl/gui_pages.h)
     src/host/audio_out.cpp

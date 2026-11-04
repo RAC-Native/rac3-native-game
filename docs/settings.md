@@ -23,9 +23,9 @@ section, which writes the preferences as the page does).
 | Render Resolution (`render_scale`) | Original (the GS's: 512 x 448), x0.50 to x2.00 of the window's | Original | done: the 3D's targets (below) |
 | Aspect Ratio (`aspect`) | 4:3 Original, 16:9, Fill Screen (the window's shape, 4:3 to 32:9) | 4:3 Original | done: the game's state the same as at 4:3 but the sun flare's occlusion (below) |
 | Fit to Screen (`fit`) | Black Bars, Stretch | Black Bars | done |
-| HUD (`hud`) | 4:3 Original, 16:9, 21:9, 32:9, Fit Screen | 4:3 Original | the 4:3 HUD only (below) |
+| HUD (`hud`) | 4:3 Original, 16:9, 21:9, 32:9, Fit Screen | 4:3 Original | done (M8): the ammo and bolts panels to the HUD's box's corners in a widened view (below) |
 | Field of View (`fov`) | x0.75 to x1.50 of the original's, both angles | x1.00 | as Aspect Ratio (the widened view's) |
-| Level of Detail (`lod`) | Original, Low, Medium, High, Maximum | Original | Original only (below) |
+| Level of Detail (`lod`) | Original, Low, Medium, High, Maximum | Original | done (M8): the passes' LOD distances x2 / x4 / x8 / x16 in the picture's run (below) |
 | Texture Detail (`texture_detail`) | Full (the GPU's mip choice over every level), Original (PS2: the GS's level from Q) | Original | done in rac1's renderer (`RAC3_RENDERER=mrp1`); the batch MRP always Original |
 
 - **The widened view** (Aspect Ratio, Field of View; `src/render/view_widen.h`): built on rac2-native-game's widescreen (its
@@ -104,16 +104,40 @@ section, which writes the preferences as the page does).
   at frame 2997) and the update reads them; exact would need those passes' own-view state too (a chain of passes run twice). So
   the double run stays the default; the single run costs about 10 % (the tour 378 s at 4:3, 412 s at 16:9) against the double run's
   about 100 %.
-- **HUD**: rac1 and rac2 move the HUD's side elements toward the picture's edges from notes of the HUD's packets taken where the
-  game draws each element (rac1: its 13 slots, rac2: its slots and widgets). RAC3's HUD is a widget tree in the GUI object
-  `*(0x1d67c8)` (`docs/reversing/main_loop.md`: `BackAmmo`, `BoltText`, `QSelBack` ..., drawn by 0x433370); its elements' anchors
-  are not found yet, so the HUD stays on the 4:3 frame in the middle (RAC3 draws it into the frame-sized target with the 3D, before
-  the strips copy that target over the view's whole width: the 2D drawn there is narrowed there, rendering.md "The HUD in the
-  frame-sized target"; before M7 part 3 it was stretched with the 3D) (the row's other values are kept in the file, not applied;
-  the debug menu shows the row disabled).
-- **Level of Detail**: rac1's slider runs the passes a second time on a journal of EE memory with their distances scaled (shadow
-  runs) and the world's per-instance decisions in C++ copies (`mrp_lod`, `mrp_world_static`); not ported yet (the row stays
-  Original, shown disabled).
+- **HUD** (M8, `src/render/hud_wide.h`; rac2's "HUD in a wide picture" and rac1's `render_view_hud_note`, adapted): in a widened view
+  the 2D stays on the 4:3 frame in the middle; with the row wider than 4:3 the HUD's panels anchored to a corner are moved to the
+  corners of the HUD's box (its width the row's aspect, never wider than the view; Fit Screen the view's): the ammo panel (the weapon's
+  icon, its ammo, its level and the bar below) to the left, the bolts (the counter, the bolts just picked up) to the right; the health
+  in the middle, the quick select ring, the subtitles, the help messages and the menus stay. RAC3's HUD is not rac1's 13 slots (they
+  are there, 0x2e6110, and unused on level 1's routes) nor the GUI object's HUD widgets (`BackAmmo` .. at `*(0x1d67c8)` + 0x21548,
+  not drawn): its panels are GUI screens (the screen records 0x221480 bolts, 0x221d18 ammo, 0x221804 health on level 1) drawn by
+  the GUI screens' list 0x4752b8 through their draw 0x519d48, called by address. Found with `RAC3_HUD_LOG=1` (testing): each call
+  of the draw frame's HUD block and each call by address inside it, with the bytes it appended to the frame's packet, and the GS
+  replica's box of those bytes' primitives. A screen's side comes from its elements' places (+0x10 / +0x14, fractions of the 4:3
+  frame; not its 3D models, placed by their models): all in the top band (y < 0.3) and the left part (x < 0.4) the left corner's,
+  the right part (x > 0.6) the right's. The bytes each screen's draw appends to the frame's packet (the cursor 0x1e10e8 before and
+  after) are noted in the widened draw frame's run (the picture's), and when the packet is sent the VIF1 stream's pieces whose tag is
+  in them are handed to the GS replica with their side (`Gs::set_stream_hud`, `Primitive::hud`); the drawing moves those primitives
+  by the frame's half width times the HUD's widening less one before narrowing them (`Viewport::hud_widen`), in whole window pixels,
+  in the frame-sized target or on the screen. In any widened view the draw frame's 3D section and its HUD block are noted the same
+  way, so that the frame-sized target's 2D is the HUD block's alone (rendering.md "The sky gap"). Nothing of the game's state is
+  written: the reference run's RAM the same at every frame (below). Not offered on other levels yet (level 1's addresses); the bottom
+  corners hold nothing on level 1's routes.
+- **Level of Detail** (M8, `src/render/view_lod.h`): rac1's slider runs the world passes and the moby pass a second time (shadow runs
+  on a journal of EE memory, their chain to a host region) with the distances they read scaled. RAC3's widened view already runs each
+  draw frame twice, the picture's run on a journal: the distances are scaled in memory at that run's start (and put back with the rest
+  after it), so the frame shown is drawn with the nearer models further away and the game's own run decides as the original. Low,
+  Medium, High, Maximum scale them x2, x4, x8, x16 (the bands keep their order); with a level other than Original the double run is
+  made at 4:3 too (its cost, the draw frame's EE work twice). Scaled (level 1's addresses, RC1's in rac1's `mrp_lod.cpp`, the same
+  passes): tfrag's LOD bands' distances 0x1e0f20.. (the bands and the morph's terms made again by 0x4ad818), the ties' classes'
+  (0x23c580, *(0x1e0f50)) three LOD distances +0x10..+0x18, the shrubs' far variants' switch (instance byte +0x17; at Maximum the
+  far variants off), the mobys' far model's distance +0x62. **The draw distances are not scaled** (the ties' instance byte +0x1c
+  and the pass's maximum 0x1e0f94, the shrubs' instance +0x10 and 0x1e0e58, the mobys' +0x32 and 0x1e00d0; `RAC3_LOD_DRAW=<x>`,
+  testing, scales them too): the frame's packet has room for about the game's own count of instances and mobys (1.5 MB a buffer,
+  0x51e000 / 0x69e000, the moby pass's limit 64 KB before the skinning's ring); with them x8 / x16 the world passes filled it and the
+  moby pass, which comes after them, dropped the mobys at its list's end, the hero among them (rac1 gave its shadow runs a host region
+  for their chain; here the picture's run writes the game's buffer). `RAC3_LOD_PARTS=<bits>` (testing: 1 tfrag, 2 tie, 4 shrub, 8
+  mobys) the parts scaled.
 - Headless runs keep every setting at its default: the preferences file is neither read nor written (`RAC3_GRAPHICS="key value,.."`,
   a testing variable, sets rows for a test run; `RAC3_DEVMENU_DO=<frame>:gfx:<key>=<value>` from the debug menu's actions).
 
@@ -162,8 +186,8 @@ it is.
 **The Graphics page (done, 2026-11-04).** Pause > Options lists Save, Load, Controls / Camera, Audio / Visual, **Graphics**, **Controls**, Quit
 Game (5 rows shown, the list scrolling); Graphics opens the Audio / Visual page's own screen (its frame, title, picture, rows' list,
 cursor, Toggle / Back) with our rows: Display, Window Size, V-Sync, Frame Rate Cap, Render Resolution, Aspect Ratio, Fit to Screen,
-Field of View, Texture Detail (8 shown, the list scrolling to the ninth; HUD and Level of Detail are not offered until they do
-something). Left / Right step a row to its ends, Cross steps it round; the game's toggle sound; each step is `graphics_set` (the
+HUD, Field of View, Level of Detail, Texture Detail (8 shown, the list scrolling; HUD and Level of Detail since M8, 2026-11-04: a
+headless pad script at 4:3 stepped HUD to 32:9 and Level of Detail to Low and scrolled to Texture Detail). Left / Right step a row to its ends, Cross steps it round; the game's toggle sound; each step is `graphics_set` (the
 window, the widened view, the 3D's resolution change at once, as from the debug menu; written to the preferences with a window,
 not in a headless run). Triangle goes back to Options with Graphics selected, Start / Select close the menu, as on the game's pages.
 The picture above the rows is the Audio / Visual page's 16:9 one; the title GRAPHICS.

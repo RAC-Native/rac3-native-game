@@ -75,6 +75,7 @@
 #include <game/ovl/gui_pages.h>
 #include <game/ovl/options_page.h>
 #include <render/view_widen.h>
+#include <render/hud_wide.h>
 #include <runtime/kernel/ee_read_watch.h>
 #include <mrp/moby_draw_mrp.h>
 #include <mrp/moby_mrp.h>
@@ -590,6 +591,7 @@ int main(int /*argc*/, char** /*argv*/) {
     const bool world_renderer = mrpw::mrp_world_install();
     mrp::frame_hooks_install(world_renderer);  // (the draw frame's hook points observed, after the skinning's: the world renderer's notes; RAC3_FRAME_HOOKS / _CHECK testing)
     mrpw::view_widen_install();  // (M7: the widened view's two draw frames, the outermost hook of 0x4010d0: src/render/view_widen.h)
+    mrpw::hud_wide_install();  // (M8: a HUD wider than 4:3, its side elements noted where the game draws them: src/render/hud_wide.h)
     host::host_pad_init(window, headless);  // the keyboard and gamepads as port 0's DualShock 2 (src/game/lib/libpad.h)
 
 #ifdef RAC3_DEVTOOLS

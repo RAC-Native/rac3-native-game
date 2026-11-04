@@ -755,18 +755,15 @@ void graphics_rows() {
     combo("Fit to Screen", fit, kFit, 2);
     g.stretch = fit != 0;
     static const char* const kHuds[] = {"4:3 Original", "16:9", "21:9", "32:9", "Fit Screen"};
-    ImGui::BeginDisabled();  // (not yet: the HUD's side elements in RAC3's GUI are not found yet - docs/settings.md)
-    combo("HUD (not yet)", g.hud, kHuds, 5);
-    ImGui::EndDisabled();
+    combo("HUD", g.hud, kHuds, 5);  // (M8: the ammo and bolts panels toward the view's edges, src/render/hud_wide.h)
     list("Field of View", g.fov, enhance::kFovs, 13, "x%d %%");
     {
         int i = 0;
         for (int k = 0; k < 5; ++k)
             if (enhance::kLods[k] == g.lod) i = k;
         static const char* const kLodNames[] = {"Original", "Low", "Medium", "High", "Maximum"};
-        ImGui::BeginDisabled();  // (not yet: rac1's shadow runs of the passes - docs/settings.md)
-        if (ImGui::Combo("Level of Detail (not yet)", &i, kLodNames, 5)) g.lod = enhance::kLods[i];
-        ImGui::EndDisabled();
+        // (M8: the picture's run with the passes' distances scaled, src/render/view_lod.h)
+        if (ImGui::Combo("Level of Detail", &i, kLodNames, 5)) g.lod = enhance::kLods[i];
     }
     int tex = g.texture_full ? 0 : 1;
     static const char* const kTex[] = {"Full", "Original (PS2)"};

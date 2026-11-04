@@ -22,6 +22,9 @@ void gs_display_init(bool async_sink = false);
 // (the world renderer, src/render/mrp_world_scene.h; the game's thread, before the VIF1 stream they belong to is sent) the next
 // VIF1 stream's spans the replica runs dry (gs_emu.h Gs::set_stream_dry), in the sink's order
 void gs_display_vif1_dry(const std::vector<gs::Gs::DrySpan>& spans);
+// (M8, a HUD wider than 4:3: src/render/hud_wide.h; the game's thread, before the VIF1 stream they belong to is sent) the next VIF1
+// stream's HUD elements' spans (gs_emu.h Gs::set_stream_hud), in the sink's order
+void gs_display_vif1_hud(const std::vector<gs::Gs::HudSpan>& spans);
 // The sink's thread done with what was sent (the reports at the end read its state); gs_display_stop ends it.
 void gs_display_sync();
 void gs_display_stop();

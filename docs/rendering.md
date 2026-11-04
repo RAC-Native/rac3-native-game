@@ -376,7 +376,8 @@ walk 4.5..4.7 ms a frame, the mobys' beside it). Headless, unpaced: at 60 Hz bot
   frames; `RAC3_VIEW_ORACLE_SHOW=<lo>-<hi>,..` both runs' words there), the access map and the read / write watches
   (`runtime/kernel/ee_read_watch.h`: the slow read / write path of `ee_memory.cpp` below the watched ranges' start, the host's
   call stack per site; offsets resolved with `nm` or `addr2line` on the binary), `RAC3_RAMHASH_MASK`.
-- **The HUD in the frame-sized target** (`runtime/gs/gs_draw.cpp`, M7 part 3): RAC3 draws its HUD into the frame-sized target with
+- **The HUD in the frame-sized target** (`runtime/gs/gs_draw.cpp`, M7 part 3; M8: with the frame's sections noted, the 2D there is the
+  HUD block's primitives only, below "The sky gap"): RAC3 draws its HUD into the frame-sized target with
   the 3D, then copies the target to the screen in strips over the view's whole width: in a widened view the HUD was stretched with
   the 3D (at 32:9 to the picture's left). The 2D drawn into that target (FBW the display's; not a VU kick, not Z-tested inside the
   view's depth, not a copy of the target, not a piece of an effect over the frame's height: the haze and the clears are drawn in
@@ -386,6 +387,12 @@ walk 4.5..4.7 ms a frame, the mobys' beside it). Headless, unpaced: at 60 Hz bot
   (`RenderTarget::kx / ky`; a target's GS size kept as `lw / lh`, its drawing's `uFb`, its sampling's texel units, its scissors scaled,
   its depth read back for the lens flare and its colour for the pause menu's stored picture in GS pixels, the nearest). Before M7 the
   3D was drawn at 512 x 512 whatever the window (found here: the world renderer's marks into that target, `RAC3_MRPW_TARGETDBG=1`).
+- **The HUD's side elements** (M8, `src/render/hud_wide.h`, settings.md "HUD"): with the HUD row wider than 4:3 in a widened view,
+  the primitives a corner panel's GUI screen drew (`Primitive::hud` 1 / 2, from the frame packet's bytes noted where the screen's
+  draw ran, handed to the replica with the VIF1 stream's pieces: `Gs::set_stream_hud`) are moved by `FB_W / 2 x (min(hud_widen, 1 /
+  xscale) - 1)` frame pixels, rounded to whole window pixels, before the 2D's narrowing (in the frame-sized target, `rt_2d`, or on the
+  screen, the scissor moved with them); not the projected 3D, not a primitive over the frame's whole width or height. Defaults:
+  nothing noted, nothing moved.
 - **Texture Detail Full** (rac1's renderer): the GPU's level of detail from the texture coordinates' derivatives over the levels
   the texture has (`textureQueryLod`, clamped to its `uMipN`); Original the GS's level from Q, as before.
 - **The window** (`src/host/main.cpp`): Display, Window Size, V-Sync and the Frame Rate Cap applied at the start and when they
@@ -422,14 +429,95 @@ walk 4.5..4.7 ms a frame, the mobys' beside it). Headless, unpaced: at 60 Hz bot
   the sky left of the middle at 16:9 and 32:9. Narrowed down (2026-11-04, headless tour to 13,000 at 32:9, 1920 x 540): the
   column is black (nothing drawn: neither the sky nor anything behind), x 849..867 at the picture's row 30, 838..873 at row 200,
   just right of the edge of the big dark moby on the left, with a 4-pixel black band at the right edge (x 1916..1919) too; **the
-  same pixels with the batch MRP** (`RAC3_RENDERER=batch`): not rac1's renderer's, but in what the widened run's EE / VU1 output
-  gives both renderers (the sky's EE packets, the clipping draws, or the frame-sized target's strips). Not fixed; the next step
+  same pixels with the batch MRP** (`RAC3_RENDERER=batch`): not rac1's renderer's (M8 traced it further: the EE / VU1 output there is
+  the same as at 4:3, below "The sky gap"). Not fixed; the next step
   would be the draws covering that column in the replica's trace (`RAC3_GS_DISPLAY`) at frame 13,000. (`RAC3_DEVMENU_DO`'s
   `hide` / `filter` did not act in that headless run: the debug menu's actions need its tools.)
   The single run (`RAC3_VIEW_RUNS=1`), the tour 4:3 against 16:9 with `RAC3_RAMHASH_MASK` (settings.md "The single run"): 3,540
   frames of 19,531 differ, the first at 3079 (378 s at 4:3, 418 s at 16:9).
 - The lens flare's occlusion queries in a widened picture (`store_z_hook`): read where the widened picture has the 4:3 point; the tour
   at 16:9 differed from 4:3 at 552 frames without that, 4 with it.
+
+## M8: the HUD's wide layout, Level of Detail, the sky gap, performance (2026-11-04)
+
+[settings.md](settings.md#graphics) has the rows (HUD, Level of Detail); here what they do to the drawing and how they were proved.
+Every run headless, one at a time, capped (`systemd-run --scope -p MemoryMax=8G`); the machine shared with other projects' builds
+and runs throughout (load 4 to 7), so no timing below is a measurement of an idle machine.
+
+- **The HUD's corner panels** (`src/render/hud_wide.h`): found with `RAC3_HUD_LOG=1` on the tour (the HUD block's calls and the
+  calls by address inside them, with the bytes each appended and the replica's box of their primitives): the GUI's draw 0x433370
+  draws the quick select ring (its 8 sliders 0x4c9208, sprites 0x4c9528: x 34..214, y 110..312), the slots 0x41d750 nothing on level
+  1's routes, the GUI screens' list 0x4752b8 four screens through 0x519d48: 0x221480 the bolts (x 390..500, y 14..59), 0x221d18 the
+  ammo (x 12..169, y 14..123), 0x221804 the health (x 179..332), 0x22222c (nothing drawn there). The bolts' and the ammo's screens are
+  moved to the HUD box's corners, the rest stays (the ring included, as rac2 keeps its quick select).
+- **Level of Detail** (`src/render/view_lod.h`): the picture's run with the passes' LOD distances scaled (settings.md); the draw
+  distances not scaled, the packet's room (with them scaled x8 at 4:3 and x16 at 32:9 the moby pass dropped the hero and the enemies
+  at its list's end: the world passes before it had filled the 1.5 MB buffer). The packet's use at the reference run's 4000, 32:9,
+  Maximum: 0.94 MB widened against the game's own 0.62 MB (the double run's debug line, `RAC3_VIEW_DEBUG=1`).
+
+### The proofs (M8)
+
+- The defaults: the reference run's picture at 4000 (4:3) 0 pixels from before M8 (e56b6f5's binary), RAM the same at every frame
+  (`RAC3_RAMHASH`). In a widened view with the HUD 4:3 Original: before the sky gap's fix the pictures at the tour's 5000 and 9000 were
+  0 pixels from before M8; the fix changes the EE effects' places there (below, "The sky gap").
+- The HUD at 32:9 / HUD 32:9 and 16:9 / Fit Screen: the reference run to 4000, every frame's hash the same as 4:3 (3,994 frames); the
+  tour to 20,000 at 32:9 / HUD 32:9, every frame the same as 4:3 but the four flare frames 10,425..10,428 (M7's exception), the 4:3
+  tour the same as M7's (19,983 frames). Pictures (scratch, not versioned): the ammo panel at the left edge, the bolts and the bolts
+  just picked up at the right edge, the health in the middle (tour 3000..3650 and 9000).
+- Level of Detail: the reference run to 4000 at 4:3 / High and 32:9 / Maximum, every frame's hash the same as Original's (3,994
+  frames each); the tour to 13,100 at 4:3 / Maximum, every frame the same as Original's (13,087 frames). Pictures at 4000: the cliffs'
+  edges and the distant ties at their nearer models (201,349 pixels differ at 4:3 / Maximum, 168,889 at 32:9), the mobys all there.
+  The scene check at Maximum (`RAC3_MRPW_SCENE_CHECK=1`, the reference run to 4000): 2,735,023 world draw starts (2,669,362 from the
+  assets, 65,661 on their program; at Original 2,115,817), 0 differ; the mobys 0 of 663,175 (at Original 471,479).
+- The performance changes below: in every run above (the defaults' pictures and hashes the same as before M8).
+
+### Performance (M8)
+
+rac1's performance work (its docs/performance.md) that applies to what RAC3 ported: the VU1 port lookup's cache was there already
+(`vu1.cpp` `code_is`: a range's content seen before is a memcmp), the GS replica's page tables and an indexed texture's CLUT decoded
+once per entry too. Ported:
+
+- **The EE journal's pages appended as they are** (rac1's PERF_COPIES; `runtime/kernel/ee_memory.cpp` `journal_touch`;
+  `RAC3_PERF_COPIES=0` as before): a page saved by the journal is appended to its store, not zero-filled first and copied over. The
+  widened view's picture run (and Level of Detail's) journals every draw frame (about 370..480 pages a frame at the reference run's
+  4000, `RAC3_VIEW_DEBUG`).
+- **The XGKICK's packet read in place** (rac1's PERF_XGKICK; `runtime/vu/vu1.cpp`; `RAC3_PERF_XGKICK=0` as before): the packet is
+  handed to the GS from VU1's data memory when it does not wrap past its end, not copied into a vector allocated for each kick.
+
+Both leave the pictures and the game's state as they were (the defaults' runs above). **Not measured**: the machine was never quiet
+during this work (other projects' compilers and runs, load 5 to 16), so no timing is given; rac1 measured them below its noise
+(< 0.1 ms) on its own machine. Not ported: the world's alpha test held opaque (rac1's renderer marks the draws whose texels' and
+vertex colours' alpha cannot fail the test; RAC3's port of the renderer has no such marks yet) and the tie / shrub packets' memo
+(the walker's runs reused for the next instance).
+
+### The sky gap at the level-end cutscene (fixed)
+
+At the tour's 13,000 (the level-end cutscene, mode 2) at 16:9 and 32:9 a column right of the big dark wall moby on the left was pure
+black (32:9, 1920 x 540: x 849..867), with both renderers. Traced with `RAC3_GS_PROBE` (testing: the primitives covering a point of the
+last drawing, their vertices, textures and notes; `RAC3_GS_PROBE_SKIP` leaves primitives out) and `RAC3_HUD_LOG=2` (every frame's
+elements): the EE's and VU1's output there is the same as at 4:3 (the sky's EE triangles, the wall's side face from its clipping
+draws, start 0x00a: the same vertices but for x, the same ST, Q, Z, colours and texture content) - M7's guess, "the widened run's
+output", did not hold. The column was the host's doing: the frame-sized target's 2D test (M7 part 3: not a VU kick, not Z-tested inside
+the view's depth, not over the frame's height) also took for 2D what the frame's 3D section draws by the EE without a depth test, and
+narrowed it; among it a quad the effects' quad drawer 0x405a58 draws in the 3D section (a dark box with a face at the frame's top left:
+*hypothesis*, a monitor outside the 4:3 view, drawn only in the widened one; at 4:3 nothing there). Narrowed toward the middle, its
+right edge came out 5 target pixels past the wall's: the black column. The fix (`gs_draw.cpp`, `src/render/hud_wide.h`): in a widened
+view the draw frame's sections are noted as the HUD's elements are - its 3D section (from its start to the HUD block, render_frame's
+part 10) and the HUD block (the GUI's draw, the slots, the GUI screens, the help messages, the cutscene's subtitles 0x402d50) - and
+with the frame noted (a type-11 marker among its primitives, `Gs::set_stream_hud`) the frame-sized target's 2D is the HUD block's
+primitives only; a frame not noted (another level's code, `RAC3_HAND_PORTS=0`) keeps M7's test. The 4-pixel black band at the
+picture's right edge (x 1916..1919) is now 2 pixels (1918..1919): not traced further. The same test had narrowed other EE effects of
+the 3D section in widened views (M7's pictures): at the tour's 9000 at 32:9 the glow inside the glass case was drawn out of it, left of
+the case, and the green beam's piece toward the middle; now at their places in the widened view (8,483 and 33,803 pixels changed at the
+tour's 5000 and 9000). At 4:3 nothing changes (the target's 2D is narrowed only in a widened view).
+
+### Found, not fixed: the pause menu black in a view already widened
+
+Pausing (START) while the view is already widened (16:9 or 32:9 from the start) gives a fully black picture in the headless
+screenshots for as long as the menu is open (`scratch/m8/pause_test.sh`: the reference run's pads, START at 3000; the same with the
+build before M8, e56b6f5); at 4:3 the menu shows, and M7's page test, which widened the view from the Graphics page with the menu
+already open, showed it too. **Not verified in a window** (every run here headless): whether a player sees it so. Not traced: the
+pause menu draws over the frame stored when it opened (the GS's local -> host transfer of the frame-sized target, `gs_store.h`).
 
 ## Switches
 

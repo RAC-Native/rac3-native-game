@@ -2,6 +2,8 @@
 
 #include <enhance/graphics.h>
 #include <render/view_widen.h>
+#include <render/hud_wide.h>
+#include <render/view_lod.h>
 
 #include <bit>
 #include <cmath>
@@ -252,6 +254,7 @@ struct AsyncSink {
 AsyncSink* g_async = nullptr;
 constexpr uint64_t kTakeMark = ~0ull;  // (a header's channel: a frame taken, its DisplayFrame's address in the other word)
 constexpr uint64_t kDryMark = ~1ull;   // (a header's channel: the next VIF1 stream's dry spans follow, the other word their count)
+constexpr uint64_t kHudMark = ~2ull;   // (a header's channel: the next VIF1 stream's HUD spans follow, the other word their count)
 std::mutex g_take_m;                    // (DisplayFrame::ready)
 std::condition_variable g_take_cv;
 void take_rest(DisplayFrame& f);
@@ -289,6 +292,13 @@ void sink_loop() {
                     at += 16 + ((static_cast<size_t>(head[1]) * sizeof(gs::Gs::DrySpan) + 15) & ~size_t{15});
                     continue;
                 }
+                if (head[0] == kHudMark) {  // (the HUD elements' spans of the next VIF1 stream: gs_display_vif1_hud)
+                    std::vector<gs::Gs::HudSpan> spans(static_cast<size_t>(head[1]));
+                    if (!spans.empty()) std::memcpy(spans.data(), work.data() + at + 16, spans.size() * sizeof(gs::Gs::HudSpan));
+                    gs::gs_global().set_stream_hud(std::move(spans));
+                    at += 16 + ((static_cast<size_t>(head[1]) * sizeof(gs::Gs::HudSpan) + 15) & ~size_t{15});
+                    continue;
+                }
                 sink_run(static_cast<int>(head[0]), work.data() + at + 16, static_cast<size_t>(head[1]));
                 at += 16 + ((static_cast<size_t>(head[1]) + 15) & ~size_t{15});
             }
@@ -320,6 +330,28 @@ void sink(int channel, const uint8_t* bytes, size_t n) {
 }
 
 }  // namespace
+
+// orig: (none) (M8, the HUD's side elements, on the game's thread) the next VIF1 stream's HUD spans, in the sink's order
+void gs_display_vif1_hud(const std::vector<gs::Gs::HudSpan>& spans) {
+    static_assert(sizeof(gs::Gs::HudSpan) == 16);
+    if (g_async == nullptr) {
+        gs::gs_global().set_stream_hud(spans);
+        return;
+    }
+    AsyncSink& a = *g_async;
+    bool wake = false;
+    {
+        const std::lock_guard<std::mutex> lk(a.m);
+        const size_t at = a.fill.size();
+        wake = at == 0;
+        const size_t body = (spans.size() * sizeof(gs::Gs::HudSpan) + 15) & ~size_t{15};
+        a.fill.resize(at + 16 + body);
+        const uint64_t head[2] = {kHudMark, static_cast<uint64_t>(spans.size())};
+        std::memcpy(a.fill.data() + at, head, 16);
+        if (!spans.empty()) std::memcpy(a.fill.data() + at + 16, spans.data(), spans.size() * sizeof(gs::Gs::HudSpan));
+    }
+    if (wake) a.cv.notify_all();
+}
 
 // orig: (none) (the world renderer, on the game's thread) the next VIF1 stream's dry spans, in the sink's order
 void gs_display_vif1_dry(const std::vector<gs::Gs::DrySpan>& spans) {
@@ -590,6 +622,14 @@ gs::Viewport frame_viewport(const Display& d, int win_w, int win_h) {
         else vh = vw * 3 / 4;
     }
     mrpw::view_widen_set(widen > 1.0001f ? widen : 1.0f, static_cast<float>(g.fov) / 100.0f);
+    // (M8, Options > Graphics > HUD) a HUD wider than 4:3 in a widened view: its side elements toward the view's edges, to the HUD's box
+    // (its width the row's aspect, never wider than the view)
+    if (widen > 1.0001f && g.hud > 0 && g.hud < 5) {
+        const float box = std::min(std::max(enhance::kHudAspects[g.hud], 4.0f / 3.0f), aspect) * 0.75f;
+        vp.hud_widen = box > 1.0001f ? box : 1.0f;
+    }
+    mrpw::hud_wide_set(vp.hud_widen > 1.0001f, widen > 1.0001f);
+    mrpw::view_lod_set(mrpw::view_lod_scale(g.lod));  // (M8: Level of Detail, the picture's run: src/render/view_lod.h)
     vp.x = (win_w - vw) / 2;
     vp.y = (win_h - vh) / 2;
     vp.w = vw;

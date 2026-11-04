@@ -10,9 +10,11 @@
 namespace rac3::enhance {
 
 namespace {
-enum Row : int { kDisplay, kWindow, kVsync, kFpsCap, kScale, kAspect, kFit, kFov, kTexture, kRows };
-constexpr const char* kNames[kRows] = {"Display", "Window Size", "V-Sync", "Frame Rate Cap", "Render Resolution",
-                                       "Aspect Ratio", "Fit to Screen", "Field of View", "Texture Detail"};
+enum Row : int { kDisplay, kWindow, kVsync, kFpsCap, kScale, kAspect, kFit, kHud, kFov, kLod, kTexture, kRows };
+constexpr const char* kNames[kRows] = {"Display", "Window Size", "V-Sync", "Frame Rate Cap", "Render Resolution", "Aspect Ratio",
+                                       "Fit to Screen", "HUD", "Field of View", "Level of Detail", "Texture Detail"};
+constexpr const char* kLodNames[] = {"Original", "Low", "Medium", "High", "Maximum"};
+constexpr const char* kHudNames[] = {"4:3 Original", "16:9", "21:9", "32:9", "Fit Screen"};
 
 template <size_t N>
 int index_of(const int (&list)[N], int v) {
@@ -38,7 +40,9 @@ int count(int i) {
     case kFpsCap: return static_cast<int>(std::size(kCaps));
     case kScale: return static_cast<int>(std::size(kScales));
     case kAspect: return 3;
+    case kHud: return static_cast<int>(std::size(kHudNames));
     case kFov: return static_cast<int>(std::size(kFovs));
+    case kLod: return static_cast<int>(std::size(kLods));
     default: return 2;
     }
 }
@@ -51,7 +55,9 @@ int current(const Graphics& g, int i) {
     case kScale: return index_of(kScales, g.render_scale);
     case kAspect: return g.aspect;
     case kFit: return g.stretch ? 1 : 0;
+    case kHud: return g.hud >= 0 && g.hud < 5 ? g.hud : 0;
     case kFov: return index_of(kFovs, g.fov);
+    case kLod: return index_of(kLods, g.lod);
     case kTexture: return g.texture_full ? 1 : 0;
     default: return 0;
     }
@@ -65,7 +71,9 @@ void set(Graphics& g, int i, int v) {
     case kScale: g.render_scale = kScales[v]; break;
     case kAspect: g.aspect = v; break;
     case kFit: g.stretch = v != 0; break;
+    case kHud: g.hud = v; break;
     case kFov: g.fov = kFovs[v]; break;
+    case kLod: g.lod = kLods[v]; break;
     case kTexture: g.texture_full = v != 0; break;
     default: break;
     }
@@ -106,7 +114,9 @@ void graphics_page_row(int i, std::string& name, std::string& value) {
     case kScale: value = g.render_scale == 0 ? "Original" : scale_text(g.render_scale); break;
     case kAspect: value = g.aspect == kAspect169 ? "16:9" : g.aspect == kAspectFill ? "Fill Screen" : "4:3 Original"; break;
     case kFit: value = g.stretch ? "Stretch" : "Black Bars"; break;
+    case kHud: value = kHudNames[g.hud >= 0 && g.hud < 5 ? g.hud : 0]; break;
     case kFov: value = scale_text(g.fov); break;
+    case kLod: value = kLodNames[index_of(kLods, g.lod)]; break;
     case kTexture: value = g.texture_full ? "Full" : "Original"; break;
     default: break;
     }

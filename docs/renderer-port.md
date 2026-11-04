@@ -292,10 +292,15 @@ pixels, batch and mrp1, reference 3000 / 3500 / 4000). Timings: rendering.md "Th
   access maps and read / write watches it was found with; the Options page's empty bars documented (the menu's frame, not the page's).
 - part 4 (2026-11-04): the in-game Graphics and Controls pages (Pause > Options > Graphics / Controls: the Audio / Visual page's screen with our rows,
   seven hook points over the game's GUI code, settings.md "The Graphics page"); the reference run's RAM the same with it.
-- not yet: the HUD's wide
-  layout (RAC3's GUI widgets' anchors); Level of Detail (rac1's shadow runs); the in-game Advanced page and the main menu's Options; the pictures' settings in
-  the saves; rac1's performance work (rac1's docs/performance.md: of what is ported, the world's alpha test held opaque, the walker's
-  VU1 program lookup cache - the walker has one - and the packets' memo apply; none ported yet).
+- M8 (2026-11-04, rendering.md "M8"): the HUD's wide layout (the ammo and bolts panels, GUI screens, to the HUD box's corners:
+  `src/render/hud_wide.h`); Level of Detail (the passes' LOD distances scaled in the widened view's picture run: `src/render/view_lod.h`);
+  the level-end cutscene's sky gap (the frame-sized target's 2D now the HUD block's primitives, the draw frame's sections noted);
+  rac1's performance work that applies: the EE journal's pages appended as they are (rac1's PERF_COPIES; the picture's run journals
+  every draw frame) and the XGKICK's packet read in place (PERF_XGKICK); the VU1 port lookup cache was there already (`code_is`), the
+  GS replica's page tables and CLUT decoding too.
+- not yet: the in-game Advanced page and the main menu's Options; the pictures' settings in the saves; of rac1's performance work, the
+  world's alpha test held opaque (rac1's renderer's opaque runs: the texels' and the vertex colours' alpha, not in RAC3's port of the
+  renderer) and the tie / shrub packets' memo (the walker's runs reused).
 
 Risks: each change to `hooks.txt` or a glued header rebuilds the 43 MB level unit (batch them); the low pairs of the map
 on central functions; RAC3's rewritten parts (ties, drop shadows, the GUI HUD); the depth the lens flare and the pause

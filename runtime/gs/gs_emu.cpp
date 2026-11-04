@@ -786,6 +786,9 @@ void Gs::vertex_kick(const Vertex& vin, bool draw) {
         p.fx = fx_now_;
         p.fx_id = fx_id_;
         p.twin = twin_kicks_ ? 2 : 0;
+        p.hud = hud_now_;
+        p.hud_id = hud_id_;
+        if (hud_id_ != 0) hud_log(p);
         prims_.push_back(std::move(p));
     }
     switch (type) {
@@ -793,6 +796,30 @@ void Gs::vertex_kick(const Vertex& vin, bool draw) {
     case 4: queue_.erase(queue_.begin()); break;
     case 5: queue_.erase(queue_.begin() + 1); break;
     default: queue_.clear(); break;
+    }
+}
+
+// orig: (none) (testing, RAC3_HUD_LOG=1: src/render/hud_wide.h) the box of each HUD element's primitives, as its primitives come
+void Gs::hud_log(const Primitive& p) {
+    static const bool on = std::getenv("RAC3_HUD_LOG") != nullptr && std::atoi(std::getenv("RAC3_HUD_LOG")) != 0;
+    if (!on || p.v.empty()) return;
+    static uint32_t id = 0, n = 0;
+    static float x0, x1, y0, y1;
+    static int fbp = 0;
+    if (p.hud_id != id) {
+        if (id != 0) std::fprintf(stderr, "[hud-gs] #%u: %u prims, x %.1f..%.1f y %.1f..%.1f, fbp %d\n", id, n, x0, x1, y0, y1, fbp);
+        id = p.hud_id;
+        n = 0;
+        x0 = y0 = 1e9f;
+        x1 = y1 = -1e9f;
+        fbp = static_cast<int>(bits(p.st.frame, 0, 9));
+    }
+    ++n;
+    for (const Vertex& q : p.v) {
+        x0 = std::min(x0, q.x);
+        x1 = std::max(x1, q.x);
+        y0 = std::min(y0, q.y);
+        y1 = std::max(y1, q.y);
     }
 }
 
@@ -1067,11 +1094,13 @@ void Gs::dry_picture(WorldMark& m, uint64_t tex0) {
 }
 
 void Gs::vif1_stream(const uint8_t* p, uint32_t bytes) {
-    struct ClearDry {  // (the dry spans last for one call)
+    struct ClearDry {  // (the dry spans last for one call; the HUD's spans too)
         Gs& g;
         ~ClearDry() {
             g.dry_spans_.clear();
             g.dry_at_ = 0;
+            g.hud_spans_.clear();
+            g.hud_at_ = 0;
         }
     } clear_dry{*this};
     if (vif1_pending_.empty()) {  // (the usual case: a whole transfer, nothing pending)
@@ -1167,8 +1196,19 @@ uint32_t Gs::vif_stream(const uint8_t* p, uint32_t n, bool, uint32_t from) {
             if (i + q * 16 > n) return at;  // (its data not all here yet)
             // (host, a `gif` dry span's: its primitives the host's, set_stream_dry)
             if (in_gif_span() && dry_mark_) gif_dry_ = dry_mark_.get();
+            // (host, a HUD element's packet: its primitives marked with its side, set_stream_hud)
+            if (!hud_spans_.empty() && vif1_at_ >= 0) {
+                const uint32_t o = static_cast<uint32_t>(vif1_at_);
+                while (hud_at_ < hud_spans_.size() && hud_spans_[hud_at_].end <= o) ++hud_at_;
+                if (hud_at_ < hud_spans_.size() && hud_spans_[hud_at_].first <= o) {
+                    hud_now_ = hud_spans_[hud_at_].side;
+                    hud_id_ = hud_spans_[hud_at_].id;
+                }
+            }
             gif(p + i, q);
             gif_dry_ = nullptr;
+            hud_now_ = 0;
+            hud_id_ = 0;
             i += q * 16;
         } else {  // the VU1 side (cycle, masks, UNPACK, MPG, double buffer, program starts)
             vu1::Vu1& vu = vu1::vu1_global();

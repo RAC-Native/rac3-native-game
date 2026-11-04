@@ -100,6 +100,7 @@ struct Primitive {
     // (host) 8: the host's 3D drawn here (a skip range's host_3d in fx_id), no vertices;
     // (host) 9: an MRP batch (`batch`, HostBatch above), no vertices
     // (host) 10: the world renderer's place (`batch` a WorldMark: the GS's registers then; fx_id its mark), no vertices
+    // (host) 11: the frame's sections noted (Gs::set_stream_hud), no vertices, nothing drawn
     int type = 0;
     DrawState st;
     std::vector<Vertex> v;  // 2 (line, sprite) or 3 (triangle)
@@ -125,12 +126,16 @@ struct Primitive {
     // (host, testing: the MRP's dual check) 1: a batch whose kicks were made too, 2: one of those kicks' primitives
     // (gs_draw.h Viewport::twins: the picture drawn with the one or the other)
     uint8_t twin = 0;
+    // (host, M8: src/render/hud_wide.h, Gs::set_stream_hud) the element it was drawn by: the HUD block's 1 left side (a HUD wider than
+    // 4:3), 2 right side, 3 middle; 5 the frame's 3D section; 0 none; `hud_id` the element's note (testing: RAC3_HUD_LOG)
+    uint8_t hud = 0;
+    uint32_t hud_id = 0;
 };
 
 class Gs {
 public:
     Gs();
-    void reset_frame() { prims_.clear(); tag_left_ = 0; fx_mark_ = SIZE_MAX; moby_mark_ = SIZE_MAX; fx_external_ = false; scr_prim_ = -1; }
+    void reset_frame() { prims_.clear(); tag_left_ = 0; fx_mark_ = SIZE_MAX; moby_mark_ = SIZE_MAX; fx_external_ = false; scr_prim_ = -1; hud_marked_ = false; }
     // Host: the frame the game draws into (block `bp`, `bw` x 64 pixels wide, `h` rows, CT32; bw 0: none). The GS
     // replica draws no pixels into its memory (the host draws its primitives), so an IMAGE transfer into the frame - the game
     // putting a stored picture back as the frame, the Vendor's screens (0x2a0fc8) - is kept as a primitive of type 7 in the
@@ -168,6 +173,26 @@ public:
     };
     void set_stream_dry(std::vector<DrySpan> spans) { dry_spans_ = std::move(spans); }
     uint64_t dry_bytes() const { return dry_bytes_; }
+    // (host, M8: a HUD wider than 4:3, src/render/hud_wide.h) the next vif1_stream call's spans [first, end) of its bytes that a HUD
+    // element's draw appended to the frame's packet: the primitives of their DIRECT packets get the element's side (Primitive::hud,
+    // `side` 1 left, 2 right, 3 the HUD's middle) and note (`id`); in the order of the bytes, not overlapping. Not dry: everything is
+    // taken as usual. Cleared by that call.
+    struct HudSpan {
+        uint32_t first = 0, end = 0;
+        uint32_t id = 0;
+        uint8_t side = 0;
+    };
+    // The first such call of a frame with spans puts a type-11 primitive (no vertices) into the frame's primitives: the frame's
+    // sections were noted (gs_draw.cpp: the frame-sized target's 2D is then the HUD block's primitives only).
+    void set_stream_hud(std::vector<HudSpan> spans) {
+        if (!spans.empty() && !hud_marked_) {
+            Primitive pm;
+            pm.type = 11;
+            prims_.push_back(std::move(pm));
+            hud_marked_ = true;
+        }
+        hud_spans_ = std::move(spans);
+    }
     // (testing, the world renderer's report) the `gif` spans' kicks not made, and the times a TEX0 recorded in a mark came again with
     // another picture (the renderer takes a TEX0's last picture of the frame)
     uint64_t dry_gif_kicks() const { return dry_gif_kicks_; }
@@ -397,6 +422,12 @@ private:
     bool fx_external_ = false;
     uint8_t fx_now_ = 0;
     uint32_t fx_id_ = 0;
+    void hud_log(const Primitive& p);
+    std::vector<HudSpan> hud_spans_;  // (set_stream_hud: the next vif1_stream call's)
+    bool hud_marked_ = false;         // (this frame's type-11 marker made)
+    size_t hud_at_ = 0;
+    uint8_t hud_now_ = 0;             // (the DIRECT packet being taken: its HUD element's side and note)
+    uint32_t hud_id_ = 0;
     size_t fx_mark_ = SIZE_MAX;
     size_t moby_mark_ = SIZE_MAX;
     const FxRange* fx_tag(uint32_t addr, uint8_t sub) const;
