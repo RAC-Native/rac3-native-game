@@ -389,7 +389,7 @@ void testing_ram_hook(uint64_t frame) {
                     std::vector<char> map((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
                     for (size_t l = 0; l < map.size(); ++l) {
                         const uint8_t c = static_cast<uint8_t>(map[l]);
-                        if ((c & 1) == 0 || (c & 2) != 0) continue;
+                        if ((c & 2) != 0) continue;  // (read outside the draw frame: kept)
                         const uint32_t a = static_cast<uint32_t>(l * 16);
                         if (!mask.empty() && mask.back().second == a) mask.back().second = a + 16;
                         else mask.emplace_back(a, a + 16);

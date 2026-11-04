@@ -1241,6 +1241,29 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             }
             // (M7, the widened view) a copy of a frame-sized target (the 3D drawn there, copied to the screen in strips): the 3D's
             if (!to_rt && from_rt && src_rt->second.lw == v.screen_fbw * 64 && (v.xscale_3d != v.xscale || v.xscale < 1.0f)) proj3d = true;
+            // (M7, the widened view) the frame-sized target (FBW the display's: the 3D's, copied to the screen in strips over the view's
+            // whole width) also takes the frame's 2D drawn into it before the copy (the HUD): that 2D narrowed there to the 4:3 frame
+            // in the middle, as on the screen, the projected 3D left as it is
+            const bool rt_frame = to_rt && v.screen_fbw > 0 && rw == v.screen_fbw * 64 && v.xscale < 1.0f && v.xscale_3d != v.xscale;
+            bool rt_2d = false;
+            if (rt_frame) {
+                bool p3 = p.vu;
+                if (!p3 && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
+                    for (const Vertex& q : p.v) {
+                        const double d = depth->a + depth->b * static_cast<double>(q.z);
+                        if (q.z != 0 && d > 0.0 && d < 1.0) p3 = true;
+                    }
+                if (from_rt && src_rt->second.lw == v.screen_fbw * 64) p3 = true;  // (the frame-sized target sampled: the 3D's)
+                // (a piece of an effect over the frame's whole height - a haze, a fade, a clear in 32-pixel strips from line 0 to the
+                // picture's last, 415 of 448 on level 1 - goes with the 3D over the view)
+                float y0 = 1e9f, y1 = -1e9f;
+                for (const Vertex& q : p.v) {
+                    y0 = std::min(y0, q.y);
+                    y1 = std::max(y1, q.y);
+                }
+                if (!p.v.empty() && y0 <= 0.0f && y1 >= FB_H * 0.9f) p3 = true;
+                rt_2d = !p3;
+            }
             const bool crop_3d = proj3d;  // (the 3D the crop leaves alone)
             if (!(v.xscale_3d != v.xscale || v.xscale < 1.0f)) proj3d = false;  // (the widescreen's 3D scale: as before the crop)
             if (p.sub != 0) {  // (a substituted range, see Primitive::sub: the substitute's projected 3D, the real range's 2D)
@@ -1250,7 +1273,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     for (const Vertex& q : p.v) sub3d = sub3d || (q.z != 0 && q.z < 0xff0000u);
                 if ((p.sub == 1) != sub3d) continue;
             }
-            const float sx = to_rt ? 1.0f : proj3d ? v.xscale_3d : v.xscale;
+            const float sx = rt_2d ? v.xscale : to_rt ? 1.0f : proj3d ? v.xscale_3d : v.xscale;
             verts.clear();
             if (p.type == 6) {
                 const V a = mk(p.v[0]), b = mk(p.v[1]);
@@ -1337,7 +1360,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             // the 2D over the frame's whole width or height (a fade, a darkening in strips): its
             // vertices at the frame's edges moved to the window's
             bool to_left = false, to_right = false, full_span = false, edge_fill = false;
-            if (!to_rt && (sx < 1.0f || crop_on) && !verts.empty()) {  // (a batch: not looked for)
+            if ((!to_rt || rt_2d) && (sx < 1.0f || crop_on) && !verts.empty()) {  // (a batch: not looked for)
                 float x0 = verts[0].x, x1 = x0, y0 = verts[0].y, y1 = y0;
                 for (const V& q : verts) {
                     x0 = std::min(x0, q.x);
