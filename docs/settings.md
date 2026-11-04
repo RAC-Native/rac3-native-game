@@ -75,10 +75,41 @@ the preferences as rac1's page does).
   may the share (the tour: four frames, 0x1e1a88 and the flare's sprites in the packet, the game's course the same afterwards).
   Exact would need the 4:3 picture's depth, which is not drawn. Without the mapping the flare read the wrong place of the widened
   picture (552 frames of the tour differed, and the flare was drawn dimmed or hidden wrongly).
+
+  **The single run (M7 part 3, testing: `RAC3_VIEW_RUNS=1`; not the default).** rac2's way: the draw frame run once, widened, and
+  each output of the drawing the game's update reads kept as the game's own view leaves it. Found with the double run as an oracle
+  (`RAC3_VIEW_ORACLE=1`: per frame, what the single run leaves that the game's own run does not, by 16-byte line), access maps
+  (`RAC3_ACCESS_MAP`: per line of RAM, written in the draw frame, read or written outside it; the tour's level-1 part and the
+  reference run, at 4:3) and byte-exact read / write watches (`RAC3_READ_WATCH`, `RAC3_WRITE_WATCH`, `RAC3_WATCH_EXACT`: who
+  reads a byte outside the draw frame, with the host's call stack). What the drawing leaves that the update reads, and the fix:
+  - the projection block and the view's matrices: made again from the game's own at the frame's end (M7 part 1's);
+  - the moby draw loop's drawn flag +0x31 (read by the mobys' updates): the side test redone with the game's own constants on
+    both its paths, the plain one and the deferred drop-shadow mobys' (L_43fd80, missed by part 1: 0x1d65d31 and others);
+  - the particle systems' drawn bit (+1 & 0x20 of the records of 0x40 bytes at *(0x1eaa24): set by the particle pass 0x45e810 at
+    0x45ef20, read by their updates 0x4b5368, 0x46cbe8, 0x4a9f80, 0x46de20, rac2's "particles spawned only when drawn"): the pass
+    run first in the game's own view, quietly on a journal (`own_view_run`: the projection's bytes the game's, render_view_setup
+    0x3fe8f8 run again, its transfers silent), then widened; at the frame's end the bit as the game's own run left it;
+  - the tie instances' +0x14 / +0x15 / +0x1f (records of 0x20 bytes, *(0x1e0f54)..*(0x1e0f58); written by the tie pass's 0x4b2aa0,
+    read by 0x319aa8): the tie pass run in the game's own view first too, the instance array kept in two histories (the game's in
+    memory, the picture's apart for the next widened run), the packet's transfers walked with the picture's bytes (`tie_send`; the
+    packet reads the instances, and with the game's values VU1 ran garbage).
+
+  Everything else the single run leaves otherwise is never read outside the draw frame (the access maps; byte-exact for the
+  globals 0x1e0090..0x1e009b, 0x1e00e0..0x1e00e7, 0x1e0f68..0x1e0f6f, 0x1e1668..0x1e166b, the drop-shadow records 0x21f0e0..0x21f12f
+  and the tie instances' +0x16) or is the packets' (0x51e000..0x89e000, the packet's cursor 0x1e10e8 and statistics 0x1e10f0..,
+  read by the packet code only). Proof so far (the tour to 20,000, 4:3 against 16:9, `RAC3_RAMHASH_MASK` leaving those out): the
+  first frame differing is 3079 (the drop-shadow records, since shown unread), 3,540 frames of 19,531 differ (before: from frame
+  2537, every frame). **Not exact**: the tie pass's run in the game's own view reads what the earlier passes of the same frame left
+  in the widened view (scratchpad and draw state), so some instances' +0x14 / +0x1f still differ from the 4:3 run's (about 50 bytes
+  at frame 2997) and the update reads them; exact would need those passes' own-view state too (a chain of passes run twice). So
+  the double run stays the default; the single run costs about 10 % (the tour 378 s at 4:3, 412 s at 16:9) against the double run's
+  about 100 %.
 - **HUD**: rac1 and rac2 move the HUD's side elements toward the picture's edges from notes of the HUD's packets taken where the
   game draws each element (rac1: its 13 slots, rac2: its slots and widgets). RAC3's HUD is a widget tree in the GUI object
   `*(0x1d67c8)` (`docs/reversing/main_loop.md`: `BackAmmo`, `BoltText`, `QSelBack` ..., drawn by 0x433370); its elements' anchors
-  are not found yet, so the HUD stays on the 4:3 frame in the middle (the row's other values are kept in the file, not applied;
+  are not found yet, so the HUD stays on the 4:3 frame in the middle (RAC3 draws it into the frame-sized target with the 3D, before
+  the strips copy that target over the view's whole width: the 2D drawn there is narrowed there, rendering.md "The HUD in the
+  frame-sized target"; before M7 part 3 it was stretched with the 3D) (the row's other values are kept in the file, not applied;
   the debug menu shows the row disabled).
 - **Level of Detail**: rac1's slider runs the passes a second time on a journal of EE memory with their distances scaled (shadow
   runs) and the world's per-instance decisions in C++ copies (`mrp_lod`, `mrp_world_static`); not ported yet (the row stays
@@ -112,11 +143,21 @@ port (`src/game/ovl/options_page.{h,cpp}`, `options_page_start`, installed with 
 moves the table's Text and Voice rows (entries 6, 7) up over 16:9 and Progressive Scan (4, 5) and writes the count 6 instead of 8,
 before the page's list widget is made; the rest of the page (its values 0x48d1a8, the cursor, the rows' actions by the table) follows
 the count and the table. The page shows Sound, Subtitles, Music Volume, Effects Volume, Helpdesk Text, Helpdesk Voice, two empty
-bars below (the frame keeps its 8 bars, as rac2's page keeps an empty one); the cursor stops at Helpdesk Voice, whose toggle is
+bars below (the frame keeps its 8 bars, as rac2's page keeps an empty one: see below); the cursor stops at Helpdesk Voice, whose toggle is
 0x143954's. The bytes 0x1439fd and 0x1d5520 stay as the game has them (a save may hold 16:9 on: the widened view undoes its crop).
 On with the enhancements (a window); off in headless runs, where the port does the original's work: checked against 0x48ce58
 (`RAC3_PORT_CHECK=options_page_start`, the page opened twice: 2 calls, 0 differ, 4,037 bytes). Testing: `RAC3_OPTIONS_TRIM=1 / 0`.
 The level's table is level data: other levels' pages need their own addresses (only level 1's code is generated).
+
+**The two empty bars (not changed, 2026-11-04).** The frame and its bars are the menu's, not the page's: the page's callback
+0x48c378 draws the frame from the menu's geometry 0x1d8dac..0x1d8dc4 (the rows' left 0.445, row height 0.0532, top 0.115,
+bottom 0.885, the picture's 0.53, ...), the same for every Options page, and the page's start 0x48ce58 only gives the rows' list
+(0x494ee0) its rows, their count and their place. The list's own words do not change the frame: tried on the page
+(`RAC3_OPTIONS_DESC`, testing: the description's words written before 0x494ee0 reads them), the visible rows (+0x10) 8 with 6
+rows, the list's height (+0x38) x0.75 and the visible rows 4 each showed the same frame and bars (scratch, not versioned). So a
+6-row page in the game draws the 8-row frame with the space below its rows empty; making the frame fit would mean drawing the
+menu's frame otherwise (its geometry is shared by the pages and their callbacks), not reachable from the page's start: left as
+it is.
 
 **The next pages (not started).** Graphics, Controls and Advanced as rows of that table pointing to pages of ours made as the game
 makes its Options pages (a GUI page from the same widgets: the page's start's calls above, its title, its rows' label / value

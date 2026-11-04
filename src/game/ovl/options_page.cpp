@@ -5,6 +5,7 @@
 #include <game/common.h>
 
 #include <bit>
+#include <cstdlib>
 
 namespace rac3 {
 
@@ -86,6 +87,17 @@ void options_page_start(OrigRegs& r) {
     swf(sp + 0x34, f5);
     for (uint32_t o = 0x3c; o <= 0x50; o += 4) sw(sp + o, 0);
     r.f0 = f0;
+    if (const char* e = std::getenv("RAC3_OPTIONS_DESC"))  // (testing: words of the list's description, <offset>=<hex>,..)
+        for (const char* p = e; *p != '\0';) {
+            char* q = nullptr;
+            const uint32_t off = static_cast<uint32_t>(std::strtoul(p, &q, 16));
+            if (q == p || *q != '=') break;
+            p = q + 1;
+            const uint32_t v = static_cast<uint32_t>(std::strtoul(p, &q, 16));
+            sw(sp + off, v);
+            p = *q == ',' ? q + 1 : q;
+            if (q == p && *p != '\0') break;
+        }
     r.tr(0x00494dd0, 0x0048cf28, 0x0000000au);
     r.set(R_A1, sp);
     r.move(R_A0, R_V0);

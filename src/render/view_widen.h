@@ -20,6 +20,16 @@
 // reads only its own. The game's occlusion queries read the widened picture's depth where it has the 4:3 point
 // (view_picture_scale; settings.md: the sun flare's share, the one value the picture gives the game).
 //
+// The single run (RAC3_VIEW_RUNS=1, testing; M7 part 3, after rac2-native-game's targeted fixes): the draw frame runs once, in the
+// widened projection (window_open), and the outputs of its drawing the game's update reads are kept as the game's own view leaves
+// them: the projection and the view's matrices made again from the game's own at its end (window_close); the moby draw loop's drawn
+// flag +0x31 by the side test redone with the game's own constants (moby_draw.cpp, both its paths); the tie pass's and the particle
+// pass's outputs by running each pass first in the game's own view, quietly, on a journal (own_view_run): the tie instances' fields
+// (two histories, the picture's sent with the packet: tie_send) and the particle systems' drawn bit. Not exact yet (settings.md):
+// the tie pass in the game's own view reads what the earlier passes left in the widened one, so some instances' +0x14 / +0x1f
+// differ; the double run stays the default. RAC3_VIEW_ORACLE=1 (testing): the double run, its first run the single run's, and what
+// the single run leaves that the game's own does not, by 16-byte line (RAC3_VIEW_ORACLE_SHOW=<lo>-<hi>,.. the words).
+//
 // With the defaults (4:3, field of view x1.00) the hook only calls the draw frame: nothing else runs.
 #ifndef RAC3_RENDER_VIEW_WIDEN_H
 #define RAC3_RENDER_VIEW_WIDEN_H
@@ -33,6 +43,9 @@ namespace rac3::mrpw {
 void view_widen_set(float widen, float fov);
 // orig: (none) the hook at the draw frame 0x4010d0, outside every other there (the host, after the frame hooks' install)
 void view_widen_install();
+// orig: (none) the host's frame counter (the oracle's notes); the oracle's summary at exit (RAC3_VIEW_ORACLE)
+void view_widen_frame(uint64_t frame);
+void view_widen_report();
 // orig: (none) the x / y tangents the last draw frame was drawn with (false: its own, the window not opened): render_view_snapshot
 bool view_window_tangents(float& tx, float& ty);
 // orig: (none) the last draw frame's picture's scale over the game's own view (false: not widened): its x and y tangents over the

@@ -285,6 +285,11 @@ pixels, batch and mrp1, reference 3000 / 3500 / 4000). Timings: rendering.md "Th
   widened run built them: EE memory the same as at 4:3 at every frame, settings.md); Texture Detail Full (rac1's renderer).
   Defaults: the pictures 0 pixels from before, both renderers. The game's own 16:9 and Progressive Scan rows off the Audio / Visual
   page (its start 0x48ce58 hand-ported at a new hook point, settings.md "The in-game pages").
+- part 3 (2026-11-04): the HUD kept on the 4:3 frame in a widened view (it is drawn into the frame-sized target with the 3D; the 2D
+  drawn there narrowed, rendering.md); the single run with rac2's targeted fixes as a testing mode (`RAC3_VIEW_RUNS=1`: the moby
+  drawn flag on both paths, the particle pass's drawn bit and the tie pass's instance fields kept as the game's own view leaves them
+  by running those passes in it first; not exact yet, settings.md "The single run"), the double run kept as the default; the oracle,
+  access maps and read / write watches it was found with; the Options page's empty bars documented (the menu's frame, not the page's).
 - not yet: the HUD's wide
   layout (RAC3's GUI widgets' anchors); Level of Detail (rac1's shadow runs); the in-game Graphics, Controls and Advanced pages
   (settings.md "The in-game pages": what is read of RAC3's GUI pages so far); the pictures' settings in

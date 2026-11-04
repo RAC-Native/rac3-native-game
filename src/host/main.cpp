@@ -43,7 +43,14 @@
 //   RAC3_GRAPHICS="key value,.."  the Graphics settings for a test run (graphics_options.txt's keys: aspect 2, fov 120, render_scale 50,
 //                     texture_detail 0 ...; src/enhance/graphics.h); RAC3_VIEW_PROJ_CHECK=1 the projection set-up's hand port checked
 //                     against 0x3ffac8 at each draw frame (src/render/view_widen.h); RAC3_VIEW_DEBUG=1 the widened view's two runs and
-//                     the packet's parts every 60 draw frames; RAC3_VIEW_FORCE=1 the two runs at 4:3 too
+//                     the packet's parts every 60 draw frames; RAC3_VIEW_FORCE=1 the two runs at 4:3 too; RAC3_VIEW_RUNS=1 the single
+//                     run (the targeted fixes), RAC3_VIEW_ORACLE=1 (_EVERY=<n>, _SHOW=<lo>-<hi>,..) the double run reporting what the single
+//                     run leaves otherwise, RAC3_VIEW_TIE_RERUN=0 the tie / particle passes once, RAC3_VIEW_TIE_TRACE=1 (view_widen.h)
+//   RAC3_READ_WATCH=<lo>-<hi>,.. / RAC3_WRITE_WATCH=..  the reads / writes of those EE ranges noted with the host's call stack, by phase
+//                     (the update, the draw frame), at exit; RAC3_WATCH_EXACT=1 by address, not line; RAC3_ACCESS_MAP=<file> (with
+//                     RAC3_ACCESS_MAP_TO=<frame>) per 16-byte line of RAM: written in the draw frame, read / written outside it
+//                     (runtime/kernel/ee_read_watch.h); RAC3_RAMHASH_MASK=<lo>-<hi>,..,packets,map:<file> ranges left out of RAC3_RAMHASH
+//   RAC3_OPTIONS_DESC=<off>=<hex>,..  the Options page's list description's words (testing, src/game/ovl/options_page.cpp)
 //   RAC3_FRAME_PROF=1  each 120 frames' mean update (of which the DMA sink), display and (pipelined) wall time per frame; each
 //                     update longer than a 60 Hz frame on a line of its own (pipelined)
 // The player's: RAC3_NO_AUDIO=1 no sound device (src/host/audio_out.h); RAC3_VSYNC=0 no vsync (the game still paced to 60 Hz by a
@@ -65,6 +72,7 @@
 #include <game/render/render_frame_port.h>
 #include <game/ovl/options_page.h>
 #include <render/view_widen.h>
+#include <runtime/kernel/ee_read_watch.h>
 #include <mrp/moby_draw_mrp.h>
 #include <mrp/moby_mrp.h>
 #include <mrp/moby_skin_mrp.h>
@@ -102,6 +110,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <set>
 #include <string>
 #include <thread>
@@ -369,7 +378,60 @@ void testing_ram_hook(uint64_t frame) {
         std::printf("[host] RAM dump at frame %llu: %s\n", static_cast<unsigned long long>(frame), file.c_str());
     }
     if (!hash) return;
+    // (RAC3_RAMHASH_MASK=<lo>-<hi>,..: those ranges left out too, and with "packets" the two frame packet buffers 0x1e10e0 / 0x1e10e4,
+    // 0x180000 bytes each: testing, the widened view's drawing's own data, src/render/view_widen.h)
+    static std::vector<std::pair<uint32_t, uint32_t>> mask;
+    static bool mask_packets = false, mask_read = false;
+    if (!mask_read) {
+        mask_read = true;
+        if (const char* e = std::getenv("RAC3_RAMHASH_MASK")) {
+            for (const char* p = e; *p != '\0';) {
+                if (std::strncmp(p, "packets", 7) == 0) {
+                    mask_packets = true;
+                    p += 7;
+                } else if (std::strncmp(p, "map:", 4) == 0) {  // (an access map, RAC3_ACCESS_MAP: the lines never read outside the draw frame)
+                    const char* q = p + 4;
+                    while (*q != '\0' && *q != ',') ++q;
+                    std::ifstream in(std::string(p + 4, q), std::ios::binary);
+                    std::vector<char> map((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                    for (size_t l = 0; l < map.size(); ++l) {
+                        const uint8_t c = static_cast<uint8_t>(map[l]);
+                        if ((c & 2) != 0) continue;  // (read outside the draw frame: kept)
+                        const uint32_t a = static_cast<uint32_t>(l * 16);
+                        if (!mask.empty() && mask.back().second == a) mask.back().second = a + 16;
+                        else mask.emplace_back(a, a + 16);
+                    }
+                    p = q;
+                } else {
+                    char* q = nullptr;
+                    const uint32_t lo = static_cast<uint32_t>(std::strtoul(p, &q, 16));
+                    if (q == p || *q != '-') break;
+                    p = q + 1;
+                    const uint32_t hi = static_cast<uint32_t>(std::strtoul(p, &q, 16));
+                    if (q == p) break;
+                    mask.emplace_back(lo & ~7u, (hi + 7) & ~7u);
+                    p = q;
+                }
+                if (*p == ',') ++p;
+            }
+            std::printf("[ramhash] masked: %zu ranges%s\n", mask.size(), mask_packets ? " and the packet buffers" : "");
+        }
+    }
     const u8* ram = ee_get_ram_base();
+    std::vector<std::pair<uint32_t, uint32_t>> m = mask;
+    if (mask_packets)
+        for (int i = 0; i < 2; ++i) {
+            uint32_t b;
+            std::memcpy(&b, ram + 0x1e10e0 + 4 * i, 4);
+            if (b != 0 && b < 0x02000000u) m.emplace_back(b & ~7u, std::min<uint32_t>(b + 0x180000u, 0x02000000u));
+        }
+    std::vector<u8> masked;
+    if (!m.empty()) {
+        masked.assign(ram, ram + 32 * 1024 * 1024);
+        for (const auto& [lo, hi] : m)
+            if (lo < hi && hi <= masked.size()) std::memset(masked.data() + lo, 0, hi - lo);
+        ram = masked.data();
+    }
     uint64_t all = 0xcbf29ce484222325ull, mb[32];
     for (uint32_t m = 0; m < 32; ++m) {
         uint64_t h = 0x9e3779b97f4a7c15ull ^ m;
@@ -566,6 +628,7 @@ int main(int /*argc*/, char** /*argv*/) {
             const prof::Job pj(prof::kWorkerGame);
             mrp::prof_frame(j.frame);
             mrp::frame_hooks_frame(j.frame);
+            mrpw::view_widen_frame(j.frame);
             host::port_check_frame(j.frame);
 #ifdef RAC3_DEVTOOLS
             static const uint64_t sample_from = std::getenv("RAC3_SAMPLE_FROM") ? std::strtoull(std::getenv("RAC3_SAMPLE_FROM"), nullptr, 10) : 0;
@@ -752,6 +815,7 @@ int main(int /*argc*/, char** /*argv*/) {
         prof::end(ev_zone);
         mrp::prof_frame(frame);
         mrp::frame_hooks_frame(frame);
+        mrpw::view_widen_frame(frame);
         host::port_check_frame(frame);
 #ifdef RAC3_DEVTOOLS
         static const uint64_t sample_from = std::getenv("RAC3_SAMPLE_FROM") ? std::strtoull(std::getenv("RAC3_SAMPLE_FROM"), nullptr, 10) : 0;
@@ -860,6 +924,8 @@ int main(int /*argc*/, char** /*argv*/) {
     rac3::mrpf::tfrag_mrp_report();
     rac3::mrp::prof_report();
     rac3::mrp::frame_hooks_report();
+    rac3::mrpw::view_widen_report();
+    rac3::ee_read_watch_report();
     rac3::mrpw::mrp_world_report();
     rac3::host::port_check_report();
     prof::shutdown();  // (a pending trace written, the CSV closed)

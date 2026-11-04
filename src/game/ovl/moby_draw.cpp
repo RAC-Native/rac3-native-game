@@ -24,10 +24,16 @@
 // table's direction (or the moby's own, +0xbd < 0); the last flag of 0x1dbce0 (|= 8 when no moby took the fade path).
 #include <game/ovl/moby_draw.h>
 
+#include <cstring>
+
 #include <game/lib/ee_regs.h>
 #include <game/ovl/vu0_macro.h>
+#include <game/render/render_frame_window.h>
+#include <runtime/vu/vu0.h>
 
 namespace rac3 {
+
+const uint32_t* (*g_view_own_cull)() = nullptr;
 
 // orig: (host) the observer of the draw loop (moby_draw.h); null: nothing
 MobyDrawObserver g_moby_draw_observer = nullptr;
@@ -43,6 +49,35 @@ using eer::ld_;
 using eer::sb_;
 using eer::sh_;
 using eer::sw_;
+
+// orig: (none) (host, M7) the draw loop's side test (vf7 = vf20.xy z - (|p.xy| - vf22.xy r): negative off the screen's sides) done
+// again on VU0 with the game's own constants (g_view_own_cull), the registers and flags it uses put back; false when the window
+// is not open or the moby is inside the game's own view
+bool moby_outside_own() {
+    const uint32_t* own = g_view_own_cull();
+    if (own == nullptr) return false;
+    VUState& st = vu0::global().st;
+    const VUVector k20 = st.vf[20], k22 = st.vf[22], r5 = st.vf[5], r6 = st.vf[6], r7 = st.vf[7], r8 = st.vf[8];
+    const uint32_t mac = st.macflag, stat = st.statusflag, macv = st.mac_visible, statv = st.status_visible;
+    std::memcpy(&st.vf[20], own, 16);
+    std::memcpy(&st.vf[22], own + 4, 16);
+    vu0m::mulbc<vu0m::XY, 8, 22, 1, vu0m::w>();
+    vu0m::mulbc<vu0m::XY, 5, 20, 2, vu0m::z>();
+    vu0m::sub<vu0m::XY, 6, 2, 8>();
+    vu0m::sub<vu0m::XY, 7, 5, 6>();
+    const bool out = (st.vf[7].u[0] >> 31) != 0 || (st.vf[7].u[1] >> 31) != 0;
+    st.vf[20] = k20;
+    st.vf[22] = k22;
+    st.vf[5] = r5;
+    st.vf[6] = r6;
+    st.vf[7] = r7;
+    st.vf[8] = r8;
+    st.macflag = mac;
+    st.statusflag = stat;
+    st.mac_visible = macv;
+    st.status_visible = statv;
+    return out;
+}
 using eer::sd_;
 using eer::lq;
 using eer::sq;
@@ -429,7 +464,13 @@ L_43ee70: {  // the next moby (0x100 bytes each)
 L_43ef90: {
     const bool c = t0.lo != 0;
     set32(at, 1);
-    if (!c) sb_(s8.w() + 0x31, at.w());  // drawn this frame
+    // (host, M7: the widened view) a moby drawn only because the view is wider than the game's: its drawn flag as the game's 4:3
+    // view leaves it (L_43fa60's: cleared unless the mode keeps it), the side test done again with the game's own constants
+    if (g_view_own_cull != nullptr && moby_outside_own()) {
+        if (c && !gtz(eer::pcpyud(ra, zero))) sb_(s8.w() + 0x31, 0);
+    } else if (!c) {
+        sb_(s8.w() + 0x31, at.w());  // drawn this frame
+    }
 }
 
 L_43efa0:  // the moby drawn (rac1 L_255e48)
@@ -1354,7 +1395,10 @@ L_43fd80:  // a drop-shadow moby (+0x34 & the mode's mask, the pass): deferred, 
     {
         const bool c = t0.lo != 0;
         v1.lo |= a0.lo;
-        if (!c) {
+        // (host, M7: the widened view) drawn only because the view is wider than the game's: the drawn flag as L_43fdd0 leaves it
+        if (g_view_own_cull != nullptr && moby_outside_own()) {
+            if (c && !gtz(eer::pcpyud(ra, zero))) sb_(s8.w() + 0x31, 0);
+        } else if (!c) {
             set32(at, 1);
             sb_(s8.w() + 0x31, at.w());
         }

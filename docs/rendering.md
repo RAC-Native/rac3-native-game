@@ -369,6 +369,19 @@ walk 4.5..4.7 ms a frame, the mobys' beside it). Headless, unpaced: at 60 Hz bot
   (`view_window_tangents`), so its NDC scale stays 1: the VU's screen points are already the widened view's. Testing:
   `RAC3_VIEW_DEBUG=1` (every 60 draw frames: the runs' bytes, the pages that differ, the packet's parts), `RAC3_VIEW_FORCE=1` (the two
   runs at 4:3 too: the picture as the game's own).
+- **The single run** (`RAC3_VIEW_RUNS=1`, testing; settings.md "The single run"): the draw frame once, widened, with the targeted
+  fixes (the projection and view back at its end, the moby drawn flag +0x31 on both paths, the tie and particle passes run first
+  in the game's own view by `own_view_run`). The tools it was found with stay: `RAC3_VIEW_ORACLE=1` (the double run, its first run
+  the single run's; `[view-oracle]` lines: per frame the lines the single run leaves otherwise, at exit the ranges with their
+  frames; `RAC3_VIEW_ORACLE_SHOW=<lo>-<hi>,..` both runs' words there), the access map and the read / write watches
+  (`runtime/kernel/ee_read_watch.h`: the slow read / write path of `ee_memory.cpp` below the watched ranges' start, the host's
+  call stack per site; offsets resolved with `nm` or `addr2line` on the binary), `RAC3_RAMHASH_MASK`.
+- **The HUD in the frame-sized target** (`runtime/gs/gs_draw.cpp`, M7 part 3): RAC3 draws its HUD into the frame-sized target with
+  the 3D, then copies the target to the screen in strips over the view's whole width: in a widened view the HUD was stretched with
+  the 3D (at 32:9 to the picture's left). The 2D drawn into that target (FBW the display's; not a VU kick, not Z-tested inside the
+  view's depth, not a copy of the target, not a piece of an effect over the frame's height: the haze and the clears are drawn in
+  32-pixel strips from line 0 to 415) is narrowed there about the target's centre (`Viewport::xscale`, as the screen's 2D), so the
+  strips bring it back to the 4:3 frame in the middle. Defaults: nothing changes (only with `xscale` < 1 and `xscale_3d` != `xscale`).
 - **Render Resolution**: the frame-sized render targets (FBW the display's) at the view's pixels times the percentage
   (`RenderTarget::kx / ky`; a target's GS size kept as `lw / lh`, its drawing's `uFb`, its sampling's texel units, its scissors scaled,
   its depth read back for the lens flare and its colour for the pause menu's stored picture in GS pixels, the nearest). Before M7 the
@@ -397,6 +410,18 @@ walk 4.5..4.7 ms a frame, the mobys' beside it). Headless, unpaced: at 60 Hz bot
   and 20,000 the same but for the IOP clock's bytes; peak memory 0.88 GB at 4:3, 0.90 - 0.94 GB widened (244 s at 4:3, 476 - 506 s
   widened). The 4:3 runs before and after this work: the same hashes at every frame (the hand port of the Options page's start, off
   headless, does the original's work).
+- M7 part 3 (2026-11-04, the HUD in the frame-sized target, the single run's code beside the default double run): the same proofs
+  again with the double run, one run at a time: the reference run to 4000, every frame's hash the same at 16:9, 32:9 and FOV x1.50,
+  the dumps at 3000 / 3500 / 4000 the same but for the IOP clock's 4 bytes (36.5 s at 4:3, 62.7 / 67.9 / 64.6 s widened; peak
+  0.62 / 0.65 GB); the tour to 20,000, every frame the same but 10,425 to 10,428 in each widened view (the flare), the dumps at
+  10,000 / 20,000 the same but for the IOP clock's bytes (206 s at 4:3, 384 / 416 / 395 s widened; peak 0.88 / 0.92 - 0.94 GB).
+  Pictures: 4:3 the same as before (0 pixels: the reference run's end, the tour's 5000 / 9000 / 13,000 / 17,000; FOV x1.50 in a 4:3
+  window too); 16:9, 21:9 (1680 x 720) and 32:9 (1920 x 540) at the tour's 5000 / 9000: the world, the mobys (the enemies, the
+  crates, the shots), the sky and the particles (the acid's green clouds) over the bands, the HUD on the 4:3 frame in the middle
+  (before: stretched with the 3D). Seen and not fixed: at the tour's 13,000 (the level's end cutscene) a narrow column without
+  the sky left of the middle at 16:9 and 32:9.
+  The single run (`RAC3_VIEW_RUNS=1`), the tour 4:3 against 16:9 with `RAC3_RAMHASH_MASK` (settings.md "The single run"): 3,540
+  frames of 19,531 differ, the first at 3079 (378 s at 4:3, 418 s at 16:9).
 - The lens flare's occlusion queries in a widened picture (`store_z_hook`): read where the widened picture has the 4:3 point; the tour
   at 16:9 differed from 4:3 at 552 frames without that, 4 with it.
 
@@ -406,6 +431,8 @@ walk 4.5..4.7 ms a frame, the mobys' beside it). Headless, unpaced: at 60 Hz bot
   rac1's renderer (the default when the setup exported its assets) or the batch MRP (the default for the batch MRP's checks).
 - `RAC3_GRAPHICS="key value,.."` (testing) the Graphics settings for a run (settings.md); `RAC3_VIEW_PROJ_CHECK=1` the projection
   set-up's hand port against 0x3ffac8 at each draw frame; `RAC3_VIEW_DEBUG=1`, `RAC3_VIEW_FORCE=1` the widened view's two runs (above);
+  `RAC3_VIEW_RUNS=1` the single run, `RAC3_VIEW_ORACLE=1` (`_EVERY`, `_SHOW`), `RAC3_VIEW_TIE_RERUN=0`, `RAC3_VIEW_TIE_TRACE=1` (above);
+  `RAC3_READ_WATCH`, `RAC3_WRITE_WATCH`, `RAC3_WATCH_EXACT=1`, `RAC3_ACCESS_MAP=<file>` (`RAC3_ACCESS_MAP_TO=<frame>`), `RAC3_RAMHASH_MASK`;
   `RAC3_RAMHASH=1`, `RAC3_RAMDUMPS=<f1>,..:<prefix>` EE RAM hashed after every frame, dumped at those frames; `RAC3_MRPW_TARGETDBG=1` where the world renderer's marks draw.
 - `RAC3_MRPW_PROJ=1` projection 1 (M4 / M5's), default 0 (render_view.h); `RAC3_MRPW_FX=0` the sky and particles left to the replica;
   `RAC3_VIEW_FOV_SCALE` (testing) projection 0's field of view.
