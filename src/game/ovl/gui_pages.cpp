@@ -39,12 +39,12 @@ uint8_t g_saved[(5 + kMaxPages + 1) * kEntry];
 
 bool level1() { return dispatch_overlay() == 1 && g_n > 0; }
 
-// a string into EE RAM (the game's font: printable ASCII, uppercase), at most n - 1 characters
+// a string into EE RAM (the game's font: printable ASCII, uppercase, and its pad buttons' glyphs), at most n - 1 characters
 uint32_t put(uint32_t at, const std::string& s, uint32_t n) {
     uint32_t i = 0;
     for (; i < s.size() && i + 1 < n; ++i) {
         const unsigned char c = static_cast<unsigned char>(s[i]);
-        sb(at + i, c >= 0x20 && c < 0x7f ? static_cast<uint32_t>(std::toupper(c)) : '?');
+        sb(at + i, (c >= 0x20 && c < 0x7f) ? static_cast<uint32_t>(std::toupper(c)) : (c >= 0x10 && c <= 0x19) ? c : '?');  // (0x10..0x19: the font's pad glyphs)
     }
     sb(at + i, 0);
     return at;

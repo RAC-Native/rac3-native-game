@@ -159,7 +159,7 @@ rows, the list's height (+0x38) x0.75 and the visible rows 4 each showed the sam
 menu's frame otherwise (its geometry is shared by the pages and their callbacks), not reachable from the page's start: left as
 it is.
 
-**The Graphics page (done, 2026-11-04).** Pause > Options lists Save, Load, Controls / Camera, Audio / Visual, **Graphics**, Quit
+**The Graphics page (done, 2026-11-04).** Pause > Options lists Save, Load, Controls / Camera, Audio / Visual, **Graphics**, **Controls**, Quit
 Game (5 rows shown, the list scrolling); Graphics opens the Audio / Visual page's own screen (its frame, title, picture, rows' list,
 cursor, Toggle / Back) with our rows: Display, Window Size, V-Sync, Frame Rate Cap, Render Resolution, Aspect Ratio, Fit to Screen,
 Field of View, Texture Detail (8 shown, the list scrolling to the ninth; HUD and Level of Detail are not offered until they do
@@ -196,9 +196,23 @@ the page (the view widened at once, the menu on the 4:3 frame), back to Options,
 Visual afterwards with its own rows and sliders. Headless runs keep every row at its default (the preferences neither read nor
 written); stepping a row there changes the run's settings only.
 
+**The Controls page (done, 2026-11-04).** Pause > Options > Controls (after Graphics), the same screen: Device (Gamepad, Keyboard /
+Mouse: which device's bindings the rows show), the 15 remapping rows of `controls.txt` (Cross ... Right Stick, rac1's: the pad's
+buttons drawn with the game font's glyphs, the keys by name), Invert Look (Y), the device's Defaults (Cross). Cross on a binding row
+starts rac1's rebinding (`host_input.h` `Remapper`: the value reads "Press a button / key", the game's pad is held idle until the new
+input is pressed and everything let go; a swap with the control that had it), fed by the host's frame (`host_pad_frame`), which
+writes `controls.txt` when a row changed. The rows live with the bindings in `src/host/host_pad.cpp` (`controls_page`, one mutex
+between the game's thread and the host's). Headless: no devices, the rows show the defaults and rebinding is not offered; the
+headless screenshots show the page, both devices' rows and Invert Look stepped. **Not verified**: the rebinding itself (it needs
+a window and a device; every run here is headless). The mouse's rows of rac1's page (mouse look, sensitivity) are not offered:
+the host does not read the mouse yet.
+
+**Advanced (not done).** rac1's Advanced rows are its gameplay enhancements (Quick Select pause, aiming, movement, fades, Buy All
+Ammo, vibration, skip cutscenes), none of which RAC3 has yet (RAC3's own Quick Select pause and vibration are on its Controls /
+Camera page); the page comes with the first of them (`gui_pages_set` takes up to 4 pages).
+
 Not done: the main menu's Options (the front end's code, another system: none of these functions is in the boot module); other
-levels' Options (level 1's addresses; only level 1's code is generated); the **Controls** and **Advanced** pages (the same
-mechanism takes more pages, `gui_pages_set`, up to 4).
+levels' Options (level 1's addresses; only level 1's code is generated); the Advanced page (above).
 
 ## Debug tools
 

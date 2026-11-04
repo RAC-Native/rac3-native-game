@@ -290,10 +290,10 @@ pixels, batch and mrp1, reference 3000 / 3500 / 4000). Timings: rendering.md "Th
   drawn flag on both paths, the particle pass's drawn bit and the tie pass's instance fields kept as the game's own view leaves them
   by running those passes in it first; not exact yet, settings.md "The single run"), the double run kept as the default; the oracle,
   access maps and read / write watches it was found with; the Options page's empty bars documented (the menu's frame, not the page's).
-- part 4 (2026-11-04): the in-game Graphics page (Pause > Options > Graphics: the Audio / Visual page's screen with our rows,
+- part 4 (2026-11-04): the in-game Graphics and Controls pages (Pause > Options > Graphics / Controls: the Audio / Visual page's screen with our rows,
   seven hook points over the game's GUI code, settings.md "The Graphics page"); the reference run's RAM the same with it.
 - not yet: the HUD's wide
-  layout (RAC3's GUI widgets' anchors); Level of Detail (rac1's shadow runs); the in-game Controls and Advanced pages and the main menu's Options; the pictures' settings in
+  layout (RAC3's GUI widgets' anchors); Level of Detail (rac1's shadow runs); the in-game Advanced page and the main menu's Options; the pictures' settings in
   the saves; rac1's performance work (rac1's docs/performance.md: of what is ported, the world's alpha test held opaque, the walker's
   VU1 program lookup cache - the walker has one - and the packets' memo apply; none ported yet).
 

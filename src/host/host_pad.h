@@ -4,6 +4,8 @@
 #ifndef RAC3_HOST_HOST_PAD_H
 #define RAC3_HOST_HOST_PAD_H
 
+#include <game/ovl/gui_pages.h>
+
 #include <cstdint>
 
 struct GLFWwindow;
@@ -15,6 +17,13 @@ void host_pad_init(GLFWwindow* win, bool headless);
 // Once a host frame, before the game's frame: the devices read into the game's pad. `idle`: the game gets an idle pad
 // (the debug menu has the input)
 void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle);
+
+// The in-game Controls page (Pause > Options > Controls, src/game/ovl/gui_pages.h; M7, docs/settings.md): the bindings of
+// controls.txt shown and rebound one device at a time (rac1-native-game's remapping, host_input.h's Remapper: Cross on a row waits
+// for the new input, the game's pad held idle meanwhile), the look's inversion, the device's defaults. Its rows are read and
+// stepped on the game's thread; the host's frame (host_pad_frame) feeds the rebinding and writes controls.txt when it changed
+// (with a window; a headless run has no devices: its rows show the defaults and rebinding is not offered).
+const GuiPage& controls_page();
 
 }  // namespace rac3::host
 
