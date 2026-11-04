@@ -410,6 +410,18 @@ walk 4.5..4.7 ms a frame, the mobys' beside it). Headless, unpaced: at 60 Hz bot
   and 20,000 the same but for the IOP clock's bytes; peak memory 0.88 GB at 4:3, 0.90 - 0.94 GB widened (244 s at 4:3, 476 - 506 s
   widened). The 4:3 runs before and after this work: the same hashes at every frame (the hand port of the Options page's start, off
   headless, does the original's work).
+- M7 part 3 (2026-11-04, the HUD in the frame-sized target, the single run's code beside the default double run): the same proofs
+  again with the double run, one run at a time: the reference run to 4000, every frame's hash the same at 16:9, 32:9 and FOV x1.50,
+  the dumps at 3000 / 3500 / 4000 the same but for the IOP clock's 4 bytes (36.5 s at 4:3, 62.7 / 67.9 / 64.6 s widened; peak
+  0.62 / 0.65 GB); the tour to 20,000, every frame the same but 10,425 to 10,428 in each widened view (the flare), the dumps at
+  10,000 / 20,000 the same but for the IOP clock's bytes (206 s at 4:3, 384 / 416 / 395 s widened; peak 0.88 / 0.92 - 0.94 GB).
+  Pictures: 4:3 the same as before (0 pixels: the reference run's end, the tour's 5000 / 9000 / 13,000 / 17,000; FOV x1.50 in a 4:3
+  window too); 16:9, 21:9 (1680 x 720) and 32:9 (1920 x 540) at the tour's 5000 / 9000: the world, the mobys (the enemies, the
+  crates, the shots), the sky and the particles (the acid's green clouds) over the bands, the HUD on the 4:3 frame in the middle
+  (before: stretched with the 3D). Seen and not fixed: at the tour's 13,000 (the level's end cutscene) a narrow column without
+  the sky left of the middle at 16:9 and 32:9.
+  The single run (`RAC3_VIEW_RUNS=1`), the tour 4:3 against 16:9 with `RAC3_RAMHASH_MASK` (settings.md "The single run"): 3,540
+  frames of 19,531 differ, the first at 3079 (378 s at 4:3, 418 s at 16:9).
 - The lens flare's occlusion queries in a widened picture (`store_z_hook`): read where the widened picture has the 4:3 point; the tour
   at 16:9 differed from 4:3 at 552 frames without that, 4 with it.
 
