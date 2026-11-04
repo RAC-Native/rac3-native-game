@@ -8,6 +8,7 @@
 //   RAC3_HEADLESS=1   no visible window (automated runs)       RAC3_FRAMES=N   stop after N frames (headless default 300)
 //   RAC3_SHOTS=f1,..  screenshots shot_<f>.ppm at those frames  (a headless run also writes screenshot.ppm at its end)
 //   RAC3_OPTIONS_TRIM=0|1  the Options page's 16:9 and Progressive Scan rows left out (1, the default with a window) or not (0, headless)
+//   RAC3_GUI_PAGES=0       the Options pages of ours (Graphics) left out of the pause menu's Options (testing, src/game/ovl/gui_pages.h)
 //   RAC3_RAMDUMP=<frame>,<file>  the 32 MB of EE RAM and the 16 KB scratchpad written at that frame's end (the oracle's dumps)
 //   RAC3_RAMDUMPS=<f1>,<f2>..:<prefix>  the same at each of those frames, to <prefix>_<f>.bin; RAC3_RAMHASH=1 EE RAM hashed after every
 //                     frame, a line [ramhash] (the whole, then each MB; testing_ram_hook): a setting's runs compared with the original's
@@ -61,6 +62,7 @@
 // with RAC3_MRP_PROF)
 #include <game/loader/loader.h>
 #include <enhance/graphics.h>
+#include <enhance/graphics_page.h>
 #include <host/audio_out.h>
 #include <host/frame_pipe.h>
 #include <host/gs_display.h>
@@ -70,6 +72,7 @@
 #include <mrp/frame_hooks.h>
 #include <host/port_check.h>
 #include <game/render/render_frame_port.h>
+#include <game/ovl/gui_pages.h>
 #include <game/ovl/options_page.h>
 #include <render/view_widen.h>
 #include <runtime/kernel/ee_read_watch.h>
@@ -571,6 +574,15 @@ int main(int /*argc*/, char** /*argv*/) {
        // RAC3_OPTIONS_TRIM=1 / 0), src/game/ovl/options_page.h
         const char* t = std::getenv("RAC3_OPTIONS_TRIM");
         options_rows_trim(t != nullptr ? std::atoi(t) != 0 : !headless);
+    }
+    {  // (M7) the Options pages of ours (the Graphics page): in every run, headless too (their rows at the defaults there); the game's
+       // menu as it is until one is chosen, src/game/ovl/gui_pages.h. Testing: RAC3_GUI_PAGES=0, none
+        const char* e = std::getenv("RAC3_GUI_PAGES");
+        if (e == nullptr || std::atoi(e) != 0) {
+            static const GuiPage* const pages[] = {&enhance::graphics_page()};
+            gui_pages_set(pages, 1);
+        }
+        gui_pages_install();
     }
     host::port_check_install();     // (testing, RAC3_PORT_CHECK: each call of a hand port checked against the original, src/host/port_check.h)
     // the world renderer (src/render/mrp_world_renderer.h: rac1's, RAC3_RENDERER=mrp1 or the debug menu): the frame hooks' pass

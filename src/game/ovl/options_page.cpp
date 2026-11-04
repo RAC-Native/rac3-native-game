@@ -3,6 +3,7 @@
 #include <game/ovl/options_page.h>
 
 #include <game/common.h>
+#include <game/ovl/gui_pages.h>
 
 #include <bit>
 #include <cstdlib>
@@ -43,8 +44,10 @@ void options_page_start(OrigRegs& r) {
     swf(sp + 0x78, f21);
     swf(sp + 0x70, f20);
     const eer::Q128 s0_in = r.r[R_S0], ra_in = r.r[R_RA];
-    // the rows' count: 8 (M7: 6, the game's own 16:9 and Progressive Scan left out)
-    const uint32_t count = g_trim && rows_trim() ? 6 : 8;
+    // the rows' count: 8 (M7: 6, the game's own 16:9 and Progressive Scan left out; a page of ours shown on this screen: its rows,
+    // gui_pages.h)
+    const int ours = gui_page_rows();
+    const uint32_t count = ours >= 0 ? static_cast<uint32_t>(ours) : g_trim && rows_trim() ? 6 : 8;
     r.set(R_S0, 8);
     sw(kCount, count);
     r.tr(0x0047a280, 0x0048ce78, 0);
@@ -151,7 +154,7 @@ void options_page_start(OrigRegs& r) {
     r.set(R_A3, 3);
     r.tr(0x00495648, 0x0048d00c, 0x00000ff8u);
     // the rows' values (0x48d1a8: each row's from the settings, by its text id)
-    r.tr(0x0048d1a8, 0x0048d014, 0);
+    r.hook(0x0048d1a8, 0x0048d014, 0);  // (a hook point: our pages' rows, gui_pages.h)
     r.r[R_S0] = s0_in;
     r.r[R_RA] = ra_in;
 }

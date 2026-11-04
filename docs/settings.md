@@ -10,9 +10,9 @@ come over as the port reaches them (M7, [renderer-port.md](renderer-port.md)). T
 
 `src/enhance/graphics.{h,cpp}` (rac1's `src/game/enhance/graphics.cpp`, its preferences' file and keys). Every row changes only
 what the host draws, never the game's state; every default is the original's picture ("Original": with the defaults the frame is
-drawn as before M7, checked to the pixel, [rendering.md](rendering.md#the-graphics-settings-m7)). Until the in-game Graphics page
-exists (below) the rows are set in the preferences file or in the debug menu's Rendering tab (its "Graphics" section, which writes
-the preferences as rac1's page does).
+drawn as before M7, checked to the pixel, [rendering.md](rendering.md#the-graphics-settings-m7)). The rows are set on the in-game
+Graphics page (Pause > Options > Graphics, below), in the preferences file, or in the debug menu's Rendering tab (its "Graphics"
+section, which writes the preferences as the page does).
 
 | Row (file key) | Values | Default | State |
 |---|---|---|---|
@@ -159,14 +159,46 @@ rows, the list's height (+0x38) x0.75 and the visible rows 4 each showed the sam
 menu's frame otherwise (its geometry is shared by the pages and their callbacks), not reachable from the page's start: left as
 it is.
 
-**The next pages (not started).** Graphics, Controls and Advanced as rows of that table pointing to pages of ours made as the game
-makes its Options pages (a GUI page from the same widgets: the page's start's calls above, its title, its rows' label / value
-widgets), their values from `graphics.h`; Left / Right stepping a row as the volume rows do (0x48da70). What is known so far:
-0x494dd0(i) is the page's i-th widget slot (0x236868 + i * 0xb4, three of them made at the first call), 0x494ee0 makes the rows'
-list from a description on the stack (the rows' count and a cap of 8, the list's place from 0x1d8dac..0x1d8dc0), 0x495f40 /
-0x495f60 / 0x495850 / 0x495648 the labels' places, sizes and texts. Still to read: the page's callbacks (0x48c378 and the
-dispatcher's), its input (0x48d030, 0x48cb78), how a page is entered and left, and texts of our own in the game's text bank
-(0x1c35000.., the English bank at 0x1c48000).
+**The Graphics page (done, 2026-11-04).** Pause > Options lists Save, Load, Controls / Camera, Audio / Visual, **Graphics**, Quit
+Game (5 rows shown, the list scrolling); Graphics opens the Audio / Visual page's own screen (its frame, title, picture, rows' list,
+cursor, Toggle / Back) with our rows: Display, Window Size, V-Sync, Frame Rate Cap, Render Resolution, Aspect Ratio, Fit to Screen,
+Field of View, Texture Detail (8 shown, the list scrolling to the ninth; HUD and Level of Detail are not offered until they do
+something). Left / Right step a row to its ends, Cross steps it round; the game's toggle sound; each step is `graphics_set` (the
+window, the widened view, the 3D's resolution change at once, as from the debug menu; written to the preferences with a window,
+not in a headless run). Triangle goes back to Options with Graphics selected, Start / Select close the menu, as on the game's pages.
+The picture above the rows is the Audio / Visual page's 16:9 one; the title GRAPHICS.
+
+Built from the game's code (`src/game/ovl/gui_pages.{h,cpp}`, the rows `src/enhance/graphics_page.cpp`), at seven new hook
+points (`tools/codegen/gen/hooks.txt`):
+
+| Hook | The game's function | Ours |
+|---|---|---|
+| 0x4181a0 | the text lookup by id (a linear search of the level's bank `*(0x1dfd40)`, 0x418130) | our ids (0x7e00 ..) answered with strings in a block of EE RAM nothing uses (0xf0000 .., the PS2 kernel's megabyte, all zero in the game's runs; rac2's rc_menu used the same); the Audio / Visual title 0xcbd is our page's while ours is shown |
+| 0x48e948 | the Options list made from its table 0x2eb338 (5 entries of 0x10 bytes: text id, enabled byte, action, picture; then a 0 entry, then the page's element table 0x2eb398 that its start 0x48de38 reads) | for the call, our entries put in the table's place (each the Audio / Visual entry's action 0x48ef90 and picture 4, our text id), Quit Game after them, then the bytes there put back (the game's own four entries left as the call leaves them: the Load entry's enabled byte is the game's); the list's rows shown set to 5 (the call shows up to 6, the sixth under the frame's edge) |
+| 0x48e830, 0x48e670 | the Options page's picture of the selected row, its input (Cross: the selected entry's action) | the same table swap; Cross on Graphics marks our page as the one the Audio / Visual screen shows, on Audio / Visual the game's own (also at each Options list made) |
+| 0x48d1a8 | the Audio / Visual rows' texts and values (by the row's text id, from the settings) and the selected row's picture | while ours is shown: our rows' "NAME:" and value written into the list's cells (0x44 bytes each, at `*(0x236868 + 0xb0)`), the picture as the original does it (0x5131a0 / 0x512d70 on 0x1e0003, 30 frames after the cursor stops) |
+| 0x48d0c8 | the Audio / Visual input: Left / Right / Cross the row's action from the table 0x2eb078, Triangle back, Start / Select close | while ours is shown: Left / Right / Cross step our row and play the toggle sound (0x4a7368(4)); the rest the game's |
+| 0x48d720 | the music / effects volume sliders placed (the bars 0x1e0007 .. 0x1e000c, at fixed rows 2 and 3) | while ours is shown: hidden (0x512d70(id, 0)) |
+
+The Audio / Visual page's start 0x48ce58 (hand-ported, above) gives the list our rows' count (9; 8 shown). What else was read:
+the pages are GUI screens of 0x20 bytes made by 0x511fe0(screen, start, leave, update, enter, draw) (Audio / Visual:
+0x48c378, 0x48caf8, 0x48c7d8, 0x48cb38, 0x48cb58; four of each, one per player, 0x48d818 / 0x48dcd8 choose by 0x513698); a page's
+update reads the presses at `*(0x1d52fc) + 0x1c4` (0x40 Cross, 0x10 Triangle, 0x2000 / 0x8000 Right / Left, 0x900 Start / Select),
+runs the list's input 0x495868 and takes its selection (`+4 + +8`, 0x494e58); 0x513758 shows a screen, 0x5120b8 leaves one.
+
+Proofs: the reference run to 4000 with `RAC3_RAMHASH` (headless, the pages present): every frame's hash the same as before the
+pages (a5a9f1d) and as with `RAC3_GUI_PAGES=0` (3,982 frames compared; the dumps at 3000 / 4000 the same but the IOP clock's bytes):
+a run that does not open Pause > Options is unchanged. The Audio / Visual page's start checked against the original with the pages
+on (`RAC3_PORT_CHECK=options_page_start`; Audio / Visual opened, then Graphics, then Audio / Visual again): the game's two calls 0
+differ, the Graphics one differs by design (the count 9). Pad scripts (headless) with screenshots: the Options list with Graphics,
+scrolled to Quit Game and back; the Graphics page, scrolled to Texture Detail and stepped to Full; Aspect Ratio stepped to 16:9 on
+the page (the view widened at once, the menu on the 4:3 frame), back to Options, the menu closed with the view widened; Audio /
+Visual afterwards with its own rows and sliders. Headless runs keep every row at its default (the preferences neither read nor
+written); stepping a row there changes the run's settings only.
+
+Not done: the main menu's Options (the front end's code, another system: none of these functions is in the boot module); other
+levels' Options (level 1's addresses; only level 1's code is generated); the **Controls** and **Advanced** pages (the same
+mechanism takes more pages, `gui_pages_set`, up to 4).
 
 ## Debug tools
 
@@ -187,7 +219,7 @@ else):
 | Giving, equipping and taking back items and weapons, their ammo, infinite ammo | not available | the Items tab (the game's own `give_item`) |
 | The mobys: the list, inspecting one, freezing, retiring, going to one | not available | the Mobys tab |
 | The game camera's numbers | not available | the Camera tab |
-| The Graphics settings (until the in-game page), the renderer (batch MRP or rac1's), the MRP's drawers on or off (the VU1 programs' own path instead), layers hidden, the GS replica's primitives by kind | the preferences file; the MRP, everything drawn | the Rendering tab |
+| The Graphics settings (also on the in-game Graphics page), the renderer (batch MRP or rac1's), the MRP's drawers on or off (the VU1 programs' own path instead), layers hidden, the GS replica's primitives by kind | the in-game page and the preferences file; the MRP, everything drawn | the Rendering tab |
 | The sound's gain, the movies' volume, the 989snd trace | not available | the Audio tab |
 | Reloading the level, going to another (only level 1's code is generated) | not available | the Levels tab |
 | The unported calls reached, an EE memory viewer | not available | the Engine tab |

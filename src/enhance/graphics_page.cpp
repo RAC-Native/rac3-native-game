@@ -1,0 +1,117 @@
+// The in-game Graphics page (graphics_page.h): each row a list of values, the current one found in the settings.
+#include <enhance/graphics_page.h>
+
+#include <enhance/graphics.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <iterator>
+
+namespace rac3::enhance {
+
+namespace {
+enum Row : int { kDisplay, kWindow, kVsync, kFpsCap, kScale, kAspect, kFit, kFov, kTexture, kRows };
+constexpr const char* kNames[kRows] = {"Display", "Window Size", "V-Sync", "Frame Rate Cap", "Render Resolution",
+                                       "Aspect Ratio", "Fit to Screen", "Field of View", "Texture Detail"};
+
+template <size_t N>
+int index_of(const int (&list)[N], int v) {
+    for (size_t i = 0; i < N; ++i)
+        if (list[i] == v) return static_cast<int>(i);
+    return 0;
+}
+int window_index(const Graphics& g) {
+    for (size_t i = 0; i < std::size(kSizes); ++i)
+        if (kSizes[i].w == g.win_w && kSizes[i].h == g.win_h) return static_cast<int>(i);
+    return -1;  // (a size of the player's own, from the file or RAC3_WINDOW)
+}
+std::string scale_text(int pct) {
+    char t[16];
+    std::snprintf(t, sizeof t, "x%d.%02d", pct / 100, pct % 100);
+    return t;
+}
+
+// row i's values' count and the current one's index
+int count(int i) {
+    switch (i) {
+    case kWindow: return static_cast<int>(std::size(kSizes));
+    case kFpsCap: return static_cast<int>(std::size(kCaps));
+    case kScale: return static_cast<int>(std::size(kScales));
+    case kAspect: return 3;
+    case kFov: return static_cast<int>(std::size(kFovs));
+    default: return 2;
+    }
+}
+int current(const Graphics& g, int i) {
+    switch (i) {
+    case kDisplay: return g.fullscreen ? 1 : 0;
+    case kWindow: return window_index(g);
+    case kVsync: return g.vsync ? 1 : 0;
+    case kFpsCap: return index_of(kCaps, g.fps_cap);
+    case kScale: return index_of(kScales, g.render_scale);
+    case kAspect: return g.aspect;
+    case kFit: return g.stretch ? 1 : 0;
+    case kFov: return index_of(kFovs, g.fov);
+    case kTexture: return g.texture_full ? 1 : 0;
+    default: return 0;
+    }
+}
+void set(Graphics& g, int i, int v) {
+    switch (i) {
+    case kDisplay: g.fullscreen = v != 0; break;
+    case kWindow: g.win_w = kSizes[v].w, g.win_h = kSizes[v].h; break;
+    case kVsync: g.vsync = v != 0; break;
+    case kFpsCap: g.fps_cap = kCaps[v]; break;
+    case kScale: g.render_scale = kScales[v]; break;
+    case kAspect: g.aspect = v; break;
+    case kFit: g.stretch = v != 0; break;
+    case kFov: g.fov = kFovs[v]; break;
+    case kTexture: g.texture_full = v != 0; break;
+    default: break;
+    }
+}
+
+void step(int i, int dir) {
+    if (i < 0 || i >= kRows) return;
+    Graphics g = graphics();
+    const int n = count(i), cur = current(g, i);
+    int v = cur;
+    if (cur < 0) v = dir < 0 ? n - 1 : 0;  // (a size not in the list: the list's ends)
+    else if (dir == 0) v = (cur + 1) % n;
+    else v = std::max(0, std::min(n - 1, cur + dir));
+    if (v == cur) return;
+    set(g, i, v);
+    graphics_set(g);
+}
+
+const GuiPage kPage{"GRAPHICS", kRows, &graphics_page_row, &step, 5};
+}  // namespace
+
+void graphics_page_row(int i, std::string& name, std::string& value) {
+    if (i < 0 || i >= kRows) return;
+    const Graphics& g = graphics();
+    name = kNames[i];
+    char t[32];
+    switch (i) {
+    case kDisplay: value = g.fullscreen ? "Fullscreen" : "Window"; break;
+    case kWindow:
+        std::snprintf(t, sizeof t, "%d x %d", g.win_w, g.win_h);
+        value = t;
+        break;
+    case kVsync: value = g.vsync ? "On" : "Off"; break;
+    case kFpsCap:
+        std::snprintf(t, sizeof t, "%d", g.fps_cap);
+        value = g.fps_cap == 0 ? "Unlimited" : t;
+        break;
+    case kScale: value = g.render_scale == 0 ? "Original" : scale_text(g.render_scale); break;
+    case kAspect: value = g.aspect == kAspect169 ? "16:9" : g.aspect == kAspectFill ? "Fill Screen" : "4:3 Original"; break;
+    case kFit: value = g.stretch ? "Stretch" : "Black Bars"; break;
+    case kFov: value = scale_text(g.fov); break;
+    case kTexture: value = g.texture_full ? "Full" : "Original"; break;
+    default: break;
+    }
+}
+
+const GuiPage& graphics_page() { return kPage; }
+
+}  // namespace rac3::enhance

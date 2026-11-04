@@ -98,7 +98,7 @@ the boot ELF's loader, which unpacks the game.
     window's resolution, the widened view (16:9 to 32:9, the field of view; the game's state the same as at 4:3, EE memory byte for
     byte at every frame: each draw frame run twice, widened for the picture and in the game's own view; a single run with targeted
     fixes as a testing mode, not exact yet; the HUD kept 4:3 in the middle), texture detail; kept in
-    `graphics_options.txt`, set from the debug menu until the in-game pages exist; the game's own 16:9 and Progressive Scan rows
+    `graphics_options.txt`, set from the in-game Graphics page (Pause > Options > Graphics, the game's own Audio / Visual screen with our rows) and the debug menu; the game's own 16:9 and Progressive Scan rows
     no longer offered (Audio / Visual).
     
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,

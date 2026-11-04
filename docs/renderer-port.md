@@ -278,7 +278,7 @@ pixels, batch and mrp1, reference 3000 / 3500 / 4000). Timings: rendering.md "Th
 "The Graphics settings (M7)"); widescreen built on rac2-native-game's (the game sees only its own 4:3 projection), not rac1's:
 
 - done: `src/enhance/graphics.{h,cpp}` (rac1's preferences file and keys, `~/.config/rac3-native/graphics_options.txt`; nothing read
-  or written headless), the debug menu's Rendering tab's Graphics section (until the in-game page); Display, Window Size, V-Sync,
+  or written headless), the debug menu's Rendering tab's Graphics section (beside the in-game page); Display, Window Size, V-Sync,
   Frame Rate Cap; Render Resolution (the 3D's frame-sized targets at the window's pixels: before, the 3D was 512 x 448 at any window);
   Aspect Ratio, Fit to Screen and Field of View (the widened view: the projection set-up 0x3ffac8 hand-ported and checked; each
   draw frame run twice, widened for the picture then in the game's own view for the game's state, the packet's parts sent as the
@@ -290,9 +290,10 @@ pixels, batch and mrp1, reference 3000 / 3500 / 4000). Timings: rendering.md "Th
   drawn flag on both paths, the particle pass's drawn bit and the tie pass's instance fields kept as the game's own view leaves them
   by running those passes in it first; not exact yet, settings.md "The single run"), the double run kept as the default; the oracle,
   access maps and read / write watches it was found with; the Options page's empty bars documented (the menu's frame, not the page's).
+- part 4 (2026-11-04): the in-game Graphics page (Pause > Options > Graphics: the Audio / Visual page's screen with our rows,
+  seven hook points over the game's GUI code, settings.md "The Graphics page"); the reference run's RAM the same with it.
 - not yet: the HUD's wide
-  layout (RAC3's GUI widgets' anchors); Level of Detail (rac1's shadow runs); the in-game Graphics, Controls and Advanced pages
-  (settings.md "The in-game pages": what is read of RAC3's GUI pages so far); the pictures' settings in
+  layout (RAC3's GUI widgets' anchors); Level of Detail (rac1's shadow runs); the in-game Controls and Advanced pages and the main menu's Options; the pictures' settings in
   the saves; rac1's performance work (rac1's docs/performance.md: of what is ported, the world's alpha test held opaque, the walker's
   VU1 program lookup cache - the walker has one - and the packets' memo apply; none ported yet).
 

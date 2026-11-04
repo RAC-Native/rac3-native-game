@@ -18,6 +18,7 @@ add_library(rac3_game STATIC
     ovl/moby_pass.cpp
     ovl/moby_draw.cpp
     ovl/options_page.cpp
+    ovl/gui_pages.cpp
 )
 target_include_directories(rac3_game PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(rac3_game PUBLIC rac3_runtime)
