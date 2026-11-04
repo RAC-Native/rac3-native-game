@@ -298,7 +298,30 @@ pixels, batch and mrp1, reference 3000 / 3500 / 4000). Timings: rendering.md "Th
   rac1's performance work that applies: the EE journal's pages appended as they are (rac1's PERF_COPIES; the picture's run journals
   every draw frame) and the XGKICK's packet read in place (PERF_XGKICK); the VU1 port lookup cache was there already (`code_is`), the
   GS replica's page tables and CLUT decoding too.
-- M9 (2026-11-04, rendering.md "M9" and "The pause menu in a view already widened"): the pause menu in a widened view (was black).
+- M9 (2026-11-04, rendering.md "The pause menu in a view already widened"): the pause menu in a widened view (was black). **Paused
+  at the user's request (resume notes):**
+  - Done, on main: task 1, the pause menu (proofs in rendering.md).
+  - On `wip/m9` (proved on the reference run only, not on the tour): the 2-pixel black band at the right edge (`gs_draw.cpp`, the
+    strips copying the frame-sized target to the screen are drawn at x -0.5 .. 511.5, y -0.5 .. 447.5; the GS samples at integer
+    coordinates, GL at pixel centres, so the last half pixel stayed black: 1 column at 960 wide, 2 at 1920, a row at the bottom too;
+    the strip reaching it is carried to the frame's edge with its texture box). Reference run to 4000: RAM the same at every frame at
+    4:3 (against main) and 32:9 (against 4:3); the pictures differ only in the last column and row (now filled) and by 1 level in a
+    few pixels (526 at 4:3, 490 at 32:9: the extended strips' texture interpolation's rounding). Left: the tour's pictures and RAM.
+  - Task 3 (the dark box with a face at tour 13,000, top left, widened): found it is a real 3D quad (depth-tested, z ~0x65000,
+    ZTST GREATER) textured from an offscreen 256 x 256 target (fbp 479, block 15328: cleared, then a picture drawn there - a monitor's
+    screen), drawn in the 3D section. Mapped back to 4:3 it falls in the cutscene's top letterbox band (GS rows < ~55). The open
+    question: the 4:3 cutscene has letterbox bars (top and bottom), the widened pictures have none - find what draws them at 4:3
+    (`scratch/m9/probe_tq43.txt`: 4:3 probe at (256,20) and (40,45), done) and why not widened (the 32:9 probe was stopped).
+  - Task 4 (the distant door dark at higher LOD): not started. Plan: the reference run to 4000 at LOD Maximum with
+    `RAC3_RENDERER=batch` (the game's own VU output) and with `RAC3_LOD_PARTS=1/2/4/8`, compared with mrp1's picture
+    (`scratch/m8/lod4_43_ab.png` the gate left of the middle).
+  - Task 5 (performance): not started; rac1's held-opaque (`RAC1_PERF_OPAQUE`, rac1 `mrp_world_renderer.cpp` `alpha_state`,
+    `TexRef::opaque`) maps to RAC3's AFAIL split (`mrp_world_renderer.cpp` `hs.split`, `draw_all(1)` then `draw_all(0)`); the packet
+    memo is rac1's `RAC1_PERF_PKT_MEMO` (its `gpu_packet`). Measure only on a quiet machine (load < ~4, no other compilers).
+  - Resume: `git checkout wip/m9`; build `systemd-run --user --scope -p MemoryMax=14G make -C build -j2 rac3-native` (the level unit
+    -j1 only); runs one at a time with `scratch/m9/{ref,tour,pause_test}.sh` (headless, capped, validated); the 32:9 probe:
+    `bash scratch/m9/tour.sh <bin> tq_329 13000 "12900,13000" RAC3_GRAPHICS="aspect 2,window 1920 540" RAC3_GS_PROBE="256,20,100,40"
+    RAC3_GS_PROBE_FILE=scratch/m9/probe_tq329.txt`; then the tour at 4:3 / 32:9 with `RAC3_RAMHASH=1` for the edge fix.
 - not yet: the in-game Advanced page and the main menu's Options; the pictures' settings in the saves; of rac1's performance work, the
   world's alpha test held opaque (rac1's renderer's opaque runs: the texels' and the vertex colours' alpha, not in RAC3's port of the
   renderer) and the tie / shrub packets' memo (the walker's runs reused).
