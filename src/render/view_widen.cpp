@@ -3,6 +3,7 @@
 
 #include <game/common.h>
 #include <game/ovl/moby_draw.h>
+#include <game/render/render_frame_window.h>
 #include <host/ee_run_state.h>
 #include <mrp/frame_hooks.h>
 #include <runtime/kernel/ee_hw.h>
@@ -11,6 +12,7 @@
 #include <game/lib/ee_regs.h>
 #include <runtime/kernel/ee_journal.h>
 #include <runtime/kernel/ee_memory.h>
+#include <runtime/kernel/ee_read_watch.h>
 
 #include <algorithm>
 #include <atomic>
@@ -20,6 +22,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <map>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -509,9 +513,180 @@ void on_kick(int ch, uint32_t tadr) {
     if (g_run == 2) hw_dma_silence(1u << ch);
 }
 
-// orig: (none) the draw frame 0x4010d0 (the outermost hook): with the defaults as it is; widened, twice (view_widen.h)
+// ---- the single run (the default): the targeted fixes ----
+
+uint32_t g_own_cull[8] = {};   // (the game's own VU0 culling constants while the window is open: 0x1e76b0, 0x1e77f0)
+bool g_window = false;          // (the window open: the frame drawing in the widened projection)
+float g_own_x = 0.0f;           // (the game's own x tangent when the window opened)
+constexpr uint32_t kStackSave = 0x4000;  // (the EE stack's bytes below sp the host's calls of the game's functions use)
+std::vector<uint8_t> g_stack;
+
+// the EE stack below sp kept across the host's calls of the game's functions (their frames' bytes: a 4:3 frame has none of them)
+void stack_save() {
+    const uint32_t sp = ee_stack_ptr() & 0x01fffff0u;
+    g_stack.assign(ee_get_ram_base() + (sp - kStackSave), ee_get_ram_base() + sp);
+}
+void stack_restore() {
+    const uint32_t sp = ee_stack_ptr() & 0x01fffff0u;
+    std::memcpy(ee_get_ram_base() + (sp - kStackSave), g_stack.data(), kStackSave);
+}
+
+// orig: (none) the window opens (the draw frame's start): the game's own values kept, the projection set up widened
+void window_open(float xs, float ys) {
+    g_own_x = lwf(P + 0xb0);
+    for (uint32_t i = 0; i < 4; ++i) g_own_cull[i] = lw(0x001e76b0 + 4 * i), g_own_cull[4 + i] = lw(0x001e77f0 + 4 * i);
+    stack_save();
+    projection_setup_scaled(xs, ys);
+    stack_restore();
+    g_sx = xs;
+    g_sy = ys;
+    g_tx = lwf(P + 0xb0);
+    g_ty = lwf(P + 0xb4);
+    g_last = true;
+    g_window = true;
+}
+
+// orig: (none) the window closes (the draw frame's end): the game's own projection back - its x tangent (unless the frame wrote one
+// of its own since) and the set-up 0x3ffac8 run from it (the 4:3 frame ends with the game's set-up from that tangent: the GUI's draw
+// 0x433370 sets its projection up and back from +0xb0), the view's matrices the frame made at its start from the widened projection
+// (render_view_setup 0x3fe8f8: 0x1e2900.., 0x1e7880..) made again from the game's own
+void window_close() {
+    g_window = false;
+    if (lwf(P + 0xb0) == g_tx) swf(P + 0xb0, g_own_x);
+    stack_save();
+    dispatch_tr(0x003ffac8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    dispatch_tr(0x003fe8f8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    stack_restore();
+}
+
+const uint32_t* own_cull() { return g_window ? g_own_cull : nullptr; }
+
+// ---- the oracle (RAC3_VIEW_RUNS=2): the double run, and what the single run leaves that the game's own does not ----
+
+bool g_double = false, g_oracle = false;
+uint64_t g_oracle_every = 500;
+struct DiffStat {
+    uint64_t frames = 0, first = 0, last = 0;
+};
+std::map<uint32_t, DiffStat> g_diffs;  // (by 16-byte line: the frames the single run left it otherwise)
+uint64_t g_oracle_frames = 0, g_oracle_dirty = 0, g_vu0_diff = 0;
+uint64_t g_host_frame = 0;
+
+void oracle_print(const char* why) {
+    // the lines merged into ranges (contiguous lines with the same counts)
+    std::fprintf(stderr, "[view-oracle] %s: %llu draw frames, %llu with bytes differing outside the packets, VU0 differing %llu; ranges:\n", why,
+                 static_cast<unsigned long long>(g_oracle_frames), static_cast<unsigned long long>(g_oracle_dirty), static_cast<unsigned long long>(g_vu0_diff));
+    uint32_t lo = 0, hi = 0;
+    DiffStat cur{};
+    int n = 0;
+    auto flush = [&]() {
+        if (hi != 0 && n < 4000)
+            std::fprintf(stderr, "[view-oracle]   %06x..%06x frames %llu (first %llu, last %llu)\n", lo, hi, static_cast<unsigned long long>(cur.frames),
+                         static_cast<unsigned long long>(cur.first), static_cast<unsigned long long>(cur.last));
+        ++n;
+    };
+    for (const auto& [a, d] : g_diffs) {
+        if (hi != 0 && a <= hi + 0x40) {  // (lines close together: one range, its counts the most of them)
+            hi = a + 16;
+            cur.frames = std::max(cur.frames, d.frames);
+            cur.first = std::min(cur.first, d.first);
+            cur.last = std::max(cur.last, d.last);
+            continue;
+        }
+        flush();
+        lo = a;
+        hi = a + 16;
+        cur = d;
+    }
+    flush();
+}
+
+// orig: (none) the single run's memory (`pic` wide) against the game's own run's (`pic` own): the lines that differ, the packet buffers
+// left out (the drawing's own output, sent to the GS)
+void oracle_note(const Picture& pic, uint64_t frame, const vu0::Vu0& vw, const vu0::Vu0& vo) {
+    ++g_oracle_frames;
+    const uint32_t b0 = lw(kBuffers), b1 = lw(kBuffers + 4), bs = 0x180000;
+    auto in_packets = [&](uint32_t a) { return (a >= b0 && a < b0 + bs) || (a >= b1 && a < b1 + bs); };
+    bool dirty = false;
+    std::vector<std::pair<uint32_t, uint32_t>> first;
+    for (const auto& [pn, p] : pic.pages)
+        for (const auto& [o, n] : p->diffs) {
+            const uint32_t a = pn * kPage + o;
+            if (in_packets(a)) continue;
+            dirty = true;
+            first.emplace_back(a, n);
+            for (uint32_t l = a & ~15u; l < a + n; l += 16) {
+                DiffStat& d = g_diffs[l];
+                if (d.last == frame && d.frames != 0) continue;
+                if (d.frames++ == 0) d.first = frame;
+                d.last = frame;
+            }
+        }
+    const bool vu = std::memcmp(vw.st.mem.data(), vo.st.mem.data(), 4096) != 0 || std::memcmp(vw.st.vf.data(), vo.st.vf.data(), sizeof vw.st.vf) != 0 ||
+                    std::memcmp(vw.st.vi.data(), vo.st.vi.data(), sizeof vw.st.vi) != 0;
+    if (vu) ++g_vu0_diff;
+    if (dirty) {
+        if (++g_oracle_dirty <= 40) {
+            std::sort(first.begin(), first.end());
+            std::string l;
+            char t[40];
+            for (size_t i = 0; i < first.size() && i < 24; ++i) {
+                std::snprintf(t, sizeof t, " %06x+%u", first[i].first, first[i].second);
+                l += t;
+            }
+            std::fprintf(stderr, "[view-oracle] frame %llu: %zu runs differ:%s%s\n", static_cast<unsigned long long>(frame), first.size(), l.c_str(),
+                         first.size() > 24 ? " ..." : "");
+        }
+    }
+    // (RAC3_VIEW_ORACLE_SHOW=<lo>-<hi>,..: the words that differ there, both runs' values, the first 30 frames each range)
+    static std::vector<std::pair<uint32_t, uint32_t>> show;
+    static std::vector<int> shown;
+    static bool read = false;
+    if (!read) {
+        read = true;
+        if (const char* e = std::getenv("RAC3_VIEW_ORACLE_SHOW"))
+            for (const char* p = e; *p != '\0';) {
+                char* q = nullptr;
+                const uint32_t lo = static_cast<uint32_t>(std::strtoul(p, &q, 16));
+                if (q == p || *q != '-') break;
+                p = q + 1;
+                const uint32_t hi = static_cast<uint32_t>(std::strtoul(p, &q, 16));
+                show.emplace_back(lo, hi);
+                p = *q == ',' ? q + 1 : q;
+                if (q == p && *p != '\0') break;
+            }
+        shown.assign(show.size(), 0);
+    }
+    for (size_t i = 0; i < show.size(); ++i) {
+        if (shown[i] >= 30) continue;
+        std::string l;
+        for (uint32_t a = show[i].first & ~3u; a < show[i].second; a += 4) {
+            const auto it = pic.pages.find(a / kPage);
+            if (it == pic.pages.end()) continue;
+            uint32_t ow, ww;
+            std::memcpy(&ow, it->second->own + a % kPage, 4);
+            std::memcpy(&ww, it->second->wide + a % kPage, 4);
+            if (ow == ww) continue;
+            char t[64];
+            std::snprintf(t, sizeof t, " %06x: %08x/%08x", a, ow, ww);
+            l += t;
+        }
+        if (!l.empty()) {
+            ++shown[i];
+            std::fprintf(stderr, "[view-oracle] show %llu (own/wide):%s\n", static_cast<unsigned long long>(frame), l.c_str());
+        }
+    }
+    if (g_oracle_frames % g_oracle_every == 0) oracle_print("so far");
+}
+
+// orig: (none) the draw frame 0x4010d0 (the outermost hook): with the defaults as it is; widened, once with the targeted fixes (or
+// twice: the oracle, view_widen.h)
 eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3,
                       float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
+    struct Phase {
+        Phase() { ee_read_watch_phase(1); }
+        ~Phase() { ee_read_watch_phase(0); }
+    } phase;
     auto run = [&]() {
         return g_prev != nullptr ? g_prev(orig, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19)
                                  : orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
@@ -522,14 +697,14 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     // the game's own 16:9 option (0x1439fd, for a 16:9 TV: its y tangent over 4/3, an anamorphic picture) is not followed: the
     // Graphics page's Aspect Ratio makes the picture's shape; the byte is left as it is (the game's state), its crop undone here
     const bool game_wide = lbu(0x001439fd) != 0;
-    static const bool force = std::getenv("RAC3_VIEW_FORCE") != nullptr;  // (testing: the two runs at 4:3 too)
+    static const bool force = std::getenv("RAC3_VIEW_FORCE") != nullptr;  // (testing: the widened view's code at 4:3 too)
     if ((w == 1.0f && f == 1.0f && !game_wide && !force) || dispatch_overlay() != 1 || ee_journal_active() || !(lwf(P + 0xb0) > 0.0f)) {
         if (g_debug && (w != 1.0f || f != 1.0f) && ++g_skipped % 60 == 1)
             std::fprintf(stderr, "[view] draw frame not widened (%llu): overlay %d, journal %d, tangent %g\n", static_cast<unsigned long long>(g_skipped),
                          dispatch_overlay(), ee_journal_active() ? 1 : 0, static_cast<double>(lwf(P + 0xb0)));
         g_last = false;
         if (g_pics.empty() || dispatch_overlay() != 1) return run();
-        // (the widened view turned off: the packets of the widened draw frames before sent as their pictures, this one as it is)
+        // (the double run turned off: the packets of the widened draw frames before sent as their pictures, this one as it is)
         const eer::TrRet r = run();
         auto pic = std::make_unique<Picture>();
         pic->plain = true;
@@ -540,26 +715,34 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
         if (g_pics.front()->plain) g_pics.clear();
         return r;
     }
+    const float xs = w * f, ys = game_wide ? f * (4.0f / 3.0f) : f;
+    if (!g_double) {
+        // the single run: the frame drawn in the widened projection, the game's own put back where the game reads it
+        if (g_frames++ == 0) std::printf("[view] the widened view: x %.3f, y %.3f (the draw frame drawn widened, the game's state kept)\n", xs, ys);
+        window_open(xs, ys);
+        const eer::TrRet ret = run();
+        window_close();
+        return ret;
+    }
     host::EeRunState before;
     host::ee_run_save(before);
-    // 1. the picture: the frame drawn in the widened projection; the transfers started before it are silent if it makes them run
-    // (they run in the game's own run or after it, as at 4:3); what it changed then put back, memory and the rest
+    // 1. the picture: the single run's frame (the widened projection, the targeted fixes), on a journal; the transfers started before
+    // it are silent if it makes them run (they run in the game's own run or after it, as at 4:3); what it changed then put back,
+    // memory and the rest
     hw_dma_silence(hw_dma_pending());
     std::vector<EeByteRun> wide, own;
     ee_journal_begin();
-    projection_setup_scaled(w * f, game_wide ? f * (4.0f / 3.0f) : f);
-    g_sx = w * f;
-    g_sy = game_wide ? f * (4.0f / 3.0f) : f;
-    g_tx = lwf(P + 0xb0);
-    g_ty = lwf(P + 0xb4);
-    g_last = true;
     g_run = 1;
+    window_open(xs, ys);
     run();
+    window_close();
     g_run = 0;
     if (hw_dma_pending() != 0) hw_dma_flush();  // (a transfer it started: sent now, with the picture; those before it silent)
     const uint32_t base = lw(kBuffers + 4 * lw(kCurrent)), wide_end = lw(kCursor);
     std::vector<uint32_t> wide_parts = parts_of(base, wide_end);
     ee_journal_commit(wide);
+    vu0::Vu0 vu_wide;
+    if (g_oracle) vu_wide = vu0::global();
     host::ee_run_undo(wide);
     host::ee_run_restore(before);
     // 2. the game's own: the same frame from the same state in its own projection, nothing of it shown (the transfers it starts
@@ -588,13 +771,14 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     pic->own_parts = parts_of(base, own_end);
     for (uint32_t& a : pic->own_parts) a &= 0x01fffff0u;
     pic->wide_parts = std::move(wide_parts);
+    if (g_oracle) oracle_note(*pic, g_host_frame, vu_wide, vu0::global());
     if (g_debug && g_frames % 60 == 0)
         std::fprintf(stderr, "[view] frame %llu: %zu / %zu runs, %zu pages differ, packet %06x..%06x own (%zu parts) / %06x widened (%zu parts); parts sent %llu, missing %llu, runs swapped %llu\n",
                      static_cast<unsigned long long>(g_frames), wide.size(), own.size(), pic->pages.size(), base, own_end, pic->own_parts.size(), wide_end,
                      pic->wide_parts.size(), static_cast<unsigned long long>(g_segs), static_cast<unsigned long long>(g_segs_missing), static_cast<unsigned long long>(g_bytes));
     while (g_pics.size() >= 2) g_pics.erase(g_pics.begin());
     g_pics.push_back(std::move(pic));
-    if (g_frames++ == 0) std::printf("[view] the widened view: x %.3f, y %.3f (the draw frame drawn widened for the picture, then in the game's own view)\n", w * f, f);
+    if (g_frames++ == 0) std::printf("[view] the widened view: x %.3f, y %.3f (the draw frame drawn widened for the picture, then in the game's own view)\n", xs, ys);
     return ret;
 }
 }  // namespace
@@ -606,10 +790,21 @@ void view_widen_set(float widen, float fov) {
 
 void view_widen_install() {
     g_debug = std::getenv("RAC3_VIEW_DEBUG") != nullptr;
+    const char* runs = std::getenv("RAC3_VIEW_RUNS");
+    g_oracle = std::getenv("RAC3_VIEW_ORACLE") != nullptr;
+    g_double = g_oracle || (runs != nullptr && std::atoi(runs) == 2);
+    if (const char* e = std::getenv("RAC3_VIEW_ORACLE_EVERY")) g_oracle_every = std::max<uint64_t>(1, std::strtoull(e, nullptr, 10));
     g_prev = dispatch_hook_of(kFrame);
     dispatch_set_hook(kFrame, &frame_hook);
-    g_dma_kick_observer = &on_kick;
+    g_view_own_cull = &own_cull;
+    if (g_double) g_dma_kick_observer = &on_kick;
 }
+
+void view_widen_report() {
+    if (g_oracle) oracle_print("at exit");
+}
+
+void view_widen_frame(uint64_t frame) { g_host_frame = frame; }
 
 bool view_picture_scale(float& sx, float& sy) {
     if (!g_last) return false;

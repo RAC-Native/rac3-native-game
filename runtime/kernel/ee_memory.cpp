@@ -1,5 +1,6 @@
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/kernel/ee_journal.h>
+#include <runtime/kernel/ee_read_watch.h>
 #include <runtime/kernel/disc.h>
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +12,9 @@
 #include <string>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <dlfcn.h>
+#include <execinfo.h>
 
 namespace rac3 {
 
@@ -30,14 +34,104 @@ u32 g_read_last = 0;
 const u8* g_jseen = nullptr;
 }  // namespace ee_detail
 namespace {
+// testing (RAC3_READ_WATCH=<lo>-<hi>,..: hex): the reads of those ranges noted with the host's call stack, by phase
+// (ee_read_watch_phase); the inline read path then stops below the lowest range, every read above it takes the slow path
+struct WatchRange {
+    u32 lo, hi;
+};
+std::vector<WatchRange> g_watch;
+u32 g_watch_floor = 0;
+bool g_watch_read = false;
+int g_watch_phase = -1;  // (-1: not noted, until the first draw frame)
+struct WatchKey {
+    int phase;
+    u32 line;
+    void* ret[4];
+    bool operator<(const WatchKey& o) const {
+        if (phase != o.phase) return phase < o.phase;
+        if (line != o.line) return line < o.line;
+        return std::memcmp(ret, o.ret, sizeof ret) < 0;
+    }
+};
+std::map<WatchKey, u64> g_watch_hits;
+bool g_watch_writes = false;  // (RAC3_WRITE_WATCH: the writes noted instead of the reads)
+// (RAC3_ACCESS_MAP=<file>: per 16-byte line of RAM, bit 0 written in the draw frame, bit 1 read outside it, bit 2 written
+// outside it; every access then takes the slow path; the map written at exit)
+std::vector<u8> g_access;
+const char* g_access_file = nullptr;
+void watch_read() {
+    g_watch_read = true;
+    if ((g_access_file = std::getenv("RAC3_ACCESS_MAP")) != nullptr) {
+        g_access.assign(RAM_SIZE / 16 / 2, 0);  // (32 MB of RAM)
+        g_watch_floor = 0;
+        std::fprintf(stderr, "[watch] the access map: every access on the slow path\n");
+        return;
+    }
+    const char* e = std::getenv("RAC3_READ_WATCH");
+    if (e == nullptr) {
+        e = std::getenv("RAC3_WRITE_WATCH");
+        g_watch_writes = e != nullptr;
+    }
+    if (e == nullptr) return;
+    for (const char* p = e; *p != '\0';) {
+        char* q = nullptr;
+        const u32 lo = static_cast<u32>(std::strtoul(p, &q, 16));
+        if (q == p || *q != '-') break;
+        p = q + 1;
+        const u32 hi = static_cast<u32>(std::strtoul(p, &q, 16));
+        if (q == p) break;
+        g_watch.push_back({lo, hi});
+        p = *q == ',' ? q + 1 : q;
+    }
+    std::sort(g_watch.begin(), g_watch.end(), [](const WatchRange& a, const WatchRange& b) { return a.lo < b.lo; });
+    g_watch_floor = RAM_SIZE - 1u;
+    for (const WatchRange& r : g_watch) g_watch_floor = std::min(g_watch_floor, r.lo);
+    if (!g_watch.empty()) std::fprintf(stderr, "[watch] %zu read ranges, the inline reads below %06x\n", g_watch.size(), g_watch_floor);
+}
+void watch_note(u32 vaddr) {
+    if (g_watch_phase < 0) return;
+    // (the ranges sorted by start, not overlapping: the last one starting at or below the address)
+    const auto it = std::upper_bound(g_watch.begin(), g_watch.end(), vaddr, [](u32 a, const WatchRange& r) { return a < r.lo; });
+    if (it == g_watch.begin() || vaddr >= std::prev(it)->hi) return;
+    WatchKey k{};
+    k.phase = g_watch_phase;
+    k.line = vaddr & ~15u;
+    if (g_watch_phase == 0 || g_watch_writes) {  // (the draw frame's reads counted by line only)
+        void* bt[8] = {};
+        const int n = backtrace(bt, 8);
+        for (int i = 0; i < 4 && i + 2 < n; ++i) k.ret[i] = bt[i + 2];
+    }
+    ++g_watch_hits[k];
+}
 // the inline path's view of the buffers, after each change of them
 void fast_path_update(bool journal_on) {
+    if (!g_watch_read) watch_read();
     ee_detail::g_ram = g_ram_buffer.empty() ? nullptr : g_ram_buffer.data();
     ee_detail::g_spr = g_scratchpad_buffer.empty() ? nullptr : g_scratchpad_buffer.data();
-    ee_detail::g_fast_last = g_ram_buffer.empty() || journal_on ? 0u : RAM_SIZE - 1u;
-    ee_detail::g_read_last = g_ram_buffer.empty() ? 0u : RAM_SIZE - 1u;
+    const bool all = !g_access.empty();
+    ee_detail::g_fast_last = g_ram_buffer.empty() || journal_on || all ? 0u : (g_watch.empty() ? RAM_SIZE - 1u : g_watch_floor);
+    ee_detail::g_read_last = g_ram_buffer.empty() || all ? 0u : (g_watch.empty() || g_watch_writes ? RAM_SIZE - 1u : g_watch_floor);
 }
 }  // namespace
+
+void ee_read_watch_phase(int phase) { g_watch_phase = phase; }
+
+void ee_read_watch_report() {
+    if (!g_access.empty() && g_access_file != nullptr) {
+        std::ofstream out(g_access_file, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(g_access.data()), static_cast<std::streamsize>(g_access.size()));
+        std::fprintf(stderr, "[watch] the access map written: %s\n", g_access_file);
+    }
+    if (g_watch.empty()) return;
+    Dl_info di{};
+    const uintptr_t base = dladdr(reinterpret_cast<void*>(&ee_read_watch_report), &di) != 0 ? reinterpret_cast<uintptr_t>(di.dli_fbase) : 0;
+    std::fprintf(stderr, "[watch] %zu read sites (phase, line, the host's return addresses as offsets in the binary, reads):\n", g_watch_hits.size());
+    for (const auto& [k, n] : g_watch_hits) {
+        std::fprintf(stderr, "[watch] %d %06x", k.phase, k.line);
+        for (void* r : k.ret) std::fprintf(stderr, " %lx", static_cast<unsigned long>(reinterpret_cast<uintptr_t>(r) - base));
+        std::fprintf(stderr, " %llu\n", static_cast<unsigned long long>(n));
+    }
+}
 
 void init_memory() {
     if (g_ram_buffer.empty()) {
@@ -186,6 +280,11 @@ void* ee_ram_ptr_slow(u32 vaddr, bool journal, u32 size) {
     
     // RAM region
     if (vaddr < RAM_SIZE) {
+        if (!g_access.empty()) {
+            if (g_watch_phase >= 0 && vaddr < g_access.size() * 16) g_access[vaddr >> 4] |= journal ? (g_watch_phase == 1 ? 1 : 4) : (g_watch_phase == 1 ? 0 : 2);
+        } else if (journal == g_watch_writes && !g_watch.empty() && vaddr > g_watch_floor) {
+            watch_note(vaddr);
+        }
         if (g_ram_buffer.empty()) {
             throw std::runtime_error("Virtual memory not initialized. Call init_memory() first.");
         }

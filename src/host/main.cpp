@@ -65,6 +65,7 @@
 #include <game/render/render_frame_port.h>
 #include <game/ovl/options_page.h>
 #include <render/view_widen.h>
+#include <runtime/kernel/ee_read_watch.h>
 #include <mrp/moby_draw_mrp.h>
 #include <mrp/moby_mrp.h>
 #include <mrp/moby_skin_mrp.h>
@@ -369,7 +370,47 @@ void testing_ram_hook(uint64_t frame) {
         std::printf("[host] RAM dump at frame %llu: %s\n", static_cast<unsigned long long>(frame), file.c_str());
     }
     if (!hash) return;
+    // (RAC3_RAMHASH_MASK=<lo>-<hi>,..: those ranges left out too, and with "packets" the two frame packet buffers 0x1e10e0 / 0x1e10e4,
+    // 0x180000 bytes each: testing, the widened view's drawing's own data, src/render/view_widen.h)
+    static std::vector<std::pair<uint32_t, uint32_t>> mask;
+    static bool mask_packets = false, mask_read = false;
+    if (!mask_read) {
+        mask_read = true;
+        if (const char* e = std::getenv("RAC3_RAMHASH_MASK")) {
+            for (const char* p = e; *p != '\0';) {
+                if (std::strncmp(p, "packets", 7) == 0) {
+                    mask_packets = true;
+                    p += 7;
+                } else {
+                    char* q = nullptr;
+                    const uint32_t lo = static_cast<uint32_t>(std::strtoul(p, &q, 16));
+                    if (q == p || *q != '-') break;
+                    p = q + 1;
+                    const uint32_t hi = static_cast<uint32_t>(std::strtoul(p, &q, 16));
+                    if (q == p) break;
+                    mask.emplace_back(lo & ~7u, (hi + 7) & ~7u);
+                    p = q;
+                }
+                if (*p == ',') ++p;
+            }
+            std::printf("[ramhash] masked: %zu ranges%s\n", mask.size(), mask_packets ? " and the packet buffers" : "");
+        }
+    }
     const u8* ram = ee_get_ram_base();
+    std::vector<std::pair<uint32_t, uint32_t>> m = mask;
+    if (mask_packets)
+        for (int i = 0; i < 2; ++i) {
+            uint32_t b;
+            std::memcpy(&b, ram + 0x1e10e0 + 4 * i, 4);
+            if (b != 0 && b < 0x02000000u) m.emplace_back(b & ~7u, std::min<uint32_t>(b + 0x180000u, 0x02000000u));
+        }
+    std::vector<u8> masked;
+    if (!m.empty()) {
+        masked.assign(ram, ram + 32 * 1024 * 1024);
+        for (const auto& [lo, hi] : m)
+            if (lo < hi && hi <= masked.size()) std::memset(masked.data() + lo, 0, hi - lo);
+        ram = masked.data();
+    }
     uint64_t all = 0xcbf29ce484222325ull, mb[32];
     for (uint32_t m = 0; m < 32; ++m) {
         uint64_t h = 0x9e3779b97f4a7c15ull ^ m;
@@ -566,6 +607,7 @@ int main(int /*argc*/, char** /*argv*/) {
             const prof::Job pj(prof::kWorkerGame);
             mrp::prof_frame(j.frame);
             mrp::frame_hooks_frame(j.frame);
+            mrpw::view_widen_frame(j.frame);
             host::port_check_frame(j.frame);
 #ifdef RAC3_DEVTOOLS
             static const uint64_t sample_from = std::getenv("RAC3_SAMPLE_FROM") ? std::strtoull(std::getenv("RAC3_SAMPLE_FROM"), nullptr, 10) : 0;
@@ -752,6 +794,7 @@ int main(int /*argc*/, char** /*argv*/) {
         prof::end(ev_zone);
         mrp::prof_frame(frame);
         mrp::frame_hooks_frame(frame);
+        mrpw::view_widen_frame(frame);
         host::port_check_frame(frame);
 #ifdef RAC3_DEVTOOLS
         static const uint64_t sample_from = std::getenv("RAC3_SAMPLE_FROM") ? std::strtoull(std::getenv("RAC3_SAMPLE_FROM"), nullptr, 10) : 0;
@@ -860,6 +903,8 @@ int main(int /*argc*/, char** /*argv*/) {
     rac3::mrpf::tfrag_mrp_report();
     rac3::mrp::prof_report();
     rac3::mrp::frame_hooks_report();
+    rac3::mrpw::view_widen_report();
+    rac3::ee_read_watch_report();
     rac3::mrpw::mrp_world_report();
     rac3::host::port_check_report();
     prof::shutdown();  // (a pending trace written, the CSV closed)

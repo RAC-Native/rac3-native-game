@@ -33,6 +33,9 @@ namespace rac3::mrpw {
 void view_widen_set(float widen, float fov);
 // orig: (none) the hook at the draw frame 0x4010d0, outside every other there (the host, after the frame hooks' install)
 void view_widen_install();
+// orig: (none) the host's frame counter (the oracle's notes); the oracle's summary at exit (RAC3_VIEW_ORACLE)
+void view_widen_frame(uint64_t frame);
+void view_widen_report();
 // orig: (none) the x / y tangents the last draw frame was drawn with (false: its own, the window not opened): render_view_snapshot
 bool view_window_tangents(float& tx, float& ty);
 // orig: (none) the last draw frame's picture's scale over the game's own view (false: not widened): its x and y tangents over the
