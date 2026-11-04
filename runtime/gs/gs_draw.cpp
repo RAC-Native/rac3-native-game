@@ -1349,6 +1349,24 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 c1.y = a.y; c1.t = c0.t;
                 c2.x = a.x; c2.s = c0.s;
                 verts = {c0, c1, c2, c1, c3, c2};
+                // (M9) the strips that copy the frame-sized target to the screen are drawn with the HUD's half-pixel offset (x -0.5 ..
+                // 511.5, y -0.5 .. 447.5): the GS samples each pixel at its integer coordinates, so they cover every column and row of the
+                // frame; GL at the pixel's centre, so the frame's last half pixel stayed black (a band at the window's right edge: 1 column
+                // at 960 wide, 2 at 1920). The strip reaching that last half pixel is carried to the frame's edge, its texture box with it
+                // (the target's last texels); the rest of the picture as before.
+                if (!to_rt && from_rt && src_rt->second.lw == v.screen_fbw * 64) {
+                    const float ax = std::min(a.x, b.x), bx = std::max(a.x, b.x), ay = std::min(a.y, b.y), by = std::max(a.y, b.y);
+                    const bool ex = bx >= FB_W - 0.5f && bx < FB_W && bx > ax, ey = by >= FB_H - 0.5f && by < FB_H && by > ay;
+                    if (ex || ey) {
+                        const float s_lo = a.x <= b.x ? c0.s : b.s, s_hi = a.x <= b.x ? b.s : c0.s;
+                        const float t_lo = a.y <= b.y ? c0.t : b.t, t_hi = a.y <= b.y ? b.t : c0.t;
+                        const float ds = ex ? (s_hi - s_lo) / (bx - ax) * (FB_W - bx) : 0.0f, dt = ey ? (t_hi - t_lo) / (by - ay) * (FB_H - by) : 0.0f;
+                        for (V& q : verts) {
+                            if (ex && q.x == bx) q.x = FB_W, q.s += ds;
+                            if (ey && q.y == by) q.y = FB_H, q.t += dt;
+                        }
+                    }
+                }
             } else if (p.type == 3) {
                 verts = {mk(p.v[0]), mk(p.v[1]), mk(p.v[2])};
             } else if (p.type == 1) {
