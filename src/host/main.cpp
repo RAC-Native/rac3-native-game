@@ -43,7 +43,14 @@
 //   RAC3_GRAPHICS="key value,.."  the Graphics settings for a test run (graphics_options.txt's keys: aspect 2, fov 120, render_scale 50,
 //                     texture_detail 0 ...; src/enhance/graphics.h); RAC3_VIEW_PROJ_CHECK=1 the projection set-up's hand port checked
 //                     against 0x3ffac8 at each draw frame (src/render/view_widen.h); RAC3_VIEW_DEBUG=1 the widened view's two runs and
-//                     the packet's parts every 60 draw frames; RAC3_VIEW_FORCE=1 the two runs at 4:3 too
+//                     the packet's parts every 60 draw frames; RAC3_VIEW_FORCE=1 the two runs at 4:3 too; RAC3_VIEW_RUNS=1 the single
+//                     run (the targeted fixes), RAC3_VIEW_ORACLE=1 (_EVERY=<n>, _SHOW=<lo>-<hi>,..) the double run reporting what the single
+//                     run leaves otherwise, RAC3_VIEW_TIE_RERUN=0 the tie / particle passes once, RAC3_VIEW_TIE_TRACE=1 (view_widen.h)
+//   RAC3_READ_WATCH=<lo>-<hi>,.. / RAC3_WRITE_WATCH=..  the reads / writes of those EE ranges noted with the host's call stack, by phase
+//                     (the update, the draw frame), at exit; RAC3_WATCH_EXACT=1 by address, not line; RAC3_ACCESS_MAP=<file> (with
+//                     RAC3_ACCESS_MAP_TO=<frame>) per 16-byte line of RAM: written in the draw frame, read / written outside it
+//                     (runtime/kernel/ee_read_watch.h); RAC3_RAMHASH_MASK=<lo>-<hi>,..,packets,map:<file> ranges left out of RAC3_RAMHASH
+//   RAC3_OPTIONS_DESC=<off>=<hex>,..  the Options page's list description's words (testing, src/game/ovl/options_page.cpp)
 //   RAC3_FRAME_PROF=1  each 120 frames' mean update (of which the DMA sink), display and (pipelined) wall time per frame; each
 //                     update longer than a 60 Hz frame on a line of its own (pipelined)
 // The player's: RAC3_NO_AUDIO=1 no sound device (src/host/audio_out.h); RAC3_VSYNC=0 no vsync (the game still paced to 60 Hz by a

@@ -96,7 +96,8 @@ the boot ELF's loader, which unpacks the game.
     (`src/render/render_view.h`) with the GS's Z as the shared depth; rac1's renderer is now the default (`RAC3_RENDERER=batch` the
     batch MRP). M7 (in progress): the Graphics settings ([settings.md](settings.md#graphics)): the window's rows, the 3D at the
     window's resolution, the widened view (16:9 to 32:9, the field of view; the game's state the same as at 4:3, EE memory byte for
-    byte at every frame: each draw frame run twice, widened for the picture and in the game's own view), texture detail; kept in
+    byte at every frame: each draw frame run twice, widened for the picture and in the game's own view; a single run with targeted
+    fixes as a testing mode, not exact yet; the HUD kept 4:3 in the middle), texture detail; kept in
     `graphics_options.txt`, set from the debug menu until the in-game pages exist; the game's own 16:9 and Progressive Scan rows
     no longer offered (Audio / Visual).
     
