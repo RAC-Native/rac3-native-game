@@ -551,6 +551,34 @@ Proofs (`scratch/m9`, headless, capped, one run at a time; main 0a84626 against 
   apart (the extended strips' texture interpolation), none more; 17,000 (a dark frame) 0 pixels. Peak 0.87 / 0.88 GB at 4:3
   (main / fix), 0.92 / 0.94 GB at 32:9; 330 / 322 s at 4:3, 611 / 744 s at 32:9 (the machine loaded, load 10 - 19).
 
+### The level-end cutscene's letterbox bars in a widened view (fixed, 2026-11-05)
+
+At the tour's 13,000 (the level-end cutscene) the 4:3 picture has black bars at the top and the bottom (52 of the GS's 448 lines
+each); in any widened view they were missing, and a monitor quad with the President's face (a depth-tested 3D quad textured from an
+offscreen 256 x 256 target, outside the 4:3 view) showed at the picture's top left. Found with `RAC3_GS_PROBE` (4:3: the bars are
+primitives #86 / #87 of the drawing, triangles x 0..512, y 0..52, Z 0xfffff3; at 32:9 they are not in the drawing at all),
+`RAC3_VIEW_FORCE=1` (the double run at 4:3 lost them too; the single run, `RAC3_VIEW_RUNS=1`, kept them) and `RAC3_DMA_SEGS=1` (the
+widened copy of the packet's last part stopped 0x80 bytes before the game's own: one CNT tag and its 7 quadwords). The bars are drawn
+by 0x403120 (rac1's screen_bars: a VIF DIRECT of two triangle strips, their height 0x1df9e0 growing to 0x34 while 0x1df9dc is set).
+The draw frame calls it in its HUD block, which is off in the cutscene; in mode 2 the main loop's draw (0x3eef48..) calls it itself,
+after the draw frame (0x401848). The widened view's last part put its closing tag at the widened run's end, so what the game appended
+to the packet after the draw frame was never sent. The fix (`src/render/view_widen.cpp` `packet_tail`, `part_send`): the last part
+carries the game's tail - its CNT / REF / REFS tags up to the closing END, read from memory before the widened bytes go over it -
+after the widened packet (a tail with another tag would be left as before: none met, `RAC3_VIEW_DEBUG=1` counts them). The bars'
+triangles are not among the HUD block's noted primitives, so the frame-sized target draws them across the widened view, as rac2 does
+for what spans the screen's width: the bars over the whole picture, the same share of its height as at 4:3 (66 / 67 of 540 rows at
+32:9, 88 / 90 of 720 at 4:3 and at 16:9). The monitor quad is now under the top bar but for its lowest rows (a sliver of the face
+at the left, below the bar): the scene's own geometry, which the wider view shows.
+
+Proofs (`scratch/m9`, headless, capped, one run at a time; main 6ddf835 against the fix):
+- the tour to 20,000 with `RAC3_RAMHASH=1`: 4:3 against main, every frame the same (19,987 frames), the pictures at 5000 / 9000 /
+  13,000 / 17,000 0 pixels apart; 32:9 against main's 32:9, every frame the same (19,980), against 4:3 the same but M7's four flare
+  frames 10,425..10,428; the dumps at 10,000 / 20,000 the same but for the IOP clock's bytes. Pictures at 32:9: 5000 / 9000 / 17,000
+  0 pixels apart, 13,000 the bars (217,517 pixels). 1,754 tails carried over the tour (224,512 bytes: the cutscene's frames), none
+  left out. Peak 0.87 GB at 4:3, 0.94 GB at 32:9; 291 s at 4:3, 514 s at 32:9.
+- 16:9 (1280 x 720) at 12,900 / 13,000: the bars over the whole width.
+**Not verified in a window** (every run headless).
+
 ## Switches
 
 - `RAC3_RENDERER=mrp1|batch` (a player's switch; the debug menu's Rendering tab, `RAC3_DEVMENU_DO=<frame>:renderer:mrp1`):
