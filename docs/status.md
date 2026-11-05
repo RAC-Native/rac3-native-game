@@ -101,7 +101,9 @@ the boot ELF's loader, which unpacks the game.
     `graphics_options.txt`, set from the in-game Graphics page (Pause > Options > Graphics, the game's own Audio / Visual screen with our rows) and the debug menu; the game's own 16:9 and Progressive Scan rows
     no longer offered (Audio / Visual). M8: the HUD's corner panels to the wide picture's corners (the HUD row), Level of Detail (the
     passes' LOD distances scaled in the widened view's picture run), two of rac1's performance changes ([rendering.md](rendering.md#m8-the-huds-wide-layout-level-of-detail-the-sky-gap-performance-2026-11-04)).
-    M9: the pause menu in a widened view (was black: rendering.md "The pause menu in a view already widened").
+    M9: the pause menu in a widened view (was black), the right edge's black band, the level-end cutscene's letterbox bars in a
+    widened view, rac1's last two performance items (the world's alpha test held opaque, the instances' memo): rendering.md from
+    "The pause menu in a view already widened".
     
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes

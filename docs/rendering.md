@@ -486,9 +486,8 @@ once per entry too. Ported:
 
 Both leave the pictures and the game's state as they were (the defaults' runs above). **Not measured**: the machine was never quiet
 during this work (other projects' compilers and runs, load 5 to 16), so no timing is given; rac1 measured them below its noise
-(< 0.1 ms) on its own machine. Not ported: the world's alpha test held opaque (rac1's renderer marks the draws whose texels' and
-vertex colours' alpha cannot fail the test; RAC3's port of the renderer has no such marks yet) and the tie / shrub packets' memo
-(the walker's runs reused for the next instance).
+(< 0.1 ms) on its own machine. The world's alpha test held opaque and the tie / shrub instances' memo: ported in M9 (below,
+"Performance (M9)").
 
 ### The sky gap at the level-end cutscene (fixed)
 
@@ -590,8 +589,48 @@ apart on average there at Maximum / Original, as everywhere). So it is the gate 
 it - the scaled distance makes the game pick the model it picks when the camera is near - not this renderer's doing. **Not verified**:
 the gate seen from near at Original (no route of the scripted runs passes it).
 
+### Performance (M9, 2026-11-05)
+
+rac1's two remaining performance items (its docs/performance.md, "Found while profiling a low-end target"), in RAC3's renderer:
+
+- **The world's alpha test held opaque** (`RAC3_PERF_OPAQUE`, `src/render/mrp_world_renderer.cpp` `alpha_state`): every world run
+  goes through the replica's fragment shader, whose alpha test discards, so none had the GPU's early depth test. A run whose pixels
+  cannot fail the test - the test off, or GEQUAL / GREATER below 0x80 with every texel its texture's sampled levels hold
+  (`TexRef::opaque`, made when the level's textures are uploaded: the palette's CSM1 entries as uploaded) and every vertex colour
+  it draws with (a tfrag draw's lit colours, `TfragDraw::vopq` from the walker; a shrub instance's alpha; a tie instance's colours
+  in its record) at 0x80 or more, where the texture function uses them - is drawn with the same shader declaring the early
+  fragment tests (`g_prog[kProgs + i]`). rac1 also left those runs out of its second pass (the failing pixels'); RAC3's two passes
+  are the replica's AFAIL split (the Z, then the colour with LEQUAL), both kept: the same depth, colour and order, only the test
+  before the shader. The mobys' and the streams' runs are held opaque only with the test off. `=0` as before; `=2` also draws each
+  such run again with nothing written, its failing pixels counted by an occlusion query (the report's count must be 0).
+- **The tie / shrub instances' memo** (`RAC3_PERF_PKT_MEMO`, `mrp_world_draw_mark`): the instances of a shrub packet, and a tie
+  class's draws in a row, are drawn by one template with the same A+D values; an instance whose GS registers as it starts and
+  whose writes are the instance before's takes that one's run states (`RunKey`) and their sameness to the run before, instead of
+  making each from the registers (`state_of`) and comparing it with the batch's: the same batches. rac1's memo also skipped its
+  texture units' search and its batch keys, which RAC3's renderer has not. `=2` makes every state anyway and compares.
+
+Proofs (`scratch/m9`, headless, capped, one run at a time; main against main with the two): the reference run to 4000, RAM the same
+at every frame at 4:3 (3,996 frames) and at 32:9 (3,996), the pictures at 3000 / 3500 / 4000 (4:3) and 4000 (32:9) 0 pixels
+apart; the tour to 20,000 at 4:3 with `RAC3_RAMHASH=1`, every frame the same (19,987), the dumps at 10,000 / 20,000 the same but for
+the IOP clock's bytes, the pictures at 5000 / 9000 / 13,000 / 17,000 0 pixels apart. The checks (`RAC3_PERF_OPAQUE=2
+RAC3_PERF_PKT_MEMO=2`, the reference run): 1,858,756 spans of held runs drawn again, 0 with failing pixels; 7,049,106 memo states
+compared, 0 differ; its pictures 0 pixels apart too. How much they apply (the reference run to 4000): of 15.3 million world runs
+drawn, 0.38 million with the test off and 11.5 million that cannot fail it now test the depth before the shader, 3.4 million can
+fail; 1.11 of 1.92 million tie / shrub instances took the instance before's states (the tour to 20,000: 53.2 + 2.3 of 79.5 million
+runs; 5.8 of 9.3 million instances). Peak memory 0.61 GB (4:3), 0.65 GB (32:9), 0.88 GB on the tour (as before).
+
+**Timings: not measured on a quiet machine.** The runs waited for a load below 4 with no compiler running (`scratch/m9/batch9.sh`);
+over about 45 minutes another project's runs kept the load at 4..9, so one round was made and the rest stopped. That round
+(`RAC3_FRAME_PROF=1`, the reference run's frames 3000..3720, milliseconds a frame: update / sink / display / wall, the load at each
+run's end): all on 16.8 / 6.3 / 11.5 / 17.5 (4.7); the two M9 items off 12.1 / 5.4 / 11.3 / 13.9 (4.5); M8's two off 13.7 / 5.2 /
+9.9 / 14.7 (4.1); all four off 18.8 / 6.6 / 11.4 / 19.7 (5.8); the batch MRP 22.2 / 17.7 / 8.4 / 23.4 (9.0). The spread between
+set-ups is the machine's, not the changes' (on 4 points apart from all off one way, B 4 points the other): no gain or loss can be
+read from it. To measure: `scratch/m9/batch9.sh` (and `perfsum.py`) when the machine is idle.
+
 ## Switches
 
+- `RAC3_PERF_OPAQUE=0|1|2`, `RAC3_PERF_PKT_MEMO=0|1|2` (M9: rac1's held opaque runs and the instances' memo; 2 their checks),
+  `RAC3_PERF_COPIES=0`, `RAC3_PERF_XGKICK=0` (M8's) - each on by default, `=0` as before.
 - `RAC3_RENDERER=mrp1|batch` (a player's switch; the debug menu's Rendering tab, `RAC3_DEVMENU_DO=<frame>:renderer:mrp1`):
   rac1's renderer (the default when the setup exported its assets) or the batch MRP (the default for the batch MRP's checks).
 - `RAC3_GRAPHICS="key value,.."` (testing) the Graphics settings for a run (settings.md); `RAC3_VIEW_PROJ_CHECK=1` the projection
