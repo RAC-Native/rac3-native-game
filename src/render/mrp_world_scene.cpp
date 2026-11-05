@@ -1240,9 +1240,11 @@ struct Build {
         d.consts = static_cast<uint32_t>(T.consts.size() - 1);
         d.colour = static_cast<uint32_t>(T.colours.size());
         const uint32_t ca = e.colour_addr[static_cast<size_t>(lod)], cn = e.colour_count[static_cast<size_t>(lod)];
+        d.vopq = cn != 0;
         for (uint32_t k = 0; k < cn; ++k) {
             const uint32_t q = base + ca + 2 * k;
             T.colours.push_back((w32(mem, q, 0) & 0xff) | (w32(mem, q, 1) & 0xff) << 8 | (w32(mem, q, 2) & 0xff) << 16 | (w32(mem, q, 3) & 0xffu) << 24);
+            if ((w32(mem, q, 3) & 0xffu) < 0x80u) d.vopq = false;
         }
         d.texaddr = r32(e.image[static_cast<size_t>(lod)].data() + 16 * 4 + 12) & 0xffff;
         d.ad = static_cast<uint32_t>(T.ad.size());

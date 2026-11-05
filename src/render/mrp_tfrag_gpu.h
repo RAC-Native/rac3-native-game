@@ -102,6 +102,7 @@ struct TfragDraw {
     uint32_t colour = 0;      // TfragFrame::colours (colour_count words)
     uint32_t ad = 0, nad = 0;  // its texture prims' A+D qwords as VU1 memory holds them (TfragFrame::ad: 5 per texture, from the image's texture prims)
     uint32_t texaddr = 0;     // the image's texture prims' qword (header qword 4 w)
+    bool vopq = false;        // (host, RAC3_PERF_OPAQUE) every colour it draws with has an alpha >= 0x80 (mrp_world_renderer.cpp alpha_state)
 };
 struct TfragFrame {
     std::vector<TfragDraw> draws;

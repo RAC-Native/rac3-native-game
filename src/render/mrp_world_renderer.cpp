@@ -58,6 +58,7 @@ struct Bucket {
 struct TexRef {
     int bucket = -1;
     uint32_t layer = 0, mips = 1;
+    bool opaque = false;  // (host, RAC3_PERF_OPAQUE) every texel of the levels it is sampled at (0 .. mips - 1) has an alpha >= 0x80
 };
 struct Level {
     int id = -1;
@@ -127,6 +128,22 @@ void load_textures(Level& L) {
             L.ref[k][i].bucket = it->second;
             L.ref[k][i].layer = static_cast<uint32_t>(b.textures.size());
             L.ref[k][i].mips = static_cast<uint32_t>(std::min<size_t>(t.mips.size(), 4));
+            {  // (host, RAC3_PERF_OPAQUE: rac1's) every texel of the levels sampled (the palette's CSM1 entries, as uploaded below) with alpha >= 0x80
+                auto csm1 = [](uint32_t c) { return ((c & 0x08) != 0) != ((c & 0x10) != 0) ? c ^ 0x18u : c; };
+                bool pal_opq[256];
+                for (uint32_t c = 0; c < 256; ++c) pal_opq[c] = (t.palette[csm1(c)] >> 24) >= 0x80u;
+                bool opq = true;
+                for (uint32_t l = 0; opq && l < L.ref[k][i].mips; ++l) {
+                    const size_t n = static_cast<size_t>(std::max(1u, t.width >> l)) * std::max(1u, t.height >> l);
+                    if (l >= t.mips.size() || t.mips[l].size() < n) {
+                        opq = false;
+                        break;
+                    }
+                    const uint8_t* mip = t.mips[l].data();
+                    for (size_t q = 0; q < n && opq; ++q) opq = pal_opq[mip[q]];
+                }
+                L.ref[k][i].opaque = opq;
+            }
             b.textures.push_back({static_cast<int>(k), static_cast<int>(i)});
             b.levels = std::max<uint32_t>(b.levels, L.ref[k][i].mips);
         }
@@ -403,6 +420,7 @@ uniform int uFge;
 uniform vec3 uFogCol;
 uniform int uTme, uTfx, uTcc, uAte, uAtst, uAref, uAfail, uRt;
 uniform int uPass;
+uniform int uCheck;  // (host, RAC3_PERF_OPAQUE=2) the alpha test's failing pixels only (counted)
 uniform int uMipN, uMipLcm, uMipMxl;
 uniform float uMipK, uMipL;
 uniform int uMipFull;  // (M7, Options > Graphics > Texture Detail: Full) the GPU's own mip choice (its LOD from the derivatives), over the
@@ -439,8 +457,8 @@ void main() {
         o.rgb = o.rgb * f + uFogCol * (1.0 - f);
     }
     float a = o.a * 255.0;
+    bool pass = true;
     if (uAte != 0) {
-        bool pass = true;
         if (uAtst == 0) pass = false;
         else if (uAtst == 2) pass = a < float(uAref);
         else if (uAtst == 3) pass = a <= float(uAref);
@@ -451,6 +469,7 @@ void main() {
         if (!pass && uPass == 0 && (uAfail == 0 || uAfail == 2)) discard;
         if (!pass && uPass == 1 && uAfail != 2) discard;
     }
+    if (uCheck != 0 && pass) discard;
     FragColor = uRt != 0 ? o : vec4(o.rgb, min(o.a * (255.0 / 128.0), 1.0));
     FragFactor = vec4(min(o.a * (255.0 / 128.0), 1.0));
 }
@@ -459,15 +478,17 @@ void main() {
 enum Prog { kProgStream = 0, kProgTfrag = 1, kProgShrub = 2, kProgTie = 3, kProgMoby = 4, kProgs = 5 };
 struct Locs {
     GLint off, launder, byte, depth_mode, depth_ab, fb, rt, scale_x, flat, proj, ndc;
-    GLint layer, white, fge, fog_col, tme, tfx, tcc, ate, atst, aref, afail, pass, mip_n, mip_lcm, mip_mxl, mip_k, mip_l, mip_full;
+    GLint layer, white, fge, fog_col, tme, tfx, tcc, ate, atst, aref, afail, pass, mip_n, mip_lcm, mip_mxl, mip_k, mip_l, mip_full, check;
 };
 // (GL 4.3: the loader here is 3.3's)
 using PfnMultiDrawArraysIndirect = void(APIENTRYP)(GLenum, const void*, GLsizei, GLsizei);
 using PfnMultiDrawElementsIndirect = void(APIENTRYP)(GLenum, GLenum, const void*, GLsizei, GLsizei);
 PfnMultiDrawArraysIndirect p_mdai = nullptr;
 PfnMultiDrawElementsIndirect p_mdei = nullptr;
-GLuint g_prog[kProgs] = {};
-Locs g_loc[kProgs];
+// (host, RAC3_PERF_OPAQUE) each program twice: [kProgs + i] the same with the early fragment tests (the runs no pixel of which the
+// shader's alpha test discards: mrp_world_draw_mark)
+GLuint g_prog[2 * kProgs] = {};
+Locs g_loc[2 * kProgs];
 GLuint g_samplers[16] = {};
 GLuint g_vao = 0, g_tfrag_vao = 0;
 GLuint g_rec_buf = 0, g_sv_buf = 0, g_desc_buf = 0, g_cmda_buf = 0, g_cmde_buf = 0;
@@ -497,12 +518,15 @@ bool init_gl() {
     if (p_mdai == nullptr || p_mdei == nullptr) return false;
     const char* mains[kProgs] = {kVsStream, kVsTfrag, kVsShrub, kVsTie, mrpm::kMobyVsMain};
     const GLuint fs = compile(GL_FRAGMENT_SHADER, kFs);
-    for (int i = 0; i < kProgs; ++i) {
-        const std::string vs = std::string(kVsHead) + mrp::kVuGlsl + kVsEmit + mains[i];
+    std::string fs_early_src(kFs);  // (RAC3_PERF_OPAQUE: the same shader, its depth test and write before it)
+    fs_early_src.insert(fs_early_src.find('\n') + 1, "layout(early_fragment_tests) in;\n");
+    const GLuint fs_early = compile(GL_FRAGMENT_SHADER, fs_early_src);
+    for (int i = 0; i < 2 * kProgs; ++i) {
+        const std::string vs = std::string(kVsHead) + mrp::kVuGlsl + kVsEmit + mains[i % kProgs];
         const GLuint v = compile(GL_VERTEX_SHADER, vs);
         const GLuint p = glCreateProgram();
         glAttachShader(p, v);
-        glAttachShader(p, fs);
+        glAttachShader(p, i < kProgs ? fs : fs_early);
         glLinkProgram(p);
         GLint ok = 0;
         glGetProgramiv(p, GL_LINK_STATUS, &ok);
@@ -517,9 +541,10 @@ bool init_gl() {
         auto u = [p](const char* n) { return glGetUniformLocation(p, n); };
         L = Locs{u("uOff"), u("uLaunder"), u("uByte"), u("uDepthMode"), u("uDepthAB"), u("uFb"), u("uRt"), u("uScaleX"), u("uFlat"), u("uProj"), u("uNdc"),
                  u("uLayer"), u("uWhite"), u("uFge"), u("uFogCol"), u("uTme"),
-                 u("uTfx"), u("uTcc"), u("uAte"), u("uAtst"), u("uAref"), u("uAfail"), u("uPass"), u("uMipN"), u("uMipLcm"), u("uMipMxl"), u("uMipK"), u("uMipL"), u("uMipFull")};
+                 u("uTfx"), u("uTcc"), u("uAte"), u("uAtst"), u("uAref"), u("uAfail"), u("uPass"), u("uMipN"), u("uMipLcm"), u("uMipMxl"), u("uMipK"), u("uMipL"), u("uMipFull"), u("uCheck")};
         glUseProgram(p);
         glUniform1ui(L.launder, 0u);
+        glUniform1i(L.check, 0);
         glUniform1i(u("uArr"), 0);
         mrp::set_byte_table(L.byte);  // (in the drawing's rounding: the replica's mk's)
     }
@@ -553,6 +578,9 @@ struct Stats {
     uint64_t tv_frames = 0, tv_verts = 0, tv_vbad = 0, tv_tris = 0, tv_tbad = 0;
     double ms_prep = 0, ms_draw = 0;
     int notes = 0;
+    uint64_t opq_runs[3] = {};                        // (RAC3_PERF_OPAQUE) the runs drawn by their alpha state (alpha_state)
+    uint64_t opq_chk_runs = 0, opq_chk_bad = 0, opq_chk_px = 0;  // (=2) the early runs drawn again, those with failing pixels, the pixels
+    uint64_t memo_gdraws = 0, memo_hits = 0, memo_checked = 0, memo_bad = 0;  // (RAC3_PERF_PKT_MEMO)
 };
 Stats g_st;
 
@@ -818,9 +846,113 @@ void gs_texture_frame() {  // (a frame's start: the old GL textures dropped)
         }
 }
 
+// ---- (host) the alpha test's discard left out where no pixel can fail it (rac1's RAC1_PERF_OPAQUE, found while profiling a low-end
+// target; its docs/performance.md) --------------------------------------------------------------------------------------------------
+// Every world draw runs the replica's fragment shader, whose alpha test discards: so no draw had the GPU's early depth test (a
+// discard puts the depth test after the shader). The world passes draw with the test on (TEST 0x5360b: GEQUAL 0x60, AFAIL RGB_ONLY,
+// two passes: the Z, then the colour), and most of their runs cannot fail it: every texel they sample (TexRef::opaque) and every
+// vertex colour have an alpha >= 0x80 and the test is GEQUAL / GREATER below 0x80; a run with the test off cannot either. Those runs
+// are drawn with the same shader declaring the early fragment tests (g_prog[kProgs + i]): the same pixels, the discard never taken.
+// rac1 also left its runs out of its second pass (the failing pixels'); RAC3's two passes are the replica's AFAIL split (Z, then the
+// colour with LEQUAL), both kept: the same depth and colour as before, in the same order. 1 on (default), 0 off, 2 also a check: each
+// such run drawn again, its failing pixels counted (an occlusion query, nothing written) - the report's count must be 0.
+// orig: (none)
+int perf_opaque() {
+    static const int m = std::getenv("RAC3_PERF_OPAQUE") != nullptr ? std::atoi(std::getenv("RAC3_PERF_OPAQUE")) : 1;
+    return m;
+}
+// orig: (none) whether a run's pixels can fail its alpha test (rac1's alpha_state, on the run's GS state): 0 the test off, 1 on but no
+// pixel can fail (the texel's and the vertex colour's alpha >= 0x80 where the texture function uses them), 2 they can; `vert_opq` every
+// vertex colour the run draws with has an alpha >= 0x80
+uint8_t alpha_state(const RunKey& k, bool vert_opq) {
+    const gs::DrawState& st = k.st;
+    if (fld(st.test, 0, 1) == 0) return 0;
+    const uint32_t atst = fld(st.test, 1, 3), aref = fld(st.test, 4, 8);
+    if (!((atst == 5u && aref <= 0x7fu) || (atst == 6u && aref < 0x7fu))) return 2;
+    const bool tme = fld(st.prim, 4, 1) != 0;
+    const uint32_t tfx = fld(st.tex0, 35, 2), tcc = fld(st.tex0, 34, 1);
+    bool tex_opq = false;  // (a level texture's; a texture not known is drawn white, 0x80; a moby texture the assets do not name: not known here)
+    if (tme) {
+        if (k.tex >= 0 && k.table < g_level.ref.size() && static_cast<size_t>(k.tex) < g_level.ref[k.table].size() && g_level.ref[k.table][static_cast<size_t>(k.tex)].bucket >= 0)
+            tex_opq = g_level.ref[k.table][static_cast<size_t>(k.tex)].opaque;
+        else if (k.tex != mrpm::kSpecialTexture)
+            tex_opq = true;
+    }
+    bool opq;
+    if (!tme || tcc == 0u) opq = vert_opq;           // (the alpha the vertex colour's)
+    else if (tfx == 1u || tfx == 3u) opq = tex_opq;  // (DECAL / HIGHLIGHT2: the texel's)
+    else opq = tex_opq && vert_opq;                  // (MODULATE: the product x 2; HIGHLIGHT: the sum)
+    return opq ? 1 : 2;
+}
+// orig: (none) whether alpha_state reads `vert_opq` for this state (else the vertices' colours need not be looked at)
+bool alpha_state_needs_vert(const RunKey& k) {
+    const gs::DrawState& st = k.st;
+    if (fld(st.test, 0, 1) == 0) return false;
+    const uint32_t atst = fld(st.test, 1, 3), aref = fld(st.test, 4, 8);
+    if (!((atst == 5u && aref <= 0x7fu) || (atst == 6u && aref < 0x7fu))) return false;
+    const uint32_t tfx = fld(st.tex0, 35, 2);
+    return fld(st.prim, 4, 1) == 0 || fld(st.tex0, 34, 1) == 0 || tfx == 0u || tfx == 2u;
+}
+// orig: (none) whether every vertex colour a run draws with has an alpha >= 0x80: a tfrag draw's lit colours (TfragDraw::vopq), a
+// shrub instance's alpha (its record's colours), a tie instance's colours (the record's, the vertex shader picks one per triangle);
+// the mobys' and the streams' not looked at
+bool run_vert_opaque(const SceneFrame& S, const SceneRun& r) {
+    switch (r.kind) {
+    case RunKind::Tfrag:
+        return r.a < S.tfrag.draws.size() && S.tfrag.draws[r.a].vopq;
+    case RunKind::Shrub:
+        return (S.recs[S.gdraws[r.a].rec + 16] >> 24) >= 0x80u;
+    case RunKind::Tie: {
+        static thread_local const SceneFrame* last_s = nullptr;
+        static thread_local uint32_t last_a = ~0u;
+        static thread_local bool last_v = false;
+        if (last_s == &S && last_a == r.a) return last_v;
+        const GpuDraw& g = S.gdraws[r.a];
+        const uint32_t ncol = g.tie != nullptr ? g.tie->ncol : 0;
+        bool v = ncol != 0;
+        for (uint32_t c = 0; c < ncol && v; ++c) v = (S.recs[g.rec + kTieRecHead + c] >> 24) >= 0x80u;
+        last_s = &S, last_a = r.a, last_v = v;
+        return v;
+    }
+    default:
+        return false;
+    }
+}
+
+// ---- (host) a tie / shrub instance's runs' states taken from the instance before it (rac1's RAC1_PERF_PKT_MEMO, found while profiling
+// a low-end target) -----------------------------------------------------------------------------------------------------------------
+// A shrub packet's instances, and a tie class's draws in a row, are drawn by one template with the same A+D values: the same writes
+// before each run, so - from the same GS registers - the same states. Each run's state is made from the registers (state_of) and
+// compared with the batch's (RunKey ==); an instance whose registers as it starts (its first writes before) and whose writes are the
+// instance before's takes that one's run states and their sameness to the run before, instead: the same batches (the states are a
+// function of those inputs). 1 on (default), 0 off, 2 a check: every state taken compared with the one made (the report: 0 differ).
+// orig: (none)
+int pkt_memo_mode() {
+    static const int m = std::getenv("RAC3_PERF_PKT_MEMO") != nullptr ? std::atoi(std::getenv("RAC3_PERF_PKT_MEMO")) : 1;
+    return m;
+}
+struct DrawMemo {
+    bool valid = false;
+    const GpuTpl* tpl = nullptr;
+    RunKind kind = RunKind::Stream;
+    uint32_t n = 0, w0 = 0, w1 = 0;  // its runs; its writes [w0, w1) in the frame's (from the end of the run before its first)
+    uint64_t regs[0x80] = {};        // the registers as it started
+    int32_t tex[2] = {-1, -1};
+    uint8_t table[2] = {0, 0};
+    std::vector<RunKey> keys;        // per template run its state
+    std::vector<uint8_t> eqprev;     // per template run: its state the run before's
+};
+bool writes_same(const SceneFrame& S, uint32_t a, uint32_t b, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) {
+        const SceneWrite &x = S.writes[a + i], &y = S.writes[b + i];
+        if (x.reg != y.reg || x.v != y.v || x.tex != y.tex || x.table != y.table) return false;
+    }
+    return true;
+}
+
 // orig: (none) a batch: the runs of one GS state, drawn as the replica draws a run of its triangles (gs_draw.cpp issue: the AFAIL
 // split's Z pass for all of them, then the colour)
-void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uint32_t>& runs, const SceneFrame& S) {
+void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uint32_t>& runs, const std::vector<uint8_t>& early, const SceneFrame& S) {
     if (runs.empty()) return;
     gs::HostState hs;
     if (!gs::host_bind(c, k.st, hs)) return;
@@ -875,7 +1007,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     const bool fog_on = g_mrp_world_fog == 2 ? hs.fog : g_mrp_world_fog != 0;
     const int fge = fog_on && fld(st.prim, 5, 1) != 0 ? 1 : 0;
     const uint32_t fogcol = fge != 0 ? static_cast<uint32_t>(st.fogcol & 0xffffff) : 0;
-    bool set[kProgs] = {};
+    bool set[2 * kProgs] = {};
     auto use = [&](int pi, int pass) {
         glUseProgram(g_prog[pi]);
         const Locs& L = g_loc[pi];
@@ -912,18 +1044,27 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
         return &L;
     };
     // the batch's runs in subranges of one kind (consecutive in the frame's runs: their commands consecutive; a run between them
-    // that draws nothing has a command of no vertices), one multi-draw each
-    auto draw_all = [&](int pass) {
+    // that draws nothing has a command of no vertices), one multi-draw each; (RAC3_PERF_OPAQUE) and of one program: the runs no pixel
+    // of which the alpha test discards with the early fragment tests' (`early`). `check` (RAC3_PERF_OPAQUE=2): those runs only, again,
+    // with the program that tests late, their failing pixels counted
+    auto draw_all = [&](int pass, bool check = false) {
         size_t i = 0;
         while (i < runs.size()) {
             const RunKind kind = S.runs[runs[i]].kind;
+            const uint8_t e = early[i];
             size_t j = i + 1;
-            while (j < runs.size() && S.runs[runs[j]].kind == kind) ++j;
+            while (j < runs.size() && S.runs[runs[j]].kind == kind && early[j] == e) ++j;
+            if (check && e == 0) {
+                i = j;
+                continue;
+            }
             const uint32_t first = runs[i], last = runs[j - 1];
             const GLsizei n = static_cast<GLsizei>(last - first + 1);
-            g_st.segs += static_cast<uint64_t>(j - i);
-            const int pi = kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby;
-            use(pi, pass);
+            if (!check) g_st.segs += static_cast<uint64_t>(j - i);
+            const int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
+                           (e != 0 && !check ? kProgs : 0);
+            const Locs* L = use(pi, pass);
+            if (check) glUniform1i(L->check, 1), ++g_st.opq_chk_runs;
             if (kind == RunKind::Tfrag) {
                 glBindVertexArray(g_tfrag_vao);
                 glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmde_buf);
@@ -933,7 +1074,8 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
                 glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmda_buf);
                 p_mdai(GL_TRIANGLES, reinterpret_cast<const void*>(static_cast<uintptr_t>(first) * 16), n, 16);
             }
-            ++g_st.draw_calls;
+            if (check) glUniform1i(L->check, 0);
+            else ++g_st.draw_calls;
             i = j;
         }
     };
@@ -958,6 +1100,23 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     }
     if (hs.split) {
         glDepthMask(GL_TRUE);
+        glDepthFunc(hs.ztst == 0 ? GL_NEVER : hs.ztst == 1 ? GL_ALWAYS : hs.ztst == 2 ? GL_LEQUAL : GL_LESS);
+    }
+    if (perf_opaque() == 2 && std::find(early.begin(), early.end(), 1) != early.end()) {  // (the check: the early runs' failing pixels, none drawn)
+        static GLuint q = 0;
+        if (q == 0) glGenQueries(1, &q);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glDepthMask(GL_FALSE);
+        glDepthFunc(GL_ALWAYS);
+        glBeginQuery(GL_SAMPLES_PASSED, q);
+        draw_all(2, true);
+        glEndQuery(GL_SAMPLES_PASSED);
+        GLuint px = 0;
+        glGetQueryObjectuiv(q, GL_QUERY_RESULT, &px);
+        if (px != 0) ++g_st.opq_chk_bad, g_st.opq_chk_px += px;
+        const uint32_t m = hs.fbmsk;
+        glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, (m & 0xff000000u) != 0xff000000u);
+        glDepthMask(hs.ztest && hs.zwrite ? GL_TRUE : GL_FALSE);
         glDepthFunc(hs.ztst == 0 ? GL_NEVER : hs.ztst == 1 ? GL_ALWAYS : hs.ztst == 2 ? GL_LEQUAL : GL_LESS);
     }
 }
@@ -1011,9 +1170,43 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
     uint32_t w = sp->wfirst;
     RunKey cur;
     bool have = false;
-    std::vector<uint32_t> batch;
+    static thread_local std::vector<uint32_t> batch;
+    static thread_local std::vector<uint8_t> early;  // (RAC3_PERF_OPAQUE) per run of the batch: drawn with the early fragment tests
+    batch.clear();
+    early.clear();
+    const int opq = perf_opaque(), memo = pkt_memo_mode();
+    static thread_local DrawMemo M;  // (RAC3_PERF_PKT_MEMO) the last tie / shrub instance's (this place's: the registers start anew)
+    M.valid = false;
+    bool blk = false, blk_hit = false;  // (the instance's runs: being gone through; taken from the memo)
+    uint32_t blk_a = 0, blk_n = 0;
+    int32_t blk_last = -1;  // (the template run of the instance's last run put in the batch)
+    RunKey made;
     for (uint32_t ri = sp->run_first; ri < sp->run_first + sp->run_count; ++ri) {
         const SceneRun& r = S.runs[ri];
+        if (memo != 0 && (r.kind == RunKind::Tie || r.kind == RunKind::Shrub) && r.b == 0) {  // (an instance's first run)
+            const GpuDraw& gd = S.gdraws[r.a];
+            const uint32_t n = static_cast<uint32_t>(gd.tpl->runs.size()), end = sp->run_first + sp->run_count;
+            blk = n != 0 && ri + n <= end && S.runs[ri + n - 1].a == r.a && S.runs[ri + n - 1].kind == r.kind && S.runs[ri + n - 1].b == n - 1;
+            blk_hit = false;
+            if (blk) {
+                ++g_st.memo_gdraws;
+                const uint32_t w1 = std::min<uint32_t>(S.runs[ri + n - 1].wend, static_cast<uint32_t>(S.writes.size()));
+                const uint32_t w0 = std::min(w, w1);
+                blk_hit = M.valid && M.tpl == gd.tpl && M.kind == r.kind && M.n == n && M.w1 - M.w0 == w1 - w0 && tex[0] == M.tex[0] && tex[1] == M.tex[1] &&
+                          table[0] == M.table[0] && table[1] == M.table[1] && std::memcmp(regs, M.regs, sizeof regs) == 0 && writes_same(S, M.w0, w0, w1 - w0);
+                if (blk_hit) {
+                    ++g_st.memo_hits;
+                } else {  // (this instance kept for the next)
+                    M.valid = false;
+                    M.tpl = gd.tpl, M.kind = r.kind, M.n = n, M.w0 = w0, M.w1 = w1;
+                    std::memcpy(M.regs, regs, sizeof regs);
+                    M.tex[0] = tex[0], M.tex[1] = tex[1], M.table[0] = table[0], M.table[1] = table[1];
+                    M.keys.resize(n);
+                    M.eqprev.resize(n);
+                }
+                blk_a = r.a, blk_n = n, blk_last = -1;
+            }
+        }
         for (; w < r.wend && w < S.writes.size(); ++w) {
             const SceneWrite& sw = S.writes[w];
             regs[sw.reg & 0x7f] = sw.v;
@@ -1022,25 +1215,53 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
                 table[sw.reg - 0x06] = sw.table;
             }
         }
+        const bool in_blk = blk && r.a == blk_a && (r.kind == RunKind::Tie || r.kind == RunKind::Shrub);
+        const RunKey* kp = nullptr;
+        if (in_blk) {
+            if (!blk_hit) {  // (every run's state made, a run not drawn too: the next instance takes them all)
+                RunKey& k = M.keys[r.b];
+                k.st = state_of(regs);
+                const int ctx = static_cast<int>(fld(k.st.prim, 9, 1));
+                k.tex = tex[ctx];
+                k.table = table[ctx];
+                M.eqprev[r.b] = r.b > 0 && k == M.keys[r.b - 1] ? 1 : 0;
+                if (r.b + 1 == blk_n) M.valid = true;
+            }
+            kp = &M.keys[r.b];
+            if (r.b + 1 == blk_n) blk = false;
+        }
         if ((r.kind == RunKind::Stream && r.b == 0) || (r.kind == RunKind::Tfrag && r.c == 0)) continue;
         if (r.kind == RunKind::Shrub && S.recs[S.gdraws[r.a].rec + 41] != 0) continue;  // (an instance whose F has ADC: drawn by none of its vertices)
         if (r.kind == RunKind::Tfrag) g_st.triangles += r.c;
         else if (r.kind == RunKind::Stream) g_st.triangles += r.b / 3;
         else g_st.triangles += S.gdraws[r.a].tpl->runs[r.b].n / 3;
-        RunKey k;
-        k.st = state_of(regs);
-        const int ctx = static_cast<int>(fld(k.st.prim, 9, 1));
-        k.tex = tex[ctx];
-        k.table = table[ctx];
-        if (!have || !(k == cur)) {
-            draw_batch(c, cur, batch, S);
+        if (kp == nullptr || (blk_hit && in_blk && memo == 2)) {
+            made.st = state_of(regs);
+            const int ctx = static_cast<int>(fld(made.st.prim, 9, 1));
+            made.tex = tex[ctx];
+            made.table = table[ctx];
+            if (kp != nullptr) {  // (the check)
+                ++g_st.memo_checked;
+                if (!(made == *kp)) ++g_st.memo_bad;
+            }
+            kp = &made;
+        }
+        // the same state as the batch's: the instance's run before it put in the batch, taken from the memo - its sameness noted
+        const bool same = in_blk && blk_last >= 0 && static_cast<uint32_t>(blk_last) + 1 == r.b ? M.eqprev[r.b] != 0 : have && *kp == cur;
+        if (in_blk) blk_last = static_cast<int32_t>(r.b);
+        if (!same) {
+            draw_batch(c, cur, batch, early, S);
             batch.clear();
-            cur = k;
+            early.clear();
+            cur = *kp;
             have = true;
         }
         batch.push_back(ri);
+        const uint8_t as = opq != 0 ? alpha_state(cur, alpha_state_needs_vert(cur) && run_vert_opaque(S, r)) : 2;
+        ++g_st.opq_runs[as];
+        early.push_back(as <= 1 ? 1 : 0);
     }
-    draw_batch(c, cur, batch, S);
+    draw_batch(c, cur, batch, early, S);
     glBindVertexArray(0);
     glUseProgram(0);
     for (GLuint i = 0; i < 5; ++i) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, 0);
@@ -1258,6 +1479,17 @@ void mrp_world_report() {
                  static_cast<unsigned long long>(g_st.frames), static_cast<unsigned long long>(g_st.marks), static_cast<unsigned long long>(g_st.marks_missed),
                  static_cast<double>(g_st.batches) / n, static_cast<double>(g_st.segs) / n, static_cast<double>(g_st.draw_calls) / n, static_cast<double>(g_st.triangles) / n,
                  static_cast<unsigned long long>(g_st.tex_missing), static_cast<unsigned long long>(g_st.splits), g_st.ms_prep / n, g_st.ms_draw / n);
+    std::fprintf(stderr, "[perf] the world's runs by their alpha test (RAC3_PERF_OPAQUE=%d): %llu with it off, %llu that cannot fail it, %llu that can; the first two "
+                         "drawn with the early fragment tests%s\n",
+                 perf_opaque(), static_cast<unsigned long long>(g_st.opq_runs[0]), static_cast<unsigned long long>(g_st.opq_runs[1]),
+                 static_cast<unsigned long long>(g_st.opq_runs[2]), perf_opaque() == 0 ? " (off: none)" : "");
+    if (perf_opaque() == 2)
+        std::fprintf(stderr, "[perf] the check: %llu spans of those runs drawn again, %llu with pixels that fail the test (%llu pixels)\n",
+                     static_cast<unsigned long long>(g_st.opq_chk_runs), static_cast<unsigned long long>(g_st.opq_chk_bad), static_cast<unsigned long long>(g_st.opq_chk_px));
+    std::fprintf(stderr, "[perf] the instances' memo (RAC3_PERF_PKT_MEMO=%d): %llu tie / shrub instances, %llu took the instance before's run states; %llu checked "
+                         "against the states made, %llu differ\n",
+                 pkt_memo_mode(), static_cast<unsigned long long>(g_st.memo_gdraws), static_cast<unsigned long long>(g_st.memo_hits),
+                 static_cast<unsigned long long>(g_st.memo_checked), static_cast<unsigned long long>(g_st.memo_bad));
     std::fprintf(stderr, "[mrpw] the mobys' textures the assets do not name: %llu batches drawn with the GS replica's picture (%llu of them mipmapped: level 0 "
                          "drawn), %llu pictures uploaded; %llu places with such pictures\n",
                  static_cast<unsigned long long>(g_st.gs_tex_batches), static_cast<unsigned long long>(g_st.gs_tex_mipmapped),
