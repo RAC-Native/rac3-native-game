@@ -579,6 +579,17 @@ Proofs (`scratch/m9`, headless, capped, one run at a time; main 6ddf835 against 
 - 16:9 (1280 x 720) at 12,900 / 13,000: the bars over the whole width.
 **Not verified in a window** (every run headless).
 
+### Level of Detail: the gate whose inside turns dark (not a bug, 2026-11-05)
+
+At Level of Detail Maximum the gate left of the middle at the reference run's 4000 (4:3) has a dark inside where Original shows a
+lighter one (M8's pictures). Checked (`scratch/m9`, the reference run to 4000, the crop x 150..450, y 170..400): with
+`RAC3_LOD_PARTS` only the ties' distances scaled (2) give the dark inside, the terrain's (1), the shrubs' (4) and the mobys' (8) not;
+and the batch MRP (`RAC3_RENDERER=batch`: the game's own tie programs on VU1, their output drawn by the GS replica) draws it the same
+at Maximum (the inside's mean level 40.3 against rac1's renderer's 43.2; at Original 50.9 and 53.3; the two renderers 3.9 / 3.5 levels
+apart on average there at Maximum / Original, as everywhere). So it is the gate tie's nearer LOD model as the game's own programs draw
+it - the scaled distance makes the game pick the model it picks when the camera is near - not this renderer's doing. **Not verified**:
+the gate seen from near at Original (no route of the scripted runs passes it).
+
 ## Switches
 
 - `RAC3_RENDERER=mrp1|batch` (a player's switch; the debug menu's Rendering tab, `RAC3_DEVMENU_DO=<frame>:renderer:mrp1`):
