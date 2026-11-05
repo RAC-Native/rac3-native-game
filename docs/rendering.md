@@ -506,7 +506,7 @@ view the draw frame's sections are noted as the HUD's elements are - its 3D sect
 part 10) and the HUD block (the GUI's draw, the slots, the GUI screens, the help messages, the cutscene's subtitles 0x402d50) - and
 with the frame noted (a type-11 marker among its primitives, `Gs::set_stream_hud`) the frame-sized target's 2D is the HUD block's
 primitives only; a frame not noted (another level's code, `RAC3_HAND_PORTS=0`) keeps M7's test. The 4-pixel black band at the
-picture's right edge (x 1916..1919) is now 2 pixels (1918..1919): not traced further. The same test had narrowed other EE effects of
+picture's right edge (x 1916..1919) is now 2 pixels (1918..1919): fixed in M9 (below, "The black band at the right edge"). The same test had narrowed other EE effects of
 the 3D section in widened views (M7's pictures): at the tour's 9000 at 32:9 the glow inside the glass case was drawn out of it, left of
 the case, and the green beam's piece toward the middle; now at their places in the widened view (8,483 and 33,803 pixels changed at the
 tour's 5000 and 9000). At 4:3 nothing changes (the target's 2D is narrowed only in a widened view).
@@ -532,6 +532,24 @@ and stay in memory after the pause until packets overwrite them. They differ bet
 against the batch MRP, the same run: 797 frames differ there and only there): they are the picture, not the game's state. With them
 left out (`RAC3_RAMHASH_MASK=6dc000-778000`), the run with the pause to 3800: 16:9 and 32:9 the same as 4:3 at every frame (3,799 /
 3,798 frames). Peak 0.64 / 0.67 / 0.69 GB (4:3 / 16:9 / 32:9). **Not verified in a window** (every run headless).
+
+### The black band at the right edge (fixed, 2026-11-05)
+
+A column (1 at 960 wide, 2 at 1920) at the picture's right edge and a row at its bottom stayed black, at 4:3 too. The strips that
+copy the frame-sized target to the screen are drawn with the HUD's half-pixel offset, x -0.5 .. 511.5, y -0.5 .. 447.5: the GS samples
+each pixel at its integer coordinates, so they cover every column and row of the frame; GL samples at the pixel's centre, so the
+frame's last half pixel was left out. The fix (`gs_draw.cpp`): the strip reaching that last half pixel is carried to the frame's edge,
+its texture box with it (the target's last texels).
+
+Proofs (`scratch/m9`, headless, capped, one run at a time; main 0a84626 against the fix):
+- the reference run to 4000: RAM the same at every frame at 4:3 (against main) and at 32:9 (against 4:3); the pictures differ only in
+  the last column and row (now filled) and by 1 level in a few pixels (526 at 4:3, 490 at 32:9);
+- the tour to 20,000 with `RAC3_RAMHASH=1`: 4:3 against main, every frame the same (19,987 frames), the dumps at 10,000 / 20,000 the
+  same but for the IOP clock's bytes; 32:9 (1920 x 540) against main's 32:9, every frame the same (19,986), and against 4:3 the same
+  but M7's four flare frames 10,425..10,428. The pictures at 5000 / 9000 / 13,000 / 17,000: at 4:3 1,678 pixels of the last column /
+  row filled (542 at 13,000, the cutscene's bars black either way), at 32:9 2,996 of the last two; elsewhere 280..618 pixels 1 level
+  apart (the extended strips' texture interpolation), none more; 17,000 (a dark frame) 0 pixels. Peak 0.87 / 0.88 GB at 4:3
+  (main / fix), 0.92 / 0.94 GB at 32:9; 330 / 322 s at 4:3, 611 / 744 s at 32:9 (the machine loaded, load 10 - 19).
 
 ## Switches
 
