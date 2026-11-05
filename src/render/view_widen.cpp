@@ -440,9 +440,43 @@ std::unique_ptr<Picture> picture_make(const std::vector<EeByteRun>& wide, const 
     return pic;
 }
 
+// orig: (none) (M9) what the game appended to the frame packet after the draw frame, to its closing tag (0x4c1d30's END), as memory
+// holds it now: the level-end cutscene's letterbox bars - in mode 2 the main loop's draw (0x3eef48..) calls the bars 0x403120 after
+// the draw frame 0x401848; the draw frame's own call is the HUD block's, off there. Tags that carry their data or point elsewhere
+// (CNT, REF, REFS) up to the END; empty when another tag comes (NEXT, CALL, RET: not relocatable) or no END is met
+std::vector<uint8_t> packet_tail(uint32_t at) {
+    std::vector<uint8_t> tail;
+    const uint8_t* ram = ee_get_ram_base();
+    uint32_t t = at & 0x01fffff0u;
+    for (int guard = 0; guard < 4096 && t + 16 <= 0x02000000u; ++guard) {
+        uint64_t tag;
+        std::memcpy(&tag, ram + t, 8);
+        const uint32_t qwc = static_cast<uint32_t>(tag & 0xffff), id = static_cast<uint32_t>(tag >> 28) & 7;
+        if (id == 7 && qwc == 0) {  // (the closing END)
+            tail.insert(tail.end(), ram + t, ram + t + 16);
+            return tail;
+        }
+        if (id == 1) {
+            if (t + 16 + qwc * 16 > 0x02000000u) break;
+            tail.insert(tail.end(), ram + t, ram + t + 16 + qwc * 16);
+            t += 16 + qwc * 16;
+        } else if (id == 3 || id == 4) {
+            tail.insert(tail.end(), ram + t, ram + t + 16);
+            t += 16;
+        } else {
+            break;
+        }
+    }
+    tail.clear();
+    return tail;
+}
+uint64_t g_tails = 0, g_tail_bytes = 0, g_tails_not = 0;  // (the report: the packets' tails sent after the widened packet)
+
 // orig: (none) part `k` of the picture's packet sent (its copy, to the sink and the observers) as the widened run left memory: the
 // packet's bytes the widened run's (its closing tag after its own end), elsewhere the widened run's bytes where memory still holds
-// what the game's run left there (what was written since stays); then memory as it was
+// what the game's run left there (what was written since stays); then memory as it was. (M9) The last part: what the game appended
+// after the draw frame (packet_tail) after the widened packet's end, then the closing tag - before, the closing tag was put at the
+// widened run's end and that was lost (the level-end cutscene's letterbox bars, missing in any widened view)
 void part_send(Picture& pic, size_t k, uint32_t chcr) {
     pic.sent |= 1u << k;
     if (k >= pic.wide_parts.size()) {
@@ -452,6 +486,13 @@ void part_send(Picture& pic, size_t k, uint32_t chcr) {
     uint8_t* ram = ee_get_ram_base();
     uint8_t* spr = ee_get_scratchpad_base();
     const uint32_t lo = pic.base & 0x01fffff0u, hi = pic.wide_end & 0x01fffff0u;
+    // (the last part: the game's packet tail, read before the widened bytes go over it)
+    std::vector<uint8_t> tail;
+    if (k + 1 == pic.own_parts.size()) {
+        tail = packet_tail(pic.own_end);
+        if (tail.empty()) ++g_tails_not;
+        else if (tail.size() > 16) ++g_tails, g_tail_bytes += tail.size() - 16;
+    }
     std::vector<uint8_t> saved;  // the pages changed, as they were
     std::vector<uint32_t> saved_pn;
     saved.reserve((pic.pages.size() + 2) * kPage);
@@ -475,7 +516,10 @@ void part_send(Picture& pic, size_t k, uint32_t chcr) {
             }
         g_bytes += p->diffs.size();
     }
-    if (hi + 16 <= 0x02000000u) {  // the closing tag (0x4c1d30's: END, qwc 0)
+    if (!tail.empty() && hi + tail.size() <= 0x02000000u) {  // the game's tail and its closing tag
+        for (uint32_t pn = hi / kPage; pn <= (hi + static_cast<uint32_t>(tail.size()) - 1) / kPage; ++pn) save(pn);
+        std::memcpy(ram + hi, tail.data(), tail.size());
+    } else if (hi + 16 <= 0x02000000u) {  // the closing tag (0x4c1d30's: END, qwc 0)
         save(hi / kPage);
         if (hi % kPage + 16 > kPage) save(hi / kPage + 1);
         const uint32_t tag[4] = {0x70000000u, 0, 0, 0};
@@ -1008,9 +1052,10 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     pic->wide_parts = std::move(wide_parts);
     if (g_oracle) oracle_note(*pic, g_host_frame, vu_wide, vu0::global());
     if (g_debug && g_frames % 60 == 0)
-        std::fprintf(stderr, "[view] frame %llu: %zu / %zu runs, %zu pages differ, packet %06x..%06x own (%zu parts) / %06x widened (%zu parts); parts sent %llu, missing %llu, runs swapped %llu\n",
+        std::fprintf(stderr, "[view] frame %llu: %zu / %zu runs, %zu pages differ, packet %06x..%06x own (%zu parts) / %06x widened (%zu parts); parts sent %llu, missing %llu, runs swapped %llu; tails after the frame %llu (%llu bytes), not relocatable %llu\n",
                      static_cast<unsigned long long>(g_frames), wide.size(), own.size(), pic->pages.size(), base, own_end, pic->own_parts.size(), wide_end,
-                     pic->wide_parts.size(), static_cast<unsigned long long>(g_segs), static_cast<unsigned long long>(g_segs_missing), static_cast<unsigned long long>(g_bytes));
+                     pic->wide_parts.size(), static_cast<unsigned long long>(g_segs), static_cast<unsigned long long>(g_segs_missing), static_cast<unsigned long long>(g_bytes),
+                     static_cast<unsigned long long>(g_tails), static_cast<unsigned long long>(g_tail_bytes), static_cast<unsigned long long>(g_tails_not));
     while (g_pics.size() >= 2) g_pics.erase(g_pics.begin());
     g_pics.push_back(std::move(pic));
     if (g_frames++ == 0) std::printf("[view] the widened view: x %.3f, y %.3f (the draw frame drawn widened for the picture, then in the game's own view)\n", xs, ys);
