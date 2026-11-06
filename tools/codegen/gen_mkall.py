@@ -23,6 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 W = os.path.abspath(os.path.join(HERE, '..', '..'))
 sys.path.insert(0, HERE)
 import gen_common  # noqa: E402
+import level_unit  # noqa: E402
 import mkall  # noqa: E402
 
 SPEC = os.path.join(HERE, 'gen', 'mkall')
@@ -32,13 +33,24 @@ DECLS = '//@decls'
 
 
 def units():
-    return sorted(os.path.splitext(f)[0] for f in os.listdir(SPEC) if f.endswith('.json'))
+    """The hand-written units (gen/mkall/<unit>.json) and the levels made from level 1's (tools/codegen/level_unit.py)."""
+    return sorted(os.path.splitext(f)[0] for f in os.listdir(SPEC) if f.endswith('.json')) + \
+        ['level%d' % n for n in level_unit.LEVELS]
 
 
 def load(name):
+    if not os.path.exists(os.path.join(SPEC, name + '.json')) and name.startswith('level'):
+        return level_unit.spec(int(name[5:]))
     d = json.load(open(os.path.join(SPEC, name + '.json')))
     d['_glue'] = os.path.join(SPEC, name + '.glue')
     return d
+
+
+def files_of(name):
+    """The files a unit writes (without running it)."""
+    if not os.path.exists(os.path.join(SPEC, name + '.json')) and name.startswith('level'):
+        return ['src/game/level/%s.cpp' % name]
+    return json.load(open(os.path.join(SPEC, name + '.json')))['files']
 
 
 def skel_path(rel):
@@ -71,7 +83,12 @@ def cmd_gen(name, out_root, strip, tmp):
     written = []
     for rel in d['files']:
         out = []
-        for l in open(skel_path(rel)).read().split('\n'):
+        if d.get('_auto'):  # (a level made from level 1's: its skeleton the run's order)
+            skel = level_unit.SKELETON % {'n': int(name[5:]), 'entry': int(d['callbacks'][0], 16),
+                                          'gen': ''.join('%s%s\n\n' % (MARK, nm) for nm in fns)}
+        else:
+            skel = open(skel_path(rel)).read()
+        for l in skel.split('\n'):
             if l.startswith(MARK):
                 nm = l[len(MARK):].strip()
                 if nm not in fns:

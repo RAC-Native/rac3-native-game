@@ -104,6 +104,24 @@ the boot ELF's loader, which unpacks the game.
     M9: the pause menu in a widened view (was black), the right edge's black band, the level-end cutscene's letterbox bars in a
     widened view, rac1's last two performance items (the world's alpha test held opaque, the instances' memo): rendering.md from
     "The pause menu in a view already widened".
+  - **M10: the levels after level 1 and the main menu's Options.** Levels 2..13 (the story's first planets after Veldin) are
+    generated as level 1 is, each from its own image (`tools/codegen/level_unit.py`, no hand-written input per level: its
+    callbacks found as level 1's were, level 1's listed ones at their copies), an object library of its own. The host's code
+    written against level 1's addresses (the hand ports, the hooks, the renderer's observers, the widened view, the HUD's wide
+    layout, LOD, the pages, the debug menu) reads them through the level map (`src/game/level_map.h`, `LV()`;
+    `tools/codegen/level_map.py`: level 1's functions and globals paired with each level's, the README's "The other levels"), and
+    each hook is installed once under level 1's address. Reached by the debug menu's level exit (`RAC3_DEVMENU_DO=<frame>:level:<n>`)
+    and level 1's own end (the tour: level 1 played to its end enters level 2 at frame 19,191 and plays it; level 1's part the same
+    RAM at every frame as M9's binary). Proofs (headless, levels 2..13, 5,400 frames each from the reference run's input, the
+    warp at 3100): no unported call, no address the map lacks; the hand ports checked call by call against their generated
+    originals on every level (`RAC3_PORT_CHECK`, render_frame 533..1,614 calls a level, moby_draw_loop 533..1,614; on level 3
+    also moby_pass 785 and moby_pass_mode2 51): 0 differ; EE memory with the hooks on and off (`RAC3_LEVEL_MAPS=0`, the batch
+    MRP in both) the same at every frame on all twelve. With rac1's renderer the game's state differs from the batch MRP's by a
+    picture some levels read back from the GS into EE memory (level 3 at 3803, 0x6cca81..0x744046): the two renderers' pixels,
+    not the hooks. The widened view (32:9) on levels 2, 4, 9: the game's course the same (its state log, every MB of EE memory
+    but the one holding that picture: the widened picture read back, as the lens flare's occlusion). Level 8's picture is wrong
+    in both renderers and with the hooks off (white, striped: not this work; open). Peak RSS 0.5..0.9 GB a run. The main menu's
+    Options has the Graphics and Controls pages (`src/game/front/fe_pages.h`, settings.md "The main menu's Options").
     
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes

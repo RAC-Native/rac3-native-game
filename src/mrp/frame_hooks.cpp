@@ -1,6 +1,7 @@
 // See frame_hooks.h.
 #include <mrp/frame_hooks.h>
 
+#include <game/level_map.h>
 #include <game/dispatch.h>
 #include <game/vu/vu_programs.h>
 #include <runtime/gs/gs_emu.h>
@@ -75,7 +76,7 @@ std::map<std::string, std::array<uint64_t, 3>> g_frames;  // per program: frames
 int g_notes = 0;
 uint64_t g_boot_starts = 0;  // the starts while the boot module's code is in memory (not checked)
 
-uint32_t cursor() { return ee_read<uint32_t>(kCursor); }
+uint32_t cursor() { return ee_read<uint32_t>(LV(kCursor)); }  // (the level in memory's: src/game/level_map.h)
 
 // the pass of a program (its starts belong inside that pass's ranges), -1: none the check asserts
 int program_pass(const std::string& name) {
@@ -116,7 +117,7 @@ void rotate(uint64_t f) {
 // orig: (none) the outermost VU1 start hook (the check): the start placed in the chain, then handed on
 bool on_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, const std::function<void(uint32_t)>& kick) {
     const uint64_t f = g_frame.load(std::memory_order_relaxed);
-    if (g_check && f >= g_from && f <= g_to && dispatch_overlay() != 1) {
+    if (g_check && f >= g_from && f <= g_to && !lv_here()) {
         ++g_boot_starts;  // (the boot module's code in memory: its own draws, the loading screen's mobys; no level 1 hook saw them)
     } else if (g_check && f >= g_from && f <= g_to) {
         rotate(f);
@@ -188,7 +189,7 @@ eer::TrRet on_call(size_t i, TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, u
         return g_prev[i] != nullptr ? g_prev[i](orig, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19)
                                     : orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
     };
-    if (dispatch_overlay() != 1) {  // (the boot module's code at the same addresses: not these functions)
+    if (!lv_here()) {  // (the boot module's code, a level without a map: not these functions; src/game/level_map.h)
         ++g_other_overlay;
         return run();
     }

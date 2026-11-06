@@ -1,0 +1,101 @@
+// The levels' address maps (level_map.h).
+#include <game/level_map.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <unordered_set>
+
+namespace rac3 {
+
+namespace {
+constexpr uint32_t kCoreEnd = 0x001d5680u;  // (the core: the same in every image)
+std::atomic<uint32_t> g_gen{1};
+std::atomic<int> g_overlay{0};
+std::atomic<const lvmap::LevelTable*> g_table{nullptr};
+std::atomic<int> g_missing{0};
+
+bool maps_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_LEVEL_MAPS");
+        return e == nullptr || e[0] != '0';
+    }();
+    return on;
+}
+
+const lvmap::LevelTable* table_of(int overlay) {
+    for (int i = 0; i < lvmap::kLevelTableCount; ++i)
+        if (lvmap::kLevelTables[i].level == overlay) return &lvmap::kLevelTables[i];
+    return nullptr;
+}
+
+void missing(uint32_t a1, int overlay) {
+    static std::mutex m;
+    static std::unordered_set<uint64_t> said;
+    std::lock_guard<std::mutex> l(m);
+    if (said.insert(static_cast<uint64_t>(overlay) << 32 | a1).second) {
+        g_missing.fetch_add(1, std::memory_order_relaxed);
+        std::fprintf(stderr, "[level map] level %d: no address for level 1's 0x%08x\n", overlay, a1);
+    }
+}
+
+uint32_t lookup(const lvmap::LevelTable& t, uint32_t a) {
+    // inside a copy (the last one starting at or before a)
+    const lvmap::Copy* c = std::upper_bound(t.copies, t.copies + t.ncopies, a,
+                                            [](uint32_t v, const lvmap::Copy& x) { return v < x.a1; });
+    if (c != t.copies && a < (c - 1)->a1 + (c - 1)->size) return (c - 1)->an + (a - (c - 1)->a1);
+    const lvmap::Pair* p = std::lower_bound(t.globals, t.globals + t.nglobals, a,
+                                            [](const lvmap::Pair& x, uint32_t v) { return x.a1 < v; });
+    if (p != t.globals + t.nglobals && p->a1 == a) return p->an;
+    const lvmap::Segment* s = std::upper_bound(t.segments, t.segments + t.nsegments, a,
+                                               [](uint32_t v, const lvmap::Segment& x) { return v < x.lo; });
+    if (s != t.segments && a <= (s - 1)->hi) return static_cast<uint32_t>(static_cast<int64_t>(a) + (s - 1)->d);
+    return 0;
+}
+}  // namespace
+
+// orig: (none) the host's address of level 1's thing in the level in memory
+uint32_t lv_addr(uint32_t a1) {
+    const int ov = g_overlay.load(std::memory_order_relaxed);
+    if (a1 < kCoreEnd || ov == 1) return a1;
+    const lvmap::LevelTable* t = g_table.load(std::memory_order_acquire);
+    if (t == nullptr) return 0;
+    const uint32_t r = lookup(*t, a1);
+    if (r == 0) missing(a1, ov);
+    return r;
+}
+
+// orig: (none) the inverse
+uint32_t lv_level1(uint32_t an) {
+    const int ov = g_overlay.load(std::memory_order_relaxed);
+    if (an < kCoreEnd || ov == 1) return an;
+    const lvmap::LevelTable* t = g_table.load(std::memory_order_acquire);
+    if (t == nullptr) return 0;
+    for (int i = 0; i < t->ncopies; ++i)
+        if (an >= t->copies[i].an && an < t->copies[i].an + t->copies[i].size) return t->copies[i].a1 + (an - t->copies[i].an);
+    for (int i = 0; i < t->nglobals; ++i)
+        if (t->globals[i].an == an) return t->globals[i].a1;
+    for (int i = 0; i < t->nsegments; ++i) {
+        const int64_t a1 = static_cast<int64_t>(an) - t->segments[i].d;
+        if (a1 >= t->segments[i].lo && a1 <= t->segments[i].hi) return static_cast<uint32_t>(a1);
+    }
+    return 0;
+}
+
+bool lv_here() {
+    const int ov = g_overlay.load(std::memory_order_relaxed);
+    return ov == 1 || g_table.load(std::memory_order_relaxed) != nullptr;
+}
+
+uint32_t lv_generation() { return g_gen.load(std::memory_order_relaxed); }
+
+void lv_overlay_changed(int overlay) {
+    g_overlay.store(overlay, std::memory_order_relaxed);
+    g_table.store(overlay > 1 && maps_on() ? table_of(overlay) : nullptr, std::memory_order_release);
+    g_gen.fetch_add(1, std::memory_order_acq_rel);
+}
+
+int lv_missing() { return g_missing.load(std::memory_order_relaxed); }
+
+}  // namespace rac3

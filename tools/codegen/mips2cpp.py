@@ -431,6 +431,7 @@ def main():
     ap.add_argument('--xregs', default=None, help='the register exchange (tools/codegen/regflow.py): a JSON file')
     ap.add_argument('--time-point', action='append', default=[], help='an address where the EE waits on the IOP: lib_time_passes_hyp() before it (hex)')
     ap.add_argument('--entry', default=None, help='the entry, when the listing starts before it (hex)')
+    ap.add_argument('--hooks', default=None, help='the hook points: `callee key` lines (hex); default gen/hooks.txt, each its own key')
     ap.add_argument('--gp', default=None, help='the image\'s $gp (its loads and stores folded to addresses)')
     o = ap.parse_args()
     if bool(o.decl) == o.uniform:
@@ -438,16 +439,23 @@ def main():
     gp = int(o.gp, 0) if o.gp else None
     glue = load_glue(o.callees)
     # the host's hook points (tools/codegen/gen/hooks.txt): their calls through dispatch_hook, the callee its fallback
-    hooks = set()
-    for line in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gen', 'hooks.txt')):
-        line = line.split('#')[0].strip()
-        if line:
-            hooks.add(int(line, 16))
-    for t in hooks & set(glue):
+    # (--hooks: `callee key` lines, the key the host's hook is set under: level 1's address in a level made from it)
+    hooks = {}
+    if o.hooks:
+        for line in open(o.hooks):
+            t = line.split()
+            if t:
+                hooks[int(t[0], 16)] = int(t[1], 16)
+    else:
+        for line in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gen', 'hooks.txt')):
+            t = line.split('#')[0].split()
+            if t and 'main' not in t[1:]:
+                hooks[int(t[0], 16)] = int(t[0], 16)
+    for t in set(hooks) & set(glue):
         if not re.search(r'\b\w+_tr\(', glue[t]):  # (a declared port's glue: the hook would silently not be there)
             sys.exit('mips2cpp: %s: the hook point 0x%08x (tools/codegen/gen/hooks.txt) is a declared port here, not a helper: '
                      '%s' % (o.name, t, glue[t]))
-        glue[t] = re.sub(r'\b(\w+_tr)\(', lambda m: 'dispatch_hook(0x%xu, &%s, ' % (t, m.group(1)), glue[t], count=1)
+        glue[t] = re.sub(r'\b(\w+_tr)\(', lambda m: 'dispatch_hook(0x%xu, &%s, ' % (hooks[t], m.group(1)), glue[t], count=1)
     jts = {}
     for j in o.jt:
         k, v = j.split('=')

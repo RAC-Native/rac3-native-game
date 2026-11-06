@@ -7,6 +7,7 @@
 # path (docs/reversing/level_load.md): the TOC (sector 1001, 16 sectors), the level table at TOC + 0x7400 + 0x18 * N, the
 # LEVEL header (+4 its base sector, +0x10 / +0x14 the primary file's relative sector and count), the primary's code
 # records at primary + primary[0] ({dest, size, type, entry} then size bytes, up to the first record whose entry differs).
+# Beside it, <out>/rac3_level<N>.txt: the entry and the records' places (the last record is the level's code).
 # Nothing here is committed game data: the image is the player's own, made by the setup.
 import os
 import struct
@@ -66,6 +67,11 @@ def main():
         img[dest - BASE:dest - BASE + size] = data[:size]
     path = os.path.join(out, 'rac3_level%d.bin' % level)
     open(path, 'wb').write(img)
+    # its layout beside it (tools/codegen/image.py: the entry, and the records, the last one the code)
+    with open(os.path.join(out, 'rac3_level%d.txt' % level), 'w') as f:
+        f.write('entry %08x\n' % entry)
+        for dest, size, typ, _x in recs:
+            f.write('record %08x %08x %d\n' % (dest, size, typ))
     print('level_image: %s (entry 0x%08x, %d records, up to 0x%08x)' % (path, entry, len(recs), end))
 
 

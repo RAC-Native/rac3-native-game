@@ -168,7 +168,12 @@ def main():
     # the game's executable, unpacked by the ported loader (for the tools that read the game's code)
     subprocess.run([exe("rac3-unpack"), os.path.join(ASSETS, "dumps")], check=True)
     # the levels' code, laid out above the core as the game loads it (tools/codegen/level_image.py): the generators' images
-    for level in (1,):
+    # (every level the TOC has: the generated levels' images, and the level map's, tools/codegen/level_map.py; ~4.5 MB each)
+    sys.path.insert(0, os.path.join(ROOT, "tools", "codegen"))
+    import level_image
+    for level in range(1, 128):
+        if level_image.level_records(iso, level) is None:
+            continue
         subprocess.run([sys.executable, os.path.join(ROOT, "tools", "codegen", "level_image.py"), iso,
                         str(level), "--out", os.path.join(ASSETS, "dumps")], check=True)
     # the MRP's assets from the levels' cores (docs/formats/level-core.md): the textures as rac1's MRPT, assets/generated/mrp/

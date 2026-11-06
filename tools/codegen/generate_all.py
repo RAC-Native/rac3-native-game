@@ -7,6 +7,7 @@
 # setup unpacks from the disc) and the committed, hand-written generator inputs (no generated file is read). The units:
 #   mkall:<unit>    tools/codegen/gen_mkall.py   mips2cpp / mkall transliterations (tools/codegen/gen/mkall/<unit>.json, .glue, gen/skel/)
 #   vu:world        tools/codegen/gen_world_vu.py  the 3D's VU1 micro programs (vu2cpp / vu2cpp_fast, from the core's MPG data)
+#   map:levels      tools/codegen/gen_level_table.py  the levels' address maps (src/game/level_map.h; tools/codegen/level_map.py)
 #
 # --out ROOT          write ROOT/src/... (default assets/generated: the generated files are never in the repository), and
 #                     ROOT/src/generated_sources.cmake: the list of the files and the fingerprint of the generators and of
@@ -53,11 +54,14 @@ HEADER_MARKER = re.compile(rb'orig(?:\(\w+\))?:\s*0x[0-9a-fA-F]|time point:\s*0x
 def units():
     """{unit: [generated files, relative to the root: src/...]}"""
     out = {}
-    for p in sorted(glob.glob(os.path.join(HERE, 'gen', 'mkall', '*.json'))):
-        out['mkall:' + os.path.splitext(os.path.basename(p))[0]] = json.load(open(p))['files']
     sys.path.insert(0, HERE)
+    import gen_mkall
+    for u in gen_mkall.units():
+        out['mkall:' + u] = gen_mkall.files_of(u)
     import gen_world_vu
     out['vu:world'] = gen_world_vu.files()
+    import gen_level_table
+    out['map:levels'] = gen_level_table.files()
     return out
 
 
@@ -111,6 +115,8 @@ def command(unit, root, strip, tmp):
         return [sys.executable, os.path.join(HERE, 'gen_mkall.py'), 'gen', name, '--out', root, '--tmp', tmp] + (['--no-insn-comments'] if strip else [])
     if kind == 'vu':
         return [sys.executable, os.path.join(HERE, 'gen_world_vu.py'), 'gen', '--out', root]
+    if kind == 'map':
+        return [sys.executable, os.path.join(HERE, 'gen_level_table.py'), 'gen', '--out', root]
     raise SystemExit('unknown unit ' + unit)
 
 

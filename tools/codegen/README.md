@@ -26,7 +26,10 @@ assets/dumps/rac3_main.bin           (the setup: build/rac3-unpack, the ported l
 | `mkall.py` | the closure: entries (declared in a header of `src/game/` with `// orig: 0x...`, which gives each its signature), callees glued from their declarations, stubs, the rest transliterated as helpers in the uniform ABI; the time points (`// time point: 0x...` in a header: `lib_time_passes_hyp()` before that instruction, decision 15) |
 | `mips2cpp.py` | one function: the EE core and its 64-bit ops, the MMI ops of `ee_regs.h`, the FPU, loads / stores, branches and delay slots, jump tables, tail calls; anything else is an `#error` that fails the generation |
 | `regflow.py` | the registers the hand-written routines pass outside the uniform ABI: each function's live-in and written registers, the liveness after each call; the generated code hands them over through `eer::g_xr` (an indirect call: the whole register file, the callee's export mask in the dispatcher) |
-| `level_image.py` | a level's image (`level<N>`): the core and the level's overlay as `load_overlay` lays it out, from the disc |
+| `level_image.py` | a level's image (`level<N>`): the core and the level's overlay as `load_overlay` lays it out, from the disc; its layout (entry, records) in `rac3_level<N>.txt` beside it |
+| `level_map.py` | level 1's functions and globals paired with another level's (or the boot module's): the levels' address map (below) |
+| `level_unit.py` | a level's unit made from level 1's for its own image (`LEVELS`: the levels generated) |
+| `gen_level_table.py` | the unit `map:levels`: the address maps as the runtime's tables (`src/game/level_map.h`) |
 | `image.py` | the game's code by image name (`main`: the core and the boot module at their own addresses, `$gp` 0x1dc8b0) |
 | `r5900dis.py` | the instructions' text, for the comments only |
 | `gen_common.py` | the function blocks of a generated file, the removal of the instruction comments, writes only when changed |
@@ -76,6 +79,34 @@ Hand-written routines that link into another register (`jalr <link>,<reg>`, leve
   of it (`mkall.py`'s `with_fragments`: 0x4a1c40's state machine 0x4a1e3c..0x4a1f84): its `jalr <link>,<reg>` goes to
   them through a switch (the dispatcher otherwise), and a `jr ra` holding the call's continuation (`move ra,<link>`)
   goes back there.
+
+## The other levels
+
+Each level is the whole engine relinked with its own code (`docs/reversing/overlay_layout.md`): level 1's unit is made again
+for each level in `level_unit.py`'s `LEVELS` (the setup generates them; each is ~40 MB of C++, an object library of its own built
+without debug information, `src/game/CMakeLists.txt`). No hand-written input per level:
+
+- **the address map** (`level_map.py`): from the two levels' entries (masked-identical on levels 1..36) and every function of
+  level 1 whose masked listing occurs once in the other level's code, the functions are walked along their calls and compared
+  word for word with what a relink moves masked (j / jal targets, lui immediates, the 16-bit immediates of addiu / daddiu and
+  of every load and store): equal, they are a *copy*, and each place of the two listings that builds an address pairs it (a
+  callee, a function pointer, a global, a gp-relative access; `lui` + `ori` builds constants and is left out). An address paired
+  two ways is dropped. The data between pairs of one delta is a *segment* (the link keeps a unit's data in order): an address
+  inside one maps with that delta. Level 2: 4,304 copies, 4,748 globals, 80 segments; every function the renderer's hand ports
+  stand for is a copy in levels 2..5 and 9.
+- **the unit** (`level_unit.py`): no entries (the level's entry is a callback: `main` calls it through the dispatcher); the
+  callbacks found as level 1's were (every code address the image takes as a value, in its code or data, that starts a function:
+  a jal target, a stack frame's opening, the code after a `jr ra`; on level 1 a superset of its hand-listed 867); level 1's glue;
+  level 1's host routines (its `orig(level1):` declarations that are no entry of level 1's unit: the movie player, the delay, the
+  WAD decompressor) glued at their copies; level 1's hook points at their copies, **under level 1's address as the hook's key**
+  (`dispatch_hook(0x4010d0u, &lv2_3d9fb0_tr, ...)`): the host installs each hook once, by level 1's address.
+- **the runtime** (`src/game/level_map.h`): `LV(level 1's address)` is the level in memory's (a per-call-site cache, one compare a
+  call); the hand ports, hooks and observers are written against level 1's addresses and read them through it. Level 1's
+  generated entries are called on another level as their copies, helpers there (`src/game/level_entries.h`).
+
+The boot module is mapped the same way (`level_map.build('main')`, the scan's seeds only): a hook point of level 1 marked `+main`
+in `hooks.txt` is also one at its copy in the boot module (the text lookup 0x4181a0 = the boot module's 0x3823f0), and a line
+tagged `main` is the boot module's own (the main menu's Options, `src/game/front/fe_pages.h`).
 
 ## Hook points
 
@@ -128,7 +159,7 @@ Left out, and why:
 
 | Left out | Why |
 |---|---|
-| `mkall_l<n>.py`, the per-level groups, `ovlist.py`, `tools/overlay_match/` | R&C1's level overlays and its Veldin-to-level address maps. RAC3's level code is not reached yet; an image per level (`level<N>` in `image.py`) is the place for it, once decision 8 is settled |
+| `mkall_l<n>.py`, the per-level groups, `ovlist.py`, `tools/overlay_match/` | R&C1's level overlays and its Veldin-to-level address maps. RAC3's are `level_unit.py` and `level_map.py` (above) |
 | `reloc_level.py`, `reloc_rewrite.py`, `reloc_asm.py`, `hi_flow.py`, the `L<n>_ADDR` / `OV` wrapping | the relocation of R&C1's ports between levels (decision 8): to be confirmed by the RE of RAC3's level code. The core and the boot module run at their own addresses, so the constants are plain |
 | the region view, the PAL stand-ins | the code disc is the NTSC-U one (decision 14); there is no region table yet |
 | `gen_moby_vu_fast.py`, `gen_light_vu0.py`, the VU0 programs | the VU0 microprograms: not ported yet (the VU1 ones are, below) |

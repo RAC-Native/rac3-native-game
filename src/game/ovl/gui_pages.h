@@ -17,7 +17,7 @@
 //
 // Nothing changes while none of our entries is chosen but the Options list's rows (and only while that page is open): EE memory
 // the same as the game's own in a run that never opens the pause menu's Options (docs/settings.md, the proof). Level 1's
-// addresses (only its code is generated); on another level's code (another overlay) the hooks run the originals.
+// addresses, the level in memory's by its map (src/game/level_map.h); on a level without one the hooks run the originals.
 //
 // The port's declaration carries no `orig:` line (see render_frame_port.h): the addresses are on the definitions.
 #ifndef RAC3_GAME_OVL_GUI_PAGES_H
@@ -42,6 +42,9 @@ struct GuiPage {
 void gui_pages_set(const GuiPage* const* pages, int n);
 // The hooks installed (at the start, with the hand ports).
 void gui_pages_install();
+// The pages set (the main menu's Options shows them too: src/game/front/fe_pages.h).
+int gui_pages_count();
+const GuiPage* gui_page(int k);
 // Our page shown on the Audio / Visual screen now: its rows' count, else -1 (the game's own page; options_page.cpp).
 int gui_page_rows();
 

@@ -76,6 +76,11 @@ section, which writes the preferences as the page does).
   Exact would need the 4:3 picture's depth, which is not drawn. Without the mapping the flare read the wrong place of the widened
   picture (552 frames of the tour differed, and the flare was drawn dimmed or hidden wrongly).
 
+  **Another picture read back (M10).** Skipping a level's first scene (levels 2, 4, 9 at the START that skips it) the game
+  copies the frame from the GS into EE memory (level 2: 0x6ac000..0x748000); in a widened view that is the widened picture. The
+  game's course stays the same (the state log, every other MB of EE memory, levels 2, 4, 9 to frame 5,400 at 32:9); exact would
+  need the 4:3 picture, as for the flare. Open.
+
   **The single run (M7 part 3, testing: `RAC3_VIEW_RUNS=1`; not the default).** rac2's way: the draw frame run once, widened, and
   each output of the drawing the game's update reads kept as the game's own view leaves it. Found with the double run as an oracle
   (`RAC3_VIEW_ORACLE=1`: per frame, what the single run leaves that the game's own run does not, by 16-byte line), access maps
@@ -235,8 +240,42 @@ the host does not read the mouse yet.
 Ammo, vibration, skip cutscenes), none of which RAC3 has yet (RAC3's own Quick Select pause and vibration are on its Controls /
 Camera page); the page comes with the first of them (`gui_pages_set` takes up to 4 pages).
 
-Not done: the main menu's Options (the front end's code, another system: none of these functions is in the boot module); other
-levels' Options (level 1's addresses; only level 1's code is generated); the Advanced page (above).
+**Other levels (M10).** The pages and every hook above are written against level 1's addresses and read them through the level
+map (`src/game/level_map.h`: `LV(0x2eb338)` is the Options table of the level in memory); on a level whose code is generated
+(tools/codegen/level_unit.py `LEVELS`) the same hooks run on that level's copies of the functions.
+
+### The main menu's Options (M10)
+
+The front end's Options screen is the boot module's own code (`src/game/front/fe_pages.h`): a list of the table 0x37f8b0, five
+entries of 0x10 bytes {text id, 1, the handler Cross calls, its help}: 16:9 (0x508, the byte 0x1439fd), Progressive Scan (0x509),
+0x148 (the byte 0x143956), 0x146 (the word 0x143958) and the language (0x14f, `language_cycle_ntsc` 0x3b64d8). Its screen is
+0x3b5640; its frame 0x3b5978 runs the list widget's own input (Up / Down), the selected row's help (0x3b5ee0), the input
+(0x3b5dc8: Cross the row's handler, Triangle back to the main menu) and the texts (0x3b6220: the names, the values ON / OFF and the
+language's name written into the widget's two columns, `0x3ba110(list, column, row)` a cell's text). The table has the screen's
+element records right after it: it cannot grow. So our pages take the places of 16:9 and Progressive Scan, which the port does
+not offer (the widened view and the window's own modes stand for them, as the pause menu's Audio / Visual page):
+**Graphics, Controls, 0x148, 0x146, Language**.
+
+- Hook points (`tools/codegen/gen/hooks.txt`, tagged `main`: the boot module's own code): 0x3b5f78 (the list made), 0x3b6220,
+  0x3b5ee0, 0x3b5dc8. The text lookup's hook is level 1's 0x4181a0 marked `+main`: also the boot module's copy 0x3823f0.
+- The game's list: each of the four runs the original with our two entries put in the table (our text ids, our handler at
+  0xf0f00, an address no code has: registered with the dispatcher) and the table's bytes put back after; the values the original
+  wrote for 16:9 and Progressive Scan are emptied.
+- Cross on ours: the handler notes the row, the input's hook then makes the list again with our page's rows (0x3b5f78 ported,
+  its count a parameter: `list_make`) and the refresh writes our rows' names and values in the two columns, the page's name as
+  the screen's title (element 0x1c0004). Left / Right / Cross step the selected row, Triangle makes the game's list again.
+- Nothing of this runs before the Options screen is opened: the reference run (which does not open it) gives EE memory the same as
+  M9's at every frame, but the IOP clock's bytes (the host's date). Opened (headless screenshots, scratch/m10's fe_b): the list
+  reads GRAPHICS, CONTROLS, SUBTITLES, SOUND, LANGUAGE; Cross on Graphics shows Display, Window Size, V-Sync, Frame Rate Cap,
+  Render Resolution .. with their values, Right steps Window Size (960 x 720 to 1024 x 768), Triangle the list again, Controls
+  shows the device and the bindings, Triangle twice the main menu. **Not verified**: in a window (every run headless).
+
+### Advanced
+
+Not started (M10). rac1's Quick Select: Pause has no use here: RAC3's own Controls / Camera page has a Quick Select pause. rac1's
+Modern aiming (L2 aims, R2 fires, the right stick turns the aim, the shoulder view, the shots along the screen's centre: weeks of
+work in rac1, each weapon's hand code hooked) would be built on RAC3's own lock-strafe; nothing of it is done. The page (a third
+GuiPage, `gui_pages_set` takes four) comes with the first such row.
 
 ## Debug tools
 

@@ -71,10 +71,23 @@ The masked matcher gives the function half of that map; the globals' half needs 
 pairs compared (not done). How much of a level's code exists only in that level is not measured
 yet (level 1 → 2 leaves 805 functions unmatched, some of them edited copies).
 
-## 5. Open
+## 5. The per-level address map (M10)
 
-- A per-level address map (functions and globals) for every level, generated, as rac1's
-  `assets/generated/overlay_map/`.
+`tools/codegen/level_map.py` (README there, "The other levels"): from the entries and every
+level 1 function found once (masked) in the other level, the functions are walked along their
+calls; equal copies pair every address their code builds at the same place (callees, function
+pointers, globals, gp-relative accesses, code labels), and the data between pairs of one delta
+are segments. Per single-player level (2..36): 4,260..4,816 copies, 4,726..5,289 globals, 63..113
+segments; every function the host's ports and hooks stand for is a copy on all 34 (the draw
+frame, the moby pass group, the draw loop, the projection set-up, the pause menu's Options and
+Audio / Visual pages, the GUI screens' draw, the passes). The 265 level 1 addresses the host
+code reads through `LV()` all resolve on levels 2..5, 9, 12, 20, 36 (checked: the copies 127..137,
+globals 129, segments 55). The boot module: 1,515 copies (the scan's seeds only).
+
+## 6. Open
+
+- The map's segments (data reached only through a base) are not proved one by one: the hand
+  ports' checks on another level (`RAC3_PORT_CHECK`) are what proves the ones they read.
 - Fuzzy matching (edited functions), to split "level-specific" from "edited engine function".
 - The 0x381000.. / 0x2f6880.. three small tables (*hypothesis* RC1's `lvl.vtbl` / `camvtbl` /
   `sndvtbl`).

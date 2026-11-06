@@ -1,6 +1,7 @@
 // Level of Detail (view_lod.h). Host code.
 #include <render/view_lod.h>
 
+#include <game/level_map.h>
 #include <game/common.h>
 #include <game/dispatch.h>
 
@@ -30,15 +31,15 @@ constexpr float kFar = 1.0e5f;  // (units: past every level's far plane)
 
 // tfrag: the bands' distances, then the bands and the morph's terms made again from them (0x4ad818, as the projection's set-up runs it)
 void patch_tfrag(float s) {
-    for (uint32_t k = 0; k < 3; ++k) swf(0x001e0f20 + 4 * k, scaled(lwf(0x001e0f20 + 4 * k), s, 0x100000 / 1024.0f));  // (x 1024: integers)
-    dispatch_tr(0x004ad818, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    for (uint32_t k = 0; k < 3; ++k) swf(LV(0x001e0f20) + 4 * k, scaled(lwf(LV(0x001e0f20) + 4 * k), s, 0x100000 / 1024.0f));  // (x 1024: integers)
+    dispatch_tr(LV(0x004ad818), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 }
 // tie: the classes' LOD distances, their instances' draw distance bytes (x 16 units), the pass's maximum
 void patch_tie(float s, float sd) {
-    if (sd != 1.0f) sw(0x001e0f94, scaled_u(lw(0x001e0f94), sd, 0xff0));
-    const uint32_t n = lw(0x001e0f50), inst = lw(0x001e0f54);
+    if (sd != 1.0f) sw(LV(0x001e0f94), scaled_u(lw(LV(0x001e0f94)), sd, 0xff0));
+    const uint32_t n = lw(LV(0x001e0f50)), inst = lw(LV(0x001e0f54));
     for (uint32_t c = 0; c < n && c < 4096; ++c) {
-        const uint32_t r = lw(0x0023c580 + 4 * c);
+        const uint32_t r = lw(LV(0x0023c580) + 4 * c);
         if (!ram(r)) continue;
         for (uint32_t k = 0; k < 3; ++k) swf(r + 0x10 + 4 * k, scaled(lwf(r + 0x10 + 4 * k), s, kFar));
         if (!ram(inst) || sd == 1.0f) continue;
@@ -52,10 +53,10 @@ void patch_tie(float s, float sd) {
 }
 // shrub: the instances' draw distances, their far variants' switch, the pass's maximum
 void patch_shrub(float s, float sd) {
-    if (sd != 1.0f) swf(0x001e0e58, scaled(lwf(0x001e0e58), sd, kFar));
-    const uint32_t n = lw(0x001e0e40);
+    if (sd != 1.0f) swf(LV(0x001e0e58), scaled(lwf(LV(0x001e0e58)), sd, kFar));
+    const uint32_t n = lw(LV(0x001e0e40));
     for (uint32_t c = 0; c < n && c < 4096; ++c) {
-        const uint32_t r = lw(0x002384f0 + 4 * c);
+        const uint32_t r = lw(LV(0x002384f0) + 4 * c);
         if (!ram(r)) continue;
         const uint32_t b = lw(r + 0x18), m = lhu(r + 0x16);
         if (!ram(b)) continue;
@@ -71,8 +72,8 @@ void patch_shrub(float s, float sd) {
 }
 // the mobys: their draw distances (the minimum with the draw loop's maximum) and far models' distances
 void patch_moby(float s, float sd) {
-    if (sd != 1.0f) sw(0x001e00d0, scaled_u(lw(0x001e00d0), sd, 0x7fff));
-    uint32_t m = lw(0x001e009c);
+    if (sd != 1.0f) sw(LV(0x001e00d0), scaled_u(lw(LV(0x001e00d0)), sd, 0x7fff));
+    uint32_t m = lw(LV(0x001e009c));
     for (int k = 0; k < 4096 && ram(m); ++k, m += 0x100) {
         if (lbu(m + 0x20) == 0xff) break;
         if (lw(m + 0x24) == 0) continue;  // (no class loaded: the game's distances)
@@ -96,7 +97,7 @@ void view_lod_set(float scale) { g_scale.store(scale, std::memory_order_relaxed)
 float view_lod() { return g_scale.load(std::memory_order_relaxed); }
 
 void view_lod_patch(float s) {
-    if (s == 1.0f || dispatch_overlay() != 1) return;
+    if (s == 1.0f || !lv_here()) return;  // (level 1, or a level with a map: src/game/level_map.h)
     // (testing) RAC3_LOD_PARTS: the parts scaled (bits: 1 tfrag, 2 tie, 4 shrub, 8 the mobys; all by default); RAC3_LOD_DRAW=<x>: the
     // draw distances too, by x (1 by default: the frame's packet has room for the game's own count of instances and mobys only - the
     // passes drop what does not fit, the moby pass the mobys at its list's end, the hero among them)

@@ -16,6 +16,8 @@
 #include <game/ovl/moby_pass_port.h>
 
 #include <game/common.h>
+#include <game/level_entries.h>
+#include <game/level_map.h>
 #include <game/lib/libkernel.h>
 #include <game/math/vecmath.h>
 #include <game/ovl/moby_pass.h>
@@ -26,10 +28,10 @@ namespace rac3 {
 
 namespace {
 constexpr uint32_t SPR = 0x70000000u;
-constexpr uint32_t kCursor = 0x001e10e8;   // the frame packet's cursor
-constexpr uint32_t kRing = 0x001e0098;     // the draw loop's ring position (`gp` + 0x37e8)
-constexpr uint32_t kSlot = 0x001e0090;     // the start's chain slot (the jump to the textures' uploads)
-constexpr uint32_t kEndList = 0x0021f260;  // the end's list (0x1e0130: its end)
+uint32_t kCursor() { return LV(0x001e10e8); }   // the frame packet's cursor
+uint32_t kRing() { return LV(0x001e0098); }     // the draw loop's ring position (`gp` + 0x37e8)
+uint32_t kSlot() { return LV(0x001e0090); }     // the start's chain slot (the jump to the textures' uploads)
+uint32_t kEndList() { return LV(0x0021f260); }  // the end's list (0x1e0130: its end)
 using eer::Q128;
 using eer::set32;
 }  // namespace
@@ -39,28 +41,28 @@ void moby_pass_start(OrigRegs& r) {
     const EeFrame frame(0x10);
     frame.save(0, r.r[R_RA]);
     const Q128 ra = r.r[R_RA];
-    packet_ref(0x00110790, lhu(0x00110780));  // the VU1 moby programs (MPG)
-    sw(0x001dfbdc, 6);
-    vif0_send(0x00100080);  // the VU0 micro programs (skinning)
-    packet_ad(0x47, 0x5360b);
-    const uint32_t p = lw(kCursor);
-    const uint32_t limit = lw(0x001dfbf8) + 0xffff0000u;
+    lve::packet_ref(0x00110790, lhu(0x00110780));  // the VU1 moby programs (MPG)
+    sw(LV(0x001dfbdc), 6);
+    lve::vif0_send(0x00100080);  // the VU0 micro programs (skinning)
+    lve::packet_ad(0x47, 0x5360b);
+    const uint32_t p = lw(kCursor());
+    const uint32_t limit = lw(LV(0x001dfbf8)) + 0xffff0000u;
     const uint32_t vram = lw(0x001d4bb4);
-    sw(kSlot, p);
-    const uint32_t ring = lw(0x001dfbf0);
+    sw(kSlot(), p);
+    const uint32_t ring = lw(LV(0x001dfbf0));
     sw(0x001d4bb0, vram);
-    sw(kCursor, p + 0x10);
-    sw(0x001e0130, kEndList);
-    sw(0x001e10ec, limit);  // the packet buffer's limit
-    sw(kRing, ring);
-    sw(0x001e00e4, 0);  // the first chain's end (the deferred mobys after it)
+    sw(kCursor(), p + 0x10);
+    sw(LV(0x001e0130), kEndList());
+    sw(LV(0x001e10ec), limit);  // the packet buffer's limit
+    sw(kRing(), ring);
+    sw(LV(0x001e00e4), 0);  // the first chain's end (the deferred mobys after it)
     r.set(R_V0, p + 0x10);
-    r.set(R_V1, kEndList);
+    r.set(R_V1, kEndList());
     r.set(R_A0, limit);
     r.set(R_A1, 0xffff0000u);
     r.set(R_A2, vram);
     r.set(R_A3, ring);
-    r.set(R_AT, 0x001e0000);
+    r.set(R_AT, LVHI(0x001e00e4));
     r.r[R_RA] = ra;
 }
 
@@ -69,22 +71,22 @@ void moby_pass(OrigRegs& r) {
     const EeFrame frame(0x10);
     frame.save(0, r.r[R_RA]);
     const Q128 ra = r.r[R_RA];
-    r.set(R_RA, 0x00438130);
+    r.set(R_RA, LV(0x00438130));
     r.as_callee(0x00437f80, kLive_437f80, 0x000000f2u, [&] { moby_pass_start(r); });
-    spr_moby_fill();
+    lve::spr_moby_fill();
     uint32_t mode = 1;
-    r.set(R_V0, lw(0x001e00d4));
+    r.set(R_V0, lw(LV(0x001e00d4)));
     if (r.w(R_V0) != 0) {  // (once: the drawn flags kept)
-        sw(0x001e00d4, 0);
+        sw(LV(0x001e00d4), 0);
         mode = 3;
     }
-    r.set(R_A0, lw(0x001e009c));  // the first moby
-    r.set(R_A1, lw(kRing));
+    r.set(R_A0, lw(LV(0x001e009c)));  // the first moby
+    r.set(R_A1, lw(kRing()));
     r.set(R_A2, 0xffffffffu);  // all of them
     r.set(R_A3, mode);
-    r.hook(0x0043ea78, 0x00438168, 0x43fffffau);  // the draw loop
-    sw(kRing, r.w(R_V0));
-    r.set(R_RA, 0x00438170);
+    r.hook(0x0043ea78, LV(0x00438168), 0x43fffffau);  // the draw loop
+    sw(kRing(), r.w(R_V0));
+    r.set(R_RA, LV(0x00438170));
     r.as_callee(0x004380c0, kLive_4380c0, 0x00000000u, [&] { moby_pass_end(r); });
     r.r[R_RA] = ra;
 }
@@ -98,24 +100,24 @@ void moby_draw_list(OrigRegs& r) {
     const Q128 s0 = r.r[R_S0], s1 = r.r[R_S1], ra = r.r[R_RA];
     r.move(R_S0, R_A1);  // the count
     r.move(R_S1, R_A0);  // the first moby
-    packet_ad(0x47, 0x5360b);
+    lve::packet_ad(0x47, 0x5360b);
     r.set(R_A0, 0);
     r.set(R_A1, 0x5360b);
     r.set(R_V0, static_cast<uint32_t>(sys_flush_cache(0, r.w(R_A1), r.w(R_A2), r.w(R_A3), r.w(R_T0))));
-    spr_moby_load();
-    r.set(R_A1, lw(kRing));
+    lve::spr_moby_load();
+    r.set(R_A1, lw(kRing()));
     r.move(R_A2, R_S0);
     r.move(R_A0, R_S1);
     r.set(R_A3, 0);
-    r.hook(0x0043ea78, 0x00438090, 0x00000ff0u);  // the draw loop
-    sw(kRing, r.w(R_V0));
-    spr_moby_save();
-    r.set(R_V0, lw(kRing) - 0x10);
-    sw(kRing, r.w(R_V0));
+    r.hook(0x0043ea78, LV(0x00438090), 0x00000ff0u);  // the draw loop
+    sw(kRing(), r.w(R_V0));
+    lve::spr_moby_save();
+    r.set(R_V0, lw(kRing()) - 0x10);
+    sw(kRing(), r.w(R_V0));
     r.r[R_S0] = s0;
     r.r[R_S1] = s1;
     r.r[R_RA] = ra;
-    r.set(R_AT, 0x001e0000);
+    r.set(R_AT, LVHI(0x001e0098));
 }
 
 // orig: 0x004380c0
@@ -123,18 +125,18 @@ void moby_pass_end(OrigRegs& r) {
     const EeFrame frame(0x10);
     frame.save(0, r.r[R_RA]);
     const Q128 ra = r.r[R_RA];
-    r.set(R_RA, 0x004380d0);
+    r.set(R_RA, LV(0x004380d0));
     r.as_callee(0x004378f0, kLive_4378f0, 0x0300ffbau, [&] { moby_textures_chain(r); });
-    r.set(R_RA, 0x004380d8);
+    r.set(R_RA, LV(0x004380d8));
     r.as_callee(0x00437eb0, kLive_437eb0, 0x43fcfff2u, [&] { moby_joints(r); });
-    r.set(R_V0, lw(0x001e00e4));
-    r.set(R_V1, lw(0x001e0130));
+    r.set(R_V0, lw(LV(0x001e00e4)));
+    r.set(R_V1, lw(LV(0x001e0130)));
     if (r.w(R_V0) != 0) {
-        r.hook(0x00437b48, 0x004380f0, 0x00000ff0u);  // the moby shadows
-        r.set(R_V1, lw(0x001e0130));
+        r.hook(0x00437b48, LV(0x004380f0), 0x00000ff0u);  // the moby shadows
+        r.set(R_V1, lw(LV(0x001e0130)));
     }
-    r.set(R_V0, kEndList < r.w(R_V1) ? 1u : 0u);
-    if (r.w(R_V0) != 0) sub_00437c88();  // the end's list, when it has records
+    r.set(R_V0, kEndList() < r.w(R_V1) ? 1u : 0u);
+    if (r.w(R_V0) != 0) lve::sub_00437c88();  // the end's list, when it has records
     r.r[R_RA] = ra;
 }
 
@@ -145,32 +147,32 @@ void moby_textures_chain(OrigRegs& r) {
     frame.save(0x8, r.r[R_S1]);
     frame.save(0x10, r.r[R_RA]);
     const Q128 s0 = r.r[R_S0], s1 = r.r[R_S1], ra = r.r[R_RA];
-    const uint32_t end = lw(kCursor);  // the mobys' chain's end: a NEXT past the uploads
+    const uint32_t end = lw(kCursor());  // the mobys' chain's end: a NEXT past the uploads
     r.set(R_S0, end);
     r.set(R_S1, 0x20000000u);
-    sw(kCursor, end + 0x10);
-    sw(lw(kSlot), 0x20000000u);  // the start's slot: NEXT to the uploads
-    sw(lw(kSlot) + 4, lw(kCursor));
-    sw(lw(kSlot) + 8, 0);
-    sw(lw(kSlot) + 0xc, 0);
+    sw(kCursor(), end + 0x10);
+    sw(lw(kSlot()), 0x20000000u);  // the start's slot: NEXT to the uploads
+    sw(lw(kSlot()) + 4, lw(kCursor()));
+    sw(lw(kSlot()) + 8, 0);
+    sw(lw(kSlot()) + 0xc, 0);
     r.set(R_A0, lw(0x001d4bb0));  // the VRAM's start
-    r.set(R_RA, 0x0043795c);
+    r.set(R_RA, LV(0x0043795c));
     r.as_callee(0x0043e6e8, kLive_43e6e8, 0x00000fb0u, [&] { moby_textures(r); });
-    packet_ref_1da2f0();
-    sw(lw(kCursor), 0x20000000u);  // NEXT back to the mobys' chain
-    sw(lw(kCursor) + 4, lw(kSlot) + 0x10);
-    sw(lw(kCursor) + 8, 0);
-    const uint32_t c = lw(kCursor);
+    lve::packet_ref_1da2f0();
+    sw(lw(kCursor()), 0x20000000u);  // NEXT back to the mobys' chain
+    sw(lw(kCursor()) + 4, lw(kSlot()) + 0x10);
+    sw(lw(kCursor()) + 8, 0);
+    const uint32_t c = lw(kCursor());
     sw(c + 0xc, 0);
-    sw(kCursor, c + 0x10);
+    sw(kCursor(), c + 0x10);
     sw(end, 0x20000000u);
     sw(end + 0xc, 0);
-    sw(end + 4, lw(kCursor));
+    sw(end + 4, lw(kCursor()));
     sw(end + 8, 0);
     r.set(R_V1, c);
     r.set(R_A0, c);
-    r.set(R_V0, lw(kCursor));
-    r.set(R_AT, 0x001e0000);
+    r.set(R_V0, lw(kCursor()));
+    r.set(R_AT, LVHI(0x001e10e8));
     r.r[R_S0] = s0;
     r.r[R_S1] = s1;
     r.r[R_RA] = ra;
@@ -180,15 +182,15 @@ void moby_textures_chain(OrigRegs& r) {
 void moby_textures(OrigRegs& r) {
     // (hand-written: its registers as the original's, those it hands back among them)
     Q128 at, v0, v1, a0 = r.r[R_A0], a1 = r.r[R_A1], a2 = r.r[R_A2], a3 = r.r[R_A3], t0, t1, t2, t3, t4, t5, t6, t7, t8, t9;
-    set32(t6, 0x002006f0);  // the groups' distances
+    set32(t6, LV(0x002006f0));  // the groups' distances
     set32(t7, SPR + 0x3a00);  // the groups' nearest depths
     set32(t5, SPR + 0x3e00);  // per texture: the mips needed (1 the small one, 3 both)
-    set32(t4, 0x00200ab0);  // the groups drawn, -1 ended
-    set32(t2, lw(0x001e0080));  // the groups
-    set32(t3, 0x00200e70);  // the groups' texture lists (0x10 each, 0xff ended)
+    set32(t4, LV(0x00200ab0));  // the groups drawn, -1 ended
+    set32(t2, lw(LV(0x001e0080)));  // the groups
+    set32(t3, LV(0x00200e70));  // the groups' texture lists (0x10 each, 0xff ended)
     set32(t1, 0);
     set32(t0, 0x40000000);
-    set32(t8, lw(kCursor));
+    set32(t8, lw(kCursor()));
     set32(t9, a0.w() >> 8);
     set32(at, t5.w());
     set32(v0, t5.w() + 0x100);
@@ -235,15 +237,15 @@ void moby_textures(OrigRegs& r) {
     }
     set32(at, 0xffffffffu);
     sw(t4.w(), at.w());
-    t3 = eer::lq(0x001da090);  // the GS upload's templates (BITBLTBUF / TRXPOS / TRXREG / TRXDIR, the image's GIF tag)
-    t4 = eer::lq(0x001da0a0);
-    t5 = eer::lq(0x001da0b0);
-    t6 = eer::lq(0x001da0c0);
-    t7 = eer::lq(0x001da0d0);
-    set32(t2, 0x002002f0);  // the textures' VRAM slots
-    set32(a3, 0x001ffef0);  // the textures' descriptors
+    t3 = eer::lq(LV(0x001da090));  // the GS upload's templates (BITBLTBUF / TRXPOS / TRXREG / TRXDIR, the image's GIF tag)
+    t4 = eer::lq(LV(0x001da0a0));
+    t5 = eer::lq(LV(0x001da0b0));
+    t6 = eer::lq(LV(0x001da0c0));
+    t7 = eer::lq(LV(0x001da0d0));
+    set32(t2, LV(0x002002f0));  // the textures' VRAM slots
+    set32(a3, LV(0x001ffef0));  // the textures' descriptors
     set32(t0, SPR + 0x3e00);
-    set32(t1, lw(0x001e008c));
+    set32(t1, lw(LV(0x001e008c)));
     set32(t1, t1.w() + t0.w());
     // one GS upload per mip (v1 log2 its size): the templates, the base pointer and width, the size, the image by REF;
     // its VRAM slot (in blocks) into the slot's half `half` (0 the big mip, 2 the small); true when past the GS memory
@@ -316,7 +318,7 @@ void moby_textures(OrigRegs& r) {
             break;
         }
     }
-    sw(kCursor, t8.w());
+    sw(kCursor(), t8.w());
     set32(v0, t9.w() << 8);
     const Q128* const out[] = {&at, &v0, &v1, &a0, &a1, &a2, &a3, &t0, &t1, &t2, &t3, &t4, &t5, &t6, &t7};
     for (int i = 0; i < 15; ++i) r.r[R_AT + i] = *out[i];
@@ -332,15 +334,15 @@ void moby_texture_slots(OrigRegs& r) {
     // registers as the original's, those it hands back among them.)
     Q128 v0, v1 = r.r[R_V1], a0 = r.r[R_A0], a1 = r.r[R_A1], a2 = r.r[R_A2], a3 = r.r[R_A3], t0 = r.r[R_T0], t1 = r.r[R_T1];
     Q128 t2 = r.r[R_T2], t3 = r.r[R_T3], t4 = r.r[R_T4], t5 = r.r[R_T5], t6 = r.r[R_T6], t7 = r.r[R_T7];
-    set32(v0, 0x00200000);
-    set32(v1, lw(0x00200ab0));
-    set32(a0, 0x00200ab0);
+    set32(v0, LVHI(0x00200ab0));
+    set32(v1, lw(LV(0x00200ab0)));
+    set32(a0, LV(0x00200ab0));
     if (static_cast<int64_t>(v1.lo) >= 0) {
-        set32(v0, 0x00200000);
-        set32(t7, 0x001fd200);
+        set32(v0, LVHI(0x001fd200));
+        set32(t7, LV(0x001fd200));
         set32(t3, 0x7fffffff);
         set32(t6, 0xff);
-        set32(t5, 0x00200000);
+        set32(t5, LVHI(0x002002f0));
         set32(v0, lw(a0.w()));
         set32(t4, a0.w() + 4);
         for (;;) {
@@ -355,7 +357,7 @@ void moby_texture_slots(OrigRegs& r) {
                 v1.lo &= t3.lo;
                 if (v0.lo != t6.lo) {
                     set32(a2, 0xffffc000u);
-                    set32(t2, t5.w() + 0x2f0);
+                    set32(t2, LV(0x002002f0));  // (lui t5 + addiu 0x2f0: the whole address, the level in memory's)
                     set32(t1, 0xff);
                     v0.lo = lbu(a3.w());
                     do {
@@ -401,11 +403,11 @@ void moby_joints(OrigRegs& r) {
     const Q128 ra = r.r[R_RA];
     r.set(R_A0, 0);
     r.set(R_V0, static_cast<uint32_t>(sys_flush_cache(0, r.w(R_A1), r.w(R_A2), r.w(R_A3), r.w(R_T0))));
-    mem_copy128(SPR + 0x3800, 0x002bf5a0, 0x800);
+    lve::mem_copy128(SPR + 0x3800, LV(0x002bf5a0), 0x800);
     r.set(R_A2, 0x800);
-    r.set(R_A0, lw(0x001dfbf0));  // the ring's start
-    r.set(R_A1, lw(0x001dfbf8));  // the work area
-    r.set(R_RA, 0x00437ee8);
+    r.set(R_A0, lw(LV(0x001dfbf0)));  // the ring's start
+    r.set(R_A1, lw(LV(0x001dfbf8)));  // the work area
+    r.set(R_RA, LV(0x00437ee8));
     r.as_callee(0x0043e998, kLive_43e998, 0x00000000u, [&] { moby_skin_all(r); });
     r.r[R_RA] = ra;
 }
@@ -413,7 +415,7 @@ void moby_joints(OrigRegs& r) {
 // orig: 0x0043e998
 void moby_skin_all(OrigRegs& r) {
     // (hand-written: the caller's s0..s7, gp, sp, s8 and ra kept at 0x201d80 while it runs, a0 / a1 in f0 / f1)
-    constexpr uint32_t kSave = 0x00201d80;
+    const uint32_t kSave = LV(0x00201d80);
     static constexpr int kSaved[] = {R_S0, R_S1, R_S2, R_S3, R_S4, R_S5, R_S6, R_S7, R_GP, R_SP, R_S8, R_RA};
     r.r[R_SP].lo = OrigRegs::sx(ee_stack_ptr());
     r.set(R_AT, kSave);
@@ -425,10 +427,10 @@ void moby_skin_all(OrigRegs& r) {
     while (r.w(R_AT) != 0) {
         r.set(R_A0, rec);
         r.set(R_A1, work);
-        r.tr(0x00439e00, 0x0043e9f0, 0x0307ffcau);  // the record's joints' pose (rac1 moby_joints_pose)
+        r.tr(0x00439e00, LV(0x0043e9f0), 0x0307ffcau);  // the record's joints' pose (rac1 moby_joints_pose)
         r.set(R_A0, rec);
         r.set(R_A1, work);
-        r.hook(0x003f6ff0, 0x0043ea00, 0x63ffffc8u);  // the record skinned (rac1 moby_skin): the next record
+        r.hook(0x003f6ff0, LV(0x0043ea00), 0x63ffffc8u);  // the record skinned (rac1 moby_skin): the next record
         rec = r.w(R_V0);
         r.set(R_AT, lw(rec));
         r.set(R_A0, rec);
@@ -452,23 +454,23 @@ void moby_pass_mode2(OrigRegs& r) {
     for (int i = 0; i < 10; ++i) frame.save(kAt[i], r.r[kSaved[i]]);
     float f20 = 0.0f;
     sw(sp + 0x570, eer::f2u(f20));
-    r.tr(0x00421dd0, 0x004009ec, 0x00000000u);
-    r.set(R_V0, 0x001e6e00);
-    r.set(R_S4, lw(0x001e6e50));  // the list
+    r.tr(0x00421dd0, LV(0x004009ec), 0x00000000u);
+    r.set(R_V0, LV(0x001e6e00));
+    r.set(R_S4, lw(LV(0x001e6e50)));  // the list
     const uint32_t list = r.w(R_S4);
     if (list == 0) {
-        r.hook(0x00438120, 0x00400dbc, 0x00000ff0u);  // the pass as in the other modes
+        r.hook(0x00438120, LV(0x00400dbc), 0x00000ff0u);  // the pass as in the other modes
     } else {
         r.set(R_S6, 0);  // the list's mobys
-        r.set(R_RA, 0x00400a08);
+        r.set(R_RA, LV(0x00400a08));
         r.as_callee(0x00437f80, kLive_437f80, 0x000000f2u, [&] { moby_pass_start(r); });
         r.set(R_S3, 0);
-        spr_moby_fill();
-        r.set(R_S7, 0x001e0000);
-        spr_moby_save();
+        lve::spr_moby_fill();
+        r.set(R_S7, LVHI(0x001e2a60));
+        lve::spr_moby_save();
         r.set(R_S5, sp + 0x400);
-        r.set(R_S8, 0x001e0000);
-        r.set(R_S2, 0x001d6210);
+        r.set(R_S8, LVHI(0x001e7600));
+        r.set(R_S2, LV(0x001d6210));
         r.set(R_S1, sp + 0x450);
         // the list's mobys (+0x40..+0x4c, 0 ended): each one's 0x4388e8, its +0x34 bit 0 set (hidden from the pass)
         for (; static_cast<int32_t>(r.w(R_S3)) < 4; r.set(R_S3, r.w(R_S3) + 1)) {
@@ -482,16 +484,16 @@ void moby_pass_mode2(OrigRegs& r) {
             r.set(R_A2, 0xe);
             r.set(R_A3, 0);
             r.set(R_T0, 0);
-            r.tr(0x004388e8, 0x00400a68, 0x00000180u);
+            r.tr(0x004388e8, LV(0x00400a68), 0x00000180u);
             r.set(R_S6, r.w(R_S6) + 1);
             r.set(R_V0, lhu(r.w(R_S0) + 0x34) | 1);
             sh(r.w(R_S0) + 0x34, r.w(R_V0));
         }
         // the level's mobys
-        r.set(R_A0, lw(0x001e009c));
+        r.set(R_A0, lw(LV(0x001e009c)));
         r.set(R_A1, 0xffffffffu);
         r.set(R_S3, 0);
-        r.set(R_RA, 0x00400a90);
+        r.set(R_RA, LV(0x00400a90));
         r.as_callee(0x00438040, kLive_438040, 0x43fcff80u, [&] { moby_draw_list(r); });
         // the list's mobys shown again
         r.set(R_S0, lw(list + 0x40));
@@ -511,59 +513,59 @@ void moby_pass_mode2(OrigRegs& r) {
             }
         }
         // the camera 0x1e2a60 kept at sp + 0x400, 0x1e2a40 at sp + 0x440, the projection's +0xb0 in f20; the list's view
-        r.set(R_S0, 0x001e2a60);
+        r.set(R_S0, LV(0x001e2a60));
         r.set(R_A2, 0x40);
         r.set(R_A0, sp + 0x400);
-        r.set(R_A1, 0x001e2a60);
-        mem_copy128(sp + 0x400, 0x001e2a60, 0x40);
-        r.r[R_V1] = eer::lq(0x001e2a40);
-        r.set(R_V0, 0x001e7600);
-        f20 = eer::u2f(lw(0x001e76b0));
+        r.set(R_A1, LV(0x001e2a60));
+        lve::mem_copy128(sp + 0x400, LV(0x001e2a60), 0x40);
+        r.r[R_V1] = eer::lq(LV(0x001e2a40));
+        r.set(R_V0, LV(0x001e7600));
+        f20 = eer::u2f(lw(LV(0x001e76b0)));
         r.set(R_A1, 8);
         r.set(R_AT, 0x3f800000);
         r.fa[0] = 1.0f;
         r.set(R_A0, 8);
         eer::sq(sp + 0x440, r.r[R_V1]);
-        r.tr(0x004004e8, 0x00400b08, 0x0000ffe2u);
+        r.tr(0x004004e8, LV(0x00400b08), 0x0000ffe2u);
         r.set(R_A0, sp + 0x450);
-        r.tr(0x0012ff40, 0x00400b10, 0x00000000u);  // the matrix at sp + 0x450 (rac1's matrix_identity)
+        r.tr(0x0012ff40, LV(0x00400b10), 0x00000000u);  // the matrix at sp + 0x450 (rac1's matrix_identity)
         r.fa[0] = eer::u2f(lw(list + 0x10));
         r.set(R_A0, sp + 0x450);
         r.set(R_A1, sp + 0x450);
-        r.tr(0x00130088, 0x00400b20, 0x000001c2u);  // rotated by +0x10
+        r.tr(0x00130088, LV(0x00400b20), 0x000001c2u);  // rotated by +0x10
         r.fa[0] = eer::u2f(lw(list + 0x14));
         r.set(R_A0, sp + 0x450);
         r.set(R_A1, sp + 0x450);
-        r.tr(0x00130130, 0x00400b30, 0x000001c2u);  // by +0x14
+        r.tr(0x00130130, LV(0x00400b30), 0x000001c2u);  // by +0x14
         r.fa[0] = eer::u2f(lw(list + 0x18));
         r.set(R_A0, sp + 0x450);
         r.set(R_A1, sp + 0x450);
-        r.tr(0x0012ffe0, 0x00400b40, 0x00000182u);  // by +0x18
+        r.tr(0x0012ffe0, LV(0x00400b40), 0x00000182u);  // by +0x18
         r.set(R_A1, sp + 0x450);
-        r.set(R_A0, 0x001e2a60);
+        r.set(R_A0, LV(0x001e2a60));
         r.set(R_A2, 0x40);
-        mem_copy128(0x001e2a60, sp + 0x450, 0x40);
+        lve::mem_copy128(LV(0x001e2a60), sp + 0x450, 0x40);
         r.r[R_V0] = eer::lq(list);
-        eer::sq(0x001e2a40, r.r[R_V0]);
-        render_view_setup();
-        r.set(R_V0, 0x001f0000);
-        r.set(R_T0, 0x001d6220);
-        r.set(R_V1, 0x001f1b40);
-        r.r[R_A2] = eer::lq(0x001d6220);
-        r.set(R_V0, 0x001d6230);
-        r.set(R_T0, 0x001d6240);
-        r.r[R_A0] = eer::lq(0x001d6230);
+        eer::sq(LV(0x001e2a40), r.r[R_V0]);
+        lve::render_view_setup();
+        r.set(R_V0, LVHI(0x001f1b40));
+        r.set(R_T0, LV(0x001d6220));
+        r.set(R_V1, LV(0x001f1b40));
+        r.r[R_A2] = eer::lq(LV(0x001d6220));
+        r.set(R_V0, LV(0x001d6230));
+        r.set(R_T0, LV(0x001d6240));
+        r.r[R_A0] = eer::lq(LV(0x001d6230));
         r.set(R_A3, 1);
-        r.r[R_A1] = eer::lq(0x001d6210);
-        r.r[R_V0] = eer::lq(0x001d6240);
-        eer::sq(0x001f1b40, r.r[R_A1]);  // the light set 0 from 0x1d6210..
-        eer::sq(0x001f1b70, r.r[R_V0]);
-        eer::sq(0x001f1b60, r.r[R_A2]);
-        eer::sq(0x001f1b50, r.r[R_A0]);
+        r.r[R_A1] = eer::lq(LV(0x001d6210));
+        r.r[R_V0] = eer::lq(LV(0x001d6240));
+        eer::sq(LV(0x001f1b40), r.r[R_A1]);  // the light set 0 from 0x1d6210..
+        eer::sq(LV(0x001f1b70), r.r[R_V0]);
+        eer::sq(LV(0x001f1b60), r.r[R_A2]);
+        eer::sq(LV(0x001f1b50), r.r[R_A0]);
         if (r.w(R_S6) == 1) {  // one: drawn from its place
             r.set(R_A0, lw(list + 0x40));
             r.set(R_A1, 1);
-            r.set(R_RA, 0x00400ba4);
+            r.set(R_RA, LV(0x00400ba4));
             r.as_callee(0x00438040, kLive_438040, 0x43fcfffau, [&] { moby_draw_list(r); });
         } else {  // several: copied to sp.. (0x100 each), drawn from there
             r.set(R_S2, sp);
@@ -577,52 +579,52 @@ void moby_pass_mode2(OrigRegs& r) {
                     r.set(R_A2, 0x100);
                     const uint32_t d = r.w(R_S2);
                     r.set(R_S2, r.w(R_S2) + 0x100);
-                    mem_copy128(d, r.w(R_S0), 0x100);
+                    lve::mem_copy128(d, r.w(R_S0), 0x100);
                 }
                 r.set(R_S3, r.w(R_S3) - 1);
                 r.set(R_S1, r.w(R_S1) + 4);
             } while (static_cast<int32_t>(r.w(R_S3)) >= 0);
             r.move(R_A1, R_S6);
             r.set(R_A0, sp);
-            r.set(R_RA, 0x00400bec);
+            r.set(R_RA, LV(0x00400bec));
             r.as_callee(0x00438040, kLive_438040, 0x43fcfffau, [&] { moby_draw_list(r); });
         }
-        r.set(R_S0, 0x001e2a60);
-        r.tr(0x00400570, 0x00400bf4, 0x0300f07au);
-        r.set(R_V0, 0x001e7600);
+        r.set(R_S0, LV(0x001e2a60));
+        r.tr(0x00400570, LV(0x00400bf4), 0x0300f07au);
+        r.set(R_V0, LV(0x001e7600));
         r.set(R_S1, 0);
-        sw(0x001e76b0, eer::f2u(f20));  // the projection's +0xb0 back
-        r.tr(0x003ffac8, 0x00400c04, 0x0000ff82u);
+        sw(LV(0x001e76b0), eer::f2u(f20));  // the projection's +0xb0 back
+        r.tr(0x003ffac8, LV(0x00400c04), 0x0000ff82u);
         r.set(R_A2, 0x40);
         r.set(R_A1, sp + 0x400);
-        r.set(R_A0, 0x001e2a60);
-        mem_copy128(0x001e2a60, sp + 0x400, 0x40);  // the camera back
+        r.set(R_A0, LV(0x001e2a60));
+        lve::mem_copy128(LV(0x001e2a60), sp + 0x400, 0x40);  // the camera back
         r.r[R_V0] = eer::lq(sp + 0x440);
-        eer::sq(0x001e2a40, r.r[R_V0]);
-        render_view_setup();
-        packet_ad(0x42, 0x8000000044ull);
-        packet_ad(8, 5);
+        eer::sq(LV(0x001e2a40), r.r[R_V0]);
+        lve::render_view_setup();
+        lve::packet_ad(0x42, 0x8000000044ull);
+        lve::packet_ad(8, 5);
         r.set(R_A0, 8);
         r.set(R_A1, 5);
-        packet_ref_1da2f0();
-        spr_moby_load();
-        r.set(R_RA, 0x00400c58);
+        lve::packet_ref_1da2f0();
+        lve::spr_moby_load();
+        r.set(R_RA, LV(0x00400c58));
         r.as_callee(0x004380c0, kLive_4380c0, 0x0312ff60u, [&] { moby_pass_end(r); });
         // the list's quads (+0x20: 0x40 bytes each, +0x2c of them), each with its texture's UVs about 0.5
-        r.set(R_A0, 0x001e6e00);
-        r.set(R_V0, lw(0x001e6e50));
+        r.set(R_A0, LV(0x001e6e00));
+        r.set(R_V0, lw(LV(0x001e6e50)));
         r.set(R_V1, lw(r.w(R_V0) + 0x2c));
         r.set(R_A3, 0);
         if (static_cast<int32_t>(r.w(R_V1)) > 0) {
             r.set(R_AT, 0x3f000000);
             f20 = 0.5f;
             r.set(R_S6, sp + 0x4e0);
-            r.set(R_S8, 0x001d61e8);
+            r.set(R_S8, LV(0x001d61e8));
             r.set(R_S5, sp + 0x4e4);
-            r.set(R_S7, 0x001d61f8);
+            r.set(R_S7, LV(0x001d61f8));
             r.set(R_S3, sp + 0x490);
             do {
-                r.set(R_A0, lw(0x001d6260));
+                r.set(R_A0, lw(LV(0x001d6260)));
                 r.set(R_A1, 5);
                 r.set64(R_V1, ld(0x001d4c30));
                 r.set64(R_A2, 0x8000000044ull);
@@ -672,7 +674,7 @@ void moby_pass_mode2(OrigRegs& r) {
                 r.move(R_A0, R_S3);
                 r.set(R_A1, 0);
                 r.set(R_A2, 0);
-                r.tr(0x00405a58, 0x00400d68, 0x038fffd2u);  // the quad (rac1's effect quads)
+                r.tr(0x00405a58, LV(0x00400d68), 0x038fffd2u);  // the quad (rac1's effect quads)
                 r.set(R_V0, lw(list + 0x30));
                 r.set(R_A1, r.w(R_S1) << 4);
                 if (r.w(R_V0) != 0) {
@@ -680,19 +682,19 @@ void moby_pass_mode2(OrigRegs& r) {
                     r.set64(R_A2, ld(0x001d4c30));
                     r.set(R_A0, list);
                     r.set(R_A1, r.w(R_V0) + r.w(R_A1));
-                    r.tr(0x00400590, 0x00400d8c, 0x0380ff72u);
+                    r.tr(0x00400590, LV(0x00400d8c), 0x0380ff72u);
                 }
-                r.set(R_V1, 0x001e0000);
+                r.set(R_V1, LVHI(0x001e6e50));
                 r.move(R_A3, R_S0);
-                r.set(R_V0, 0x001e6e00);
-                r.set(R_V1, lw(0x001e6e50));
+                r.set(R_V0, LV(0x001e6e00));
+                r.set(R_V1, lw(LV(0x001e6e50)));
                 r.set(R_V0, lw(r.w(R_V1) + 0x2c));
                 r.set(R_V0, static_cast<int32_t>(r.w(R_A3)) < static_cast<int32_t>(r.w(R_V0)) ? 1 : 0);
                 r.move(R_S1, R_S2);
             } while (r.w(R_V0) != 0);
         }
     }
-    r.tr(0x00421dd8, 0x00400dc4, 0x00000000u);
+    r.tr(0x00421dd8, LV(0x00400dc4), 0x00000000u);
     for (int i = 0; i < 10; ++i) r.r[kSaved[i]].lo = ld(sp + kAt[i]);
 }
 

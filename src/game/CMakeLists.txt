@@ -5,6 +5,7 @@ add_library(rac3_game STATIC
     loader/loader_entry.cpp
     core/crt0.cpp
     dispatch.cpp
+    level_map.cpp
     lib/libkernel.cpp
     lib/libhw.cpp
     lib/libsif.cpp
@@ -19,6 +20,7 @@ add_library(rac3_game STATIC
     ovl/moby_draw.cpp
     ovl/options_page.cpp
     ovl/gui_pages.cpp
+    front/fe_pages.cpp  # (M10: the main menu's Options with our pages)
 )
 target_include_directories(rac3_game PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(rac3_game PUBLIC rac3_runtime)
@@ -48,7 +50,25 @@ else()
         endif()
         list(APPEND _rac3_gen_files "${RAC3_GENERATED_SRC}/${_f}")
     endforeach()
-    target_sources(rac3_game PRIVATE ${_rac3_gen_files})
+    # The levels after level 1 (tools/codegen/level_unit.py: ~40 MB of C++ each, nothing references them but the
+    # dispatcher's registration): an object library each, linked into the game's executable whole (in a static library
+    # the linker would leave them out), without debug information (level 1's object is ~300 MB with it, ~25 MB of code),
+    # each its own flags (a level added builds that level alone). Built one at a time (-j1, ~10 GB each).
+    set(RAC3_LEVEL_UNITS "" CACHE INTERNAL "")
+    set(_rac3_core_gen "")
+    foreach(_f IN LISTS _rac3_gen_files)
+        if(_f MATCHES "/game/level/level([0-9]+)\\.cpp$" AND NOT CMAKE_MATCH_1 STREQUAL "1")
+            set(_lv "rac3_level${CMAKE_MATCH_1}")
+            add_library(${_lv} OBJECT "${_f}")
+            target_link_libraries(${_lv} PRIVATE rac3_game)
+            target_compile_options(${_lv} PRIVATE -g0)
+            list(APPEND RAC3_LEVEL_UNITS ${_lv})
+        else()
+            list(APPEND _rac3_core_gen "${_f}")
+        endif()
+    endforeach()
+    set(RAC3_LEVEL_UNITS "${RAC3_LEVEL_UNITS}" CACHE INTERNAL "the levels' object libraries (src/game/CMakeLists.txt)")
+    target_sources(rac3_game PRIVATE ${_rac3_core_gen})
     # The generated code must match the generators and the headers it is built against: a `git pull` that changes them
     # reconfigures the build (CMAKE_CONFIGURE_DEPENDS), and this check then asks for ./setup.sh, which generates it again.
     find_package(Python3 COMPONENTS Interpreter REQUIRED)

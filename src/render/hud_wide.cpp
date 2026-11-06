@@ -1,6 +1,7 @@
 // A HUD wider than 4:3 (hud_wide.h). Host code.
 #include <render/hud_wide.h>
 
+#include <game/level_map.h>
 #include <game/common.h>
 #include <game/dispatch.h>
 #include <game/dispatch_observe.h>
@@ -50,13 +51,13 @@ std::vector<Open> g_open;
 uint32_t g_next_id = 1;
 Vif1StreamObserver g_prev_stream = nullptr;
 
-uint32_t cursor() { return lw(kCursor) & 0x01ffffffu; }
+uint32_t cursor() { return lw(LV(kCursor)) & 0x01ffffffu; }
 bool wanted() {
-    return (g_wide.load(std::memory_order_relaxed) || g_log) && view_widen_run() != 2 && dispatch_overlay() == 1;
+    return (g_wide.load(std::memory_order_relaxed) || g_log) && view_widen_run() != 2 && lv_here();  // (level 1, or a level with a map: src/game/level_map.h)
 }
 
 // The GUI screens' draw (0x519d48, called by address for each screen the GUI screens' list 0x4752b8 draws: the HUD's panels among
-// them) and the draw of a screen's 3D model element (0x51d658, its record's +8 -> +0x1c; level 1's addresses)
+// them) and the draw of a screen's 3D model element (0x51d658, its record's +8 -> +0x1c; level 1's addresses, the level in memory's by LV)
 constexpr uint32_t kScreenDraw = 0x00519d48;
 constexpr uint32_t kModelDraw = 0x0051d658;
 float lwf(uint32_t a) { return std::bit_cast<float>(lw(a)); }
@@ -74,7 +75,7 @@ uint8_t screen_side(uint32_t screen) {
         const uint32_t e = lw(screen + 0x64 + 4 * i);
         if (e == 0 || e >= 0x02000000u) continue;
         const uint32_t vt = lw(e + 8);
-        if (vt != 0 && vt < 0x02000000u && lw(vt + 0x1c) == kModelDraw) continue;
+        if (vt != 0 && vt < 0x02000000u && lw(vt + 0x1c) == LV(kModelDraw)) continue;
         const float x = lwf(e + 0x10), y = lwf(e + 0x14);
         if (!(y >= 0.0f && y < 0.3f)) ++other;
         else if (x >= 0.0f && x < 0.4f) ++left;
@@ -89,7 +90,7 @@ uint8_t screen_side(uint32_t screen) {
 uint8_t element_side(int part, uint32_t addr, uint32_t a0) {
     if (part == 10 && addr == 0) return 5;  // (the frame's 3D section, the sky and the passes to the HUD block: never the 2D, gs_draw.cpp)
     if (!g_on.load(std::memory_order_relaxed)) return 0;
-    if (part == 4 && addr == kScreenDraw && g_open.size() == 1 && a0 != 0 && a0 < 0x02000000u) return screen_side(a0);
+    if (part == 4 && addr == LV(kScreenDraw) && g_open.size() == 1 && a0 != 0 && a0 < 0x02000000u) return screen_side(a0);
     return 0;
 }
 

@@ -307,7 +307,11 @@ pixels, batch and mrp1, reference 3000 / 3500 / 4000). Timings: rendering.md "Th
   `RAC3_RAMHASH` on the reference run and the tour (4:3, 32:9). Open: the timings on a quiet machine (`scratch/m9/batch9.sh`: the
   machine was never quiet), the gate seen from near, a sliver of the monitor quad below the top bar at the cutscene's left (the
   scene's own geometry the wider view shows).
-- not yet: the in-game Advanced page and the main menu's Options; the pictures' settings in the saves.
+- M10 (2026-11-06): every level whose code is generated: the ports and observers read level 1's addresses through the level map
+  (`LV()`, `src/game/level_map.h`; the lui halves the ports leave in registers `LVHI()`), level 1's entries they call are each
+  level's own entries (`<name>_l<N>`, `src/game/level_entries.h`), the hook points are level 1's addresses in every level's
+  unit. The main menu's Options with our pages (settings.md).
+- not yet: the in-game Advanced page; the pictures' settings in the saves.
 
 Risks: each change to `hooks.txt` or a glued header rebuilds the 43 MB level unit (batch them); the low pairs of the map
 on central functions; RAC3's rewritten parts (ties, drop shadows, the GUI HUD); the depth the lens flare and the pause

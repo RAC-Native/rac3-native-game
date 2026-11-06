@@ -1,6 +1,8 @@
 // The host renderer's view (render_view.h; rac1-native-game's src/game/render/render_view.cpp, adapted). Host code.
 #include <render/render_view.h>
 
+#include <game/level_map.h>
+
 #include <render/view_widen.h>
 #include <runtime/kernel/ee_memory.h>
 
@@ -24,13 +26,13 @@ float g_view_fov_scale = fov_env();
 RenderView render_view_snapshot() {
     RenderView v;
     for (int r = 0; r < 3; ++r)
-        for (int c = 0; c < 3; ++c) v.rot[r][c] = ee_read<float>(kCamRot + 16 * r + 4 * c);
-    for (int i = 0; i < 3; ++i) v.cam[i] = ee_read<float>(kCamPos + 4 * i);
-    v.tx = ee_read<float>(kTangents);
-    v.ty = ee_read<float>(kTangents + 4);
+        for (int c = 0; c < 3; ++c) v.rot[r][c] = ee_read<float>(LV(kCamRot) + 16 * r + 4 * c);
+    for (int i = 0; i < 3; ++i) v.cam[i] = ee_read<float>(LV(kCamPos) + 4 * i);
+    v.tx = ee_read<float>(LV(kTangents));
+    v.ty = ee_read<float>(LV(kTangents) + 4);
     view_window_tangents(v.tx, v.ty);  // (M7: the widened view's, when the frame was drawn in it)
-    v.offx = ee_read<float>(kScreenOff);
-    v.offy = ee_read<float>(kScreenOff + 4);
+    v.offx = ee_read<float>(LV(kScreenOff));
+    v.offy = ee_read<float>(LV(kScreenOff) + 4);
     v.ok = std::isfinite(v.tx) && std::isfinite(v.ty) && v.tx > 0.0f && v.ty > 0.0f;
     return v;
 }

@@ -33,10 +33,17 @@
 0x003f3660  # the camera update (rac1 camera_update; from 0x4b5368, mode 17 and others): the debug menu's free camera after it
 # the Options pages of ours (M7, docs/settings.md "The in-game pages": src/game/ovl/gui_pages.h): the pause menu's Options list
 # with our entries, and the Audio / Visual page's screen showing our rows
-0x004181a0  # the text lookup by id (its string in the level's text bank *(0x1dfd40)): our texts' ids answered
+0x004181a0 +main  # the text lookup by id (and the boot module's copy 0x3823f0: the main menu's Options) (its string in the level's text bank *(0x1dfd40)): our texts' ids answered
 0x0048e948  # the Options list's rows made from the table 0x2eb338 (called by the Options page's start 0x48de38)
 0x0048e830  # the Options page's picture of the selected row (table 0x2eb338's +0xc; from its update 0x48e140)
 0x0048e670  # the Options page's input: the selected row's action (table 0x2eb338's +8), back, close (from 0x48e140)
 0x0048d1a8  # the Audio / Visual page's rows' texts and values, its picture of the selected row (from 0x48c7d8, 0x48ce58)
 0x0048d0c8  # the Audio / Visual page's input: the selected row's action (table 0x2eb078's +4), back, close (from 0x48c7d8)
 0x0048d720  # the Audio / Visual page's two volume sliders placed (from 0x48c378, 0x48c7d8)
+# the main menu's Options (the boot module's own code; docs/settings.md "The main menu's Options": src/game/front/fe_pages.h).
+# `main`: an address of the boot module (its unit front_main), the key its own address; `+main` on a level 1 line: that hook
+# point also at its copy in the boot module (tools/codegen/level_map.py), under level 1's address
+0x003b5f78 main  # the Options screen's list made from the table 0x37f8b0 (5 entries of 0x10: text id, 1, handler, help; from 0x3b56ac)
+0x003b6220 main  # the Options list's texts and values written (from 0x3b56b4 at the screen's start, 0x3b59ac each frame)
+0x003b5ee0 main  # the Options screen's selected row and its help (from the screen's frame 0x3b5998)
+0x003b5dc8 main  # the Options screen's input, a1 the presses: Cross the row's handler, Triangle back (from 0x3b59a4)

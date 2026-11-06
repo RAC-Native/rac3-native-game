@@ -1,4 +1,5 @@
 #include <host/gs_display.h>
+#include <game/level_map.h>
 
 #include <enhance/graphics.h>
 #include <render/view_widen.h>
@@ -452,7 +453,7 @@ bool store_z_hook(uint32_t bp, uint32_t x, uint32_t y, uint32_t w, uint32_t h, s
         // (M7: the picture drawn in the widened view) the game asks for its 4:3 frame's pixels (its occlusion queries, 0x405580: the
         // lens flare's): each read where the widened picture has that point, about the screen's centre (0x1e7790's: 256, 208), the
         // nearest pixel. The answer is the widened picture's, not the 4:3 one's: settings.md "The game's state in a widened view".
-        const float cx = std::bit_cast<float>(ee_read<uint32_t>(0x001e7790)) / 4.0f, cy = std::bit_cast<float>(ee_read<uint32_t>(0x001e7794)) / 4.0f;
+        const float cx = std::bit_cast<float>(ee_read<uint32_t>(LV(0x001e7790))) / 4.0f, cy = std::bit_cast<float>(ee_read<uint32_t>(LV(0x001e7794))) / 4.0f;
         auto mx = [&](uint32_t i) { return static_cast<int>(std::floor(cx + (static_cast<float>(x + i) + 0.5f - cx) / sx)); };
         auto my = [&](uint32_t j) { return static_cast<int>(std::floor(cy + (static_cast<float>(y + j) + 0.5f - cy) / sy)); };
         const int bx0 = mx(0), bx1 = mx(w - 1) + 1, by0 = my(0), by1 = my(h - 1) + 1;

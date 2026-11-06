@@ -1,4 +1,5 @@
 #include <game/lib/libpad.h>
+#include <game/level_map.h>
 
 #include <runtime/kernel/ee_memory.h>
 
@@ -226,7 +227,7 @@ void autopilot(uint64_t frame) {
     float x, y, yaw;
     std::memcpy(&x, ee_get_ram_base() + 0x1a4c60, 4);
     std::memcpy(&y, ee_get_ram_base() + 0x1a4c64, 4);
-    std::memcpy(&yaw, ee_get_ram_base() + 0x1e2ad8, 4);
+    std::memcpy(&yaw, ee_get_ram_base() + LV(0x1e2ad8), 4);
     while (cur_pt < l.pts.size() && std::hypot(l.pts[cur_pt].first - x, l.pts[cur_pt].second - y) < 1.5f) {
         std::fprintf(stderr, "[autopilot] frame %llu: point %zu (%.1f, %.1f) reached\n", static_cast<unsigned long long>(frame), cur_pt,
                      l.pts[cur_pt].first, l.pts[cur_pt].second);
