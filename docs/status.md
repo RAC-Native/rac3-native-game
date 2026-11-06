@@ -104,6 +104,17 @@ the boot ELF's loader, which unpacks the game.
     M9: the pause menu in a widened view (was black), the right edge's black band, the level-end cutscene's letterbox bars in a
     widened view, rac1's last two performance items (the world's alpha test held opaque, the instances' memo): rendering.md from
     "The pause menu in a view already widened".
+  - **M10: the levels after level 1 and the main menu's Options.** Levels 2..13 (the story's first planets after Veldin) are
+    generated as level 1 is, each from its own image (`tools/codegen/level_unit.py`, no hand-written input per level: its
+    callbacks found as level 1's were, level 1's listed ones at their copies), an object library of its own. The host's code
+    written against level 1's addresses (the hand ports, the hooks, the renderer's observers, the widened view, the HUD's wide
+    layout, LOD, the pages, the debug menu) reads them through the level map (`src/game/level_map.h`, `LV()`;
+    `tools/codegen/level_map.py`: level 1's functions and globals paired with each level's, the README's "The other levels"), and
+    each hook is installed once under level 1's address. Reached by the debug menu's level exit (`RAC3_DEVMENU_DO=<frame>:level:<n>`)
+    and level 1's own end (the tour): each level plays 5,400 frames with no unported call; the hooks on and off leave EE memory the
+    same at every frame on all twelve (`RAC3_LEVEL_MAPS=0` the hooks off). Level 8's picture is wrong in both renderers and with the
+    hooks off (white, striped: not this work; open). The main menu's Options has the Graphics and Controls pages
+    (`src/game/front/fe_pages.h`, settings.md "The main menu's Options").
     
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
