@@ -81,9 +81,20 @@ void lighting_set_depth(const float* rec24);
 // orig: (none) the texture units the maps are bound to (the replica's are 0..7)
 constexpr int kShadowUnit = 9, kCubeUnit = 10, kPostUnit = 11;
 
-// orig: (none) after the 3D (the world and the mobys drawn, before the effects and the 2D; the frame's 3D target bound, `vp` its
-// viewport, `depth_tex` its depth): the ambient occlusion and the sun's rays over it (nothing unless this frame is lit and they are on)
-void lighting_post_pass(unsigned fbo, const int vp[4], unsigned color_tex, unsigned depth_tex, int tex_w, int tex_h, double depth_a, double depth_b);
+// The frame's 3D target as the post pass takes it: its framebuffer (a colour texture, a depth renderbuffer: the GS's Z as window depth
+// 1 - Z s), its size in GS pixels (the replica's lw x lh) and the XYOFFSET its 3D was drawn with
+struct PostTarget {
+    unsigned fbo = 0;
+    float lw = 0, lh = 0;
+    float xyoff[2] = {0, 0};
+    float zscale = 1.0f / 16777216.0f;
+};
+// orig: (none) after the 3D (the world and the mobys drawn, before the effects and the 2D: at the frame's last moby place): the
+// ambient occlusion and the sun's rays over it (nothing unless this frame is lit and they are on); the GL state the replica's again
+// after it (host_bind)
+void lighting_post_pass(const PostTarget& t, const RenderView& v);
+// orig: (none) whether the post pass has anything to do this frame
+bool lighting_post_wanted();
 
 // orig: (none) the totals at the run's end
 void lighting_report();

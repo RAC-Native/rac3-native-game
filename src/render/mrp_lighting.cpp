@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 namespace rac3::mrpw {
 
@@ -632,10 +633,352 @@ void lighting_set_depth(const float* f) {
                     g_focal[1]);
 }
 
-void lighting_post_pass(unsigned, const int*, unsigned, unsigned, int, int, double, double) {}
+// ---- the post pass: ambient occlusion (rac1's SSAO, depth only) and the sun's rays (rac1's sun_rays_pass, simplified) -------------
+namespace {
+const char* const kPostVs = R"(#version 460 core
+noperspective out vec2 vUv;
+void main() {
+    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    vUv = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+// the view point of a target pixel: its GS pixel, the view's x / z and y / z (the screen's centre and scales), the view depth from the
+// window depth (Z = (1 - d) / s, w = B / (Z - A)); depth 1: nothing drawn there (the sky)
+const char* const kPostCommon = R"(
+uniform sampler2D uDepth;
+uniform vec4 uGs;     // the target's size in GS pixels (lw, lh), the XYOFFSET / 16
+uniform vec4 uScr;    // the screen's centre (GS pixels), its scales
+uniform vec3 uZ;      // the window depth's scale s, A, B
+float view_w(float d) {
+    float Z = (1.0 - d) / uZ.x;
+    float dz = Z - uZ.y;
+    return dz > 1.0 ? uZ.z / dz : 1e4;
+}
+vec2 gs_of(vec2 uv) { return uv * uGs.xy + uGs.zw; }
+vec3 view_at(vec2 uv, float d) {
+    float w = view_w(d);
+    vec2 n = (gs_of(uv) - uScr.xy) / uScr.zw;
+    return vec3(n * w, w);
+}
+vec2 uv_of(vec3 v) { return ((v.xy / v.z) * uScr.zw + uScr.xy - uGs.zw) / uGs.xy; }
+)";
+// the occlusion: 12 taps on a disc around the point in the view (rac1's reach: 2.5 units, wider far away, at most 12 % of the view's
+// height), each occluding by its direction to the face's normal past a bias, faded to the reach; R8 at the target's or half its size
+const char* const kAoFs = R"(
+noperspective in vec2 vUv;
+out float AO;
+void main() {
+    float d = texture(uDepth, vUv).r;
+    if (d >= 1.0) { AO = 1.0; return; }
+    vec3 P = view_at(vUv, d);
+    vec2 px = 1.0 / vec2(textureSize(uDepth, 0));
+    vec3 Px = view_at(vUv + vec2(px.x, 0.0), texture(uDepth, vUv + vec2(px.x, 0.0)).r);
+    vec3 Py = view_at(vUv + vec2(0.0, px.y), texture(uDepth, vUv + vec2(0.0, px.y)).r);
+    vec3 Pmx = view_at(vUv - vec2(px.x, 0.0), texture(uDepth, vUv - vec2(px.x, 0.0)).r);
+    vec3 Pmy = view_at(vUv - vec2(0.0, px.y), texture(uDepth, vUv - vec2(0.0, px.y)).r);
+    vec3 dx = abs(Px.z - P.z) < abs(Pmx.z - P.z) ? Px - P : P - Pmx;
+    vec3 dy = abs(Py.z - P.z) < abs(Pmy.z - P.z) ? Py - P : P - Pmy;
+    vec3 N = normalize(cross(dx, dy));
+    if (dot(N, P) > 0.0) N = -N;
+    float reach = clamp(2.5 * (1.0 + P.z / 120.0), 2.5, 5.0);
+    reach = min(reach, 0.12 * P.z * 2.0 * 208.0 / uScr.w);
+    float occ = 0.0;
+    float ang = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+    const int N_TAPS = 12;
+    for (int i = 0; i < N_TAPS; ++i) {
+        float r = sqrt((float(i) + 0.5) / float(N_TAPS));
+        float a = ang + float(i) * 2.39996323;
+        vec3 off = vec3(cos(a), sin(a), 0.0) * r * reach;
+        vec3 S = P + off;
+        vec2 suv = uv_of(S);
+        if (any(lessThan(suv, vec2(0.0))) || any(greaterThan(suv, vec2(1.0)))) continue;
+        float sd = texture(uDepth, suv).r;
+        if (sd >= 1.0) continue;
+        vec3 Q = view_at(suv, sd);
+        vec3 v = Q - P;
+        float l = length(v);
+        if (l < 1e-4) continue;
+        float c = dot(v / l, N) - 0.3;
+        occ += max(c, 0.0) / 0.7 * clamp(1.0 - l / reach, 0.0, 1.0);
+    }
+    AO = clamp(1.0 - occ / float(N_TAPS) * 2.5, 0.0, 1.0);
+    AO = mix(AO, 1.0, clamp((P.z - 120.0) / 80.0, 0.0, 1.0));
+}
+)";
+// the rays' mask (a quarter of the target): the sky's texels (depth 1) near the sun's place, half tinted by the key light's colour
+const char* const kRaysMaskFs = R"(
+noperspective in vec2 vUv;
+uniform sampler2D uColor;
+uniform vec4 uSun;     // the sun's place (uv), how far it reaches (uv), 1 when in front
+uniform vec3 uTint;
+out vec4 Mask;
+void main() {
+    float d = texture(uDepth, vUv).r;
+    vec3 c = texture(uColor, vUv).rgb;
+    float f = d >= 1.0 ? 1.0 : 0.0;
+    float r = length((vUv - uSun.xy) * vec2(uGs.x / uGs.y, 1.0));
+    f *= clamp(1.0 - r / uSun.z, 0.0, 1.0);
+    Mask = vec4(c * mix(vec3(1.0), uTint, 0.5) * f, 1.0);
+}
+)";
+// the radial blur toward the sun (each tap weaker than the one before: 0.945 ^ (40 / taps), weight 4 / taps)
+const char* const kRaysBlurFs = R"(
+noperspective in vec2 vUv;
+uniform sampler2D uMask;
+uniform vec4 uSun;
+uniform int uTaps;
+out vec4 Rays;
+void main() {
+    vec2 step = (vUv - uSun.xy) / float(uTaps);
+    vec2 uv = vUv;
+    float decay = pow(0.945, 40.0 / float(uTaps)), w = 4.0 / float(uTaps), k = 1.0;
+    vec3 acc = vec3(0.0);
+    for (int i = 0; i < uTaps; ++i) {
+        uv -= step;
+        acc += texture(uMask, uv).rgb * k * w;
+        k *= decay;
+    }
+    Rays = vec4(acc, 1.0);
+}
+)";
+// the picture: its colour times the occlusion (blurred over 3 x 3 by depth), the rays added as a screen with a soft limit; alpha kept
+const char* const kCompFs = R"(
+noperspective in vec2 vUv;
+uniform sampler2D uColor;
+uniform sampler2D uAo;
+uniform sampler2D uRays;
+uniform vec4 uMode;   // x the occlusion on, y its intensity, z the rays on, w their gain
+uniform float uRaysMax;
+out vec4 Out;
+void main() {
+    vec4 c = texture(uColor, vUv);
+    vec3 o = c.rgb;
+    if (uMode.x > 0.0) {
+        float d0 = view_w(texture(uDepth, vUv).r);
+        vec2 px = 1.0 / vec2(textureSize(uAo, 0));
+        float s = 0.0, ws = 0.0;
+        for (int y = -1; y <= 1; ++y)
+            for (int x = -1; x <= 1; ++x) {
+                vec2 uv = vUv + vec2(x, y) * px;
+                float dw = view_w(texture(uDepth, uv).r);
+                float wt = 1.0 / (1.0 + abs(dw - d0) * 4.0);
+                s += texture(uAo, uv).r * wt;
+                ws += wt;
+            }
+        float ao = s / max(ws, 1e-4);
+        o *= mix(1.0, ao, uMode.y);
+    }
+    if (uMode.z > 0.0) {
+        vec3 r = min(texture(uRays, vUv).rgb * uMode.w, vec3(uRaysMax));
+        o = 1.0 - (1.0 - o) * (1.0 - r);
+    }
+    Out = vec4(o, c.a);
+}
+)";
+
+GLuint post_compile(GLenum type, const std::string& src) {
+    const GLuint sh = glCreateShader(type);
+    const char* p = src.c_str();
+    glShaderSource(sh, 1, &p, nullptr);
+    glCompileShader(sh);
+    GLint ok = 0;
+    glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[4096];
+        glGetShaderInfoLog(sh, sizeof log, nullptr, log);
+        std::fprintf(stderr, "[lighting] post shader: %s\n", log);
+    }
+    return sh;
+}
+GLuint post_link(const char* fs) {
+    const GLuint p = glCreateProgram();
+    glAttachShader(p, post_compile(GL_VERTEX_SHADER, kPostVs));
+    glAttachShader(p, post_compile(GL_FRAGMENT_SHADER, std::string("#version 460 core\n") + kPostCommon + fs));
+    glLinkProgram(p);
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[4096];
+        glGetProgramInfoLog(p, sizeof log, nullptr, log);
+        std::fprintf(stderr, "[lighting] post program: %s\n", log);
+        return 0;
+    }
+    return p;
+}
+struct Post {
+    bool tried = false, ok = false;
+    GLuint ao = 0, mask = 0, blur = 0, comp = 0, vao = 0;
+    GLuint fbo_copy = 0, color = 0, depth = 0;
+    GLuint fbo_ao = 0, ao_tex = 0, fbo_mask = 0, mask_tex = 0, fbo_rays = 0, rays_tex = 0;
+    int w = 0, h = 0, aw = 0, ah = 0, rw = 0, rh = 0;
+    uint64_t frames = 0;
+} g_post;
+
+void tex2d(GLuint& t, GLenum ifmt, GLenum fmt, GLenum type, int w, int h, GLenum filter) {
+    if (t == 0) glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(ifmt), w, h, 0, fmt, type, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(filter));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(filter));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+void fbo_color(GLuint& f, GLuint tex) {
+    if (f == 0) glGenFramebuffers(1, &f);
+    glBindFramebuffer(GL_FRAMEBUFFER, f);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    const GLenum db = GL_COLOR_ATTACHMENT0;
+    glDrawBuffers(1, &db);
+}
+bool post_init() {
+    if (g_post.tried) return g_post.ok;
+    g_post.tried = true;
+    g_post.ao = post_link(kAoFs);
+    g_post.mask = post_link(kRaysMaskFs);
+    g_post.blur = post_link(kRaysBlurFs);
+    g_post.comp = post_link(kCompFs);
+    glGenVertexArrays(1, &g_post.vao);
+    g_post.ok = g_post.ao != 0 && g_post.mask != 0 && g_post.blur != 0 && g_post.comp != 0;
+    return g_post.ok;
+}
+void post_uniforms(GLuint p, const PostTarget& t, const RenderView& v, int w, int h) {
+    glUseProgram(p);
+    auto u = [p](const char* n) { return glGetUniformLocation(p, n); };
+    glUniform1i(u("uDepth"), kPostUnit + 1);
+    glUniform1i(u("uColor"), kPostUnit);
+    glUniform1i(u("uAo"), kPostUnit + 2);
+    glUniform1i(u("uRays"), kPostUnit + 3);
+    glUniform1i(u("uMask"), kPostUnit + 3);
+    glUniform4f(u("uGs"), t.lw, t.lh, t.xyoff[0], t.xyoff[1]);
+    const float fx = g_focal[0] > 0.0f ? g_focal[0] : 256.0f / v.tx, fy = g_focal[1] > 0.0f ? g_focal[1] : 208.0f / v.ty;
+    glUniform4f(u("uScr"), v.offx, v.offy, fx, fy);
+    glUniform3f(u("uZ"), t.zscale, g_zab[0], g_zab[1]);
+    (void)w, (void)h;
+}
+}  // namespace
+
+bool lighting_post_wanted() { return g.active && (g.set.ao != 0 || (g.set.rays != 0 && g.sun_k > 0.01f)); }
+
+void lighting_post_pass(const PostTarget& t, const RenderView& v) {
+    if (!lighting_post_wanted() || t.fbo == 0 || !post_init()) return;
+    // the target's colour texture and size
+    GLint type = 0, name = 0;
+    glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
+    if (type != GL_TEXTURE || name == 0) return;
+    GLint dtype = 0;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &dtype);
+    if (dtype == GL_NONE) return;
+    GLint w = 0, h = 0;
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(name));
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
+    if (w <= 0 || h <= 0) return;
+    ++g_post.frames;
+    Post& P = g_post;
+    const bool half = g.set.ao == 2;
+    if (P.w != w || P.h != h) {
+        P.w = w, P.h = h;
+        glActiveTexture(GL_TEXTURE0 + kPostUnit);
+        tex2d(P.color, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, w, h, GL_LINEAR);
+        tex2d(P.depth, GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT, w, h, GL_NEAREST);
+        if (P.fbo_copy == 0) glGenFramebuffers(1, &P.fbo_copy);
+        glBindFramebuffer(GL_FRAMEBUFFER, P.fbo_copy);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, P.color, 0);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, P.depth, 0);
+        P.aw = 0;
+        P.rw = std::max(1, w / 4), P.rh = std::max(1, h / 4);
+        tex2d(P.mask_tex, GL_RGBA16F, GL_RGBA, GL_FLOAT, P.rw, P.rh, GL_LINEAR);
+        fbo_color(P.fbo_mask, P.mask_tex);
+        tex2d(P.rays_tex, GL_RGBA16F, GL_RGBA, GL_FLOAT, P.rw, P.rh, GL_LINEAR);
+        fbo_color(P.fbo_rays, P.rays_tex);
+    }
+    const int aw = half ? std::max(1, w / 2) : w, ah = half ? std::max(1, h / 2) : h;
+    if (P.aw != aw || P.ah != ah) {
+        P.aw = aw, P.ah = ah;
+        glActiveTexture(GL_TEXTURE0 + kPostUnit + 2);
+        tex2d(P.ao_tex, GL_R8, GL_RED, GL_UNSIGNED_BYTE, aw, ah, GL_LINEAR);
+        fbo_color(P.fbo_ao, P.ao_tex);
+    }
+    // the colour and the depth copied (the depth is a renderbuffer: blitted into a texture)
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, t.fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, P.fbo_copy);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_TRUE);
+    glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glBindVertexArray(P.vao);
+    glActiveTexture(GL_TEXTURE0 + kPostUnit);
+    glBindTexture(GL_TEXTURE_2D, P.color);
+    glActiveTexture(GL_TEXTURE0 + kPostUnit + 1);
+    glBindTexture(GL_TEXTURE_2D, P.depth);
+    glActiveTexture(GL_TEXTURE0 + kPostUnit + 2);
+    glBindTexture(GL_TEXTURE_2D, P.ao_tex);
+    glActiveTexture(GL_TEXTURE0 + kPostUnit + 3);
+    glBindTexture(GL_TEXTURE_2D, P.rays_tex);
+    if (g.set.ao != 0) {
+        glBindFramebuffer(GL_FRAMEBUFFER, P.fbo_ao);
+        glViewport(0, 0, aw, ah);
+        post_uniforms(P.ao, t, v, aw, ah);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+    // the rays: the sun's place on the screen (in front of the camera only)
+    bool rays = g.set.rays != 0 && g.sun_k > 0.01f;
+    float sun_uv[2] = {0, 0};
+    if (rays) {
+        float vv[3];
+        for (int r = 0; r < 3; ++r) vv[r] = v.rot[0][r] * g.sun.x + v.rot[1][r] * g.sun.y + v.rot[2][r] * g.sun.z;
+        const float fx = g_focal[0] > 0.0f ? g_focal[0] : 256.0f / v.tx, fy = g_focal[1] > 0.0f ? g_focal[1] : 208.0f / v.ty;
+        rays = vv[2] > 0.05f;
+        if (rays) {
+            sun_uv[0] = (v.offx + fx * vv[0] / vv[2] - t.xyoff[0]) / t.lw;
+            sun_uv[1] = (v.offy + fy * vv[1] / vv[2] - t.xyoff[1]) / t.lh;
+        }
+    }
+    static const int kTaps[4] = {0, 24, 32, 48};
+    static const float kGain[4] = {0, 3.5f, 5.0f, 7.0f}, kMax[4] = {0, 0.28f, 0.36f, 0.45f};
+    const int rs = std::clamp(g.set.rays, 0, 3);
+    if (rays) {
+        glActiveTexture(GL_TEXTURE0 + kPostUnit + 3);
+        glBindTexture(GL_TEXTURE_2D, P.mask_tex);
+        glBindFramebuffer(GL_FRAMEBUFFER, P.fbo_mask);
+        glViewport(0, 0, P.rw, P.rh);
+        post_uniforms(P.mask, t, v, P.rw, P.rh);
+        glUniform4f(glGetUniformLocation(P.mask, "uSun"), sun_uv[0], sun_uv[1], 0.6f, 1.0f);
+        glUniform3f(glGetUniformLocation(P.mask, "uTint"), std::min(1.0f, g.key[0]), std::min(1.0f, g.key[1]), std::min(1.0f, g.key[2]));
+        glActiveTexture(GL_TEXTURE0 + kPostUnit + 3);
+        glBindTexture(GL_TEXTURE_2D, P.rays_tex);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindTexture(GL_TEXTURE_2D, P.mask_tex);
+        glBindFramebuffer(GL_FRAMEBUFFER, P.fbo_rays);
+        post_uniforms(P.blur, t, v, P.rw, P.rh);
+        glUniform4f(glGetUniformLocation(P.blur, "uSun"), sun_uv[0], sun_uv[1], 0.6f, 1.0f);
+        glUniform1i(glGetUniformLocation(P.blur, "uTaps"), kTaps[rs]);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindTexture(GL_TEXTURE_2D, P.rays_tex);
+    }
+    // the picture: drawn over the target's colour (its alpha kept: the frame's alpha the GS's blending reads)
+    glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+    glViewport(0, 0, w, h);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    post_uniforms(P.comp, t, v, w, h);
+    glUniform4f(glGetUniformLocation(P.comp, "uMode"), g.set.ao != 0 ? 1.0f : 0.0f, 0.75f, rays ? 1.0f : 0.0f, kGain[rs] * g.sun_k);
+    glUniform1f(glGetUniformLocation(P.comp, "uRaysMax"), kMax[rs]);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glBindVertexArray(0);
+    glUseProgram(0);
+    glActiveTexture(GL_TEXTURE0);
+    glEnable(GL_SCISSOR_TEST);
+}
 
 void lighting_report() {
     if (g.frames == 0 || g.lit_frames == 0) return;
+    if (g_post.frames != 0) std::fprintf(stderr, "[lighting] post pass (occlusion, rays): %llu frames\n", static_cast<unsigned long long>(g_post.frames));
     std::fprintf(stderr, "[lighting] frames %llu lit, %llu with the sun's cascades, %llu with point lights per pixel, %llu with their cube shadows\n",
                  static_cast<unsigned long long>(g.lit_frames), static_cast<unsigned long long>(g.sun_frames), static_cast<unsigned long long>(g.pt_frames),
                  static_cast<unsigned long long>(g.cube_frames));

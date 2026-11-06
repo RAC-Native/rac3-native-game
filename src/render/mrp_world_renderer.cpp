@@ -516,6 +516,7 @@ GLuint g_prog[kAllProgs] = {};
 Locs g_loc[kAllProgs];
 LitLocs g_lit_loc[kAllProgs];
 bool g_lit_now = false;  // (M12) the mark being drawn is lit (the world and the mobys of a lit frame): the lit variants bound
+PostTarget g_post_target;  // (M12) the 3D's target as its last lit batch was drawn into it (the post pass's)
 GLuint g_samplers[16] = {};
 GLuint g_vao = 0, g_tfrag_vao = 0;
 GLuint g_rec_buf = 0, g_sv_buf = 0, g_desc_buf = 0, g_cmda_buf = 0, g_cmde_buf = 0;
@@ -1046,6 +1047,16 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     }
     ++g_st.batches;
     const gs::DrawState& st = k.st;
+    if (g_lit_now && hs.depth_mode == 2) {  // (M12: the post pass's target, a render target with its depth)
+        GLint fb = 0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
+        g_post_target.fbo = static_cast<unsigned>(fb);
+        g_post_target.lw = hs.fbw;
+        g_post_target.lh = hs.fbh;
+        g_post_target.xyoff[0] = static_cast<float>(fld(st.xyoffset, 0, 16)) / 16.0f;
+        g_post_target.xyoff[1] = static_cast<float>(fld(st.xyoffset, 32, 16)) / 16.0f;
+        g_post_target.zscale = hs.dab[0];
+    }
     const bool tme = fld(st.prim, 4, 1) != 0;
     int white = 0;
     float layer = 0;
@@ -1398,6 +1409,7 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
     const auto t0 = std::chrono::steady_clock::now();
     if (S.serial != g_lit_serial) {  // (M12) the frame's first place: its lighting (nothing drawn yet)
         g_lit_serial = S.serial;
+        g_post_target = PostTarget{};
         lit_frame(c, wf, wm->regs);
     }
     g_lit_now = lighting_active() && sp->pass <= kPassMobyRange;
@@ -1508,6 +1520,11 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         early.push_back(as <= 1 ? 1 : 0);
     }
     draw_batch(c, cur, batch, early, S);
+    if (g_lit_now && sp->pass == kPassMobyRange && lighting_post_wanted()) {  // (M12) after the frame's last moby place: the post pass
+        bool last = true;
+        for (const ScenePass& x : S.passes) last = last && !(x.pass == kPassMobyRange && &x > sp);
+        if (last && g_post_target.fbo != 0) lighting_post_pass(g_post_target, wf.cap->view);
+    }
     g_lit_now = false;
     glBindVertexArray(0);
     glUseProgram(0);
