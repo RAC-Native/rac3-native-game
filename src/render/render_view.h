@@ -45,6 +45,12 @@ struct LightSnap {
     // Secondary Lights All adds them with a reach of ours (docs/lighting.md "Point lights")
     int nzone = 0;
     float zone[128][8] = {};
+    // (M14, the ambient particles: mrp_particles.h) the fog the frame draws with (0x1e7600 +0x250..0x258 the colour, +0x228 / +0x22c
+    // its near / far - units x 1024 -, +0x238 / +0x23c the GS FOG there, 255 none: 0x3fec2c sets them from the level block's
+    // 0x1dfa64.., 0x4252f0's copy at the load) and the game's frame counter 0x1df9c8 (docs/reversing/main_loop.md)
+    uint8_t fog_rgb[3] = {};
+    float fog[4] = {};
+    uint32_t frame = 0;
     // (testing, RAC3_SUN_TRACE) the sun's lens flare (0x3f4068): its moby *(0x1e2f40), its state 0x1e2f44 (1: drawn), the moby's place
     int32_t flare = 0;
     float flare_pos[3] = {};

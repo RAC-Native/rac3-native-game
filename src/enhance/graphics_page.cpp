@@ -13,17 +13,19 @@ namespace {
 enum Row : int {
     kDisplay, kWindow, kVsync, kFpsCap, kScale, kAspect, kFit, kHud, kFov, kLod, kTexture,
     kLighting, kShadowStrength, kShadowDistance, kDynShadows, kSecondary, kAo, kSunRays,  // (M12: rac1's lighting rows)
+    kParticles,  // (M14: rac1's ambient particles)
     kRows
 };
 constexpr const char* kNames[kRows] = {"Display", "Window Size", "V-Sync", "Frame Rate Cap", "Render Resolution", "Aspect Ratio",
                                        "Fit to Screen", "HUD", "Field of View", "Level of Detail", "Texture Detail",
                                        "Lighting", "Shadow Strength", "Shadow Distance", "Dynamic Shadows", "Secondary Lights",
-                                       "Ambient Occlusion", "Sun Rays"};
+                                       "Ambient Occlusion", "Sun Rays", "Ambient Particles"};
 constexpr const char* kLightingNames[] = {"Original", "Low", "Medium", "High"};
 constexpr const char* kDistanceNames[] = {"Low", "Medium", "High", "Maximum"};
 constexpr const char* kSecondaryNames[] = {"Off", "Game's", "All"};
 constexpr const char* kAoNames[] = {"Off", "SSAO", "SSAO 1/2"};
 constexpr const char* kRaysNames[] = {"Off", "Low", "Medium", "High"};
+constexpr const char* kParticlesNames[] = {"Off", "Low", "High"};
 constexpr const char* kLodNames[] = {"Original", "Low", "Medium", "High", "Maximum"};
 constexpr const char* kHudNames[] = {"4:3 Original", "16:9", "21:9", "32:9", "Fit Screen"};
 
@@ -60,6 +62,7 @@ int count(int i) {
     case kSecondary: return 3;
     case kAo: return 3;
     case kSunRays: return 4;
+    case kParticles: return 3;
     default: return 2;
     }
 }
@@ -83,6 +86,7 @@ int current(const Graphics& g, int i) {
     case kSecondary: return g.secondary_lights;
     case kAo: return g.ao;
     case kSunRays: return g.sun_rays;
+    case kParticles: return g.ambient_particles;
     default: return 0;
     }
 }
@@ -106,6 +110,7 @@ void set(Graphics& g, int i, int v) {
     case kSecondary: g.secondary_lights = v; break;
     case kAo: g.ao = v; break;
     case kSunRays: g.sun_rays = v; break;
+    case kParticles: g.ambient_particles = v; break;
     default: break;
     }
 }
@@ -159,6 +164,7 @@ void graphics_page_row(int i, std::string& name, std::string& value) {
     case kSecondary: value = kSecondaryNames[std::clamp(g.secondary_lights, 0, 2)]; break;
     case kAo: value = kAoNames[std::clamp(g.ao, 0, 2)]; break;
     case kSunRays: value = kRaysNames[std::clamp(g.sun_rays, 0, 3)]; break;
+    case kParticles: value = kParticlesNames[std::clamp(g.ambient_particles, 0, 2)]; break;
     default: break;
     }
 }

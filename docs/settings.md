@@ -34,6 +34,7 @@ section, which writes the preferences as the page does).
 | Secondary Lights (`secondary_lights`) | Off, Game's, All | Off | built (M12): the game's point lights per pixel (their shadows); All (M13): the level's zone lights added, their reach ours ([lighting.md](lighting.md#point-lights-m13)) |
 | Ambient Occlusion (`ambient_occlusion`) | Off, SSAO, SSAO 1/2 | Off | done (M12) |
 | Sun Rays (`sun_rays_quality`) | Off, Low, Medium, High | Off | done (M12) |
+| Ambient Particles (`ambient_particles`) | Off, Low, High | Off | done (M14, rac1's renderer): our dust, ash, motes, fireflies in the air of the levels a table names ([particles.md](particles.md)); independent of Lighting |
 
 - **The widened view** (Aspect Ratio, Field of View; `src/render/view_widen.h`): built on rac2-native-game's widescreen (its
   docs/widescreen.md) and rac1's shadow runs: the game only ever sees its own 4:3 projection. When the view is not the original's,
@@ -204,7 +205,7 @@ it is.
 Game (5 rows shown, the list scrolling); Graphics opens the Audio / Visual page's own screen (its frame, title, picture, rows' list,
 cursor, Toggle / Back) with our rows: Display, Window Size, V-Sync, Frame Rate Cap, Render Resolution, Aspect Ratio, Fit to Screen,
 HUD, Field of View, Level of Detail, Texture Detail, and since M12 Lighting, Shadow Strength, Shadow Distance, Dynamic Shadows,
-Secondary Lights, Ambient Occlusion, Sun Rays (18 rows as the Controls page's; a headless pad script, `scratch/m12/page_pads.sh`,
+Secondary Lights, Ambient Occlusion, Sun Rays, and since M14 Ambient Particles (19 rows; 18 until M14 as the Controls page's; a headless pad script, `scratch/m12/page_pads.sh`,
 scrolled to Lighting, stepped it to High, scrolled to Sun Rays and closed the menu: the game drawn lit at once) (8 shown, the list scrolling; HUD and Level of Detail since M8, 2026-11-04: a
 headless pad script at 4:3 stepped HUD to 32:9 and Level of Detail to Low and scrolled to Texture Detail). Left / Right step a row to its ends, Cross steps it round; the game's toggle sound; each step is `graphics_set` (the
 window, the widened view, the 3D's resolution change at once, as from the debug menu; written to the preferences with a window,

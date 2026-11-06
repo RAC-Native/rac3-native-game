@@ -342,3 +342,9 @@ relit from their lit colours as the world is.
 The interiors (`src/render/mrp_interiors.inc`, the sun off there, rac1's `interior` / `interior_set` as a table in our source) and the
 point lights' reversing (the zone lights' layout and their radius 0, `light_add` 0x421f08 and its manager 0x422048); Secondary Lights
 All with the zone lights: [lighting.md](lighting.md#interiors-m13). Nothing of the game's code changed; the level units are not rebuilt.
+
+## M14 (2026-11-06)
+
+rac1's ambient particles ported to `src/render/mrp_particles.{h,cpp}`, drawn through the frame's VU projection after the last moby place,
+the levels' lines a table of ours (`mrp_particles.inc`), the light, the fog and the interiors read from the game / the lighting:
+[particles.md](particles.md). rac1's materials, water and grass studied, not built: [materials.md](materials.md).
