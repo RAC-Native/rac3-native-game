@@ -1187,24 +1187,20 @@ struct CasterStats {
     uint64_t frames = 0, batches = 0, skipped = 0, draws = 0;
 } g_cst;
 
-// orig: (none) one batch of a caster pass: the runs (one GS state) drawn into the bound shadow target through the lit programs (uShPass
-// 1 / 2), depth only, their alpha test's cut-outs discarded; a state that writes no Z (glass, the effects' glows) or tests none casts
-// nothing
-void caster_batch(const RunKey& k, const std::vector<uint32_t>& runs, const SceneFrame& S, const gs::HostState& hs, const RenderView& v, const float* vp,
-                  const float* cube) {
+// orig: (none) one batch of a caster pass: the runs (consecutive) drawn into the bound shadow target through the lit programs (uShPass
+// 1 / 2), depth only. `solid`: runs of any states that cast whole (their alpha test off), one batch; else the runs of one GS state with
+// its alpha test, its cut-outs discarded. The programs' uniforms of the pass set once a pass (g_caster_set), a batch's own after
+bool g_caster_set[kAllProgs] = {};
+void caster_batch(const RunKey& k, bool solid, const std::vector<uint32_t>& runs, const SceneFrame& S, const gs::HostState& hs, const RenderView& v,
+                  const float* vp, const float* cube) {
     if (runs.empty()) return;
     const gs::DrawState& st = k.st;
-    if (fld(st.zbuf, 32, 1) != 0 || fld(st.test, 16, 1) == 0 || fld(st.test, 17, 2) == 0) {
-        ++g_cst.skipped;
-        return;
-    }
     ++g_cst.batches;
-    const bool ate = fld(st.test, 0, 1) != 0;
-    bool tme = ate && fld(st.prim, 4, 1) != 0;
+    bool tme = !solid && fld(st.prim, 4, 1) != 0;
     int white = 0, mip_n = 0;
     float layer = 0;
     if (tme) bind_run_texture(k, tme, white, layer, mip_n, static_cast<int>(S.runs[runs[0]].kind));
-    const bool alpha = ate && !(tme && white != 0);  // (a texture not known: the caster solid)
+    const bool alpha = !solid && !(tme && white != 0);  // (a texture not known: the caster solid)
     size_t i = 0;
     while (i < runs.size()) {
         const RunKind kind = S.runs[runs[i]].kind;
@@ -1214,32 +1210,39 @@ void caster_batch(const RunKey& k, const std::vector<uint32_t>& runs, const Scen
                        2 * kProgs;
         glUseProgram(g_prog[pi]);
         const Locs& L = g_loc[pi];
-        lighting_bind_caster(g_lit_loc[pi], v, vp, cube);
+        if (!g_caster_set[pi]) {
+            g_caster_set[pi] = true;
+            lighting_bind_caster(g_lit_loc[pi], v, vp, cube);
+            glUniform1i(L.depth_mode, 0);
+            glUniform2f(L.fb, hs.fbw, hs.fbh);
+            glUniform1i(L.rt, hs.rt);
+            glUniform1f(L.scale_x, hs.sx);
+            glUniform1i(L.proj, 0);
+            glUniform2f(L.ndc, g_ndc[0], g_ndc[1]);
+            glUniform1i(L.fge, 0);
+            glUniform1i(L.mip_full, 0);
+            glUniform1i(L.pass, 0);
+        }
         glUniform2f(L.off, static_cast<float>(fld(st.xyoffset, 0, 16)), static_cast<float>(fld(st.xyoffset, 32, 16)));
-        glUniform1i(L.depth_mode, 0);
-        glUniform2f(L.fb, hs.fbw, hs.fbh);
-        glUniform1i(L.rt, hs.rt);
-        glUniform1f(L.scale_x, hs.sx);
         glUniform1i(L.flat, fld(st.prim, 3, 1) == 0 ? 1 : 0);
-        glUniform1i(L.proj, 0);
-        glUniform2f(L.ndc, g_ndc[0], g_ndc[1]);
-        glUniform1f(L.layer, layer);
-        glUniform1i(L.white, white);
-        glUniform1i(L.fge, 0);
-        glUniform1i(L.tme, tme && white == 0 ? 1 : 0);
-        glUniform1i(L.tfx, static_cast<int>(fld(st.tex0, 35, 2)));
-        glUniform1i(L.tcc, static_cast<int>(fld(st.tex0, 34, 1)));
         glUniform1i(L.ate, alpha ? 1 : 0);
-        glUniform1i(L.atst, static_cast<int>(fld(st.test, 1, 3)));
-        glUniform1i(L.aref, static_cast<int>(fld(st.test, 4, 8)));
-        glUniform1i(L.afail, static_cast<int>(fld(st.test, 12, 2)));
-        glUniform1i(L.mip_n, mip_n);
-        glUniform1i(L.mip_full, 0);
-        glUniform1i(L.mip_lcm, static_cast<int>(fld(st.tex1, 0, 1)));
-        glUniform1i(L.mip_mxl, static_cast<int>(std::min(fld(st.tex1, 2, 3), 3u)));
-        glUniform1f(L.mip_k, static_cast<float>(static_cast<int32_t>(fld(st.tex1, 32, 12) << 20) >> 20) / 16.0f);
-        glUniform1f(L.mip_l, static_cast<float>(1u << fld(st.tex1, 19, 2)));
-        glUniform1i(L.pass, 0);
+        if (alpha) {
+            glUniform1f(L.layer, layer);
+            glUniform1i(L.white, white);
+            glUniform1i(L.tme, tme && white == 0 ? 1 : 0);
+            glUniform1i(L.tfx, static_cast<int>(fld(st.tex0, 35, 2)));
+            glUniform1i(L.tcc, static_cast<int>(fld(st.tex0, 34, 1)));
+            glUniform1i(L.atst, static_cast<int>(fld(st.test, 1, 3)));
+            glUniform1i(L.aref, static_cast<int>(fld(st.test, 4, 8)));
+            glUniform1i(L.afail, static_cast<int>(fld(st.test, 12, 2)));
+            glUniform1i(L.mip_n, mip_n);
+            glUniform1i(L.mip_lcm, static_cast<int>(fld(st.tex1, 0, 1)));
+            glUniform1i(L.mip_mxl, static_cast<int>(std::min(fld(st.tex1, 2, 3), 3u)));
+            glUniform1f(L.mip_k, static_cast<float>(static_cast<int32_t>(fld(st.tex1, 32, 12) << 20) >> 20) / 16.0f);
+            glUniform1f(L.mip_l, static_cast<float>(1u << fld(st.tex1, 19, 2)));
+        } else {
+            glUniform1i(L.tme, 0);
+        }
         const uint32_t first = runs[i], last = runs[j - 1];
         const GLsizei n = static_cast<GLsizei>(last - first + 1);
         if (kind == RunKind::Tfrag) {
@@ -1257,17 +1260,24 @@ void caster_batch(const RunKey& k, const std::vector<uint32_t>& runs, const Scen
 }
 
 // orig: (none) the frame's world and moby draws (the passes 0..3 of its scene; the effects' not) into the bound shadow target: the
-// GS states as the ranges' writes make them (from the first place's registers), batched as the drawing does (runs of one state)
+// GS states as the ranges' writes make them (from the first place's registers); a state that writes no Z (glass, the effects' glows)
+// or tests none casts nothing; consecutive runs casting whole drawn together, the alpha-tested ones by their state
 void draw_casters(const SceneFrame& S, const uint64_t* regs0, const gs::HostState& hs, const RenderView& v, const float* vp, const float* cube, bool mobys_only = false) {
+    std::fill(std::begin(g_caster_set), std::end(g_caster_set), false);
     uint64_t regs[0x80];
     std::memcpy(regs, regs0, sizeof regs);
     int32_t tex[2] = {-1, -1};
     uint8_t table[2] = {0, 0};
     std::vector<uint32_t> batch;
     RunKey cur;
-    bool have = false;
+    bool cur_solid = false;
+    auto flush = [&] {
+        caster_batch(cur, cur_solid, batch, S, hs, v, vp, cube);
+        batch.clear();
+    };
     for (const ScenePass& sp : S.passes) {
         if (sp.pass > kPassMobyRange || (mobys_only && sp.pass != kPassMobyRange)) continue;
+        flush();
         uint32_t w = sp.wfirst;
         for (uint32_t ri = sp.run_first; ri < sp.run_first + sp.run_count; ++ri) {
             const SceneRun& r = S.runs[ri];
@@ -1279,23 +1289,33 @@ void draw_casters(const SceneFrame& S, const uint64_t* regs0, const gs::HostStat
                     table[sw.reg - 0x06] = sw.table;
                 }
             }
-            if ((r.kind == RunKind::Stream && r.b == 0) || (r.kind == RunKind::Tfrag && r.c == 0)) continue;
-            if (r.kind == RunKind::Shrub && S.recs[S.gdraws[r.a].rec + 41] != 0) continue;
+            if ((r.kind == RunKind::Stream && r.b == 0) || (r.kind == RunKind::Tfrag && r.c == 0)) continue;  // (no vertices)
+            if (r.kind == RunKind::Shrub && S.recs[S.gdraws[r.a].rec + 41] != 0) {
+                flush();
+                continue;
+            }
             RunKey made;
             made.st = state_of(regs);
-            const int ctx = static_cast<int>(fld(made.st.prim, 9, 1));
+            const gs::DrawState& st = made.st;
+            if (fld(st.zbuf, 32, 1) != 0 || fld(st.test, 16, 1) == 0 || fld(st.test, 17, 2) == 0) {
+                ++g_cst.skipped;
+                flush();
+                continue;
+            }
+            const int ctx = static_cast<int>(fld(st.prim, 9, 1));
             made.tex = tex[ctx];
             made.table = table[ctx];
-            if (!(have && made == cur)) {
-                caster_batch(cur, batch, S, hs, v, vp, cube);
-                batch.clear();
+            // (solid: its alpha test off, or one no pixel of which can fail it - RAC3_PERF_OPAQUE's rule, the texture's alpha and the run's)
+            const bool solid = fld(st.test, 0, 1) == 0 || alpha_state(made, alpha_state_needs_vert(made) && run_vert_opaque(S, r)) <= 1;
+            if (batch.empty() || solid != cur_solid || (!solid && !(made == cur))) {
+                flush();
                 cur = made;
-                have = true;
+                cur_solid = solid;
             }
             batch.push_back(ri);
         }
     }
-    caster_batch(cur, batch, S, hs, v, vp, cube);
+    flush();
 }
 
 // orig: (none) the frame's lighting, at its first world place (nothing drawn yet): the sun and the cascades (mrp_lighting.h), the
