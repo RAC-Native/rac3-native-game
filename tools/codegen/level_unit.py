@@ -6,7 +6,7 @@
 # made again for their own code:
 #   entries     none: the level's entry (load_overlay's) is a callback, registered with the dispatcher under the level's
 #               overlay (crt0's main calls it through dispatch_call_ported)
-#   callbacks   every code address the image takes as a value (a lui / addiu pair in the code, or a word of the data) that
+#   callbacks   level 1's (gen/mkall/level1.json) at their copies, and every code address the image takes as a value (a lui / addiu pair in the code, or a word of the data) that
 #               starts a function (a jal target, a stack frame's opening, or the code after a function's jr ra), in the
 #               level's code record: level 1's method (its callbacks, commit 1f76c77), --check compares it with level 1's
 #   glue        level 1's (gen/mkall/level1.glue: core calls)
@@ -30,7 +30,7 @@ import level_map  # noqa: E402
 
 # The levels generated besides level 1 (each a ~40 MB C++ file, ~25 MB of code built): the story's first ones. A level
 # outside the list stops at its entry (TODO_PORT), as before.
-LEVELS = [2, 3, 4]
+LEVELS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
 
 
 def callbacks(img):
@@ -47,7 +47,8 @@ def callbacks(img):
         if (w >> 16) == 0x27bd and (w & 0x8000):  # addiu sp,sp,-N
             return True
         # (the code after a function's jr ra and its delay slot, maybe a nop of padding after them)
-        return img.word(t - 8) == 0x03e00008 or (img.word(t - 12) == 0x03e00008 and img.word(t - 4) == 0)
+        # (level 4's 0x35fd08: jr ra, its delay slot, then the epilogue's addiu sp and a nop: a jr ra in the last four words)
+        return any(img.word(t - 4 * k) == 0x03e00008 for k in (2, 3, 4))
 
     out = []
     seen = set()
@@ -61,7 +62,8 @@ def callbacks(img):
         # (a function, or a label a pointer of the data reaches: a `jr ra` stub (level 2's 0x3c2c88, 0x327448), the code after a
         # `jr <reg>` (0x31096c); mkall leaves out those that branch back before themselves)
         stub = lo <= w < hi and (w & 3) == 0 and (img.word(w) == 0x03e00008 or
-                                                  ((img.word(w - 8) >> 26) == 0 and (img.word(w - 8) & 0x3f) == 8))
+                                                  ((img.word(w - 8) >> 26) == 0 and (img.word(w - 8) & 0x3f) == 8) or
+                                                  (img.word(w - 4) == 0 and (img.word(w - 8) >> 16) == 0x27bd))  # (after an epilogue: level 4's 0x35fd08)
         if (start(w) or stub) and w not in seen:
             seen.add(w)
             out.append(w)
@@ -101,6 +103,25 @@ def spec(level):
     if img.entry is None:
         sys.exit('level_unit: level %d has no layout (assets/dumps/rac3_level%d.txt: run the setup)' % (level, level))
     cbs = [img.entry] + [c for c in callbacks(img) if c != img.entry]
+    # and level 1's listed callbacks at their copies (an address inside a copy: the same offset): the entries its hand-written
+    # routines compute (0x4a17b4 + 0xc * k, in level 4 0x4b0e38 ..), which no scan of addresses finds
+    import level_map
+    w = level_map.build(level)[0]
+    have = set(cbs)
+    for x in json.load(open(os.path.join(HERE, 'gen', 'mkall', 'level1.json')))['callbacks']:
+        a1 = int(x, 16)
+        an = None
+        for f1, fn in w.copy.items():
+            if f1 <= a1 < f1 + w.size[f1]:
+                an = fn + (a1 - f1)
+                break
+        if an is None and w.labels:  # (past a copy's listing: a label the copies build, at the same distance from it)
+            near = max((l for l in w.labels if l <= a1 and a1 - l < 0x100), default=None)
+            if near is not None:
+                an = w.labels[near] + (a1 - near)
+        if an is not None and an not in have:
+            have.add(an)
+            cbs.append(an)
     return {
         'image': name,
         'entries': [],

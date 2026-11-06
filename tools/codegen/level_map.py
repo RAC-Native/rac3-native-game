@@ -78,6 +78,7 @@ class Walk:
         self.fn = {}        # level 1 function -> level N (pairs found)
         self.copy = {}      # level 1 function -> level N, compared equal
         self.size = {}      # level 1 function -> its listing's bytes (the copy's the same)
+        self.labels = {}    # level 1 code address (not a function's start) the copies build -> level N's
         self.edited = set()  # level 1 functions whose counterpart differs
         self.glob = {}      # level 1 address -> {level N address: count}
         self.queue = []
@@ -104,6 +105,8 @@ class Walk:
         if self.A.in_code(a) and self.B.in_code(b):
             if self.A.is_function_start(a) and self.B.is_function_start(b):
                 self.pair_fn(a, b)
+            else:  # (a label the code builds: a hand-written routine's continuation, 0x4a17b4 .. in level 1)
+                self.labels.setdefault(a, b)
             return
         self.pair_glob(a, b)
 
