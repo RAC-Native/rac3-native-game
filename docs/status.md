@@ -139,6 +139,12 @@ the boot ELF's loader, which unpacks the game.
     Dynamic Shadows and Secondary Lights (the game's point lights' cube shadows; never lit in the runs made), Ambient Occlusion, Sun
     Rays, on the Graphics page and in the preferences, all off by default. Defaults: RAM and pictures the same as main's on the
     reference run, the tour and levels 2, 3, 8, 20; everything on: RAM the same at every frame.
+  - **M13: the interiors and the point lights (2026-11-06)**, [lighting.md](lighting.md#interiors-m13): the sun off in the
+    interiors (a table of ours: levels 3, 6, 8, 21, 23, 24, 28 whole, level 10 where the hero is lit with set 1: nothing in the game's
+    data says indoors, a survey of every level found none), faded as rac1's; the point lights reversed: the zone lights' radius is 0
+    in every level's data (the game never lights with them), the dynamic lights come from `light_add` 0x421f08 in ten mobys'
+    functions and were never in use in the runs; Secondary Lights All adds the zone lights with a reach of ours. Defaults: RAM and
+    pictures the same as main's (reference run, tour, levels 2, 3, 8, 20); everything on: RAM as M12 (the read back alone).
     
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes

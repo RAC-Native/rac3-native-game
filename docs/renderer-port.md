@@ -336,3 +336,9 @@ menu read back; the sink thread (skips and captures fixed before the frame's kic
 rac1's modern lighting ported to `src/render/mrp_lighting.{h,cpp}` with lit variants of the world renderer's programs: [lighting.md](lighting.md)
 (what is ported, what RAC3 lacks against rac1, the proofs). The GPU skinning from the observed poses is still not used: the mobys are
 relit from their lit colours as the world is.
+
+## M13 (2026-11-06)
+
+The interiors (`src/render/mrp_interiors.inc`, the sun off there, rac1's `interior` / `interior_set` as a table in our source) and the
+point lights' reversing (the zone lights' layout and their radius 0, `light_add` 0x421f08 and its manager 0x422048); Secondary Lights
+All with the zone lights: [lighting.md](lighting.md#interiors-m13). Nothing of the game's code changed; the level units are not rebuilt.

@@ -21,7 +21,7 @@ On the in-game Graphics page (Pause > Options > Graphics, and the main menu's Op
 | Shadow Strength (`shadow_strength`) | 50 .. 100 % | 70 % | the share of the key light a shadow hides (rac1's) |
 | Shadow Distance (`shadow_distance`) | Low, Medium, High, Maximum | Maximum | how far the mobys cast into the sun's shadows: 40 / 80 / 140 units, or as far as the cascades reach |
 | Dynamic Shadows (`dynamic_shadows`) | Off, On | Off | the game's point lights' cube shadows (the nearest 4 within the middle cascade's reach) |
-| Secondary Lights (`secondary_lights`) | Off, Game's, All | Off | the game's 8 dynamic point lights per pixel (below: their term is in the vertex colours already; what changes is where their cube shadow hides them). All: the same (no RAC3 data for rac1's automatic emitters and lights placed by hand) |
+| Secondary Lights (`secondary_lights`) | Off, Game's, All | Off | the game's 8 dynamic point lights per pixel (below: their term is in the vertex colours already; what changes is where their cube shadow hides them). All: besides, the level's zone lights, added (their place and colour the game's data, their reach ours: [Point lights](#point-lights-m13)) |
 | Ambient Occlusion (`ambient_occlusion`) | Off, SSAO, SSAO 1/2 | Off | a depth-only SSAO (12 taps), at the 3D's resolution or half of it |
 | Sun Rays (`sun_rays_quality`) | Off, Low, Medium, High | Off | rac1's shafts of light from the sky's openings toward the sun |
 
@@ -44,7 +44,7 @@ with the frame it drew), never written. Level 1's addresses (the level map's for
 | the 8 dynamic point lights, 0x20 each: colour, position at +0x10, radius at +0x1c; in use when the position's first doubleword is not 0 | 0x1f1bc0 (0x1802c0) | the same transfer's last 0x10 qwords; the draw loop packs the ones in use (+0x10 non-zero); the world's lighting 0x4aec50 (tfrag) and 0x4a3d80 (shrub) read them too |
 | the light sets a moby uses: set A, set B, their blend / 256 | moby +0x38, +0x39, +0x3a (the same) | the draw loop's `ld s8 + 0x38` (0x43f260: low nibble A, bits 8..11 B, bits 16..23 the blend) |
 | the hero's moby | *(0x1a71a0) (*(0x15ffd8)) | the player block 0x1a4be0 + 0x25c0 (the debug menu's HERO_MOBY) |
-| the zones' point lights (not used) | *(0x1dfef0) of them at *(0x1dfef4) + 0x800, 0x10 each | read at the level's load (0x4252f0); only the draw loop uses them (0x440330, the mobys of a cell of the zones' grid); their radius halfword reads 0 on levels 3 and 8, so they are not used (`RAC3_LIT_PROBE` prints them) |
+| the zones' point lights (Secondary Lights All only) | *(0x1dfef0) of them at *(0x1dfef4) + 0x800, 0x10 each: x y z r unsigned halfwords / 64, colour r g b a halfwords / 4096 | read at the level's load (0x4252f0, the level's block +0x80); only the draw loop uses them (0x440330, the mobys of a cell of the zones' grid); r is 0 on every level, so the game never lights with them ([Point lights](#point-lights-m13)) |
 
 Level 1 (Veldin) at the start: the hero lit with set 0; set 0's first light colour (0.96, 0.96, 0.81) from (0.707, 0, 0.707) toward it
 (45 degrees above the horizon), its second (0.30, 0.28, 0.22) from (-0.84, 0, 0.54); sets 1, 2 and 13 for other places.
@@ -55,8 +55,73 @@ rac1's `set_sun` / `game_sun` / `fit_cascades` as they are: of a set's two light
 direction toward it), its weight its share of the set's brightest; set 0's direction and key light whenever set 0 has a sun, the weight
 the hero's sets' (blended by +0x3a); turned at most 1 degree a frame, its weight faded 1 / 30 a frame; no sun where the zone's light
 comes from below. Three cascades at 18 / 60 / 220 units, each slice's bounding sphere in an orthographic box snapped to its texels,
-reaching 400 units toward the sun. What rac1 adds from its level files (the level's own sun, interiors, lights placed by hand,
-emissive surfaces, materials, particles) has no RAC3 files yet.
+reaching 400 units toward the sun. What rac1 adds from its level files (the level's own sun, lights placed by hand, emissive surfaces,
+materials, particles) has no RAC3 files yet; its interiors are a table in our source (below).
+
+## Interiors (M13)
+
+rac1's choice, not the game's: a hall, a ship's hold or a station is lit by its zone's key light coming from above, so the sun's shadow
+of the roof covers the floor and the relighting takes the key light off the walls (level 3's floor went dark, level 8's pillars
+green). In an interior the sun is off - its weight faded to 0 over 18 frames (rac1's `kInteriorFade`, about 0.3 s), at once on a new
+level - and the picture is the original's lighting, with the point lights and the occlusion on top. Code: `interior_here` in
+`src/render/mrp_lighting.cpp`, the table `src/render/mrp_interiors.inc`.
+
+**Which places.** rac1 marks them in its level files (`interior` boxes around the camera, `interior_set` light sets). RAC3 has no files,
+and the survey (below) found nothing in the game's data that says "indoors", so the places are a table of ours, level numbers and light
+set numbers only, nothing from the disc: `{level, -1}` the whole level, `{level, n}` where the hero is lit with the level's light set n
+(moby +0x38, rac1's `interior_set`). `RAC3_INTERIORS=0` (testing) turns the table off.
+
+| Level | Mark | Why |
+|---|---|---|
+| 3 | whole | the Starship Phoenix's halls (the floor under the ceiling's shadow) |
+| 6 | whole | the Phoenix again, at the assault |
+| 8 | whole | Aquatos's station under the sea (the pillars turned green) |
+| 10 | light set 1 | the covered hall at the start (the hero lit with set 1 there) |
+| 21 | whole | its halls |
+| 23 | whole | the Phoenix's bar |
+| 24 | whole | the museum's rooms |
+| 28 | whole | Aquatos's sewers |
+
+**The survey** (2026-11-06, `scratch/m13/survey.sh`, `summ.py`, `dark.py`, `sheet.py`): every story level reached by the warp at 3100,
+Original and Medium, pictures at 3500 .. 4500, `RAC3_SUN_TRACE` (now printed at each level change too: the light sets, the sun's lens
+flare, the zone lights). Candidates for data: the light sets (an interior's key light comes from 30 .. 60 degrees above, as outdoors:
+level 3's set 0 at 60, level 2's forest at 30, level 1 at 45); the lens flare's moby (0x1e2f40, its state 0x1e2f44: a sun in the sky)
+is there on levels 1, 2, 5, 16 and 26 only, and outdoor levels without it (Marcadia 4, 9, 11, 12, 14, 17) would lose their shadows;
+the level block's first fields (0x4252f0: the background colour 0x1e785c, the fog 0x1dfa64.., and 0x1dfcd0, which turned out to be a
+start position copied to the player, not a sun); the env transitions (0x1dfef8 spheres at 0x1f05c0, records at 0x1f07c0 with the hero's
+two light sets at +0x48 / +0x4c and the fog's values: they blend the zones, they do not say indoors). None separates the halls from the
+open air, so the table is judged by eye: the levels where Medium darkened the most (`dark.py`: pixels darkened by more than 12, 13 ..
+45 %) were looked at side by side with the Original. Kept outdoors: 4 (Marcadia), 13 (the studio's street: the buildings' shadows read
+right), 27 (an open-topped corridor), the vid-comics 30 .. 36 (their key light (-1, 1, -1), not normalised; barely changed). Not
+reached by the warp's run: 15, 18, 20 (the battle missions' menu), 25. Other closed places of outdoor levels: to add to the table when
+seen.
+
+
+## Point lights (M13)
+
+Read-only reversing of where RAC3's point lights come from (level 1's code; the other levels' copies by the level map):
+
+- **The dynamic lights** (0x1f1bc0, the 8 slots the draw loop and the world's lighting read): added by `light_add` 0x421f08 (a0 the
+  position, f14..f16 the colour, f13 into +0xc, f12 the radius into +0x1c; a free request of 0x1f1cc0's eight, 0x30 each, its state
+  +0x10 = 1); each frame 0x422048 walks the requests and, for a new one or one moved or grown by more than a unit, relights the world's
+  colours through 0x4221e0 (tfrag 0x4b4578, shrub 0x4a4330, tie 0x4af350), the state then 2. Ten of level 1's functions call it, all in
+  the mobys' code (0x300820, 0x3098f8, 0x317fb8, 0x322a80, 0x36d5a0, 0x373990, 0x376b88 twice, 0x3805b0, 0x390208, 0x398e58). The
+  layout is the one M12 reads, so Game's needs no change; a census of the slots (`[lighting] frames .. with a dynamic light's slot in
+  use`, the raw slots whatever their radius; the first ones printed with `RAC3_SUN_TRACE`) found **none in use** in the tour to 20,000
+  (14,039 lit frames, the fights included) nor at the starts of levels 3, 8, 10, 24: the classes that call it were not met. So the
+  path is still not seen lit by the game.
+- **The zone lights** (*(0x1dfef0) at *(0x1dfef4) + 0x800: the level block's +0x80 entry, copied at the load with 0x800 bytes of cell
+  masks before them): the draw loop (0x440330, a moby with +0x7e & 1) loads x y z r as halfwords zero-extended (`pextlh` with zero),
+  `psllw 6`, `itof12`: units / 64; the colour by `itof12` alone: / 4096; a light is out when d^2 - r^2 > 0. Their radius is **0 in
+  every level's data** (the survey's traces, levels 2 .. 36: 0 to 8 lights a level, positions and colours plausible - level 3's six
+  along its hall, (0.74, 0.71, 0.44) beside the hero's start -, r always 0), so the game itself never lights a moby with them. M12 read
+  the halfwords signed (wrong past 512 units); now unsigned, as the draw loop.
+- **What Secondary Lights does with them**: Game's, the dynamic lights as M12 (no data change). **All** adds the zone lights (rac1's
+  All adds its automatic emitters and its lights placed by hand: ours are these), their place and colour the game's, their reach ours
+  (10 units, `kZoneRadius`; `RAC3_ZONE_RADIUS` for testing), added to the picture as rac1's lights not in the vertex colours (colour x
+  0.5 x n.l x (1 - d / r)); with Dynamic Shadows the nearest four cast cube shadows, cast by the mobys alone (rac1's rule for its
+  lights placed by hand). Level 3 (`scratch/m13/za_3`): a faint warm glow along the hall (at most 10 of 255); level 2: the hut by the
+  hero's start lit from inside its door (at most 51).
 
 ## How it is drawn (what differs from rac1)
 
@@ -141,16 +206,38 @@ Headless, `scratch/m12/` (ref.sh, tour.sh, lv.sh, batch.sh; cmp.py the pictures,
   a frame), High after 6.5 / 5.7; High with SSAO and Sun Rays Medium 12.1 / 11.5 (before the batching). The GPU's time was not
   measured (no timer queries). Peak RSS 0.72 .. 1.05 GB a run.
 
+## Proofs (M13, 2026-11-06)
+
+Headless, `scratch/m13/` (proof.sh; mbcmp.py the RAM, cmp.py the pictures), against main's (M12's `scratch/m12/base_*`, main's
+defaults):
+
+- **Defaults**: the reference run to 4000, 3,978 frames compared, 0 differ, the pictures at 3000 / 3500 / 4000: 0 pixels; levels 2, 3,
+  8, 20 (the warp at 3100, to 4600): 4,572 .. 4,574 frames, 0 differ, the pictures at 4400: 0 pixels; the tour to 20,000: 19,501
+  frames, 0 differ, its 8 pictures: 0 pixels.
+- **Everything on** (High, SSAO, Sun Rays Medium, Secondary Lights All, Dynamic Shadows), RAM against main's: the reference run 0
+  differ; the tour 19,500 frames, 0 differ; level 8 0 differ; levels 2 and 3 from frame 3803 MBs 6 and 7 alone (796 frames), level 20
+  from 3515 MBs 6 and 7 (1,081 frames): the picture read back from the GS (0x6cca81..0x744046), M12's class (level 3 is an interior
+  now, the read back still holds the occlusion's and the zone lights' pixels).
+- **The pictures**: an interior with Medium (no occlusion) is the Original's picture, 0 pixels differ (levels 3, 8, 10, 24 at 3700 and
+  4100, `scratch/m13/in_m_*`). `pic_l3.png` (level 3 at 4100: Original | M12's Medium | M13's Medium | All's zone lights),
+  `pic_l8.png` (level 8 at 4400: Original | M12 everything on | M13 everything on: the pillars no longer green, at most 8 of 255 from
+  the Original: the occlusion and the zone lights), `pic_l10_l24.png` (levels 10 and 24, M12's Medium | M13's), `pic_zone_l2.png`
+  (level 2: Medium | Medium with All's zone lights and their cubes).
+- **Cost** (`RAC3_FRAME_PROF`, load about 3 on 24 cores, 4 .. 5 samples a run from frame 3700, noisy): the world renderer's CPU a
+  frame on level 3, Original 2.1 ms, everything on 4.8 ms, everything on without the interiors' table 5.8 ms (the interior skips the
+  cascades' casters); level 2 everything on with Secondary Lights Game's 5.2 ms, All 6.1 ms (the zone lights' cubes). Peak RSS
+  0.86 .. 0.98 GB a run.
+
 ## Not done / not verified
 
 - rac1's GPU skinning and its "original lighting" in the vertex shader (the mobys' colour with and without the key light): RAC3's
   mobys are relit like the world, from their lit colours.
-- The static shadow cache and the casters outside the view; the covered views' probe; interiors; the level files (the level's own
-  sun, lights placed by hand, emissive surfaces, materials); the automatic emitters; the point lights' screen tiles (32 lights at most
-  are walked per pixel; the game has 8).
+- The static shadow cache and the casters outside the view; the covered views' probe; the level files (the level's own sun, lights
+  placed by hand, emissive surfaces, materials); the interior boxes (only whole levels and light sets so far); the automatic emitters;
+  the point lights' screen tiles (32 lights at most are walked per pixel).
 - The drop shadows: rac1 hides the game's with the lighting on; RAC3's (0x437b48 / 0x4a0830) are still drawn. None showed on level
   1's reference frames.
-- The game's dynamic point lights per pixel and their cube shadows were never lit in the runs made (level 1's reference run and tour:
-  no slot in use at the frames sampled; `[lighting] ... with point lights per pixel` counts them): the path is built and compiles,
-  not seen working.
+- The game's dynamic point lights per pixel and their cube shadows were never lit by the game in the runs made (M13's census: no slot
+  in use in the tour; [Point lights](#point-lights-m13)): the per-pixel path and the cubes are seen working with the zone lights
+  (Secondary Lights All), not with a dynamic light of the game.
 - "Looks right" is judged against rac1's intent, not the PS2 (the PS2 has none of it).
