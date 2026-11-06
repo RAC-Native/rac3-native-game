@@ -263,7 +263,7 @@ void emit(uint X, uint Y, uint z, uint fog, uint c, float s, float t, float q) {
         p = vec4(p.x * uNdc.x * w, p.y * uNdc.y * w, p.z * w, w);
     }
 #ifdef MRP_LIT
-    sh_vertex(aPos, z, p);  // (M12, the lit programs: mrp_lighting.h)
+    sh_vertex(X, Y, z, p);  // (M12, the lit programs: mrp_lighting.h)
 #endif
     gl_Position = p;
 }
@@ -1247,7 +1247,7 @@ void caster_batch(const RunKey& k, const std::vector<uint32_t>& runs, const Scen
 
 // orig: (none) the frame's world and moby draws (the passes 0..3 of its scene; the effects' not) into the bound shadow target: the
 // GS states as the ranges' writes make them (from the first place's registers), batched as the drawing does (runs of one state)
-void draw_casters(const SceneFrame& S, const uint64_t* regs0, const gs::HostState& hs, const RenderView& v, const float* vp, const float* cube) {
+void draw_casters(const SceneFrame& S, const uint64_t* regs0, const gs::HostState& hs, const RenderView& v, const float* vp, const float* cube, bool mobys_only = false) {
     uint64_t regs[0x80];
     std::memcpy(regs, regs0, sizeof regs);
     int32_t tex[2] = {-1, -1};
@@ -1256,7 +1256,7 @@ void draw_casters(const SceneFrame& S, const uint64_t* regs0, const gs::HostStat
     RunKey cur;
     bool have = false;
     for (const ScenePass& sp : S.passes) {
-        if (sp.pass > kPassMobyRange) continue;
+        if (sp.pass > kPassMobyRange || (mobys_only && sp.pass != kPassMobyRange)) continue;
         uint32_t w = sp.wfirst;
         for (uint32_t ri = sp.run_first; ri < sp.run_first + sp.run_count; ++ri) {
             const SceneRun& r = S.runs[ri];
@@ -1350,8 +1350,8 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
         }
         for (int i = 0; i < lighting_point_cubes(); ++i)
             for (int f = 0; f < 6; ++f) {
-                lighting_cube_begin(i, f, vp, sph);
-                draw_casters(S, regs0, hs, v, vp, sph);
+                const bool mo = lighting_cube_begin(i, f, vp, sph);
+                draw_casters(S, regs0, hs, v, vp, sph, mo);
             }
     }
     lighting_casters_end();

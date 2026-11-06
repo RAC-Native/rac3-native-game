@@ -38,6 +38,12 @@ struct LightSnap {
     float hero_pos[3] = {};
     int32_t level = -1;
     int32_t mode = 0;
+    // (testing, RAC3_LIT_PROBE) the level's zones' point lights: *(0x1dfef0) of them at *(0x1dfef4) + 0x800, 0x10 each (read at the
+    // level's load by 0x4252f0; the moby draw loop lights a cell's mobys with them, 0x440330; the world's lighting does not use them):
+    // x y z w as halfwords / 64, the colour's as / 4096 - their w (the radius the draw loop squares) reads 0 on levels 3 and 8, not
+    // understood yet: not used
+    int nzone = 0;
+    float zone[128][8] = {};
 };
 // The game's view as a draw frame left it (render_view_snapshot), carried with the frame it drew (Capture::view)
 struct RenderView {

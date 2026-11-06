@@ -92,7 +92,7 @@ constexpr float kBack = 400.0f;      // (rac1's) how far toward the sun past a c
 constexpr float kPtNear = 0.05f;     // the point lights' cubes' near plane
 constexpr int kPtRes = 512;          // their faces
 constexpr int kPtShadows = 4;        // their count
-constexpr int kMaxPts = 8;           // the game's point lights (its 8 slots) per pixel
+constexpr int kMaxPts = 32;          // the point lights per pixel (the shaders' count)
 struct Cascade {
     M4 vp, tex;
     float texel = 1, part = 1;
@@ -112,7 +112,8 @@ struct State {
     V3 cam;
     int ncasc = 0;
     // the game's point lights per pixel (position, radius; colour, the cube's layer + its weight or -1)
-    int npts = 0;
+    int npts = 0, ngame = 0;
+    bool cube_mobys_only[kPtShadows] = {};
     float pt_pos[kMaxPts][4] = {}, pt_col[kMaxPts][4] = {};
     int ncubes = 0;
     float cube_sphere[kPtShadows][4] = {};
@@ -303,16 +304,26 @@ void fit_cascades(const RenderView& v) {
     }
 }
 
-// the game's point lights this frame (its 8 slots: one in use when its position is not 0, as the moby draw loop takes them; the
-// colour, the radius at +0x1c), per pixel with Secondary Lights; the nearest kPtShadows within the middle cascade's reach cast
-// cube shadows with Dynamic Shadows
+// the point lights per pixel this frame (Secondary Lights): the game's dynamic ones (its 8 slots: one in use when its position is not
+// 0, as the moby draw loop takes them; the colour, the radius at +0x1c). The game lights the world's and the mobys' vertices with them
+// (0x4aec50, 0x4a3d80, the draw loop): they are already in the vertex colours, so the shader takes their per-pixel term only where
+// their cube shadow hides them (rac1 holds the world's colours instead, mrp_lighting_points_freeze: RAC3's come lit through the chain
+// each frame). rac1's "All" (its automatic emitters, the lights placed by hand) has no RAC3 data: the list's other entries (the
+// mobys-only rule of their cubes) wait for it. With Dynamic Shadows the nearest kPtShadows within the middle cascade's reach cast cube
+// shadows, cast by the world and the mobys
 void points_update(const RenderView& v) {
     g.npts = 0;
+    g.ngame = 0;
     g.ncubes = 0;
     if (g.set.secondary == 0) return;
     const LightSnap& L = v.light;
-    int order[kMaxPts];
-    float dist[kMaxPts];
+    struct Cand {
+        float pos[4], col[4];
+        float dist;
+        bool game;
+    };
+    Cand c[8 + 128];
+    int n = 0;
     for (int i = 0; i < 8; ++i) {
         const float* p = L.points[i];
         uint32_t u0 = 0, u1 = 0;
@@ -321,22 +332,34 @@ void points_update(const RenderView& v) {
         if (u0 == 0 && u1 == 0) continue;
         const float r = p[7];
         if (!(r > 0.0f) || !(r < 1e5f) || !(p[0] + p[1] + p[2] > 0.0f)) continue;
-        const int n = g.npts++;
-        for (int k = 0; k < 4; ++k) g.pt_pos[n][k] = p[4 + k];
-        g.pt_pos[n][3] = r;
-        for (int k = 0; k < 3; ++k) g.pt_col[n][k] = std::max(p[k], 0.0f);
-        g.pt_col[n][3] = -1.0f;
-        order[n] = n;
-        dist[n] = len(V3{p[4], p[5], p[6]} - g.cam) - r;
+        Cand& k = c[n++];
+        for (int j = 0; j < 3; ++j) k.pos[j] = p[4 + j], k.col[j] = std::max(p[j], 0.0f);
+        k.pos[3] = r;
+        k.col[3] = 1.0f;
+        k.dist = len(V3{p[4], p[5], p[6]} - g.cam) - r;
+        k.game = true;
     }
-    if (g.npts > 0) ++g.pt_frames;
+    const int ngame = n;
+    std::sort(c + ngame, c + n, [](const Cand& a, const Cand& b) { return a.dist < b.dist; });
+    n = std::min(n, kMaxPts);
+    for (int i = 0; i < n; ++i) {
+        for (int k = 0; k < 4; ++k) g.pt_pos[i][k] = c[i].pos[k];
+        for (int k = 0; k < 3; ++k) g.pt_col[i][k] = c[i].col[k] * c[i].col[3];
+        g.pt_col[i][3] = -1.0f;
+    }
+    g.npts = n;
+    g.ngame = ngame;
+    if (n > 0) ++g.pt_frames;
     if (!g.set.dyn_shadows) return;
-    std::sort(order, order + g.npts, [&](int a, int b) { return dist[a] < dist[b]; });
-    for (int oi = 0; oi < g.npts && g.ncubes < kPtShadows; ++oi) {
+    int order[kMaxPts];
+    for (int i = 0; i < n; ++i) order[i] = i;
+    std::sort(order, order + n, [&](int a, int b) { return c[a].dist < c[b].dist; });
+    for (int oi = 0; oi < n && g.ncubes < kPtShadows; ++oi) {
         const int i = order[oi];
-        if (dist[i] > g.splits[1]) break;
+        if (c[i].dist > g.splits[1]) break;
         g.pt_col[i][3] = static_cast<float>(g.ncubes) + 0.95f;  // (the cube's layer, its weight: whole)
         for (int k = 0; k < 4; ++k) g.cube_sphere[g.ncubes][k] = g.pt_pos[i][k];
+        g.cube_mobys_only[g.ncubes] = !c[i].game;
         ++g.ncubes;
     }
     if (g.ncubes > 0) ++g.cube_frames;
@@ -351,7 +374,7 @@ LightingSettings lighting_settings() {
     s.strength = std::clamp(env_int("RAC3_SHADOW_STRENGTH", gr.shadow_strength), 0, 100);
     s.distance = std::clamp(env_int("RAC3_SHADOW_DISTANCE", gr.shadow_distance), 0, 3);
     s.dyn_shadows = env_int("RAC3_POINT_SHADOWS", gr.dynamic_shadows ? 1 : 0) != 0;
-    s.secondary = std::clamp(env_int("RAC3_SECONDARY_LIGHTS", gr.secondary_lights), 0, 2);
+    s.secondary = std::clamp(env_int("RAC3_SECONDARY_LIGHTS", gr.secondary_lights), 0, 2);  // (All: as Game's, no other lights yet)
     s.ao = std::clamp(env_int("RAC3_AO", gr.ao), 0, 2);
     s.rays = std::clamp(env_int("RAC3_SUN_RAYS", gr.sun_rays), 0, 3);
     return s;
@@ -405,6 +428,20 @@ bool lighting_frame_begin(const RenderView& v) {
     if (g.ncasc > 0) ++g.sun_frames;
     fit_cascades(v);
     points_update(v);
+    if (std::getenv("RAC3_LIT_PROBE") != nullptr && (g.lit_frames % 200) == 1) {
+        const LightSnap& L = v.light;
+        int dyn = 0;
+        for (int i = 0; i < 8; ++i) dyn += (L.points[i][4] != 0.0f || L.points[i][5] != 0.0f) ? 1 : 0;
+        std::printf("[litprobe] frame %llu: level %d, %d dynamic lights set, %d level lights, %d per pixel\n", static_cast<unsigned long long>(g.lit_frames), L.level, dyn,
+                    L.nzone, g.npts);
+        for (int i = 0; i < L.nzone && i < 4; ++i)
+            std::printf("[litprobe]  level light %d: %.1f %.1f %.1f r %.1f colour %.3f %.3f %.3f %.3f\n", i, L.zone[i][0], L.zone[i][1], L.zone[i][2], L.zone[i][3], L.zone[i][4],
+                        L.zone[i][5], L.zone[i][6], L.zone[i][7]);
+        for (int i = 0; i < 8; ++i)
+            if (L.points[i][4] != 0.0f || L.points[i][5] != 0.0f)
+                std::printf("[litprobe]  dynamic %d: %.2f %.2f %.2f %.2f at %.1f %.1f %.1f r %.1f\n", i, L.points[i][0], L.points[i][1], L.points[i][2], L.points[i][3],
+                            L.points[i][4], L.points[i][5], L.points[i][6], L.points[i][7]);
+    }
     if (g.ncubes > 0) ensure_cubes();
     if (!g.logged) {
         g.logged = true;
@@ -447,7 +484,7 @@ void lighting_cascade_begin(int k, float light_vp[16]) {
     std::memcpy(light_vp, g.casc[k].vp.m, sizeof g.casc[k].vp.m);
 }
 
-void lighting_cube_begin(int i, int face, float light_vp[16], float sphere[4]) {
+bool lighting_cube_begin(int i, int face, float light_vp[16], float sphere[4]) {
     glBindFramebuffer(GL_FRAMEBUFFER, g.cube_fbo);
     glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, g.cube, 0, 6 * i + face);
     glDrawBuffer(GL_NONE);
@@ -472,6 +509,7 @@ void lighting_cube_begin(int i, int face, float light_vp[16], float sphere[4]) {
     const M4 vp = mul(perspective90(kPtNear, s[3]), look_at(c, c + fwd[face], upv[face]));
     std::memcpy(light_vp, vp.m, sizeof vp.m);
     for (int k = 0; k < 4; ++k) sphere[k] = s[k];
+    return g.cube_mobys_only[i];
 }
 
 void lighting_casters_end() {
@@ -495,11 +533,11 @@ LitLocs lighting_locs(unsigned prog) {
     const GLuint p = prog;
     auto u = [p](const char* n) { return glGetUniformLocation(p, n); };
     LitLocs l;
-    l.pass = u("uShPass"), l.rot = u("uShRot"), l.campos = u("uShCamPos"), l.tan = u("uShTan"), l.light = u("uShLight"), l.moby_dist = u("uShMobyDist");
+    l.pass = u("uShPass"), l.rot = u("uShRot"), l.campos = u("uShCamPos"), l.tan = u("uShScr"), l.light = u("uShLight"), l.moby_dist = u("uShMobyDist");
     l.cube = u("uShCube"), l.zab = u("uShZAB");
     l.on = u("uShOn"), l.map = u("uShMap"), l.casc = u("uShCasc"), l.cam = u("uShCam"), l.sun = u("uShSun"), l.param = u("uShParam"), l.texel = u("uShTexel");
     l.part = u("uShPart"), l.sun_k = u("uShSunK"), l.key = u("uShKey"), l.key_dir = u("uShKeyDir"), l.strength = u("uShStrength"), l.debug = u("uShDebug");
-    l.pt_n = u("uPtN"), l.pt_pos = u("uPtPos"), l.pt_col = u("uPtCol"), l.pt_map = u("uPtMap"), l.pt_near = u("uPtNear");
+    l.pt_n = u("uPtN"), l.pt_game = u("uPtGame"), l.pt_pos = u("uPtPos"), l.pt_col = u("uPtCol"), l.pt_map = u("uPtMap"), l.pt_near = u("uPtNear");
     glUseProgram(p);
     if (l.map >= 0) glUniform1i(l.map, kShadowUnit);
     if (l.pt_map >= 0) glUniform1i(l.pt_map, kCubeUnit);
@@ -508,6 +546,7 @@ LitLocs lighting_locs(unsigned prog) {
 
 namespace {
 float g_zab[2] = {-480.0f, 401082.0f};  // (the frame's GS Z of a view depth w: Z = A + B / w; lighting_set_depth)
+float g_focal[2] = {0.0f, 0.0f};         // (the frame's screen scale: X = offx + Fx x / z, Y = offy + Fy y / z, GS pixels; 0 not known)
 void bind_view(const LitLocs& l, const RenderView& v) {
     glUniform2f(l.zab, g_zab[0], g_zab[1]);
     float rot[9];  // (mat3, column-major: column r the view's axis r in the world: the rotation's column r)
@@ -515,7 +554,9 @@ void bind_view(const LitLocs& l, const RenderView& v) {
         for (int i = 0; i < 3; ++i) rot[r * 3 + i] = v.rot[i][r];
     glUniformMatrix3fv(l.rot, 1, GL_FALSE, rot);
     glUniform3f(l.campos, v.cam[0], v.cam[1], v.cam[2]);
-    glUniform2f(l.tan, v.tx, v.ty);
+    // (the screen's centre and scales: the record's when known, else the tangents over the 4:3 frame's half extents, 256 x 208)
+    const float fx = g_focal[0] > 0.0f ? g_focal[0] : 256.0f / v.tx, fy = g_focal[1] > 0.0f ? g_focal[1] : 208.0f / v.ty;
+    glUniform4f(l.tan, v.offx, v.offy, fx, fy);
 }
 }  // namespace
 
@@ -541,6 +582,7 @@ void lighting_bind_receiver(const LitLocs& l, const RenderView& v) {
     static const int dbg = env_int("RAC3_SHADOW_DEBUG", 0);
     glUniform1i(l.debug, dbg);
     glUniform1i(l.pt_n, g.npts);
+    glUniform1i(l.pt_game, g.ngame);
     glUniform1f(l.pt_near, kPtNear);
     if (g.npts > 0) {
         glUniform4fv(l.pt_pos, g.npts, &g.pt_pos[0][0]);
@@ -567,6 +609,18 @@ void lighting_set_depth(const float* f) {
     const double alpha = static_cast<double>(f[4 * best + 2]) / static_cast<double>(f[4 * best + 3]);
     const double beta = static_cast<double>(f[14]) - alpha * static_cast<double>(f[15]);
     const double num = f[19], off = f[18];
+    {  // the screen's scales: X = off_x + num P0 / w, the rows' columns the moby's axes in the view (times its scale): Fx = |num| |col 0| / |col 3|
+        double s0 = 0, s1 = 0, s3 = 0;
+        for (int i = 0; i < 3; ++i) {
+            s0 += static_cast<double>(f[4 * i]) * f[4 * i];
+            s1 += static_cast<double>(f[4 * i + 1]) * f[4 * i + 1];
+            s3 += static_cast<double>(f[4 * i + 3]) * f[4 * i + 3];
+        }
+        if (s3 > 0.0 && s0 > 0.0 && s1 > 0.0) {
+            g_focal[0] = static_cast<float>(std::fabs(num) * std::sqrt(s0 / s3));
+            g_focal[1] = static_cast<float>(std::fabs(num) * std::sqrt(s1 / s3));
+        }
+    }
     const double A = off + num * alpha, B = num * beta;
     if (!std::isfinite(A) || !std::isfinite(B) || B == 0.0) return;
     // (the sign: w as the drawing takes it, |P3|; the record's w may be negative, the depth then B / (Z - A) with B's sign turned)
@@ -574,7 +628,8 @@ void lighting_set_depth(const float* f) {
     g_zab[1] = static_cast<float>(f[15] < 0.0f ? -B : B);
     static int shown = 0;
     if (std::getenv("RAC3_LIT_PROBE") != nullptr && shown++ < 3)
-        std::printf("[litprobe] depth: alpha %.6g beta %.6g num %.6g off %.6g: Z = %.3f + %.3f / w\n", alpha, beta, num, off, A, g_zab[1]);
+        std::printf("[litprobe] depth: alpha %.6g beta %.6g num %.6g off %.6g: Z = %.3f + %.3f / w; Fx %.2f Fy %.2f\n", alpha, beta, num, off, A, g_zab[1], g_focal[0],
+                    g_focal[1]);
 }
 
 void lighting_post_pass(unsigned, const int*, unsigned, unsigned, int, int, double, double) {}
@@ -596,22 +651,22 @@ const char* const kLitVs = R"(
 uniform int uShPass;
 uniform mat3 uShRot;
 uniform vec3 uShCamPos;
-uniform vec2 uShTan;
+uniform vec4 uShScr;
 uniform mat4 uShLight;
 uniform float uShMobyDist;
 uniform vec4 uShCube;
 uniform vec2 uShZAB;
 noperspective out vec4 vShW;
 flat out int vShKind;
-void sh_vertex(vec2 aPos, uint z, inout vec4 p) {
+void sh_vertex(uint X, uint Y, uint z, inout vec4 p) {
     // (the view depth: the VU's w where it is the view's - tfrag A, the mobys -; else the GS Z's, Z = A + B / w: the GS streams, shrub A
     // and tie A, whose w is in their own scale)
     float dz = float(z) - uShZAB.x;
     float wz = dz > 1.0 ? uShZAB.y / dz : 1e4;
     float wv = (MRP_KIND == 1 || MRP_KIND == 4) ? gW : wz;
     if (!(wv > 1e-6 && wv < 1e30)) wv = 1.0;
-    vec2 nd = vec2(aPos.x / uFb.x * 2.0 - 1.0, aPos.y / uFb.y * 2.0 - 1.0);
-    vec3 wp = uShCamPos + uShRot * vec3(nd.x * uShTan.x * wv, nd.y * uShTan.y * wv, wv);
+    vec2 nd = (vec2(float(X & 0xffffu), float(Y & 0xffffu)) / 16.0 - uShScr.xy) / uShScr.zw;  // (the view's x / z, y / z)
+    vec3 wp = uShCamPos + uShRot * vec3(nd.x * wv, nd.y * wv, wv);
     vShW = vec4(wp / wv, 1.0 / wv);
     vShKind = MRP_KIND;
     if (uShPass == 1) {
@@ -642,8 +697,9 @@ uniform vec4 uShKey;
 uniform vec3 uShKeyDir;
 uniform float uShStrength;
 uniform int uPtN;
-uniform vec4 uPtPos[8];
-uniform vec4 uPtCol[8];
+uniform int uPtGame;
+uniform vec4 uPtPos[32];
+uniform vec4 uPtCol[32];
 uniform samplerCubeArrayShadow uPtMap;
 uniform float uPtNear;
 noperspective in vec4 vShW;
@@ -730,10 +786,12 @@ vec3 sh_points(vec3 c) {
                  + texture(uPtMap, vec4(v + vec3(o, -o, o), layer), ref));
             sv = mix(1.0, sv, kw);
         }
-        add += uPtCol[i].rgb * (ndl_p * att * 0.5 * sv);
+        // (a light the game already put in this vertex colour - its dynamic ones -: only what its shadow hides taken off; another: added)
+        bool baked = i < uPtGame;
+        add += uPtCol[i].rgb * (ndl_p * att * 0.5) * (baked ? sv - 1.0 : sv);
     }
-    if (uShDebug == 3) return add;
-    return c + add;
+    if (uShDebug == 3) return add + 0.5;
+    return max(c + add, vec3(0.0));
 }
 vec3 sh_apply(vec3 c) {
     if (uShOn == 0) return c;

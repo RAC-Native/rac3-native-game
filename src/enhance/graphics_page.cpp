@@ -10,9 +10,20 @@
 namespace rac3::enhance {
 
 namespace {
-enum Row : int { kDisplay, kWindow, kVsync, kFpsCap, kScale, kAspect, kFit, kHud, kFov, kLod, kTexture, kRows };
+enum Row : int {
+    kDisplay, kWindow, kVsync, kFpsCap, kScale, kAspect, kFit, kHud, kFov, kLod, kTexture,
+    kLighting, kShadowStrength, kShadowDistance, kDynShadows, kSecondary, kAo, kSunRays,  // (M12: rac1's lighting rows)
+    kRows
+};
 constexpr const char* kNames[kRows] = {"Display", "Window Size", "V-Sync", "Frame Rate Cap", "Render Resolution", "Aspect Ratio",
-                                       "Fit to Screen", "HUD", "Field of View", "Level of Detail", "Texture Detail"};
+                                       "Fit to Screen", "HUD", "Field of View", "Level of Detail", "Texture Detail",
+                                       "Lighting", "Shadow Strength", "Shadow Distance", "Dynamic Shadows", "Secondary Lights",
+                                       "Ambient Occlusion", "Sun Rays"};
+constexpr const char* kLightingNames[] = {"Original", "Low", "Medium", "High"};
+constexpr const char* kDistanceNames[] = {"Low", "Medium", "High", "Maximum"};
+constexpr const char* kSecondaryNames[] = {"Off", "Game's", "All"};
+constexpr const char* kAoNames[] = {"Off", "SSAO", "SSAO 1/2"};
+constexpr const char* kRaysNames[] = {"Off", "Low", "Medium", "High"};
 constexpr const char* kLodNames[] = {"Original", "Low", "Medium", "High", "Maximum"};
 constexpr const char* kHudNames[] = {"4:3 Original", "16:9", "21:9", "32:9", "Fit Screen"};
 
@@ -43,6 +54,12 @@ int count(int i) {
     case kHud: return static_cast<int>(std::size(kHudNames));
     case kFov: return static_cast<int>(std::size(kFovs));
     case kLod: return static_cast<int>(std::size(kLods));
+    case kLighting: return 4;
+    case kShadowStrength: return static_cast<int>(std::size(kShadowStrengths));
+    case kShadowDistance: return 4;
+    case kSecondary: return 3;
+    case kAo: return 3;
+    case kSunRays: return 4;
     default: return 2;
     }
 }
@@ -59,6 +76,13 @@ int current(const Graphics& g, int i) {
     case kFov: return index_of(kFovs, g.fov);
     case kLod: return index_of(kLods, g.lod);
     case kTexture: return g.texture_full ? 1 : 0;
+    case kLighting: return g.lighting;
+    case kShadowStrength: return index_of(kShadowStrengths, g.shadow_strength);
+    case kShadowDistance: return g.shadow_distance;
+    case kDynShadows: return g.dynamic_shadows ? 1 : 0;
+    case kSecondary: return g.secondary_lights;
+    case kAo: return g.ao;
+    case kSunRays: return g.sun_rays;
     default: return 0;
     }
 }
@@ -75,6 +99,13 @@ void set(Graphics& g, int i, int v) {
     case kFov: g.fov = kFovs[v]; break;
     case kLod: g.lod = kLods[v]; break;
     case kTexture: g.texture_full = v != 0; break;
+    case kLighting: g.lighting = v; break;
+    case kShadowStrength: g.shadow_strength = kShadowStrengths[v]; break;
+    case kShadowDistance: g.shadow_distance = v; break;
+    case kDynShadows: g.dynamic_shadows = v != 0; break;
+    case kSecondary: g.secondary_lights = v; break;
+    case kAo: g.ao = v; break;
+    case kSunRays: g.sun_rays = v; break;
     default: break;
     }
 }
@@ -118,6 +149,16 @@ void graphics_page_row(int i, std::string& name, std::string& value) {
     case kFov: value = scale_text(g.fov); break;
     case kLod: value = kLodNames[index_of(kLods, g.lod)]; break;
     case kTexture: value = g.texture_full ? "Full" : "Original"; break;
+    case kLighting: value = kLightingNames[std::clamp(g.lighting, 0, 3)]; break;
+    case kShadowStrength:
+        std::snprintf(t, sizeof t, "%d %%", g.shadow_strength);
+        value = t;
+        break;
+    case kShadowDistance: value = kDistanceNames[std::clamp(g.shadow_distance, 0, 3)]; break;
+    case kDynShadows: value = g.dynamic_shadows ? "On" : "Off"; break;
+    case kSecondary: value = kSecondaryNames[std::clamp(g.secondary_lights, 0, 2)]; break;
+    case kAo: value = kAoNames[std::clamp(g.ao, 0, 2)]; break;
+    case kSunRays: value = kRaysNames[std::clamp(g.sun_rays, 0, 3)]; break;
     default: break;
     }
 }

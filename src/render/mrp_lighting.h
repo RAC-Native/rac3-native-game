@@ -56,7 +56,8 @@ void lighting_cascade_begin(int k, float light_vp[16]);
 void lighting_casters_end();
 // orig: (none) the point lights' cube shadows: how many cubes to draw, cube i's face f's target and view-projection
 int lighting_point_cubes();
-void lighting_cube_begin(int i, int face, float light_vp[16], float sphere[4]);
+// (true: the mobys alone cast into it)
+bool lighting_cube_begin(int i, int face, float light_vp[16], float sphere[4]);
 // orig: (none) how far (the moby's origin's view depth) the mobys cast into the sun's shadows (0: no limit; Shadow Distance)
 float lighting_moby_distance();
 
@@ -64,7 +65,7 @@ float lighting_moby_distance();
 struct LitLocs {
     int zab = -1, pass = -1, rot = -1, campos = -1, tan = -1, light = -1, moby_dist = -1, cube = -1;
     int on = -1, map = -1, casc = -1, cam = -1, sun = -1, param = -1, texel = -1, part = -1, sun_k = -1, key = -1, key_dir = -1, strength = -1, debug = -1;
-    int pt_n = -1, pt_pos = -1, pt_col = -1, pt_map = -1, pt_near = -1;
+    int pt_n = -1, pt_game = -1, pt_pos = -1, pt_col = -1, pt_map = -1, pt_near = -1;
 };
 // orig: (none) a linked lit program's locations, its samplers' units set (the program bound)
 LitLocs lighting_locs(unsigned prog);
