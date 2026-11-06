@@ -45,6 +45,10 @@ extern const int kLevelTableCount;
 // level has no map or its map lacks the address (said once on stderr). The boot module (overlay 0): a1 below the overlays,
 // else 0.
 uint32_t lv_addr(uint32_t a1);
+// The same for a host routine the level's generated code calls (`orig(level1):` ports: the movie player's pad read): the level's
+// map even with `RAC3_LEVEL_MAPS=0` (that switch turns off the host's ports and hooks, not the routines the game's code needs);
+// 0 when the level has no map or it lacks the address.
+uint32_t lv_addr_routine(uint32_t a1);
 // Level 1's address of the overlay in memory's `an` (the inverse, for what the game hands the host: a callee, a pointer);
 // 0 when unknown.
 uint32_t lv_level1(uint32_t an);

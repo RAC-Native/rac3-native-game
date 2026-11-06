@@ -66,6 +66,17 @@ uint32_t lv_addr(uint32_t a1) {
     return r;
 }
 
+// orig: (none) see level_map.h
+uint32_t lv_addr_routine(uint32_t a1) {
+    const int ov = g_overlay.load(std::memory_order_relaxed);
+    if (a1 < kCoreEnd || ov == 1) return a1;
+    const lvmap::LevelTable* t = ov > 1 ? table_of(ov) : nullptr;
+    if (t == nullptr) return 0;
+    const uint32_t r = lookup(*t, a1);
+    if (r == 0) missing(a1, ov);
+    return r;
+}
+
 // orig: (none) the inverse
 uint32_t lv_level1(uint32_t an) {
     const int ov = g_overlay.load(std::memory_order_relaxed);
