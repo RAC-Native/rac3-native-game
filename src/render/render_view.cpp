@@ -70,6 +70,15 @@ RenderView render_view_snapshot() {
             if (fm >= 0x100000u && fm < 0x2000000u)
                 for (int i = 0; i < 3; ++i) L.flare_pos[i] = ee_read<float>(fm + 0x10 + 4 * i);
         }
+        {  // (M14) the fog the frame draws with (0x1e7600's +0x228 near, +0x22c far, +0x238 / +0x23c their strengths, +0x250..0x258 the
+           // colour: set from the level block's 0x1dfa64.. by 0x3fec2c, or from a zone's), the frame counter
+            const uint32_t fn = LV(0x1e7828), ff = LV(0x1e782c), kn = LV(0x1e7838), kf = LV(0x1e783c), cr = LV(0x1e7850), cg = LV(0x1e7854), cb = LV(0x1e7858);
+            if (fn != 0 && ff != 0 && kn != 0 && kf != 0 && cr != 0 && cg != 0 && cb != 0) {
+                L.fog_rgb[0] = ee_read<uint8_t>(cr), L.fog_rgb[1] = ee_read<uint8_t>(cg), L.fog_rgb[2] = ee_read<uint8_t>(cb);
+                L.fog[0] = ee_read<float>(fn), L.fog[1] = ee_read<float>(ff), L.fog[2] = ee_read<float>(kn), L.fog[3] = ee_read<float>(kf);
+            }
+        }
+        if (const uint32_t fc = LV(0x1df9c8); fc != 0) L.frame = ee_read<uint32_t>(fc);
         L.level = ee_read<int32_t>(kLevelNum);
         L.mode = ee_read<int32_t>(LV(kGameMode));
         L.ok = true;

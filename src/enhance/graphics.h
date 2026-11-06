@@ -40,6 +40,8 @@ struct Graphics {
     int secondary_lights = 0;   // 0 Off, 1 Game's (the game's dynamic point lights per pixel), 2 All (also the level's own point lights)
     int ao = 0;                 // Ambient Occlusion: 0 Off, 1 SSAO, 2 SSAO 1/2
     int sun_rays = 0;           // 0 Off, 1 Low, 2 Medium, 3 High
+    // (M14) rac1's ambient particles (src/render/mrp_particles.h, docs/particles.md)
+    int ambient_particles = 0;  // 0 Off, 1 Low, 2 High
     bool operator==(const Graphics&) const = default;
 };
 

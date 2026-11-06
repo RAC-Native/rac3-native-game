@@ -12,6 +12,7 @@
 #include <mrp/world_assets.h>
 #include <render/mrp_lighting.h>
 #include <render/mrp_moby_renderer.h>
+#include <render/mrp_particles.h>
 #include <render/mrp_tfrag_gpu.h>
 #include <render/mrp_world_scene.h>
 #include <runtime/gs/gs_draw.h>
@@ -517,6 +518,8 @@ Locs g_loc[kAllProgs];
 LitLocs g_lit_loc[kAllProgs];
 bool g_lit_now = false;  // (M12) the mark being drawn is lit (the world and the mobys of a lit frame): the lit variants bound
 PostTarget g_post_target;  // (M12) the 3D's target as its last lit batch was drawn into it (the post pass's)
+bool g_part_now = false;
+bool g_part_frame = false;  // (M14) this frame has ambient particles (particles_wanted at its first place)   // (M14) the mark being drawn is the world or the mobys of a frame with ambient particles: its target kept
 GLuint g_samplers[16] = {};
 GLuint g_vao = 0, g_tfrag_vao = 0;
 GLuint g_rec_buf = 0, g_sv_buf = 0, g_desc_buf = 0, g_cmda_buf = 0, g_cmde_buf = 0;
@@ -1047,7 +1050,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     }
     ++g_st.batches;
     const gs::DrawState& st = k.st;
-    if (g_lit_now && hs.depth_mode == 2) {  // (M12: the post pass's target, a render target with its depth)
+    if ((g_lit_now || g_part_now) && hs.depth_mode == 2) {  // (M12: the post pass's target, a render target with its depth; M14 the particles')
         GLint fb = 0;
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
         g_post_target.fbo = static_cast<unsigned>(fb);
@@ -1056,6 +1059,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
         g_post_target.xyoff[0] = static_cast<float>(fld(st.xyoffset, 0, 16)) / 16.0f;
         g_post_target.xyoff[1] = static_cast<float>(fld(st.xyoffset, 32, 16)) / 16.0f;
         g_post_target.zscale = hs.dab[0];
+        g_post_target.sx = hs.sx;
     }
     const bool tme = fld(st.prim, 4, 1) != 0;
     int white = 0;
@@ -1318,6 +1322,17 @@ void draw_casters(const SceneFrame& S, const uint64_t* regs0, const gs::HostStat
     flush();
 }
 
+// orig: (none) the projection's depth and screen scales: the frame's first moby record's (mrp_lighting.h lighting_set_depth)
+void scene_depth(const SceneFrame& S) {
+    for (const SceneRun& r : S.runs)
+        if (r.kind == RunKind::Moby) {
+            float f[24];
+            std::memcpy(f, &S.recs[S.gdraws[r.a].rec], sizeof f);
+            lighting_set_depth(f);
+            break;
+        }
+}
+
 // orig: (none) the frame's lighting, at its first world place (nothing drawn yet): the sun and the cascades (mrp_lighting.h), the
 // shadow maps drawn from the frame's scene, the lit programs' uniforms set for the receivers
 void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* regs0) {
@@ -1328,13 +1343,7 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
         return;
     }
     ++g_cst.frames;
-    for (const SceneRun& r : S.runs)  // (the projection's depth: the first moby record's, mrp_lighting.h lighting_set_depth)
-        if (r.kind == RunKind::Moby) {
-            float f[24];
-            std::memcpy(f, &S.recs[S.gdraws[r.a].rec], sizeof f);
-            lighting_set_depth(f);
-            break;
-        }
+    scene_depth(S);
     if (std::getenv("RAC3_LIT_PROBE") != nullptr && (g_cst.frames == 600)) {  // (testing: the streams' Z and Q, a moby's record)
         const RenderView& vv = v;
         std::printf("[litprobe] cam %.2f %.2f %.2f tan %.4f %.4f off %.1f %.1f\n", vv.cam[0], vv.cam[1], vv.cam[2], vv.tx, vv.ty, vv.offx, vv.offy);
@@ -1431,8 +1440,14 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         g_lit_serial = S.serial;
         g_post_target = PostTarget{};
         lit_frame(c, wf, wm->regs);
+        // (M14) the ambient particles: the frame's depth mapping (the lit frame's already) and its target kept
+        // (none in a frame without the level's terrain: a flight through space, a scene of mobys alone)
+        g_part_frame = g_mrp_world_projection == 0 && particles_wanted(wf.cap->view) &&
+                       std::any_of(S.runs.begin(), S.runs.end(), [](const SceneRun& r) { return r.kind == RunKind::Tfrag && r.c != 0; });
+        if (g_part_frame && !lighting_active()) scene_depth(S);
     }
     g_lit_now = lighting_active() && sp->pass <= kPassMobyRange;
+    g_part_now = g_part_frame && sp->pass <= kPassMobyRange;
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, tpl_words().buffer());
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, g_rec_buf);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, g_sv_buf);
@@ -1545,7 +1560,17 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         for (const ScenePass& x : S.passes) last = last && !(x.pass == kPassMobyRange && &x > sp);
         if (last && g_post_target.fbo != 0) lighting_post_pass(g_post_target, wf.cap->view);
     }
+    if (g_part_now && sp->pass == kPassMobyRange) {  // (M14) after the frame's last moby place (and the post pass): the particles
+        bool last = true;
+        for (const ScenePass& x : S.passes) last = last && !(x.pass == kPassMobyRange && &x > sp);
+        if (last && g_post_target.fbo != 0) {
+            float zab[2], focal[2];
+            lighting_depth_map(zab, focal);
+            particles_draw(g_post_target, wf.cap->view, zab, focal, g_ndc);
+        }
+    }
     g_lit_now = false;
+    g_part_now = false;
     glBindVertexArray(0);
     glUseProgram(0);
     for (GLuint i = 0; i < 5; ++i) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, 0);
@@ -1727,6 +1752,7 @@ bool mrp_world_install() {
 void mrp_world_report() {
     scene_report();
     lighting_report();
+    particles_report();
     if (g_cst.frames != 0)
         std::fprintf(stderr, "[lighting] shadow pass: %llu frames, %llu caster batches drawn (%llu draw calls), %llu not casting (no Z written / tested)\n",
                      static_cast<unsigned long long>(g_cst.frames), static_cast<unsigned long long>(g_cst.batches), static_cast<unsigned long long>(g_cst.draws),

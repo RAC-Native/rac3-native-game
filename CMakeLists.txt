@@ -184,6 +184,7 @@ set(RAC3_HOST_SOURCES
     src/render/hud_wide.cpp
     src/render/view_lod.cpp
     src/render/mrp_lighting.cpp  # (M12: rac1's modern lighting, docs/lighting.md)
+    src/render/mrp_particles.cpp  # (M14: rac1's ambient particles, docs/particles.md)
     src/enhance/graphics.cpp  # (M7: the Graphics settings, rac1's preferences; docs/settings.md)
     src/enhance/graphics_page.cpp  # (M7: the in-game Graphics page, src/game/ovl/gui_pages.h)
     src/host/audio_out.cpp

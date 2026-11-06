@@ -1042,6 +1042,34 @@ void lighting_post_pass(const PostTarget& t, const RenderView& v) {
     glEnable(GL_SCISSOR_TEST);
 }
 
+bool lighting_interior_here(const LightSnap& L) { return interior_here(L); }
+
+void lighting_zone_light(const LightSnap& L, float rgb[3], float sun[3], float* sun_weight) {
+    float w = 0, key[4];
+    const V3 s = game_sun(L, &w, key);
+    sun[0] = s.x, sun[1] = s.y, sun[2] = s.z;
+    *sun_weight = w;
+    uint32_t a = 0, b = 0;
+    float t = 0;
+    if (L.hero) {
+        a = L.hero_a, b = L.hero_b, t = static_cast<float>(L.hero_w) / 256.0f;
+        if (a > 15) a = 0;
+        if (b > 15) b = a;
+        if (a == 15) a = b = 0;
+    }
+    for (int i = 0; i < 3; ++i) {
+        const float ca = std::max(L.sets[a][i], 0.0f) + std::max(L.sets[a][8 + i], 0.0f);
+        const float cb = std::max(L.sets[b][i], 0.0f) + std::max(L.sets[b][8 + i], 0.0f);
+        const float c = ca + (cb - ca) * t;
+        rgb[i] = std::isfinite(c) ? std::min(c, 4.0f) : 0.0f;
+    }
+}
+
+void lighting_depth_map(float zab[2], float focal[2]) {
+    zab[0] = g_zab[0], zab[1] = g_zab[1];
+    focal[0] = g_focal[0], focal[1] = g_focal[1];
+}
+
 void lighting_report() {
     if (g.frames == 0 || g.lit_frames == 0) return;
     if (g_post.frames != 0) std::fprintf(stderr, "[lighting] post pass (occlusion, rays): %llu frames\n", static_cast<unsigned long long>(g_post.frames));

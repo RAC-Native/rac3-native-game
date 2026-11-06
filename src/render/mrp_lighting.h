@@ -30,6 +30,7 @@
 namespace rac3::mrpw {
 
 struct RenderView;
+struct LightSnap;
 
 // orig: (none) the settings this frame (enhance::graphics(); RAC3_LIGHTING .. testing overrides): the Lighting row (0 Original, 1..3
 // Low .. High), the shadows' strength (percent), the mobys' shadow distance (0 Low .. 3 Maximum), the point lights' shadows, the
@@ -88,6 +89,7 @@ struct PostTarget {
     float lw = 0, lh = 0;
     float xyoff[2] = {0, 0};
     float zscale = 1.0f / 16777216.0f;
+    float sx = 1.0f;  // (M14, the particles: the replica's horizontal scale of the target, gs_draw.h HostState::sx)
 };
 // orig: (none) after the 3D (the world and the mobys drawn, before the effects and the 2D: at the frame's last moby place): the
 // ambient occlusion and the sun's rays over it (nothing unless this frame is lit and they are on); the GL state the replica's again
@@ -95,6 +97,14 @@ struct PostTarget {
 void lighting_post_pass(const PostTarget& t, const RenderView& v);
 // orig: (none) whether the post pass has anything to do this frame
 bool lighting_post_wanted();
+
+// (M14) what the ambient particles (mrp_particles.h) read of the lighting, with the lighting on or off (read only: nothing drawn):
+// whether the hero is in one of the interiors' table's places (mrp_interiors.inc); the zone's light (the hero's light sets' two
+// lights' colours summed, blended by +0x3a: rac1's mrp_lighting_zone_light) and the direction toward the game's sun (game_sun's;
+// weight 0: none); the frame's depth mapping and screen scales (lighting_set_depth's: Z = A + B / w, Fx, Fy; 0 not known)
+bool lighting_interior_here(const LightSnap& L);
+void lighting_zone_light(const LightSnap& L, float rgb[3], float sun[3], float* sun_weight);
+void lighting_depth_map(float zab[2], float focal[2]);
 
 // orig: (none) the totals at the run's end
 void lighting_report();
