@@ -627,6 +627,39 @@ run's end): all on 16.8 / 6.3 / 11.5 / 17.5 (4.7); the two M9 items off 12.1 / 5
 set-ups is the machine's, not the changes' (on 4 points apart from all off one way, B 4 points the other): no gain or loss can be
 read from it. To measure: `scratch/m9/batch9.sh` (and `perfsum.py`) when the machine is idle.
 
+### Level 8's white, striped picture: the GS's views of the Z buffer (fixed, 2026-11-06)
+
+Aquatos (level 8) showed a white picture with 8-pixel vertical stripes in both renderers and with the hooks off: the replica's
+drawing, not the hand ports. Its screen effect after the particles is a depth haze done on the GS's memory (the frame dumped with
+`RAC3_GS_DISPLAY=1 RAC3_GS_DUMP_FRAME=<n>`, which now prints PRIM, UV / ST, ZBUF and TEXA too):
+
+1. a white sprite into page 140 as CT24, `(Cs - Cd) * 0x80 + 0`: page 140 is the frame-sized target's (page 244) Z buffer (Z24), so
+   this is Z' = 0xffffff - Z;
+2. 32 strips 8 pixels wide (x = 8 + 16k, 832 rows) into page 244 as **CT16**, FBMSK 0x3fff, textured with page 140 as **Z16**
+   (u = x - 8): a CT16 strip at x mod 16 >= 8 is the high halves of a column of CT32 blocks, and u = x - 8 reads the low halves of
+   the same blocks (the Z formats' blocks are the colour ones' swizzled alike), so each pixel's B / A bytes get its own Z's low 16
+   bits through the 5:5:5:1 texel, under FBMSK's 16-bit form: alpha = (Z' >> 8) & 0x7f;
+3. a sprite at Z 0xff83ff, ZTST GREATER, alpha only: alpha 0 where Z > 0x7c00 (near);
+4. a blurred half-size copy blended over the frame by that destination alpha: the far pixels hazed.
+
+The host keeps the target's Z as a depth buffer (window depth 1 - Z 2^-24) and the target as an RGBA8 texture, so step 1 went to the
+screen as an inversion of the picture (the white), and step 2 drew garbage from the replica's memory over the target (the stripes).
+`gs_draw.cpp` (`zfx_try`, `g_zfx`) now does both on the host's buffers: a draw into the pages of a target's Z buffer as colour (the
+inversion only: Z' = 0xffffff - Z, written as depth (Z + 1) 2^-24, exact in float), and a run of CT16 strips textured with the
+target's own Z buffer as Z16 (the 32-bit blocks each strip covers worked out from the GS's layouts, `ct16_half_block`; a run covering
+the whole frame drawn as one quad over the target's whole width, so the widened view's too), each pixel's half computed from its
+own depth and its colour's copy (the texel's 5:5:5:1, TEXA, TFX modulate / decal, the 16-bit pack, FBMSK). Steps 3 and 4 were
+already drawn as the GS does (the target's Z test on its depth buffer, the blend by Ad). Any other form of these draws is not drawn
+and logged (`[gs_draw] Z buffer view not drawn`); the first one drawn logs once.
+
+Proofs (headless): level 8 at frames 3700..5300 with rac1's renderer, the batch MRP and the widened view (32:9): the scene, the far
+pixels hazed, no stripes (scratch/m11/l8_before_after.png: before; rac1's after; rac1's with the hooks off; the batch MRP). Level 8's
+5,400 frames: no crash, no unported call, no address the map lacks; EE memory with the hooks on and off the same at every frame (the
+batch MRP). Level 1's reference run: RAM the same as M10's at every frame, its frame 4000 the same picture (it has no such draw).
+
+Open: rac1's renderer on level 8 leaves out some of the scene the batch MRP draws (the orange creatures behind the windows, the
+machine in the right window); with the level map off it falls back and draws them.
+
 ## Switches
 
 - `RAC3_PERF_OPAQUE=0|1|2`, `RAC3_PERF_PKT_MEMO=0|1|2` (M9: rac1's held opaque runs and the instances' memo; 2 their checks),

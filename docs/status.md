@@ -119,8 +119,9 @@ the boot ELF's loader, which unpacks the game.
     MRP in both) the same at every frame on all twelve. With rac1's renderer the game's state differs from the batch MRP's by a
     picture some levels read back from the GS into EE memory (level 3 at 3803, 0x6cca81..0x744046): the two renderers' pixels,
     not the hooks. The widened view (32:9) on levels 2, 4, 9: the game's course the same (its state log, every MB of EE memory
-    but the one holding that picture: the widened picture read back, as the lens flare's occlusion). Level 8's picture is wrong
-    in both renderers and with the hooks off (white, striped: not this work; open). Peak RSS 0.5..0.9 GB a run. The main menu's
+    but the one holding that picture: the widened picture read back, as the lens flare's occlusion). Level 8's picture was wrong
+    in both renderers and with the hooks off (white, striped): the GS's views of the Z buffer its depth haze draws (rendering.md
+    "Level 8's white, striped picture"), drawn on the host's depth buffer since M11. Peak RSS 0.5..0.9 GB a run. The main menu's
     Options has the Graphics and Controls pages (`src/game/front/fe_pages.h`, settings.md "The main menu's Options").
     
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
