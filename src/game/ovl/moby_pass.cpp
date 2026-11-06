@@ -357,7 +357,7 @@ void moby_texture_slots(OrigRegs& r) {
                 v1.lo &= t3.lo;
                 if (v0.lo != t6.lo) {
                     set32(a2, 0xffffc000u);
-                    set32(t2, t5.w() + 0x2f0);
+                    set32(t2, LV(0x002002f0));  // (lui t5 + addiu 0x2f0: the whole address, the level in memory's)
                     set32(t1, 0xff);
                     v0.lo = lbu(a3.w());
                     do {

@@ -125,6 +125,18 @@ def from_level(spec, decls):
     d1 = declarations(src)
     gen1 = set(int(e.split(':')[0], 16) for e in json.load(open(os.path.join(HERE, 'gen', 'mkall', src + '.json')))['entries'])
     out = dict(decls)
+    # level 1's generated entries (the functions the hand ports call by name) are entries here too, at their copies, named
+    # <name>_l<N>: the register exchange around them the same as level 1's (an entry takes and hands back none; as helpers
+    # their callers would take back what they export, and a hand port standing for such a caller could not match it)
+    entries = []
+    for e in json.load(open(os.path.join(HERE, 'gen', 'mkall', src + '.json')))['entries']:
+        a1, nm = int(e.split(':')[0], 16), e.split(':')[1]
+        if a1 not in copy or a1 not in d1 or a1 == image.image(src).entry:
+            continue
+        name = '%s_l%d' % (nm, lv)
+        decl = re.sub(r'\b%s\s*\(' % nm, name + '(', d1[a1][0], count=1)
+        out[copy[a1]] = (decl, name, d1[a1][2])
+        entries.append((copy[a1], name))
     for a1, d in d1.items():
         if a1 < CORE_END or a1 in gen1:
             continue
@@ -138,7 +150,7 @@ def from_level(spec, decls):
             hooks[copy[a1]] = a1
         else:
             sys.stderr.write('mkall: level %d: the hook point 0x%08x has no copy in this level: no hook there\n' % (lv, a1))
-    return out, hooks
+    return out, hooks, entries
 
 
 TIME_POINT = re.compile(r'//\s*time point:\s*0x0*([0-9a-fA-F]+)\b')
@@ -254,7 +266,8 @@ def run(spec, tmp):
     decls = declarations(spec['image'])
     hook_keys = None  # (the hook points of gen/hooks.txt as they are: every unit but a level made from level 1's)
     if spec.get('from_level'):  # (a level's unit made from level 1's: tools/codegen/level_unit.py)
-        decls, hook_keys = from_level(spec, decls)
+        decls, hook_keys, lv_entries = from_level(spec, decls)
+        spec = dict(spec, entries=['%x:%s' % (a, n) for a, n in lv_entries])
     elif spec['image'] == 'main':  # (the boot module: its own hook points and level 1's marked +main)
         hook_keys = main_hooks()
     tpoints = time_points()
@@ -452,6 +465,8 @@ def run(spec, tmp):
                 headers.add(th)
         if ad in entry_names:
             cmd += ['--decl', decls[ad][0]]
+            if spec.get('from_level'):  # (a copy of level 1's entry: declared by no header, here)
+                hdecls.append('%s;  // orig: 0x%08x' % (decls[ad][0], ad))
         else:
             cmd += ['--uniform']
             hdecls.append(uniform_decl(nm, ad))
