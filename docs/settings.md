@@ -259,12 +259,18 @@ not offer (the widened view and the window's own modes stand for them, as the pa
 - Cross on ours: the handler notes the row, the input's hook then makes the list again with our page's rows (0x3b5f78 ported,
   its count a parameter: `list_make`) and the refresh writes our rows' names and values in the two columns, the page's name as
   the screen's title (element 0x1c0004). Left / Right / Cross step the selected row, Triangle makes the game's list again.
-- Nothing of this runs before the Options screen is opened: the reference run's RAM is the game's own (below).
+- Nothing of this runs before the Options screen is opened: the reference run (which does not open it) gives EE memory the same as
+  M9's at every frame, but the IOP clock's bytes (the host's date). Opened (headless screenshots, scratch/m10's fe_b): the list
+  reads GRAPHICS, CONTROLS, SUBTITLES, SOUND, LANGUAGE; Cross on Graphics shows Display, Window Size, V-Sync, Frame Rate Cap,
+  Render Resolution .. with their values, Right steps Window Size (960 x 720 to 1024 x 768), Triangle the list again, Controls
+  shows the device and the bindings, Triangle twice the main menu. **Not verified**: in a window (every run headless).
 
 ### Advanced
 
-rac1's first Advanced rows do not carry over as such: RAC3 has its own **Quick Select pause** (its Controls / Camera page) and
-its own lock-strafe aiming and movement (rac1's "Modern" aiming was built on UYA's). No page is added for now.
+Not started (M10). rac1's Quick Select: Pause has no use here: RAC3's own Controls / Camera page has a Quick Select pause. rac1's
+Modern aiming (L2 aims, R2 fires, the right stick turns the aim, the shoulder view, the shots along the screen's centre: weeks of
+work in rac1, each weapon's hand code hooked) would be built on RAC3's own lock-strafe; nothing of it is done. The page (a third
+GuiPage, `gui_pages_set` takes four) comes with the first such row.
 
 ## Debug tools
 
