@@ -76,6 +76,11 @@ section, which writes the preferences as the page does).
   Exact would need the 4:3 picture's depth, which is not drawn. Without the mapping the flare read the wrong place of the widened
   picture (552 frames of the tour differed, and the flare was drawn dimmed or hidden wrongly).
 
+  **Another picture read back (M10).** Skipping a level's first scene (levels 2, 4, 9 at the START that skips it) the game
+  copies the frame from the GS into EE memory (level 2: 0x6ac000..0x748000); in a widened view that is the widened picture. The
+  game's course stays the same (the state log, every other MB of EE memory, levels 2, 4, 9 to frame 5,400 at 32:9); exact would
+  need the 4:3 picture, as for the flare. Open.
+
   **The single run (M7 part 3, testing: `RAC3_VIEW_RUNS=1`; not the default).** rac2's way: the draw frame run once, widened, and
   each output of the drawing the game's update reads kept as the game's own view leaves it. Found with the double run as an oracle
   (`RAC3_VIEW_ORACLE=1`: per frame, what the single run leaves that the game's own run does not, by 16-byte line), access maps
