@@ -45,6 +45,45 @@ OVERLAY = {
     'main': 0,
     'level1': 1,
 }
+CORE_CODE = (0x00116f80, 0x0013d420)
+
+
+def _level_layout(n):
+    """(entry, code range) of level n from the setup's assets/dumps/rac3_level<n>.txt (tools/codegen/level_image.py),
+    or None when the level has no image."""
+    p = os.path.join(ASSETS, 'dumps', 'rac3_level%d.txt' % n)
+    if not os.path.isfile(p):
+        return None
+    entry, recs = None, []
+    for l in open(p):
+        t = l.split()
+        if t[0] == 'entry':
+            entry = int(t[1], 16)
+        elif t[0] == 'record':
+            recs.append((int(t[1], 16), int(t[2], 16)))
+    d, n_ = recs[-1]  # (the last record: the level's code)
+    return entry, (d, d + n_)
+
+
+def levels():
+    """The levels with an image (the setup's), in order."""
+    out = []
+    for f in os.listdir(os.path.join(ASSETS, 'dumps')) if os.path.isdir(os.path.join(ASSETS, 'dumps')) else []:
+        if f.startswith('rac3_level') and f.endswith('.txt'):
+            out.append(int(f[len('rac3_level'):-4]))
+    return sorted(out)
+
+
+def _register(name):
+    """Any `level<N>` image: its file, its code (the core's and its code record) and its overlay N."""
+    if name in IMAGES or not name.startswith('level') or not name[5:].isdigit():
+        return
+    n = int(name[5:])
+    lay = _level_layout(n)
+    IMAGES[name] = ('dumps/rac3_level%d.bin' % n, 0x00100000, 0x001dc8b0)
+    if lay is not None:
+        CODE[name] = [CORE_CODE, lay[1]]
+    OVERLAY[name] = n
 JUMP_REACH = 0x800  # a `j` this far ahead of the instruction (or back to the entry) stays in the function
 
 _cache = {}
@@ -52,6 +91,7 @@ _cache = {}
 
 class Image:
     def __init__(self, name):
+        _register(name)
         if name not in IMAGES:
             raise SystemExit('[image] unknown image %r (known: %s)' % (name, ', '.join(sorted(IMAGES))))
         rel, self.base, self.gp = IMAGES[name]
@@ -62,6 +102,8 @@ class Image:
         self.code = CODE.get(name, [(self.base, self.base + os.path.getsize(path))])
         self.data = open(path, 'rb').read()
         self.end = self.base + len(self.data)
+        lay = _level_layout(int(name[5:])) if name.startswith('level') else None
+        self.entry = lay[0] if lay else None
 
     def has(self, a, n=4):
         return self.base <= a and a + n <= self.end

@@ -3,6 +3,7 @@
 #include <render/hud_wide.h>
 #include <render/view_lod.h>
 
+#include <game/level_map.h>
 #include <game/common.h>
 #include <game/ovl/moby_draw.h>
 #include <game/render/render_frame_window.h>
@@ -33,7 +34,7 @@
 namespace rac3::mrpw {
 
 namespace {
-constexpr uint32_t P = 0x001e7600;  // the projection block (rac1's 0x16ca40)
+uint32_t P() { return LV(0x001e7600); }  // the projection block (rac1's 0x16ca40; the level in memory's, src/game/level_map.h)
 float lwf(uint32_t a) { return std::bit_cast<float>(lw(a)); }
 void swf(uint32_t a, float v) { sw(a, std::bit_cast<uint32_t>(v)); }
 float k(uint32_t u) { return std::bit_cast<float>(u); }
@@ -42,10 +43,10 @@ using eer::fpu_div;
 using eer::fpu_mul;
 using eer::fpu_sub;
 // the callees, as the generated code calls them (their arguments in f12 / f13, a0..a2; the result in f0)
-float atan2_f(float y, float x) { return dispatch_tr(0x0040c490, 0, 0, 0, 0, 0, 0, 0, 0, 0, y, x, 0, 0, 0, 0, 0, 0).f0; }
-float cos_vu(float a) { return dispatch_tr(0x0040c3c8, 0, 0, 0, 0, 0, 0, 0, 0, 0, a, 0, 0, 0, 0, 0, 0, 0).f0; }
-void mem_copy(uint32_t a0, uint32_t a1, uint32_t a2) { dispatch_tr(0x0040bcb8, a0, a1, a2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0); }
-void lod_bands_set() { dispatch_tr(0x004ad818, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0); }
+float atan2_f(float y, float x) { return dispatch_tr(LV(0x0040c490), 0, 0, 0, 0, 0, 0, 0, 0, 0, y, x, 0, 0, 0, 0, 0, 0).f0; }
+float cos_vu(float a) { return dispatch_tr(LV(0x0040c3c8), 0, 0, 0, 0, 0, 0, 0, 0, 0, a, 0, 0, 0, 0, 0, 0, 0).f0; }
+void mem_copy(uint32_t a0, uint32_t a1, uint32_t a2) { dispatch_tr(LV(0x0040bcb8), a0, a1, a2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0); }
+void lod_bands_set() { dispatch_tr(LV(0x004ad818), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0); }
 
 std::atomic<float> g_widen{1.0f}, g_fov{1.0f};
 float g_tx = 0, g_ty = 0;
@@ -58,205 +59,205 @@ void projection_setup_scaled(float xs, float ys) {
     const float c22 = k(0xcafffbe0u);
     // the y tangent from the x one (the screen's pixel shape: 0.755, or 0.775 with 0x143950 0)
     const float ky = lw(0x00143950) == 0 ? k(0x3f466666u) : k(0x3f418937u);
-    swf(P + 0xb4, fpu_mul(lwf(P + 0xb0), ky));
+    swf(P() + 0xb4, fpu_mul(lwf(P() + 0xb0), ky));
     // the game's 16:9 option (0x1439fd; or mode 1 with +0x268): the y tangent over 4/3 (a 16:9 TV's anamorphic picture)
-    if (lbu(0x001439fd) != 0 || (lw(0x001d6698) == 1 && lw(P + 0x268) != 0)) swf(P + 0xb4, fpu_div(lwf(P + 0xb4), k(0x3faaaaaau)));
-    if (xs != 1.0f) swf(P + 0xb0, lwf(P + 0xb0) * xs);  // (the port's change: the widened view's tangents)
-    if (ys != 1.0f) swf(P + 0xb4, lwf(P + 0xb4) * ys);
+    if (lbu(0x001439fd) != 0 || (lw(LV(0x001d6698)) == 1 && lw(P() + 0x268) != 0)) swf(P() + 0xb4, fpu_div(lwf(P() + 0xb4), k(0x3faaaaaau)));
+    if (xs != 1.0f) swf(P() + 0xb0, lwf(P() + 0xb0) * xs);  // (the port's change: the widened view's tangents)
+    if (ys != 1.0f) swf(P() + 0xb4, lwf(P() + 0xb4) * ys);
     // the side scales: 1 / cos(atan2(1, tangent)), the tangents times +0xa8 / +0xac (the screen's over the view's sizes)
     float one = 1.0f;
-    swf(P + 0xa8, fpu_div(lwf(P + 0x218), lwf(P + 0x210)));
-    swf(P + 0xac, fpu_div(lwf(P + 0x21c), lwf(P + 0x214)));
-    swf(P + 0xb8, fpu_div(one, cos_vu(atan2_f(one, lwf(P + 0xb0)))));
-    swf(P + 0xbc, fpu_div(one, cos_vu(atan2_f(one, lwf(P + 0xb4)))));
-    float f21 = fpu_div(one, cos_vu(atan2_f(one, fpu_mul(lwf(P + 0xb0), lwf(P + 0xa8)))));
-    float f20 = fpu_div(one, cos_vu(atan2_f(one, fpu_mul(lwf(P + 0xb4), lwf(P + 0xac)))));
-    f21 = fpu_div(f21, lwf(P + 0xb8));
-    f20 = fpu_div(f20, lwf(P + 0xbc));
+    swf(P() + 0xa8, fpu_div(lwf(P() + 0x218), lwf(P() + 0x210)));
+    swf(P() + 0xac, fpu_div(lwf(P() + 0x21c), lwf(P() + 0x214)));
+    swf(P() + 0xb8, fpu_div(one, cos_vu(atan2_f(one, lwf(P() + 0xb0)))));
+    swf(P() + 0xbc, fpu_div(one, cos_vu(atan2_f(one, lwf(P() + 0xb4)))));
+    float f21 = fpu_div(one, cos_vu(atan2_f(one, fpu_mul(lwf(P() + 0xb0), lwf(P() + 0xa8)))));
+    float f20 = fpu_div(one, cos_vu(atan2_f(one, fpu_mul(lwf(P() + 0xb4), lwf(P() + 0xac)))));
+    f21 = fpu_div(f21, lwf(P() + 0xb8));
+    f20 = fpu_div(f20, lwf(P() + 0xbc));
     f21 = fpu_mul(fpu_add(f21, f20), 0.5f);
-    if (lw(0x001d6694) == 2 && lwf(P + 0xb0) < k(0x3f1eb852u)) f21 = fpu_mul(f21, k(0x3f933333u));  // (mode 2, a narrow view: x 1.15)
+    if (lw(LV(0x001d6694)) == 2 && lwf(P() + 0xb0) < k(0x3f1eb852u)) f21 = fpu_mul(f21, k(0x3f933333u));  // (mode 2, a narrow view: x 1.15)
     one = 1.0f;
     {
-        const float f7 = lwf(P + 0xa8), f6 = lwf(P + 0xac);
+        const float f7 = lwf(P() + 0xa8), f6 = lwf(P() + 0xac);
         const float f5 = fpu_div(one, f7), f4 = fpu_div(one, f6);
-        const float f8 = fpu_add(lwf(P + 0x228), 1024.0f);
-        const float f3 = lwf(P + 0xb8), f2 = lwf(P + 0xbc), a4 = lwf(P + 0xa4), a0 = lwf(P + 0xa0);
-        swf(P + 0x200, a4);
-        swf(P + 0x1e8, f5);
-        swf(P + 0x1ec, f4);
-        swf(P + 0x1f0, f3);
-        swf(P + 0x1f4, f2);
-        swf(P + 0x1f8, f21);
-        swf(P + 0x204, a0);
-        swf(P + 0x1e0, f7);
-        swf(P + 0x1e4, f6);
-        const bool further = lwf(P + 0x22c) < f8;
-        const eer::Q128 v1 = eer::lq(P + 0xb0), q0 = eer::lq(P + 0x1e0), q1 = eer::lq(P + 0x1f0), v0 = eer::lq(P + 0x200);
-        eer::sq(0x001e78c0, v1);
-        eer::sq(0x001e78f0, v0);
-        eer::sq(0x001e78d0, q0);
-        eer::sq(0x001e78e0, q1);
-        if (further) swf(P + 0x22c, f8);
+        const float f8 = fpu_add(lwf(P() + 0x228), 1024.0f);
+        const float f3 = lwf(P() + 0xb8), f2 = lwf(P() + 0xbc), a4 = lwf(P() + 0xa4), a0 = lwf(P() + 0xa0);
+        swf(P() + 0x200, a4);
+        swf(P() + 0x1e8, f5);
+        swf(P() + 0x1ec, f4);
+        swf(P() + 0x1f0, f3);
+        swf(P() + 0x1f4, f2);
+        swf(P() + 0x1f8, f21);
+        swf(P() + 0x204, a0);
+        swf(P() + 0x1e0, f7);
+        swf(P() + 0x1e4, f6);
+        const bool further = lwf(P() + 0x22c) < f8;
+        const eer::Q128 v1 = eer::lq(P() + 0xb0), q0 = eer::lq(P() + 0x1e0), q1 = eer::lq(P() + 0x1f0), v0 = eer::lq(P() + 0x200);
+        eer::sq(LV(0x001e78c0), v1);
+        eer::sq(LV(0x001e78f0), v0);
+        eer::sq(LV(0x001e78d0), q0);
+        eer::sq(LV(0x001e78e0), q1);
+        if (further) swf(P() + 0x22c, f8);
     }
     {  // the depth range: near +0x228, far +0x22c, the fog's +0x238 / +0x23c
-        const float f3 = lwf(P + 0x228), f2 = lwf(P + 0x22c), f6 = lwf(P + 0x238), f1 = lwf(P + 0x23c);
+        const float f3 = lwf(P() + 0x228), f2 = lwf(P() + 0x22c), f6 = lwf(P() + 0x238), f1 = lwf(P() + 0x23c);
         const float f4 = fpu_sub(f2, f3), f8 = k(0x3a800000u);
         const float m2 = fpu_mul(f6, f2), f5a = fpu_sub(f1, f6), f7 = fpu_mul(f4, f8);
-        const uint32_t a3 = lw(P + 0x23c);
+        const uint32_t a3 = lw(P() + 0x23c);
         const float m1 = fpu_mul(f1, f3);
-        const uint32_t a2 = lw(P + 0x238);
-        const float m0 = fpu_mul(f5a, lwf(P + 0xa0));
+        const uint32_t a2 = lw(P() + 0x238);
+        const float m0 = fpu_mul(f5a, lwf(P() + 0xa0));
         const float f5 = fpu_div(f5a, f7);
-        sw(0x002eedc0, a3);
+        sw(LV(0x002eedc0), a3);
         const float d2 = fpu_sub(m2, m1);
-        sw(0x002eedc4, a2);
+        sw(LV(0x002eedc4), a2);
         const float f0 = fpu_div(m0, f4);
         const float g3 = fpu_mul(f3, f8);
         const float e2 = fpu_div(d2, f4);
-        sw(0x002eed6c, 0x437effffu);
+        sw(LV(0x002eed6c), 0x437effffu);
         const float h3 = fpu_mul(g3, f5);
-        swf(P + 0x220, f0);
+        swf(P() + 0x220, f0);
         const float g6 = fpu_sub(f6, h3);
-        swf(0x002f3cf0, f0);
-        swf(P + 0x224, e2);
-        const uint32_t v0 = lw(P + 0x220);
-        swf(P + 0x234, g6);
-        swf(0x002efd50, f0);
-        sw(0x002eedb8, v0);
-        sw(0x002eedbc, 0x437effffu);
-        swf(P + 0x230, f5);
-        swf(0x001da5d0, f0);
-        sw(0x002eeb54, a3);
-        sw(0x002eeb50, v0);
-        sw(0x002eeb58, a2);
-        sw(0x002eed70, a3);
-        sw(0x002eed68, v0);
-        sw(0x002eed74, a2);
+        swf(LV(0x002f3cf0), f0);
+        swf(P() + 0x224, e2);
+        const uint32_t v0 = lw(P() + 0x220);
+        swf(P() + 0x234, g6);
+        swf(LV(0x002efd50), f0);
+        sw(LV(0x002eedb8), v0);
+        sw(LV(0x002eedbc), 0x437effffu);
+        swf(P() + 0x230, f5);
+        swf(LV(0x001da5d0), f0);
+        sw(LV(0x002eeb54), a3);
+        sw(LV(0x002eeb50), v0);
+        sw(LV(0x002eeb58), a2);
+        sw(LV(0x002eed70), a3);
+        sw(LV(0x002eed68), v0);
+        sw(LV(0x002eed74), a2);
         lod_bands_set();
     }
     {  // the projection matrix +0xc0 (copied to +0x100), its inverse's pieces
-        const float a0 = lwf(P + 0xa0), a4 = lwf(P + 0xa4);
+        const float a0 = lwf(P() + 0xa0), a4 = lwf(P() + 0xa4);
         const float f12a = fpu_div(one, a0);
         const float f3a = fpu_sub(a4, a0);
-        const float f4a = lwf(P + 0xb0);
+        const float f4a = lwf(P() + 0xb0);
         const float f1a = fpu_mul(a0, -2.0f);
-        const float f5a = lwf(P + 0xb4);
+        const float f5a = lwf(P() + 0xb4);
         const float f7a = fpu_add(a4, a0);
         const float f3 = fpu_mul(a0, f3a);
-        const float f8a = lwf(P + 0x210);
+        const float f8a = lwf(P() + 0x210);
         const float f6 = fpu_mul(f4a, k(0x484d1400u));
-        const float f9a = lwf(P + 0x214);
+        const float f9a = lwf(P() + 0x214);
         const float f1b = fpu_mul(f1a, a4);
-        const float f13 = lwf(P + 0x220);
+        const float f13 = lwf(P() + 0x220);
         const float f5 = fpu_mul(f5a, a0);
         const float f4 = fpu_mul(f4a, a0);
         const float f1 = fpu_div(f1b, f3);
         const float f7 = fpu_div(f7a, f3);
-        sw(0x001da060, 0x361fc873u);
+        sw(LV(0x001da060), 0x361fc873u);
         const float g4 = fpu_div(f8a, f4);
-        sw(0x001da064, 0xb61fc873u);
+        sw(LV(0x001da064), 0xb61fc873u);
         const float g9 = fpu_div(f9a, f5);
-        sw(0x001da068, 0x3f000000u);
+        sw(LV(0x001da068), 0x3f000000u);
         const float g8 = fpu_div(f8a, f6);
-        sw(P + 0xc4, 0);
+        sw(P() + 0xc4, 0);
         const float g12 = fpu_mul(f12a, f13);
         const float g1 = fpu_mul(f1, c22);
         const float g7 = fpu_mul(f7, c22);
-        swf(P + 0xc0, g4);
-        swf(P + 0xd4, g9);
-        swf(0x001da06c, g8);
-        swf(P + 0xe8, g7);
-        swf(P + 0xec, g12);
-        swf(P + 0xf8, g1);
-        for (const uint32_t o : {0xc8u, 0xccu, 0xd0u, 0xd8u, 0xdcu, 0xe0u, 0xe4u, 0xf0u, 0xf4u, 0xfcu}) sw(P + o, 0);
-        mem_copy(P + 0x100, P + 0xc0, 0x40);
-        swf(P + 0x12c, fpu_div(one, lwf(P + 0xa0)));
-        mem_copy(P + 0x140, P + 0x100, 0x40);
+        swf(P() + 0xc0, g4);
+        swf(P() + 0xd4, g9);
+        swf(LV(0x001da06c), g8);
+        swf(P() + 0xe8, g7);
+        swf(P() + 0xec, g12);
+        swf(P() + 0xf8, g1);
+        for (const uint32_t o : {0xc8u, 0xccu, 0xd0u, 0xd8u, 0xdcu, 0xe0u, 0xe4u, 0xf0u, 0xf4u, 0xfcu}) sw(P() + o, 0);
+        mem_copy(P() + 0x100, P() + 0xc0, 0x40);
+        swf(P() + 0x12c, fpu_div(one, lwf(P() + 0xa0)));
+        mem_copy(P() + 0x140, P() + 0x100, 0x40);
     }
     {  // the screen's scales and offsets, the VU constants (+0x00.., +0x60..), their copies
-        const float f10 = lwf(P + 0x21c);
+        const float f10 = lwf(P() + 0x21c);
         const float f16 = fpu_div(one, c22);
-        const float f9 = lwf(P + 0x218);
+        const float f9 = lwf(P() + 0x218);
         const float f14 = fpu_div(one, f10);
-        const float f0 = fpu_div(lwf(P + 0x154), f10);
-        const float f11 = lwf(P + 0x220);
+        const float f0 = fpu_div(lwf(P() + 0x154), f10);
+        const float f11 = lwf(P() + 0x220);
         const float f13 = fpu_div(one, f9);
         const float f15 = fpu_div(one, f11);
-        const float f3 = fpu_div(lwf(P + 0x140), f9);
-        const float f1 = fpu_div(lwf(P + 0x168), c22);
-        const float f2 = fpu_div(lwf(P + 0x178), c22);
-        const float f4 = fpu_div(f9, lwf(P + 0xc0));
-        const float f5 = fpu_div(f10, lwf(P + 0xd4));
-        const float f6 = fpu_div(c22, lwf(P + 0xe8));
-        const float f7 = fpu_div(f9, lwf(P + 0x210));
-        swf(P + 0x154, f0);
-        const float f8 = fpu_div(f10, lwf(P + 0x214));
-        const float f12 = lwf(P + 0x224);
-        swf(P + 0x140, f3);
-        swf(P + 0x168, f1);
-        swf(P + 0x178, f2);
-        swf(P + 0x180, f13);
+        const float f3 = fpu_div(lwf(P() + 0x140), f9);
+        const float f1 = fpu_div(lwf(P() + 0x168), c22);
+        const float f2 = fpu_div(lwf(P() + 0x178), c22);
+        const float f4 = fpu_div(f9, lwf(P() + 0xc0));
+        const float f5 = fpu_div(f10, lwf(P() + 0xd4));
+        const float f6 = fpu_div(c22, lwf(P() + 0xe8));
+        const float f7 = fpu_div(f9, lwf(P() + 0x210));
+        swf(P() + 0x154, f0);
+        const float f8 = fpu_div(f10, lwf(P() + 0x214));
+        const float f12 = lwf(P() + 0x224);
+        swf(P() + 0x140, f3);
+        swf(P() + 0x168, f1);
+        swf(P() + 0x178, f2);
+        swf(P() + 0x180, f13);
         const float r7 = fpu_div(one, f7);
-        swf(P + 0x184, f14);
+        swf(P() + 0x184, f14);
         const float r8 = fpu_div(one, f8);
-        swf(P + 0x188, f16);
-        swf(P + 0x18c, f15);
-        swf(P + 0x1b0, f4);
-        swf(P + 0x1b4, f5);
-        swf(P + 0x1b8, f6);
-        swf(P + 0x1bc, f11);
-        sw(P + 0x1a8, 0x4afffc20u);
-        swf(P + 0x1ac, f12);
-        swf(P + 0x190, f9);
-        swf(P + 0x194, f10);
-        swf(P + 0x198, c22);
-        swf(P + 0x19c, f11);
-        swf(P + 0x1c0, f7);
-        swf(P + 0x1c4, f8);
-        swf(P + 0x1c8, one);
-        const uint32_t v1 = lw(P + 0x220);
-        sw(P + 0x6c, 0x303ec000u);
-        swf(P + 0x1cc, one);
-        sw(P + 0x60, v1);
-        sw(P + 0x68, 0x412);
-        sw(P + 0x64, 0x303e4000u);
-        const uint32_t v0 = lw(P + 0x23c);
-        const eer::Q128 a1 = eer::lq(P + 0x190), t4 = eer::lq(P + 0x180), a0 = eer::lq(P + 0x60), a2 = eer::lq(P + 0x1c0);
-        sw(P + 0x0, v0);
-        swf(P + 0x1d0, r7);
-        swf(P + 0x1d4, r8);
-        swf(P + 0x1dc, one);
-        sw(P + 0x4, 0x103e4000u);
-        sw(P + 0x8, 0xe);
-        sw(P + 0x74, 0x302e4000u);
-        sw(P + 0x78, 0x412);
-        sw(P + 0x7c, 0x302ec000u);
-        sw(P + 0x84, 0x20364000u);
-        sw(P + 0x90, v1);
-        sw(P + 0x94, 0x20264000u);
-        sw(P + 0x98, 0x41);
-        eer::sq(P + 0x10, a0);
-        eer::sq(P + 0x20, a2);
-        swf(P + 0x1d8, one);
-        sw(P + 0x70, v1);
-        sw(P + 0x80, v1);
-        sw(P + 0x88, 0x41);
-        sw(P + 0xc, 0);
-        sw(P + 0x8c, 0);
-        sw(P + 0x9c, 0);
-        eer::sq(P + 0x30, t4);
-        eer::sq(P + 0x40, a1);
-        const uint32_t w1c4 = lw(P + 0x1c4);
-        const eer::Q128 q1a0 = eer::lq(P + 0x1a0);
-        const uint32_t w1c0 = lw(P + 0x1c0);
-        sw(0x002eebe4, w1c4);
-        eer::sq(0x002eede0, q1a0);
-        eer::sq(0x002eebb0, t4);
-        sw(0x002eebe0, w1c0);
-        eer::sq(0x002eedd0, a1);
-        eer::sq(P + 0x50, q1a0);
-        eer::sq(0x002eeba0, q1a0);
-        eer::sq(0x002eebc0, a1);
+        swf(P() + 0x188, f16);
+        swf(P() + 0x18c, f15);
+        swf(P() + 0x1b0, f4);
+        swf(P() + 0x1b4, f5);
+        swf(P() + 0x1b8, f6);
+        swf(P() + 0x1bc, f11);
+        sw(P() + 0x1a8, 0x4afffc20u);
+        swf(P() + 0x1ac, f12);
+        swf(P() + 0x190, f9);
+        swf(P() + 0x194, f10);
+        swf(P() + 0x198, c22);
+        swf(P() + 0x19c, f11);
+        swf(P() + 0x1c0, f7);
+        swf(P() + 0x1c4, f8);
+        swf(P() + 0x1c8, one);
+        const uint32_t v1 = lw(P() + 0x220);
+        sw(P() + 0x6c, 0x303ec000u);
+        swf(P() + 0x1cc, one);
+        sw(P() + 0x60, v1);
+        sw(P() + 0x68, 0x412);
+        sw(P() + 0x64, 0x303e4000u);
+        const uint32_t v0 = lw(P() + 0x23c);
+        const eer::Q128 a1 = eer::lq(P() + 0x190), t4 = eer::lq(P() + 0x180), a0 = eer::lq(P() + 0x60), a2 = eer::lq(P() + 0x1c0);
+        sw(P() + 0x0, v0);
+        swf(P() + 0x1d0, r7);
+        swf(P() + 0x1d4, r8);
+        swf(P() + 0x1dc, one);
+        sw(P() + 0x4, 0x103e4000u);
+        sw(P() + 0x8, 0xe);
+        sw(P() + 0x74, 0x302e4000u);
+        sw(P() + 0x78, 0x412);
+        sw(P() + 0x7c, 0x302ec000u);
+        sw(P() + 0x84, 0x20364000u);
+        sw(P() + 0x90, v1);
+        sw(P() + 0x94, 0x20264000u);
+        sw(P() + 0x98, 0x41);
+        eer::sq(P() + 0x10, a0);
+        eer::sq(P() + 0x20, a2);
+        swf(P() + 0x1d8, one);
+        sw(P() + 0x70, v1);
+        sw(P() + 0x80, v1);
+        sw(P() + 0x88, 0x41);
+        sw(P() + 0xc, 0);
+        sw(P() + 0x8c, 0);
+        sw(P() + 0x9c, 0);
+        eer::sq(P() + 0x30, t4);
+        eer::sq(P() + 0x40, a1);
+        const uint32_t w1c4 = lw(P() + 0x1c4);
+        const eer::Q128 q1a0 = eer::lq(P() + 0x1a0);
+        const uint32_t w1c0 = lw(P() + 0x1c0);
+        sw(LV(0x002eebe4), w1c4);
+        eer::sq(LV(0x002eede0), q1a0);
+        eer::sq(LV(0x002eebb0), t4);
+        sw(LV(0x002eebe0), w1c0);
+        eer::sq(LV(0x002eedd0), a1);
+        eer::sq(P() + 0x50, q1a0);
+        eer::sq(LV(0x002eeba0), q1a0);
+        eer::sq(LV(0x002eebc0), a1);
     }
 }
 
@@ -273,7 +274,7 @@ void runs_restore(const std::vector<EeByteRun>& runs) {
 }  // namespace
 
 bool projection_setup_check() {
-    if (dispatch_overlay() != 1 || ee_journal_active()) return true;
+    if (!lv_here() || ee_journal_active()) return true;
     static uint64_t n = 0, bad = 0;
     std::vector<EeByteRun> port, orig;
     ee_journal_begin();
@@ -281,7 +282,7 @@ bool projection_setup_check() {
     ee_journal_commit(port);
     runs_restore(port);
     ee_journal_begin();
-    dispatch_tr(0x003ffac8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    dispatch_tr(LV(0x003ffac8), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     ee_journal_commit(orig);
     // the bytes each changed (but on the EE stack): the same set, the same values
     auto flat = [](const std::vector<EeByteRun>& r) {
@@ -314,9 +315,9 @@ bool projection_setup_check() {
 namespace {
 
 constexpr uint32_t kFrame = 0x004010d0;    // the draw frame
-constexpr uint32_t kCursor = 0x001e10e8;   // the frame packet's write pointer
-constexpr uint32_t kBuffers = 0x001e10e0;  // the two packet buffers' starts (main_loop.md §3, 0x4c1cb0)
-constexpr uint32_t kCurrent = 0x001e10f4;  // the one being written
+uint32_t kCursor() { return LV(0x001e10e8); }   // the frame packet's write pointer
+uint32_t kBuffers() { return LV(0x001e10e0); }  // the two packet buffers' starts (main_loop.md §3, 0x4c1cb0)
+uint32_t kCurrent() { return LV(0x001e10f4); }  // the one being written
 constexpr uint32_t kPage = 4096;
 constexpr uint32_t kSpr = 0x4000;
 
@@ -606,8 +607,8 @@ std::vector<EeByteRun> g_setup_runs;
 
 // orig: (none) the window opens (the draw frame's start): the game's own values kept, the projection set up widened
 void window_open(float xs, float ys) {
-    g_own_x = lwf(P + 0xb0);
-    for (uint32_t i = 0; i < 4; ++i) g_own_cull[i] = lw(0x001e76b0 + 4 * i), g_own_cull[4 + i] = lw(0x001e77f0 + 4 * i);
+    g_own_x = lwf(P() + 0xb0);
+    for (uint32_t i = 0; i < 4; ++i) g_own_cull[i] = lw(LV(0x001e76b0) + 4 * i), g_own_cull[4 + i] = lw(LV(0x001e77f0) + 4 * i);
     stack_save();
     g_setup_runs.clear();
     const bool journal = !ee_journal_active();
@@ -620,8 +621,8 @@ void window_open(float xs, float ys) {
     stack_restore();
     g_sx = xs;
     g_sy = ys;
-    g_tx = lwf(P + 0xb0);
-    g_ty = lwf(P + 0xb4);
+    g_tx = lwf(P() + 0xb0);
+    g_ty = lwf(P() + 0xb4);
     g_last = true;
     g_window = true;
 }
@@ -637,10 +638,10 @@ void window_close() {
     g_window = false;
     tie_own_apply();
     part_own_apply();
-    if (lwf(P + 0xb0) == g_tx) swf(P + 0xb0, g_own_x);
+    if (lwf(P() + 0xb0) == g_tx) swf(P() + 0xb0, g_own_x);
     stack_save();
-    dispatch_tr(0x003ffac8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    dispatch_tr(0x003fe8f8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    dispatch_tr(LV(0x003ffac8), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    dispatch_tr(LV(0x003fe8f8), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     stack_restore();
 }
 
@@ -665,7 +666,7 @@ std::vector<EeByteRun> own_view_run(const std::function<void()>& run) {
     for (const EeByteRun& r : g_setup_runs)
         for (size_t i = 0; i < r.before.size(); ++i) ee_write<uint8_t>(r.addr + static_cast<uint32_t>(i), r.before[i]);
     stack_save();
-    dispatch_tr(0x003fe8f8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    dispatch_tr(LV(0x003fe8f8), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     stack_restore();
     run();
     ee_journal_commit(runs);
@@ -695,7 +696,7 @@ eer::TrRet part_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t 
         return g_prev_part != nullptr ? g_prev_part(orig, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19)
                                       : orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
     };
-    const uint32_t lo = lw(0x001eaa24), hi = lw(0x001eaa28);
+    const uint32_t lo = lw(LV(0x001eaa24)), hi = lw(LV(0x001eaa28));
     if (!g_window || !g_tie_rerun || g_setup_runs.empty() || ee_journal_active() || lo == 0 || hi <= lo || hi > 0x02000000u) return run();
     const std::vector<EeByteRun> own = own_view_run([&]() { run(); });
     std::vector<EeByteRun> wide;
@@ -741,7 +742,7 @@ eer::TrRet tie_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a
         return g_prev_tie != nullptr ? g_prev_tie(orig, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19)
                                      : orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
     };
-    const uint32_t lo = lw(0x001e0f54), hi = lw(0x001e0f58);
+    const uint32_t lo = lw(LV(0x001e0f54)), hi = lw(LV(0x001e0f58));
     if (!g_window || !g_tie_rerun || g_setup_runs.empty() || ee_journal_active() || lo == 0 || hi <= lo || hi > 0x02000000u) return run();
     g_tie_send.clear();  // (the last frame's packet sent)
     if (lo != g_tie_lo || hi != g_tie_hi) {  // (another level's instances: no history)
@@ -822,7 +823,7 @@ void tie_own_apply() {
 bool tie_send(int ch, uint32_t tadr) {
     if (ch != 1 || g_tie_send.empty() || g_run != 0 || ee_journal_active()) return false;
     const uint32_t t = tadr & 0x01fffff0u, chcr = hw_dma_chcr(1);
-    if (((chcr >> 2) & 3u) != 1u || t < 0x0051e000u || t >= 0x0089e000u) return false;  // (a source chain in the frame packets only)
+    if (((chcr >> 2) & 3u) != 1u || t < std::min(lw(kBuffers()), lw(kBuffers() + 4)) || t >= 0x0089e000u) return false;  // (a source chain in the frame packets only)
     uint8_t* m = ee_get_ram_base();
     std::vector<const TieSwap*> swapped;
     for (const TieSwap& t : g_tie_send)
@@ -882,7 +883,7 @@ void oracle_print(const char* why) {
 // left out (the drawing's own output, sent to the GS)
 void oracle_note(const Picture& pic, uint64_t frame, const vu0::Vu0& vw, const vu0::Vu0& vo) {
     ++g_oracle_frames;
-    const uint32_t b0 = lw(kBuffers), b1 = lw(kBuffers + 4), bs = 0x180000;
+    const uint32_t b0 = lw(kBuffers()), b1 = lw(kBuffers() + 4), bs = 0x180000;
     auto in_packets = [&](uint32_t a) { return (a >= b0 && a < b0 + bs) || (a >= b1 && a < b1 + bs); };
     bool dirty = false;
     std::vector<std::pair<uint32_t, uint32_t>> first;
@@ -976,17 +977,17 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     const bool game_wide = lbu(0x001439fd) != 0;
     static const bool force = std::getenv("RAC3_VIEW_FORCE") != nullptr;  // (testing: the widened view's code at 4:3 too)
     const float lod = view_lod();  // (M8: Level of Detail, the picture's run only: view_lod.h; the double run at 4:3 too)
-    if ((w == 1.0f && f == 1.0f && !game_wide && !force && (lod == 1.0f || !g_double)) || dispatch_overlay() != 1 || ee_journal_active() || !(lwf(P + 0xb0) > 0.0f)) {
+    if ((w == 1.0f && f == 1.0f && !game_wide && !force && (lod == 1.0f || !g_double)) || !lv_here() || ee_journal_active() || !(lwf(P() + 0xb0) > 0.0f)) {
         if (g_debug && (w != 1.0f || f != 1.0f) && ++g_skipped % 60 == 1)
             std::fprintf(stderr, "[view] draw frame not widened (%llu): overlay %d, journal %d, tangent %g\n", static_cast<unsigned long long>(g_skipped),
-                         dispatch_overlay(), ee_journal_active() ? 1 : 0, static_cast<double>(lwf(P + 0xb0)));
+                         dispatch_overlay(), ee_journal_active() ? 1 : 0, static_cast<double>(lwf(P() + 0xb0)));
         g_last = false;
-        if (g_pics.empty() || dispatch_overlay() != 1) return run();
+        if (g_pics.empty() || !lv_here()) return run();
         // (the double run turned off: the packets of the widened draw frames before sent as their pictures, this one as it is)
         const eer::TrRet r = run();
         auto pic = std::make_unique<Picture>();
         pic->plain = true;
-        pic->base = lw(kBuffers + 4 * lw(kCurrent));
+        pic->base = lw(kBuffers() + 4 * lw(kCurrent()));
         pic->own_parts = {pic->base & 0x01fffff0u};
         while (g_pics.size() >= 2) g_pics.erase(g_pics.begin());
         g_pics.push_back(std::move(pic));
@@ -1017,7 +1018,7 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     window_close();
     g_run = 0;
     if (hw_dma_pending() != 0) hw_dma_flush();  // (a transfer it started: sent now, with the picture; those before it silent)
-    const uint32_t base = lw(kBuffers + 4 * lw(kCurrent)), wide_end = lw(kCursor);
+    const uint32_t base = lw(kBuffers() + 4 * lw(kCurrent())), wide_end = lw(kCursor());
     std::vector<uint32_t> wide_parts = parts_of(base, wide_end);
     ee_journal_commit(wide);
     vu0::Vu0 vu_wide;
@@ -1035,7 +1036,7 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     g_run = 2;
     ee_journal_begin();
     const eer::TrRet ret = run();
-    const uint32_t own_end = lw(kCursor);
+    const uint32_t own_end = lw(kCursor());
     ee_journal_commit(own);
     g_run = 0;
     hw_dma_quiet(false);

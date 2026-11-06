@@ -26,6 +26,7 @@
 
 #include <cstring>
 
+#include <game/level_map.h>
 #include <game/lib/ee_regs.h>
 #include <game/ovl/vu0_macro.h>
 #include <game/render/render_frame_window.h>
@@ -154,11 +155,11 @@ void moby_draw_loop(OrigRegs& r) {
     ra = eer::pcpyld(v1, ra);  // ra's upper half: bit 1, the drawn flag +0x31 kept
     qmtc2<0>(zero);
     // the light block toSPR: *(0x1dfef0) + 0x80 quadwords from *(0x1dfef4) to the scratchpad's start
-    set32(v1, 0x001dfef0);
-    set32(v0, 0x001dfef4);
-    set32(v1, lw_(0x001dfef0));
+    set32(v1, LV(0x001dfef0));
+    set32(v0, LV(0x001dfef4));
+    set32(v1, lw_(LV(0x001dfef0)));
     t2.lo |= 0xd400;
-    set32(v0, lw_(0x001dfef4));
+    set32(v0, lw_(LV(0x001dfef4)));
     sw_(t2.w() + 0x10, v0.w());
     set32(v0, 0);
     sw_(t2.w() + 0x80, v0.w());
@@ -167,8 +168,8 @@ void moby_draw_loop(OrigRegs& r) {
     v0.lo = 0x100;
     sw_(t2.w(), v0.w());
     set32(s6, SPR);
-    set32(at, lw_(0x001e0130));  // the end list's cursor and limit
-    set32(v0, 0x0021f360);
+    set32(at, lw_(LV(0x001e0130)));  // the end list's cursor and limit
+    set32(v0, LV(0x0021f360));
     sw_(s6.w() + 0x3e00, at.w());
     sw_(s6.w() + 0x3e04, v0.w());
     set32(v0, s6.w() + 0x2800);
@@ -181,7 +182,7 @@ void moby_draw_loop(OrigRegs& r) {
         set32(at, at.w() + 0x40);
     } while (at.lo != v0.lo);
     set32(v0, s6.w() + 0x3800);  // the visibility masks
-    set32(at, 0x001ea8c0);
+    set32(at, LV(0x001ea8c0));
     set32(v1, v0.w() + 0x80);
     do {
         a0 = lq(at.w());
@@ -192,7 +193,7 @@ void moby_draw_loop(OrigRegs& r) {
         set32(v0, v0.w() + 0x20);
     } while (v0.lo != v1.lo);
     set32(v0, s6.w() + 0x3300);  // the shadow table
-    set32(at, 0x001e00f0);
+    set32(at, LV(0x001e00f0));
     set32(v1, v0.w() + 0x40);
     do {
         a0 = lq(at.w());
@@ -208,7 +209,7 @@ void moby_draw_loop(OrigRegs& r) {
     } while (v0.lo != 0);
     // the light sets toSPR: 0x50 quadwords from 0x1f17c0 to 0x2000
     set32(t2, 0x10000000);
-    set32(v0, 0x001f17c0);
+    set32(v0, LV(0x001f17c0));
     t2.lo |= 0xd400;
     sw_(t2.w() + 0x10, v0.w());
     set32(v0, 0x2000);
@@ -217,65 +218,65 @@ void moby_draw_loop(OrigRegs& r) {
     sw_(t2.w() + 0x20, v0.w());
     v0.lo = 0x100;
     sw_(t2.w(), v0.w());
-    set32(sp, lw_(0x001e10e8));  // sp: the frame packet's cursor, its upper half the packet buffer's limit
+    set32(sp, lw_(LV(0x001e10e8)));  // sp: the frame packet's cursor, its upper half the packet buffer's limit
     addbc<X, 11, 0, 0, w>();
-    at = lq(0x001da0e0);
+    at = lq(LV(0x001da0e0));
     subbc<Y, 11, 0, 0, w>();
-    set32(v0, lw_(0x001e10ec));
+    set32(v0, lw_(LV(0x001e10ec)));
     sp = eer::pcpyld(v0, sp);
     sq(s6.w() + 0x3f60, at);
-    set32(at, lw_(0x001d7b80));
+    set32(at, lw_(LV(0x001d7b80)));
     set32(at, at.w() << 10);
-    set32(s7, lw_(0x001e00d0));  // s7: the draw distance; its upper half 0x1d7b80 << 10 (the depth's limit)
+    set32(s7, lw_(LV(0x001e00d0)));  // s7: the draw distance; its upper half 0x1d7b80 << 10 (the depth's limit)
     s7 = eer::pcpyld(at, s7);
     set32(at, 0x44800000);  // 1024 (vf1's other lanes: what at held)
     set32(v0, s6.w() + 0x1000);
     qmtc2<1>(at);
     s5 = eer::pcpyld(v0, s5);  // s5's upper half: the deferred mobys' end
-    set32(at, 0x001e2900);
-    lqc2(24, 0x001e2a40);  // the camera
-    lqc2(25, 0x001e2900);  // the view rotation
-    lqc2(26, 0x001e2910);
-    lqc2(27, 0x001e2920);
-    lqc2(28, 0x001e2940);  // the view matrix
-    lqc2(29, 0x001e2950);
-    lqc2(30, 0x001e2960);
-    lqc2(31, 0x001e2970);
+    set32(at, LV(0x001e2900));
+    lqc2(24, LV(0x001e2a40));  // the camera
+    lqc2(25, LV(0x001e2900));  // the view rotation
+    lqc2(26, LV(0x001e2910));
+    lqc2(27, LV(0x001e2920));
+    lqc2(28, LV(0x001e2940));  // the view matrix
+    lqc2(29, LV(0x001e2950));
+    lqc2(30, LV(0x001e2960));
+    lqc2(31, LV(0x001e2970));
     mulbc<XYZ, 24, 24, 1, x>();
     set32(t8, s6.w() + 0x2c00);
     mulbc<W, 24, 0, 1, x>();
-    set32(at, 0x001e7600);
-    lqc2(19, 0x001e76a0);  // the projection block's culling planes
-    lqc2(20, 0x001e76b0);
-    lqc2(21, 0x001e77e0);
-    lqc2(22, 0x001e77f0);
-    lqc2(23, 0x001e7800);
-    set32(v0, 0x002ef1c0);  // the colour fade's GS state templates to 0x3f00..
-    v1 = lq(0x002ef1c0);
-    a0 = lq(0x002ef1d0);
-    a1 = lq(0x002ef1e0);
-    a2 = lq(0x002ef1f0);
-    a3 = lq(0x002ef200);
-    t0 = lq(0x002ef210);
+    set32(at, LV(0x001e7600));
+    lqc2(19, LV(0x001e76a0));  // the projection block's culling planes
+    lqc2(20, LV(0x001e76b0));
+    lqc2(21, LV(0x001e77e0));
+    lqc2(22, LV(0x001e77f0));
+    lqc2(23, LV(0x001e7800));
+    set32(v0, LV(0x002ef1c0));  // the colour fade's GS state templates to 0x3f00..
+    v1 = lq(LV(0x002ef1c0));
+    a0 = lq(LV(0x002ef1d0));
+    a1 = lq(LV(0x002ef1e0));
+    a2 = lq(LV(0x002ef1f0));
+    a3 = lq(LV(0x002ef200));
+    t0 = lq(LV(0x002ef210));
     sq(s6.w() + 0x3f00, v1);
     sq(s6.w() + 0x3f10, a0);
     sq(s6.w() + 0x3f20, a1);
     sq(s6.w() + 0x3f30, a2);
     sq(s6.w() + 0x3f40, a3);
     sq(s6.w() + 0x3f50, t0);
-    at = lq(0x001da0f0);  // the chain templates to 0x3e80..
-    v0 = lq(0x001da100);
-    v1 = lq(0x001da110);
-    a0 = lq(0x001da120);
-    a1 = lq(0x001da130);
-    a2 = lq(0x001da140);
+    at = lq(LV(0x001da0f0));  // the chain templates to 0x3e80..
+    v0 = lq(LV(0x001da100));
+    v1 = lq(LV(0x001da110));
+    a0 = lq(LV(0x001da120));
+    a1 = lq(LV(0x001da130));
+    a2 = lq(LV(0x001da140));
     sq(s6.w() + 0x3e80, at);
     sq(s6.w() + 0x3e90, v0);
     sq(s6.w() + 0x3ea0, v1);
     sq(s6.w() + 0x3eb0, a0);
     sq(s6.w() + 0x3ec0, a1);
     sq(s6.w() + 0x3ed0, a2);
-    at = lq(0x001da150);
+    at = lq(LV(0x001da150));
     a1.lo = 1;
     sq(s6.w() + 0x3ee0, at);
     f12 = eer::u2f(a1.w());  // (no moby took the fade path yet)
@@ -289,7 +290,7 @@ void moby_draw_loop(OrigRegs& r) {
     sh_(sp.w() + 0xc, at.w());
     set32(sp, sp.w() + 0x10);
     sq(sp.w(), zero);
-    set32(at, 0x001d9d80);
+    set32(at, LV(0x001d9d80));
     set32(v0, 0x30000000);
     sw_(sp.w() + 4, at.w());
     set32(v0, v0.w() + 4);
@@ -297,7 +298,7 @@ void moby_draw_loop(OrigRegs& r) {
     set32(sp, sp.w() + 0x10);
     v0 = lq(s6.w() + 0x3f60);
     sq(sp.w(), v0);
-    set32(at, 0x001e7600);
+    set32(at, LV(0x001e7600));
     sq(sp.w() + 0x70, v0);
     set32(v0, 6);
     set32(v1, 0x123);
@@ -309,12 +310,12 @@ void moby_draw_loop(OrigRegs& r) {
     set32(v1, 0x287);
     sh_(sp.w() + 0x7c, v1.w());
     set32(sp, sp.w() + 0xe0);
-    a0 = lq(0x001e7600);
-    a1 = lq(0x001e7610);
-    a2 = lq(0x001e7620);
-    a3 = lq(0x001e7630);
-    t0 = lq(0x001e7640);
-    t1 = lq(0x001e7650);
+    a0 = lq(LV(0x001e7600));
+    a1 = lq(LV(0x001e7610));
+    a2 = lq(LV(0x001e7620));
+    a3 = lq(LV(0x001e7630));
+    t0 = lq(LV(0x001e7640));
+    t1 = lq(LV(0x001e7650));
     sq(sp.w() - 0xd0, a0);
     sq(sp.w() - 0xc0, a1);
     sq(sp.w() - 0xb0, a2);
@@ -1198,7 +1199,7 @@ L_43fa88:
 L_43fa90: {  // the end: the deferred mobys' shadow words to 0x21f0e0 (count at 0x1e00e0), the end list's cursor, the
              // chain closed, the ring's terminator
     v0 = eer::pcpyud(s5, zero);
-    set32(a0, 0x0021f0e0);
+    set32(a0, LV(0x0021f0e0));
     set32(at, s6.w() + 0x1000);
     set32(v1, 0);
     while (at.lo != v0.lo) {
@@ -1211,11 +1212,11 @@ L_43fa90: {  // the end: the deferred mobys' shadow words to 0x21f0e0 (count at 
             set32(v1, v1.w() + 1);
         }
     }
-    sw_(0x001e00e0, v1.w());
+    sw_(LV(0x001e00e0), v1.w());
     set32(at, lw_(s6.w() + 0x3e00));
-    sw_(0x001e0130, at.w());
+    sw_(LV(0x001e0130), at.w());
     chain_flush(sp, at);
-    sw_(0x001e10e8, sp.w());
+    sw_(LV(0x001e10e8), sp.w());
     set32(v1, t9.w());
     set32(at, SPR);
     ra.lo = ld_(SPR + 0x3ff8);
@@ -1248,11 +1249,11 @@ L_43fa90: {  // the end: the deferred mobys' shadow words to 0x21f0e0 (count at 
     set32(t0, eer::f2u(f12));
     if (t0.lo == 0) {  // a moby took the fade path: 0x1dbce0 |= 8
         t0.lo = slti(t0, 1);
-        set32(t1, 0x001e0000);
-        set32(t2, lw_(0x001dbce0));
+        set32(t1, LVHI(0x001dbce0));
+        set32(t2, lw_(LV(0x001dbce0)));
         set32(t0, t0.w() << 3);
         t2.lo |= t0.lo;
-        sw_(0x001dbce0, t2.w());
+        sw_(LV(0x001dbce0), t2.w());
     }
     set32(v0, v1.w() + 0x10);
     goto L_return;
@@ -1311,7 +1312,7 @@ L_43fc30: {
 
 L_43fc60:  // the first chain closed (0x1e00e4), the deferred mobys sorted (those with a shadow first) and drawn after it
     chain_flush(sp, at);
-    sw_(0x001e00e4, sp.w());
+    sw_(LV(0x001e00e4), sp.w());
     set32(sp, sp.w() + 0x10);
     set32(ra, 0xffffffffu);
     set32(at, s6.w() + 0x1000);

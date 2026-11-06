@@ -22,6 +22,7 @@
 
 #include <game/common.h>
 #include <game/dispatch.h>
+#include <game/level_map.h>
 #include <game/lib/ee_regs.h>
 
 #include <cstdint>
@@ -147,9 +148,10 @@ struct OrigRegs {
         });
     }
     // a helper of the unit called by address (a hand-written routine kept a helper, src/game/render/render_frame.h)
+    // (`addr` level 1's: the level in memory's copy, src/game/level_map.h; `ra` the level in memory's, LV at the call)
     eer::TrRet tr(uint32_t addr, uint32_t ra, uint32_t readback) {
         return call(ra, readback, [&] {
-            return dispatch_tr(addr, r[R_A0].lo, r[R_A1].lo, r[R_A2].lo, r[R_A3].lo, r[R_T0].lo, r[R_T1].lo, r[R_T2].lo, r[R_T3].lo,
+            return dispatch_tr(dispatch_overlay() > 1 ? lv_addr(addr) : addr, r[R_A0].lo, r[R_A1].lo, r[R_A2].lo, r[R_A3].lo, r[R_T0].lo, r[R_T1].lo, r[R_T2].lo, r[R_T3].lo,
                                f0, fa[0], fa[1], fa[2], fa[3], fa[4], fa[5], fa[6], fa[7]);
         });
     }
@@ -173,12 +175,15 @@ struct EeFrame {
 };
 
 // A hand port as the hook of its hook point: the original's own code (`orig`) for another overlay's code at that address
-// (docs/reversing/overlay_layout.md: the boot module's), else PORT on the registers of the call, as the generated function
+// (docs/reversing/overlay_layout.md: the boot module's; a level without a map), else PORT on the registers of the call, as the generated function
 // starts with them (LIVE its live-in registers, OrigRegs::enter).
 template <void (*PORT)(OrigRegs&), int OVERLAY, uint32_t LIVE>
 eer::TrRet port_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3,
                      float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
-    if (dispatch_overlay() != OVERLAY) return orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
+    // (a level 1 port: also on a level with a map, its copy of the function, src/game/level_map.h)
+    const int ov = dispatch_overlay();
+    if (ov != OVERLAY && !(OVERLAY == 1 && ov > 1 && lv_here()))
+        return orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
     OrigRegs r(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
     r.enter(LIVE);
     PORT(r);

@@ -1,5 +1,6 @@
 // See moby_skin_mrp.h.
 #include <mrp/moby_skin_mrp.h>
+#include <game/level_map.h>
 #include <mrp/mrp_asset_check.h>
 
 #include <mrp/moby_mrp.h>
@@ -344,7 +345,7 @@ eer::TrRet skin_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t 
                      float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
     ++g_st.calls;
     auto run_orig = [&]() { return orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19); };
-    if (dispatch_overlay() != 1) {
+    if (!lv_here()) {  // (level 1, or a level with a map: src/game/level_map.h)
         ++g_st.other_overlay;
         return run_orig();
     }

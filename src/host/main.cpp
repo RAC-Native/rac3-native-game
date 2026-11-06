@@ -61,6 +61,7 @@
 // GS replica / the MRP's batches) on the game's thread instead of its own (src/host/gs_display.h; off too in those testing modes and
 // with RAC3_MRP_PROF)
 #include <game/loader/loader.h>
+#include <game/level_map.h>
 #include <enhance/graphics.h>
 #include <enhance/graphics_page.h>
 #include <host/audio_out.h>
@@ -72,6 +73,7 @@
 #include <mrp/frame_hooks.h>
 #include <host/port_check.h>
 #include <game/render/render_frame_port.h>
+#include <game/front/fe_pages.h>
 #include <game/ovl/gui_pages.h>
 #include <game/ovl/options_page.h>
 #include <render/view_widen.h>
@@ -346,7 +348,7 @@ void testing_state_hook(uint64_t frame) {
         extra += b;
     }
     std::printf("[state] %llu mode %d pos (%.2f, %.2f, %.2f) hero %d bolts %u level %d%s\n", static_cast<unsigned long long>(frame),
-                static_cast<int32_t>(u32(0x1d6694)), f32(0x1a4c60), f32(0x1a4c64), f32(0x1a4c68), static_cast<int32_t>(u32(0x1a71c4)),
+                static_cast<int32_t>(u32(LV(0x1d6694))), f32(0x1a4c60), f32(0x1a4c64), f32(0x1a4c68), static_cast<int32_t>(u32(0x1a71c4)),
                 u32(0x142660), static_cast<int32_t>(u32(0x1d545c)), extra.c_str());
     std::fflush(stdout);
 }
@@ -426,7 +428,7 @@ void testing_ram_hook(uint64_t frame) {
     if (mask_packets)
         for (int i = 0; i < 2; ++i) {
             uint32_t b;
-            std::memcpy(&b, ram + 0x1e10e0 + 4 * i, 4);
+            std::memcpy(&b, ram + LV(0x1e10e0) + 4 * i, 4);
             if (b != 0 && b < 0x02000000u) m.emplace_back(b & ~7u, std::min<uint32_t>(b + 0x180000u, 0x02000000u));
         }
     std::vector<u8> masked;
@@ -584,6 +586,7 @@ int main(int /*argc*/, char** /*argv*/) {
             gui_pages_set(pages, 2);
         }
         gui_pages_install();
+        fe_pages_install();  // (M10: the main menu's Options shows them too, src/game/front/fe_pages.h)
     }
     host::port_check_install();     // (testing, RAC3_PORT_CHECK: each call of a hand port checked against the original, src/host/port_check.h)
     // the world renderer (src/render/mrp_world_renderer.h: rac1's, RAC3_RENDERER=mrp1 or the debug menu): the frame hooks' pass

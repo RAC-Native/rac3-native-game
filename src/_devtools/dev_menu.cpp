@@ -10,6 +10,7 @@
 #include <enhance/graphics.h>
 #include <render/mrp_world_renderer.h>
 #include <render/mrp_world_scene.h>
+#include <game/level_map.h>
 #include <game/common.h>
 #include <game/dispatch.h>
 #include <game/lib/ee_regs.h>
@@ -60,30 +61,30 @@ constexpr int32_t BOLTS_MAX = 99999999;
 constexpr uint32_t OWNED = 0x00142ca0;          // items owned, a byte each (rac1 0x13d4c0)
 constexpr uint32_t AMMO = 0x001427f0;           // items' ammo, a word each (rac1 0x13d428)
 constexpr uint32_t VERSION = 0x001425c0;        // items' current version: their row (main_loop.md)
-constexpr uint32_t ITEM_ROWS = 0x002c5640;      // the items' rows, 0xf0 each: +0 weapon, +1 version, +4 name text, +0x8a most ammo (rac1 0x179ac0)
+uint32_t ITEM_ROWS() { return LV(0x002c5640); }      // the items' rows, 0xf0 each: +0 weapon, +1 version, +4 name text, +0x8a most ammo (rac1 0x179ac0)
 constexpr uint32_t QUICK_SELECT = 0x001d4c60;   // the quick select's two rings of 8 (0x1d4c60, 0x1d4c80)
 constexpr uint32_t CHALLENGE = 0x00142692;      // challenge mode (main_loop.md)
 constexpr int ITEMS = 0x9c;
 constexpr int WRENCH = 0x09;
 constexpr uint32_t LEVEL = 0x001d545c;          // (rac1 0x15ed84)
-constexpr uint32_t MODE = 0x001d6694;           // the game mode (rac1 0x15f5c4): 0 gameplay, 3 pause menu, 6 leaving
-constexpr uint32_t MODE_FRAME = 0x001dfbc0;     // the frames in the mode (rac1 0x15f5cc)
-constexpr uint32_t FRAME = 0x001df9c8;          // the frame counter (rac1 0x15f3f8)
-constexpr uint32_t NEXT_LEVEL = 0x001dfbc4;     // the level the exit loads (main_loop.md, §4)
-constexpr uint32_t LEVEL_EXIT = 0x001d6674;     // the level exit flag the main loop tests (main_loop.md, §4)
-constexpr uint32_t CAMERA = 0x001e2a40;         // the game camera: +0 position, +0x10 angles (rac1 0x166dc0)
-constexpr uint32_t MOBYS = 0x001e009c;          // the moby list's start (rac1 0x15ffd8); 0x100 a moby, to the state 0xff
-constexpr uint32_t MOBYS_STATIC_END = 0x001e00a0;  // (rac1 0x15ffdc)
+uint32_t MODE() { return LV(0x001d6694); }           // the game mode (rac1 0x15f5c4): 0 gameplay, 3 pause menu, 6 leaving
+uint32_t MODE_FRAME() { return LV(0x001dfbc0); }     // the frames in the mode (rac1 0x15f5cc)
+uint32_t FRAME() { return LV(0x001df9c8); }          // the frame counter (rac1 0x15f3f8)
+uint32_t NEXT_LEVEL() { return LV(0x001dfbc4); }     // the level the exit loads (main_loop.md, §4)
+uint32_t LEVEL_EXIT() { return LV(0x001d6674); }     // the level exit flag the main loop tests (main_loop.md, §4)
+uint32_t CAMERA() { return LV(0x001e2a40); }         // the game camera: +0 position, +0x10 angles (rac1 0x166dc0)
+uint32_t MOBYS() { return LV(0x001e009c); }          // the moby list's start (rac1 0x15ffd8); 0x100 a moby, to the state 0xff
+uint32_t MOBYS_STATIC_END() { return LV(0x001e00a0); }  // (rac1 0x15ffdc)
 constexpr uint32_t LANGUAGE = 0x00143a07;       // the language byte (languages.md; xmatch's 0x1d7be0 lead was wrong)
-constexpr uint32_t TEXT_BANK = 0x001dfd40;      // the level's text table: 16 bytes an entry {string, id} (languages.md §5)
-constexpr uint32_t TEXT_COUNT = 0x002e5f9c;     // its entries (read by the level's text_find 0x418130)
+uint32_t TEXT_BANK() { return LV(0x001dfd40); }      // the level's text table: 16 bytes an entry {string, id} (languages.md §5)
+uint32_t TEXT_COUNT() { return LV(0x002e5f9c); }     // its entries (read by the level's text_find 0x418130)
 // the moby record (RAC3's offsets: +0x50..+0x7c moved down by 0x10 from rac1's, +0xa4 / +0xa6 -> +0xa8 / +0xaa)
 constexpr uint32_t M_POS = 0x10, M_STATE = 0x20, M_NEXT = 0x28, M_FLAGS = 0x34, M_UPDATE = 0x64, M_PVARS = 0x68, M_CLASS = 0xaa;
 constexpr uint16_t M_FLAG_NO_UPDATE = 0x2;      // +0x34 bit 1: the moby update 0x45b2b8 skips its update function
 // the game's functions, called through the dispatcher (the generated code) between game frames
-constexpr uint32_t FN_GIVE_ITEM = 0x00416b38;   // give_item(item): owned, ammo, quick select (rac1 item_give 0x260860)
-constexpr uint32_t FN_EQUIP = 0x00449ae8;       // the item in hand asked for (what level 1's vendor calls after give_item)
-constexpr uint32_t FN_MOBY_RETIRE = 0x00436220; // moby_retire(moby): state 0xfd / 0xfe, the grid (rac1 0x24eb68)
+uint32_t FN_GIVE_ITEM() { return LV(0x00416b38); }   // give_item(item): owned, ammo, quick select (rac1 item_give 0x260860)
+uint32_t FN_EQUIP() { return LV(0x00449ae8); }       // the item in hand asked for (what level 1's vendor calls after give_item)
+uint32_t FN_MOBY_RETIRE() { return LV(0x00436220); } // moby_retire(moby): state 0xfd / 0xfe, the grid (rac1 0x24eb68)
 
 DevSettings g_settings;
 GLFWwindow* g_window = nullptr;
@@ -103,9 +104,9 @@ Vec3 rv(uint32_t a) { return {rf(a), rf(a + 4), rf(a + 8)}; }
 void wv(uint32_t a, const Vec3& v) { wf(a, v.x); wf(a + 4, v.y); wf(a + 8, v.z); }
 float dist(const Vec3& a, const Vec3& b) { return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)); }
 
-// level 1's code is generated (the dispatcher's overlay 1): the game's functions below are there only then
-bool game_code_here() { return dispatch_overlay() == 1; }
-bool in_gameplay() { return game_code_here() && r32(MODE) == 0 && ru(HERO_MOBY) != 0; }
+// the levels whose code is generated (level 1, and those with a map: their copies by LV): the game's functions below are there only then
+bool game_code_here() { return lv_here(); }  // (level 1, or a level with a map: src/game/level_map.h)
+bool in_gameplay() { return game_code_here() && r32(MODE()) == 0 && ru(HERO_MOBY) != 0; }
 
 // A game function called as the game's code calls it (dispatch_tr, the uniform ABI), on the game's thread between frames:
 // the register exchange (eer::g_xr) and VU0's registers the suspended frame left are put back afterwards.
@@ -134,8 +135,8 @@ std::string text_clean(uint32_t s) {
 std::string text_get(int id) {
     static uint32_t cached_bank = 0;
     static std::map<int, uint32_t> ids;
-    const uint32_t bank = ru(TEXT_BANK);
-    const int32_t n = r32(TEXT_COUNT);
+    const uint32_t bank = ru(TEXT_BANK());
+    const int32_t n = r32(TEXT_COUNT());
     if (bank == 0 || n <= 0 || n > 20000 || !ee_is_valid_addr(bank, static_cast<uint32_t>(n) * 16)) return {};
     if (bank != cached_bank) {
         ids.clear();
@@ -147,7 +148,7 @@ std::string text_get(int id) {
 }
 
 // ---- the items ----
-uint32_t item_row(int id) { return ITEM_ROWS + static_cast<uint32_t>(id) * 0xf0; }
+uint32_t item_row(int id) { return ITEM_ROWS() + static_cast<uint32_t>(id) * 0xf0; }
 bool item_owned(int id) { return r8(OWNED + static_cast<uint32_t>(id)) != 0; }
 bool item_weapon(int id) { return r8(item_row(id)) == 1; }
 int item_version(int id) { return r8(item_row(id) + 1); }  // (0: a base item; 1..7 its upgrades, rows of their own)
@@ -165,7 +166,7 @@ int ammo_max(int id) {
 // ---- the mobys ----
 template <typename F>
 void for_each_moby(F&& f) {
-    const uint32_t start = ru(MOBYS);
+    const uint32_t start = ru(MOBYS());
     if (start == 0 || !ee_is_valid_addr(start, 0x100)) return;
     int n = 0;
     for (uint32_t m = start; ee_is_valid_addr(m, 0x100) && r8(m + M_STATE) != 0xff && n < 8192; m += 0x100, ++n) f(m);
@@ -282,7 +283,7 @@ void hero_move_update(GLFWwindow* win) {
         if (gp.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] > 0.1f) boost = 4.0f;
     }
     // the camera's heading on the ground plane (the camera towards the hero)
-    const Vec3 c = rv(CAMERA);
+    const Vec3 c = rv(CAMERA());
     float fx = g_move.pos.x - c.x, fy = g_move.pos.y - c.y;
     const float fl = std::sqrt(fx * fx + fy * fy);
     if (fl > 0.01f) { fx /= fl; fy /= fl; } else { fx = std::cos(g_move.yaw); fy = std::sin(g_move.yaw); }
@@ -327,7 +328,7 @@ void tab_game() {
     ImGui::Checkbox("The pad goes to the menu while it is open", &s.block_game_input);
     ImGui::Checkbox("Show stats", &s.show_stats);
     ImGui::Separator();
-    ImGui::Text("Level %d   mode %d (frame %d in it)   frame %d   code: %s", r32(LEVEL), r32(MODE), r32(MODE_FRAME), r32(FRAME),
+    ImGui::Text("Level %d   mode %d (frame %d in it)   frame %d   code: %s", r32(LEVEL), r32(MODE()), r32(MODE_FRAME()), r32(FRAME()),
                 dispatch_overlay() == 0 ? "the boot module" : game_code_here() ? "level 1 (generated)" : "a level without generated code");
     ImGui::Text("Disc: %s (%s)%s", disc_path().c_str(), disc_boot_elf().c_str(), disc_other_region() ? ", another region" : "");
     const auto& data = disc_data_discs();
@@ -424,7 +425,7 @@ void tab_player() {
         const float y = rf(ROT + 8);
         hero_teleport({p.x + std::cos(y) * step, p.y + std::sin(y) * step, p.z});
     }
-    const Vec3 cam = rv(CAMERA);
+    const Vec3 cam = rv(CAMERA());
     ImGui::Text("Camera %.1f %.1f %.1f", cam.x, cam.y, cam.z);
     ImGui::SameLine();
     if (ImGui::Button("Ratchet to the camera")) hero_teleport(cam);
@@ -581,7 +582,7 @@ void tab_mobys() {
         if (moby_live(m)) ++c.alive;
         if (c.fn == 0) c.fn = ru(m + M_UPDATE);
     });
-    ImGui::Text("Mobys %08x .. static end %08x, %zu classes", ru(MOBYS), ru(MOBYS_STATIC_END), classes.size());
+    ImGui::Text("Mobys %08x .. static end %08x, %zu classes", ru(MOBYS()), ru(MOBYS_STATIC_END()), classes.size());
     if (ImGui::CollapsingHeader("Classes")) {
         if (ImGui::BeginTable("classes", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY, ImVec2(0, 200))) {
             ImGui::TableSetupScrollFreeze(0, 1);
@@ -673,11 +674,11 @@ void tab_camera() {
         ImGui::TextDisabled("No level is running yet.");
         return;
     }
-    const Vec3 c = rv(CAMERA), a = rv(CAMERA + 0x10);
+    const Vec3 c = rv(CAMERA()), a = rv(CAMERA() + 0x10);
     ImGui::Text("Game camera (0x1e2a40): position %.2f %.2f %.2f", c.x, c.y, c.z);
     ImGui::Text("angles %.3f %.3f %.3f", a.x, a.y, a.z);
     for (uint32_t r = 0; r < 3; ++r) {
-        const Vec3 m = rv(CAMERA + 0x20 + r * 0x10);
+        const Vec3 m = rv(CAMERA() + 0x20 + r * 0x10);
         ImGui::Text("matrix row %u: %.3f %.3f %.3f", r, m.x, m.y, m.z);
     }
     ImGui::Text("%.1f from Ratchet", dist(c, rv(POS)));
@@ -856,7 +857,7 @@ void tab_audio() {
 // The level table has 51 levels on the NTSC disc (docs/reversing/level_load.md); level 1's code is generated, the others' are not.
 void tab_levels() {
     const int32_t cur = r32(LEVEL);
-    ImGui::Text("Level %d   game mode %d   next level %d", cur, r32(MODE), r32(NEXT_LEVEL));
+    ImGui::Text("Level %d   game mode %d   next level %d", cur, r32(MODE()), r32(NEXT_LEVEL()));
     ImGui::TextWrapped("Going to a level runs the game's own level exit: the next level 0x1dfbc4 and the exit flag 0x1d6674, which the "
                        "main loop sees (as the game's own reload after a save / load, 0x4796b0): the level's save block written, "
                        "level_exit 0x4ac828 loads it behind the loading screen, main calls its entry. Only level 1's code is generated: "
@@ -879,7 +880,7 @@ void tab_levels() {
         }
         ImGui::EndTable();
     }
-    ImGui::BeginDisabled(!in_gameplay() || r32(LEVEL_EXIT) != 0);
+    ImGui::BeginDisabled(!in_gameplay() || r32(LEVEL_EXIT()) != 0);
     if (ImGui::Button(selected == cur ? "Reload this level" : "Go to this level")) g_req.level = selected;
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -887,7 +888,7 @@ void tab_levels() {
 }
 
 void tab_engine() {
-    ImGui::Text("Overlay %d   moby list %08x .. %08x   EE stack %08x", dispatch_overlay(), ru(MOBYS), ru(MOBYS_STATIC_END), ee_stack_ptr());
+    ImGui::Text("Overlay %d   moby list %08x .. %08x   EE stack %08x", dispatch_overlay(), ru(MOBYS()), ru(MOBYS_STATIC_END()), ee_stack_ptr());
     ImGui::Text("Unported calls reached (%zu):", g_logged_port_stubs.size());
     if (ImGui::BeginChild("unported", ImVec2(0, 160), true)) {
         std::vector<std::pair<uint32_t, std::string>> v(g_logged_port_stubs.begin(), g_logged_port_stubs.end());
@@ -905,9 +906,9 @@ void tab_engine() {
     ImGui::SameLine();
     if (ImGui::SmallButton("items")) std::snprintf(addr_text, sizeof addr_text, "%08x", VERSION);
     ImGui::SameLine();
-    if (ImGui::SmallButton("camera")) std::snprintf(addr_text, sizeof addr_text, "%08x", CAMERA);
+    if (ImGui::SmallButton("camera")) std::snprintf(addr_text, sizeof addr_text, "%08x", CAMERA());
     ImGui::SameLine();
-    if (ImGui::SmallButton("mobys")) std::snprintf(addr_text, sizeof addr_text, "%08x", ru(MOBYS));
+    if (ImGui::SmallButton("mobys")) std::snprintf(addr_text, sizeof addr_text, "%08x", ru(MOBYS()));
     const uint32_t base = static_cast<uint32_t>(std::strtoul(addr_text, nullptr, 16)) & ~0xfu;
     static char poke_addr[16] = "", poke_val[16] = "";
     ImGui::SetNextItemWidth(120);
@@ -1087,13 +1088,13 @@ void dev_menu_game_frame() {
     g_req.snapshot = 0;
     if (in_gameplay()) {
         for (int id : g_req.give)
-            if (!item_owned(id)) game_call(FN_GIVE_ITEM, static_cast<uint64_t>(id));
-        if (g_req.equip >= 0 && item_owned(g_req.equip)) game_call(FN_EQUIP, static_cast<uint64_t>(g_req.equip));
+            if (!item_owned(id)) game_call(FN_GIVE_ITEM(), static_cast<uint64_t>(id));
+        if (g_req.equip >= 0 && item_owned(g_req.equip)) game_call(FN_EQUIP(), static_cast<uint64_t>(g_req.equip));
         for (uint32_t m : g_req.retire)
-            if (moby_live(m) && !hero_owned(m)) game_call(FN_MOBY_RETIRE, m);
-        if (g_req.level > 0 && r32(LEVEL_EXIT) == 0) {  // (the main loop's exit, as the game's reload 0x4796b0 asks it)
-            w32(NEXT_LEVEL, g_req.level);
-            w32(LEVEL_EXIT, 1);
+            if (moby_live(m) && !hero_owned(m)) game_call(FN_MOBY_RETIRE(), m);
+        if (g_req.level > 0 && r32(LEVEL_EXIT()) == 0) {  // (the main loop's exit, as the game's reload 0x4796b0 asks it)
+            w32(NEXT_LEVEL(), g_req.level);
+            w32(LEVEL_EXIT(), 1);
         }
     }
     g_req.give.clear();
@@ -1122,7 +1123,7 @@ void dev_menu_draw(double update_ms, double frame_ms) {
         ImGui::Text("%.1f fps  frame %.2f ms  update %.2f ms", frame_ms > 0 ? 1000.0 / frame_ms : 0.0, frame_ms, update_ms);
         if (game_code_here()) {
             const Vec3 p = rv(POS);
-            ImGui::Text("Ratchet %.1f %.1f %.1f  state %d  level %d  mode %d", p.x, p.y, p.z, r32(HERO_STATE), r32(LEVEL), r32(MODE));
+            ImGui::Text("Ratchet %.1f %.1f %.1f  state %d  level %d  mode %d", p.x, p.y, p.z, r32(HERO_STATE), r32(LEVEL), r32(MODE()));
             ImGui::Text("health %d/%d  bolts %d  sounds %d", r32(HEALTH), r32(HEALTH_MAX), r32(BOLTS), snd989_iop_active_sounds());
         }
         ImGui::End();

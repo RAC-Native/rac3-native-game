@@ -1,5 +1,6 @@
 // (testing) The world asset against what the game feeds its VU1 programs: see mrp_asset_check.h. Host code.
 #include <mrp/mrp_asset_check.h>
+#include <game/level_map.h>
 
 #include <mrp/moby_assets.h>
 #include <mrp/moby_mrp.h>
@@ -666,7 +667,7 @@ void check_tie(uint32_t start, uint32_t setup, uint32_t buf, const mrpt::TieTrac
         for (const auto& c : lv.w->ties)
             if (c.o_class == cls) idx = c.index;
         uint32_t ca = 0, pa = 0;
-        std::memcpy(&ca, ram + 0x23c580 + 4 * idx, 4);
+        std::memcpy(&ca, ram + LV(0x23c580) + 4 * idx, 4);
         const uint32_t vofs = pk->entry[8];
         if (ca > 0x100000 && ca < 0x2000000) {
             uint32_t table = 0;

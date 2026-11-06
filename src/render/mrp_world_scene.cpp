@@ -2,6 +2,7 @@
 // walker (the private VU1, the set-up starts on the ported programs, the draws found in the asset), adapted to RAC3's frame (the
 // capture at the DMA's kick, the replica's dry spans), its tie program (src/mrp/tie_trace.h) and its asset (world.mrpw v2).
 #include <render/mrp_world_scene.h>
+#include <game/level_map.h>
 
 #include <host/gs_display.h>
 #include <mrp/moby_trace.h>
@@ -157,6 +158,10 @@ void scene_note_pass(int pass, uint32_t first, uint32_t end) {
         if (g_cur_level.level == 1) {  // (level 1's class pointer tables: docs/formats/level-core.md)
             for (uint32_t k = 0; k < 78; ++k) g_cur_level.tie_class_ee.push_back(ee_read<uint32_t>(0x23c580 + 4 * k));
             for (uint32_t k = 0; k < 22; ++k) g_cur_level.shrub_class_ee.push_back(ee_read<uint32_t>(0x2384f0 + 4 * k));
+        } else if (lv_here()) {  // (another level's, by its map: the counts the passes read, 0x1e0f50 / 0x1e0e40; src/game/level_map.h)
+            const uint32_t nt = std::min<uint32_t>(ee_read<uint32_t>(LV(0x1e0f50)), 4096), ns = std::min<uint32_t>(ee_read<uint32_t>(LV(0x1e0e40)), 4096);
+            for (uint32_t k = 0; k < nt; ++k) g_cur_level.tie_class_ee.push_back(ee_read<uint32_t>(LV(0x23c580) + 4 * k));
+            for (uint32_t k = 0; k < ns; ++k) g_cur_level.shrub_class_ee.push_back(ee_read<uint32_t>(LV(0x2384f0) + 4 * k));
         }
     }
     g_cur.push_back(Note{pass, first & 0x01fffff0u, end & 0x01fffff0u, -1});

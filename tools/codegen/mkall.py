@@ -81,6 +81,66 @@ def declarations(image_name='main'):
     return out
 
 
+def hook_lines():
+    """gen/hooks.txt: [(address, tags)]. An address alone is level 1's (a hook point of level 1, and of every level made
+    from it at its copy); `+main` also the boot module's copy of it; `main` an address of the boot module's own code."""
+    out = []
+    for line in open(os.path.join(HERE, 'gen', 'hooks.txt')):
+        t = line.split('#')[0].split()
+        if t:
+            out.append((int(t[0], 16), set(t[1:])))
+    return out
+
+
+def hook_points():
+    """Level 1's hook points (gen/hooks.txt's untagged and `+main` lines)."""
+    return [a for a, tags in hook_lines() if 'main' not in tags]
+
+
+def main_hooks():
+    """The boot module's hook points (image `main`): {its address: the key}. Its own (`main`) under their address, and level
+    1's marked `+main` at their copies here (tools/codegen/level_map.py) under level 1's address."""
+    out = {a: a for a, tags in hook_lines() if 'main' in tags}
+    plus = [a for a, tags in hook_lines() if '+main' in tags]
+    if plus:
+        import level_map
+        w = level_map.build('main')[0]
+        for a1 in plus:
+            if a1 not in w.copy:
+                sys.exit('mkall: the hook point 0x%08x (+main) has no copy in the boot module' % a1)
+            out[w.copy[a1]] = a1
+    return out
+
+
+def from_level(spec, decls):
+    """A level's unit made from level 1's (tools/codegen/level_unit.py): (its declarations, its hook points). Level 1's
+    host routines (its `orig(level1):` declarations that are no entry of level 1's unit) are declared at their copies'
+    addresses here; level 1's hook points are hook points at their copies' addresses, under level 1's address as the key.
+    The copies: tools/codegen/level_map.py (the functions compared equal, masked)."""
+    import level_map
+    lv = int(spec['image'][5:])
+    w, _fns, _glob, _dropped, _segs = level_map.build(lv, spec['from_level'])
+    copy = w.copy
+    src = 'level%d' % spec['from_level']
+    d1 = declarations(src)
+    gen1 = set(int(e.split(':')[0], 16) for e in json.load(open(os.path.join(HERE, 'gen', 'mkall', src + '.json')))['entries'])
+    out = dict(decls)
+    for a1, d in d1.items():
+        if a1 < CORE_END or a1 in gen1:
+            continue
+        if a1 in copy:
+            out.setdefault(copy[a1], d)
+        else:
+            sys.stderr.write('mkall: level %d: the port %s (level 1 0x%08x) has no copy: generated as the level\'s own code\n' % (lv, d[1], a1))
+    hooks = {}
+    for a1 in hook_points():
+        if a1 in copy:
+            hooks[copy[a1]] = a1
+        else:
+            sys.stderr.write('mkall: level %d: the hook point 0x%08x has no copy in this level: no hook there\n' % (lv, a1))
+    return out, hooks
+
+
 TIME_POINT = re.compile(r'//\s*time point:\s*0x0*([0-9a-fA-F]+)\b')
 
 
@@ -192,6 +252,11 @@ def run(spec, tmp):
     INNER_IMAGE[0] = spec['image']
     prefix = spec.get('helper_prefix', spec['image'] + '_')
     decls = declarations(spec['image'])
+    hook_keys = None  # (the hook points of gen/hooks.txt as they are: every unit but a level made from level 1's)
+    if spec.get('from_level'):  # (a level's unit made from level 1's: tools/codegen/level_unit.py)
+        decls, hook_keys = from_level(spec, decls)
+    elif spec['image'] == 'main':  # (the boot module: its own hook points and level 1's marked +main)
+        hook_keys = main_hooks()
     tpoints = time_points()
     glue = {}
     gpath = spec.get('_glue')
@@ -234,6 +299,12 @@ def run(spec, tmp):
         """The lowest branch target before ad of a listing (the function's code its loop goes back to), or None."""
         low = None
         ws = dict(words(lst))
+        if spec.get('_auto'):  # (a level made from level 1's: every branch of the listing, the code after a jr ra too:
+            for a, w in ws.items():  # level 2's 0x406498 reaches 0x4064f8 only past its first jr ra)
+                tg = image._branch_target(w, a)
+                if tg is not None and tg < ad and ad - tg < 0x1000:
+                    low = tg if low is None else min(low, tg)
+            return low
         reach, todo = set(), [ad]  # (the code reached from ad: a jal target inside a hand-written routine's fragments,
         while todo:                # 0x4a1f38, is not the fragments before it, whose branches go back further)
             a = todo.pop()
@@ -257,11 +328,9 @@ def run(spec, tmp):
         for a, w in words(lst):
             if a not in reach:
                 continue
-            op = w >> 26
-            if op in (4, 5, 6, 7, 0x14, 0x15, 0x16, 0x17) or (op == 1 and ((w >> 16) & 31) in (0, 1, 2, 3)):
-                tg = (a + 4 + 4 * mips2cpp.sx16(w & 0xffff)) & 0xffffffff
-                if tg < ad and ad - tg < 0x1000:
-                    low = tg if low is None else min(low, tg)
+            tg = image._branch_target(w, a)  # (bc1f / bc1t too: level 2's 0x4063a4 goes back into 0x406380's tail)
+            if tg is not None and tg < ad and ad - tg < 0x1000:
+                low = tg if low is None else min(low, tg)
         return low
 
     def with_fragments(lst):
@@ -326,12 +395,18 @@ def run(spec, tmp):
         visit(ad)
     for cb in spec.get('callbacks', []):  # functions the code reaches only by address (end functions, handlers): helpers too
         ad = int(cb, 16)
+        if spec.get('_auto') and ad not in seen and inner_entry(ad):
+            continue  # (a label inside a function its code branches back from: level 1's list left those out by hand)
         if ad not in decls and ad not in glue:
             visit(ad)
     names = {ad: entry_names.get(ad, '%s%06x_tr' % (prefix, ad)) for ad in order}
     for ad in order:  # (the helpers' glue is known before they are generated: they may call each other)
         if ad not in entry_names:
             glue[ad] = uniform_glue(names[ad])
+    hk_file = os.path.join(tmp, 'mkall.hooks')
+    with open(hk_file, 'w') as hf:  # (the hook points: the callee's address here, and the key the host's hook is set under)
+        for t, k in sorted((hook_keys or {t: t for t in hook_points()}).items()):
+            hf.write('%08x %08x\n' % (t, k))
     gl_file = os.path.join(tmp, 'mkall.glue')
     with open(gl_file, 'w') as gf:
         for t, s in glue.items():
@@ -367,7 +442,7 @@ def run(spec, tmp):
         with open(lf, 'w') as f:
             f.write('\n'.join(lists[ad]) + '\n')
         cmd = [sys.executable, os.path.join(HERE, 'mips2cpp.py'), lf, '--name', nm, '--callees', gl_file, '--gp', '0x%x' % img.gp,
-               '--xregs', xf]
+               '--xregs', xf, '--hooks', hk_file]
         if ad in starts:
             cmd += ['--entry', '%x' % ad]
         ws = words(lists[ad])

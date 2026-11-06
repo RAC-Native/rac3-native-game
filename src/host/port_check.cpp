@@ -1,5 +1,6 @@
 // See port_check.h.
 #include <host/port_check.h>
+#include <game/level_map.h>
 
 #include <host/ee_run_state.h>
 
@@ -143,7 +144,7 @@ eer::TrRet check_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
                       float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
     Point& p = g_pts[I];
     auto port = [&] { return p.port(orig, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19); };
-    if (!p.checked || g_depth > 0 || dispatch_overlay() != 1 || ee_journal_active()) return port();
+    if (!p.checked || g_depth > 0 || !lv_here() || ee_journal_active()) return port();
     if (g_frame < g_from || g_frame > g_to) {
         ++p.outside;
         return port();
@@ -153,7 +154,7 @@ eer::TrRet check_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     State before;
     save(before);
     mc_snapshot_take();
-    const uint32_t cur0 = ee_read<uint32_t>(kCursor);
+    const uint32_t cur0 = ee_read<uint32_t>(LV(kCursor));
     const uint64_t sink0 = g_dma_sink_transfers, hash0 = g_dma_sink_hash;
     // the original
     std::vector<EeByteRun> ro, rp;
@@ -162,7 +163,7 @@ eer::TrRet check_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     ee_journal_commit(ro);
     State after_o;
     save(after_o);
-    const uint32_t cur_o = ee_read<uint32_t>(kCursor);
+    const uint32_t cur_o = ee_read<uint32_t>(LV(kCursor));
     const uint64_t sink_o = g_dma_sink_transfers - sink0, hash_o = g_dma_sink_hash;
     g_dma_sink_hash = hash0;
     undo(ro);
@@ -172,7 +173,7 @@ eer::TrRet check_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     ee_journal_begin();
     const eer::TrRet q = port();
     ee_journal_commit(rp);
-    const uint32_t cur_p = ee_read<uint32_t>(kCursor);
+    const uint32_t cur_p = ee_read<uint32_t>(LV(kCursor));
     const uint64_t sink_p = g_dma_sink_transfers - sink0 - sink_o, hash_p = g_dma_sink_hash;
     State after_p;
     save(after_p);

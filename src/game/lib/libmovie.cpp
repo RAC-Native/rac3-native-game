@@ -1,4 +1,5 @@
 #include <game/lib/libmovie.h>
+#include <game/level_map.h>
 
 #include <game/dispatch.h>
 #include <game/lib/libhw.h>
@@ -67,7 +68,7 @@ void movie_open_hyp(uint32_t lsn, uint32_t size, uint32_t track) {
 int32_t movie_loop_hyp(uint32_t, uint32_t, uint32_t) { return movie_loop(0x003a3e30u); }
 
 // orig: 0x004cedb8 (level 1)
-int32_t movie_loop_lv1_hyp(uint32_t, uint32_t, uint32_t) { return movie_loop(0x0045e370u); }
+int32_t movie_loop_lv1_hyp(uint32_t, uint32_t, uint32_t) { return movie_loop(LV(0x0045e370u)); }  // (and its copies in the other levels: src/game/level_map.h)
 
 // orig: 0x003b01c0
 void movie_close_hyp() {

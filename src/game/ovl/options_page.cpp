@@ -3,6 +3,7 @@
 #include <game/ovl/options_page.h>
 
 #include <game/common.h>
+#include <game/level_map.h>
 #include <game/ovl/gui_pages.h>
 
 #include <bit>
@@ -11,8 +12,8 @@
 namespace rac3 {
 
 namespace {
-constexpr uint32_t kRows = 0x002eb078;   // the rows' table: 8 entries of 0xc bytes (text id, action, number)
-constexpr uint32_t kCount = 0x001d8d90;  // their count
+uint32_t kRows() { return LV(0x002eb078); }   // the rows' table: 8 entries of 0xc bytes (text id, action, number)
+uint32_t kCount() { return LV(0x001d8d90); }  // their count
 bool g_trim = false;
 
 float k(uint32_t u) { return std::bit_cast<float>(u); }
@@ -22,12 +23,12 @@ void swf(uint32_t a, float v) { sw(a, std::bit_cast<uint32_t>(v)); }
 // orig: (none) (M7) the table's Text and Voice rows (entries 6 and 7) moved up over 16:9 (WIDESCREEN, text 0x508) and
 // PROGRESSIVE SCAN (0x509), entries 4 and 5; the count 6. False (the table left as it is) when it is not the one expected.
 bool rows_trim() {
-    if (lw(kRows + 4 * 0xc) == 0x508 && lw(kRows + 5 * 0xc) == 0x509) {
+    if (lw(kRows() + 4 * 0xc) == 0x508 && lw(kRows() + 5 * 0xc) == 0x509) {
         for (uint32_t e = 0; e < 2; ++e)
-            for (uint32_t o = 0; o < 0xc; o += 4) sw(kRows + (4 + e) * 0xc + o, lw(kRows + (6 + e) * 0xc + o));
+            for (uint32_t o = 0; o < 0xc; o += 4) sw(kRows() + (4 + e) * 0xc + o, lw(kRows() + (6 + e) * 0xc + o));
         return true;
     }
-    return lw(kRows + 4 * 0xc) == 0x18e && lw(kRows + 5 * 0xc) == 0x18d;  // (moved already: Text, Voice)
+    return lw(kRows() + 4 * 0xc) == 0x18e && lw(kRows() + 5 * 0xc) == 0x18d;  // (moved already: Text, Voice)
 }
 }  // namespace
 
@@ -49,30 +50,30 @@ void options_page_start(OrigRegs& r) {
     const int ours = gui_page_rows();
     const uint32_t count = ours >= 0 ? static_cast<uint32_t>(ours) : g_trim && rows_trim() ? 6 : 8;
     r.set(R_S0, 8);
-    sw(kCount, count);
-    r.tr(0x0047a280, 0x0048ce78, 0);
+    sw(kCount(), count);
+    r.tr(0x0047a280, LV(0x0048ce78), 0);
     r.set(R_AT, 0x3f000000);
     f21 = k(0x3f000000u);
     sw(sp + 0x0, r.w(R_V0));
     r.set(R_A0, 0);
-    r.tr(0x0047a2d8, 0x0048ce8c, 0);
+    r.tr(0x0047a2d8, LV(0x0048ce8c), 0);
     // the list widget's description (on the stack): the rows, their places from the page's frame 0x1d8dac..0x1d8dc0
     r.set(R_AT, 0x3f513d53);
     f20 = k(0x3f513d53u);
-    const float f6 = lwf(0x001d8db8);
+    const float f6 = lwf(LV(0x001d8db8));
     r.set(R_A3, 0x14);
-    const float f4 = lwf(0x001d8dbc);
+    const float f4 = lwf(LV(0x001d8dbc));
     r.set(R_A2, 2);
-    const float f5 = lwf(0x001d8dc0);
+    const float f5 = lwf(LV(0x001d8dc0));
     r.set(R_A0, 0);
     float f0 = eer::fpu_sub(f4, f6);
-    r.set(R_A1, lw(kCount));
+    r.set(R_A1, lw(kCount()));
     r.set(R_AT, 0x3f800000);
     const float f1 = 1.0f;
     r.r[R_V1].lo = static_cast<int64_t>(r.r[R_A1].lo) < 9 ? 1 : 0;
-    const float f3 = lwf(0x001d8dac);
+    const float f3 = lwf(LV(0x001d8dac));
     f0 = eer::fpu_sub(f0, f5);
-    const float f2 = lwf(0x001d8db4);
+    const float f2 = lwf(LV(0x001d8db4));
     if (r.r[R_V1].lo != 0) r.r[R_S0].lo = r.r[R_A1].lo;
     sw(sp + 0x8, r.w(R_A3));
     sw(sp + 0x10, r.w(R_S0));
@@ -101,13 +102,13 @@ void options_page_start(OrigRegs& r) {
             p = *q == ',' ? q + 1 : q;
             if (q == p && *p != '\0') break;
         }
-    r.tr(0x00494dd0, 0x0048cf28, 0x0000000au);
+    r.tr(0x00494dd0, LV(0x0048cf28), 0x0000000au);
     r.set(R_A1, sp);
     r.move(R_A0, R_V0);
-    r.tr(0x00494ee0, 0x0048cf34, 0x00000feau);  // the rows' list
+    r.tr(0x00494ee0, LV(0x0048cf34), 0x00000feau);  // the rows' list
     // the page's labels
     r.set(R_A0, 0);
-    r.tr(0x00494dd0, 0x0048cf3c, 0x00000008u);
+    r.tr(0x00494dd0, LV(0x0048cf3c), 0x00000008u);
     r.set(R_AT, 0x3eb33333);
     r.fa[4] = k(0x3eb33333u);  // f16
     r.set(R_A1, 0);
@@ -118,9 +119,9 @@ void options_page_start(OrigRegs& r) {
     r.fa[3] = k(0x3d2e147bu);  // f15
     r.fa[1] = f20;             // f13
     r.move(R_A0, R_V0);
-    r.tr(0x00495f40, 0x0048cf74, 0);
+    r.tr(0x00495f40, LV(0x0048cf74), 0);
     r.set(R_A0, 0);
-    r.tr(0x00494dd0, 0x0048cf7c, 0x00000028u);
+    r.tr(0x00494dd0, LV(0x0048cf7c), 0x00000028u);
     r.set(R_AT, 0x3ee0d563);
     r.fa[3] = k(0x3ee0d563u);
     r.fa[0] = f21;
@@ -128,33 +129,33 @@ void options_page_start(OrigRegs& r) {
     r.fa[1] = k(0x3f21d81fu);
     r.fa[2] = f20;
     r.move(R_A0, R_V0);
-    r.tr(0x00495f60, 0x0048cfa4, 0);
+    r.tr(0x00495f60, LV(0x0048cfa4), 0);
     r.set(R_A0, 0);
-    r.tr(0x00494dd0, 0x0048cfac, 0x00000008u);
-    r.fa[0] = lwf(0x001d8db0);
+    r.tr(0x00494dd0, LV(0x0048cfac), 0x00000008u);
+    r.fa[0] = lwf(LV(0x001d8db0));
     r.move(R_A0, R_V0);
     r.set(R_AT, 0x3bda3c21);
     r.fa[1] = k(0x3bda3c21u);
     r.set(R_AT, 0x3cf5c28f);
     r.fa[2] = k(0x3cf5c28fu);
     r.set(R_A1, 1);
-    r.tr(0x00495850, 0x0048cfd4, 0);
+    r.tr(0x00495850, LV(0x0048cfd4), 0);
     r.set(R_A0, 0);
-    r.tr(0x00494dd0, 0x0048cfdc, 0x0000000au);
+    r.tr(0x00494dd0, LV(0x0048cfdc), 0x0000000au);
     r.move(R_A0, R_V0);
     r.set(R_A1, 0);
     r.set(R_A2, 1);
     r.set(R_A3, 3);
-    r.tr(0x00495648, 0x0048cff0, 0x00000fe8u);
+    r.tr(0x00495648, LV(0x0048cff0), 0x00000fe8u);
     r.set(R_A0, 0);
-    r.tr(0x00494dd0, 0x0048cff8, 0x0000000au);
+    r.tr(0x00494dd0, LV(0x0048cff8), 0x0000000au);
     r.move(R_A0, R_V0);
     r.set(R_A1, 1);
     r.set(R_A2, 2);
     r.set(R_A3, 3);
-    r.tr(0x00495648, 0x0048d00c, 0x00000ff8u);
+    r.tr(0x00495648, LV(0x0048d00c), 0x00000ff8u);
     // the rows' values (0x48d1a8: each row's from the settings, by its text id)
-    r.hook(0x0048d1a8, 0x0048d014, 0);  // (a hook point: our pages' rows, gui_pages.h)
+    r.hook(0x0048d1a8, LV(0x0048d014), 0);  // (a hook point: our pages' rows, gui_pages.h)
     r.r[R_S0] = s0_in;
     r.r[R_RA] = ra_in;
 }

@@ -1,5 +1,6 @@
 #include <game/dispatch.h>
 #include <game/dispatch_observe.h>
+#include <game/level_map.h>
 
 #include <game/port_stubs.h>
 #include <runtime/ee/ee_thread.h>
@@ -80,6 +81,7 @@ uint32_t dispatch_xmask(uint32_t addr) {
 void dispatch_set_overlay(int overlay) {
     if (overlay != g_overlay) std::fprintf(stderr, "[dispatch] the code in memory: %s %d\n", overlay == 0 ? "the boot module" : "level", overlay);
     g_overlay = overlay;
+    lv_overlay_changed(overlay);  // (the host's level 1 addresses map to this level's: src/game/level_map.h)
 }
 
 int dispatch_overlay() { return g_overlay; }
@@ -116,7 +118,8 @@ eer::TrRet dispatch_hook(uint32_t addr, TrFn orig, uint64_t a0, uint64_t a1, uin
 // orig: (helper) a hook point called from hand-written code
 eer::TrRet dispatch_hook_call(uint32_t addr, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2,
                               uint64_t t3, float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
-    const TrEntry* e = tr_find(addr);
+    // (the hook's key is level 1's address; the function there, this level's copy: src/game/level_map.h)
+    const TrEntry* e = tr_find(g_overlay > 1 ? lv_addr(addr) : addr);
     if (e == nullptr) {
         TODO_PORT(addr, "a hook point with no generated function");
         return eer::TrRet{0, 0.0f};
