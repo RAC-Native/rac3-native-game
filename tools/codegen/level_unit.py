@@ -28,9 +28,10 @@ sys.path.insert(0, HERE)
 import image  # noqa: E402
 import level_map  # noqa: E402
 
-# The levels generated besides level 1 (each a ~40 MB C++ file, ~25 MB of code built): the story's first ones. A level
+# The levels generated besides level 1 (each a ~40 MB C++ file, ~25 MB of code built): the story's (2..36; 15, 25, 37, 38 are no
+# levels: the level table's slots are empty). A level
 # outside the list stops at its entry (TODO_PORT), as before.
-LEVELS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+LEVELS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]
 
 
 def callbacks(img):
