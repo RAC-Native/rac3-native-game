@@ -44,6 +44,9 @@ struct LightSnap {
     // understood yet: not used
     int nzone = 0;
     float zone[128][8] = {};
+    // (testing, RAC3_SUN_TRACE) the sun's lens flare (0x3f4068): its moby *(0x1e2f40), its state 0x1e2f44 (1: drawn), the moby's place
+    int32_t flare = 0;
+    float flare_pos[3] = {};
 };
 // The game's view as a draw frame left it (render_view_snapshot), carried with the frame it drew (Capture::view)
 struct RenderView {

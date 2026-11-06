@@ -59,10 +59,16 @@ RenderView render_view_snapshot() {
         if (nz > 0 && nz <= 128 && zb >= 0x100000u && zb < 0x2000000u) {
             for (int i = 0; i < nz; ++i) {
                 const uint32_t a = zb + 0x800 + 0x10 * static_cast<uint32_t>(i);
-                for (int k = 0; k < 4; ++k) L.zone[i][k] = static_cast<float>(ee_read<int16_t>(a + 2 * k)) / 64.0f;
-                for (int k = 0; k < 4; ++k) L.zone[i][4 + k] = static_cast<float>(ee_read<int16_t>(a + 8 + 2 * k)) / 4096.0f;
+                for (int k = 0; k < 4; ++k) L.zone[i][k] = static_cast<float>(ee_read<uint16_t>(a + 2 * k)) / 64.0f;
+                for (int k = 0; k < 4; ++k) L.zone[i][4 + k] = static_cast<float>(ee_read<uint16_t>(a + 8 + 2 * k)) / 4096.0f;
             }
             L.nzone = nz;
+        }
+        if (const uint32_t fa = LV(0x1e2f40); fa != 0) {
+            L.flare = ee_read<int32_t>(fa + 4);
+            const uint32_t fm = ee_read<uint32_t>(fa);
+            if (fm >= 0x100000u && fm < 0x2000000u)
+                for (int i = 0; i < 3; ++i) L.flare_pos[i] = ee_read<float>(fm + 0x10 + 4 * i);
         }
         L.level = ee_read<int32_t>(kLevelNum);
         L.mode = ee_read<int32_t>(LV(kGameMode));

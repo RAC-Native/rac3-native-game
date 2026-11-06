@@ -125,6 +125,8 @@ struct State {
     float curkey[4] = {0, 0, 0, -1};
     V3 curkey_dir{0, 0, 1};
     uint64_t frames = 0, lit_frames = 0, sun_frames = 0, pt_frames = 0, cube_frames = 0;
+    float interior_k = 0;  // 0 outdoors .. 1 inside an interior (faded over kInteriorFade frames)
+    uint64_t interior_frames = 0, slot_frames = 0;  // (the frames inside an interior; the frames with a dynamic light's slot in use)
     bool logged = false;
 };
 State g;
@@ -180,9 +182,11 @@ V3 game_sun(const LightSnap& L, float* weight, float key[4]) {
     }
     if (std::getenv("RAC3_SUN_TRACE") != nullptr) {
         static uint32_t last = 0xffffffffu;
+        static int32_t last_level = -2;
         const uint32_t k = a | (b << 8) | (L.hero_w << 16);
-        if (k != last) {
+        if (k != last || L.level != last_level) {
             last = k;
+            last_level = L.level;
             std::printf("[sun] level %d hero %d at %.1f %.1f %.1f: sets %u / %u blend %u\n", L.level, L.hero ? 1 : 0, L.hero_pos[0], L.hero_pos[1], L.hero_pos[2], a, b,
                         L.hero_w);
             for (int i = 0; i < 16; ++i) {
@@ -197,6 +201,11 @@ V3 game_sun(const LightSnap& L, float* weight, float key[4]) {
                 if (L.points[i][4] != 0.0f || L.points[i][5] != 0.0f)
                     std::printf("[sun]  point %d: colour %.2f %.2f %.2f %.2f at %.1f %.1f %.1f r %.1f\n", i, L.points[i][0], L.points[i][1], L.points[i][2],
                                 L.points[i][3], L.points[i][4], L.points[i][5], L.points[i][6], L.points[i][7]);
+            std::printf("[sun]  flare %d at %.1f %.1f %.1f\n", L.flare, L.flare_pos[0], L.flare_pos[1], L.flare_pos[2]);
+            std::printf("[sun]  %d zone lights\n", L.nzone);
+            for (int i = 0; i < L.nzone && i < 12; ++i)
+                std::printf("[sun]  zone %d: at %.1f %.1f %.1f r %.2f colour %.3f %.3f %.3f %.3f\n", i, L.zone[i][0], L.zone[i][1], L.zone[i][2], L.zone[i][3],
+                            L.zone[i][4], L.zone[i][5], L.zone[i][6], L.zone[i][7]);
         }
     }
     const SetSun s0 = set_sun(L, 0), sa = set_sun(L, a), sb = set_sun(L, b);
@@ -219,6 +228,28 @@ V3 game_sun(const LightSnap& L, float* weight, float key[4]) {
     }
     *weight = 0;
     return norm(V3{0.4f, -0.85f, 0.35f});
+}
+
+// ---- the interiors (rac1's "interior" / "interior_set" lines, our data: docs/lighting.md "Interiors") -----------------------------
+// A hall, a ship's hold or an underwater station is lit by its zone's key light coming from above (RAC3's light sets give no other
+// kind), so the sun's shadow of the roof covers the floor and the relighting takes the key light off every wall: there the sun is
+// off and the picture is the original's lighting (the point lights and the occlusion on top). rac1 marks such places in its level
+// files; RAC3 has no files, and nothing in the game's data says "indoors" (survey: docs/lighting.md), so they are this table, our
+// choice made by looking at each level: a whole level (set -1), or the places where the hero is lit with one of the level's light
+// sets (moby +0x38, rac1's interior_set). Level numbers and set numbers only: nothing from the disc.
+struct InteriorMark {
+    int level;
+    int set;  // -1: the whole level
+};
+constexpr InteriorMark kInteriors[] = {
+#include "mrp_interiors.inc"
+};
+constexpr float kInteriorFade = 18.0f;  // (rac1's: about 0.3 s)
+bool interior_here(const LightSnap& L) {
+    if (const char* e = std::getenv("RAC3_INTERIORS"); e != nullptr && std::atoi(e) == 0) return false;  // (testing: none)
+    for (const InteriorMark& m : kInteriors)
+        if (m.level == L.level && (m.set < 0 || (L.hero && m.set == L.hero_a))) return true;
+    return false;
 }
 
 // the camera's frame: the view (x right, y down, z forward) to the world (render_view.h: the rotation's columns are the axes)
@@ -402,7 +433,23 @@ bool lighting_frame_begin(const RenderView& v) {
             sun_target = norm(V3{x, y, z});
         }
     }
-    if (v.light.level != g.level) {
+    const float want_in = interior_here(v.light) ? 1.0f : 0.0f;
+    const bool new_level = v.light.level != g.level;
+    g.interior_k = new_level ? want_in : g.interior_k + std::clamp(want_in - g.interior_k, -1.0f / kInteriorFade, 1.0f / kInteriorFade);
+    if (g.interior_k > 0.5f) ++g.interior_frames;
+    for (int i = 0; i < 8; ++i) {  // (the census: a dynamic light's slot in use, whatever its radius)
+        uint32_t u0 = 0, u1 = 0;
+        std::memcpy(&u0, &v.light.points[i][4], 4);
+        std::memcpy(&u1, &v.light.points[i][5], 4);
+        if (u0 != 0 || u1 != 0) {
+            if (g.slot_frames < 12 && std::getenv("RAC3_SUN_TRACE") != nullptr)
+                std::printf("[sun] dynamic light %d: colour %.3f %.3f %.3f %.3f at %.2f %.2f %.2f r %.3f\n", i, v.light.points[i][0], v.light.points[i][1],
+                            v.light.points[i][2], v.light.points[i][3], v.light.points[i][4], v.light.points[i][5], v.light.points[i][6], v.light.points[i][7]);
+            ++g.slot_frames;
+            break;
+        }
+    }
+    if (new_level) {
         g.level = v.light.level;
         g.cur = sun_target;
         g.curw = tw;
@@ -422,7 +469,7 @@ bool lighting_frame_begin(const RenderView& v) {
         }
     }
     g.sun = g.cur;
-    g.sun_k = g.curw;
+    g.sun_k = g.curw * (1.0f - g.interior_k);  // (an interior: faded out apart from the zone's own fade, rac1's)
     std::memcpy(g.key, g.curkey, sizeof g.key);
     g.key_dir = g.curkey_dir;
     g.ncasc = g.sun_k > 0.01f ? kCascades : 0;
@@ -982,6 +1029,8 @@ void lighting_report() {
     std::fprintf(stderr, "[lighting] frames %llu lit, %llu with the sun's cascades, %llu with point lights per pixel, %llu with their cube shadows\n",
                  static_cast<unsigned long long>(g.lit_frames), static_cast<unsigned long long>(g.sun_frames), static_cast<unsigned long long>(g.pt_frames),
                  static_cast<unsigned long long>(g.cube_frames));
+    std::fprintf(stderr, "[lighting] frames %llu inside an interior, %llu with a dynamic light's slot in use\n", static_cast<unsigned long long>(g.interior_frames),
+                 static_cast<unsigned long long>(g.slot_frames));
 }
 
 // ---- the GLSL --------------------------------------------------------------------------------------------------------------------
