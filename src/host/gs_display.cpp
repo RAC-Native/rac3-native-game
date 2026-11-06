@@ -24,6 +24,8 @@
 #include <runtime/kernel/ee_hw.h>
 #include <runtime/kernel/ee_hw_observe.h>
 #include <runtime/kernel/ee_memory.h>
+#include <runtime/vu/vu1.h>
+#include <atomic>
 
 #include <glad/glad.h>
 
@@ -225,6 +227,52 @@ void dual_draw(gs::Gs& gs, int win_w, int win_h, float fw, float fh, gs::Viewpor
     }
 }
 
+// (M11) the widened view's 4:3 picture for the game's read backs (settings.md "The game's state in a widened view"): while the
+// last draw frame was widened, every transfer sent to the sink between two frames taken is logged (the frame packet's parts as the
+// game's own run left them: view_widen.cpp's capture, gs_display_log_walk, instead of the widened ones), and at each frame taken
+// the replica's state (the GS's registers, its memory, the VU1) is kept as the next frame's transfers start from it. A read back of
+// a frame-sized target (the store hook) then runs the shown frame's log again from its start state, quietly, and draws its
+// primitives at 4:3 into the targets (put back afterwards): the pixels the game would have read at 4:3.
+struct FrameLog {
+    std::vector<uint8_t> bytes;  // (channel, size) 16-byte headers, the data padded to 16, as AsyncSink::fill
+    bool widened = false;        // (the frame's packet came from a widened draw frame: its parts the game's own)
+};
+FrameLog g_log_cur, g_log_shown;  // (the game's thread)
+std::atomic<bool> g_log_on{false};  // (logging: the last draw frame widened)
+int g_log_skip = 0;                 // (the widened parts sent: not logged)
+void log_add(FrameLog& l, int channel, const uint8_t* bytes, size_t n) {
+    const size_t at = l.bytes.size();
+    l.bytes.resize(at + 16 + ((n + 15) & ~size_t{15}));
+    const uint64_t head[2] = {static_cast<uint64_t>(channel), static_cast<uint64_t>(n)};
+    std::memcpy(l.bytes.data() + at, head, 16);
+    std::memcpy(l.bytes.data() + at + 16, bytes, n);
+}
+struct ReplicaSnap {
+    bool ok = false;
+    gs::Gs::RegState regs;
+    std::vector<uint8_t> vram;
+    vu1::Vu1 vu;
+};
+ReplicaSnap g_snap_next, g_snap_shown;  // (where the sink runs: the frame's start states)
+// orig: (none) at a frame taken, on the game's thread: the log of the frame taken is the shown one
+void log_take() {
+    g_log_shown = std::move(g_log_cur);
+    g_log_cur = FrameLog{};
+    float sx = 1.0f, sy = 1.0f;
+    g_log_on.store(mrpw::view_picture_scale(sx, sy), std::memory_order_relaxed);
+}
+// orig: (none) at a frame taken, where the sink runs (after the replica begun the next frame): the start states
+void snap_take() {
+    g_snap_shown = std::move(g_snap_next);
+    g_snap_next = ReplicaSnap{};
+    if (!g_log_on.load(std::memory_order_relaxed)) return;
+    gs::Gs& gs = gs::gs_global();
+    g_snap_next.ok = true;
+    g_snap_next.regs = gs.reg_state();
+    g_snap_next.vram.assign(gs.vram(), gs.vram() + 4 * 1024 * 1024);
+    g_snap_next.vu = vu1::vu1_global();
+}
+
 void sink_run(int channel, const uint8_t* bytes, size_t n) {
     const auto t0 = std::chrono::steady_clock::now();
     struct Time {  // (RAC3_FRAME_PROF: the time the DMA's data spends in the VIF / VU1 / GS replica, inside the game's update)
@@ -312,6 +360,10 @@ void sink_loop() {
 }
 
 void sink(int channel, const uint8_t* bytes, size_t n) {
+    if (g_log_on.load(std::memory_order_relaxed)) {
+        if (g_log_skip == 0) log_add(g_log_cur, channel, bytes, n);
+        else g_log_cur.widened = true;
+    }
     if (g_async == nullptr) {
         sink_run(channel, bytes, n);
         return;
@@ -408,6 +460,71 @@ void sink_drain() {
 int g_pic_page = -1;    // the render target that is the replica's picture area (-1: none)
 int g_pic_grace = 0;    // frames shown it stays without a picture put back there
 
+int g_win_w = 0, g_win_h = 0;  // (the window the last frame was drawn into: the GL's thread)
+// orig: (none) (M11) the shown frame's 4:3 picture (FrameLog above): the targets' pictures as rt_read gives them, false when the
+// shown frame was not widened or its start state is not known
+bool pictures_4x3(std::map<uint32_t, gs::RtPicture>& out) {
+    if (!g_log_shown.widened || g_log_shown.bytes.empty()) return false;
+    sink_drain();
+    if (!g_snap_shown.ok) return false;
+    gs::Gs& gs = gs::gs_global();
+    // the replica as it is now, put aside; the shown frame's start state; its transfers again
+    gs::Gs::FrameSave now = gs.frame_save();
+    const gs::Gs::RegState regs = gs.reg_state();
+    std::vector<uint8_t> vram(gs.vram(), gs.vram() + 4 * 1024 * 1024);
+    const vu1::Vu1 vu = vu1::vu1_global();
+    gs.set_reg_state(g_snap_shown.regs);
+    gs.restore_vram(g_snap_shown.vram);
+    vu1::vu1_global() = g_snap_shown.vu;
+    gs.set_replay(true);
+    const std::vector<uint8_t>& w = g_log_shown.bytes;
+    for (size_t at = 0; at + 16 <= w.size();) {
+        uint64_t head[2];
+        std::memcpy(head, w.data() + at, 16);
+        sink_run(static_cast<int>(head[0]), w.data() + at + 16, static_cast<size_t>(head[1]));
+        at += 16 + ((static_cast<size_t>(head[1]) + 15) & ~size_t{15});
+    }
+    gs.set_replay(false);
+    std::vector<gs::Primitive> prims;
+    gs.take_primitives_from(0, prims);
+    const gs::Gs::TexStats tex = gs.take_tex_stats();
+    gs.set_reg_state(regs);
+    gs.restore_vram(vram);
+    vu1::vu1_global() = vu;
+    gs.frame_restore(now);
+    // drawn at 4:3 (as frame_viewport at 4:3) into the targets, read, the targets put back
+    const Display d = g_drawn;
+    gl_call([&] {
+        const int win_w = g_win_w > 0 ? g_win_w : 640, win_h = g_win_h > 0 ? g_win_h : 480;
+        const enhance::Graphics& g = enhance::graphics();
+        int vw = win_w, vh = win_h;
+        if (!g.stretch) {
+            if (vw * 3 > vh * 4) vw = vh * 4 / 3;
+            else vh = vw * 3 / 4;
+        }
+        gs::Viewport vp;
+        vp.x = (win_w - vw) / 2;
+        vp.y = (win_h - vh) / 2;
+        vp.w = vw;
+        vp.h = vh;
+        vp.screen_fbp = static_cast<int>(d.fbp);
+        vp.screen_psm = static_cast<int>(d.psm);
+        vp.screen_fbw = static_cast<int>(d.fbw);
+        vp.screen_picture = picture;
+        if (g.render_scale != 0 && d.w > 0 && d.h > 0) {
+            vp.rt_kx = static_cast<float>(vp.w) / static_cast<float>(d.w) * static_cast<float>(g.render_scale) / 100.0f;
+            vp.rt_ky = static_cast<float>(vp.h) / static_cast<float>(d.h) * static_cast<float>(g.render_scale) / 100.0f;
+        }
+        gs::rt_snapshot(false);
+        gs::draw(gs, prims, false, tex, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
+        gs::rt_read(out);
+        gs::rt_snapshot(true);
+    });
+    static int s_said = 0;
+    if (s_said++ < 4) std::fprintf(stderr, "[gs store] the widened view: the shown frame drawn again at 4:3 for a read back (%zu primitives)\n", prims.size());
+    return true;
+}
+
 void store_hook(uint32_t bp, uint32_t, uint32_t) {
     // the targets' pictures read once per frame shown; each band of 32 rows (a row of CT32 pages) written once, when a store
     // first reads it: only the rows the game stores (level 1's buffer is 416 rows, the memory below them holds textures)
@@ -419,6 +536,20 @@ void store_hook(uint32_t bp, uint32_t, uint32_t) {
         bands.clear();
         gl_call([] { gs::rt_read(rts); });  // (the pipelined frame: on the GL's thread, the frame before drawn)
         read_at = g_shown;
+        // (M11) a widened frame-sized target: its 4:3 picture (pictures_4x3), the widened one kept for the picture put back
+        bool frame_sized = false;
+        for (const auto& [page, pic] : rts)
+            if (pic.w == static_cast<int>(g_drawn.fbw) * 64 && bp >= page * 32 && bp < page * 32 + static_cast<uint32_t>(pic.w / 64) * 32 * static_cast<uint32_t>((pic.h + 31) / 32)) frame_sized = true;
+        static const bool s_off = std::getenv("RAC3_VIEW_READBACK_43") != nullptr && std::atoi(std::getenv("RAC3_VIEW_READBACK_43")) == 0;
+        std::map<uint32_t, gs::RtPicture> four3;
+        if (frame_sized && !s_off && pictures_4x3(four3)) {
+            for (auto& [page, pic] : four3) {
+                const auto it = rts.find(page);
+                if (it == rts.end() || it->second.w != pic.w || it->second.h != pic.h || pic.w != static_cast<int>(g_drawn.fbw) * 64) continue;
+                gs::rt_picture_substitute(page, pic.px, it->second.px, pic.w, pic.h);
+                it->second.px = std::move(pic.px);
+            }
+        }
     }
     for (const auto& [page, pic] : rts) {
         if (pic.w <= 0 || pic.h <= 0 || pic.w % 64 != 0) continue;
@@ -514,6 +645,22 @@ void gs_display_init(bool async_sink) {
 // orig: (none)
 void gs_display_sync() { sink_drain(); }
 
+// orig: (none) (M11) see gs_display.h
+void gs_display_log_skip(bool on) { g_log_skip += on ? 1 : -1; }
+void gs_display_log_walk(uint32_t tadr, uint32_t chcr) {
+    if (!g_log_on.load(std::memory_order_relaxed)) return;
+    const DmaSink was = hw_dma_sink();
+    const Vif1StreamObserver obs = g_vif1_stream_observer;
+    const uint64_t transfers = g_dma_sink_transfers, hash = g_dma_sink_hash;
+    g_vif1_stream_observer = nullptr;
+    hw_set_dma_sink([](int channel, const uint8_t* bytes, size_t n) { log_add(g_log_cur, channel, bytes, n); });
+    hw_dma_walk_copy(1, tadr, chcr);
+    hw_set_dma_sink(was);
+    g_vif1_stream_observer = obs;
+    g_dma_sink_transfers = transfers;
+    g_dma_sink_hash = hash;
+}
+
 // orig: (none)
 void gs_display_stop() {
     if (g_async == nullptr) return;
@@ -532,6 +679,9 @@ void gs_display_stop() {
 
 void gs_display_frame(int win_w, int win_h) {
     sink_drain();
+    log_take();
+    g_win_w = win_w;
+    g_win_h = win_h;
     ++g_shown;
     mrp::frame_end();  // (the MRP's templates' clock; take_rest's frame_words_cut the same)
     gs::Gs& gs = gs::gs_global();
@@ -602,6 +752,7 @@ void gs_display_frame(int win_w, int win_h) {
     }
     gs.reset_frame();
     gs.set_screen_area(d.fbp * 32, d.fbw, static_cast<uint32_t>(d.h));  // (an IMAGE transfer into it: the next frame's picture)
+    snap_take();
 }
 
 namespace {
@@ -683,6 +834,7 @@ void take_rest(DisplayFrame& f) {
     }
     gs.reset_frame();
     gs.set_screen_area(f.fbp * 32, f.fbw, static_cast<uint32_t>(f.h));
+    snap_take();
     mrp::frame_words_cut();  // (the batches' records of this frame: the drawing's now)
     f.sink_ms = gs_display_sink_ms();
     {
@@ -697,6 +849,7 @@ void take_rest(DisplayFrame& f) {
 // registers and a movie's picture now, the replica's part where the sink runs
 void gs_display_take(DisplayFrame& f) {
     const Display d = display();
+    log_take();
     {
         const std::lock_guard<std::mutex> lk(g_take_m);
         f.ready = false;
@@ -791,6 +944,8 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     d.w = f.w;
     d.h = f.h;
     g_drawn = d;
+    g_win_w = win_w;
+    g_win_h = win_h;
     gs::Viewport vp = frame_viewport(d, win_w, win_h);
     if (mrpw::scene_installed()) {
         mrpw::mrp_world_set_frame(f.world);
