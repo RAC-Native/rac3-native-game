@@ -30,6 +30,7 @@
 namespace rac3 {
 
 void (*g_hud_part_observer)(int part, bool after) = nullptr;
+void (*g_frame_step_wrap)(int step, void (*run)(void*), void* ctx) = nullptr;
 
 namespace {
 // (host) a HUD block's call between the observer's notes (render_frame_window.h)
@@ -38,6 +39,20 @@ void hud_part(int part, F&& f) {
     if (g_hud_part_observer != nullptr) g_hud_part_observer(part, false);
     f();
     if (g_hud_part_observer != nullptr) g_hud_part_observer(part, true);
+}
+// (host) a step of the draw frame through the widened view's wrapper (render_frame_window.h), from the same registers each time it runs
+template <class F>
+void frame_step(int step, OrigRegs& r, F&& f) {
+    if (g_frame_step_wrap == nullptr) {
+        f();
+        return;
+    }
+    const OrigRegs r0 = r;
+    auto run = [&] {
+        r = r0;
+        f();
+    };
+    g_frame_step_wrap(step, [](void* c) { (*static_cast<decltype(run)*>(c))(); }, &run);
 }
 uint32_t kPassBits() { return LV(0x001df9c4); }  // the passes' mask (the modes' draws store it: 0x100ff)
 uint32_t passes() { return lw(kPassBits()); }
@@ -210,36 +225,44 @@ void render_frame(OrigRegs& r) {
     lve::dma_wait(2);
     r.set(R_V0, passes() & 2);
     if (r.w(R_V0) != 0) {  // tfrag's lighting and end
-        r.set(R_A0, LV(0x0023c180));
-        r.tr(0x004aec50, LV(0x0040172c), 0x407ffff2u);
-        lve::world_tfrag_end();
+        frame_step(1, r, [&] {
+            r.set(R_A0, LV(0x0023c180));
+            r.tr(0x004aec50, LV(0x0040172c), 0x407ffff2u);
+            lve::world_tfrag_end();
+        });
     }
     lve::dma_wait(4);
     r.set(R_V0, passes() & 4);
     if (r.w(R_V0) != 0) {  // the ties': their three quadwords 0x1e7790.. to 0x2eeb00.., then the lighting and end
-        r.set(R_V0, LV(0x001e77a0));
-        r.set(R_V1, LV(0x002eeb00));
-        r.r[R_A0] = eer::lq(LV(0x001e77c0));
-        r.r[R_A1] = eer::lq(LV(0x001e77a0));
-        r.r[R_A2] = eer::lq(LV(0x001e7790));
-        eer::sq(LV(0x002eeb20), r.r[R_A0]);
-        eer::sq(LV(0x002eeb00), r.r[R_A1]);
-        eer::sq(LV(0x002eeb10), r.r[R_A2]);
-        r.tr(0x004b3368, LV(0x00401778), 0x4307fff2u);
-        lve::world_tie_end();
+        frame_step(2, r, [&] {
+            r.set(R_V0, LV(0x001e77a0));
+            r.set(R_V1, LV(0x002eeb00));
+            r.r[R_A0] = eer::lq(LV(0x001e77c0));
+            r.r[R_A1] = eer::lq(LV(0x001e77a0));
+            r.r[R_A2] = eer::lq(LV(0x001e7790));
+            eer::sq(LV(0x002eeb20), r.r[R_A0]);
+            eer::sq(LV(0x002eeb00), r.r[R_A1]);
+            eer::sq(LV(0x002eeb10), r.r[R_A2]);
+            r.tr(0x004b3368, LV(0x00401778), 0x4307fff2u);
+            lve::world_tie_end();
+        });
     }
     lve::dma_wait(8);
     r.set(R_V0, passes() & 8);
     if (r.w(R_V0) != 0) {  // the shrubs' lighting and end
-        r.set(R_A0, LV(0x0023a070));
-        r.tr(0x004a3d80, LV(0x004017a4), 0x0002fcf0u);
-        lve::world_shrub_end();
+        frame_step(3, r, [&] {
+            r.set(R_A0, LV(0x0023a070));
+            r.tr(0x004a3d80, LV(0x004017a4), 0x0002fcf0u);
+            lve::world_shrub_end();
+        });
     }
     lve::dma_wait(0x10);
     r.set(R_V0, passes() & 0x10);
     if (r.w(R_V0) != 0) {  // the mobys' textures' slots
-        r.set(R_RA, LV(0x004017d0));
-        r.as_callee(0x004379e0, kLive_4379e0, 0x00000fe0u, [&] { moby_texture_slots(r); });
+        frame_step(4, r, [&] {
+            r.set(R_RA, LV(0x004017d0));
+            r.as_callee(0x004379e0, kLive_4379e0, 0x00000fe0u, [&] { moby_texture_slots(r); });
+        });
     }
     r.move(R_A0, R_S1);
     lve::fog_setup(camera);
