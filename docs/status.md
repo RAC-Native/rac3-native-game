@@ -134,6 +134,11 @@ the boot ELF's loader, which unpacks the game.
     different times differed from frame 3515 whatever the settings. Level 1's reference run: RAM the same as before at every
     frame, frame 4000 the same picture. Peak RSS 0.5..0.95 GB a run. The widened view's 4:3 picture for the scene skip's read
     back was tried and is not exact (settings.md "Another picture read back").
+  - **M12: rac1's modern lighting (2026-11-06)**, [lighting.md](lighting.md): Lighting (Original, Low, Medium, High: the sun's
+    cascaded shadows from the hero's light sets 0x1f17c0, the world and the mobys relit by the sun), Shadow Strength, Shadow Distance,
+    Dynamic Shadows and Secondary Lights (the game's point lights' cube shadows; never lit in the runs made), Ambient Occlusion, Sun
+    Rays, on the Graphics page and in the preferences, all off by default. Defaults: RAM and pictures the same as main's on the
+    reference run, the tour and levels 2, 3, 8, 20; everything on: RAM the same at every frame.
     
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes

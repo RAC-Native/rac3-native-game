@@ -27,6 +27,13 @@ section, which writes the preferences as the page does).
 | Field of View (`fov`) | x0.75 to x1.50 of the original's, both angles | x1.00 | as Aspect Ratio (the widened view's) |
 | Level of Detail (`lod`) | Original, Low, Medium, High, Maximum | Original | done (M8): the passes' LOD distances x2 / x4 / x8 / x16 in the picture's run (below) |
 | Texture Detail (`texture_detail`) | Full (the GPU's mip choice over every level), Original (PS2: the GS's level from Q) | Original | done in rac1's renderer (`RAC3_RENDERER=mrp1`); the batch MRP always Original |
+| Lighting (`lighting`) | Original, Low, Medium, High | Original | done (M12, rac1's renderer): the sun's cascaded shadows, the world and the mobys relit by the sun ([lighting.md](lighting.md)) |
+| Shadow Strength (`shadow_strength`) | 50 .. 100 % | 70 % | done (M12) |
+| Shadow Distance (`shadow_distance`) | Low, Medium, High, Maximum | Maximum | done (M12): how far the mobys cast |
+| Dynamic Shadows (`dynamic_shadows`) | Off, On | Off | built (M12): the game's point lights' cube shadows; never lit in the runs made |
+| Secondary Lights (`secondary_lights`) | Off, Game's, All | Off | built (M12): the game's point lights per pixel (their shadows); All as Game's (no RAC3 data for rac1's other lights) |
+| Ambient Occlusion (`ambient_occlusion`) | Off, SSAO, SSAO 1/2 | Off | done (M12) |
+| Sun Rays (`sun_rays_quality`) | Off, Low, Medium, High | Off | done (M12) |
 
 - **The widened view** (Aspect Ratio, Field of View; `src/render/view_widen.h`): built on rac2-native-game's widescreen (its
   docs/widescreen.md) and rac1's shadow runs: the game only ever sees its own 4:3 projection. When the view is not the original's,
@@ -196,7 +203,9 @@ it is.
 **The Graphics page (done, 2026-11-04).** Pause > Options lists Save, Load, Controls / Camera, Audio / Visual, **Graphics**, **Controls**, Quit
 Game (5 rows shown, the list scrolling); Graphics opens the Audio / Visual page's own screen (its frame, title, picture, rows' list,
 cursor, Toggle / Back) with our rows: Display, Window Size, V-Sync, Frame Rate Cap, Render Resolution, Aspect Ratio, Fit to Screen,
-HUD, Field of View, Level of Detail, Texture Detail (8 shown, the list scrolling; HUD and Level of Detail since M8, 2026-11-04: a
+HUD, Field of View, Level of Detail, Texture Detail, and since M12 Lighting, Shadow Strength, Shadow Distance, Dynamic Shadows,
+Secondary Lights, Ambient Occlusion, Sun Rays (18 rows as the Controls page's; a headless pad script, `scratch/m12/page_pads.sh`,
+scrolled to Lighting, stepped it to High, scrolled to Sun Rays and closed the menu: the game drawn lit at once) (8 shown, the list scrolling; HUD and Level of Detail since M8, 2026-11-04: a
 headless pad script at 4:3 stepped HUD to 32:9 and Level of Detail to Low and scrolled to Texture Detail). Left / Right step a row to its ends, Cross steps it round; the game's toggle sound; each step is `graphics_set` (the
 window, the widened view, the 3D's resolution change at once, as from the debug menu; written to the preferences with a window,
 not in a headless run). Triangle goes back to Options with Graphics selected, Start / Select close the menu, as on the game's pages.

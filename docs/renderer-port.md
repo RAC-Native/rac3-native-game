@@ -330,3 +330,9 @@ menu read back; the sink thread (skips and captures fixed before the frame's kic
 - The multiplayer levels: the assessment, docs/reversing/multiplayer.md.
 - Level 8's objects behind the windows that rac1's renderer seemed to leave out: drawn and fogged, the GS's fog (rendering.md "The
   objects behind level 8's windows"): not a bug.
+
+## M12 (2026-11-06)
+
+rac1's modern lighting ported to `src/render/mrp_lighting.{h,cpp}` with lit variants of the world renderer's programs: [lighting.md](lighting.md)
+(what is ported, what RAC3 lacks against rac1, the proofs). The GPU skinning from the observed poses is still not used: the mobys are
+relit from their lit colours as the world is.

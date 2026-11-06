@@ -50,6 +50,13 @@ bool apply_key(Graphics& g, const char* key, const char* val) {
     else if (std::strcmp(key, "fov") == 0) g.fov = nearest(kFovs, a);
     else if (std::strcmp(key, "lod") == 0 && a >= 0 && a < 5) g.lod = kLods[a];
     else if (std::strcmp(key, "texture_detail") == 0) g.texture_full = a == 0;  // (rac1's: 0 full, 1 original)
+    else if (std::strcmp(key, "lighting") == 0 && a >= 0 && a < 4) g.lighting = a;  // (rac1's: 0 Original, 1..3 Low..High)
+    else if (std::strcmp(key, "shadow_strength") == 0) g.shadow_strength = nearest(kShadowStrengths, a);
+    else if (std::strcmp(key, "shadow_distance") == 0 && a >= 0 && a < 4) g.shadow_distance = a;
+    else if (std::strcmp(key, "dynamic_shadows") == 0) g.dynamic_shadows = a != 0;
+    else if (std::strcmp(key, "secondary_lights") == 0 && a >= 0 && a < 3) g.secondary_lights = a;
+    else if (std::strcmp(key, "ambient_occlusion") == 0 && a >= 0 && a < 3) g.ao = a;
+    else if (std::strcmp(key, "sun_rays_quality") == 0 && a >= 0 && a < 4) g.sun_rays = a;
     else return false;
     return true;
 }
@@ -82,9 +89,10 @@ void prefs_write(const Graphics& g) {
         return;
     }
     const int lod_i = static_cast<int>(std::find(std::begin(kLods), std::end(kLods), g.lod) - std::begin(kLods));
-    std::fprintf(f, "display %d\nwindow %d %d\nrender_scale %d\naspect %d\nfit %d\nlod %d\nfov %d\nvsync %d\nfps_cap %d\ntexture_detail %d\nhud %d\n",
+    std::fprintf(f, "display %d\nwindow %d %d\nrender_scale %d\naspect %d\nfit %d\nlod %d\nfov %d\nvsync %d\nfps_cap %d\nlighting %d\ndynamic_shadows %d\n"
+                    "secondary_lights %d\nshadow_distance %d\nambient_occlusion %d\ntexture_detail %d\nshadow_strength %d\nsun_rays_quality %d\nhud %d\n",
                  g.fullscreen ? 1 : 0, g.win_w, g.win_h, g.render_scale, g.aspect, g.stretch ? 1 : 0, lod_i < 5 ? lod_i : 0, g.fov, g.vsync ? 1 : 0, g.fps_cap,
-                 g.texture_full ? 0 : 1, g.hud);
+                 g.lighting, g.dynamic_shadows ? 1 : 0, g.secondary_lights, g.shadow_distance, g.ao, g.texture_full ? 0 : 1, g.shadow_strength, g.sun_rays, g.hud);
     std::fclose(f);
 }
 }  // namespace

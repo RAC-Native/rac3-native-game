@@ -13,6 +13,10 @@ namespace rac3::mrpw {
 
 namespace {
 constexpr uint32_t kCamRot = 0x1e2900, kCamPos = 0x1e2a40, kTangents = 0x1e76b0, kScreenOff = 0x1e77a0;
+// (M12) the light sets and the point lights after them (render_view.h LightSnap), the hero's moby (the player block 0x1a4be0 +
+// 0x25c0: src/_devtools/dev_menu.cpp HERO_MOBY), the level 0x1d545c, the game mode 0x1d6694
+constexpr uint32_t kLightSets = 0x1f17c0, kHeroMoby = 0x1a71a0, kLevelNum = 0x1d545c, kGameMode = 0x1d6694;
+constexpr uint32_t kZoneCount = 0x1dfef0, kZoneBlock = 0x1dfef4;  // (the level's own point lights: their count, their block)
 float fov_env() {
     const char* e = std::getenv("RAC3_VIEW_FOV_SCALE");
     const float f = e != nullptr ? static_cast<float>(std::atof(e)) : 1.0f;
@@ -34,6 +38,36 @@ RenderView render_view_snapshot() {
     v.offx = ee_read<float>(LV(kScreenOff));
     v.offy = ee_read<float>(LV(kScreenOff) + 4);
     v.ok = std::isfinite(v.tx) && std::isfinite(v.ty) && v.tx > 0.0f && v.ty > 0.0f;
+    {  // (M12) the lights (render_view.h LightSnap): read only
+        LightSnap& L = v.light;
+        const uint32_t sets = LV(kLightSets);
+        for (int i = 0; i < 16; ++i)
+            for (int k = 0; k < 16; ++k) L.sets[i][k] = ee_read<float>(sets + 0x40 * i + 4 * k);
+        for (int i = 0; i < 8; ++i)
+            for (int k = 0; k < 8; ++k) L.points[i][k] = ee_read<float>(sets + 0x400 + 0x20 * i + 4 * k);
+        const uint32_t hero = ee_read<uint32_t>(kHeroMoby);
+        L.hero = hero >= 0x100000u && hero < 0x2000000u && (hero & 0xfu) == 0;
+        if (L.hero) {
+            L.hero_a = ee_read<uint8_t>(hero + 0x38);
+            L.hero_b = ee_read<uint8_t>(hero + 0x39);
+            L.hero_w = ee_read<uint8_t>(hero + 0x3a);
+            for (int i = 0; i < 3; ++i) L.hero_pos[i] = ee_read<float>(hero + 0x10 + 4 * i);
+        }
+        L.nzone = 0;
+        const int32_t nz = ee_read<int32_t>(LV(kZoneCount));
+        const uint32_t zb = ee_read<uint32_t>(LV(kZoneBlock));
+        if (nz > 0 && nz <= 128 && zb >= 0x100000u && zb < 0x2000000u) {
+            for (int i = 0; i < nz; ++i) {
+                const uint32_t a = zb + 0x800 + 0x10 * static_cast<uint32_t>(i);
+                for (int k = 0; k < 4; ++k) L.zone[i][k] = static_cast<float>(ee_read<int16_t>(a + 2 * k)) / 64.0f;
+                for (int k = 0; k < 4; ++k) L.zone[i][4 + k] = static_cast<float>(ee_read<int16_t>(a + 8 + 2 * k)) / 4096.0f;
+            }
+            L.nzone = nz;
+        }
+        L.level = ee_read<int32_t>(kLevelNum);
+        L.mode = ee_read<int32_t>(LV(kGameMode));
+        L.ok = true;
+    }
     return v;
 }
 

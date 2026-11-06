@@ -328,6 +328,10 @@ void main() {
     uint cs = uFlat != 0 ? (tw[uKv + int(tw[c0 + 2]) * 2] >> 16) & 0xffu : (d0 >> 16) & 0xffu;
     uint c = rw[uRec + int(rw[uRec + 23]) + int(cs - 1u)];
     emit(X, Y, (Z >> 4) & 0xffffffu, (f >> 4) & 0xffu, c, uintBitsToFloat(s), uintBitsToFloat(t), uintBitsToFloat(h));
+#ifdef MRP_LIT
+    // (M12, a caster: Shadow Distance - the moby's origin's view depth, its rows' T.w, past it no shadow of the sun)
+    if (uShPass == 1 && uShMobyDist > 0.0 && abs(uintBitsToFloat(rw[uRec + 15])) > uShMobyDist) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+#endif
 }
 )";
 
