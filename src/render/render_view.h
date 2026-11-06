@@ -40,8 +40,9 @@ struct LightSnap {
     int32_t mode = 0;
     // (testing, RAC3_LIT_PROBE) the level's zones' point lights: *(0x1dfef0) of them at *(0x1dfef4) + 0x800, 0x10 each (read at the
     // level's load by 0x4252f0; the moby draw loop lights a cell's mobys with them, 0x440330; the world's lighting does not use them):
-    // x y z w as halfwords / 64, the colour's as / 4096 - their w (the radius the draw loop squares) reads 0 on levels 3 and 8, not
-    // understood yet: not used
+    // x y z w as unsigned halfwords / 64 (the draw loop's pextlh with zero, psllw 6, itof12), the colour's as / 4096 - their w (the
+    // radius the draw loop squares: out when d^2 - r^2 > 0) is 0 in every level's data, so the game never lights with them; (M13)
+    // Secondary Lights All adds them with a reach of ours (docs/lighting.md "Point lights")
     int nzone = 0;
     float zone[128][8] = {};
     // (testing, RAC3_SUN_TRACE) the sun's lens flare (0x3f4068): its moby *(0x1e2f40), its state 0x1e2f44 (1: drawn), the moby's place

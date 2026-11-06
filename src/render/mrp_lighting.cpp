@@ -342,9 +342,9 @@ void fit_cascades(const RenderView& v) {
 // 0, as the moby draw loop takes them; the colour, the radius at +0x1c). The game lights the world's and the mobys' vertices with them
 // (0x4aec50, 0x4a3d80, the draw loop): they are already in the vertex colours, so the shader takes their per-pixel term only where
 // their cube shadow hides them (rac1 holds the world's colours instead, mrp_lighting_points_freeze: RAC3's come lit through the chain
-// each frame). rac1's "All" (its automatic emitters, the lights placed by hand) has no RAC3 data: the list's other entries (the
-// mobys-only rule of their cubes) wait for it. With Dynamic Shadows the nearest kPtShadows within the middle cascade's reach cast cube
-// shadows, cast by the world and the mobys
+// each frame). rac1's "All" (its automatic emitters, the lights placed by hand): here the level's zone lights (M13: their place and
+// colour the game's, their reach ours - the game's data has 0 -, added; their cubes cast by the mobys alone, rac1's rule). With
+// Dynamic Shadows the nearest kPtShadows within the middle cascade's reach cast cube shadows, the game's cast by the world and the mobys
 void points_update(const RenderView& v) {
     g.npts = 0;
     g.ngame = 0;

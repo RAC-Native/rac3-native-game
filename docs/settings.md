@@ -27,11 +27,11 @@ section, which writes the preferences as the page does).
 | Field of View (`fov`) | x0.75 to x1.50 of the original's, both angles | x1.00 | as Aspect Ratio (the widened view's) |
 | Level of Detail (`lod`) | Original, Low, Medium, High, Maximum | Original | done (M8): the passes' LOD distances x2 / x4 / x8 / x16 in the picture's run (below) |
 | Texture Detail (`texture_detail`) | Full (the GPU's mip choice over every level), Original (PS2: the GS's level from Q) | Original | done in rac1's renderer (`RAC3_RENDERER=mrp1`); the batch MRP always Original |
-| Lighting (`lighting`) | Original, Low, Medium, High | Original | done (M12, rac1's renderer): the sun's cascaded shadows, the world and the mobys relit by the sun ([lighting.md](lighting.md)) |
+| Lighting (`lighting`) | Original, Low, Medium, High | Original | done (M12, rac1's renderer): the sun's cascaded shadows, the world and the mobys relit by the sun ([lighting.md](lighting.md)); the sun off in the interiors (M13, [a table](lighting.md#interiors-m13)) |
 | Shadow Strength (`shadow_strength`) | 50 .. 100 % | 70 % | done (M12) |
 | Shadow Distance (`shadow_distance`) | Low, Medium, High, Maximum | Maximum | done (M12): how far the mobys cast |
-| Dynamic Shadows (`dynamic_shadows`) | Off, On | Off | built (M12): the game's point lights' cube shadows; never lit in the runs made |
-| Secondary Lights (`secondary_lights`) | Off, Game's, All | Off | built (M12): the game's point lights per pixel (their shadows); All as Game's (no RAC3 data for rac1's other lights) |
+| Dynamic Shadows (`dynamic_shadows`) | Off, On | Off | built (M12): the point lights' cube shadows; seen with All's zone lights (M13), the game's dynamic lights never lit in the runs made |
+| Secondary Lights (`secondary_lights`) | Off, Game's, All | Off | built (M12): the game's point lights per pixel (their shadows); All (M13): the level's zone lights added, their reach ours ([lighting.md](lighting.md#point-lights-m13)) |
 | Ambient Occlusion (`ambient_occlusion`) | Off, SSAO, SSAO 1/2 | Off | done (M12) |
 | Sun Rays (`sun_rays_quality`) | Off, Low, Medium, High | Off | done (M12) |
 

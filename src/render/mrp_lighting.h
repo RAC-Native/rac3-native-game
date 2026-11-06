@@ -20,7 +20,7 @@
 //
 // What RAC3 lacks against rac1 (docs/lighting.md "RAC3"): no off-view casters (rac1's mrp_world_static capsules: only what the frame
 // draws casts), no static cache (every caster drawn each frame), no level files (lights placed by hand, the level's own sun,
-// interiors, emissive surfaces, materials), no automatic emitters, the mobys relit as the world is (their colours are the EE
+// emissive surfaces, materials; the interiors are a table in our source, mrp_interiors.inc), no automatic emitters, the mobys relit as the world is (their colours are the EE
 // skinning's, lit already: rac1's SH_SPLIT needs its GPU skinning's two colours, not ported).
 #ifndef RAC3_RENDER_MRP_LIGHTING_H
 #define RAC3_RENDER_MRP_LIGHTING_H
