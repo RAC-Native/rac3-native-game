@@ -670,7 +670,8 @@ machine in the right window); with the level map off it falls back and draws the
   set-up's hand port against 0x3ffac8 at each draw frame; `RAC3_VIEW_DEBUG=1`, `RAC3_VIEW_FORCE=1` the widened view's two runs (above);
   `RAC3_VIEW_RUNS=1` the single run, `RAC3_VIEW_ORACLE=1` (`_EVERY`, `_SHOW`), `RAC3_VIEW_TIE_RERUN=0`, `RAC3_VIEW_TIE_TRACE=1` (above);
   `RAC3_READ_WATCH`, `RAC3_WRITE_WATCH`, `RAC3_WATCH_EXACT=1`, `RAC3_ACCESS_MAP=<file>` (`RAC3_ACCESS_MAP_TO=<frame>`), `RAC3_RAMHASH_MASK`;
-  `RAC3_RAMHASH=1`, `RAC3_RAMDUMPS=<f1>,..:<prefix>` EE RAM hashed after every frame, dumped at those frames; `RAC3_MRPW_TARGETDBG=1` where the world renderer's marks draw.
+  `RAC3_RAMHASH=1`, `RAC3_RAMDUMPS=<f1>,..:<prefix>` EE RAM hashed after every frame, dumped at those frames; `RAC3_CLOCK=<unix
+  seconds>` the clock the game reads (sceCdReadClock) fixed, for runs compared frame by frame (level 16 reads it; M11); `RAC3_MRPW_TARGETDBG=1` where the world renderer's marks draw.
 - `RAC3_MRPW_PROJ=1` projection 1 (M4 / M5's), default 0 (render_view.h); `RAC3_MRPW_FX=0` the sky and particles left to the replica;
   `RAC3_VIEW_FOV_SCALE` (testing) projection 0's field of view.
 - `RAC3_MRPW_FOG=0|1|2`; `RAC3_MRPW_DIR` the assets' directory; `RAC3_MRPW_TFRAG_GPU=0` the terrain's draws on their program.

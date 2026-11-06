@@ -123,6 +123,17 @@ the boot ELF's loader, which unpacks the game.
     in both renderers and with the hooks off (white, striped): the GS's views of the Z buffer its depth haze draws (rendering.md
     "Level 8's white, striped picture"), drawn on the host's depth buffer since M11. Peak RSS 0.5..0.9 GB a run. The main menu's
     Options has the Graphics and Controls pages (`src/game/front/fe_pages.h`, settings.md "The main menu's Options").
+  - **M11: every story level (2026-11-06).** Levels 14, 16..24, 26..36 generated and built as levels 2..13 (`level_unit.py`
+    LEVELS; 15, 25, 37, 38 are empty slots): all 33 levels after level 1 run. Proofs as M10's (headless, 5,400 frames each,
+    the warp at 3100): no crash, no unported call, no address the map lacks, no instruction the interpreter lacks; the port
+    checks 0 differ on every level (render_frame 788..1,230 calls a level; levels 20, 26, 29 pause early: 32 render_frame and
+    390 moby_pass calls from frame 3101); EE memory with the hooks on and off the same at every frame on all 23, the clock
+    fixed (`RAC3_CLOCK`). Found on the way: the interpreter lacked PMAXH / PMINH (level 31's code: an "unsupported MMI" flood
+    from frame 3603); the hooks-off reference called 0x0 at the in-level movies of levels 31..35 (the movie player's pad read
+    now mapped with or without `RAC3_LEVEL_MAPS`); level 16 reads the clock (`sceCdReadClock`), so two runs started at
+    different times differed from frame 3515 whatever the settings. Level 1's reference run: RAM the same as before at every
+    frame, frame 4000 the same picture. Peak RSS 0.5..0.95 GB a run. The widened view's 4:3 picture for the scene skip's read
+    back was tried and is not exact (settings.md "Another picture read back").
     
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes

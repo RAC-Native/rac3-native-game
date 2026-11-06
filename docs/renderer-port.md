@@ -317,34 +317,15 @@ Risks: each change to `hooks.txt` or a glued header rebuilds the 43 MB level uni
 on central functions; RAC3's rewritten parts (ties, drop shadows, the GUI HUD); the depth the lens flare and the pause
 menu read back; the sink thread (skips and captures fixed before the frame's kick); level overlays' data moving per level.
 
-## Resume notes (M11, paused 2026-11-06 at the user's request; branch wip/m11)
+## M11 (2026-11-06)
 
-**Done and on main** (merge 5dfc286): level 8's white, striped picture (rendering.md "Level 8's white, striped picture"): proved.
-
-**On wip/m11, not on main:**
-
-1. **Levels 14..36** (`tools/codegen/level_unit.py` LEVELS: 14, 16..24, 26..36; 15, 25, 37, 38 are empty slots). Generated
-   (71 min, jobs 3; level 1's and levels 2..13's generated files byte for byte unchanged: scratch/m11/gen_before.md5 /
-   gen_after.md5) and **all built** (each `rac3_level<N>` alone at -j1: 213..444 s, peak 5.6..6.5 GB; binary 1.06 GB from 0.60).
-   Proofs (`scratch/m11/prove.sh`, results in scratch/m11/prove.txt; shots in scratch/m10/lv_<N>/):
-   - 14, 17, 18, 19, 20: no crash, 0 TODO_PORT, 0 unmapped, 5,400 frames; port checks render_frame / moby_draw_loop / moby_pass
-     1,230 calls and moby_pass_mode2 185, 0 differ; hooks on / off the same at every frame.
-   - **16: hooks on / off differ** from frame 3515 (1,886 frames; MB 1, 5..8, 29, 30 of RAM): the port checks are 0 differ, so
-     the suspect is another hook. Next: `scratch/m10/onoff.sh build/rac3-native 16` with `RAC3_MRP_MOBY_SKIN=0` added to both runs
-     (the skinning's CPU reference) - edit onoff.sh's run line or run the two `run.sh` lines by hand; then
-     `scratch/m10/dumpdiff.sh 16 3515` (RAM lines that differ) to find the writer.
-   - 21..24, 26..36: not proved yet. Resume: `scratch/m11/prove.sh build/rac3-native 21 22 23 24 26 27 28 29 30 31 32 33 34 35 36`
-     (about 10 min a level on a loaded machine; one run at a time, 8G cap, headless).
-   - Level 1's reference run with this binary: RAM the same as M10's at every frame, frame 4000 the same picture.
-2. **Task 3, the widened view's read backs at 4:3** (`src/host/gs_display.cpp` FrameLog / ReplicaSnap / `pictures_4x3`,
-   `view_widen.cpp` on_kick's `gs_display_log_walk`, `gs_draw.cpp` `rt_picture_substitute`, `gs_emu.h` `frame_save`,
-   `take_primitives_from`, `restore_vram`, `set_replay`): written, **never run**. The binary in build/ has it but not the last
-   edit (the replay keeps the GS transfer state and store_seq: gs_emu.{h,cpp}): rebuild first
-   (`systemd-run --user --scope -p MemoryMax=14G make -C build rac3-native -j2`; no level unit rebuilds). Then the proof: level 2
-   with the scene skip at 32:9 against 4:3, the batch MRP, `RAC3_RAMHASH=1` (`scratch/m10/run.sh ... RAC3_DEVMENU_DO=3100:level:2
-   RAC3_RENDERER=batch RAC3_GRAPHICS="aspect 2,window 1920 540"` vs without RAC3_GRAPHICS; `scratch/m10/hcmp.sh`). Expected
-   limits: exact only against a 4:3 run with the batch MRP (the frame run again draws the world with the VU programs, not rac1's
-   renderer's assets); `RAC3_VIEW_READBACK_43=0` turns it off. If it does not hold, revert it from the branch before merging.
-3. **Task 4** done as an assessment: docs/reversing/multiplayer.md.
-
-Also open: rac1's renderer on level 8 leaves out some objects the batch MRP draws (rendering.md).
+- Level 8's white, striped picture (rendering.md): proved, on main (5dfc286).
+- **Levels 14, 16..24, 26..36** generated and built (`tools/codegen/level_unit.py` LEVELS; generation 71 min at jobs 3, levels
+  1..13's generated files byte for byte unchanged; each `rac3_level<N>` alone at -j1, 213..444 s, peak 5.6..6.5 GB; binary 1.06
+  GB). Proved with `scratch/m11/prove.sh` (results in scratch/m11/prove.txt): no crash, no unported call, no unmapped address,
+  5,400 frames; port checks 0 differ; hooks on / off the same at every frame (`scratch/m10/onoff.sh`, the clock fixed). Fixes it
+  took: PMAXH / PMINH in the interpreter (level 31), the in-level movies' pad read mapped with the maps off (levels 31..35's
+  reference), `RAC3_CLOCK` (level 16 reads the clock: status.md M11).
+- The widened view's 4:3 read back: not exact, kept on `wip/m11-readback43` (settings.md "Another picture read back").
+- The multiplayer levels: the assessment, docs/reversing/multiplayer.md.
+- Open: rac1's renderer on level 8 leaves out some objects the batch MRP draws (rendering.md).
