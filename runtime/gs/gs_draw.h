@@ -82,10 +82,6 @@ struct RtPicture {
     std::vector<uint8_t> px;
 };
 void rt_read(std::map<uint32_t, RtPicture>& out);
-// (M11, the widened view's 4:3 read back: src/host/gs_display.cpp) the game read the target at `page` as `read` (its 4:3 picture,
-// RGBA w x h) while the target held `shown` (the widened one): a picture the game puts back there (an IMAGE transfer, a type-7
-// primitive) whose RGB is `read`'s shows `shown` (the pause menu's background, the scene skip's still stay the widened view's)
-void rt_picture_substitute(uint32_t page, std::vector<uint8_t> read, std::vector<uint8_t> shown, int w, int h);
 // The GS Z of the w x h area at (x, y) of the Z buffer at page `zbp`, as the host drew it (the GS's local -> host transfer of a Z
 // format, gs_store.h): the depth buffer of the render target drawn last with that ZBUF, its window depth d mapped back to
 // Z = (1 - d) / s (draw(): s 2^-32 / 2^-24 / 2^-16 by ZBUF's PSM), rows from row y, 0 outside the target; false when no target

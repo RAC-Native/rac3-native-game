@@ -265,46 +265,6 @@ public:
     // (host, the pipelined frame: src/host/gs_display.h) the frame's primitives handed over: swapped with `out`'s (empty, its
     // capacity reused), the replica's list left empty for reset_frame
     void take_primitives(std::vector<Primitive>& out) { prims_.swap(out); }
-    // (host, the widened view's 4:3 picture for a read back: src/host/gs_display.cpp) the primitives from index `from` on moved
-    // into `out`, the list cut there
-    void take_primitives_from(size_t from, std::vector<Primitive>& out) {
-        out.clear();
-        if (from >= prims_.size()) return;
-        out.assign(std::make_move_iterator(prims_.begin() + static_cast<std::ptrdiff_t>(from)), std::make_move_iterator(prims_.end()));
-        prims_.resize(from);
-    }
-    // (host, the same) the local memory put back as `mem` holds it (VRAM bytes), each 64 KB that differs noted as a change (the
-    // textures' snapshots read from it made again)
-    void restore_vram(const std::vector<uint8_t>& mem);
-    // (host, the same) the frame in progress put aside (its primitives and the per-frame state reset_frame clears), the frame
-    // started anew; put back by frame_restore. While `replay` is set FINISH does not reach the EE (a stream run again)
-    struct FrameSave {
-        std::vector<Primitive> prims;
-        uint32_t tag_left = 0;
-        size_t fx_mark = SIZE_MAX, moby_mark = SIZE_MAX;
-        bool fx_external = false, hud_marked = false;
-        long scr_prim = -1;
-        std::shared_ptr<const TexImage> scr_snap;
-        bool xfer = false;
-        uint32_t xx = 0, xy = 0;
-    };
-    FrameSave frame_save() {
-        FrameSave f;
-        f.prims.swap(prims_);
-        f.tag_left = tag_left_, f.fx_mark = fx_mark_, f.moby_mark = moby_mark_, f.fx_external = fx_external_, f.hud_marked = hud_marked_;
-        f.scr_prim = scr_prim_, f.scr_snap = scr_snap_;
-        f.xfer = xfer_, f.xx = xx_, f.xy = xy_;
-        xfer_ = false;
-        reset_frame();
-        return f;
-    }
-    void frame_restore(FrameSave& f) {
-        prims_.swap(f.prims);
-        tag_left_ = f.tag_left, fx_mark_ = f.fx_mark, moby_mark_ = f.moby_mark, fx_external_ = f.fx_external, hud_marked_ = f.hud_marked;
-        scr_prim_ = f.scr_prim, scr_snap_ = f.scr_snap;
-        xfer_ = f.xfer, xx_ = f.xx, xy_ = f.xy;
-    }
-    void set_replay(bool on) { replay_ = on; }
     // (host, the MRP) a batch (HostBatch, type 9) where the next kicked primitive would go, marked as a VU1 kick's of the
     // program started last (Primitive::vu, vu_start; moby / sub / fx as a kicked primitive's)
     void add_host_batch(std::shared_ptr<const HostBatch> b, bool twin = false);
@@ -406,7 +366,6 @@ private:
     uint32_t vif1_from_ = 0;             // where in them the next code is
 
     std::vector<uint8_t> vram_;
-    bool replay_ = false;  // (set_replay)
     uint64_t regs_[0x80] = {};
     Vertex cur_;          // RGBAQ / ST / UV / FOG accumulated
     std::vector<Vertex> queue_;

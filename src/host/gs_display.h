@@ -61,12 +61,6 @@ void gs_display_wait(DisplayFrame& f);
 void gs_display_draw(DisplayFrame& f, int win_w, int win_h);
 void gs_display_release(DisplayFrame& f);
 
-// (M11, the widened view, src/render/view_widen.cpp) the frame packet's widened parts sent to the sink are not logged (on / off
-// around them), and the game's own part at `tadr` (CHCR `chcr`) logged in their place, walked as the DMAC would, nothing sent: the
-// shown frame's log, run again at 4:3 for the game's read backs (gs_display.cpp pictures_4x3). Off while the view is not widened.
-void gs_display_log_skip(bool on);
-void gs_display_log_walk(uint32_t tadr, uint32_t chcr);
-
 // (the debug menu's Rendering tab, src/_devtools) The pipelined frame's primitives left out of its drawing by kind, a debug view:
 // the VU1 programs' own kicks (the projected 3D no MRP drawer makes), the MRP's batches, the rest (the EE's GS packets: the 2D,
 // the HUD, the text, the sky). Set on the GL's thread. (The frames in a row, gs_display_frame, draw everything.)

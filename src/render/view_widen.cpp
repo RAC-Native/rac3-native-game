@@ -8,7 +8,6 @@
 #include <game/ovl/moby_draw.h>
 #include <game/render/render_frame_window.h>
 #include <host/ee_run_state.h>
-#include <host/gs_display.h>
 #include <mrp/frame_hooks.h>
 #include <runtime/kernel/ee_hw.h>
 #include <runtime/kernel/ee_hw_observe.h>
@@ -563,12 +562,7 @@ void on_kick(int ch, uint32_t tadr) {
             if (k == 0) g_pics.erase(g_pics.begin(), g_pics.begin() + static_cast<std::ptrdiff_t>(i));  // (the earlier ones' packets are done)
             Picture& p = *g_pics[k == 0 ? 0 : i];
             if (p.plain) return;  // (a packet drawn in the game's view: as it is)
-            if ((p.sent >> k & 1u) == 0 && !(ee_journal_active() && g_run == 0)) {
-                host::gs_display_log_skip(true);
-                part_send(p, k, hw_dma_chcr(1));
-                host::gs_display_log_skip(false);
-                host::gs_display_log_walk(t, hw_dma_chcr(1) & ~0x30u);  // (M11: the game's own part logged for a read back at 4:3)
-            }
+            if ((p.sent >> k & 1u) == 0 && !(ee_journal_active() && g_run == 0)) part_send(p, k, hw_dma_chcr(1));
             hw_dma_silence(1u << 1);
             return;
         }

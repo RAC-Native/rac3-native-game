@@ -310,47 +310,6 @@ void rt_read(std::map<uint32_t, RtPicture>& out) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(fb));
 }
 
-namespace {
-struct PicSub {
-    std::vector<uint8_t> read, shown;
-    int w = 0, h = 0;
-};
-std::map<uint32_t, PicSub> g_pic_sub;
-}  // namespace
-void rt_picture_substitute(uint32_t page, std::vector<uint8_t> read, std::vector<uint8_t> shown, int w, int h) {
-    PicSub& p = g_pic_sub[page];
-    p.read = std::move(read);
-    p.shown = std::move(shown);
-    p.w = w;
-    p.h = h;
-}
-namespace {
-// orig: (none) the picture to put into the target at `page` for a type-7 primitive's `img`: `shown` where img's RGB is the read
-// picture's over the rows they share (nullptr: img itself)
-const std::vector<uint32_t>* picture_substituted(uint32_t page, const TexImage& img, std::vector<uint32_t>& tmp) {
-    const auto it = g_pic_sub.find(page);
-    if (it == g_pic_sub.end() || img.w != it->second.w) return nullptr;
-    const PicSub& p = it->second;
-    const int rows = std::min(img.h, p.h);
-    if (rows <= 0) return nullptr;
-    for (int y = 0; y < rows; ++y)
-        for (int x = 0; x < img.w; ++x) {
-            const uint32_t t = img.px[static_cast<size_t>(y) * static_cast<size_t>(img.w) + static_cast<size_t>(x)];
-            const uint8_t* r = &p.read[(static_cast<size_t>(y) * static_cast<size_t>(p.w) + static_cast<size_t>(x)) * 4];
-            if ((t & 0xffu) != r[0] || ((t >> 8) & 0xffu) != r[1] || ((t >> 16) & 0xffu) != r[2]) return nullptr;
-        }
-    tmp = img.px;
-    for (int y = 0; y < rows; ++y)
-        for (int x = 0; x < img.w; ++x) {
-            uint32_t v = 0;
-            std::memcpy(&v, &p.shown[(static_cast<size_t>(y) * static_cast<size_t>(p.w) + static_cast<size_t>(x)) * 4], 4);
-            uint32_t& t = tmp[static_cast<size_t>(y) * static_cast<size_t>(img.w) + static_cast<size_t>(x)];
-            t = (v & 0x00ffffffu) | (t & 0xff000000u);
-        }
-    return &tmp;
-}
-}  // namespace
-
 bool rt_read_z(uint32_t zbp, int x, int y, int w, int h, std::vector<uint32_t>& z) {
     const RenderTarget* t = nullptr;
     for (const auto& [page, r] : g_rt)
@@ -1467,13 +1426,10 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             glBindTexture(GL_TEXTURE_2D, rt->second.tex);  // (the target's rows from its row 0, as the memory's)
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
             const RenderTarget& rr = rt->second;
-            std::vector<uint32_t> sub_tmp;  // (M11: the widened picture for the 4:3 one the game read, rt_picture_substitute)
-            const std::vector<uint32_t>* sub = picture_substituted(field(pr.st.frame, 0, 9), *pr.tex, sub_tmp);
-            const std::vector<uint32_t>& tpx = sub != nullptr ? *sub : pr.tex->px;
             if (rr.w == rr.lw && rr.h == rr.lh) {
                 glPixelStorei(GL_UNPACK_ROW_LENGTH, pr.tex->w);
                 glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, std::min(pr.tex->w, rt->second.w), std::min(pr.tex->h, rt->second.h), GL_RGBA,
-                                GL_UNSIGNED_BYTE, tpx.data());
+                                GL_UNSIGNED_BYTE, pr.tex->px.data());
                 glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
             } else {  // (a scaled target: the picture's GS pixels each over its pixels)
                 const int lw = std::min(pr.tex->w, rr.lw), lh = std::min(pr.tex->h, rr.lh);
@@ -1482,7 +1438,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 for (int y = 0; y < ph; ++y)
                     for (int x = 0; x < pw; ++x) {
                         const int sx2 = std::min(lw - 1, static_cast<int>(static_cast<float>(x) / rr.kx)), sy2 = std::min(lh - 1, static_cast<int>(static_cast<float>(y) / rr.ky));
-                        std::memcpy(&up[static_cast<size_t>(y) * static_cast<size_t>(pw) + static_cast<size_t>(x)], &tpx[static_cast<size_t>(sy2) * static_cast<size_t>(pr.tex->w) + static_cast<size_t>(sx2)], 4);
+                        std::memcpy(&up[static_cast<size_t>(y) * static_cast<size_t>(pw) + static_cast<size_t>(x)], &pr.tex->px[static_cast<size_t>(sy2) * static_cast<size_t>(pr.tex->w) + static_cast<size_t>(sx2)], 4);
                     }
                 glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, std::min(pw, rr.w), std::min(ph, rr.h), GL_RGBA, GL_UNSIGNED_BYTE, up.data());
             }

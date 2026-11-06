@@ -266,19 +266,6 @@ uint32_t Gs::read_pixel(uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint
     }
 }
 
-// orig: (none) see gs_emu.h
-void Gs::restore_vram(const std::vector<uint8_t>& mem) {
-    if (mem.size() != vram_.size()) return;
-    constexpr uint32_t kChunk = 65536;
-    for (uint32_t a = 0; a < VRAM; a += kChunk) {
-        if (std::memcmp(&vram_[a], &mem[a], kChunk) == 0) continue;
-        std::memcpy(&vram_[a], &mem[a], kChunk);
-        wr_open_ = false;
-        note_change(a, kChunk);
-        wr_open_ = false;
-    }
-}
-
 // A write that changed bytes [a, a + n) of the local memory: logged (a run of changes in a transfer is one entry).
 void Gs::note_change(uint32_t a, uint32_t n) {
     if (!wr_open_ || wr_log_.empty()) {
@@ -926,10 +913,10 @@ void Gs::write_reg(uint32_t reg, uint64_t v) {
         }
         else {
             xfer_ = false;
-            if (bits(v, 0, 2) == 1 && !replay_) ++store_seq_;  // local -> host (gs_store.h; not a stream run again: set_replay)
+            if (bits(v, 0, 2) == 1) ++store_seq_;  // local -> host (gs_store.h)
         }
         break;
-    case 0x61: if (!replay_) hw_gs_finish(); break;  // FINISH: the drawing before it is done at once here (CSR's FINISH, ee_hw.h)
+    case 0x61: hw_gs_finish(); break;  // FINISH: the drawing before it is done at once here (CSR's FINISH, ee_hw.h)
     default: break;
     }
 }
