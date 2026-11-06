@@ -21,6 +21,17 @@ The level table has 51 levels: 1..14, 16..24, 26..36 (the story's, one engine re
   NOBITS laid out elsewhere) is the first thing to read (the loader's path from the main menu's multiplayer entry; `0x1d545c`
   is the level number's writer list in level_load.md §6).
 
+  **First reading (M11, static, not checked by a run; `scratch/m11/mpgap.py`).** The region is **data, not code**: no `jal`
+  of level 40 lands in it. Level 40's code builds 2,173 loads, 456 stores and 758 addresses into it by `lui` pairs (279 / 181 / 157
+  distinct addresses; most at 0x240000..0x241b7f, then 0x1f0000.., 0x220000.., 0x230000..), where a story level reaches ~30
+  places outside its records. It overlaps the boot module's image (0x1d5680..0x3f2618, which a multiplayer level's records start
+  above, so the front end's lower part stays in memory): that part of the boot image is almost all zeros (2,791 non-zero words of
+  110,912), and the boot module and level 40 name only 16 addresses there in common, 14 of them at **0x220000..0x2201c0**
+  (written by the front end, read or written by the level: a candidate for the front end's hand-off of the game's set-up). So
+  the region reads as the multiplayer levels' own uninitialised data laid out below their records plus, perhaps, a block the
+  front end fills: the next step is a run that reaches a multiplayer level from the menu with a write watch on 0x220000..0x220200
+  and the entry's first reads (0x24145c, 0x2415c0, 0x2412a8: the entry reads them right after its first call, 0x4424f8).
+
 **They are one engine, relinked, as the story's levels are.** Level 40 against the others by their entries (`level_map.build`,
 level 40 as the source):
 
