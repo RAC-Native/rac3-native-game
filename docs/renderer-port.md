@@ -328,4 +328,5 @@ menu read back; the sink thread (skips and captures fixed before the frame's kic
   reference), `RAC3_CLOCK` (level 16 reads the clock: status.md M11).
 - The widened view's 4:3 read back: not exact, kept on `wip/m11-readback43` (settings.md "Another picture read back").
 - The multiplayer levels: the assessment, docs/reversing/multiplayer.md.
-- Open: rac1's renderer on level 8 leaves out some objects the batch MRP draws (rendering.md).
+- Level 8's objects behind the windows that rac1's renderer seemed to leave out: drawn and fogged, the GS's fog (rendering.md "The
+  objects behind level 8's windows"): not a bug.

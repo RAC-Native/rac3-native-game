@@ -657,8 +657,15 @@ pixels hazed, no stripes (scratch/m11/l8_before_after.png: before; rac1's after;
 5,400 frames: no crash, no unported call, no address the map lacks; EE memory with the hooks on and off the same at every frame (the
 batch MRP). Level 1's reference run: RAM the same as M10's at every frame, its frame 4000 the same picture (it has no such draw).
 
-Open: rac1's renderer on level 8 leaves out some of the scene the batch MRP draws (the orange creatures behind the windows, the
-machine in the right window); with the level map off it falls back and draws them.
+**The objects behind level 8's windows (not a bug, 2026-11-06).** rac1's renderer seemed to leave out some of the scene the batch MRP
+draws (the orange creatures behind the windows, the machine in the right window; with the level map off the replica draws the frame
+and they showed). They are drawn, and fogged: rac1's renderer draws the GS's fog as the packets enable it (`RAC3_MRPW_FOG=1`, as
+rac1), and Aquatos's underwater fog takes those far objects to its blue; the batch MRP draws no fog by default (the replica's
+`RAC3_GS_FOG` is off, as it always was). Frame 4300 of level 8 (warp at 3100, scratch/m11/l8_fog.png: rac1's; rac1's with
+`RAC3_MRPW_FOG=0`; the batch MRP with `RAC3_GS_FOG=1`; the batch MRP), pixels differing of 691,200: rac1's against the batch MRP
+583,361 (174,443 by more than 8); rac1's against the batch MRP with the replica's fog 31,827 (17,649); rac1's without fog against
+the batch MRP 34,268 (22,286): the two renderers agree once both fog or neither does, and with the fog both hide the objects alike.
+The fog is the GS's (FGE, FOGCOL, the vertices' F bytes the VU programs compute); a picture of the PS2 itself was not compared.
 
 ## Switches
 
