@@ -32,6 +32,14 @@ struct Graphics {
     int fov = 100;           // percent of the original's (75..150)
     int lod = 0;             // 0 Original, 25 Low, 50 Medium, 75 High, 100 Maximum
     bool texture_full = false;  // Texture Detail: Full (the GPU's mip choice) or Original (PS2: the GS's), the default
+    // (M12) rac1's modern lighting (src/render/mrp_lighting.h, docs/lighting.md): all of it off with Lighting Original (the default)
+    int lighting = 0;           // 0 Original, 1 Low, 2 Medium, 3 High: the sun's cascaded shadows at 1024 / 2048 / 4096
+    int shadow_strength = 70;   // percent of the key light a shadow hides (50..100, steps of 10)
+    int shadow_distance = 3;    // how far the mobys cast into the sun's shadows: 0 Low (40), 1 Medium (80), 2 High (140), 3 Maximum
+    bool dynamic_shadows = false;  // the point lights' cube shadows
+    int secondary_lights = 0;   // 0 Off, 1 Game's (the game's dynamic point lights per pixel), 2 All (also the level's own point lights)
+    int ao = 0;                 // Ambient Occlusion: 0 Off, 1 SSAO, 2 SSAO 1/2
+    int sun_rays = 0;           // 0 Off, 1 Low, 2 Medium, 3 High
     bool operator==(const Graphics&) const = default;
 };
 
@@ -40,6 +48,7 @@ inline constexpr int kScales[] = {0, 50, 75, 100, 125, 150, 175, 200};
 inline constexpr int kFovs[] = {75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 130, 140, 150};
 inline constexpr int kLods[] = {0, 25, 50, 75, 100};
 inline constexpr int kCaps[] = {30, 60, 120, 144, 240, 0};
+inline constexpr int kShadowStrengths[] = {50, 60, 70, 80, 90, 100};
 struct Size {
     int w, h;
 };

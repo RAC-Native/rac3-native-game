@@ -10,6 +10,7 @@
 #include <mrp/frame_hooks.h>
 #include <mrp/mrp_batch.h>
 #include <mrp/world_assets.h>
+#include <render/mrp_lighting.h>
 #include <render/mrp_moby_renderer.h>
 #include <render/mrp_tfrag_gpu.h>
 #include <render/mrp_world_scene.h>
@@ -261,6 +262,9 @@ void emit(uint X, uint Y, uint z, uint fog, uint c, float s, float t, float q) {
         float w = (gW > 1e-30 && gW < 1e30) ? exp2(round(log2(gW))) : 1.0;
         p = vec4(p.x * uNdc.x * w, p.y * uNdc.y * w, p.z * w, w);
     }
+#ifdef MRP_LIT
+    sh_vertex(aPos, z, p);  // (M12, the lit programs: mrp_lighting.h)
+#endif
     gl_Position = p;
 }
 )";
@@ -268,6 +272,8 @@ void emit(uint X, uint Y, uint z, uint fog, uint c, float s, float t, float q) {
 const char* kVsStream = R"(
 void main() {
     int b = gl_VertexID * 8;
+#ifdef MRP_LIT
+#endif
     emit(sv[b], sv[b + 1], sv[b + 2], sv[b + 3], sv[b + 7], uintBitsToFloat(sv[b + 4]), uintBitsToFloat(sv[b + 5]), uintBitsToFloat(sv[b + 6]));
 }
 )";
@@ -428,7 +434,13 @@ uniform int uMipFull;  // (M7, Options > Graphics > Texture Detail: Full) the GP
 layout(location = 0, index = 0) out vec4 FragColor;
 layout(location = 0, index = 1) out vec4 FragFactor;
 void main() {
+#ifdef MRP_LIT
+    sh_prepare();  // (M12, the lit programs: mrp_lighting.h; in uniform control flow, the derivatives)
+#endif
     vec4 c = vColor;
+#ifdef MRP_LIT
+    if (uShPass == 0) c.rgb = sh_apply(c.rgb);
+#endif
     vec4 o = c;
     if (uTme != 0) {
         vec2 st = vTex.xy / vTex.z;
@@ -452,6 +464,9 @@ void main() {
         else { o.rgb = t.rgb * c.rgb * (255.0 / 128.0) + c.a; o.a = uTcc != 0 ? t.a : c.a; }
     }
     o = clamp(o, 0.0, 1.0);
+#ifdef MRP_LIT
+    if (sh_dbg.x >= 0.0) o = sh_dbg;
+#endif
     if (uFge != 0) {
         float f = vFog / 255.0;
         o.rgb = o.rgb * f + uFogCol * (1.0 - f);
@@ -470,6 +485,14 @@ void main() {
         if (!pass && uPass == 1 && uAfail != 2) discard;
     }
     if (uCheck != 0 && pass) discard;
+#ifdef MRP_LIT
+    if (uShPass != 0) {  // (a caster: its alpha test's cut-outs, depth only)
+        if (!pass) discard;
+        FragColor = vec4(0.0);
+        FragFactor = vec4(0.0);
+        return;
+    }
+#endif
     FragColor = uRt != 0 ? o : vec4(o.rgb, min(o.a * (255.0 / 128.0), 1.0));
     FragFactor = vec4(min(o.a * (255.0 / 128.0), 1.0));
 }
@@ -487,8 +510,12 @@ PfnMultiDrawArraysIndirect p_mdai = nullptr;
 PfnMultiDrawElementsIndirect p_mdei = nullptr;
 // (host, RAC3_PERF_OPAQUE) each program twice: [kProgs + i] the same with the early fragment tests (the runs no pixel of which the
 // shader's alpha test discards: mrp_world_draw_mark)
-GLuint g_prog[2 * kProgs] = {};
-Locs g_loc[2 * kProgs];
+// (M12) and [2 kProgs + i] the lit variants of the same (mrp_lighting.h: MRP_LIT defined, the lighting's GLSL spliced in)
+constexpr int kAllProgs = 4 * kProgs;
+GLuint g_prog[kAllProgs] = {};
+Locs g_loc[kAllProgs];
+LitLocs g_lit_loc[kAllProgs];
+bool g_lit_now = false;  // (M12) the mark being drawn is lit (the world and the mobys of a lit frame): the lit variants bound
 GLuint g_samplers[16] = {};
 GLuint g_vao = 0, g_tfrag_vao = 0;
 GLuint g_rec_buf = 0, g_sv_buf = 0, g_desc_buf = 0, g_cmda_buf = 0, g_cmde_buf = 0;
@@ -521,12 +548,22 @@ bool init_gl() {
     std::string fs_early_src(kFs);  // (RAC3_PERF_OPAQUE: the same shader, its depth test and write before it)
     fs_early_src.insert(fs_early_src.find('\n') + 1, "layout(early_fragment_tests) in;\n");
     const GLuint fs_early = compile(GL_FRAGMENT_SHADER, fs_early_src);
-    for (int i = 0; i < 2 * kProgs; ++i) {
-        const std::string vs = std::string(kVsHead) + mrp::kVuGlsl + kVsEmit + mains[i % kProgs];
+    // (M12) the lit variants: MRP_LIT defined after the version line, the lighting's fragment part before main
+    auto lit_fs = [](std::string src) {
+        src.insert(src.find('\n') + 1, "#define MRP_LIT 1\n");
+        src.insert(src.find("void main() {"), kLitFs);
+        return src;
+    };
+    const GLuint fs_lit = compile(GL_FRAGMENT_SHADER, lit_fs(kFs));
+    const GLuint fs_lit_early = compile(GL_FRAGMENT_SHADER, lit_fs(fs_early_src));
+    for (int i = 0; i < kAllProgs; ++i) {
+        const bool lit = i >= 2 * kProgs, early = (i / kProgs) % 2 == 1;
+        std::string vs = std::string(kVsHead) + (lit ? kLitVs : "") + mrp::kVuGlsl + kVsEmit + mains[i % kProgs];
+        if (lit) vs.insert(vs.find('\n') + 1, "#define MRP_LIT 1\n#define MRP_KIND " + std::to_string(i % kProgs) + "\n");
         const GLuint v = compile(GL_VERTEX_SHADER, vs);
         const GLuint p = glCreateProgram();
         glAttachShader(p, v);
-        glAttachShader(p, i < kProgs ? fs : fs_early);
+        glAttachShader(p, lit ? (early ? fs_lit_early : fs_lit) : (early ? fs_early : fs));
         glLinkProgram(p);
         GLint ok = 0;
         glGetProgramiv(p, GL_LINK_STATUS, &ok);
@@ -547,6 +584,7 @@ bool init_gl() {
         glUniform1i(L.check, 0);
         glUniform1i(u("uArr"), 0);
         mrp::set_byte_table(L.byte);  // (in the drawing's rounding: the replica's mk's)
+        if (lit) g_lit_loc[i] = lighting_locs(p);
     }
     glUseProgram(0);
     for (uint32_t s = 0; s < 16; ++s) {
@@ -952,24 +990,14 @@ bool writes_same(const SceneFrame& S, uint32_t a, uint32_t b, uint32_t n) {
 
 // orig: (none) a batch: the runs of one GS state, drawn as the replica draws a run of its triangles (gs_draw.cpp issue: the AFAIL
 // split's Z pass for all of them, then the colour)
-void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uint32_t>& runs, const std::vector<uint8_t>& early, const SceneFrame& S) {
-    if (runs.empty()) return;
-    gs::HostState hs;
-    if (!gs::host_bind(c, k.st, hs)) return;
-    {  // (testing, RAC3_MRPW_TARGETDBG: where the marks draw, once a few frames)
-        static const bool dbg = std::getenv("RAC3_MRPW_TARGETDBG") != nullptr;
-        static int n = 0;
-        if (dbg && (n++ % 5000) == 0)
-            std::fprintf(stderr, "[mrpw] mark drawn into %s %gx%g, sx %g, viewport %d,%d %dx%d\n", hs.to_rt ? "a render target" : "the screen", hs.fbw, hs.fbh, hs.sx, c.v.x,
-                         c.v.y, c.v.w, c.v.h);
-    }
-    ++g_st.batches;
+// orig: (none) a run's texture bound on unit 0 (the level's: its array, layer, the sampler of MMAG / MMIN / the wrap, the levels the GS
+// may pick; a moby's the assets do not name: the GS replica's picture; none known: white)
+void bind_run_texture(const RunKey& k, bool tme, int& white, float& layer, int& mip_n, int kind0) {
     const gs::DrawState& st = k.st;
+    white = 0;
+    layer = 0;
+    mip_n = 0;
     // the texture: the level's (its array, layer, the sampler of MMAG / MMIN / the wrap), the levels the GS may pick
-    const bool tme = fld(st.prim, 4, 1) != 0;
-    int white = 0;
-    float layer = 0;
-    int mip_n = 0;
     if (tme) {
         const TexRef* r = nullptr;
         if (k.tex >= 0 && k.table < g_level.ref.size() && static_cast<size_t>(k.tex) < g_level.ref[k.table].size() && g_level.ref[k.table][static_cast<size_t>(k.tex)].bucket >= 0)
@@ -990,7 +1018,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             ++g_st.tex_missing;
             static int shown = std::getenv("RAC3_MRPW_DEBUG") != nullptr ? 0 : 100;
             if (shown++ < 20)
-                std::fprintf(stderr, "[mrpw dbg] texture not known: run kind %d table %d tex %d, TEX0 %016llx\n", static_cast<int>(S.runs[runs[0]].kind), k.table, k.tex,
+                std::fprintf(stderr, "[mrpw dbg] texture not known: run kind %d table %d tex %d, TEX0 %016llx\n", kind0, k.table, k.tex,
                              static_cast<unsigned long long>(st.tex0));
         } else {
             glActiveTexture(GL_TEXTURE0);
@@ -1003,11 +1031,31 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             mip_n = mipmapped ? static_cast<int>(std::min(mxl, r->mips - 1)) : 0;
         }
     }
+}
+
+void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uint32_t>& runs, const std::vector<uint8_t>& early, const SceneFrame& S) {
+    if (runs.empty()) return;
+    gs::HostState hs;
+    if (!gs::host_bind(c, k.st, hs)) return;
+    {  // (testing, RAC3_MRPW_TARGETDBG: where the marks draw, once a few frames)
+        static const bool dbg = std::getenv("RAC3_MRPW_TARGETDBG") != nullptr;
+        static int n = 0;
+        if (dbg && (n++ % 5000) == 0)
+            std::fprintf(stderr, "[mrpw] mark drawn into %s %gx%g, sx %g, viewport %d,%d %dx%d\n", hs.to_rt ? "a render target" : "the screen", hs.fbw, hs.fbh, hs.sx, c.v.x,
+                         c.v.y, c.v.w, c.v.h);
+    }
+    ++g_st.batches;
+    const gs::DrawState& st = k.st;
+    const bool tme = fld(st.prim, 4, 1) != 0;
+    int white = 0;
+    float layer = 0;
+    int mip_n = 0;
+    bind_run_texture(k, tme, white, layer, mip_n, static_cast<int>(S.runs[runs[0]].kind));
     const float offx = static_cast<float>(fld(st.xyoffset, 0, 16)), offy = static_cast<float>(fld(st.xyoffset, 32, 16));
     const bool fog_on = g_mrp_world_fog == 2 ? hs.fog : g_mrp_world_fog != 0;
     const int fge = fog_on && fld(st.prim, 5, 1) != 0 ? 1 : 0;
     const uint32_t fogcol = fge != 0 ? static_cast<uint32_t>(st.fogcol & 0xffffff) : 0;
-    bool set[2 * kProgs] = {};
+    bool set[kAllProgs] = {};
     auto use = [&](int pi, int pass) {
         glUseProgram(g_prog[pi]);
         const Locs& L = g_loc[pi];
@@ -1062,7 +1110,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             const GLsizei n = static_cast<GLsizei>(last - first + 1);
             if (!check) g_st.segs += static_cast<uint64_t>(j - i);
             const int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
-                           (e != 0 && !check ? kProgs : 0);
+                           (e != 0 && !check ? kProgs : 0) + (g_lit_now ? 2 * kProgs : 0);
             const Locs* L = use(pi, pass);
             if (check) glUniform1i(L->check, 1), ++g_st.opq_chk_runs;
             if (kind == RunKind::Tfrag) {
@@ -1121,6 +1169,199 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     }
 }
 
+// ---- (M12) the modern lighting's shadow pass (mrp_lighting.h) ------------------------------------------------------------------
+
+uint64_t g_lit_serial = 0;  // the frame whose lighting was set up last
+struct CasterStats {
+    uint64_t frames = 0, batches = 0, skipped = 0, draws = 0;
+} g_cst;
+
+// orig: (none) one batch of a caster pass: the runs (one GS state) drawn into the bound shadow target through the lit programs (uShPass
+// 1 / 2), depth only, their alpha test's cut-outs discarded; a state that writes no Z (glass, the effects' glows) or tests none casts
+// nothing
+void caster_batch(const RunKey& k, const std::vector<uint32_t>& runs, const SceneFrame& S, const gs::HostState& hs, const RenderView& v, const float* vp,
+                  const float* cube) {
+    if (runs.empty()) return;
+    const gs::DrawState& st = k.st;
+    if (fld(st.zbuf, 32, 1) != 0 || fld(st.test, 16, 1) == 0 || fld(st.test, 17, 2) == 0) {
+        ++g_cst.skipped;
+        return;
+    }
+    ++g_cst.batches;
+    const bool ate = fld(st.test, 0, 1) != 0;
+    bool tme = ate && fld(st.prim, 4, 1) != 0;
+    int white = 0, mip_n = 0;
+    float layer = 0;
+    if (tme) bind_run_texture(k, tme, white, layer, mip_n, static_cast<int>(S.runs[runs[0]].kind));
+    const bool alpha = ate && !(tme && white != 0);  // (a texture not known: the caster solid)
+    size_t i = 0;
+    while (i < runs.size()) {
+        const RunKind kind = S.runs[runs[i]].kind;
+        size_t j = i + 1;
+        while (j < runs.size() && S.runs[runs[j]].kind == kind) ++j;
+        const int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
+                       2 * kProgs;
+        glUseProgram(g_prog[pi]);
+        const Locs& L = g_loc[pi];
+        lighting_bind_caster(g_lit_loc[pi], v, vp, cube);
+        glUniform2f(L.off, static_cast<float>(fld(st.xyoffset, 0, 16)), static_cast<float>(fld(st.xyoffset, 32, 16)));
+        glUniform1i(L.depth_mode, 0);
+        glUniform2f(L.fb, hs.fbw, hs.fbh);
+        glUniform1i(L.rt, hs.rt);
+        glUniform1f(L.scale_x, hs.sx);
+        glUniform1i(L.flat, fld(st.prim, 3, 1) == 0 ? 1 : 0);
+        glUniform1i(L.proj, 0);
+        glUniform2f(L.ndc, g_ndc[0], g_ndc[1]);
+        glUniform1f(L.layer, layer);
+        glUniform1i(L.white, white);
+        glUniform1i(L.fge, 0);
+        glUniform1i(L.tme, tme && white == 0 ? 1 : 0);
+        glUniform1i(L.tfx, static_cast<int>(fld(st.tex0, 35, 2)));
+        glUniform1i(L.tcc, static_cast<int>(fld(st.tex0, 34, 1)));
+        glUniform1i(L.ate, alpha ? 1 : 0);
+        glUniform1i(L.atst, static_cast<int>(fld(st.test, 1, 3)));
+        glUniform1i(L.aref, static_cast<int>(fld(st.test, 4, 8)));
+        glUniform1i(L.afail, static_cast<int>(fld(st.test, 12, 2)));
+        glUniform1i(L.mip_n, mip_n);
+        glUniform1i(L.mip_full, 0);
+        glUniform1i(L.mip_lcm, static_cast<int>(fld(st.tex1, 0, 1)));
+        glUniform1i(L.mip_mxl, static_cast<int>(std::min(fld(st.tex1, 2, 3), 3u)));
+        glUniform1f(L.mip_k, static_cast<float>(static_cast<int32_t>(fld(st.tex1, 32, 12) << 20) >> 20) / 16.0f);
+        glUniform1f(L.mip_l, static_cast<float>(1u << fld(st.tex1, 19, 2)));
+        glUniform1i(L.pass, 0);
+        const uint32_t first = runs[i], last = runs[j - 1];
+        const GLsizei n = static_cast<GLsizei>(last - first + 1);
+        if (kind == RunKind::Tfrag) {
+            glBindVertexArray(g_tfrag_vao);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmde_buf);
+            p_mdei(GL_TRIANGLES, GL_UNSIGNED_INT, reinterpret_cast<const void*>(static_cast<uintptr_t>(first) * 20), n, 20);
+        } else {
+            glBindVertexArray(g_vao);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmda_buf);
+            p_mdai(GL_TRIANGLES, reinterpret_cast<const void*>(static_cast<uintptr_t>(first) * 16), n, 16);
+        }
+        ++g_cst.draws;
+        i = j;
+    }
+}
+
+// orig: (none) the frame's world and moby draws (the passes 0..3 of its scene; the effects' not) into the bound shadow target: the
+// GS states as the ranges' writes make them (from the first place's registers), batched as the drawing does (runs of one state)
+void draw_casters(const SceneFrame& S, const uint64_t* regs0, const gs::HostState& hs, const RenderView& v, const float* vp, const float* cube) {
+    uint64_t regs[0x80];
+    std::memcpy(regs, regs0, sizeof regs);
+    int32_t tex[2] = {-1, -1};
+    uint8_t table[2] = {0, 0};
+    std::vector<uint32_t> batch;
+    RunKey cur;
+    bool have = false;
+    for (const ScenePass& sp : S.passes) {
+        if (sp.pass > kPassMobyRange) continue;
+        uint32_t w = sp.wfirst;
+        for (uint32_t ri = sp.run_first; ri < sp.run_first + sp.run_count; ++ri) {
+            const SceneRun& r = S.runs[ri];
+            for (; w < r.wend && w < S.writes.size(); ++w) {
+                const SceneWrite& sw = S.writes[w];
+                regs[sw.reg & 0x7f] = sw.v;
+                if (sw.reg == 0x06 || sw.reg == 0x07) {
+                    tex[sw.reg - 0x06] = sw.tex;
+                    table[sw.reg - 0x06] = sw.table;
+                }
+            }
+            if ((r.kind == RunKind::Stream && r.b == 0) || (r.kind == RunKind::Tfrag && r.c == 0)) continue;
+            if (r.kind == RunKind::Shrub && S.recs[S.gdraws[r.a].rec + 41] != 0) continue;
+            RunKey made;
+            made.st = state_of(regs);
+            const int ctx = static_cast<int>(fld(made.st.prim, 9, 1));
+            made.tex = tex[ctx];
+            made.table = table[ctx];
+            if (!(have && made == cur)) {
+                caster_batch(cur, batch, S, hs, v, vp, cube);
+                batch.clear();
+                cur = made;
+                have = true;
+            }
+            batch.push_back(ri);
+        }
+    }
+    caster_batch(cur, batch, S, hs, v, vp, cube);
+}
+
+// orig: (none) the frame's lighting, at its first world place (nothing drawn yet): the sun and the cascades (mrp_lighting.h), the
+// shadow maps drawn from the frame's scene, the lit programs' uniforms set for the receivers
+void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* regs0) {
+    const SceneFrame& S = wf.scene;
+    const RenderView& v = wf.cap->view;
+    if (g_mrp_world_projection != 0 || !lighting_frame_begin(v)) {
+        lighting_frame_off();
+        return;
+    }
+    ++g_cst.frames;
+    for (const SceneRun& r : S.runs)  // (the projection's depth: the first moby record's, mrp_lighting.h lighting_set_depth)
+        if (r.kind == RunKind::Moby) {
+            float f[24];
+            std::memcpy(f, &S.recs[S.gdraws[r.a].rec], sizeof f);
+            lighting_set_depth(f);
+            break;
+        }
+    if (std::getenv("RAC3_LIT_PROBE") != nullptr && (g_cst.frames == 600)) {  // (testing: the streams' Z and Q, a moby's record)
+        const RenderView& vv = v;
+        std::printf("[litprobe] cam %.2f %.2f %.2f tan %.4f %.4f off %.1f %.1f\n", vv.cam[0], vv.cam[1], vv.cam[2], vv.tx, vv.ty, vv.offx, vv.offy);
+        for (size_t i = 0; i < S.sverts.size() && i < 4000; i += 97)
+            std::printf("[litprobe] sv %zu x %u y %u z %u q %g s %g t %g\n", i, S.sverts[i].x, S.sverts[i].y, S.sverts[i].z, S.sverts[i].q, S.sverts[i].s, S.sverts[i].t);
+        int shown = 0;
+        for (const SceneRun& r : S.runs) {
+            if (r.kind != RunKind::Moby || shown >= 12 || r.b != 0) continue;
+            const GpuDraw& gd = S.gdraws[r.a];
+            float f[24];
+            std::memcpy(f, &S.recs[gd.rec], sizeof f);
+            std::printf("[litprobe] %s rec: r0 %g %g %g %g r1 %g %g %g %g r2 %g %g %g %g t %g %g %g %g | %g %g %g %g %g %g %g %g\n", r.kind == RunKind::Moby ? "moby" : "tie",
+                        f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11], f[12], f[13], f[14], f[15], f[16], f[17], f[18], f[19], f[20], f[21], f[22],
+                        f[23]);
+            ++shown;
+        }
+    }
+    // the frame's 3D target's size (the casters' vertices are its pixels): host_bind of the first world state
+    gs::HostState hs;
+    bool hs_ok = false;
+    {
+        uint64_t regs[0x80];
+        std::memcpy(regs, regs0, sizeof regs);
+        for (const ScenePass& sp : S.passes) {
+            if (sp.pass > kPassMobyRange || sp.run_count == 0) continue;
+            const SceneRun& r = S.runs[sp.run_first];
+            for (uint32_t w = sp.wfirst; w < r.wend && w < S.writes.size(); ++w) regs[S.writes[w].reg & 0x7f] = S.writes[w].v;
+            hs_ok = gs::host_bind(c, state_of(regs), hs);
+            break;
+        }
+    }
+    if (hs_ok) {
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, tpl_words().buffer());
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, g_rec_buf);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, g_sv_buf);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, tfrag_gpu_vbo());
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, g_desc_buf);
+        glBindVertexArray(g_tfrag_vao);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tfrag_gpu_ibo());
+        float vp[16], sph[4];
+        for (int k = 0; k < lighting_cascades(); ++k) {
+            lighting_cascade_begin(k, vp);
+            draw_casters(S, regs0, hs, v, vp, nullptr);
+        }
+        for (int i = 0; i < lighting_point_cubes(); ++i)
+            for (int f = 0; f < 6; ++f) {
+                lighting_cube_begin(i, f, vp, sph);
+                draw_casters(S, regs0, hs, v, vp, sph);
+            }
+    }
+    lighting_casters_end();
+    for (int i = 2 * kProgs; i < kAllProgs; ++i) {
+        glUseProgram(g_prog[i]);
+        lighting_bind_receiver(g_lit_loc[i], v);
+    }
+    glUseProgram(0);
+}
+
 }  // namespace
 
 void mrp_world_set_frame(std::shared_ptr<WorldFrame> wf) {
@@ -1155,6 +1396,11 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         return;
     }
     const auto t0 = std::chrono::steady_clock::now();
+    if (S.serial != g_lit_serial) {  // (M12) the frame's first place: its lighting (nothing drawn yet)
+        g_lit_serial = S.serial;
+        lit_frame(c, wf, wm->regs);
+    }
+    g_lit_now = lighting_active() && sp->pass <= kPassMobyRange;
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, tpl_words().buffer());
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, g_rec_buf);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, g_sv_buf);
@@ -1262,6 +1508,7 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         early.push_back(as <= 1 ? 1 : 0);
     }
     draw_batch(c, cur, batch, early, S);
+    g_lit_now = false;
     glBindVertexArray(0);
     glUseProgram(0);
     for (GLuint i = 0; i < 5; ++i) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, 0);
@@ -1442,6 +1689,11 @@ bool mrp_world_install() {
 
 void mrp_world_report() {
     scene_report();
+    lighting_report();
+    if (g_cst.frames != 0)
+        std::fprintf(stderr, "[lighting] shadow pass: %llu frames, %llu caster batches drawn (%llu draw calls), %llu not casting (no Z written / tested)\n",
+                     static_cast<unsigned long long>(g_cst.frames), static_cast<unsigned long long>(g_cst.batches), static_cast<unsigned long long>(g_cst.draws),
+                     static_cast<unsigned long long>(g_cst.skipped));
     if (g_tc.prims != 0) {
         std::fprintf(stderr, "[mrpw texcheck] %llu world triangles textured: %llu (draw, TEX0, picture), the level texture the scene names: %llu the same, %llu "
                              "not (%llu of them another level texture's picture; tfrag A %llu, tie A %llu, tie B %llu, shrub A %llu), %llu with no level texture named\n",

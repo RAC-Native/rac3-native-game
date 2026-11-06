@@ -1,0 +1,99 @@
+// The modern lighting (rac1-native-game's src/game/render/mrp_lighting.{h,cpp} and its shader snippets, ported and adapted to
+// RAC3; docs/lighting.md): the sun's cascaded shadow maps cast by the world (tfrag, tie, shrub, with their alpha cut-outs) and the
+// mobys onto the world and the mobys, the world relit by the sun (the key light's baked term taken off where the sun is hidden), the
+// game's point lights per pixel, the ambient occlusion and the sun's rays. Host code (`// orig: (none)`): none of it is the game's,
+// and none of it changes the game's state: it reads the game's lights (render_view.h LightSnap, taken on the game's thread at the
+// draw frame's end) and the frame this renderer draws, and writes nothing to EE memory.
+//
+// Off by default (Options > Graphics > Lighting: Original): then nothing here runs and the world renderer binds its original
+// programs unchanged (the lit programs are separate variants: the original ones' source after the preprocessor is the same text).
+//
+// How it plugs into RAC3's renderer (src/render/mrp_world_renderer.cpp; rac1's ADR 0010 "lighting / shadow modules"):
+//  - each vertex shader (tfrag, tie, shrub, mobys, the clipping programs' GS streams) ends with emit(): in the lit variant the vertex's
+//    world point is taken back from the VU's screen point and its view depth (the VU's homogeneous w; a stream's from its Q, 1 / w) through
+//    the frame's view (render_view.h: the camera's rotation and position, the tangents) - rac1's sh_clip, the world point from the
+//    view's clip coordinates; in the shadow pass (uShPass 1) the same vertex into the cascade's light clip space;
+//  - the fragment shader takes the sun's term off the vertex colour where the shadow maps hide the sun (rac1's sh_apply, SH_POINTS),
+//    before the GS's texture function, and adds the point lights (sh_points);
+//  - the shadow pass runs at the frame's first world place (mrp_world_draw_mark), before anything is drawn: every world and moby
+//    draw of the frame's scene, depth only, into each cascade.
+//
+// What RAC3 lacks against rac1 (docs/lighting.md "RAC3"): no off-view casters (rac1's mrp_world_static capsules: only what the frame
+// draws casts), no static cache (every caster drawn each frame), no level files (lights placed by hand, the level's own sun,
+// interiors, emissive surfaces, materials), no automatic emitters, the mobys relit as the world is (their colours are the EE
+// skinning's, lit already: rac1's SH_SPLIT needs its GPU skinning's two colours, not ported).
+#ifndef RAC3_RENDER_MRP_LIGHTING_H
+#define RAC3_RENDER_MRP_LIGHTING_H
+
+#include <cstdint>
+
+namespace rac3::mrpw {
+
+struct RenderView;
+
+// orig: (none) the settings this frame (enhance::graphics(); RAC3_LIGHTING .. testing overrides): the Lighting row (0 Original, 1..3
+// Low .. High), the shadows' strength (percent), the mobys' shadow distance (0 Low .. 3 Maximum), the point lights' shadows, the
+// secondary lights (0 Off, 1 the game's, 2 all), the ambient occlusion (0 Off, 1 SSAO, 2 SSAO 1/2), the sun's rays (0 Off .. 3 High)
+struct LightingSettings {
+    int lighting = 0, strength = 70, distance = 3, ao = 0, rays = 0, secondary = 0;
+    bool dyn_shadows = false;
+};
+LightingSettings lighting_settings();
+
+// orig: (none) (the GL's thread, at the frame's first world place) the frame's lighting: the sun from the hero's light sets, the
+// cascades fitted to the view, the point lights; true when this frame is lit (Lighting not Original, projection 0, the view and the
+// lights known). The shadow maps are drawn after it (lighting_cascades / lighting_cascade_begin / lighting_casters_end)
+bool lighting_frame_begin(const RenderView& v);
+// orig: (none) the frame being drawn not lit (projection 1, no view)
+void lighting_frame_off();
+// orig: (none) whether the frame being drawn is lit (lighting_frame_begin's answer)
+bool lighting_active();
+// orig: (none) the cascades to draw this frame (0: no sun)
+int lighting_cascades();
+// orig: (none) cascade k's target bound (its layer, viewport, cleared depth, the casters' GL state) and its light view-projection
+// (column-major); lighting_casters_end puts the GL state back for the replica (the framebuffer is bound again by host_bind)
+void lighting_cascade_begin(int k, float light_vp[16]);
+void lighting_casters_end();
+// orig: (none) the point lights' cube shadows: how many cubes to draw, cube i's face f's target and view-projection
+int lighting_point_cubes();
+void lighting_cube_begin(int i, int face, float light_vp[16], float sphere[4]);
+// orig: (none) how far (the moby's origin's view depth) the mobys cast into the sun's shadows (0: no limit; Shadow Distance)
+float lighting_moby_distance();
+
+// The lit programs' uniforms (the snippets below)
+struct LitLocs {
+    int zab = -1, pass = -1, rot = -1, campos = -1, tan = -1, light = -1, moby_dist = -1, cube = -1;
+    int on = -1, map = -1, casc = -1, cam = -1, sun = -1, param = -1, texel = -1, part = -1, sun_k = -1, key = -1, key_dir = -1, strength = -1, debug = -1;
+    int pt_n = -1, pt_pos = -1, pt_col = -1, pt_map = -1, pt_near = -1;
+};
+// orig: (none) a linked lit program's locations, its samplers' units set (the program bound)
+LitLocs lighting_locs(unsigned prog);
+// orig: (none) the receivers' uniforms for this frame (the program bound): the shadows, the sun, the lights; the maps on their units
+void lighting_bind_receiver(const LitLocs& l, const RenderView& v);
+// orig: (none) the casters' uniforms (the program bound): the view, the light's view-projection; `cube` the point light's sphere
+// (x, y, z, far) for a cube's face (its depth the distance), null for a cascade
+void lighting_bind_caster(const LitLocs& l, const RenderView& v, const float* light_vp, const float* cube);
+// orig: (none) the frame's depth: the GS Z of a view depth w (Z = A + B / w, shared by every program: their pictures meet in one Z
+// buffer) from a moby record (mrp_world_scene.h kMobyRecHead's: the rows, the offset, the numerator), whose w is the view's; the
+// lit programs take the depth of a GS stream's, shrub A's and tie A's vertices from their Z (their w is in their own scale)
+void lighting_set_depth(const float* rec24);
+// orig: (none) the texture units the maps are bound to (the replica's are 0..7)
+constexpr int kShadowUnit = 9, kCubeUnit = 10, kPostUnit = 11;
+
+// orig: (none) after the 3D (the world and the mobys drawn, before the effects and the 2D; the frame's 3D target bound, `vp` its
+// viewport, `depth_tex` its depth): the ambient occlusion and the sun's rays over it (nothing unless this frame is lit and they are on)
+void lighting_post_pass(unsigned fbo, const int vp[4], unsigned color_tex, unsigned depth_tex, int tex_w, int tex_h, double depth_a, double depth_b);
+
+// orig: (none) the totals at the run's end
+void lighting_report();
+
+}  // namespace rac3::mrpw
+
+// The GLSL (spliced into the world renderer's lit programs, after their declarations: the vertex part before emit, the fragment
+// part before main; the lit programs alone define MRP_LIT)
+namespace rac3::mrpw {
+extern const char* const kLitVs;
+extern const char* const kLitFs;
+}  // namespace rac3::mrpw
+
+#endif

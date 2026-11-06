@@ -23,6 +23,22 @@
 
 namespace rac3::mrpw {
 
+// (M12) the game's lights as a draw frame left them (render_view_snapshot), for the modern lighting (mrp_lighting.h): read, never
+// written. RAC3's places (level 1's; the level map's for the others), rac1's in brackets: the 16 directional light sets 0x1f17c0
+// (0x17fec0: per set colour 1 - w the back-light factor -, direction 1, colour 2, direction 2; the moby draw loop 0x43ea78 sends them
+// to the scratchpad's 0x2000), the 8 dynamic point lights after them 0x1f1bc0 (0x1802c0: colour, position at +0x10, radius at +0x1c;
+// one in use when its position's first doubleword is not 0, as the draw loop packs them), the hero's moby *(0x1a71a0) (*(0x15ffd8))
+// and its light sets +0x38 / +0x39 and their blend +0x3a / 256 (the same fields as rac1's)
+struct LightSnap {
+    bool ok = false;
+    float sets[16][16] = {};
+    float points[8][8] = {};
+    bool hero = false;
+    uint8_t hero_a = 0, hero_b = 0, hero_w = 0;
+    float hero_pos[3] = {};
+    int32_t level = -1;
+    int32_t mode = 0;
+};
 // The game's view as a draw frame left it (render_view_snapshot), carried with the frame it drew (Capture::view)
 struct RenderView {
     bool ok = false;
@@ -30,6 +46,7 @@ struct RenderView {
     float cam[3] = {};     // the camera's position (0x1e2a40)
     float tx = 0, ty = 0;  // the projection's tangents (0x1e76b0 / 0x1e76b4)
     float offx = 2048, offy = 2048;  // the screen's offset (0x1e77a0)
+    LightSnap light;                 // (M12) the lights
 };
 // orig: (none) the game's view now (the game's thread: at the draw frame's end)
 RenderView render_view_snapshot();
