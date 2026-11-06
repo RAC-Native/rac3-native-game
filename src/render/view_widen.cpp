@@ -544,9 +544,7 @@ void part_send(Picture& pic, size_t k, uint32_t chcr) {
 // orig: (none) the game starts a transfer (ee_hw_observe.h g_dma_kick_observer). A part of a widened frame's packet (0x4c1d30 at the
 // next frame's start sends the first; the game's DMA handler the others, as the DMAC stops at each): its copy sent, the widened
 // run's part, unless sent already; the game's own transfer silent. In the game's own run of a draw frame, every transfer silent.
-bool own_send(int ch, uint32_t tadr);
 void on_kick(int ch, uint32_t tadr) {
-    if (own_send(ch, tadr)) return;
     if (ch == 1 && !g_pics.empty()) {
         const uint32_t t = tadr & 0x01fffff0u;
         for (size_t i = 0; i < g_pics.size(); ++i) {
@@ -576,16 +574,19 @@ void on_kick(int ch, uint32_t tadr) {
 
 // ---- the single run: the picture's world in memory, the game's own world beside it ----
 
-// The single run (M15) draws each frame once, in the widened projection; the game's own view's state is kept beside it. Memory holds
-// the picture's world (the widened run's); the game's own world differs from it only at the bytes of `g_own` (their own value, and
-// the picture's value when it was taken). A pass of the draw frame whose own view's run may write otherwise (g_rerun: every pass but
-// the moby pass, whose one lasting output, the drawn flag +0x31, moby_draw.cpp redoes in the game's own view) runs twice: first in
-// the game's own world, quietly (own_view_run: the own bytes put in, the view's matrices made again from the game's projection, its
-// transfers silent), then widened as it is; the bytes either run wrote that differ are the own world's. Code run once (the moby
-// pass, the draw frame's own code between the passes) is the same in both worlds: a byte of `g_own` it writes is both worlds' after
-// (own_refresh). At the draw frame's end the own world is put in memory (own_close), as the double run's second run leaves it; the
-// packet's transfers then read the picture's values where memory still holds the own ones (own_send), as the double run's part_send.
-// So each widened pass starts from what the game's own world left at the frame before, as in the double run's first run: its picture.
+// The single run (M15) draws each frame once, in the widened projection, and keeps the game's own world beside it. The draw frame
+// is a sequence of steps: each pass at its hook point (g_rr: all of them, the moby pass too) and the frame's own code between them
+// (render_frame.cpp's frame_step: its start, the markers and draw lists, the effects' and the HUD's blocks, the tints, the passes'
+// lighting and ends, the mobys' textures' slots, the fog). Each step runs twice in a row (rerun_pass): first in the game's own world,
+// quietly (own_view_run), then widened as it is. Memory holds the picture's world; the own world differs from it at the bytes of
+// `g_own` (EE memory and the scratchpad, by byte: their own value and the picture's value it was taken beside), the frame packet's
+// pages (g_pkt_own: the own runs' packet), the registers (g_own_regs), VU0 (g_own_vu) and the hardware's registers (g_own_hw). What
+// runs once between the steps (the DMA waits, the VU0 programs' upload, the frame's time) is both worlds': a byte it writes is both
+// worlds' after (own_refresh), the packet's write pointer carried by what it appended. At the draw frame's end the own world is put
+// in memory (own_close) - the game's state as the double run's second run leaves it, its packet and write pointer included - and the
+// picture's bytes kept apart as the double run keeps them (a Picture), sent with the packet's parts (on_kick, part_send). Each widened
+// step starts from what the own world left at the frame before and from what the widened steps before it left: the double run's
+// first run, its picture.
 
 // (testing, RAC3_VIEW_PASS_PROF: the single run's own costs, seconds)
 double g_t_save = 0, g_t_apply = 0, g_t_ownrun = 0, g_t_commit = 0, g_t_restore = 0, g_t_wide = 0, g_t_wcommit = 0, g_t_mark = 0, g_t_close = 0;
@@ -710,6 +711,9 @@ void own_hw_take(const HwState& own, const HwState& wide) {
         if (own.regs.find(k) == own.regs.end()) g_own_hw.push_back({k, 0, v, false, true});
 }
 bool g_single = false;  // (the single run's frame going on: g_own kept)
+bool g_in_own = false;  // (rerun_pass's run in the own world going on)
+uint32_t g_rerun_label = 0;  // (the step being run: a hook's address, or 0x100 + a frame step's number; RAC3_VIEW_TRACE_ADDR)  // (RAC3_VIEW_RERUN=0, testing: every pass once, widened)
+
 
 // the frame packets' buffers (the own runs' packets are not the game's state: never kept)
 uint32_t g_b0 = 0, g_b1 = 0;  // (taken when the window opens)
@@ -734,7 +738,14 @@ void pkt_flag(uint32_t pg) {
     if (g_pkt_flag[pg] == 0) g_pkt_flag[pg] = 1, g_pkt_pages.push_back(pg);
 }
 // (the own run's journal, at its end: each page of the packet it wrote, its own bytes now in memory)
-void pkt_own_page(uint32_t a, const uint8_t*, void*) {
+uint32_t trace_addr() {
+    static const uint32_t t = std::getenv("RAC3_VIEW_TRACE_ADDR") != nullptr ? std::strtoul(std::getenv("RAC3_VIEW_TRACE_ADDR"), nullptr, 16) : 0xffffffffu;
+    return t;
+}
+void pkt_own_page(uint32_t a, const uint8_t* before, void*) {
+    if (trace_addr() - a < kPage)
+        std::fprintf(stderr, "[view-trace] own run %06x wrote the packet's page %06x: %08x (before %08x)\n", g_rerun_label, a, lw(trace_addr()),
+                     before != nullptr ? *reinterpret_cast<const uint32_t*>(before + (trace_addr() - a)) : 0u);
     if (a < g_pkt || a >= g_pkt + kPktSize) return;
     const uint32_t pg = (a - g_pkt) / kPage;
     std::memcpy(g_pkt_own.data() + pg * kPage, ee_get_ram_base() + a, kPage);
@@ -742,6 +753,9 @@ void pkt_own_page(uint32_t a, const uint8_t*, void*) {
 }
 // (the widened run's journal, at its end: each page of the packet it wrote, its bytes before - the own world's, unless flagged)
 void pkt_wide_page(uint32_t a, const uint8_t* before, void*) {
+    if (trace_addr() - a < kPage)
+        std::fprintf(stderr, "[view-trace] wide run %06x wrote the packet's page %06x: %08x (before %08x)\n", g_rerun_label, a, lw(trace_addr()),
+                     before != nullptr ? *reinterpret_cast<const uint32_t*>(before + (trace_addr() - a)) : 0u);
     if (a < g_pkt || a >= g_pkt + kPktSize || before == nullptr) return;
     const uint32_t pg = (a - g_pkt) / kPage;
     if (g_pkt_flag[pg] != 0) return;
@@ -821,6 +835,8 @@ void window_open(float xs, float ys) {
     g_own_hw.clear();
     g_b0 = lw(kBuffers()) & 0x01fffff0u;
     g_b1 = lw(kBuffers() + 4) & 0x01fffff0u;
+    if (g_debug && g_frames % 600 == 0)
+        std::fprintf(stderr, "[view] single run: packet buffers %06x / %06x (at %06x), cursor %06x at %06x\n", g_b0, g_b1, kBuffers(), lw(kCursor()), kCursor());
     if (g_single) {  // (the own world: the game's projection)
         g_own.init();
         g_own.clear();
@@ -835,20 +851,9 @@ void window_open(float xs, float ys) {
     g_window = true;
 }
 
-// the last frame's own world put in memory where it differs from the picture's: the packet's transfers read the picture's (own_send)
-struct SendSwap {
-    uint32_t i;
-    uint8_t own, pic;
-};
-std::vector<SendSwap> g_send;
-// the bytes kept as the picture's at the frame's end: the packet's write pointer and its statistics (read by the packet's code only;
-// the game appends to the widened packet after the draw frame: the level-end cutscene's bars)
-bool keep_picture(uint32_t i) {
-    const uint32_t c = kCursor();
-    return (i >= c && i < c + 4) || (i >= LV(0x001e10f0) && i < LV(0x001e10f0) + 0x10);
-}
-
-// orig: (none) the draw frame's end: the own world in memory
+// orig: (none) the draw frame's end: the own world put in memory - the game's state as the double run's second run leaves it, the frame
+// packet and its write pointer included - and the picture's bytes kept apart as the double run keeps them (Picture: the pages where
+// the two differ, the packet's parts in each), for the packet's transfers (on_kick, part_send)
 uint64_t g_own_frames = 0, g_own_bytes = 0;
 uint64_t g_host_frame = 0;
 void own_close() {
@@ -861,16 +866,71 @@ void own_close() {
     if (trace != 0xffffffffu)
         std::fprintf(stderr, "[view-trace] frame %llu close: %06x in %d own %02x wide %02x mem %02x\n", static_cast<unsigned long long>(g_host_frame), trace,
                      g_own.in[OwnWorld::idx(trace)], g_own.own[OwnWorld::idx(trace)], g_own.wide[OwnWorld::idx(trace)], *OwnWorld::mem(OwnWorld::idx(trace)));
-    g_send.clear();
+    auto pic = std::make_unique<Picture>();
+    uint8_t* ram = ee_get_ram_base();
+    uint8_t* spr = ee_get_scratchpad_base();
+    const uint32_t base = g_pkt != 0 ? g_pkt : (lw(kBuffers() + 4 * lw(kCurrent())) & 0x01fffff0u);
+    const uint32_t wide_end = lw(kCursor());
+    pic->wide_parts = parts_of(base, wide_end);  // (memory still the picture's)
+    auto page = [&](uint32_t pn) -> PageImg& {
+        auto& slot = pic->pages[pn];
+        if (!slot) {
+            slot = std::make_unique<PageImg>();
+            std::memcpy(slot->wide, ram + pn * kPage, kPage);
+            std::memcpy(slot->own, slot->wide, kPage);
+        }
+        return *slot;
+    };
+    // the packet's pages, then the other bytes; memory then the own world's
+    for (const uint32_t pg : g_pkt_pages) {
+        const uint32_t pn = (g_pkt + pg * kPage) / kPage;
+        PageImg& p = page(pn);
+        std::memcpy(p.own, g_pkt_own.data() + pg * kPage, kPage);
+        std::memcpy(ram + pn * kPage, p.own, kPage);
+    }
+    std::vector<uint8_t> spr_wide;
+    uint64_t n = 0;
     for (const uint32_t i : g_own.list) {
-        if (g_own.in[i] == 0 || in_packets(i) || keep_picture(i)) continue;
+        if (g_own.in[i] == 0) continue;
         uint8_t* m = OwnWorld::mem(i);
         if (*m == g_own.own[i]) continue;
-        g_send.push_back({i, g_own.own[i], *m});
+        ++n;
+        if (i >= OwnWorld::kRam) {
+            if (spr_wide.empty()) spr_wide.assign(spr, spr + kSpr);
+        } else {
+            page(i / kPage).own[i % kPage] = g_own.own[i];
+        }
         *m = g_own.own[i];
     }
+    for (auto it = pic->pages.begin(); it != pic->pages.end();) {
+        PageImg& p = *it->second;
+        for (uint32_t o = 0; o < kPage;) {
+            if (p.own[o] == p.wide[o]) {
+                ++o;
+                continue;
+            }
+            uint32_t e = o + 1;
+            while (e < kPage && p.own[e] != p.wide[e]) ++e;
+            p.diffs.emplace_back(static_cast<uint16_t>(o), static_cast<uint16_t>(e - o));
+            o = e;
+        }
+        it = !p.diffs.empty() ? std::next(it) : pic->pages.erase(it);
+    }
+    if (!spr_wide.empty()) {
+        pic->spr_own.assign(spr, spr + kSpr);
+        pic->spr_wide = std::move(spr_wide);
+    }
+    const uint32_t own_end = lw(kCursor());
+    if (pic->pages.find(own_end / kPage) == pic->pages.end()) page(own_end / kPage);  // (the page the game closes its packet in)
+    pic->base = base;
+    pic->own_end = own_end;
+    pic->wide_end = wide_end;
+    pic->own_parts = parts_of(base, own_end);
+    for (uint32_t& a : pic->own_parts) a &= 0x01fffff0u;
+    while (g_pics.size() >= 2) g_pics.erase(g_pics.begin());
+    g_pics.push_back(std::move(pic));
     ++g_own_frames;
-    g_own_bytes += g_send.size();
+    g_own_bytes += n;
     g_own.clear();
     g_single = false;
 }
@@ -964,7 +1024,7 @@ std::vector<EeByteRun> own_view_run(const std::function<void()>& run, eer::Q128*
 
 // ---- the passes run in both worlds ----
 
-bool g_rerun_on = true;  // (RAC3_VIEW_RERUN=0, testing: every pass once, widened)
+bool g_rerun_on = true;
 uint64_t g_reruns = 0;
 
 // orig: (none) a pass of the draw frame in the single run: in the own world, then widened; the own world then holds the bytes either
@@ -975,7 +1035,9 @@ eer::TrRet rerun_pass(const std::function<eer::TrRet()>& run) {
     eer::Q128 own_exit[32];
     static std::vector<uint8_t> own_vu, wide_vu;
     HwState own_hw;
+    g_in_own = true;
     const std::vector<EeByteRun> own = own_view_run([&]() { run(); }, own_exit, &own_vu, &own_hw);
+    g_in_own = false;
     // (the own run's bytes after; its bytes before are the own world's, which the widened run's journal does not see)
     std::vector<EeByteRun> wide;
     double t = t_now();
@@ -1018,7 +1080,7 @@ eer::TrRet rerun_pass(const std::function<eer::TrRet()>& run) {
         }
     static const uint32_t trace = std::getenv("RAC3_VIEW_TRACE_ADDR") != nullptr ? std::strtoul(std::getenv("RAC3_VIEW_TRACE_ADDR"), nullptr, 16) : 0xffffffffu;
     if (trace != 0xffffffffu && own_mark[OwnWorld::idx(trace)] != 0)
-        std::fprintf(stderr, "[view-trace] frame %llu rerun: %06x own %02x wide %02x (cursor own %08x wide %08x)\n", static_cast<unsigned long long>(g_host_frame), trace,
+        std::fprintf(stderr, "[view-trace] frame %llu rerun %06x: %06x own %02x wide %02x (cursor own %08x wide %08x)\n", static_cast<unsigned long long>(g_host_frame), g_rerun_label, trace,
                      own_after[OwnWorld::idx(trace)], *OwnWorld::mem(OwnWorld::idx(trace)), own_word(kCursor(), true), lw(kCursor()));
     for (const uint32_t i : marked) {
         own_mark[i] = 0;
@@ -1043,6 +1105,7 @@ template <int I>
 eer::TrRet rr_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3,
                    float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
     const HookFn prev = g_rr[I].prev;
+    if (!ee_journal_active()) g_rerun_label = g_rr[I].addr;
     return rerun_pass([&]() {
         return prev != nullptr ? prev(orig, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19)
                                : orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
@@ -1055,33 +1118,14 @@ void rr_install(std::integer_sequence<int, I...>) {
 
 // orig: (none) the draw frame's steps not called through a hook point (render_frame_window.h g_frame_step_wrap: the world passes'
 // lighting and end, the mobys' textures' slots), run in both worlds too
-void step_wrap(int step, void (*run)(void*), void* ctx) {
-    (void)step;
+void step_wrap(int step, void (*run)(void*, int), void* ctx) {
+    if (!ee_journal_active()) g_rerun_label = 0x100u + static_cast<uint32_t>(step);
     rerun_pass([&]() {
-        run(ctx);
+        run(ctx, g_in_own ? 1 : 0);  // (twice when rerun_pass reruns: in the own world, then widened; else once)
         return eer::TrRet{};
     });
 }
 
-// orig: (none) a transfer of the frame packet (VIF1) started while the last frame's own world differs from its picture: walked now
-// (its copy to the sink) with the picture's bytes where memory still holds the own ones, then memory as it was; the transfer silent
-bool own_send(int ch, uint32_t tadr) {
-    if (ch != 1 || g_send.empty() || g_run != 0 || ee_journal_active()) return false;
-    const uint32_t t = tadr & 0x01fffff0u, chcr = hw_dma_chcr(1);
-    if (((chcr >> 2) & 3u) != 1u || t < std::min(lw(kBuffers()), lw(kBuffers() + 4)) || t >= 0x0089e000u) return false;  // (a source chain in the frame packets only)
-    std::vector<const SendSwap*> swapped;
-    for (const SendSwap& s : g_send) {
-        uint8_t* m = OwnWorld::mem(s.i);
-        if (*m == s.own) {
-            *m = s.pic;
-            swapped.push_back(&s);
-        }
-    }
-    hw_dma_walk_copy(1, tadr, chcr & ~0x30u);
-    for (const SendSwap* s : swapped) *OwnWorld::mem(s->i) = s->own;
-    hw_dma_silence(1u << 1);
-    return true;
-}
 
 // ---- (testing, RAC3_VIEW_PASS_PROF=1) the draw frame's passes' host time, by run ----
 struct PassProf { uint32_t addr; const char* name; HookFn prev; double t[3]; uint64_t n[3]; };
@@ -1273,6 +1317,8 @@ eer::TrRet oracle2_frame(const std::function<eer::TrRet()>& run, float xs, float
     ++g_o2_frames;
     const uint32_t b0 = lw(kBuffers()) & 0x01fffff0u, b1 = lw(kBuffers() + 4) & 0x01fffff0u, c = kCursor(), st = LV(0x001e10f0);
     auto skip = [&](uint32_t a) {
+        static const bool all = std::getenv("RAC3_VIEW_ORACLE_ALL") != nullptr;  // (the packets compared too)
+        if (all) return (a & ~15u) == 0x140b00u || (a & ~15u) == 0x1d4be0u;
         return (a >= b0 && a < b0 + 0x180000u) || (a >= b1 && a < b1 + 0x180000u) || (a >= c && a < c + 4) || (a >= st && a < st + 0x10) ||
                (a & ~15u) == 0x140b00u || (a & ~15u) == 0x1d4be0u;
     };

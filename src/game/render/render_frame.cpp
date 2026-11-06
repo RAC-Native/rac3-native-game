@@ -30,7 +30,7 @@
 namespace rac3 {
 
 void (*g_hud_part_observer)(int part, bool after) = nullptr;
-void (*g_frame_step_wrap)(int step, void (*run)(void*), void* ctx) = nullptr;
+void (*g_frame_step_wrap)(int step, void (*run)(void*, int own), void* ctx) = nullptr;
 
 namespace {
 // (host) a HUD block's call between the observer's notes (render_frame_window.h)
@@ -40,7 +40,16 @@ void hud_part(int part, F&& f) {
     f();
     if (g_hud_part_observer != nullptr) g_hud_part_observer(part, true);
 }
-// (host) a step of the draw frame through the widened view's wrapper (render_frame_window.h), from the same registers each time it runs
+// (host) a step of the draw frame through the widened view's wrapper (render_frame_window.h): run once, or twice (`own` 1: in the
+// game's own world, then widened). Each run starts from the registers the step started with; the own world's run from the own
+// world's: where they are as the last step's widened run left them, as its own run left them (the registers the steps hand on)
+struct StepRegs {
+    OrigRegs own{0, 0, 0, 0, 0, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    OrigRegs wide{0, 0, 0, 0, 0, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    bool valid = false;
+};
+StepRegs g_step_regs;
+bool same(const eer::Q128& a, const eer::Q128& b) { return a.lo == b.lo && a.hi == b.hi; }
 template <class F>
 void frame_step(int step, OrigRegs& r, F&& f) {
     if (g_frame_step_wrap == nullptr) {
@@ -48,11 +57,30 @@ void frame_step(int step, OrigRegs& r, F&& f) {
         return;
     }
     const OrigRegs r0 = r;
-    auto run = [&] {
+    OrigRegs own_out = r0;
+    bool own_ran = false;
+    auto run = [&](int own) {
         r = r0;
+        if (own != 0 && g_step_regs.valid) {
+            for (int i = 1; i < 32; ++i)
+                if (same(r0.r[i], g_step_regs.wide.r[i])) r.r[i] = g_step_regs.own.r[i];
+            if (r0.f0 == g_step_regs.wide.f0) r.f0 = g_step_regs.own.f0;
+        }
         f();
+        if (own != 0) own_out = r, own_ran = true;
     };
-    g_frame_step_wrap(step, [](void* c) { (*static_cast<decltype(run)*>(c))(); }, &run);
+    g_frame_step_wrap(step, [](void* c, int own) { (*static_cast<decltype(run)*>(c))(own); }, &run);
+    if (own_ran) {
+        if (g_step_regs.valid) {  // (the registers this step did not change: the own world's still)
+            for (int i = 1; i < 32; ++i)
+                if (same(own_out.r[i], r0.r[i]) && same(r.r[i], r0.r[i]) && same(r0.r[i], g_step_regs.wide.r[i])) own_out.r[i] = g_step_regs.own.r[i];
+        }
+        g_step_regs.own = own_out;
+        g_step_regs.wide = r;
+        g_step_regs.valid = true;
+    } else {
+        g_step_regs.valid = false;
+    }
 }
 uint32_t kPassBits() { return LV(0x001df9c4); }  // the passes' mask (the modes' draws store it: 0x100ff)
 uint32_t passes() { return lw(kPassBits()); }
@@ -67,6 +95,7 @@ void render_frame(OrigRegs& r) {
     frame.save(0x10, ra_in);
     const uint32_t camera = r.w(R_A0);
     r.move(R_S1, R_A0);  // (s1: the camera, for the callees that keep it)
+    g_step_regs.valid = false;
     if (g_hud_part_observer != nullptr) g_hud_part_observer(0, false);  // (host: the draw frame's start)
     if (g_hud_part_observer != nullptr) g_hud_part_observer(10, false);  // (host: the frame's 3D section, up to the HUD block)
 
@@ -83,12 +112,16 @@ void render_frame(OrigRegs& r) {
     });
     r.set(R_V1, lw(LV(0x001e0e70)));
     r.set(R_AT, LVHI(0x001e0e70));
-    if (r.w(R_V1) != 0 && (passes() & 1) != 0) r.hook(0x00405768, LV(0x00401174), 0x0300fffau);  // the sky
-    if ((passes() & 2) != 0) r.hook(0x004adbc0, LV(0x00401190), 0x43feffe2u);                     // tfrag
+    frame_step(13, r, [&] {
+        if (r.w(R_V1) != 0 && (passes() & 1) != 0) r.hook(0x00405768, LV(0x00401174), 0x0300fffau);  // the sky
+        if ((passes() & 2) != 0) r.hook(0x004adbc0, LV(0x00401190), 0x43feffe2u);                     // tfrag
+    });
     frame_step(6, r, [&] {
         lve::packet_marker_hyp(0x02010000);
     });
-    if ((passes() & 4) != 0) r.hook(0x004af6d0, LV(0x004011b4), 0x43ffffe2u);  // tie
+    frame_step(14, r, [&] {
+        if ((passes() & 4) != 0) r.hook(0x004af6d0, LV(0x004011b4), 0x43ffffe2u);  // tie
+    });
     frame_step(7, r, [&] {
         lve::packet_marker_hyp(0x02020000);
         if ((passes() & 0x20) != 0 && lw(LV(0x001dfa10)) != 0) {  // the draw list 0x1e8900 in its texture block
@@ -100,7 +133,9 @@ void render_frame(OrigRegs& r) {
             lve::packet_ref_1d9dc0();
         }
     });
-    if ((passes() & 8) != 0) r.hook(0x004a2198, LV(0x0040121c), 0x43ffffe2u);  // shrub
+    frame_step(15, r, [&] {
+        if ((passes() & 8) != 0) r.hook(0x004a2198, LV(0x0040121c), 0x43ffffe2u);  // shrub
+    });
     frame_step(8, r, [&] {
         lve::packet_marker_hyp(0x02040000);
         if (lbu(LV(0x001d6170)) != 0) lve::sub_00403518(static_cast<int32_t>(LV(0x001d6170)));
@@ -113,12 +148,14 @@ void render_frame(OrigRegs& r) {
             lve::packet_ref_1d9dc0();
         }
     });
-    if ((passes() & 0x10) != 0) {  // the mobys
-        r.set(R_V0, 2);
-        r.set(R_V1, lw(LV(0x001d6694)));
-        if (r.w(R_V1) == 2) r.hook(0x004009b8, LV(0x004012a8), 0x0300fffau);
-        else r.hook(0x00438120, LV(0x004012b8), 0x43ffffe2u);
-    }
+    frame_step(16, r, [&] {
+        if ((passes() & 0x10) != 0) {  // the mobys
+            r.set(R_V0, 2);
+            r.set(R_V1, lw(LV(0x001d6694)));
+            if (r.w(R_V1) == 2) r.hook(0x004009b8, LV(0x004012a8), 0x0300fffau);
+            else r.hook(0x00438120, LV(0x004012b8), 0x43ffffe2u);
+        }
+    });
     frame_step(9, r, [&] {
         lve::packet_marker_hyp(0x02080000);
         lve::texture_block_begin(0);

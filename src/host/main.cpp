@@ -386,7 +386,8 @@ void testing_ram_hook(uint64_t frame) {
     }
     if (!hash) return;
     // (RAC3_RAMHASH_MASK=<lo>-<hi>,..: those ranges left out too, and with "packets" the two frame packet buffers 0x1e10e0 / 0x1e10e4,
-    // 0x180000 bytes each: testing, the widened view's drawing's own data, src/render/view_widen.h)
+    // 0x180000 bytes each, and the packet's write pointer 0x1e10e8 and statistics 0x1e10f0..: testing, the widened view's drawing's
+    // own data, src/render/view_widen.h)
     static std::vector<std::pair<uint32_t, uint32_t>> mask;
     static bool mask_packets = false, mask_read = false;
     if (!mask_read) {
@@ -432,6 +433,10 @@ void testing_ram_hook(uint64_t frame) {
             std::memcpy(&b, ram + LV(0x1e10e0) + 4 * i, 4);
             if (b != 0 && b < 0x02000000u) m.emplace_back(b & ~7u, std::min<uint32_t>(b + 0x180000u, 0x02000000u));
         }
+    if (mask_packets) {  // (M15: and the packet's write pointer and statistics, read by the packet's code only; the level's own)
+        m.emplace_back(LV(0x1e10e8), LV(0x1e10e8) + 8);
+        m.emplace_back(LV(0x1e10f0), LV(0x1e10f0) + 0x10);
+    }
     std::vector<u8> masked;
     if (!m.empty()) {
         masked.assign(ram, ram + 32 * 1024 * 1024);

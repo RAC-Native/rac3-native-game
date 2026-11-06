@@ -23,8 +23,9 @@ extern void (*g_hud_part_observer)(int part, bool after);
 // 0x4b3368, 0x4af610), 3 the shrubs' (0x4a3d80, 0x4a2090), 4 the mobys' textures' slots (0x4379e0); `run(ctx)` runs the step, from
 // the registers it started with each time; (M15) the draw frame's own code between the passes too: 5 its start (render_view_setup ..
 // the static packets), 6 / 7 / 8 the markers and draw lists between the world passes, 9 the effects' block, 10 the HUD block, 11 the
-// tints, 12 the fog's set-up. nullptr: each step run as it is.
-extern void (*g_frame_step_wrap)(int step, void (*run)(void*), void* ctx);
+// tints, 12 the fog's set-up, 13 the sky and tfrag, 14 the ties, 15 the shrubs, 16 the mobys. `run(ctx, own)`: `own` 1 the run in the
+// game's own world (its registers the own world's: render_frame.cpp). nullptr: each step run as it is.
+extern void (*g_frame_step_wrap)(int step, void (*run)(void*, int own), void* ctx);
 
 
 }  // namespace rac3

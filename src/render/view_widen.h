@@ -20,15 +20,16 @@
 // reads only its own. The game's occlusion queries read the widened picture's depth where it has the 4:3 point
 // (view_picture_scale; settings.md: the sun flare's share, the one value the picture gives the game).
 //
-// The single run (RAC3_VIEW_RUNS=1, testing; M7 part 3, after rac2-native-game's targeted fixes): the draw frame runs once, in the
-// widened projection (window_open), and the outputs of its drawing the game's update reads are kept as the game's own view leaves
-// them: the projection and the view's matrices made again from the game's own at its end (window_close); the moby draw loop's drawn
-// flag +0x31 by the side test redone with the game's own constants (moby_draw.cpp, both its paths); the tie pass's and the particle
-// pass's outputs by running each pass first in the game's own view, quietly, on a journal (own_view_run): the tie instances' fields
-// (two histories, the picture's sent with the packet: tie_send) and the particle systems' drawn bit. Not exact yet (settings.md):
-// the tie pass in the game's own view reads what the earlier passes left in the widened one, so some instances' +0x14 / +0x1f
-// differ; the double run stays the default. RAC3_VIEW_ORACLE=1 (testing): the double run, its first run the single run's, and what
-// the single run leaves that the game's own does not, by 16-byte line (RAC3_VIEW_ORACLE_SHOW=<lo>-<hi>,.. the words).
+// The single run (M15; RAC3_VIEW_RUNS=1): the draw frame runs once as a sequence of steps - each pass at its hook point and the
+// frame's own code between them (render_frame_window.h g_frame_step_wrap) - each step run twice in a row: first in the game's own
+// world, quietly (own_view_run), then widened as it is. Memory holds the picture's world; the own world is kept beside it where the
+// two differ: EE memory and the scratchpad by byte (g_own), the frame packet being written by page, the registers, VU0's registers
+// and data, the hardware's registers. At the frame's end the own world is put in memory (as the double run's second run leaves it)
+// and the packet's transfers read the picture's bytes where memory now holds the own ones (own_send). Its cost is the steps' second
+// runs and the journals, not a whole second frame's. Level of Detail other than Original takes the double run.
+// RAC3_VIEW_ORACLE=1 (testing): the double run, its first run a single run without the steps' own runs, and what that leaves that the
+// game's own does not, by 16-byte line (RAC3_VIEW_ORACLE_SHOW=<lo>-<hi>,.. the words); RAC3_VIEW_ORACLE=2: the single run against the
+// game's own run of each frame from the same state.
 //
 // With the defaults (4:3, field of view x1.00) the hook only calls the draw frame: nothing else runs.
 #ifndef RAC3_RENDER_VIEW_WIDEN_H
