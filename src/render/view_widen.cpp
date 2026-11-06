@@ -18,6 +18,7 @@
 #include <runtime/kernel/ee_read_watch.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -586,6 +587,9 @@ void on_kick(int ch, uint32_t tadr) {
 // packet's transfers then read the picture's values where memory still holds the own ones (own_send), as the double run's part_send.
 // So each widened pass starts from what the game's own world left at the frame before, as in the double run's first run: its picture.
 
+// (testing, RAC3_VIEW_PASS_PROF: the single run's own costs, seconds)
+double g_t_save = 0, g_t_apply = 0, g_t_ownrun = 0, g_t_commit = 0, g_t_restore = 0, g_t_wide = 0, g_t_wcommit = 0, g_t_mark = 0, g_t_close = 0;
+double t_now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 uint32_t g_own_cull[8] = {};   // (the game's own VU0 culling constants while the window is open: 0x1e76b0, 0x1e77f0)
 bool g_window = false;          // (the window open: the frame drawing in the widened projection)
 float g_own_x = 0.0f;           // (the game's own x tangent when the window opened)
@@ -631,15 +635,53 @@ struct OwnWorld {
     }
 };
 OwnWorld g_own;
+// the own world's registers where they differ from the picture's (the passes' registers the draw frame reads back: OrigRegs::call),
+// with the picture's value they were taken beside
+struct OwnReg {
+    int r;
+    eer::Q128 own, wide;
+};
+std::vector<OwnReg> g_own_regs;
+bool q_eq(const eer::Q128& a, const eer::Q128& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
+// orig: (none) the own world's registers put in (where the picture's are still as they were taken)
+void own_regs_apply() {
+    for (const OwnReg& o : g_own_regs)
+        if (q_eq(eer::g_xr[o.r], o.wide)) eer::g_xr[o.r] = o.own;
+}
 bool g_single = false;  // (the single run's frame going on: g_own kept)
 
 // the frame packets' buffers (the own runs' packets are not the game's state: never kept)
 uint32_t g_b0 = 0, g_b1 = 0;  // (taken when the window opens)
 bool in_packets(uint32_t i) { return (i >= g_b0 && i < g_b0 + 0x180000u) || (i >= g_b1 && i < g_b1 + 0x180000u); }
 
+// the frame packet being written left out of the next journal's runs (its pages put back when `undo`, else not saved)
+void packet_skip(bool undo) {
+    const uint32_t b = lw(kBuffers() + 4 * (lw(kCurrent()) & 1u)) & 0x01fffff0u;
+    if (b != 0 && b + 0x180000u <= 0x02000000u) ee_journal_skip(b, b + 0x180000u, undo);
+}
+
 // orig: (none) the bytes of the own world that code run once wrote since they were taken: both worlds' now (dropped)
 uint64_t g_own_dropped = 0;
+uint32_t own_word(uint32_t a, bool own) {
+    uint32_t w = 0;
+    for (uint32_t k = 0; k < 4; ++k) {
+        const uint32_t i = OwnWorld::idx(a + k);
+        const uint8_t b = g_own.in[i] != 0 ? (own ? g_own.own[i] : g_own.wide[i]) : *OwnWorld::mem(i);
+        w |= static_cast<uint32_t>(b) << (8 * k);
+    }
+    return w;
+}
 void own_refresh() {
+    {  // the packet's write pointer: code run once appends the same bytes in both worlds, after each world's own end
+        const uint32_t c = kCursor();
+        bool in = false;
+        for (uint32_t k = 0; k < 4; ++k) in = in || g_own.in[OwnWorld::idx(c + k)] != 0;
+        const uint32_t now = lw(c), was = own_word(c, false);
+        if (in && now != was) {
+            const uint32_t own = own_word(c, true) + (now - was);
+            for (uint32_t k = 0; k < 4; ++k) g_own.set(OwnWorld::idx(c + k), static_cast<uint8_t>(own >> (8 * k)), static_cast<uint8_t>(now >> (8 * k)));
+        }
+    }
     for (const uint32_t i : g_own.list)
         if (g_own.in[i] != 0 && *OwnWorld::mem(i) != g_own.wide[i]) g_own.in[i] = 0, ++g_own_dropped;
     g_own.compact();
@@ -664,6 +706,7 @@ void window_open(float xs, float ys) {
     }
     stack_restore();
     g_single = journal;
+    g_own_regs.clear();
     g_b0 = lw(kBuffers()) & 0x01fffff0u;
     g_b1 = lw(kBuffers() + 4) & 0x01fffff0u;
     if (g_single) {  // (the own world: the game's projection)
@@ -695,8 +738,17 @@ bool keep_picture(uint32_t i) {
 
 // orig: (none) the draw frame's end: the own world in memory
 uint64_t g_own_frames = 0, g_own_bytes = 0;
+uint64_t g_host_frame = 0;
 void own_close() {
+    struct T {
+        double t0 = t_now();
+        ~T() { g_t_close += t_now() - t0; }
+    } tc;
     own_refresh();
+    static const uint32_t trace = std::getenv("RAC3_VIEW_TRACE_ADDR") != nullptr ? std::strtoul(std::getenv("RAC3_VIEW_TRACE_ADDR"), nullptr, 16) : 0xffffffffu;
+    if (trace != 0xffffffffu)
+        std::fprintf(stderr, "[view-trace] frame %llu close: %06x in %d own %02x wide %02x mem %02x\n", static_cast<unsigned long long>(g_host_frame), trace,
+                     g_own.in[OwnWorld::idx(trace)], g_own.own[OwnWorld::idx(trace)], g_own.wide[OwnWorld::idx(trace)], *OwnWorld::mem(OwnWorld::idx(trace)));
     g_send.clear();
     for (const uint32_t i : g_own.list) {
         if (g_own.in[i] == 0 || in_packets(i) || keep_picture(i)) continue;
@@ -717,12 +769,19 @@ void own_close() {
 // from the widened projection (render_view_setup 0x3fe8f8: 0x1e2900.., 0x1e7880..) made again from the game's own
 void window_close() {
     g_window = false;
-    if (g_single) own_close();
+    if (g_single) {
+        own_close();
+        own_regs_apply();
+        g_own_regs.clear();
+    }
     if (lwf(P() + 0xb0) == g_tx) swf(P() + 0xb0, g_own_x);
+    eer::Q128 xr[32];
+    std::memcpy(xr, eer::g_xr, sizeof xr);
     stack_save();
     dispatch_tr(LV(0x003ffac8), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     dispatch_tr(LV(0x003fe8f8), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     stack_restore();
+    if (!ee_journal_active()) std::memcpy(eer::g_xr, xr, sizeof xr);  // (the draw frame's registers, not the set-up's)
 }
 
 const uint32_t* own_cull() { return g_window ? g_own_cull : nullptr; }
@@ -731,10 +790,13 @@ const uint32_t* own_cull() { return g_window ? g_own_cull : nullptr; }
 // the game's projection: render_view_setup 0x3fe8f8; its transfers silent, the FIFOs' quadwords dropped, no observer), on a journal:
 // what it wrote (its runs: the own world's bytes before, after); then memory - the picture's world -, the registers, VU0, the
 // hardware's and the kernel's state put back
-std::vector<EeByteRun> own_view_run(const std::function<void()>& run) {
+std::vector<EeByteRun> own_view_run(const std::function<void()>& run, eer::Q128* own_exit = nullptr) {
     if (hw_dma_pending() != 0) hw_dma_flush();  // (the frame's transfers started before: sent now, once)
+    double t = t_now();
     host::EeRunState before;
     host::ee_run_save(before);
+    g_t_save += t_now() - t;
+    own_regs_apply();
     const auto spr_obs = g_spr_dma_observer;
     const auto moby_obs = g_moby_draw_observer;
     g_spr_dma_observer = nullptr;
@@ -743,18 +805,28 @@ std::vector<EeByteRun> own_view_run(const std::function<void()>& run) {
     hw_dma_quiet(true);
     std::vector<EeByteRun> runs;
     g_run = 2;  // (the transfers it starts silent: on_kick)
+    t = t_now();
     for (const uint32_t i : g_own.list)
         if (g_own.in[i] != 0) *OwnWorld::mem(i) = g_own.own[i];
+    g_t_apply += t_now() - t;
+    t = t_now();
+    packet_skip(true);
     ee_journal_begin();
     stack_save();
     dispatch_tr(LV(0x003fe8f8), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     stack_restore();
     run();
+    if (own_exit != nullptr) std::memcpy(own_exit, eer::g_xr, 32 * sizeof(eer::Q128));
+    g_t_ownrun += t_now() - t;
+    t = t_now();
     ee_journal_commit(runs);
     host::ee_run_undo(runs);
     for (const uint32_t i : g_own.list)
         if (g_own.in[i] != 0) *OwnWorld::mem(i) = g_own.wide[i];
+    g_t_commit += t_now() - t;
+    t = t_now();
     host::ee_run_restore(before);
+    g_t_restore += t_now() - t;
     g_run = 0;
     hw_dma_quiet(false);
     mrp::frame_hooks_quiet(false);
@@ -773,12 +845,22 @@ uint64_t g_reruns = 0;
 eer::TrRet rerun_pass(const std::function<eer::TrRet()>& run) {
     if (!g_window || !g_single || !g_rerun_on || ee_journal_active()) return run();
     own_refresh();
-    const std::vector<EeByteRun> own = own_view_run([&]() { run(); });
+    eer::Q128 own_exit[32];
+    const std::vector<EeByteRun> own = own_view_run([&]() { run(); }, own_exit);
     // (the own run's bytes after; its bytes before are the own world's, which the widened run's journal does not see)
     std::vector<EeByteRun> wide;
+    double t = t_now();
+    packet_skip(false);
     ee_journal_begin();
     const eer::TrRet ret = run();
+    g_t_wide += t_now() - t;
+    t = t_now();
     ee_journal_commit(wide);
+    g_t_wcommit += t_now() - t;
+    t = t_now();
+    g_own_regs.clear();
+    for (int r = 1; r < 32; ++r)
+        if (!q_eq(own_exit[r], eer::g_xr[r])) g_own_regs.push_back({r, own_exit[r], eer::g_xr[r]});
     // the own world's value of each byte either wrote: the own run's after, else the own world's before (g_own's, else memory before
     // the widened run: its runs' before); the picture's now in memory
     static std::vector<uint8_t> own_after;   // (by index, valid where own_mark)
@@ -800,6 +882,10 @@ eer::TrRet rerun_pass(const std::function<eer::TrRet()>& run) {
             own_mark[i] = 1;
             marked.push_back(i);
         }
+    static const uint32_t trace = std::getenv("RAC3_VIEW_TRACE_ADDR") != nullptr ? std::strtoul(std::getenv("RAC3_VIEW_TRACE_ADDR"), nullptr, 16) : 0xffffffffu;
+    if (trace != 0xffffffffu && own_mark[OwnWorld::idx(trace)] != 0)
+        std::fprintf(stderr, "[view-trace] frame %llu rerun: %06x own %02x wide %02x (cursor own %08x wide %08x)\n", static_cast<unsigned long long>(g_host_frame), trace,
+                     own_after[OwnWorld::idx(trace)], *OwnWorld::mem(OwnWorld::idx(trace)), own_word(kCursor(), true), lw(kCursor()));
     for (const uint32_t i : marked) {
         own_mark[i] = 0;
         const uint8_t w = *OwnWorld::mem(i);
@@ -807,6 +893,7 @@ eer::TrRet rerun_pass(const std::function<eer::TrRet()>& run) {
         else g_own.set(i, own_after[i], w);
     }
     g_own.compact();
+    g_t_mark += t_now() - t;
     ++g_reruns;
     return ret;
 }
@@ -816,7 +903,7 @@ struct Rerun {
     uint32_t addr;
     HookFn prev;
 };
-Rerun g_rr[] = {{0x00405768}, {0x004adbc0}, {0x004af6d0}, {0x004a2198}, {0x003f4068}, {0x00402830}, {0x0045e810}, {0x003f4fe0},
+Rerun g_rr[] = {{0x00438120}, {0x004009b8}, {0x00405768}, {0x004adbc0}, {0x004af6d0}, {0x004a2198}, {0x003f4068}, {0x00402830}, {0x0045e810}, {0x003f4fe0},
                 {0x00433370}, {0x004024e8}, {0x004025b0}, {0x00402628}, {0x004026f0}, {0x004027b8}};
 template <int I>
 eer::TrRet rr_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3,
@@ -900,7 +987,6 @@ struct DiffStat {
 };
 std::map<uint32_t, DiffStat> g_diffs;  // (by 16-byte line: the frames the single run left it otherwise)
 uint64_t g_oracle_frames = 0, g_oracle_dirty = 0, g_vu0_diff = 0;
-uint64_t g_host_frame = 0;
 
 void oracle_print(const char* why) {
     // the lines merged into ranges (contiguous lines with the same counts)
@@ -1067,6 +1153,39 @@ eer::TrRet oracle2_frame(const std::function<eer::TrRet()>& run, float xs, float
     }
     const bool spr_diff = std::memcmp(spr, spr1.data(), kSpr) != 0;
     if (spr_diff) ++g_o2_spr;
+    {  // (RAC3_VIEW_ORACLE_SHOW=<lo>-<hi>,..: the words differing there, single / own, the first 20 frames each range)
+        static std::vector<std::array<uint32_t, 3>> show;
+        static bool read = false;
+        if (!read) {
+            read = true;
+            if (const char* e = std::getenv("RAC3_VIEW_ORACLE_SHOW"))
+                for (const char* p = e; *p != '\0';) {
+                    char* q = nullptr;
+                    const uint32_t lo = static_cast<uint32_t>(std::strtoul(p, &q, 16));
+                    if (q == p || *q != '-') break;
+                    const uint32_t hi = static_cast<uint32_t>(std::strtoul(q + 1, &q, 16));
+                    show.push_back({lo, hi, 0});
+                    p = *q == ',' ? q + 1 : q;
+                }
+        }
+        for (auto& sh : show) {
+            if (sh[2] >= 20) continue;
+            std::string l;
+            for (uint32_t a = sh[0] & ~3u; a < sh[1]; a += 4) {
+                uint32_t sw_, ow;
+                std::memcpy(&sw_, ram + a, 4);
+                std::memcpy(&ow, ram1.data() + a, 4);
+                if (sw_ == ow) continue;
+                char t[48];
+                std::snprintf(t, sizeof t, " %06x: %08x/%08x", a, sw_, ow);
+                l += t;
+            }
+            if (!l.empty()) {
+                ++sh[2];
+                std::fprintf(stderr, "[view-oracle2] show %llu (single/own):%s\n", static_cast<unsigned long long>(g_host_frame), l.c_str());
+            }
+        }
+    }
     if (!runs.empty()) {
         for (const auto& [a, n] : runs)
             for (uint32_t l = a & ~15u; l < a + n; l += 16) {
@@ -1113,7 +1232,10 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     const bool game_wide = lbu(0x001439fd) != 0;
     static const bool force = std::getenv("RAC3_VIEW_FORCE") != nullptr;  // (testing: the widened view's code at 4:3 too)
     const float lod = view_lod();  // (M8: Level of Detail, the picture's run only: view_lod.h; the double run at 4:3 too)
-    if ((w == 1.0f && f == 1.0f && !game_wide && !force && (lod == 1.0f || !g_double)) || !lv_here() || ee_journal_active() || !(lwf(P() + 0xb0) > 0.0f)) {
+    // (the double run: the oracle, RAC3_VIEW_RUNS=2, or Level of Detail other than Original - its distances scaled for the picture's
+    // run only, which the single run's moby pass, run once, would draw with)
+    const bool dbl = g_double || (lod != 1.0f && !g_oracle2);
+    if ((w == 1.0f && f == 1.0f && !game_wide && !force && (lod == 1.0f || !dbl)) || !lv_here() || ee_journal_active() || !(lwf(P() + 0xb0) > 0.0f)) {
         if (g_debug && (w != 1.0f || f != 1.0f) && ++g_skipped % 60 == 1)
             std::fprintf(stderr, "[view] draw frame not widened (%llu): overlay %d, journal %d, tangent %g\n", static_cast<unsigned long long>(g_skipped),
                          dispatch_overlay(), ee_journal_active() ? 1 : 0, static_cast<double>(lwf(P() + 0xb0)));
@@ -1131,8 +1253,8 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
         return r;
     }
     const float xs = w * f, ys = game_wide ? f * (4.0f / 3.0f) : f;
-    if (!g_double && g_oracle2) return oracle2_frame(run, xs, ys);
-    if (!g_double) {
+    if (!dbl && g_oracle2) return oracle2_frame(run, xs, ys);
+    if (!dbl) {
         // the single run: the frame drawn in the widened projection, the game's own put back where the game reads it
         if (g_frames++ == 0) std::printf("[view] the widened view: x %.3f, y %.3f (the draw frame drawn widened, the game's state kept)\n", xs, ys);
         window_open(xs, ys);
@@ -1234,7 +1356,11 @@ void view_widen_report() {
         std::fprintf(stderr, "[view] the single run: %llu draw frames, %llu passes run in both worlds, %llu own bytes put in at the frames' ends, %llu dropped (written once)\n",
                      static_cast<unsigned long long>(g_own_frames), static_cast<unsigned long long>(g_reruns), static_cast<unsigned long long>(g_own_bytes),
                      static_cast<unsigned long long>(g_own_dropped));
-    if (std::getenv("RAC3_VIEW_PASS_PROF") != nullptr) pp_report();
+    if (std::getenv("RAC3_VIEW_PASS_PROF") != nullptr) {
+        pp_report();
+        std::fprintf(stderr, "[pass-prof] single run: save %.3f apply %.3f own run %.3f own commit+undo %.3f restore %.3f wide run %.3f wide commit %.3f mark %.3f close %.3f\n",
+                     g_t_save, g_t_apply, g_t_ownrun, g_t_commit, g_t_restore, g_t_wide, g_t_wcommit, g_t_mark, g_t_close);
+    }
 }
 
 void view_widen_frame(uint64_t frame) {

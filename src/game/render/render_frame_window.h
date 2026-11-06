@@ -24,6 +24,7 @@ extern void (*g_hud_part_observer)(int part, bool after);
 // the registers it started with each time. nullptr: each step run as it is.
 extern void (*g_frame_step_wrap)(int step, void (*run)(void*), void* ctx);
 
+
 }  // namespace rac3
 
 #endif
