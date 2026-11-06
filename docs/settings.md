@@ -79,7 +79,12 @@ section, which writes the preferences as the page does).
   **Another picture read back (M10).** Skipping a level's first scene (levels 2, 4, 9 at the START that skips it) the game
   copies the frame from the GS into EE memory (level 2: 0x6ac000..0x748000); in a widened view that is the widened picture. The
   game's course stays the same (the state log, every other MB of EE memory, levels 2, 4, 9 to frame 5,400 at 32:9); exact would
-  need the 4:3 picture, as for the flare. Open.
+  need the 4:3 picture, as for the flare. Open. Tried in M11 (branch `wip/m11-readback43`, not merged): the frame's transfers
+  logged as the game's own run made them, and at a read back of a widened frame-sized target the shown frame run again on the
+  replica from its start state and drawn at 4:3 into the targets, the widened picture shown where the game puts the read one
+  back. Level 2's scene skip at 32:9 against 4:3 (batch MRP, `RAC3_CLOCK` fixed): the copy (52 CT24 tiles of 64 x 64 the game
+  draws from the frame at sbp 10048.. and reads back) then differs by 2,112 bytes, values off by 1..2 in the last tiles, instead
+  of 625,102; not exact, so left out.
 
   **The single run (M7 part 3, testing: `RAC3_VIEW_RUNS=1`; not the default).** rac2's way: the draw frame run once, widened, and
   each output of the drawing the game's update reads kept as the game's own view leaves it. Found with the double run as an oracle

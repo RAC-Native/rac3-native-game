@@ -316,3 +316,16 @@ pixels, batch and mrp1, reference 3000 / 3500 / 4000). Timings: rendering.md "Th
 Risks: each change to `hooks.txt` or a glued header rebuilds the 43 MB level unit (batch them); the low pairs of the map
 on central functions; RAC3's rewritten parts (ties, drop shadows, the GUI HUD); the depth the lens flare and the pause
 menu read back; the sink thread (skips and captures fixed before the frame's kick); level overlays' data moving per level.
+
+## M11 (2026-11-06)
+
+- Level 8's white, striped picture (rendering.md): proved, on main (5dfc286).
+- **Levels 14, 16..24, 26..36** generated and built (`tools/codegen/level_unit.py` LEVELS; generation 71 min at jobs 3, levels
+  1..13's generated files byte for byte unchanged; each `rac3_level<N>` alone at -j1, 213..444 s, peak 5.6..6.5 GB; binary 1.06
+  GB). Proved with `scratch/m11/prove.sh` (results in scratch/m11/prove.txt): no crash, no unported call, no unmapped address,
+  5,400 frames; port checks 0 differ; hooks on / off the same at every frame (`scratch/m10/onoff.sh`, the clock fixed). Fixes it
+  took: PMAXH / PMINH in the interpreter (level 31), the in-level movies' pad read mapped with the maps off (levels 31..35's
+  reference), `RAC3_CLOCK` (level 16 reads the clock: status.md M11).
+- The widened view's 4:3 read back: not exact, kept on `wip/m11-readback43` (settings.md "Another picture read back").
+- The multiplayer levels: the assessment, docs/reversing/multiplayer.md.
+- Open: rac1's renderer on level 8 leaves out some objects the batch MRP draws (rendering.md).
