@@ -94,6 +94,8 @@ constexpr float kPtNear = 0.05f;     // the point lights' cubes' near plane
 constexpr int kPtRes = 512;          // their faces
 constexpr int kPtShadows = 4;        // their count
 constexpr int kMaxPts = 32;          // the point lights per pixel (the shaders' count)
+constexpr float kZoneRadius = 10.0f;  // (Secondary Lights All: the level's zone lights' reach, ours: the game's data has none)
+constexpr float kZoneGain = 1.0f;
 struct Cascade {
     M4 vp, tex;
     float texel = 1, part = 1;
@@ -372,6 +374,23 @@ void points_update(const RenderView& v) {
         k.game = true;
     }
     const int ngame = n;
+    if (g.set.secondary == 2) {  // All: the level's zone lights (their place and colour the game's; the radius ours, theirs is 0)
+        static const float zr = [] {
+            const char* e = std::getenv("RAC3_ZONE_RADIUS");
+            const float f = e != nullptr ? static_cast<float>(std::atof(e)) : kZoneRadius;
+            return f > 0.1f && f < 200.0f ? f : kZoneRadius;
+        }();
+        for (int i = 0; i < L.nzone && n < 8 + 128; ++i) {
+            const float* z = L.zone[i];
+            if (!(z[4] + z[5] + z[6] > 0.01f)) continue;
+            Cand& k = c[n++];
+            for (int j = 0; j < 3; ++j) k.pos[j] = z[j], k.col[j] = z[4 + j];
+            k.pos[3] = zr;
+            k.col[3] = kZoneGain;
+            k.dist = len(V3{z[0], z[1], z[2]} - g.cam) - zr;
+            k.game = false;
+        }
+    }
     std::sort(c + ngame, c + n, [](const Cand& a, const Cand& b) { return a.dist < b.dist; });
     n = std::min(n, kMaxPts);
     for (int i = 0; i < n; ++i) {
