@@ -545,7 +545,10 @@ void gs_display_frame(int win_w, int win_h) {
         static const int dump_at = std::getenv("RAC3_GS_DUMP_FRAME") ? std::atoi(std::getenv("RAC3_GS_DUMP_FRAME")) : 100;
         if (shown++ == dump_at)
             for (const gs::Primitive& p : gs.primitives())
-                std::fprintf(stderr, "  prim %d v%zu (%.0f,%.0f)-(%.0f,%.0f) rgba %d %d %d %d tex %s frame %llx alpha %llx test %llx tex0 %llx clamp %llx\n", p.type, p.v.size(),
+                std::fprintf(stderr, "  prim %d [P %llx] v%zu uv (%.2f,%.2f)-(%.2f,%.2f) st (%g,%g,%g)-(%g,%g,%g) zbuf %llx texa %llx fst %d (%.0f,%.0f)-(%.0f,%.0f) rgba %d %d %d %d tex %s frame %llx alpha %llx test %llx tex0 %llx clamp %llx\n", p.type, static_cast<unsigned long long>(p.st.prim), p.v.size(),
+                             p.v.empty() ? 0.f : p.v[0].u, p.v.empty() ? 0.f : p.v[0].v, p.v.size() < 2 ? 0.f : p.v[1].u, p.v.size() < 2 ? 0.f : p.v[1].v,
+                             p.v.empty() ? 0.f : p.v[0].s, p.v.empty() ? 0.f : p.v[0].t, p.v.empty() ? 0.f : p.v[0].q, p.v.size() < 2 ? 0.f : p.v[1].s, p.v.size() < 2 ? 0.f : p.v[1].t, p.v.size() < 2 ? 0.f : p.v[1].q,
+                             static_cast<unsigned long long>(p.st.zbuf), static_cast<unsigned long long>(p.st.texa), static_cast<int>((p.st.prim >> 8) & 1),
                              p.v.empty() ? 0.f : p.v[0].x, p.v.empty() ? 0.f : p.v[0].y, p.v.size() < 2 ? 0.f : p.v[1].x, p.v.size() < 2 ? 0.f : p.v[1].y,
                              p.v.empty() ? 0 : p.v[0].r, p.v.empty() ? 0 : p.v[0].g, p.v.empty() ? 0 : p.v[0].b, p.v.empty() ? 0 : p.v[0].a,
                              p.tex ? "yes" : "no", static_cast<unsigned long long>(p.st.frame), static_cast<unsigned long long>(p.st.alpha),

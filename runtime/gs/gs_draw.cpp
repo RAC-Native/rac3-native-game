@@ -750,6 +750,182 @@ void draw(const Gs& gs, const std::vector<Primitive>& prims, bool fx_external, c
 }
 
 namespace {
+// orig: (none) The GS's own memory views of a render target's Z buffer, which the host keeps as a depth buffer (window depth
+// d = 1 - Z s, s 2^-24 for Z24): a draw into the Z buffer's pages as colour, and a 16-bit view of a 32-bit target sampling the Z
+// buffer as a 16-bit texture (Aquatos' depth haze, level 8, the screen effect after the particles: the Z inverted, then its low half
+// moved into the frame's alpha by 8-pixel CT16 strips, then the far pixels blended with a blurred copy by that alpha). The GS reads
+// and writes the same bytes; the host has the depth buffer and the target's texture: both done here on them, pixel for pixel.
+const char* ZFX_VS = R"(
+#version 330 core
+layout (location = 0) in vec2 aPos;
+uniform vec2 uFb;
+void main() { gl_Position = vec4(aPos.x / uFb.x * 2.0 - 1.0, aPos.y / uFb.y * 2.0 - 1.0, 0.0, 1.0); }
+)";
+// mode 0: Z' = 0xffffff - Z (Z24: d' = (Z + 1) 2^-24 with Z 2^-24 = 1 - d, exact in float); mode 1: the 16-bit half `uDst` (0 R/G,
+// 1 B/A) of each pixel written from the 16-bit half `uSrc` of its Z (0 bits 0..15, 1 bits 16..23) read as a CT16 texel (5:5:5:1, the
+// alpha bit TEXA's TA0 / TA1, AEM), the texture function (TFX modulate / decal, TCC) with the vertex colour, packed back to 16 bits
+// and merged under FBMSK's 16-bit form
+const char* ZFX_FS = R"(
+#version 330 core
+uniform sampler2D uDepth;
+uniform sampler2D uColor;
+uniform int uMode, uDst, uSrc, uTfx, uTcc, uTa0, uTa1, uAem, uM16;
+uniform ivec4 uVc;
+out vec4 FragColor;
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    float d = texelFetch(uDepth, p, 0).r;
+    float zf = 1.0 - d;
+    if (uMode == 0) {
+        gl_FragDepth = zf + 5.9604644775390625e-8;
+        FragColor = vec4(0.0);
+        return;
+    }
+    gl_FragDepth = d;
+    uint z = uint(clamp(round(zf * 16777216.0), 0.0, 16777215.0));
+    uint s = uSrc == 0 ? (z & 0xffffu) : (z >> 16);
+    int r = int(s & 31u) << 3, g = int((s >> 5) & 31u) << 3, b = int((s >> 10) & 31u) << 3;
+    int a = (s & 0x8000u) != 0u ? uTa1 : ((uAem != 0 && (s & 0x7fffu) == 0u) ? 0 : uTa0);
+    if (uTfx == 0) {
+        r = min(255, (r * uVc.r) >> 7); g = min(255, (g * uVc.g) >> 7); b = min(255, (b * uVc.b) >> 7);
+        a = uTcc != 0 ? min(255, (a * uVc.a) >> 7) : uVc.a;
+    } else {
+        a = uTcc != 0 ? a : uVc.a;
+    }
+    uint o16 = uint(r >> 3) | (uint(g >> 3) << 5) | (uint(b >> 3) << 10) | (uint(a >> 7) << 15);
+    vec4 old = texelFetch(uColor, p, 0);
+    uint lo = uint(round((uDst == 0 ? old.r : old.b) * 255.0)), hi = uint(round((uDst == 0 ? old.g : old.a) * 255.0));
+    uint m = uint(uM16);
+    uint n16 = ((lo | (hi << 8)) & m) | (o16 & ~m & 0xffffu);
+    float nl = float(n16 & 0xffu) / 255.0, nh = float(n16 >> 8) / 255.0;
+    FragColor = uDst == 0 ? vec4(nl, nh, old.b, old.a) : vec4(old.r, old.g, nl, nh);
+}
+)";
+struct Zfx {
+    GLuint prog = 0, vao = 0, vbo = 0;
+    GLint fb = -1, depth = -1, color = -1, mode = -1, dst = -1, src = -1, tfx = -1, tcc = -1, ta0 = -1, ta1 = -1, aem = -1, m16 = -1, vc = -1;
+    GLuint dfbo = 0, dtex = 0, dummy = 0;  // the depth buffer's copy (a texture), sampled
+    int dw = 0, dh = 0;
+};
+Zfx g_zfx;
+void zfx_init() {
+    Zfx& z = g_zfx;
+    if (z.prog != 0) return;
+    z.prog = glCreateProgram();
+    GLuint vs = compile(GL_VERTEX_SHADER, ZFX_VS), fs = compile(GL_FRAGMENT_SHADER, ZFX_FS);
+    glAttachShader(z.prog, vs);
+    glAttachShader(z.prog, fs);
+    glLinkProgram(z.prog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    z.fb = glGetUniformLocation(z.prog, "uFb");
+    z.depth = glGetUniformLocation(z.prog, "uDepth");
+    z.color = glGetUniformLocation(z.prog, "uColor");
+    z.mode = glGetUniformLocation(z.prog, "uMode");
+    z.dst = glGetUniformLocation(z.prog, "uDst");
+    z.src = glGetUniformLocation(z.prog, "uSrc");
+    z.tfx = glGetUniformLocation(z.prog, "uTfx");
+    z.tcc = glGetUniformLocation(z.prog, "uTcc");
+    z.ta0 = glGetUniformLocation(z.prog, "uTa0");
+    z.ta1 = glGetUniformLocation(z.prog, "uTa1");
+    z.aem = glGetUniformLocation(z.prog, "uAem");
+    z.m16 = glGetUniformLocation(z.prog, "uM16");
+    z.vc = glGetUniformLocation(z.prog, "uVc");
+    glGenVertexArrays(1, &z.vao);
+    glGenBuffers(1, &z.vbo);
+    glBindVertexArray(z.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, z.vbo);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), nullptr);
+    glEnableVertexAttribArray(0);
+    glBindVertexArray(0);
+}
+// orig: (none) the CT32 block (page-local, 8 x 8 pixels: x / 8, y / 8) holding the CT16 half block at page-local (x, y) (x a multiple
+// of 8, y of 8), and which half (0 the pixels' low 16 bits, 1 the high): the GS's layouts (the Z formats' blocks are the colour ones'
+// swizzled alike, so the relation holds for Z32 / Z16 too)
+void ct16_half_block(uint32_t x, uint32_t y, uint32_t& bx, uint32_t& by, uint32_t& half) {
+    static const std::array<uint16_t, 32> inv = [] {
+        std::array<uint16_t, 32> t{};
+        for (uint32_t yy = 0; yy < 32; yy += 8)
+            for (uint32_t xx = 0; xx < 64; xx += 8) t[(Gs::addr32(0, 1, xx, yy) / 256) & 31] = static_cast<uint16_t>((yy / 8) << 8 | (xx / 8));
+        return t;
+    }();
+    const uint32_t a = Gs::addr16(0, 1, x, y, false);
+    const uint16_t b = inv[(a / 256) & 31];
+    bx = b & 0xff;
+    by = b >> 8;
+    half = (a >> 1) & 1;
+}
+// orig: (none) the depth buffer of `r` copied into g_zfx's texture (bound on unit 2 afterwards: uDepth)
+void zfx_copy_depth(const RenderTarget& r) {
+    Zfx& z = g_zfx;
+    if (z.dfbo == 0 || z.dw != r.w || z.dh != r.h) {
+        if (z.dfbo == 0) {
+            glGenFramebuffers(1, &z.dfbo);
+            glGenTextures(1, &z.dtex);
+        }
+        glBindTexture(GL_TEXTURE_2D, z.dtex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, r.w, r.h, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+        glBindFramebuffer(GL_FRAMEBUFFER, z.dfbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, z.dtex, 0);
+        glDrawBuffer(GL_NONE);
+        z.dw = r.w;
+        z.dh = r.h;
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, r.fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, z.dfbo);
+    glBlitFramebuffer(0, 0, r.w, r.h, 0, 0, r.w, r.h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+}
+// orig: (none) the quads `boxes` (GS pixels of `r`: x0, y0, x1, y1) drawn into `r` with the program in mode `mode` (the uniforms
+// other than the mode set by the caller, the program in use); the colour copy `color_tex` on unit 3 (mode 1)
+void zfx_draw(uint32_t page, RenderTarget& r, const std::vector<float>& boxes, int mode, GLuint color_tex) {
+    Zfx& z = g_zfx;
+    zfx_copy_depth(r);
+    if (mode == 1) {  // the target's colour as it is now (the bytes the 16-bit writes keep)
+        const RtRead& c = rt_read_copy(page, r);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, r.fbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, c.fbo);
+        glBlitFramebuffer(0, 0, r.w, r.h, 0, 0, r.w, r.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        color_tex = c.tex;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
+    glViewport(0, 0, r.w, r.h);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_ALWAYS);
+    glDepthMask(mode == 0 ? GL_TRUE : GL_FALSE);
+    if (mode == 0) glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glUseProgram(z.prog);
+    glUniform2f(z.fb, static_cast<float>(r.lw), static_cast<float>(r.lh));
+    glUniform1i(z.mode, mode);
+    glUniform1i(z.depth, 2);
+    glUniform1i(z.color, 3);
+    glBindSampler(2, 0);
+    glBindSampler(3, 0);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, z.dtex);
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, mode == 1 ? color_tex : 0);
+    glActiveTexture(GL_TEXTURE0);
+    std::vector<float> tri;
+    tri.reserve(boxes.size() / 4 * 12);
+    for (size_t i = 0; i + 3 < boxes.size(); i += 4) {
+        const float x0 = boxes[i], y0 = boxes[i + 1], x1 = boxes[i + 2], y1 = boxes[i + 3];
+        const float q[12] = {x0, y0, x1, y0, x0, y1, x1, y0, x1, y1, x0, y1};
+        tri.insert(tri.end(), q, q + 12);
+    }
+    glBindVertexArray(z.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, z.vbo);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(tri.size() * sizeof(float)), tri.data(), GL_STREAM_DRAW);
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(tri.size() / 2));
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_TRUE);
+    // (units 2 / 3 hold the mip levels' textures for the replica's program: it binds them again when it needs them - `dirty`)
+}
+
 // orig: (none) draw()'s body: `prims` the replica's list or a frame's taken from it; `tex` the texture work taken with it (nullptr:
 // taken from the replica now)
 void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_external, const Gs::TexStats* tex, int win_w, int win_h, float FB_W, float FB_H,
@@ -1066,12 +1242,183 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             }
         return v;
     }();
+    // the GS's views of a render target's Z buffer (g_zfx above): the primitives at `i` drawn so, the count taken (0: not such a draw)
+    auto zfx_try = [&](size_t i) -> size_t {
+        const Primitive& p0 = prims[i];
+        const DrawState& st = p0.st;
+        if (p0.type != 6 || p0.v.size() != 2 || p0.vu || p0.batch != nullptr) return 0;
+        const uint32_t fbp = field(st.frame, 0, 9), fpsm = field(st.frame, 24, 6), fbw = field(st.frame, 16, 6);
+        if (static_cast<int>(fbp) == v.screen_fbp) return 0;
+        const uint32_t fbmsk = field(st.frame, 32, 32);
+        const bool tme = field(st.prim, 4, 1) != 0, abe = field(st.prim, 6, 1) != 0, fst = field(st.prim, 8, 1) != 0;
+        const bool zwrite = field(st.test, 16, 1) != 0 && field(st.zbuf, 32, 1) == 0;
+        const bool date = field(st.test, 14, 1) != 0;
+        const bool ate = field(st.test, 0, 1) != 0 && field(st.test, 1, 3) != 1;
+        static int s_unsupported = 0;
+        auto unsupported = [&](const char* what) {
+            if (s_unsupported++ < 8)
+                std::fprintf(stderr, "[gs_draw] Z buffer view not drawn (%s): frame %llx tex0 %llx prim %llx alpha %llx test %llx zbuf %llx\n", what,
+                             static_cast<unsigned long long>(st.frame), static_cast<unsigned long long>(st.tex0), static_cast<unsigned long long>(st.prim),
+                             static_cast<unsigned long long>(st.alpha), static_cast<unsigned long long>(st.test), static_cast<unsigned long long>(st.zbuf));
+        };
+        auto box_of = [&](const Primitive& p, float& x0, float& y0, float& x1, float& y1) {
+            x0 = std::min(p.v[0].x, p.v[1].x);
+            x1 = std::max(p.v[0].x, p.v[1].x);
+            y0 = std::min(p.v[0].y, p.v[1].y);
+            y1 = std::max(p.v[0].y, p.v[1].y);
+        };
+        auto restore = [&] {
+            static bool s_said = false;  // (the runs' logs: whether a frame had such a draw)
+            if (!s_said) std::fprintf(stderr, "[gs_draw] a view of a render target's Z buffer drawn on its depth buffer (the first)\n");
+            s_said = true;
+            glUseProgram(g_prog);
+            cur_prog = g_prog;
+            glBindVertexArray(g_vao);
+            glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
+            glActiveTexture(GL_TEXTURE0);
+            glEnable(GL_SCISSOR_TEST);
+            cur_rt = -2;
+            dirty = true;
+            screen_bound = false;
+            last_tex_valid = false;
+        };
+        const auto own = g_rt.find(fbp);
+        if (own == g_rt.end() || own->second.fbo == 0) {
+            // (A) a draw into the pages of a render target's Z buffer as colour (that Z buffer the one its Z-tested draws used last)
+            RenderTarget* zr = nullptr;
+            for (auto& [pg, r] : g_rt)
+                if (r.fbo != 0 && r.depth != 0 && r.depth_w == r.w && r.depth_h == r.h && r.zbp == static_cast<int>(fbp) && (zr == nullptr || r.zuse > zr->zuse)) zr = &r;
+            if (zr == nullptr) return 0;
+            if (prim_filter == 1) return 1;
+            // only the inversion is known: a white untextured sprite, (Cs - Cd) FIX 0x80 + 0 over the Z24's three bytes
+            const Vertex& c = p0.v[1];
+            const uint64_t al = st.alpha;
+            const bool rgb = fpsm == 1 || ((fpsm == 0 || fpsm == 0x31) && (fbmsk & 0xff000000u) == 0xff000000u);
+            const bool inv = !tme && abe && zr->zpsm == 1 && rgb && (fbmsk & 0xffffffu) == 0 && field(al, 0, 2) == 0 && field(al, 2, 2) == 1 &&
+                             field(al, 4, 2) == 2 && field(al, 6, 2) == 2 && field(al, 32, 8) == 0x80 && c.r == 255 && c.g == 255 && c.b == 255 &&
+                             !zwrite && !date && !ate && static_cast<int>(fbw) * 64 == zr->lw;
+            if (!inv) {
+                unsupported("a draw into a Z buffer");
+                return 1;
+            }
+            float x0, y0, x1, y1;
+            box_of(p0, x0, y0, x1, y1);
+            x0 = std::max(std::ceil(x0), static_cast<float>(field(st.scissor, 0, 11)));
+            x1 = std::min(std::ceil(x1), static_cast<float>(field(st.scissor, 16, 11) + 1));
+            y0 = std::max(std::ceil(y0), static_cast<float>(field(st.scissor, 32, 11)));
+            y1 = std::min(std::ceil(y1), static_cast<float>(field(st.scissor, 48, 11) + 1));
+            if (x1 <= x0 || y1 <= y0) return 1;
+            close_batch();
+            zfx_init();
+            uint32_t zpage = 0;
+            for (auto& [pg, r] : g_rt)
+                if (&r == zr) zpage = pg;
+            zfx_draw(zpage, *zr, {x0, y0, x1, y1}, 0, 0);
+            restore();
+            return 1;
+        }
+        // (B) a 16-bit (CT16) view of a 32-bit render target, textured with the 16-bit view (Z16) of its own Z buffer: 8-pixel strips
+        // each writing one half (16 bits) of the pixels of its CT32 blocks from a half of the same pixels' Z
+        const uint32_t tpsm = field(st.tex0, 20, 6), tbp = field(st.tex0, 0, 14), tbw = field(st.tex0, 14, 6);
+        RenderTarget& r = own->second;
+        if (fpsm != 0x02 || !tme || tpsm != 0x32 || r.zbp < 0 || tbp != static_cast<uint32_t>(r.zbp) * 32) return 0;
+        if (prim_filter == 1) return 1;
+        const uint32_t tfx = field(st.tex0, 35, 2);
+        if (!fst || abe || date || ate || zwrite || (st.dthe & 1) != 0 || r.depth == 0 || r.depth_w != r.w || r.depth_h != r.h || r.zpsm != 1 ||
+            tbw != fbw || static_cast<int>(fbw) * 64 != r.lw || tfx > 1) {
+            unsupported("a 16-bit view of its Z buffer");
+            return 1;
+        }
+        // the run of such strips (the same state and colour)
+        size_t j = i;
+        const Vertex& c = p0.v[1];
+        auto same = [&](const Primitive& q) {
+            return q.type == 6 && q.v.size() == 2 && !q.vu && q.st.frame == st.frame && q.st.tex0 == st.tex0 && q.st.prim == st.prim && q.st.alpha == st.alpha &&
+                   q.st.test == st.test && q.st.zbuf == st.zbuf && q.st.texa == st.texa && q.st.scissor == st.scissor && q.st.dthe == st.dthe &&
+                   q.v[1].r == c.r && q.v[1].g == c.g && q.v[1].b == c.b && q.v[1].a == c.a;
+        };
+        while (j < prim_end && same(prims[j])) ++j;
+        // each strip's 8 x 8 half blocks: the CT32 block they are half of, which half, and the half of the same block the texture reads
+        std::vector<float> boxes[2][2];
+        std::vector<uint8_t> cover[2][2];
+        const uint32_t bw_blocks = fbw * 8;
+        const float sc_x0 = static_cast<float>(field(st.scissor, 0, 11)), sc_x1 = static_cast<float>(field(st.scissor, 16, 11) + 1);
+        const float sc_y0 = static_cast<float>(field(st.scissor, 32, 11)), sc_y1 = static_cast<float>(field(st.scissor, 48, 11) + 1);
+        uint32_t max_by = 0;
+        for (size_t k = i; k < j; ++k) {
+            const Primitive& q = prims[k];
+            float x0, y0, x1, y1;
+            box_of(q, x0, y0, x1, y1);
+            const float u0 = std::floor(std::min(q.v[0].u, q.v[1].u)), v0 = std::floor(std::min(q.v[0].v, q.v[1].v));
+            const bool whole = x0 == std::floor(x0) && y0 == std::floor(y0) && x1 == std::floor(x1) && y1 == std::floor(y1) &&
+                               static_cast<int>(x0) % 8 == 0 && static_cast<int>(y0) % 8 == 0 && static_cast<int>(x1 - x0) % 8 == 0 &&
+                               static_cast<int>(y1 - y0) % 8 == 0 && x1 > x0 && y1 > y0 && x0 >= sc_x0 && x1 <= sc_x1 && y0 >= sc_y0 && y1 <= sc_y1 &&
+                               x0 >= 0 && y0 >= 0 && static_cast<int>(u0) % 8 == 0 && static_cast<int>(v0) % 8 == 0 && u0 >= 0 && v0 >= 0;
+            if (!whole) {
+                unsupported("a 16-bit view's strip not on whole blocks");
+                return j - i;
+            }
+            const uint32_t du = static_cast<uint32_t>(u0) - static_cast<uint32_t>(x0) + 0x10000u, dv = static_cast<uint32_t>(v0) - static_cast<uint32_t>(y0) + 0x10000u;
+            for (uint32_t y = static_cast<uint32_t>(y0); y < static_cast<uint32_t>(y1); y += 8)
+                for (uint32_t x = static_cast<uint32_t>(x0); x < static_cast<uint32_t>(x1); x += 8) {
+                    const uint32_t sx = x + du - 0x10000u, sy = y + dv - 0x10000u;
+                    uint32_t bx, by, h, sbx, sby, sh;
+                    ct16_half_block(x % 64, y % 64, bx, by, h);
+                    ct16_half_block(sx % 64, sy % 64, sbx, sby, sh);
+                    const uint32_t page = x / 64 + (y / 64) * fbw, spage = sx / 64 + (sy / 64) * fbw;
+                    if (page != spage || bx != sbx || by != sby) {
+                        unsupported("a 16-bit view reading another block");
+                        return j - i;
+                    }
+                    const uint32_t X = (page % fbw) * 64 + bx * 8, Y = (page / fbw) * 32 + by * 8;
+                    boxes[h][sh].insert(boxes[h][sh].end(), {static_cast<float>(X), static_cast<float>(Y), static_cast<float>(X + 8), static_cast<float>(Y + 8)});
+                    std::vector<uint8_t>& cv = cover[h][sh];
+                    const size_t idx = static_cast<size_t>(Y / 8) * bw_blocks + X / 8;
+                    if (cv.size() <= idx) cv.resize(idx + 1, 0);
+                    cv[idx] = 1;
+                    max_by = std::max(max_by, Y / 8 + 1);
+                }
+        }
+        close_batch();
+        zfx_init();
+        glUseProgram(g_zfx.prog);
+        glUniform1i(g_zfx.tfx, static_cast<GLint>(tfx));
+        glUniform1i(g_zfx.tcc, static_cast<GLint>(field(st.tex0, 34, 1)));
+        glUniform1i(g_zfx.ta0, static_cast<GLint>(field(st.texa, 0, 8)));
+        glUniform1i(g_zfx.ta1, static_cast<GLint>(field(st.texa, 32, 8)));
+        glUniform1i(g_zfx.aem, static_cast<GLint>(field(st.texa, 15, 1)));
+        // FBMSK's 16-bit form: each channel's top five bits, the alpha's top bit
+        const uint32_t m16 = ((fbmsk >> 3) & 0x1fu) | (((fbmsk >> 11) & 0x1fu) << 5) | (((fbmsk >> 19) & 0x1fu) << 10) | (((fbmsk >> 31) & 1u) << 15);
+        glUniform1i(g_zfx.m16, static_cast<GLint>(m16));
+        glUniform4i(g_zfx.vc, c.r, c.g, c.b, c.a);
+        for (int h = 0; h < 2; ++h)
+            for (int sh = 0; sh < 2; ++sh) {
+                std::vector<float>& bx = boxes[h][sh];
+                if (bx.empty()) continue;
+                // the whole frame's width from row 0 down to the last block row, every block once: one quad (the target's whole width:
+                // a widened frame-sized target too)
+                const std::vector<uint8_t>& cv = cover[h][sh];
+                bool full = bx.size() / 4 == static_cast<size_t>(max_by) * bw_blocks && cv.size() >= static_cast<size_t>(max_by) * bw_blocks;
+                for (size_t q = 0; full && q < static_cast<size_t>(max_by) * bw_blocks; ++q) full = cv[q] != 0;
+                if (full) bx = {0.0f, 0.0f, static_cast<float>(r.lw), static_cast<float>(max_by * 8)};
+                glUseProgram(g_zfx.prog);
+                glUniform1i(g_zfx.dst, h);
+                glUniform1i(g_zfx.src, sh);
+                zfx_draw(fbp, r, bx, 1, 0);
+            }
+        restore();
+        return j - i;
+    };
     for (size_t pi = from; pi < prim_end; ++pi) {
         if (!s_skip.empty() && std::find(s_skip.begin(), s_skip.end(), pi) != s_skip.end()) continue;
         const Primitive& pr = prims[pi];
         if (pr.type == 11) continue;  // (the sections' marker: nothing to draw)
         if ((v.twins == 1 && pr.twin == 2) || (v.twins == 2 && pr.twin == 1) || (v.twins == 4 && pr.twin != 2) || (v.twins == 5 && pr.twin != 1)) continue;  // (the dual check's other picture)
         if (pr.fx && fx_external) continue;  // (the MRP's)
+        if (const size_t n = zfx_try(pi); n != 0) {  // (a view of a render target's Z buffer: drawn on its depth buffer)
+            pi += n - 1;
+            continue;
+        }
         if (pr.type == 7 && static_cast<int>(field(pr.st.frame, 0, 9)) != v.screen_fbp) {  // into a render target (Gs::set_picture_area)
             const auto rt = g_rt.find(field(pr.st.frame, 0, 9));
             if (prim_filter == 1 || pr.tex == nullptr || rt == g_rt.end() || rt->second.fbo == 0) continue;
