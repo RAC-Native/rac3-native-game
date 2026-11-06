@@ -70,125 +70,138 @@ void render_frame(OrigRegs& r) {
     if (g_hud_part_observer != nullptr) g_hud_part_observer(0, false);  // (host: the draw frame's start)
     if (g_hud_part_observer != nullptr) g_hud_part_observer(10, false);  // (host: the frame's 3D section, up to the HUD block)
 
-    const uint32_t lv = lw(LV(0x001e0e70));
-    if (lv == 0 || lh(lv + 4) != 0 || (lbu(kPassBits()) & 1) == 0) lve::packet_ref_1d07b0(0);
-    lve::render_view_setup();
-    lve::sub_00437500();
-    lve::zones_update();
-    lve::render_static_packets();
-    sw(LV(0x001dfbdc), 0xffffffffu);
-    sw(LV(0x001dbce0), 0);
-    sw(LV(0x001dbce4), 0);
+    frame_step(5, r, [&] {
+        const uint32_t lv = lw(LV(0x001e0e70));
+        if (lv == 0 || lh(lv + 4) != 0 || (lbu(kPassBits()) & 1) == 0) lve::packet_ref_1d07b0(0);
+        lve::render_view_setup();
+        lve::sub_00437500();
+        lve::zones_update();
+        lve::render_static_packets();
+        sw(LV(0x001dfbdc), 0xffffffffu);
+        sw(LV(0x001dbce0), 0);
+        sw(LV(0x001dbce4), 0);
+    });
     r.set(R_V1, lw(LV(0x001e0e70)));
     r.set(R_AT, LVHI(0x001e0e70));
     if (r.w(R_V1) != 0 && (passes() & 1) != 0) r.hook(0x00405768, LV(0x00401174), 0x0300fffau);  // the sky
     if ((passes() & 2) != 0) r.hook(0x004adbc0, LV(0x00401190), 0x43feffe2u);                     // tfrag
-    lve::packet_marker_hyp(0x02010000);
+    frame_step(6, r, [&] {
+        lve::packet_marker_hyp(0x02010000);
+    });
     if ((passes() & 4) != 0) r.hook(0x004af6d0, LV(0x004011b4), 0x43ffffe2u);  // tie
-    lve::packet_marker_hyp(0x02020000);
-    if ((passes() & 0x20) != 0 && lw(LV(0x001dfa10)) != 0) {  // the draw list 0x1e8900 in its texture block
-        lve::packet_ref_1d9df0();
-        lve::texture_block_begin(1);
-        r.set(R_A0, 1);
-        r.hook(0x004025b0, LV(0x004011f0), 0x00000010u);
-        lve::texture_block_end();
-        lve::packet_ref_1d9dc0();
-    }
+    frame_step(7, r, [&] {
+        lve::packet_marker_hyp(0x02020000);
+        if ((passes() & 0x20) != 0 && lw(LV(0x001dfa10)) != 0) {  // the draw list 0x1e8900 in its texture block
+            lve::packet_ref_1d9df0();
+            lve::texture_block_begin(1);
+            r.set(R_A0, 1);
+            r.hook(0x004025b0, LV(0x004011f0), 0x00000010u);
+            lve::texture_block_end();
+            lve::packet_ref_1d9dc0();
+        }
+    });
     if ((passes() & 8) != 0) r.hook(0x004a2198, LV(0x0040121c), 0x43ffffe2u);  // shrub
-    lve::packet_marker_hyp(0x02040000);
-    if (lbu(LV(0x001d6170)) != 0) lve::sub_00403518(static_cast<int32_t>(LV(0x001d6170)));
-    if ((passes() & 0x20) != 0 && lw(LV(0x001dfa14)) != 0) {  // the draw list 0x1e8b00 in its texture block
-        lve::packet_ref_1d9df0();
-        lve::texture_block_begin(1);
-        r.set(R_A0, 1);
-        r.hook(0x00402628, LV(0x00401270), 0x00000010u);
-        lve::texture_block_end();
-        lve::packet_ref_1d9dc0();
-    }
+    frame_step(8, r, [&] {
+        lve::packet_marker_hyp(0x02040000);
+        if (lbu(LV(0x001d6170)) != 0) lve::sub_00403518(static_cast<int32_t>(LV(0x001d6170)));
+        if ((passes() & 0x20) != 0 && lw(LV(0x001dfa14)) != 0) {  // the draw list 0x1e8b00 in its texture block
+            lve::packet_ref_1d9df0();
+            lve::texture_block_begin(1);
+            r.set(R_A0, 1);
+            r.hook(0x00402628, LV(0x00401270), 0x00000010u);
+            lve::texture_block_end();
+            lve::packet_ref_1d9dc0();
+        }
+    });
     if ((passes() & 0x10) != 0) {  // the mobys
         r.set(R_V0, 2);
         r.set(R_V1, lw(LV(0x001d6694)));
         if (r.w(R_V1) == 2) r.hook(0x004009b8, LV(0x004012a8), 0x0300fffau);
         else r.hook(0x00438120, LV(0x004012b8), 0x43ffffe2u);
     }
-    lve::packet_marker_hyp(0x02080000);
-    lve::texture_block_begin(0);
-    if ((passes() & 0x20) != 0) {  // the 3D effects
-        lve::packet_ref_1d9df0();
-        if (lw(LV(0x001dfa08)) != 0) r.hook(0x004024e8, LV(0x004012fc), 0x00000000u);  // the draw list 0x1e8500
-        lve::packet_ad(0x42, 0x8000000048ull);
-        r.set(R_A0, 0x42);
-        r.set64(R_A1, 0x8000000048ull);
-        r.hook(0x003f4068, LV(0x00401318), 0x0000fff2u);  // the lens flare
-        lve::packet_ref_1d9df0();
-        r.hook(0x00402830, LV(0x00401328), 0x0380ffc2u);  // the decals
-        lve::packet_ad(8, 5);
-        lve::packet_ref_1d9df0();
-        lve::packet_ad(0x47, 0x53001);
-        r.set(R_A0, 0);
-        r.set(R_A1, 0x53001);
-        sys_flush_cache(0, r.w(R_A1), r.w(R_A2), r.w(R_A3), r.w(R_T0));
-        r.hook(0x0045e810, LV(0x0040135c), 0x030fffc0u);  // the particles
-        sw(LV(0x001dfbdc), 9);
-        lve::packet_ad(0x47, 0x5360b);
-        r.set(R_A0, 0x47);
-        r.set(R_A1, 0x5360b);
-        if (lw(LV(0x001dfa0c)) != 0) {  // the draw list 0x1e8700
+    frame_step(9, r, [&] {
+        lve::packet_marker_hyp(0x02080000);
+        lve::texture_block_begin(0);
+        if ((passes() & 0x20) != 0) {  // the 3D effects
             lve::packet_ref_1d9df0();
-            r.hook(0x004026f0, LV(0x00401394), 0x00000010u);
-        }
-        lve::texture_block_end();
-        uint32_t v0 = lw(LV(0x001dbcfc));
-        if (lw(LV(0x001dbce0)) != 0) {
-            lve::packet_ref_1d0a50();
-            v0 = lw(LV(0x001dbcfc));
+            if (lw(LV(0x001dfa08)) != 0) r.hook(0x004024e8, LV(0x004012fc), 0x00000000u);  // the draw list 0x1e8500
+            lve::packet_ad(0x42, 0x8000000048ull);
+            r.set(R_A0, 0x42);
+            r.set64(R_A1, 0x8000000048ull);
+            r.hook(0x003f4068, LV(0x00401318), 0x0000fff2u);  // the lens flare
+            lve::packet_ref_1d9df0();
+            r.hook(0x00402830, LV(0x00401328), 0x0380ffc2u);  // the decals
+            lve::packet_ad(8, 5);
+            lve::packet_ref_1d9df0();
+            lve::packet_ad(0x47, 0x53001);
+            r.set(R_A0, 0);
+            r.set(R_A1, 0x53001);
+            sys_flush_cache(0, r.w(R_A1), r.w(R_A2), r.w(R_A3), r.w(R_T0));
+            r.hook(0x0045e810, LV(0x0040135c), 0x030fffc0u);  // the particles
+            sw(LV(0x001dfbdc), 9);
+            lve::packet_ad(0x47, 0x5360b);
+            r.set(R_A0, 0x47);
+            r.set(R_A1, 0x5360b);
+            if (lw(LV(0x001dfa0c)) != 0) {  // the draw list 0x1e8700
+                lve::packet_ref_1d9df0();
+                r.hook(0x004026f0, LV(0x00401394), 0x00000010u);
+            }
+            lve::texture_block_end();
+            uint32_t v0 = lw(LV(0x001dbcfc));
             if (lw(LV(0x001dbce0)) != 0) {
-                lve::packet_ref_1d2a50();
+                lve::packet_ref_1d0a50();
+                v0 = lw(LV(0x001dbcfc));
+                if (lw(LV(0x001dbce0)) != 0) {
+                    lve::packet_ref_1d2a50();
+                    v0 = lw(LV(0x001dbcfc));
+                }
+            }
+            if (v0 != 0) {
+                lve::sub_004db630();
                 v0 = lw(LV(0x001dbcfc));
             }
+            sw(LV(0x001dbcfc), 0);
+            sw(LV(0x001dbd00), v0);
+            lve::texture_block_begin(0);
+            if (lw(LV(0x001dfa38)) != 0) {  // the draw list 0x1dfa18
+                lve::packet_ref_1d9df0();
+                r.hook(0x004027b8, LV(0x00401420), 0x00000000u);
+            }
+            lve::packet_ad(0x42, 0x8000000044ull);
+            r.move(R_A0, R_S1);
+            r.set64(R_A1, 0x8000000044ull);
+            r.hook(0x003f4fe0, LV(0x0040143c), 0x0000fff2u);  // the screen effects (the camera)
+            lve::texture_block_end();
         }
-        if (v0 != 0) {
-            lve::sub_004db630();
-            v0 = lw(LV(0x001dbcfc));
-        }
-        sw(LV(0x001dbcfc), 0);
-        sw(LV(0x001dbd00), v0);
-        lve::texture_block_begin(0);
-        if (lw(LV(0x001dfa38)) != 0) {  // the draw list 0x1dfa18
-            lve::packet_ref_1d9df0();
-            r.hook(0x004027b8, LV(0x00401420), 0x00000000u);
-        }
-        lve::packet_ad(0x42, 0x8000000044ull);
-        r.move(R_A0, R_S1);
-        r.set64(R_A1, 0x8000000044ull);
-        r.hook(0x003f4fe0, LV(0x0040143c), 0x0000fff2u);  // the screen effects (the camera)
-        lve::texture_block_end();
-    }
-    lve::packet_ref_1d0070();
+        lve::packet_ref_1d0070();
+    });
     if (g_hud_part_observer != nullptr) g_hud_part_observer(10, true);
-    lve::texture_block_begin(0);
-    lve::packet_ref_1d9df0();
-    if ((passes() & 0x180) != 0 && lve::mode_pending_is_hyp(3) == 0) {  // the HUD and the screen overlays
-        lve::packet_ad(0x47, 0x33001);
-        r.set(R_A0, 0x47);
-        r.set(R_A1, 0x33001);
-        lve::screen_bars();
-        if ((passes() & 0x80) != 0) {
-            lve::sub_004c78d8(0);
-            r.set(R_A0, 0);
-            hud_part(1, [&] { r.hook(0x00433370, LV(0x004014bc), 0x0300fff0u); });  // the GUI's draw
-            r.set(R_S0, lw(LV(0x001dfdb8)));     // (kept across rac1's hud_draw)
-            hud_part(2, [] { lve::hud_draw(); });
-            sw(LV(0x001dfdb8), r.w(R_S0));
-            hud_part(3, [] { lve::sub_00475248(); });
-            hud_part(4, [] { lve::sub_004752b8(lw(0x001d52f0)); });
-            hud_part(5, [] { lve::sub_00475280(); });
-            hud_part(6, [] { lve::help_draw(); });
+    frame_step(10, r, [&] {
+        lve::texture_block_begin(0);
+        lve::packet_ref_1d9df0();
+        if ((passes() & 0x180) != 0 && lve::mode_pending_is_hyp(3) == 0) {  // the HUD and the screen overlays
+            lve::packet_ad(0x47, 0x33001);
+            r.set(R_A0, 0x47);
+            r.set(R_A1, 0x33001);
+            lve::screen_bars();
+            if ((passes() & 0x80) != 0) {
+                lve::sub_004c78d8(0);
+                r.set(R_A0, 0);
+                hud_part(1, [&] { r.hook(0x00433370, LV(0x004014bc), 0x0300fff0u); });  // the GUI's draw
+                r.set(R_S0, lw(LV(0x001dfdb8)));     // (kept across rac1's hud_draw)
+                hud_part(2, [] { lve::hud_draw(); });
+                sw(LV(0x001dfdb8), r.w(R_S0));
+                hud_part(3, [] { lve::sub_00475248(); });
+                hud_part(4, [] { lve::sub_004752b8(lw(0x001d52f0)); });
+                hud_part(5, [] { lve::sub_00475280(); });
+                hud_part(6, [] { lve::help_draw(); });
+            }
         }
-    }
-    if (lw(LV(0x001d6694)) == 2) hud_part(7, [] { lve::sub_00402d50(); });  // (rac1: the cutscene's subtitles)
-    lve::texture_block_end();
-    if ((passes() & 0x40) != 0) {  // the tints, the fades, the flash
+        if (lw(LV(0x001d6694)) == 2) hud_part(7, [] { lve::sub_00402d50(); });  // (rac1: the cutscene's subtitles)
+        lve::texture_block_end();
+    });
+    frame_step(11, r, [&] {
+        if ((passes() & 0x40) == 0) return;  // the tints, the fades, the flash
         lve::packet_ad(0x42, 0x8000000044ull);
         const uint32_t cam = LV(0x001e2ac0) + 0x460 * camera;
         const uint32_t ta = lbu(LV(0x001daea0));
@@ -204,7 +217,7 @@ void render_frame(OrigRegs& r) {
             lve::screen_tint(0xff, 0xff, 0xff, static_cast<int32_t>(eer::f2u(eer::cvt_w(a))));
         }
         if (lbu(LV(0x001d60f4)) != 0 && lw(LV(0x001d6158)) != 0) lve::screen_flash();
-    }
+    });
     lve::vif0_send(0x00100ae0);  // the VU0 micro programs
     r.set(R_A0, 0);
     sys_flush_cache(0, r.w(R_A1), r.w(R_A2), r.w(R_A3), r.w(R_T0));
@@ -264,8 +277,10 @@ void render_frame(OrigRegs& r) {
             r.as_callee(0x004379e0, kLive_4379e0, 0x00000fe0u, [&] { moby_texture_slots(r); });
         });
     }
-    r.move(R_A0, R_S1);
-    lve::fog_setup(camera);
+    frame_step(12, r, [&] {
+        r.move(R_A0, R_S1);
+        lve::fog_setup(camera);
+    });
     r.r[R_S0] = s0_in;
     r.r[R_S1] = s1_in;
     r.r[R_RA] = ra_in;

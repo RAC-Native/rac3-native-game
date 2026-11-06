@@ -195,13 +195,15 @@ std::vector<u8> g_journal_data;    // their bytes (JPAGE each, in g_journal_page
 std::vector<u8> g_journal_spr;
 u32 g_skip_lo = 0, g_skip_hi = 0;  // (ee_journal_skip: pages [lo, hi) of the next journal)
 bool g_skip_undo = false;
+EeJournalSkipFn g_skip_fn = nullptr;
+void* g_skip_ctx = nullptr;
 // (`size` != 0: the pages of [phys, phys + size) only; 0: the page and the next one)
 void journal_touch(u32 phys, u32 size) {
     const u32 last = size != 0 ? (phys + size - 1) / JPAGE : phys / JPAGE + 1;
     for (u32 p = phys / JPAGE, e = std::min<u32>(last + 1, RAM_SIZE / JPAGE); p < e; ++p) {
         if (g_journal_seen[p] != 0) continue;
         g_journal_seen[p] = 1;
-        if (p >= g_skip_lo && p < g_skip_hi && !g_skip_undo) {  // (not saved: ee_journal_skip; seen, cleared at the end)
+        if (p >= g_skip_lo && p < g_skip_hi && !g_skip_undo && g_skip_fn == nullptr) {  // (not saved: ee_journal_skip; seen, cleared at the end)
             g_journal_pages.push_back(p | 0x80000000u);
             continue;
         }
@@ -221,10 +223,12 @@ void journal_touch(u32 phys, u32 size) {
 }
 }  // namespace
 
-void ee_journal_skip(u32 lo, u32 hi, bool undo) {
+void ee_journal_skip(u32 lo, u32 hi, bool undo, EeJournalSkipFn fn, void* ctx) {
     g_skip_lo = (lo + JPAGE - 1) / JPAGE;
     g_skip_hi = hi / JPAGE;
     g_skip_undo = undo;
+    g_skip_fn = fn;
+    g_skip_ctx = ctx;
 }
 
 void ee_journal_begin() {
@@ -254,6 +258,7 @@ size_t ee_journal_restore() {
         std::memcpy(g_ram_buffer.data() + static_cast<size_t>(p) * JPAGE, g_journal_data.data() + k++ * JPAGE, JPAGE);
     }
     g_skip_lo = g_skip_hi = 0;
+    g_skip_fn = nullptr;
     std::memcpy(g_scratchpad_buffer.data(), g_journal_spr.data(), g_scratchpad_buffer.size());  // (same buffer: the inline path's pointer stays)
     const size_t n = g_journal_pages.size();
     g_journal_pages.clear();
@@ -294,15 +299,20 @@ size_t ee_journal_commit(std::vector<EeByteRun>& out) {
     for (size_t i = 0; i < g_journal_pages.size(); ++i) {
         const u32 p = g_journal_pages[i] & 0x7fffffffu;
         g_journal_seen[p] = 0;
-        if ((g_journal_pages[i] & 0x80000000u) != 0) continue;  // (skipped, not saved)
+        if ((g_journal_pages[i] & 0x80000000u) != 0) {  // (skipped, not saved)
+            if (g_skip_fn != nullptr) g_skip_fn(p * JPAGE, nullptr, g_skip_ctx);
+            continue;
+        }
         const u8* saved = g_journal_data.data() + k++ * JPAGE;
-        if (p >= g_skip_lo && p < g_skip_hi) {  // (skipped, saved: put back)
-            std::memcpy(g_ram_buffer.data() + static_cast<size_t>(p) * JPAGE, saved, JPAGE);
+        if (p >= g_skip_lo && p < g_skip_hi) {  // (skipped, saved: handed over, put back when `undo`)
+            if (g_skip_fn != nullptr) g_skip_fn(p * JPAGE, saved, g_skip_ctx);
+            if (g_skip_undo) std::memcpy(g_ram_buffer.data() + static_cast<size_t>(p) * JPAGE, saved, JPAGE);
             continue;
         }
         byte_runs(saved, g_ram_buffer.data() + static_cast<size_t>(p) * JPAGE, JPAGE, p * JPAGE, out);
     }
     g_skip_lo = g_skip_hi = 0;
+    g_skip_fn = nullptr;
     byte_runs(g_journal_spr.data(), g_scratchpad_buffer.data(), g_scratchpad_buffer.size(), 0x70000000u, out);
     g_journal_pages.clear();
     return out.size() - n0;

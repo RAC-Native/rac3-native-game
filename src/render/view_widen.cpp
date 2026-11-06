@@ -648,16 +648,125 @@ void own_regs_apply() {
     for (const OwnReg& o : g_own_regs)
         if (q_eq(eer::g_xr[o.r], o.wide)) eer::g_xr[o.r] = o.own;
 }
+// the own world's VU0 (its registers, flags and 4 KB of data memory) where it differs from the picture's
+constexpr size_t kVuData = 4096;
+size_t vu_regs_size() {
+    const vu0::Vu0& v = vu0::global();
+    return static_cast<size_t>(reinterpret_cast<const uint8_t*>(v.st.mem.data()) - reinterpret_cast<const uint8_t*>(&v.st));
+}
+void vu_take(std::vector<uint8_t>& out) {
+    const vu0::Vu0& v = vu0::global();
+    const size_t n = vu_regs_size();
+    out.resize(n + kVuData);
+    std::memcpy(out.data(), &v.st, n);
+    std::memcpy(out.data() + n, v.st.mem.data(), kVuData);
+}
+void vu_put(const std::vector<uint8_t>& in) {
+    vu0::Vu0& v = vu0::global();
+    const size_t n = vu_regs_size();
+    std::memcpy(static_cast<void*>(&v.st), in.data(), n);
+    std::memcpy(v.st.mem.data(), in.data() + n, kVuData);
+}
+struct OwnVuByte {
+    uint32_t i;
+    uint8_t own, wide;
+};
+std::vector<OwnVuByte> g_own_vu;
+// orig: (none) the own world's VU0 bytes put in (where the picture's are still as they were taken)
+void own_vu_apply() {
+    if (g_own_vu.empty()) return;
+    std::vector<uint8_t> v;
+    vu_take(v);
+    for (const OwnVuByte& o : g_own_vu)
+        if (v[o.i] == o.wide) v[o.i] = o.own;
+    vu_put(v);
+}
+// the own world's hardware registers (ee_hw.h HwState: the DMAC's, the VIFs' ..) where they differ from the picture's
+struct OwnHw {
+    uint32_t reg, own, wide;
+    bool own_has, wide_has;
+};
+std::vector<OwnHw> g_own_hw;
+void own_hw_apply() {
+    if (g_own_hw.empty()) return;
+    HwState h = hw_state_save();
+    for (const OwnHw& o : g_own_hw) {
+        const auto it = h.regs.find(o.reg);
+        const bool has = it != h.regs.end();
+        if (has != o.wide_has || (has && it->second != o.wide)) continue;  // (changed since: both worlds')
+        if (o.own_has) h.regs[o.reg] = o.own;
+        else h.regs.erase(o.reg);
+    }
+    hw_state_restore(h);
+}
+void own_hw_take(const HwState& own, const HwState& wide) {
+    g_own_hw.clear();
+    for (const auto& [k, v] : own.regs) {
+        const auto it = wide.regs.find(k);
+        if (it == wide.regs.end()) g_own_hw.push_back({k, v, 0, true, false});
+        else if (it->second != v) g_own_hw.push_back({k, v, it->second, true, true});
+    }
+    for (const auto& [k, v] : wide.regs)
+        if (own.regs.find(k) == own.regs.end()) g_own_hw.push_back({k, 0, v, false, true});
+}
 bool g_single = false;  // (the single run's frame going on: g_own kept)
 
 // the frame packets' buffers (the own runs' packets are not the game's state: never kept)
 uint32_t g_b0 = 0, g_b1 = 0;  // (taken when the window opens)
 bool in_packets(uint32_t i) { return (i >= g_b0 && i < g_b0 + 0x180000u) || (i >= g_b1 && i < g_b1 + 0x180000u); }
 
-// the frame packet being written left out of the next journal's runs (its pages put back when `undo`, else not saved)
-void packet_skip(bool undo) {
-    const uint32_t b = lw(kBuffers() + 4 * (lw(kCurrent()) & 1u)) & 0x01fffff0u;
-    if (b != 0 && b + 0x180000u <= 0x02000000u) ee_journal_skip(b, b + 0x180000u, undo);
+// The frame packet being written, in the own world: its pages where the own runs' packet differs from the picture's (the passes
+// read back what they wrote: a tag's place, a block's start), kept apart; memory holds the picture's packet.
+constexpr uint32_t kPktSize = 0x180000u;
+uint32_t g_pkt = 0;                    // (the buffer, taken when the window opens; 0 none)
+std::vector<uint8_t> g_pkt_own;        // its own world's bytes, valid in the pages flagged
+std::vector<uint8_t> g_pkt_flag;       // per 4 KB page: the own world's bytes differ from memory's
+std::vector<uint32_t> g_pkt_pages;     // (the pages flagged)
+std::vector<std::pair<uint32_t, std::vector<uint8_t>>> g_pkt_swapped;  // (an own run: the picture's pages put aside)
+void pkt_open() {
+    for (const uint32_t pg : g_pkt_pages) g_pkt_flag[pg] = 0;
+    g_pkt_pages.clear();
+    g_pkt = lw(kBuffers() + 4 * (lw(kCurrent()) & 1u)) & 0x01fffff0u;
+    if (g_pkt == 0 || g_pkt + kPktSize > 0x02000000u || (g_pkt & (kPage - 1)) != 0) g_pkt = 0;
+    if (g_pkt_own.empty()) g_pkt_own.assign(kPktSize, 0), g_pkt_flag.assign(kPktSize / kPage, 0);
+}
+void pkt_flag(uint32_t pg) {
+    if (g_pkt_flag[pg] == 0) g_pkt_flag[pg] = 1, g_pkt_pages.push_back(pg);
+}
+// (the own run's journal, at its end: each page of the packet it wrote, its own bytes now in memory)
+void pkt_own_page(uint32_t a, const uint8_t*, void*) {
+    if (a < g_pkt || a >= g_pkt + kPktSize) return;
+    const uint32_t pg = (a - g_pkt) / kPage;
+    std::memcpy(g_pkt_own.data() + pg * kPage, ee_get_ram_base() + a, kPage);
+    pkt_flag(pg);
+}
+// (the widened run's journal, at its end: each page of the packet it wrote, its bytes before - the own world's, unless flagged)
+void pkt_wide_page(uint32_t a, const uint8_t* before, void*) {
+    if (a < g_pkt || a >= g_pkt + kPktSize || before == nullptr) return;
+    const uint32_t pg = (a - g_pkt) / kPage;
+    if (g_pkt_flag[pg] != 0) return;
+    std::memcpy(g_pkt_own.data() + pg * kPage, before, kPage);
+    pkt_flag(pg);
+}
+// orig: (none) the own run's start: the packet's own pages put in memory (the picture's put aside); its journal hands back the pages it wrote
+void pkt_own_begin() {
+    g_pkt_swapped.clear();
+    if (g_pkt == 0) return;
+    uint8_t* m = ee_get_ram_base() + g_pkt;
+    for (const uint32_t pg : g_pkt_pages) {
+        g_pkt_swapped.emplace_back(pg, std::vector<uint8_t>(m + pg * kPage, m + (pg + 1) * kPage));
+        std::memcpy(m + pg * kPage, g_pkt_own.data() + pg * kPage, kPage);
+    }
+    ee_journal_skip(g_pkt, g_pkt + kPktSize, true, &pkt_own_page, nullptr);
+}
+// orig: (none) the own run's end (after its journal's): the picture's pages back
+void pkt_own_end() {
+    uint8_t* m = ee_get_ram_base() + g_pkt;
+    for (const auto& [pg, bytes] : g_pkt_swapped) std::memcpy(m + pg * kPage, bytes.data(), kPage);
+    g_pkt_swapped.clear();
+}
+void pkt_wide_begin() {
+    if (g_pkt != 0) ee_journal_skip(g_pkt, g_pkt + kPktSize, false, &pkt_wide_page, nullptr);
 }
 
 // orig: (none) the bytes of the own world that code run once wrote since they were taken: both worlds' now (dropped)
@@ -706,7 +815,10 @@ void window_open(float xs, float ys) {
     }
     stack_restore();
     g_single = journal;
+    if (g_single) pkt_open();
     g_own_regs.clear();
+    g_own_vu.clear();
+    g_own_hw.clear();
     g_b0 = lw(kBuffers()) & 0x01fffff0u;
     g_b1 = lw(kBuffers() + 4) & 0x01fffff0u;
     if (g_single) {  // (the own world: the game's projection)
@@ -772,16 +884,25 @@ void window_close() {
     if (g_single) {
         own_close();
         own_regs_apply();
+        own_vu_apply();
+        own_hw_apply();
         g_own_regs.clear();
+        g_own_vu.clear();
+        g_own_hw.clear();
     }
     if (lwf(P() + 0xb0) == g_tx) swf(P() + 0xb0, g_own_x);
     eer::Q128 xr[32];
     std::memcpy(xr, eer::g_xr, sizeof xr);
+    std::vector<uint8_t> vu;
+    vu_take(vu);
     stack_save();
     dispatch_tr(LV(0x003ffac8), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     dispatch_tr(LV(0x003fe8f8), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     stack_restore();
-    if (!ee_journal_active()) std::memcpy(eer::g_xr, xr, sizeof xr);  // (the draw frame's registers, not the set-up's)
+    if (!ee_journal_active()) {  // (the draw frame's registers and VU0, not the set-up's)
+        std::memcpy(eer::g_xr, xr, sizeof xr);
+        vu_put(vu);
+    }
 }
 
 const uint32_t* own_cull() { return g_window ? g_own_cull : nullptr; }
@@ -790,13 +911,16 @@ const uint32_t* own_cull() { return g_window ? g_own_cull : nullptr; }
 // the game's projection: render_view_setup 0x3fe8f8; its transfers silent, the FIFOs' quadwords dropped, no observer), on a journal:
 // what it wrote (its runs: the own world's bytes before, after); then memory - the picture's world -, the registers, VU0, the
 // hardware's and the kernel's state put back
-std::vector<EeByteRun> own_view_run(const std::function<void()>& run, eer::Q128* own_exit = nullptr) {
+std::vector<EeByteRun> own_view_run(const std::function<void()>& run, eer::Q128* own_exit = nullptr, std::vector<uint8_t>* own_vu = nullptr,
+                                    HwState* own_hw = nullptr) {
     if (hw_dma_pending() != 0) hw_dma_flush();  // (the frame's transfers started before: sent now, once)
     double t = t_now();
     host::EeRunState before;
     host::ee_run_save(before);
     g_t_save += t_now() - t;
     own_regs_apply();
+    own_vu_apply();
+    own_hw_apply();
     const auto spr_obs = g_spr_dma_observer;
     const auto moby_obs = g_moby_draw_observer;
     g_spr_dma_observer = nullptr;
@@ -810,17 +934,20 @@ std::vector<EeByteRun> own_view_run(const std::function<void()>& run, eer::Q128*
         if (g_own.in[i] != 0) *OwnWorld::mem(i) = g_own.own[i];
     g_t_apply += t_now() - t;
     t = t_now();
-    packet_skip(true);
+    pkt_own_begin();
     ee_journal_begin();
     stack_save();
     dispatch_tr(LV(0x003fe8f8), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     stack_restore();
     run();
     if (own_exit != nullptr) std::memcpy(own_exit, eer::g_xr, 32 * sizeof(eer::Q128));
+    if (own_vu != nullptr) vu_take(*own_vu);
+    if (own_hw != nullptr) *own_hw = hw_state_save();
     g_t_ownrun += t_now() - t;
     t = t_now();
     ee_journal_commit(runs);
     host::ee_run_undo(runs);
+    pkt_own_end();
     for (const uint32_t i : g_own.list)
         if (g_own.in[i] != 0) *OwnWorld::mem(i) = g_own.wide[i];
     g_t_commit += t_now() - t;
@@ -846,11 +973,13 @@ eer::TrRet rerun_pass(const std::function<eer::TrRet()>& run) {
     if (!g_window || !g_single || !g_rerun_on || ee_journal_active()) return run();
     own_refresh();
     eer::Q128 own_exit[32];
-    const std::vector<EeByteRun> own = own_view_run([&]() { run(); }, own_exit);
+    static std::vector<uint8_t> own_vu, wide_vu;
+    HwState own_hw;
+    const std::vector<EeByteRun> own = own_view_run([&]() { run(); }, own_exit, &own_vu, &own_hw);
     // (the own run's bytes after; its bytes before are the own world's, which the widened run's journal does not see)
     std::vector<EeByteRun> wide;
     double t = t_now();
-    packet_skip(false);
+    pkt_wide_begin();
     ee_journal_begin();
     const eer::TrRet ret = run();
     g_t_wide += t_now() - t;
@@ -861,6 +990,11 @@ eer::TrRet rerun_pass(const std::function<eer::TrRet()>& run) {
     g_own_regs.clear();
     for (int r = 1; r < 32; ++r)
         if (!q_eq(own_exit[r], eer::g_xr[r])) g_own_regs.push_back({r, own_exit[r], eer::g_xr[r]});
+    own_hw_take(own_hw, hw_state_save());
+    vu_take(wide_vu);
+    g_own_vu.clear();
+    for (uint32_t i = 0; i < wide_vu.size(); ++i)
+        if (own_vu[i] != wide_vu[i]) g_own_vu.push_back({i, own_vu[i], wide_vu[i]});
     // the own world's value of each byte either wrote: the own run's after, else the own world's before (g_own's, else memory before
     // the widened run: its runs' before); the picture's now in memory
     static std::vector<uint8_t> own_after;   // (by index, valid where own_mark)
@@ -1152,7 +1286,21 @@ eer::TrRet oracle2_frame(const std::function<eer::TrRet()>& run, float xs, float
         }
     }
     const bool spr_diff = std::memcmp(spr, spr1.data(), kSpr) != 0;
-    if (spr_diff) ++g_o2_spr;
+    if (spr_diff && ++g_o2_spr <= 20) {
+        std::string l;
+        int n = 0;
+        for (uint32_t o = 0; o < kSpr && n < 24;) {
+            if (spr[o] == spr1[o]) { ++o; continue; }
+            uint32_t e = o;
+            while (e < kSpr && spr[e] != spr1[e]) ++e;
+            char t[48];
+            std::snprintf(t, sizeof t, " %04x+%u", o, e - o);
+            l += t;
+            ++n;
+            o = e;
+        }
+        std::fprintf(stderr, "[view-oracle2] frame %llu scratchpad differs:%s\n", static_cast<unsigned long long>(g_host_frame), l.c_str());
+    }
     {  // (RAC3_VIEW_ORACLE_SHOW=<lo>-<hi>,..: the words differing there, single / own, the first 20 frames each range)
         static std::vector<std::array<uint32_t, 3>> show;
         static bool read = false;
