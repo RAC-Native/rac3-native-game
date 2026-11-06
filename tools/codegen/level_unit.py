@@ -30,7 +30,7 @@ import level_map  # noqa: E402
 
 # The levels generated besides level 1 (each a ~40 MB C++ file, ~25 MB of code built): the story's first ones. A level
 # outside the list stops at its entry (TODO_PORT), as before.
-LEVELS = [2]
+LEVELS = [2, 3, 4]
 
 
 def callbacks(img):
@@ -58,7 +58,11 @@ def callbacks(img):
         a = img.base + 4 * i
         if a < 0x1d5680:
             continue
-        if start(w) and w not in seen:
+        # (a function, or a label a pointer of the data reaches: a `jr ra` stub (level 2's 0x3c2c88, 0x327448), the code after a
+        # `jr <reg>` (0x31096c); mkall leaves out those that branch back before themselves)
+        stub = lo <= w < hi and (w & 3) == 0 and (img.word(w) == 0x03e00008 or
+                                                  ((img.word(w - 8) >> 26) == 0 and (img.word(w - 8) & 0x3f) == 8))
+        if (start(w) or stub) and w not in seen:
             seen.add(w)
             out.append(w)
     # the code: lui r,hi then addiu / ori r',r,lo

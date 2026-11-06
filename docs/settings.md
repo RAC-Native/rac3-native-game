@@ -235,8 +235,36 @@ the host does not read the mouse yet.
 Ammo, vibration, skip cutscenes), none of which RAC3 has yet (RAC3's own Quick Select pause and vibration are on its Controls /
 Camera page); the page comes with the first of them (`gui_pages_set` takes up to 4 pages).
 
-Not done: the main menu's Options (the front end's code, another system: none of these functions is in the boot module); other
-levels' Options (level 1's addresses; only level 1's code is generated); the Advanced page (above).
+**Other levels (M10).** The pages and every hook above are written against level 1's addresses and read them through the level
+map (`src/game/level_map.h`: `LV(0x2eb338)` is the Options table of the level in memory); on a level whose code is generated
+(tools/codegen/level_unit.py `LEVELS`) the same hooks run on that level's copies of the functions.
+
+### The main menu's Options (M10)
+
+The front end's Options screen is the boot module's own code (`src/game/front/fe_pages.h`): a list of the table 0x37f8b0, five
+entries of 0x10 bytes {text id, 1, the handler Cross calls, its help}: 16:9 (0x508, the byte 0x1439fd), Progressive Scan (0x509),
+0x148 (the byte 0x143956), 0x146 (the word 0x143958) and the language (0x14f, `language_cycle_ntsc` 0x3b64d8). Its screen is
+0x3b5640; its frame 0x3b5978 runs the list widget's own input (Up / Down), the selected row's help (0x3b5ee0), the input
+(0x3b5dc8: Cross the row's handler, Triangle back to the main menu) and the texts (0x3b6220: the names, the values ON / OFF and the
+language's name written into the widget's two columns, `0x3ba110(list, column, row)` a cell's text). The table has the screen's
+element records right after it: it cannot grow. So our pages take the places of 16:9 and Progressive Scan, which the port does
+not offer (the widened view and the window's own modes stand for them, as the pause menu's Audio / Visual page):
+**Graphics, Controls, 0x148, 0x146, Language**.
+
+- Hook points (`tools/codegen/gen/hooks.txt`, tagged `main`: the boot module's own code): 0x3b5f78 (the list made), 0x3b6220,
+  0x3b5ee0, 0x3b5dc8. The text lookup's hook is level 1's 0x4181a0 marked `+main`: also the boot module's copy 0x3823f0.
+- The game's list: each of the four runs the original with our two entries put in the table (our text ids, our handler at
+  0xf0f00, an address no code has: registered with the dispatcher) and the table's bytes put back after; the values the original
+  wrote for 16:9 and Progressive Scan are emptied.
+- Cross on ours: the handler notes the row, the input's hook then makes the list again with our page's rows (0x3b5f78 ported,
+  its count a parameter: `list_make`) and the refresh writes our rows' names and values in the two columns, the page's name as
+  the screen's title (element 0x1c0004). Left / Right / Cross step the selected row, Triangle makes the game's list again.
+- Nothing of this runs before the Options screen is opened: the reference run's RAM is the game's own (below).
+
+### Advanced
+
+rac1's first Advanced rows do not carry over as such: RAC3 has its own **Quick Select pause** (its Controls / Camera page) and
+its own lock-strafe aiming and movement (rac1's "Modern" aiming was built on UYA's). No page is added for now.
 
 ## Debug tools
 
