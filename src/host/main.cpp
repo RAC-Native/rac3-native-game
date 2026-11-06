@@ -11,7 +11,8 @@
 //   RAC3_GUI_PAGES=0       the Options pages of ours (Graphics, Controls) left out of the pause menu's Options (testing, src/game/ovl/gui_pages.h)
 //   RAC3_RAMDUMP=<frame>,<file>  the 32 MB of EE RAM and the 16 KB scratchpad written at that frame's end (the oracle's dumps)
 //   RAC3_RAMDUMPS=<f1>,<f2>..:<prefix>  the same at each of those frames, to <prefix>_<f>.bin; RAC3_RAMHASH=1 EE RAM hashed after every
-//                     frame, a line [ramhash] (the whole, then each MB; testing_ram_hook): a setting's runs compared with the original's
+//                     frame, a line [ramhash] (the whole, then each MB; testing_ram_hook): a setting's runs compared with the original's;
+//                     RAC3_RAMHASH_FILE=<file> those lines to that file (M15: never cut by the other threads' output)
 //   RAC3_STATE_LOG=N  every N frames a line [state]: the mode (0x1d6694), Ratchet's position (0x1a4c60), the hero's state (0x1a71c4),
 //                     the bolts (0x142660), the level (0x1d545c), and the words RAC3_WATCH=<hexaddr>[:f|b|h],.. names (testing_state_hook)
 //   RAC3_POKE=<from>[-<to>]:<hexaddr>=<value>[;..],..  EE RAM written at those frames' end (a value with '.' a float, else a word);
@@ -459,7 +460,14 @@ void testing_ram_hook(uint64_t frame) {
         std::snprintf(t, sizeof t, " %08x", static_cast<unsigned>(mb[m] ^ (mb[m] >> 32)));
         line += t;
     }
-    std::printf("%s\n", line.c_str());
+    // (RAC3_RAMHASH_FILE=<file>: the lines to that file instead, never cut by the other threads' output)
+    static FILE* out = std::getenv("RAC3_RAMHASH_FILE") != nullptr ? std::fopen(std::getenv("RAC3_RAMHASH_FILE"), "w") : nullptr;
+    if (out != nullptr) {
+        std::fprintf(out, "%s\n", line.c_str());
+        std::fflush(out);
+    } else {
+        std::printf("%s\n", line.c_str());
+    }
 }
 
 void save_ppm(const char* path, int w, int h) {
