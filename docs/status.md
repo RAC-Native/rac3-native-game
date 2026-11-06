@@ -145,7 +145,12 @@ the boot ELF's loader, which unpacks the game.
     in every level's data (the game never lights with them), the dynamic lights come from `light_add` 0x421f08 in ten mobys'
     functions and were never in use in the runs; Secondary Lights All adds the zone lights with a reach of ours. Defaults: RAM and
     pictures the same as main's (reference run, tour, levels 2, 3, 8, 20); everything on: RAM as M12 (the read back alone).
-    
+  - **M14: rac1's ambient particles (2026-11-06)**, [particles.md](particles.md): Ambient Particles (Off, Low, High) on the Graphics
+    page and in the preferences, off by default: dust, ash, motes, fireflies around the camera on the levels a table of ours names
+    (1, 2, 8, 9, 14, 17, 18, 19, 28), lit by the zone's light, tinted and fogged by the fog the frame draws with, kept out of the
+    interiors' table's places; soft against the 3D's depth. Defaults: RAM and pictures the same as main's (reference run, tour, levels
+    2, 3, 8, 20); High: RAM the same but for level 2's read back picture (MBs 6, 7). Materials, water and grass: studied, a proposal
+    ([materials.md](materials.md)), not built.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the
