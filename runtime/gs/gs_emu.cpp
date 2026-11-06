@@ -926,7 +926,7 @@ void Gs::write_reg(uint32_t reg, uint64_t v) {
         }
         else {
             xfer_ = false;
-            if (bits(v, 0, 2) == 1) ++store_seq_;  // local -> host (gs_store.h)
+            if (bits(v, 0, 2) == 1 && !replay_) ++store_seq_;  // local -> host (gs_store.h; not a stream run again: set_replay)
         }
         break;
     case 0x61: if (!replay_) hw_gs_finish(); break;  // FINISH: the drawing before it is done at once here (CSR's FINISH, ee_hw.h)

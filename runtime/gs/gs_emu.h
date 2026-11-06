@@ -285,12 +285,16 @@ public:
         bool fx_external = false, hud_marked = false;
         long scr_prim = -1;
         std::shared_ptr<const TexImage> scr_snap;
+        bool xfer = false;
+        uint32_t xx = 0, xy = 0;
     };
     FrameSave frame_save() {
         FrameSave f;
         f.prims.swap(prims_);
         f.tag_left = tag_left_, f.fx_mark = fx_mark_, f.moby_mark = moby_mark_, f.fx_external = fx_external_, f.hud_marked = hud_marked_;
         f.scr_prim = scr_prim_, f.scr_snap = scr_snap_;
+        f.xfer = xfer_, f.xx = xx_, f.xy = xy_;
+        xfer_ = false;
         reset_frame();
         return f;
     }
@@ -298,6 +302,7 @@ public:
         prims_.swap(f.prims);
         tag_left_ = f.tag_left, fx_mark_ = f.fx_mark, moby_mark_ = f.moby_mark, fx_external_ = f.fx_external, hud_marked_ = f.hud_marked;
         scr_prim_ = f.scr_prim, scr_snap_ = f.scr_snap;
+        xfer_ = f.xfer, xx_ = f.xx, xy_ = f.xy;
     }
     void set_replay(bool on) { replay_ = on; }
     // (host, the MRP) a batch (HostBatch, type 9) where the next kicked primitive would go, marked as a VU1 kick's of the
