@@ -326,6 +326,7 @@ constexpr uint32_t kSpr = 0x4000;
 
 HookFn g_prev = nullptr;
 bool g_debug = false;
+uint64_t g_host_frame = 0;  // (the host's frame: the notes)
 int g_run = 0;  // the draw frame's run going on: 0 none, 1 the widened, 2 the game's own
 uint64_t g_frames = 0, g_skipped = 0, g_segs = 0, g_segs_missing = 0, g_bytes = 0;
 
@@ -545,9 +546,23 @@ void part_send(Picture& pic, size_t k, uint32_t chcr) {
 // next frame's start sends the first; the game's DMA handler the others, as the DMAC stops at each): its copy sent, the widened
 // run's part, unless sent already; the game's own transfer silent. In the game's own run of a draw frame, every transfer silent.
 void on_kick(int ch, uint32_t tadr) {
+    static const bool dbg = std::getenv("RAC3_VIEW_DEBUG_ALL") != nullptr;
+    if (dbg && ch == 1) {
+        std::string l;
+        for (const auto& p : g_pics) {
+            char t[96];
+            std::snprintf(t, sizeof t, " [%06x %s sent %x parts %zu]", p->base, p->plain ? "plain" : "pic", p->sent, p->own_parts.size());
+            l += t;
+        }
+        std::fprintf(stderr, "[view-kick] frame %llu run %d journal %d tadr %06x pics:%s\n", static_cast<unsigned long long>(g_host_frame), g_run,
+                     ee_journal_active() ? 1 : 0, tadr, l.c_str());
+    }
     if (ch == 1 && !g_pics.empty()) {
         const uint32_t t = tadr & 0x01fffff0u;
-        for (size_t i = 0; i < g_pics.size(); ++i) {
+        // (the newest picture with that part first: an older one from the same buffer whose packet was not all sent - a level's
+        // load stopped the parts after the first, M15: tour frame 9077 - is done)
+        for (size_t j = g_pics.size(); j-- > 0;) {
+            const size_t i = j;
             Picture& pic = *g_pics[i];
             const auto it = std::find(pic.own_parts.begin(), pic.own_parts.end(), t);
             if (it == pic.own_parts.end()) continue;
@@ -855,7 +870,6 @@ void window_open(float xs, float ys) {
 // packet and its write pointer included - and the picture's bytes kept apart as the double run keeps them (Picture: the pages where
 // the two differ, the packet's parts in each), for the packet's transfers (on_kick, part_send)
 uint64_t g_own_frames = 0, g_own_bytes = 0;
-uint64_t g_host_frame = 0;
 void own_close() {
     struct T {
         double t0 = t_now();
