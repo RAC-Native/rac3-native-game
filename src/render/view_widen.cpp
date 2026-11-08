@@ -736,8 +736,9 @@ bool in_packets(uint32_t i) { return (i >= g_b0 && i < g_b0 + 0x180000u) || (i >
 
 // The frame packet being written, in the own world: its pages where the own runs' packet differs from the picture's (the passes
 // read back what they wrote: a tag's place, a block's start), kept apart; memory holds the picture's packet.
-constexpr uint32_t kPktSize = 0x180000u;
-uint32_t g_pkt = 0;                    // (the buffer, taken when the window opens; 0 none)
+constexpr uint32_t kPktSize = 0x180000u, kPktMax = 0x400000u;
+uint32_t g_pkt = 0, g_pkt_size = 0;    // (the two buffers' span - both: the skinning's records and vertex cache are in the other one -
+                                       // or the one being written when they are apart; taken when the window opens; 0 none)
 std::vector<uint8_t> g_pkt_own;        // its own world's bytes, valid in the pages flagged
 std::vector<uint8_t> g_pkt_flag;       // per 4 KB page: the own world's bytes differ from memory's
 std::vector<uint32_t> g_pkt_pages;     // (the pages flagged)
@@ -745,9 +746,12 @@ std::vector<std::pair<uint32_t, std::vector<uint8_t>>> g_pkt_swapped;  // (an ow
 void pkt_open() {
     for (const uint32_t pg : g_pkt_pages) g_pkt_flag[pg] = 0;
     g_pkt_pages.clear();
-    g_pkt = lw(kBuffers() + 4 * (lw(kCurrent()) & 1u)) & 0x01fffff0u;
-    if (g_pkt == 0 || g_pkt + kPktSize > 0x02000000u || (g_pkt & (kPage - 1)) != 0) g_pkt = 0;
-    if (g_pkt_own.empty()) g_pkt_own.assign(kPktSize, 0), g_pkt_flag.assign(kPktSize / kPage, 0);
+    const uint32_t b0 = lw(kBuffers()) & 0x01fffff0u, b1 = lw(kBuffers() + 4) & 0x01fffff0u;
+    const uint32_t lo = std::min(b0, b1), hi = std::max(b0, b1) + kPktSize;
+    if (b0 != 0 && b1 != 0 && hi - lo <= kPktMax) g_pkt = lo, g_pkt_size = hi - lo;
+    else g_pkt = lw(kBuffers() + 4 * (lw(kCurrent()) & 1u)) & 0x01fffff0u, g_pkt_size = kPktSize;
+    if (g_pkt == 0 || g_pkt + g_pkt_size > 0x02000000u || (g_pkt & (kPage - 1)) != 0) g_pkt = 0;
+    if (g_pkt_own.empty()) g_pkt_own.assign(kPktMax, 0), g_pkt_flag.assign(kPktMax / kPage, 0);
 }
 void pkt_flag(uint32_t pg) {
     if (g_pkt_flag[pg] == 0) g_pkt_flag[pg] = 1, g_pkt_pages.push_back(pg);
@@ -761,7 +765,7 @@ void pkt_own_page(uint32_t a, const uint8_t* before, void*) {
     if (trace_addr() - a < kPage)
         std::fprintf(stderr, "[view-trace] own run %06x wrote the packet's page %06x: %08x (before %08x)\n", g_rerun_label, a, lw(trace_addr()),
                      before != nullptr ? *reinterpret_cast<const uint32_t*>(before + (trace_addr() - a)) : 0u);
-    if (a < g_pkt || a >= g_pkt + kPktSize) return;
+    if (a < g_pkt || a >= g_pkt + g_pkt_size) return;
     const uint32_t pg = (a - g_pkt) / kPage;
     std::memcpy(g_pkt_own.data() + pg * kPage, ee_get_ram_base() + a, kPage);
     pkt_flag(pg);
@@ -771,7 +775,7 @@ void pkt_wide_page(uint32_t a, const uint8_t* before, void*) {
     if (trace_addr() - a < kPage)
         std::fprintf(stderr, "[view-trace] wide run %06x wrote the packet's page %06x: %08x (before %08x)\n", g_rerun_label, a, lw(trace_addr()),
                      before != nullptr ? *reinterpret_cast<const uint32_t*>(before + (trace_addr() - a)) : 0u);
-    if (a < g_pkt || a >= g_pkt + kPktSize || before == nullptr) return;
+    if (a < g_pkt || a >= g_pkt + g_pkt_size || before == nullptr) return;
     const uint32_t pg = (a - g_pkt) / kPage;
     if (g_pkt_flag[pg] != 0) return;
     std::memcpy(g_pkt_own.data() + pg * kPage, before, kPage);
@@ -786,7 +790,7 @@ void pkt_own_begin() {
         g_pkt_swapped.emplace_back(pg, std::vector<uint8_t>(m + pg * kPage, m + (pg + 1) * kPage));
         std::memcpy(m + pg * kPage, g_pkt_own.data() + pg * kPage, kPage);
     }
-    ee_journal_skip(g_pkt, g_pkt + kPktSize, true, &pkt_own_page, nullptr);
+    ee_journal_skip(g_pkt, g_pkt + g_pkt_size, true, &pkt_own_page, nullptr);
 }
 // orig: (none) the own run's end (after its journal's): the picture's pages back
 void pkt_own_end() {
@@ -795,7 +799,7 @@ void pkt_own_end() {
     g_pkt_swapped.clear();
 }
 void pkt_wide_begin() {
-    if (g_pkt != 0) ee_journal_skip(g_pkt, g_pkt + kPktSize, false, &pkt_wide_page, nullptr);
+    if (g_pkt != 0) ee_journal_skip(g_pkt, g_pkt + g_pkt_size, false, &pkt_wide_page, nullptr);
 }
 
 // orig: (none) the bytes of the own world that code run once wrote since they were taken: both worlds' now (dropped)
@@ -883,7 +887,7 @@ void own_close() {
     auto pic = std::make_unique<Picture>();
     uint8_t* ram = ee_get_ram_base();
     uint8_t* spr = ee_get_scratchpad_base();
-    const uint32_t base = g_pkt != 0 ? g_pkt : (lw(kBuffers() + 4 * lw(kCurrent())) & 0x01fffff0u);
+    const uint32_t base = lw(kBuffers() + 4 * lw(kCurrent())) & 0x01fffff0u;
     const uint32_t wide_end = lw(kCursor());
     pic->wide_parts = parts_of(base, wide_end);  // (memory still the picture's)
     auto page = [&](uint32_t pn) -> PageImg& {
@@ -1546,8 +1550,9 @@ void view_widen_install() {
     const char* runs = std::getenv("RAC3_VIEW_RUNS");
     g_oracle = std::getenv("RAC3_VIEW_ORACLE") != nullptr && std::atoi(std::getenv("RAC3_VIEW_ORACLE")) != 2;
     g_oracle2 = std::getenv("RAC3_VIEW_ORACLE") != nullptr && std::atoi(std::getenv("RAC3_VIEW_ORACLE")) == 2;
-    // the double run is the default (the game's state proved the same as at 4:3); RAC3_VIEW_RUNS=1 the single run (testing)
-    g_double = !g_oracle2 && (g_oracle || runs == nullptr || std::atoi(runs) != 1);
+    // (M15) the single run is the default (the game's state proved the same as the double run's: settings.md); RAC3_VIEW_RUNS=2 the
+    // double run (and Level of Detail other than Original: frame_hook)
+    g_double = !g_oracle2 && (g_oracle || (runs != nullptr && std::atoi(runs) == 2));
     if (const char* e = std::getenv("RAC3_VIEW_ORACLE_EVERY")) g_oracle_every = std::max<uint64_t>(1, std::strtoull(e, nullptr, 10));
     g_prev = dispatch_hook_of(kFrame);
     dispatch_set_hook(kFrame, &frame_hook);
