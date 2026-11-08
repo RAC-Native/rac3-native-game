@@ -927,6 +927,10 @@ void own_close() {
     pic->wide_end = wide_end;
     pic->own_parts = parts_of(base, own_end);
     for (uint32_t& a : pic->own_parts) a &= 0x01fffff0u;
+    if (g_debug && (g_own_frames % 60 == 0 || std::getenv("RAC3_VIEW_DEBUG_ALL") != nullptr))
+        std::fprintf(stderr, "[view] single run frame %llu: packet %06x own %06x (%zu parts) wide %06x (%zu parts), %zu pages differ, %zu packet pages, %llu bytes\n",
+                     static_cast<unsigned long long>(g_host_frame), base, own_end, pic->own_parts.size(), wide_end, pic->wide_parts.size(), pic->pages.size(),
+                     g_pkt_pages.size(), static_cast<unsigned long long>(n));
     while (g_pics.size() >= 2) g_pics.erase(g_pics.begin());
     g_pics.push_back(std::move(pic));
     ++g_own_frames;
