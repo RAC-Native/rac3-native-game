@@ -29,15 +29,17 @@ section, which writes the preferences as the page does).
 | Field of View (`fov`) | x0.75 to x1.50 of the original's, both angles | x1.00 | as Aspect Ratio (the widened view's) |
 | Level of Detail (`lod`) | Original, Low, Medium, High, Maximum | Original | done (M8): the passes' LOD distances x2 / x4 / x8 / x16 in the picture's run (below) |
 | Texture Detail (`texture_detail`) | Full (the GPU's mip choice over every level), Original (PS2: the GS's level from Q) | Original | done in rac1's renderer (`RAC3_RENDERER=mrp1`); the batch MRP always Original |
-| Lighting (`lighting`) | Original, Low, Medium, High | Original | done (M12, rac1's renderer): the sun's cascaded shadows, the world and the mobys relit by the sun ([lighting.md](lighting.md)); the sun off in the interiors (M13, [a table](lighting.md#interiors-m13)) |
+| **Graphics** (`graphics`) | Original, Enhanced | Original | done (M18, rac1's switch): Original the PS2's picture, every row below ignored (kept, hidden); [below](#graphics-original--enhanced-and-the-presets-m18) |
+| **Preset** (none: what the rows below match) | Low, Medium, High (Custom when they match none) | High | done (M18, rac1's presets) |
+| Lighting (`lighting_quality`; `lighting` before M18) | Low, Medium, High, Original | High | done (M12, rac1's renderer): the sun's cascaded shadows, the world and the mobys relit by the sun ([lighting.md](lighting.md)); the sun off in the interiors (M13, [a table](lighting.md#interiors-m13)); Original (M18): the sun off everywhere, the other rows on top |
 | Shadow Strength (`shadow_strength`) | 50 .. 100 % | 70 % | done (M12) |
 | Shadow Distance (`shadow_distance`) | Low, Medium, High, Maximum | Maximum | done (M12): how far the mobys cast |
-| Dynamic Shadows (`dynamic_shadows`) | Off, On | Off | built (M12): the point lights' cube shadows; seen with All's zone lights (M13), the game's dynamic lights never lit in the runs made |
-| Secondary Lights (`secondary_lights`) | Off, Game's, All | Off | built (M12): the game's point lights per pixel (their shadows); All (M13): the level's zone lights added, their reach ours ([lighting.md](lighting.md#point-lights-m13)) |
-| Ambient Occlusion (`ambient_occlusion`) | Off, SSAO, SSAO 1/2 | Off | done (M12) |
+| Dynamic Shadows (`dynamic_shadows`) | Off, On | On | built (M12): the point lights' cube shadows; seen with All's zone lights (M13), the game's dynamic lights never lit in the runs made |
+| Secondary Lights (`secondary_lights`) | Off, Game's, All | All | built (M12): the game's point lights per pixel (their shadows); All (M13): the level's zone lights added, their reach ours ([lighting.md](lighting.md#point-lights-m13)) |
+| Ambient Occlusion (`ambient_occlusion`) | Off, SSAO, SSAO+, HBAO, GTAO, GTAO 1/2, SSAO 1/2, SSAO+ 1/2, HBAO 1/2, MXAO, MXAO 1/2 (rac1's values 0..10) | MXAO | done (M12 SSAO; M18 rac1's other modes, [lighting.md](lighting.md#the-other-occlusion-modes-m18)) |
 | AO Intensity (`ao_intensity`) | 25 .. 125 % | 75 % | done (M17): the occlusion's weight in the picture (75 % the weight it had before the row; rac1's row, which scales its modes' strength); nothing without Ambient Occlusion. Proof (Lighting High, SSAO, the reference run to 3600): 75 % the pictures 3000 / 3500 the same as before the row (0 px), 125 % / 25 % darker / lighter (up to 11 / 10 levels, 30 % of the pixels); RAM the same at every frame |
-| Sun Rays (`sun_rays_quality`) | Off, Low, Medium, High | Off | done (M12) |
-| Ambient Particles (`ambient_particles`) | Off, Low, High | Off | done (M14, rac1's renderer): our dust, ash, motes, fireflies in the air of the levels a table names ([particles.md](particles.md)); independent of Lighting |
+| Sun Rays (`sun_rays_quality`) | Off, Low, Medium, High | Low | done (M12) |
+| Ambient Particles (`ambient_particles`) | Off, Low, High | High | done (M14, rac1's renderer): our dust, ash, motes, fireflies in the air of the levels a table names ([particles.md](particles.md)); independent of Lighting |
 
 - **The widened view** (Aspect Ratio, Field of View; `src/render/view_widen.h`): built on rac2-native-game's widescreen (its
   docs/widescreen.md) and rac1's shadow runs: the game only ever sees its own 4:3 projection. When the view is not the original's,
@@ -183,6 +185,53 @@ section, which writes the preferences as the page does).
 Windows; `RAC3_GRAPHICS_FILE` another file), rac1's keys (`display`, `window`, `render_scale`, `aspect`, `fit`, `lod`, `fov`,
 `vsync`, `fps_cap`, `texture_detail`, `hud`, the lighting's, `ao_intensity`, `monitor`), written when a row changes. `RAC3_WINDOW`, `RAC3_FULLSCREEN` and `RAC3_VSYNC` (the
 player's variables before M7) still apply over the file. rac1 also keeps the picture rows in each save's `save<N>.pc`: not yet.
+
+### Graphics: Original / Enhanced and the presets (M18)
+
+rac1's switch (its settings.md "Graphics"), over the rows RAC3 has from Lighting on (the lighting, the occlusion, the rays, the ambient
+particles); the Display rows above it apply in both.
+
+- **Graphics: Original** (the default) is the PS2's picture: the rows under it are ignored, not reset, and hidden on the page (their
+  rows shown empty: the game's list widget keeps the length it was made with at the page's start; stepping one does nothing).
+  **Enhanced** shows them and they apply. The one gate is `enhance::graphics_enhancements()` (`src/enhance/graphics.h`; rac1's
+  `graphics_enhanced()`): the renderer reads the rows only through it (`mrp_lighting.cpp` `lighting_settings`, `mrp_particles.cpp`).
+- **Preset** sets every row under it at once (rac1's table, the rows RAC3 has; rac1's Surface Detail, Grass and Water Reflections are
+  not ported). Not kept: it shows what the rows match, Custom when none; stepping it from Custom goes to Low (right) or High (left).
+
+  | Row | Low | Medium | High |
+  |---|---|---|---|
+  | Lighting | Low (1024) | Medium (2048) | High (4096) |
+  | Shadow Strength | 70 | 70 | 70 |
+  | Shadow Distance | Medium | High | Maximum |
+  | Dynamic Shadows | Off | Off | On |
+  | Secondary Lights | Game's | All | All |
+  | Ambient Occlusion | Off | GTAO 1/2 | MXAO |
+  | AO Intensity | 75 | 75 | 75 |
+  | Sun Rays | Off | Low | Low |
+  | Ambient Particles | Low | High | High |
+
+- **The rows' defaults** are the preset High (what Enhanced first shows); they do not matter while Graphics is Original.
+- **Lighting: Original** (rac1's): the game's own light with the effects on top - the sun off everywhere (as M13's interiors), so no
+  sun's shadows, no point lights' shadows, no rays; Secondary Lights, the occlusion and the particles still act. Shadow Strength,
+  Shadow Distance, Dynamic Shadows and Sun Rays show "No Sun" and cannot be stepped (rac1 greys them), their values kept. The presets
+  never choose it.
+- **The preferences** (rac1's "Before the switch"): the new keys `graphics` (0 Original, 1 Enhanced) and `lighting_quality` (0 Low ..
+  2 High, 3 Original); the old `lighting` is still written (0 when Graphics or Lighting is Original, else the row + 1) and read only
+  from a file without `graphics`: 0 Graphics Original with the Lighting row at its default, 1..3 Enhanced at Low..High, every other row
+  kept. A file without `graphics` (RAC3's before M18) also has its Ambient Occlusion 2 (SSAO 1/2 then) read as 6 (rac1's SSAO 1/2), and
+  is written again in the new form at the first frame. `RAC3_GRAPHICS` (testing) takes the old `lighting` key at once: `lighting 3`
+  is Enhanced at High with the other rows at their defaults (the preset High), no longer Lighting High alone. Checked with a scratch
+  test of `graphics.cpp` (a file of M17's with `lighting 0`, one with `lighting 2`, one of the new form with Lighting Original, an
+  empty one).
+- The debug menu's Rendering tab has Graphics, Preset, Lighting and Ambient Occlusion beside the Display rows.
+
+**Proofs** (2026-11-09, `scratch/m18/`, RAM hashed every frame, against main's binary 62cecff run the same way):
+
+| Run | Settings | EE RAM | Pictures |
+|---|---|---|---|
+| reference run to 4000 | defaults (Graphics Original) | PROOF_DEF_REF | PROOF_DEF_REF_PIC |
+| tour to 20,000 | defaults | PROOF_DEF_TOUR | PROOF_DEF_TOUR_PIC |
+PROOF_ROWS
 
 ## The in-game pages (Graphics, Controls, Advanced): what RAC3's menu is, and the plan
 

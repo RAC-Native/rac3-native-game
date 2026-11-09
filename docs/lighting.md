@@ -5,27 +5,30 @@ ported to RAC3 and adapted (M12): the sun's cascaded shadow maps, the world reli
 the ambient occlusion and the sun's rays. Code: `src/render/mrp_lighting.{h,cpp}` (rac1's `src/game/render/mrp_lighting.{h,cpp}` and
 its shader snippets), hooked into rac1's renderer as RAC3 has it (`src/render/mrp_world_renderer.cpp`, `mrp_moby_renderer.cpp`).
 
-> **Optional, off by default.** With Options > Graphics > Lighting on Original (the default) nothing of it runs and the renderer binds
+> **Optional, off by default.** With Options > Graphics > Graphics on Original (the default; M18, rac1's switch: before it, Lighting
+> on Original) nothing of it runs and the renderer binds
 > its original programs: the picture and the game's RAM are the same as before M12, byte for byte (the proofs below). It only reads the
 > game's memory, never writes it: with everything on, EE memory is the same at every frame as with everything off. Host code, outside
 > `src/game/`; nothing regenerated.
 
 ## The rows
 
-On the in-game Graphics page (Pause > Options > Graphics, and the main menu's Options) after Texture Detail, and in
-`graphics_options.txt` (rac1's keys). Each is off / Original by default.
+On the in-game Graphics page (Pause > Options > Graphics, and the main menu's Options) after Graphics and Preset (M18), and in
+`graphics_options.txt` (rac1's keys). They act only with Graphics: Enhanced (M18; [settings.md](settings.md#graphics-original--enhanced-and-the-presets-m18));
+their defaults are rac1's preset High, what Enhanced first shows.
 
 | Row (file key) | Values | Default | What |
 |---|---|---|---|
-| Lighting (`lighting`) | Original, Low, Medium, High | Original | the sun's three cascades at 1024 / 2048 / 4096 texels (High: the near one at 4096, the far two at 2048 in a corner of their layer, rac1's); the world and the mobys relit by the sun |
+| Lighting (`lighting_quality`; the old `lighting` read for files before M18) | Low, Medium, High, Original | High | the sun's three cascades at 1024 / 2048 / 4096 texels (High: the near one at 4096, the far two at 2048 in a corner of their layer, rac1's); the world and the mobys relit by the sun. Original (M18, rac1's Lighting Original): the game's own light, the sun off everywhere as in an interior (no sun's shadows, no point lights' shadows, no rays), the other rows on top |
 | Shadow Strength (`shadow_strength`) | 50 .. 100 % | 70 % | the share of the key light a shadow hides (rac1's) |
 | Shadow Distance (`shadow_distance`) | Low, Medium, High, Maximum | Maximum | how far the mobys cast into the sun's shadows: 40 / 80 / 140 units, or as far as the cascades reach |
-| Dynamic Shadows (`dynamic_shadows`) | Off, On | Off | the game's point lights' cube shadows (the nearest 4 within the middle cascade's reach) |
-| Secondary Lights (`secondary_lights`) | Off, Game's, All | Off | the game's 8 dynamic point lights per pixel (below: their term is in the vertex colours already; what changes is where their cube shadow hides them). All: besides, the level's zone lights, added (their place and colour the game's data, their reach ours: [Point lights](#point-lights-m13)) |
-| Ambient Occlusion (`ambient_occlusion`) | Off, SSAO, SSAO 1/2 | Off | a depth-only SSAO (12 taps), at the 3D's resolution or half of it |
-| Sun Rays (`sun_rays_quality`) | Off, Low, Medium, High | Off | rac1's shafts of light from the sky's openings toward the sun |
+| Dynamic Shadows (`dynamic_shadows`) | Off, On | On | the game's point lights' cube shadows (the nearest 4 within the middle cascade's reach) |
+| Secondary Lights (`secondary_lights`) | Off, Game's, All | All | the game's 8 dynamic point lights per pixel (below: their term is in the vertex colours already; what changes is where their cube shadow hides them). All: besides, the level's zone lights, added (their place and colour the game's data, their reach ours: [Point lights](#point-lights-m13)) |
+| Ambient Occlusion (`ambient_occlusion`, rac1's values 0..10) | Off, SSAO, SSAO+, HBAO, GTAO, GTAO 1/2, SSAO 1/2, SSAO+ 1/2, HBAO 1/2, MXAO, MXAO 1/2 | MXAO | M12's depth-only SSAO (12 taps); M18 rac1's other modes ([below](#the-other-occlusion-modes-m18)); the 1/2 ones at half the 3D's resolution. RAC3's files before M18 had 2 for SSAO 1/2: read as 6 |
+| Sun Rays (`sun_rays_quality`) | Off, Low, Medium, High | Low | rac1's shafts of light from the sky's openings toward the sun |
 
-All but Lighting act only with Lighting not Original. Testing overrides (environment, over the rows): `RAC3_LIGHTING`,
+Testing overrides (environment, over the rows as they act: with Graphics Original all off): `RAC3_LIGHTING` (0 off, 1..3 Low..High),
+`RAC3_LIGHTING_SUN` (0: Lighting Original's sun off), `RAC3_AO` (rac1's values, M18: 2 is SSAO+ now, 6 SSAO 1/2),
 `RAC3_SHADOW_STRENGTH`, `RAC3_SHADOW_DISTANCE`, `RAC3_POINT_SHADOWS`, `RAC3_SECONDARY_LIGHTS`, `RAC3_AO`, `RAC3_AO_INTENSITY` (M17), `RAC3_SUN_RAYS`;
 `RAC3_SUN_DIR=x,y,z` turns the sun (world, z up; a weight of 1 where the game has none); `RAC3_SUN_TRACE=1` prints the hero's light
 sets and the level's sets when they change; `RAC3_SHADOW_DEBUG` 1 the cascades as tints, 2 the sun's visibility, 3 the point lights'
@@ -170,6 +173,26 @@ from the VU's output:
   75 % (rac1's AO Intensity default). The rays: rac1's steps (a quarter of the target; 24 / 32 / 48 taps; gain 3.5 / 5 / 7 times the
   sun's weight; a soft limit of 0.28 / 0.36 / 0.45 as a screen blend) on a mask of the sky's texels (depth 1) near the sun's place,
   half tinted by the key light; only with the sun in front of the camera (rac1's measure of the sky at the view's edge is not ported).
+
+## The other occlusion modes (M18)
+
+rac1's Ambient Occlusion modes besides SSAO (its `kAoFs` modes 2..4, `kMxaoCommon` / `kMxaoPyrBody` / `kMxaoBody`, `kAoBlurSepFs`),
+in `mrp_lighting.cpp` (`kAoModesFs`, `kMxao*`, `kAoBlurSepFs`, `ao_mode`, `mxao_levels`). Adapted: rac1 rebuilds world points from its
+view-projection inverted; this pass has no matrix but the GS's view (`view_at`, `uv_of`: the view's depth w from the window depth, the
+screen's centre and scales, the camera at the origin), so every mode runs in the view's space: rac1's `world(uv, d)` is `view_at`, a
+point's projection `uv_of`, "behind the stored depth" a view depth 0.2 % nearer, MXAO's camera rays `ray(uv)` the view's point at
+depth 1 and `ray_t` the view's depth. rac1's numbers kept: the radius 1.5 (SSAO+) / 3 (HBAO, GTAO) / 2.5 (MXAO) units, the strength
+1.2 / 2.0 / 2.5 / 2.8 times AO Intensity (as rac1, the intensity in the strength, not the composite's weight as SSAO's), the bias 0.02
+along the normal (MXAO's 0.3 to the smooth normal), the reach capped at 4 % of the view (MXAO 12 %), 12 / 12 / 18 taps, MXAO's
+pyramid (levels 1..4, RGBA16F, level 0 never stored) and 4..12 Vogel taps; then rac1's 9-tap separable bilateral blur (horizontal into
+the target's size, the upsample of a half-size occlusion, then vertical), its depth weight by the view's depth (relative, x 40) where
+rac1's is the window depth's. Added as M12's SSAO: faded out past 120 units. Not ported: rac1's mobys' share (its stencil mark, 40 %),
+MXAO's bounce (off in rac1 too), its GPU timer. SSAO and SSAO 1/2 are M12's, unchanged.
+
+Seen (the reference run's frame 3000, Lighting High, no rays or particles): each mode darkens the creases (the rocks' bases, Ratchet's
+feet, the walls' corners); against Ambient Occlusion Off the mean luma 68.9 goes to 68.5 (SSAO), 67.3 (SSAO+), 66.3 (HBAO), 66.9
+(GTAO), 67.2 (GTAO 1/2), 67.4 (MXAO, MXAO 1/2); `scratch/m18/ao_ratio.png` (the picture's share kept: SSAO+, HBAO / GTAO, MXAO).
+EE memory the same at every frame as with the occlusion off (a post pass of the host's picture).
 
 ## Proofs (2026-11-06)
 

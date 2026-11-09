@@ -419,16 +419,19 @@ void points_update(const RenderView& v) {
 }  // namespace
 
 LightingSettings lighting_settings() {
-    const enhance::Graphics& gr = enhance::graphics();
+    // (M18) the rows as they act now: none with Graphics Original (enhance::graphics_enhancements, rac1's graphics_enhanced gate);
+    // the testing variables over them as before
+    const enhance::Enhancements gr = enhance::graphics_enhancements();
     LightingSettings s;
     s.lighting = std::clamp(env_int("RAC3_LIGHTING", gr.lighting), 0, 3);
+    s.sun = env_int("RAC3_LIGHTING_SUN", gr.lighting != 0 && !gr.sun ? 0 : 1) != 0;  // (Lighting Original: 0)
     s.strength = std::clamp(env_int("RAC3_SHADOW_STRENGTH", gr.shadow_strength), 0, 100);
     s.distance = std::clamp(env_int("RAC3_SHADOW_DISTANCE", gr.shadow_distance), 0, 3);
-    s.dyn_shadows = env_int("RAC3_POINT_SHADOWS", gr.dynamic_shadows ? 1 : 0) != 0;
+    s.dyn_shadows = s.sun && env_int("RAC3_POINT_SHADOWS", gr.dynamic_shadows ? 1 : 0) != 0;
     s.secondary = std::clamp(env_int("RAC3_SECONDARY_LIGHTS", gr.secondary_lights), 0, 2);  // (All: as Game's, no other lights yet)
-    s.ao = std::clamp(env_int("RAC3_AO", gr.ao), 0, 2);
+    s.ao = std::clamp(env_int("RAC3_AO", gr.ao), 0, enhance::kAoModes - 1);
     s.ao_intensity = std::clamp(env_int("RAC3_AO_INTENSITY", gr.ao_intensity), 0, 200);
-    s.rays = std::clamp(env_int("RAC3_SUN_RAYS", gr.sun_rays), 0, 3);
+    s.rays = s.sun ? std::clamp(env_int("RAC3_SUN_RAYS", gr.sun_rays), 0, 3) : 0;
     return s;
 }
 
@@ -453,7 +456,7 @@ bool lighting_frame_begin(const RenderView& v) {
             sun_target = norm(V3{x, y, z});
         }
     }
-    const float want_in = interior_here(v.light) ? 1.0f : 0.0f;
+    const float want_in = !g.set.sun || interior_here(v.light) ? 1.0f : 0.0f;  // (M18 Lighting Original: an interior everywhere)
     const bool new_level = v.light.level != g.level;
     g.interior_k = new_level ? want_in : g.interior_k + std::clamp(want_in - g.interior_k, -1.0f / kInteriorFade, 1.0f / kInteriorFade);
     if (g.interior_k > 0.5f) ++g.interior_frames;
@@ -773,6 +776,283 @@ void main() {
     AO = mix(AO, 1.0, clamp((P.z - 120.0) / 80.0, 0.0, 1.0));
 }
 )";
+// (M18) rac1's other modes (its kAoFs, modes 2..4: SSAO+, HBAO, GTAO), in the view's space as this pass has it (view_at, uv_of: the
+// camera at the origin, the view's depth w along z) instead of rac1's world and view-projection; rac1's radius, strength (times AO
+// Intensity) and bias in uParam. The face's normal from the depth's neighbours (the smaller step per axis, as SSAO+'s)
+const char* const kAoModesFs = R"(
+noperspective in vec2 vUv;
+uniform vec4 uParam;  // radius (units), strength, bias, mode (2 SSAO+, 3 HBAO, 4 GTAO)
+out float AO;
+bool tap(vec3 S, out vec2 suv, out float sd) {
+    sd = 1.0;
+    suv = vec2(0.0);
+    if (S.z <= 0.05) return false;
+    suv = uv_of(S);
+    if (any(lessThan(suv, vec2(0.0))) || any(greaterThan(suv, vec2(1.0)))) return false;
+    sd = texture(uDepth, suv).r;
+    return true;
+}
+void main() {
+    float d = texture(uDepth, vUv).r;
+    if (d >= 1.0) { AO = 1.0; return; }
+    vec3 P = view_at(vUv, d);
+    vec2 px = 1.0 / vec2(textureSize(uDepth, 0));
+    float dr = texture(uDepth, vUv + vec2(px.x, 0.0)).r, dl = texture(uDepth, vUv - vec2(px.x, 0.0)).r;
+    float du = texture(uDepth, vUv + vec2(0.0, px.y)).r, dd = texture(uDepth, vUv - vec2(0.0, px.y)).r;
+    vec3 dPx = (abs(dr - d) < abs(d - dl) && dr < 1.0) ? view_at(vUv + vec2(px.x, 0.0), dr) - P
+                                                        : (dl < 1.0 ? P - view_at(vUv - vec2(px.x, 0.0), dl) : vec3(0.0));
+    vec3 dPy = (abs(du - d) < abs(d - dd) && du < 1.0) ? view_at(vUv + vec2(0.0, px.y), du) - P
+                                                        : (dd < 1.0 ? P - view_at(vUv - vec2(0.0, px.y), dd) : vec3(0.0));
+    vec3 N = cross(dPx, dPy);
+    if (dot(N, N) < 1e-12) { AO = 1.0; return; }
+    N = normalize(N);
+    if (dot(N, P) > 0.0) N = -N;  // (toward the camera, at the origin)
+    int mode = int(uParam.w + 0.5);
+    float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float noise2 = fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(17.0, 31.0), vec2(0.06711056, 0.00583715))));
+    vec3 t = normalize(abs(N.z) < 0.9 ? cross(N, vec3(0.0, 0.0, 1.0)) : cross(N, vec3(1.0, 0.0, 0.0)));
+    vec3 b = cross(N, t);
+    float R = uParam.x;
+    {  // (rac1's cap: a surface near the camera looks no further than 4 % of the view)
+        float f = length(uv_of(P + b * R) - uv_of(P));
+        if (f > 0.04) R *= 0.04 / f;
+    }
+    float invR2 = 1.0 / max(R * R, 1e-4);
+    vec2 suv;
+    float sd;
+    if (mode <= 2) {  // SSAO+: 12 points of a hemisphere around the normal, each one behind the depth stored there occluding
+        float a = 6.2831853 * noise;
+        vec3 T = t * cos(a) + b * sin(a), B = cross(N, T);
+        float occ = 0.0;
+        const int K = 12;
+        for (int i = 0; i < K; ++i) {
+            float fi = (float(i) + 0.5) / float(K);
+            float z = sqrt(1.0 - fi);
+            float r = sqrt(fi), ph = float(i) * 2.3999632;
+            vec3 h = T * (r * cos(ph)) + B * (r * sin(ph)) + N * z;
+            float s = mix(0.15, 1.0, fi * fi) * R;
+            vec3 S = P + N * uParam.z + h * s;
+            if (!tap(S, suv, sd) || sd >= 1.0) continue;
+            float sw = view_w(sd);
+            if (sw < S.z - 0.002 * S.z) {
+                float dist = length(view_at(suv, sd) - S);
+                occ += smoothstep(0.0, 1.0, R * 1.5 / max(dist, 1e-3) - 0.5);
+            }
+        }
+        AO = 1.0 - uParam.y * occ / float(K);
+    } else if (mode == 3) {  // HBAO: 4 directions x 3 steps, the horizon's sine with a quadratic distance falloff
+        const int D = 4, S = 3;
+        float occ = 0.0;
+        for (int d_i = 0; d_i < D; ++d_i) {
+            float phi = (float(d_i) + noise) * (6.2831853 / float(D));
+            vec3 dir = t * cos(phi) + b * sin(phi);
+            float max_sin_h = 0.12, best_att = 0.0;
+            for (int s_i = 1; s_i <= S; ++s_i) {
+                float frac_r = (float(s_i) - 0.5 + 0.5 * noise2) / float(S);
+                if (!tap(P + N * uParam.z + dir * (frac_r * R), suv, sd) || sd >= 1.0) continue;
+                vec3 H = view_at(suv, sd) - P;
+                float d2 = dot(H, H);
+                if (d2 < 1e-5 || d2 > R * R * 1.44) continue;
+                float sin_h = dot(H, N) * inversesqrt(d2);
+                if (sin_h > max_sin_h) {
+                    best_att += (sin_h - max_sin_h) * clamp(1.0 - d2 * invR2, 0.0, 1.0);
+                    max_sin_h = sin_h;
+                }
+            }
+            occ += clamp(best_att, 0.0, 1.0);
+        }
+        AO = clamp(1.0 - uParam.y * 1.25 * (occ / float(D)), 0.0, 1.0);
+    } else {  // GTAO: 3 slices x 2 sides x 3 steps, the cosine-weighted horizon integral, the multi-bounce approximation
+        const int D = 3, S = 3;
+        float vis = 0.0;
+        for (int d_i = 0; d_i < D; ++d_i) {
+            float phi = (float(d_i) + noise) * (3.14159265 / float(D));
+            vec3 dir = t * cos(phi) + b * sin(phi);
+            float h1 = -1.0, h2 = -1.0;
+            for (int s_i = 1; s_i <= S; ++s_i) {
+                float step_r = ((float(s_i) - 0.5 + 0.5 * noise2) / float(S)) * R;
+                for (int side = 0; side < 2; ++side) {
+                    vec3 Q = P + N * uParam.z + dir * (side == 0 ? step_r : -step_r);
+                    if (!tap(Q, suv, sd) || sd >= 1.0) continue;
+                    vec3 H = view_at(suv, sd) - P;
+                    float d2 = dot(H, H);
+                    if (d2 <= 1e-5) continue;
+                    float c_h = mix(-1.0, dot(H, N) * inversesqrt(d2), clamp(1.0 - d2 * invR2, 0.0, 1.0));
+                    if (side == 0) h1 = max(h1, c_h);
+                    else h2 = max(h2, c_h);
+                }
+            }
+            vis += clamp(0.5 * ((1.0 - max(h1, 0.0)) + (1.0 - max(h2, 0.0))), 0.0, 1.0);
+        }
+        vis /= float(D);
+        float mb = vis / (vis * 0.6 + 0.4);
+        AO = clamp(mix(1.0, mix(vis, mb, 0.35), uParam.y * 1.15), 0.0, 1.0);
+    }
+    AO = mix(AO, 1.0, clamp((P.z - 120.0) / 80.0, 0.0, 1.0));  // (faded far away, as this pass's SSAO)
+}
+)";
+// (M18) rac1's MXAO (its kMxaoCommon, kMxaoPyrBody, kMxaoBody), the camera's rays from this pass's view: ray(uv) the view's point at
+// depth 1 (the view's centre at length 1, as rac1's), ray_t the view's depth w. Level 0 (the occlusion's size) never stored; the
+// pyramid's levels 1..4 the normals' and distances' averages (RGBA16F)
+const char* const kMxaoCommon = R"(
+noperspective in vec2 vUv;
+uniform sampler2D uPyr;
+uniform vec4 uParam;   // radius (units), strength, bias, mode
+uniform vec4 uParam2;  // the bounce, the pyramid's last level, level 0's texel
+uniform vec4 uLin;     // zw level 0's size
+vec3 ray(vec2 uv) { return vec3((gs_of(uv) - uScr.xy) / uScr.zw, 1.0); }
+float ray_t(float d) { return view_w(d); }
+vec2 g_dsz, g_dtx, g_dpp;
+void depth_init() {
+    g_dsz = vec2(textureSize(uDepth, 0));
+    g_dtx = 1.0 / g_dsz;
+    g_dpp = g_dsz / uLin.zw;
+}
+struct L0 { vec2 uv; float d, dr, dl, du, dd; vec3 P; };
+L0 l0_read(vec2 p) {
+    L0 s;
+    vec2 c = floor((p + 0.5) * g_dpp - 0.25);
+    vec4 g1 = textureGather(uDepth, (c + 1.0) * g_dtx), g0 = textureGather(uDepth, c * g_dtx);
+    s.d = g1.w;
+    s.dr = g1.z;
+    s.du = g1.x;
+    s.dl = g0.x;
+    s.dd = g0.z;
+    s.uv = (c + 0.5) * g_dtx;
+    s.P = ray(s.uv) * ray_t(s.d);
+    return s;
+}
+vec4 q16(vec4 v) { return vec4(unpackHalf2x16(packHalf2x16(v.xy)), unpackHalf2x16(packHalf2x16(v.zw))); }
+float q16(float x) { return unpackHalf2x16(packHalf2x16(vec2(x, 0.0))).x; }
+vec4 face(L0 s, vec3 fdx, vec3 fdy) {
+    if (s.d >= 1.0) return vec4(0.0, 0.0, 0.0, 60000.0);
+    vec2 tx = g_dtx, uv = s.uv;
+    float d = s.d;
+    bool r = abs(s.dr - d) < abs(d - s.dl) && s.dr < 1.0, u = abs(s.du - d) < abs(d - s.dd) && s.du < 1.0;
+    float sx = r ? 1.0 : -1.0, sy = u ? 1.0 : -1.0, nx = r ? s.dr : s.dl, ny = u ? s.du : s.dd;
+    vec3 dPx = nx < 1.0 ? (ray(uv + vec2(sx * tx.x, 0.0)) * ray_t(nx) - s.P) * sx : fdx;
+    vec3 dPy = ny < 1.0 ? (ray(uv + vec2(0.0, sy * tx.y)) * ray_t(ny) - s.P) * sy : fdy;
+    vec3 N = cross(dPx, dPy);
+    if (dot(N, N) < 1e-12) return vec4(0.0, 0.0, 0.0, 60000.0);
+    N = normalize(N);
+    if (dot(N, ray(uv)) > 0.0) N = -N;
+    return vec4(N, ray_t(d));
+}
+)";
+const char* const kMxaoPyrBody = R"(
+out vec4 Pyr;
+void main() {
+    depth_init();
+    vec2 p = floor(vUv * floor(uLin.zw * 0.5)) * 2.0;
+    L0 s[4];
+    for (int i = 0; i < 4; ++i) s[i] = l0_read(p + vec2(i & 1, i >> 1));
+    vec3 fdx0 = s[1].P - s[0].P, fdx1 = s[3].P - s[2].P, fdy0 = s[2].P - s[0].P, fdy1 = s[3].P - s[1].P;
+    Pyr = (q16(face(s[0], fdx0, fdy0)) + q16(face(s[1], fdx0, fdy1)) + q16(face(s[2], fdx1, fdy0)) + q16(face(s[3], fdx1, fdy1))) * 0.25;
+}
+)";
+const char* const kMxaoBody = R"(
+out float AO;
+float l0_dist(float d) { return d >= 1.0 ? 60000.0 : q16(ray_t(d)); }
+float l0_dist_at(vec2 uv) {
+    vec2 f = uv * uLin.zw - 0.5, i0 = floor(f), fr = f - i0;
+    vec4 g;
+    if (g_dpp.x == 1.0 && g_dpp.y == 1.0) {
+        g = textureGather(uDepth, (i0 + 1.0) * g_dtx);
+    } else {
+        vec2 hi = uLin.zw - 1.0, a = clamp(i0, vec2(0.0), hi), b = clamp(i0 + 1.0, vec2(0.0), hi);
+        a = (floor((a + 0.5) * g_dpp - 0.25) + 0.5) * g_dtx;
+        b = (floor((b + 0.5) * g_dpp - 0.25) + 0.5) * g_dtx;
+        g = vec4(texture(uDepth, vec2(a.x, b.y)).r, texture(uDepth, b).r, texture(uDepth, vec2(b.x, a.y)).r, texture(uDepth, a).r);
+    }
+    return mix(mix(l0_dist(g.w), l0_dist(g.z), fr.x), mix(l0_dist(g.x), l0_dist(g.y), fr.x), fr.y);
+}
+void main() {
+    depth_init();
+    L0 s0 = l0_read(floor(vUv * uLin.zw));
+    vec3 fdx = dFdx(s0.P), fdy = dFdy(s0.P);
+    vec4 c0 = q16(face(s0, fdx, fdy));
+    float dist = c0.a;
+    if (dist > 50000.0 || dot(c0.rgb, c0.rgb) < 0.25) { AO = 1.0; return; }
+    vec3 Nf = normalize(c0.rgb);
+    vec3 dir0 = ray(vUv);
+    vec3 P = dir0 * dist;
+    dir0 = normalize(dir0);
+    float R = uParam.x * mix(1.0, 2.0, clamp(dist / 120.0, 0.0, 1.0));
+    vec2 tx = uParam2.zw;
+    // the reach on the screen in pixels of level 0 (capped: 12 % of the view's height)
+    vec3 side = normalize(cross(dir0, abs(dir0.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+    float rpx = length((uv_of(P + side * R) - uv_of(P)) / tx);
+    rpx = min(rpx, 0.12 / tx.y);
+    if (rpx < 1.5) { AO = 1.0; return; }
+    float s1 = clamp(rpx * 0.25, 4.0, 64.0);
+    float lod1 = clamp(floor(log2(s1)) - 1.0, 1.0, max(uParam2.y - 1.0, 1.0));
+    vec3 Ns = Nf;
+    float R2 = R * R;
+    for (int i = 0; i < 8; ++i) {
+        float lod = i < 4 ? lod1 : lod1 + 1.0;
+        float o1 = i < 4 ? s1 * 0.7071 : s1 * 2.0;
+        vec2 o = i < 4 ? vec2((i & 1) != 0 ? o1 : -o1, (i & 2) != 0 ? o1 : -o1)
+                       : vec2(i == 4 ? o1 : i == 5 ? -o1 : 0.0, i == 6 ? o1 : i == 7 ? -o1 : 0.0);
+        vec2 uv = vUv + o * tx;
+        vec4 s = textureLod(uPyr, uv, lod - 1.0);
+        float ls2 = dot(s.rgb, s.rgb);
+        if (ls2 < 0.09 || s.a > 50000.0) continue;
+        vec3 v = ray(uv) * s.a - P;
+        float lv2 = dot(v, v);
+        float off_plane = abs(dot(v, Nf)) * inversesqrt(max(lv2, 1e-8));
+        float w = smoothstep(0.45, 0.85, dot(s.rgb, Nf) * inversesqrt(ls2)) * (1.0 - smoothstep(0.35, 0.6, off_plane)) * step(lv2, R2);
+        Ns += s.rgb * w;
+    }
+    Ns = normalize(Ns);
+    int K = clamp(int(rpx * tx.y * 135.0), 4, 12);
+    float rot = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float inv_r2 = 1.0 / (R * R);
+    float bias = mix(uParam.z, 0.65, smoothstep(0.3, 0.05, abs(dot(Ns, dir0))));
+    float occ = 0.0, wsum = 0.0, ib = 1.0 / (1.0 - bias);
+    for (int i = 0; i < 12; ++i) {
+        if (i >= K) break;
+        float r = sqrt((float(i) + 0.5) / float(K)) * rpx;
+        float a = float(i) * 2.3999632 + rot;
+        vec2 uv = vUv + vec2(cos(a), sin(a)) * r * tx;
+        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) continue;
+        float lod = clamp(log2(r) - 2.0, 0.0, uParam2.y);
+        float sd = lod <= 0.5 ? l0_dist_at(uv) : textureLod(uPyr, uv, ceil(lod + 0.5) - 2.0).a;
+        wsum += 1.0;
+        if (sd > 50000.0) continue;
+        vec3 v = ray(uv) * sd - P;
+        float l2 = dot(v, v);
+        float il = inversesqrt(max(l2, 1e-6));
+        occ += clamp((dot(v, Ns) * il - bias) * ib, 0.0, 1.0) * clamp(1.0 - l2 * inv_r2, 0.0, 1.0);
+    }
+    float vis = clamp(1.0 - uParam.y * occ / max(wsum, 1.0), 0.0, 1.0);
+    vis = mix(vis, vis / (vis * 0.6 + 0.4), uParam2.x);
+    AO = mix(vis, 1.0, clamp((dist - 120.0) / 80.0, 0.0, 1.0));  // (faded far away, as this pass's SSAO)
+}
+)";
+// (M18) rac1's 9-tap separable bilateral blur (its kAoBlurSepFs) for the modes after SSAO: horizontal (the occlusion's size to the
+// target's: the upsample of a half-size one), then vertical; the depths compared by the view's depth (relative), not rac1's window depth
+const char* const kAoBlurSepFs = R"(
+noperspective in vec2 vUv;
+uniform sampler2D uAo;
+uniform vec2 uTexel;
+out float AO;
+void main() {
+    float d0 = texture(uDepth, vUv).r;
+    if (d0 >= 1.0) { AO = 1.0; return; }
+    float w0 = view_w(d0);
+    const float gw[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+    float sum = texture(uAo, vUv).r * gw[0], w = gw[0];
+    for (int i = 1; i <= 4; ++i) {
+        vec2 off = uTexel * float(i);
+        vec2 uv1 = vUv + off, uv2 = vUv - off;
+        float k1 = gw[i] * exp(-abs(view_w(texture(uDepth, uv1).r) - w0) / w0 * 40.0);
+        float k2 = gw[i] * exp(-abs(view_w(texture(uDepth, uv2).r) - w0) / w0 * 40.0);
+        sum += texture(uAo, uv1).r * k1 + texture(uAo, uv2).r * k2;
+        w += k1 + k2;
+    }
+    AO = w > 1e-5 ? sum / w : 1.0;
+}
+)";
 // the rays' mask (a quarter of the target): the sky's texels (depth 1) near the sun's place, half tinted by the key light's colour
 const char* const kRaysMaskFs = R"(
 noperspective in vec2 vUv;
@@ -815,13 +1095,15 @@ noperspective in vec2 vUv;
 uniform sampler2D uColor;
 uniform sampler2D uAo;
 uniform sampler2D uRays;
-uniform vec4 uMode;   // x the occlusion on, y its intensity, z the rays on, w their gain
+uniform vec4 uMode;   // x the occlusion on (1 SSAO, blurred here; 2 the other modes, blurred before), y its intensity, z the rays on, w their gain
 uniform float uRaysMax;
 out vec4 Out;
 void main() {
     vec4 c = texture(uColor, vUv);
     vec3 o = c.rgb;
-    if (uMode.x > 0.0) {
+    if (uMode.x > 1.5) {
+        o *= max(mix(1.0, texture(uAo, vUv).r, uMode.y), 0.0);  // (M18: the intensity in the occlusion's strength, rac1's)
+    } else if (uMode.x > 0.0) {
         float d0 = view_w(texture(uDepth, vUv).r);
         vec2 px = 1.0 / vec2(textureSize(uAo, 0));
         float s = 0.0, ws = 0.0;
@@ -876,6 +1158,10 @@ GLuint post_link(const char* fs) {
 struct Post {
     bool tried = false, ok = false;
     GLuint ao = 0, mask = 0, blur = 0, comp = 0, vao = 0;
+    GLuint ao_modes = 0, mx_pyr = 0, mx_ao = 0, blur_sep = 0;  // (M18: rac1's other modes, MXAO's two programs, the separable blur)
+    GLuint fbo_b = 0, b_tex = 0, fbo_c = 0, c_tex = 0;          // (the blur's two passes, the target's size, R8)
+    GLuint fbo_p = 0, p_tex = 0;                                // (MXAO's pyramid, levels 1..4, RGBA16F)
+    int bw = 0, bh = 0, pw = 0, ph = 0, plevels = 0;
     GLuint fbo_copy = 0, color = 0, depth = 0;
     GLuint fbo_ao = 0, ao_tex = 0, fbo_mask = 0, mask_tex = 0, fbo_rays = 0, rays_tex = 0;
     int w = 0, h = 0, aw = 0, ah = 0, rw = 0, rh = 0;
@@ -908,6 +1194,33 @@ bool post_init() {
     glGenVertexArrays(1, &g_post.vao);
     g_post.ok = g_post.ao != 0 && g_post.mask != 0 && g_post.blur != 0 && g_post.comp != 0;
     return g_post.ok;
+}
+// (M18) the other modes' programs, made the first time one is chosen (a failed one: that mode draws no occlusion)
+bool post_init_modes() {
+    static bool tried = false;
+    if (tried) return g_post.ao_modes != 0 && g_post.mx_pyr != 0 && g_post.mx_ao != 0 && g_post.blur_sep != 0;
+    tried = true;
+    g_post.ao_modes = post_link(kAoModesFs);
+    g_post.mx_pyr = post_link((std::string(kMxaoCommon) + kMxaoPyrBody).c_str());
+    g_post.mx_ao = post_link((std::string(kMxaoCommon) + kMxaoBody).c_str());
+    g_post.blur_sep = post_link(kAoBlurSepFs);
+    return g_post.ao_modes != 0 && g_post.mx_pyr != 0 && g_post.mx_ao != 0 && g_post.blur_sep != 0;
+}
+// (M18) the Ambient Occlusion row's value as the passes take it (rac1's ao_mode): 1 SSAO, 2 SSAO+, 3 HBAO, 4 GTAO, 5 MXAO; `half`
+// at half the target's size (5 GTAO 1/2, 6 SSAO 1/2, 7 SSAO+ 1/2, 8 HBAO 1/2, 10 MXAO 1/2)
+int ao_mode(int ao, bool* half) {
+    if (ao >= 9) {
+        *half = ao >= 10;
+        return 5;
+    }
+    *half = ao >= 5;
+    return ao <= 4 ? std::max(ao, 1) : ao == 5 ? 4 : std::clamp(ao - 5, 1, 3);
+}
+// (M18) the pyramid's levels at the occlusion's size: level 0 and four halvings, fewer for a tiny view (rac1's mxao_levels)
+int mxao_levels(int w, int h) {
+    int l = 1;
+    while (l < 5 && (std::min(w, h) >> l) >= 1) ++l;
+    return l;
 }
 void post_uniforms(GLuint p, const PostTarget& t, const RenderView& v, int w, int h) {
     glUseProgram(p);
@@ -945,7 +1258,9 @@ void lighting_post_pass(const PostTarget& t, const RenderView& v) {
     if (w <= 0 || h <= 0) return;
     ++g_post.frames;
     Post& P = g_post;
-    const bool half = g.set.ao == 2;
+    bool half = false;
+    const int mode = g.set.ao != 0 ? ao_mode(g.set.ao, &half) : 0;
+    const bool other = mode >= 2 && post_init_modes();  // (M18: rac1's other modes; SSAO as before)
     if (P.w != w || P.h != h) {
         P.w = w, P.h = h;
         glActiveTexture(GL_TEXTURE0 + kPostUnit);
@@ -987,11 +1302,82 @@ void lighting_post_pass(const PostTarget& t, const RenderView& v) {
     glBindTexture(GL_TEXTURE_2D, P.ao_tex);
     glActiveTexture(GL_TEXTURE0 + kPostUnit + 3);
     glBindTexture(GL_TEXTURE_2D, P.rays_tex);
-    if (g.set.ao != 0) {
+    if (mode == 1) {
         glBindFramebuffer(GL_FRAMEBUFFER, P.fbo_ao);
         glViewport(0, 0, aw, ah);
         post_uniforms(P.ao, t, v, aw, ah);
         glDrawArrays(GL_TRIANGLES, 0, 3);
+    } else if (other) {
+        // rac1's radius (units) and strength per mode (2 SSAO+, 3 HBAO, 4 GTAO, 5 MXAO), the strength times AO Intensity; the bias
+        // along the normal 0.02 (MXAO's: the cosine to the smooth normal, 0.3)
+        static const float kRadius[6] = {0.0f, 1.5f, 1.5f, 3.0f, 3.0f, 2.5f}, kStrength[6] = {0.0f, 1.0f, 1.2f, 2.0f, 2.5f, 2.8f};
+        const float strength = kStrength[mode] * static_cast<float>(g.set.ao_intensity) / 100.0f;
+        glBindFramebuffer(GL_FRAMEBUFFER, P.fbo_ao);
+        glViewport(0, 0, aw, ah);
+        if (mode == 5) {
+            const int levels = mxao_levels(aw, ah), pw = std::max(1, aw / 2), ph = std::max(1, ah / 2), plevels = std::max(1, levels - 1);
+            glActiveTexture(GL_TEXTURE0 + kPostUnit + 4);
+            if (P.pw != pw || P.ph != ph || P.p_tex == 0) {
+                P.pw = pw, P.ph = ph, P.plevels = plevels;
+                if (P.p_tex != 0) glDeleteTextures(1, &P.p_tex);
+                glGenTextures(1, &P.p_tex);
+                glBindTexture(GL_TEXTURE_2D, P.p_tex);
+                for (int l = 0; l < plevels; ++l)
+                    glTexImage2D(GL_TEXTURE_2D, l, GL_RGBA16F, std::max(1, pw >> l), std::max(1, ph >> l), 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, plevels - 1);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                fbo_color(P.fbo_p, P.p_tex);
+            }
+            glBindTexture(GL_TEXTURE_2D, P.p_tex);
+            auto mx_uniforms = [&](GLuint prog) {
+                post_uniforms(prog, t, v, aw, ah);
+                glUniform1i(glGetUniformLocation(prog, "uPyr"), kPostUnit + 4);
+                glUniform4f(glGetUniformLocation(prog, "uParam"), kRadius[5], strength, 0.3f, 5.0f);
+                glUniform4f(glGetUniformLocation(prog, "uParam2"), 0.0f, static_cast<float>(levels - 1), 1.0f / static_cast<float>(aw), 1.0f / static_cast<float>(ah));
+                glUniform4f(glGetUniformLocation(prog, "uLin"), 0.0f, 0.0f, static_cast<float>(aw), static_cast<float>(ah));
+            };
+            // the pyramid's level 1 (its texel the average of level 0's 2 x 2), its mips, then the occlusion
+            glBindFramebuffer(GL_FRAMEBUFFER, P.fbo_p);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, P.p_tex, 0);
+            glViewport(0, 0, pw, ph);
+            mx_uniforms(P.mx_pyr);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glActiveTexture(GL_TEXTURE0 + kPostUnit + 4);
+            if (plevels > 1) glGenerateMipmap(GL_TEXTURE_2D);
+            glBindFramebuffer(GL_FRAMEBUFFER, P.fbo_ao);
+            glViewport(0, 0, aw, ah);
+            mx_uniforms(P.mx_ao);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        } else {
+            post_uniforms(P.ao_modes, t, v, aw, ah);
+            glUniform4f(glGetUniformLocation(P.ao_modes, "uParam"), kRadius[mode], strength, 0.02f, static_cast<float>(mode));
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        // the separable blur: horizontal into b (the target's size), vertical into c, which the picture takes
+        if (P.bw != w || P.bh != h) {
+            P.bw = w, P.bh = h;
+            glActiveTexture(GL_TEXTURE0 + kPostUnit + 4);
+            tex2d(P.b_tex, GL_R8, GL_RED, GL_UNSIGNED_BYTE, w, h, GL_LINEAR);
+            fbo_color(P.fbo_b, P.b_tex);
+            tex2d(P.c_tex, GL_R8, GL_RED, GL_UNSIGNED_BYTE, w, h, GL_LINEAR);
+            fbo_color(P.fbo_c, P.c_tex);
+        }
+        glViewport(0, 0, w, h);
+        glActiveTexture(GL_TEXTURE0 + kPostUnit + 2);
+        glBindTexture(GL_TEXTURE_2D, P.ao_tex);
+        glBindFramebuffer(GL_FRAMEBUFFER, P.fbo_b);
+        post_uniforms(P.blur_sep, t, v, w, h);
+        glUniform2f(glGetUniformLocation(P.blur_sep, "uTexel"), 1.0f / static_cast<float>(aw), 0.0f);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindTexture(GL_TEXTURE_2D, P.b_tex);
+        glBindFramebuffer(GL_FRAMEBUFFER, P.fbo_c);
+        glUniform2f(glGetUniformLocation(P.blur_sep, "uTexel"), 0.0f, 1.0f / static_cast<float>(h));
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindTexture(GL_TEXTURE_2D, P.c_tex);  // (unit + 2: the picture's uAo)
     }
     // the rays: the sun's place on the screen (in front of the camera only)
     bool rays = g.set.rays != 0 && g.sun_k > 0.01f;
@@ -1033,7 +1419,7 @@ void lighting_post_pass(const PostTarget& t, const RenderView& v) {
     glViewport(0, 0, w, h);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
     post_uniforms(P.comp, t, v, w, h);
-    glUniform4f(glGetUniformLocation(P.comp, "uMode"), g.set.ao != 0 ? 1.0f : 0.0f, static_cast<float>(g.set.ao_intensity) / 100.0f, rays ? 1.0f : 0.0f, kGain[rs] * g.sun_k);
+    glUniform4f(glGetUniformLocation(P.comp, "uMode"), mode == 1 ? 1.0f : other ? 2.0f : 0.0f, other ? 1.0f : static_cast<float>(g.set.ao_intensity) / 100.0f, rays ? 1.0f : 0.0f, kGain[rs] * g.sun_k);
     glUniform1f(glGetUniformLocation(P.comp, "uRaysMax"), kMax[rs]);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);

@@ -12,18 +12,18 @@ namespace rac3::enhance {
 namespace {
 enum Row : int {
     kDisplay, kMonitor, kWindow, kVsync, kFpsCap, kScale, kAspect, kFit, kHud, kFov, kLod, kTexture,
+    kGraphics, kPreset,  // (M18: rac1's switch and preset; the rows after them are the switch's)
     kLighting, kShadowStrength, kShadowDistance, kDynShadows, kSecondary, kAo, kAoIntensity, kSunRays,  // (M12: rac1's lighting rows; M17 AO Intensity)
     kParticles,  // (M14: rac1's ambient particles)
     kRows
 };
 constexpr const char* kNames[kRows] = {"Display", "Monitor", "Window Size", "V-Sync", "Frame Rate Cap", "Render Resolution", "Aspect Ratio",
                                        "Fit to Screen", "HUD", "Field of View", "Level of Detail", "Texture Detail",
-                                       "Lighting", "Shadow Strength", "Shadow Distance", "Dynamic Shadows", "Secondary Lights",
+                                       "Graphics", "Preset", "Lighting", "Shadow Strength", "Shadow Distance", "Dynamic Shadows", "Secondary Lights",
                                        "Ambient Occlusion", "AO Intensity", "Sun Rays", "Ambient Particles"};
-constexpr const char* kLightingNames[] = {"Original", "Low", "Medium", "High"};
+constexpr const char* kLightingNames[] = {"Low", "Medium", "High", "Original"};  // (M18: rac1's lighting_quality)
 constexpr const char* kDistanceNames[] = {"Low", "Medium", "High", "Maximum"};
 constexpr const char* kSecondaryNames[] = {"Off", "Game's", "All"};
-constexpr const char* kAoNames[] = {"Off", "SSAO", "SSAO 1/2"};
 constexpr const char* kRaysNames[] = {"Off", "Low", "Medium", "High"};
 constexpr const char* kParticlesNames[] = {"Off", "Low", "High"};
 constexpr const char* kLodNames[] = {"Original", "Low", "Medium", "High", "Maximum"};
@@ -61,7 +61,8 @@ int count(int i) {
     case kShadowStrength: return static_cast<int>(std::size(kShadowStrengths));
     case kShadowDistance: return 4;
     case kSecondary: return 3;
-    case kAo: return 3;
+    case kAo: return kAoModes;
+    case kPreset: return kPresets;  // (Custom is shown, never chosen)
     case kAoIntensity: return static_cast<int>(std::size(kAoIntensities));
     case kSunRays: return 4;
     case kParticles: return 3;
@@ -82,6 +83,8 @@ int current(const Graphics& g, int i) {
     case kFov: return index_of(kFovs, g.fov);
     case kLod: return index_of(kLods, g.lod);
     case kTexture: return g.texture_full ? 1 : 0;
+    case kGraphics: return g.enhanced ? 1 : 0;
+    case kPreset: return graphics_preset_of(g);
     case kLighting: return g.lighting;
     case kShadowStrength: return index_of(kShadowStrengths, g.shadow_strength);
     case kShadowDistance: return g.shadow_distance;
@@ -112,6 +115,8 @@ void set(Graphics& g, int i, int v) {
     case kFov: g.fov = kFovs[v]; break;
     case kLod: g.lod = kLods[v]; break;
     case kTexture: g.texture_full = v != 0; break;
+    case kGraphics: g.enhanced = v != 0; break;
+    case kPreset: graphics_preset_set(g, v); break;
     case kLighting: g.lighting = v; break;
     case kShadowStrength: g.shadow_strength = kShadowStrengths[v]; break;
     case kShadowDistance: g.shadow_distance = v; break;
@@ -125,12 +130,20 @@ void set(Graphics& g, int i, int v) {
     }
 }
 
+// (M18) a row under the switch shown and stepped only with Graphics Enhanced (rac1's: hidden, kept); the sun's rows not stepped with
+// Lighting Original (rac1's: greyed, kept)
+bool hidden(const Graphics& g, int i) { return i > kPreset && !g.enhanced; }
+bool needs_sun(int i) { return i == kShadowStrength || i == kShadowDistance || i == kDynShadows || i == kSunRays; }
+
 void step(int i, int dir) {
     if (i < 0 || i >= kRows) return;
     Graphics g = graphics();
+    if (hidden(g, i) || (needs_sun(i) && g.lighting == 3)) return;
     const int n = count(i), cur = current(g, i);
     int v = cur;
-    if (cur < 0) v = dir < 0 ? n - 1 : 0;  // (a size not in the list: the list's ends)
+    if (i == kPreset && cur >= kPresets) v = dir < 0 ? kPresets - 1 : 0;  // (from Custom: the first forward, the last back, rac1's)
+    else if (i == kPreset) v = dir < 0 ? (cur + kPresets - 1) % kPresets : (cur + 1) % kPresets;  // (the presets in turn)
+    else if (cur < 0) v = dir < 0 ? n - 1 : 0;  // (a size not in the list: the list's ends)
     else if (dir == 0) v = (cur + 1) % n;
     else v = std::max(0, std::min(n - 1, cur + dir));
     if (v == cur) return;
@@ -144,6 +157,11 @@ const GuiPage kPage{"GRAPHICS", kRows, &graphics_page_row, &step, 5};
 void graphics_page_row(int i, std::string& name, std::string& value) {
     if (i < 0 || i >= kRows) return;
     const Graphics& g = graphics();
+    if (hidden(g, i)) {  // (Graphics Original: the rows under the switch hidden - the game's list keeps its length, made at the page's start)
+        name.clear();
+        value.clear();
+        return;
+    }
     name = kNames[i];
     char t[32];
     switch (i) {
@@ -165,6 +183,8 @@ void graphics_page_row(int i, std::string& name, std::string& value) {
     case kFov: value = scale_text(g.fov); break;
     case kLod: value = kLodNames[index_of(kLods, g.lod)]; break;
     case kTexture: value = g.texture_full ? "Full" : "Original"; break;
+    case kGraphics: value = g.enhanced ? "Enhanced" : "Original"; break;
+    case kPreset: value = kPresetNames[std::clamp(graphics_preset_of(g), 0, kPresetCustom)]; break;
     case kLighting: value = kLightingNames[std::clamp(g.lighting, 0, 3)]; break;
     case kShadowStrength:
         std::snprintf(t, sizeof t, "%d %%", g.shadow_strength);
@@ -173,7 +193,7 @@ void graphics_page_row(int i, std::string& name, std::string& value) {
     case kShadowDistance: value = kDistanceNames[std::clamp(g.shadow_distance, 0, 3)]; break;
     case kDynShadows: value = g.dynamic_shadows ? "On" : "Off"; break;
     case kSecondary: value = kSecondaryNames[std::clamp(g.secondary_lights, 0, 2)]; break;
-    case kAo: value = kAoNames[std::clamp(g.ao, 0, 2)]; break;
+    case kAo: value = kAoNames[std::clamp(g.ao, 0, kAoModes - 1)]; break;
     case kAoIntensity:
         std::snprintf(t, sizeof t, "%d %%", g.ao_intensity);
         value = t;
@@ -182,6 +202,7 @@ void graphics_page_row(int i, std::string& name, std::string& value) {
     case kParticles: value = kParticlesNames[std::clamp(g.ambient_particles, 0, 2)]; break;
     default: break;
     }
+    if (needs_sun(i) && g.lighting == 3) value = "No Sun";  // (Lighting Original: kept, not stepped; rac1 greys them)
 }
 
 const GuiPage& graphics_page() { return kPage; }
