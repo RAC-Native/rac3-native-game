@@ -172,6 +172,13 @@ the boot ELF's loader, which unpacks the game.
     `advanced_options.txt`), the Language row's five languages (the PAL build's cycle on the NTSC code; German and Italian run from
     the NTSC disc) and rac1's `console.txt` ([settings.md](settings.md#advanced-m17)). Defaults: RAM every frame and the pictures the
     same as main's (reference run, tour); Pause on Focus Loss on and held 100 turns: the same; the others' differences listed there.
+  - **M18: rac1's Graphics switch and presets, its other occlusion modes (2026-11-09)**: Graphics: Original / Enhanced (the PS2's
+    picture, every enhancement row ignored and hidden; the one gate `enhance::graphics_enhancements`), Preset Low / Medium / High
+    (rac1's table, Custom when the rows match none), Lighting Original (the sun off everywhere, the effects on top), rac1's keys
+    `graphics` / `lighting_quality` with the old `lighting` read and written ([settings.md](settings.md#graphics-original--enhanced-and-the-presets-m18));
+    Ambient Occlusion's SSAO+, HBAO, GTAO, MXAO and their 1/2 in the view's space of the post pass ([lighting.md](lighting.md#the-other-occlusion-modes-m18));
+    the sound's player variables. Defaults: RAM every frame and the pictures the same as main's (reference run, tour). Fades
+    studied: the screen fade 0x402a10 needs a hook point, a regeneration ([port-inventory.md](port-inventory.md)).
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the

@@ -19,6 +19,7 @@ std::mutex g_m;
 std::atomic<uint32_t> g_serial{0};
 bool g_enabled = false;  // (the preferences read and written: not in a headless run)
 bool g_dirty = false;
+bool g_rewrite = false;  // (M18: a file from before the switch, written again in the new form at the first frame, as rac1's)
 std::vector<std::string> g_monitors;  // (the host's, at the start)
 
 template <size_t N>
@@ -29,8 +30,15 @@ int nearest(const int (&list)[N], int v) {
     return list[best];
 }
 
-// orig: (none) one key's value applied (the preferences file's and RAC3_GRAPHICS's); false: not a key of ours
-bool apply_key(Graphics& g, const char* key, const char* val) {
+// (M18) the keys of the switch seen in a preferences file, and the old Lighting key's value (read only without them)
+struct Seen {
+    bool graphics = false, quality = false;
+    int old_lighting = -1;
+};
+
+// orig: (none) one key's value applied (the preferences file's and RAC3_GRAPHICS's); false: not a key of ours. `seen`: a file's
+// reading (the old `lighting` key kept aside, rac1's "Before the switch"); none (RAC3_GRAPHICS): the old key applied at once
+bool apply_key(Graphics& g, const char* key, const char* val, Seen* seen = nullptr) {
     int a = 0, b = 0;
     if (std::strcmp(key, "monitor") == 0) {  // (the name, the rest of the line: rac1's key; empty the primary)
         g.monitor = val;
@@ -55,12 +63,24 @@ bool apply_key(Graphics& g, const char* key, const char* val) {
     else if (std::strcmp(key, "fov") == 0) g.fov = nearest(kFovs, a);
     else if (std::strcmp(key, "lod") == 0 && a >= 0 && a < 5) g.lod = kLods[a];
     else if (std::strcmp(key, "texture_detail") == 0) g.texture_full = a == 0;  // (rac1's: 0 full, 1 original)
-    else if (std::strcmp(key, "lighting") == 0 && a >= 0 && a < 4) g.lighting = a;  // (rac1's: 0 Original, 1..3 Low..High)
+    else if (std::strcmp(key, "lighting") == 0 && a >= 0 && a < 4) {  // (the key before the switch, rac1's: 0 Original, 1..3 Low..High)
+        if (seen != nullptr) seen->old_lighting = a;
+        else {
+            g.enhanced = a != 0;
+            if (a != 0) g.lighting = a - 1;
+        }
+    } else if (std::strcmp(key, "graphics") == 0) {  // (M18, rac1's: 0 Original, 1 Enhanced)
+        g.enhanced = a != 0;
+        if (seen != nullptr) seen->graphics = true;
+    } else if (std::strcmp(key, "lighting_quality") == 0 && a >= 0 && a < 4) {  // (rac1's: 0 Low, 1 Medium, 2 High, 3 Original)
+        g.lighting = a;
+        if (seen != nullptr) seen->quality = true;
+    }
     else if (std::strcmp(key, "shadow_strength") == 0) g.shadow_strength = nearest(kShadowStrengths, a);
     else if (std::strcmp(key, "shadow_distance") == 0 && a >= 0 && a < 4) g.shadow_distance = a;
     else if (std::strcmp(key, "dynamic_shadows") == 0) g.dynamic_shadows = a != 0;
     else if (std::strcmp(key, "secondary_lights") == 0 && a >= 0 && a < 3) g.secondary_lights = a;
-    else if (std::strcmp(key, "ambient_occlusion") == 0 && a >= 0 && a < 3) g.ao = a;
+    else if (std::strcmp(key, "ambient_occlusion") == 0 && a >= 0 && a < kAoModes) g.ao = a;  // (rac1's values; M18)
     else if (std::strcmp(key, "ao_intensity") == 0) g.ao_intensity = nearest(kAoIntensities, a);
     else if (std::strcmp(key, "sun_rays_quality") == 0 && a >= 0 && a < 4) g.sun_rays = a;
     else if (std::strcmp(key, "ambient_particles") == 0 && a >= 0 && a < 3) g.ambient_particles = a;  // (rac1's: 0 Off, 1 Low, 2 High)
@@ -72,6 +92,7 @@ bool apply_key(Graphics& g, const char* key, const char* val) {
 bool prefs_read(const std::filesystem::path& path, Graphics& g) {
     std::FILE* f = platform::open_file(path, "r");
     if (f == nullptr) return false;
+    Seen seen;
     char line[512];
     while (std::fgets(line, sizeof line, f) != nullptr) {
         char key[64] = {};
@@ -79,13 +100,25 @@ bool prefs_read(const std::filesystem::path& path, Graphics& g) {
         if (std::sscanf(line, "%63s %n", key, &used) < 1) continue;
         std::string v = line + used;
         while (!v.empty() && (v.back() == '\n' || v.back() == '\r' || v.back() == ' ')) v.pop_back();
-        apply_key(g, key, v.c_str());  // (a key of a later version, or rac1's that RAC3 has not yet: ignored)
+        apply_key(g, key, v.c_str(), &seen);  // (a key of a later version, or rac1's that RAC3 has not yet: ignored)
     }
     std::fclose(f);
+    // (M18) a file from before the switch (rac1's "Before the switch: the preferences"): `lighting 0` Graphics Original, the Lighting
+    // row at its default; 1..3 Graphics Enhanced, Lighting Low..High; every other row kept. RAC3's own files before M18 had Ambient
+    // Occlusion 2 for SSAO 1/2 (rac1's 6)
+    if (!seen.graphics) {
+        if (seen.old_lighting >= 0) {
+            g.enhanced = seen.old_lighting != 0;
+            if (seen.old_lighting != 0 && !seen.quality) g.lighting = seen.old_lighting - 1;
+        }
+        if (g.ao == 2) g.ao = 6;
+        g_rewrite = true;
+    }
     return true;
 }
 
-// orig: (none) the preferences written (rac1's keys and order, the rows RAC3 has)
+// orig: (none) the preferences written (rac1's keys and order, the rows RAC3 has; M18: `graphics` and `lighting_quality`, and the
+// old `lighting` for the versions before the switch - 0 when Graphics or Lighting is Original, else the Lighting row + 1)
 void prefs_write(const Graphics& g) {
     const std::filesystem::path path = graphics_prefs_path();
     std::error_code ec;
@@ -98,10 +131,10 @@ void prefs_write(const Graphics& g) {
     const int lod_i = static_cast<int>(std::find(std::begin(kLods), std::end(kLods), g.lod) - std::begin(kLods));
     std::fprintf(f, "display %d\nwindow %d %d\nrender_scale %d\naspect %d\nfit %d\nlod %d\nfov %d\nvsync %d\nfps_cap %d\nlighting %d\ndynamic_shadows %d\n"
                     "secondary_lights %d\nshadow_distance %d\nambient_occlusion %d\ntexture_detail %d\nshadow_strength %d\nsun_rays_quality %d\nambient_particles %d\n"
-                    "hud %d\nao_intensity %d\nmonitor %s\n",
+                    "hud %d\nao_intensity %d\nmonitor %s\ngraphics %d\nlighting_quality %d\n",
                  g.fullscreen ? 1 : 0, g.win_w, g.win_h, g.render_scale, g.aspect, g.stretch ? 1 : 0, lod_i < 5 ? lod_i : 0, g.fov, g.vsync ? 1 : 0, g.fps_cap,
-                 g.lighting, g.dynamic_shadows ? 1 : 0, g.secondary_lights, g.shadow_distance, g.ao, g.texture_full ? 0 : 1, g.shadow_strength, g.sun_rays, g.ambient_particles,
-                 g.hud, g.ao_intensity, g.monitor.c_str());
+                 (!g.enhanced || g.lighting == 3) ? 0 : g.lighting + 1, g.dynamic_shadows ? 1 : 0, g.secondary_lights, g.shadow_distance, g.ao, g.texture_full ? 0 : 1, g.shadow_strength, g.sun_rays, g.ambient_particles,
+                 g.hud, g.ao_intensity, g.monitor.c_str(), g.enhanced ? 1 : 0, g.lighting);
     std::fclose(f);
 }
 }  // namespace
@@ -159,6 +192,7 @@ void graphics_set(const Graphics& g) {
 
 void graphics_frame() {
     std::lock_guard<std::mutex> lk(g_m);
+    if (g_rewrite) g_dirty = true, g_rewrite = false;
     if (!g_dirty) return;
     g_dirty = false;
     if (g_enabled) prefs_write(g_g);
@@ -178,6 +212,63 @@ int graphics_monitor_index(const Graphics& g) {
     for (size_t i = 0; i < m.size(); ++i)
         if (m[i] == g.monitor) return static_cast<int>(i);
     return -1;
+}
+
+namespace {
+// rac1's PRESETS, by the rows' values (rac1's table: light, strength, distance, dynamic, secondary, AO, AO intensity, rays,
+// particles; its surface, grass and reflections RAC3 has not)
+struct Preset {
+    int lighting, shadow_strength, shadow_distance;
+    bool dynamic_shadows;
+    int secondary_lights, ao, ao_intensity, sun_rays, ambient_particles;
+};
+constexpr Preset kPresetRows[kPresets] = {
+    {0, 70, 1, false, 1, 0, 75, 0, 1},  // Low: the maps at 1024, Shadow Distance Medium, Game's lights, no occlusion or rays, particles Low
+    {1, 70, 2, false, 2, 5, 75, 1, 2},  // Medium: 2048, High, all the lights, GTAO 1/2, rays Low, particles High
+    {2, 70, 3, true, 2, 9, 75, 1, 2},   // High: 4096, Maximum, dynamic shadows, all the lights, MXAO, rays Low, particles High
+};
+}  // namespace
+
+int graphics_preset_of(const Graphics& g) {
+    for (int p = 0; p < kPresets; ++p) {
+        const Preset& r = kPresetRows[p];
+        if (g.lighting == r.lighting && g.shadow_strength == r.shadow_strength && g.shadow_distance == r.shadow_distance &&
+            g.dynamic_shadows == r.dynamic_shadows && g.secondary_lights == r.secondary_lights && g.ao == r.ao && g.ao_intensity == r.ao_intensity &&
+            g.sun_rays == r.sun_rays && g.ambient_particles == r.ambient_particles)
+            return p;
+    }
+    return kPresetCustom;
+}
+
+void graphics_preset_set(Graphics& g, int preset) {
+    if (preset < 0 || preset >= kPresets) return;
+    const Preset& r = kPresetRows[preset];
+    g.lighting = r.lighting;
+    g.shadow_strength = r.shadow_strength;
+    g.shadow_distance = r.shadow_distance;
+    g.dynamic_shadows = r.dynamic_shadows;
+    g.secondary_lights = r.secondary_lights;
+    g.ao = r.ao;
+    g.ao_intensity = r.ao_intensity;
+    g.sun_rays = r.sun_rays;
+    g.ambient_particles = r.ambient_particles;
+}
+
+Enhancements graphics_enhancements(const Graphics& g) {
+    Enhancements e;
+    if (!g.enhanced) return e;  // (Graphics Original: the PS2's picture, every row ignored)
+    const bool sun = g.lighting != 3;
+    e.lighting = sun ? g.lighting + 1 : 1;
+    e.sun = sun;
+    e.shadow_strength = g.shadow_strength;
+    e.shadow_distance = g.shadow_distance;
+    e.dynamic_shadows = sun && g.dynamic_shadows;  // (Lighting Original: no point lights' shadows, no rays - they need the sun, rac1's)
+    e.secondary_lights = g.secondary_lights;
+    e.ao = g.ao;
+    e.ao_intensity = g.ao_intensity;
+    e.sun_rays = sun ? g.sun_rays : 0;
+    e.ambient_particles = g.ambient_particles;
+    return e;
 }
 
 float graphics_view_aspect(int win_w, int win_h) {

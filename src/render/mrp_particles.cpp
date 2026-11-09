@@ -328,7 +328,7 @@ struct State {
 
 int particles_setting() {
     static const int env = env_int("RAC3_PARTICLES", -1);
-    return std::clamp(env >= 0 ? env : enhance::graphics().ambient_particles, 0, 2);
+    return std::clamp(env >= 0 ? env : enhance::graphics_enhancements().ambient_particles, 0, 2);
 }
 
 bool particles_wanted(const RenderView& v) { return particles_setting() > 0 && v.ok && v.light.ok && !lines_for(v.light.level).empty(); }

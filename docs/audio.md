@@ -120,7 +120,10 @@ between the threads keeps a target fill of 50 ms (raised when it runs dry), read
 absorb the drift, ramps out and in over 2.5 ms when it runs dry, and skips the excess when far too much is queued (a
 display faster than 60 Hz runs the game's frames faster than real time; the excess is dropped). `RAC3_NO_AUDIO=1`
 opens no device. A headless run opens none (`RAC3_AUDIO_DEVICE=null`: miniaudio's null device, nothing heard, the
-mirror and the queue running as a player's would).
+mirror and the queue running as a player's would). The player's variables (M18, rac1's; kept in a window without the debug tools):
+`RAC3_AUDIO_PERIOD_MS` (1..200, default 10) and `RAC3_AUDIO_PERIODS` (2..16, default 3), the device's buffer, raised if the
+sound crackles; `RAC3_MOVIE_VOLUME` (the movies' gain, default 1.0); `RAC3_AUDIO_DEVICE=null` (the null device,
+also in a window). Not checked on a sound device here (every run headless).
 
 **The WAV dump**: `RAC3_AUDIO_WAV=<file>` writes each vsync's mix of the game's IOP (the movie's sound included),
 48 kHz stereo s16, in a headless run too. The header is rewritten every 2 s, so a run cut short leaves a valid file.

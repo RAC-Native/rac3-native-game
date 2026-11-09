@@ -230,7 +230,8 @@ void iop_loop() {
     }
 }
 
-// orig: (none) the device: 48 kHz stereo s16, periods of 10 ms x 3
+// orig: (none) the device: 48 kHz stereo s16, periods of 10 ms x 3 (M18, rac1's player variables: RAC3_AUDIO_PERIOD_MS, RAC3_AUDIO_PERIODS -
+// raised when the sound crackles)
 bool device_open(bool null_backend) {
     const ma_backend null[] = {ma_backend_null};
     if (ma_context_init(null_backend ? null : nullptr, null_backend ? 1 : 0, nullptr, &g_context) != MA_SUCCESS) return false;
@@ -239,8 +240,12 @@ bool device_open(bool null_backend) {
     c.playback.channels = 2;
     c.sampleRate = 48000;
     c.dataCallback = pull;
-    c.periodSizeInMilliseconds = 10;
-    c.periods = 3;
+    auto env_n = [](const char* n, int def, int lo, int hi) {
+        const char* e = std::getenv(n);
+        return static_cast<ma_uint32>(e != nullptr && std::atoi(e) > 0 ? std::clamp(std::atoi(e), lo, hi) : def);
+    };
+    c.periodSizeInMilliseconds = env_n("RAC3_AUDIO_PERIOD_MS", 10, 1, 200);
+    c.periods = env_n("RAC3_AUDIO_PERIODS", 3, 2, 16);
     if (ma_device_init(&g_context, &c, &g_device) != MA_SUCCESS) {
         ma_context_uninit(&g_context);
         return false;

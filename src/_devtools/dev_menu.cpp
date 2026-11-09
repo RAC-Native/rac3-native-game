@@ -770,6 +770,17 @@ void graphics_rows() {
     static const char* const kTex[] = {"Full", "Original (PS2)"};
     combo("Texture Detail", tex, kTex, 2);
     g.texture_full = tex == 0;
+    {  // (M18) rac1's switch and preset (the rows under them: the in-game page, or gfx:<key>=<value>)
+        int enh = g.enhanced ? 1 : 0;
+        static const char* const kEnh[] = {"Original (the PS2's picture)", "Enhanced"};
+        combo("Graphics", enh, kEnh, 2);
+        g.enhanced = enh != 0;
+        int p = enhance::graphics_preset_of(g);
+        if (ImGui::Combo("Preset", &p, enhance::kPresetNames, 4) && p < enhance::kPresets) enhance::graphics_preset_set(g, p);
+        static const char* const kLq[] = {"Low", "Medium", "High", "Original (no sun)"};
+        combo("Lighting", g.lighting, kLq, 4);
+        combo("Ambient Occlusion", g.ao, enhance::kAoNames, enhance::kAoModes);
+    }
     enhance::graphics_set(g);
     ImGui::TextDisabled("Kept in %s (not in a headless run). Every default is the original's picture.", enhance::graphics_prefs_path().c_str());
 }

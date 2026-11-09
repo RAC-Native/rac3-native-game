@@ -34,17 +34,22 @@ struct Graphics {
     int fov = 100;           // percent of the original's (75..150)
     int lod = 0;             // 0 Original, 25 Low, 50 Medium, 75 High, 100 Maximum
     bool texture_full = false;  // Texture Detail: Full (the GPU's mip choice) or Original (PS2: the GS's), the default
-    // (M12) rac1's modern lighting (src/render/mrp_lighting.h, docs/lighting.md): all of it off with Lighting Original (the default)
-    int lighting = 0;           // 0 Original, 1 Low, 2 Medium, 3 High: the sun's cascaded shadows at 1024 / 2048 / 4096
+    // (M18) Graphics: Original (the PS2's picture: every row below ignored, kept) or Enhanced (rac1's switch, key `graphics`). The rows
+    // below are the preset High's by default (rac1's: what Enhanced first shows); none of them acts while Graphics is Original
+    bool enhanced = false;
+    // (M12) rac1's modern lighting (src/render/mrp_lighting.h, docs/lighting.md)
+    int lighting = 2;           // Lighting (rac1's lighting_quality): 0 Low, 1 Medium, 2 High (the sun's cascaded shadows at 1024 / 2048 /
+                                // 4096), 3 Original (M18: the game's own light, the sun off everywhere, the other rows on top)
     int shadow_strength = 70;   // percent of the key light a shadow hides (50..100, steps of 10)
     int shadow_distance = 3;    // how far the mobys cast into the sun's shadows: 0 Low (40), 1 Medium (80), 2 High (140), 3 Maximum
-    bool dynamic_shadows = false;  // the point lights' cube shadows
-    int secondary_lights = 0;   // 0 Off, 1 Game's (the game's dynamic point lights per pixel), 2 All (also the level's own point lights)
-    int ao = 0;                 // Ambient Occlusion: 0 Off, 1 SSAO, 2 SSAO 1/2
+    bool dynamic_shadows = true;  // the point lights' cube shadows
+    int secondary_lights = 2;   // 0 Off, 1 Game's (the game's dynamic point lights per pixel), 2 All (also the level's own point lights)
+    int ao = 9;                 // Ambient Occlusion, rac1's values (kAoNames): 0 Off, 1 SSAO, 2 SSAO+, 3 HBAO, 4 GTAO, 5 GTAO 1/2,
+                                // 6 SSAO 1/2, 7 SSAO+ 1/2, 8 HBAO 1/2, 9 MXAO, 10 MXAO 1/2 (M18: the modes after SSAO and SSAO 1/2)
     int ao_intensity = 75;      // (M17) AO Intensity: percent, 25..125 (75: the occlusion's weight in the picture before the row)
-    int sun_rays = 0;           // 0 Off, 1 Low, 2 Medium, 3 High
+    int sun_rays = 1;           // 0 Off, 1 Low, 2 Medium, 3 High
     // (M14) rac1's ambient particles (src/render/mrp_particles.h, docs/particles.md)
-    int ambient_particles = 0;  // 0 Off, 1 Low, 2 High
+    int ambient_particles = 2;  // 0 Off, 1 Low, 2 High
     bool operator==(const Graphics&) const = default;
 };
 
@@ -55,6 +60,26 @@ inline constexpr int kLods[] = {0, 25, 50, 75, 100};
 inline constexpr int kCaps[] = {30, 60, 120, 144, 240, 0};
 inline constexpr int kShadowStrengths[] = {50, 60, 70, 80, 90, 100};
 inline constexpr int kAoIntensities[] = {25, 50, 75, 100, 125};  // (rac1's AO_STRS)
+inline constexpr int kAoModes = 11;  // (Ambient Occlusion's values, rac1's)
+inline constexpr const char* kAoNames[kAoModes] = {"Off", "SSAO", "SSAO+", "HBAO", "GTAO", "GTAO 1/2", "SSAO 1/2", "SSAO+ 1/2", "HBAO 1/2", "MXAO", "MXAO 1/2"};
+
+// (M18) The presets (rac1's: Low, Medium, High; Custom when the rows under the switch match none): they set every row under the switch
+// (rac1's PRESET_ROWS that RAC3 has: Lighting, Shadow Strength, Shadow Distance, Dynamic Shadows, Secondary Lights, Ambient
+// Occlusion, AO Intensity, Sun Rays, Ambient Particles), rac1's values. Not kept: the preset is what the rows match
+inline constexpr int kPresets = 3;
+inline constexpr int kPresetCustom = 3;
+inline constexpr const char* kPresetNames[] = {"Low", "Medium", "High", "Custom"};
+
+// The enhancements as they act now (M18): all off with Graphics Original, else the rows (Lighting Original: the modern lighting on with
+// the sun off everywhere, so no sun's shadows, no point lights' shadows, no sun rays; rac1's "Lighting Original"). What the
+// renderer reads (src/render/mrp_lighting.cpp, mrp_particles.cpp): the one gate, rac1's graphics_enhanced()
+struct Enhancements {
+    int lighting = 0;  // 0 the modern lighting off, 1 Low, 2 Medium, 3 High (the sun's maps)
+    bool sun = false;  // the sun (off: Lighting Original)
+    int shadow_strength = 70, shadow_distance = 3;
+    bool dynamic_shadows = false;
+    int secondary_lights = 0, ao = 0, ao_intensity = 75, sun_rays = 0, ambient_particles = 0;
+};
 struct Size {
     int w, h;
 };
@@ -62,6 +87,12 @@ inline constexpr Size kSizes[] = {{640, 480},   {854, 480},   {800, 600},   {102
                                   {1366, 768},  {1600, 900},  {1600, 1200}, {1920, 1080}, {2560, 1080}, {2560, 1440}, {3440, 1440}, {3840, 2160}};
 // the HUD's widths (Hud): 4:3 (0: the original), 16:9, 21:9 (64:27, an ultrawide 2560 x 1080's), 32:9, the view's whole width
 inline constexpr float kHudAspects[] = {0.0f, 16.0f / 9.0f, 64.0f / 27.0f, 32.0f / 9.0f, 1.0e6f};
+
+Enhancements graphics_enhancements(const Graphics& g);
+inline Enhancements graphics_enhancements();
+// (M18) The preset the rows under the switch match (0 Low, 1 Medium, 2 High, kPresetCustom none), and a preset's values set
+int graphics_preset_of(const Graphics& g);
+void graphics_preset_set(Graphics& g, int preset);
 
 // The preferences read (once, at the start; nothing read or written while the enhancements are off - a headless run, which keeps
 // every setting at its default), then RAC3_GRAPHICS (testing: "key value,key value": the preferences file's keys) applied
@@ -83,6 +114,8 @@ std::vector<std::string> graphics_monitors();
 int graphics_monitor_index(const Graphics& g);
 // The view's shape for a window w x h: 4:3, 16:9, or the window's own (Fill Screen, 4:3 .. 32:9)
 float graphics_view_aspect(int win_w, int win_h);
+
+inline Enhancements graphics_enhancements() { return graphics_enhancements(graphics()); }
 
 }  // namespace rac3::enhance
 

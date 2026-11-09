@@ -39,6 +39,7 @@ struct LightingSettings {
     int lighting = 0, strength = 70, distance = 3, ao = 0, rays = 0, secondary = 0;
     int ao_intensity = 75;  // (M17) percent: the occlusion's weight in the picture (rac1's AO Intensity)
     bool dyn_shadows = false;
+    bool sun = true;  // (M18) false: Lighting Original (the game's light, the sun off everywhere as in an interior)
 };
 LightingSettings lighting_settings();
 

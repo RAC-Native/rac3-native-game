@@ -27,7 +27,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 
 | | Have (before M17) | Ported in M17 | Missing, cheap (G) | Missing, medium / large | Not applicable to RAC3 |
 |---|---|---|---|---|---|
-| Display / Graphics | 18 of rac1's rows (all of Display but Renderer and Monitor; the lighting, AO, sun rays, particles) | Monitor, AO Intensity | the Graphics switch + presets | Renderer (Vulkan), AO modes, Surface Detail / water / grass | Overscan (removed in rac1) |
+| Display / Graphics | 18 of rac1's rows (all of Display but Renderer and Monitor; the lighting, AO, sun rays, particles) | Monitor, AO Intensity; **M18**: the Graphics switch + presets, Lighting Original, the other AO modes | - | Renderer (Vulkan), Surface Detail / water / grass | Overscan (removed in rac1) |
 | Controls | the bindings page, Invert Look | - | - | mouse (look, modes, sensitivities), Next / Previous Weapon, vibration on the host, the DualSense | - |
 | Advanced (global) | - | Pause on Focus Loss, Intro Movies (ours) | - | Fades, Corrected Texts (PAL data disc), cut content | 1.02 Fixes / Gameplay (RAC1's later build) |
 | Advanced (gameplay) | the game's own Quick Select pause, strafe, vibration switch, cutscene skip, buy-all-ammo vendor | - | - | Modern aiming | Movement RAC 3 (it is RAC3's), Buy All Ammo (RAC3's vendor has it) |
@@ -44,13 +44,13 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | Display Mode (`display`) | yes (M7) | - | G | - |
 | Monitor (`monitor`, by name) | **M17** | GLFW's monitors by name, fullscreen on it / a window centred on it (rac1's `host_fullscreen_monitor`), its refresh for the pacing; not checkable headless | G | done |
 | Window Size, V-Sync, Frame Rate Cap, Render Resolution, Aspect Ratio, Fit to Screen, HUD, Field of View, Level of Detail, Texture Detail | yes (M7, M8) | RAC3's widened view is a double run of the draw frame (settings.md) | G | - |
-| Graphics: Original / Enhanced, Preset (Low / Medium / High) | no (each row on its own, all Off by default) | one switch over the M12-M14 rows, the presets' table; keys `graphics`, `lighting_quality` and the old `lighting` (rac1's settings.md "Before the switch") | G | cheap-medium (1 d) |
+| Graphics: Original / Enhanced, Preset (Low / Medium / High) | **M18** | one switch over the M12-M14 rows, the presets' table (rac1's, the rows RAC3 has); keys `graphics`, `lighting_quality` and the old `lighting` (rac1's settings.md "Before the switch"); the rows hidden as empty rows (the game's list keeps its length) | G | done |
 | Lighting, Shadow Strength, Shadow Distance, Dynamic Shadows, Secondary Lights, Sun Rays | yes (M12, M13) | RAC3's interiors table, zone lights | G | - |
 | AO Intensity (`ao_intensity`) | **M17** | the occlusion's weight in rac3's composite (rac1 scales its modes' strength) | G | done |
-| Ambient Occlusion: SSAO+, HBAO, GTAO, MXAO (and 1/2) | partly: Off, SSAO, SSAO 1/2 | rac1's other AO passes (renderer code, no game logic) | G | medium (2 d) |
+| Ambient Occlusion: SSAO+, HBAO, GTAO, MXAO (and 1/2) | **M18** (SSAO, SSAO 1/2 since M12) | rac1's other AO passes in the view's space of rac3's post pass (lighting.md "The other occlusion modes"); rac1's values for the key (RAC3's old 2 read as 6) | G | done |
 | Surface Detail, Water Reflections, Grass | no (studied: [materials.md](materials.md)) | RAC3's levels' texture tags (light files), water planes | G | large |
 | Ambient Particles | yes (M14) | - | G | - |
-| Lighting: Original (the game's light with the effects) | no | follows the switch above | G | cheap, with the switch |
+| Lighting: Original (the game's light with the effects) | **M18** | the sun off everywhere as M13's interiors | G | done |
 
 ## Controls (rac1: Options > Controls, input.md)
 
@@ -68,7 +68,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | Quick Select: Pause | gameplay, per save | the game's own (Controls / Camera: Quick Select pause) | nothing | - | - |
 | Aiming: Modern / Modern, No Zoom | gameplay, per save | no | RAC3's lock-strafe exists; the modern aim (L2 aims, R2 fires, the right stick turns the aim, shoulder view) hooks each weapon's firing code | P | large (weeks) |
 | Movement: Strafing / RAC 3 | gameplay, per save | is the game itself | - | n/a | - |
-| Fades: Fast / Original | a removed compromise, per save | **no** | RAC3's blocking vsync waits (23 functions of level 1 call sceGsSyncV 0x12c908: the load fades among them) found and sorted; Fast runs a fade's vsyncs inside one host frame (rac1's `ee_thread_vsync(kind, false)`): the game's state the same per game frame, fewer host frames, so the proof is per vsync. RAC3's default must stay Original (rac1's is Fast) | G | medium (2-3 d) |
+| Fades: Fast / Original | a removed compromise, per save | **no** (M18: studied, not built) | RAC3's screen fade is 0x402a10 (rac1's 0x1f9838: a DMA wait, a vsync, the counter, then n frames of a black sprite at alpha (s << 7) / (s + 1) each with a vsync, then a last vsync), in every level unit (level 10 has a second copy) and in the front end's code; called with n = 2 (mode 6's end), 4, 6 (`level_exit`): 4 to 8 vsyncs, a tenth of a second. Its vsyncs are sceGsSyncV 0x12c908 (`lib_gs_sync_v_hyp`, host code, 34 calls in each level unit), which cannot tell the fade's calls from the other blocking loops' (the generated code passes no return address; the fade sets no flag of its own in memory). Fast needs the fade as a hook point (tools/codegen/gen/hooks.txt, +main), run with its vsyncs not shown (`ee_thread_vsync(kind, false)`): a regeneration and all 34 level units rebuilt at -j1, as Voice's hook; the two belong in one regeneration. RAC3's default stays Original | G | small after the regeneration (0.5 d) |
 | Buy All Ammo | gameplay, per save | the game's own (rac1 copied it from RAC3) | - | n/a | - |
 | Vibration, Adaptive Triggers | machine | see Controls | | G | |
 | Skip Cutscenes: Always | gameplay, per save | the game's own START skips its scenes and movies (the reference run skips the new game's) | check every scene kind (planet arrivals, help desks) for a condition; likely nothing to do | P | small check (0.5 d) |
@@ -95,7 +95,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | The mirror (sound through loads) | yes | - | G | - |
 | 5.1 / 7.1 (`audio_channels`) | no | RAC3's sound slots' pan (its own `sound_pan` counterpart), the dialogue's group (2), the duckers; the miniaudio device in 6 / 8 channels | G | medium-large (3-4 d) |
 | Mix: High Precision (`audio_mix`) | no | the synth's float path (rac1's `Synth::Tick`), RAC3's group volumes and duckers | G | medium (2 d) |
-| `RAC1_MOVIE_VOLUME`, `_AUDIO_DEVICE`, `_AUDIO_PERIOD_MS`, `_AUDIO_PERIODS` | `RAC3_AUDIO_DEVICE` only | the player's variables | G | cheap |
+| `RAC1_MOVIE_VOLUME`, `_AUDIO_DEVICE`, `_AUDIO_PERIOD_MS`, `_AUDIO_PERIODS` | **M18**: `RAC3_MOVIE_VOLUME` (there, testing only before), `RAC3_AUDIO_DEVICE`, `RAC3_AUDIO_PERIOD_MS`, `RAC3_AUDIO_PERIODS` (new) kept in a player's window (main.cpp `PLAYER_ENV`) | the player's variables | G | done |
 
 ## Front end, saves, distribution
 
@@ -114,8 +114,9 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 
 1. **Done in M17** (cheap, global, provable): Pause on Focus Loss, Intro Movies, the Text row's five languages with console.txt, the
    Advanced page in the pause menu and the main menu, Monitor, AO Intensity.
-2. **Graphics: Original / Enhanced + presets** over the existing rows (1 d), then the other AO modes (2 d).
-3. **Fades: Fast** as an option, default Original (2-3 d: the blocking vsync waits sorted first).
+2. **Done in M18**: Graphics: Original / Enhanced + presets, Lighting Original, the other AO modes, the sound's player variables.
+3. **Fades: Fast** as an option, default Original: needs a hook point at the screen fade (M18's finding below), so a regeneration and
+   every level unit rebuilt: do it with Voice's hook in one regeneration.
 4. **Voice** apart from Text (one regeneration with the hook on 0x3a1630 and its copies; the movies' track), then **Corrected Texts**
    from the PAL data disc (the merge decision 14 designed); our pages' texts translated (rac1's four languages).
 5. **Sound**: High Precision mix, then 5.1 / 7.1.
