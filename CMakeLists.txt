@@ -148,6 +148,8 @@ set(RAC3_HOST_SOURCES
     src/host/frame_pipe.cpp
     src/host/host_input.cpp
     src/host/host_pad.cpp
+    src/host/rumble.cpp  # (M21: the gamepad's rumble, rac1's; docs/input.md)
+    src/host/dualsense.cpp
     src/host/ee_run_state.cpp  # (what a stretch of code changes beside EE memory, saved and put back: port_check, the widened view)
     src/host/port_check.cpp  # (testing: the hand ports checked in place against the originals, RAC3_PORT_CHECK)
     # src/mrp/ : the Modern Rendering Pipeline's host code (docs/mrp.md; decision 10: the world's and the mobys' skinning's
@@ -192,6 +194,7 @@ set(RAC3_HOST_SOURCES
     src/enhance/voice.cpp  # (M19: Voice apart from the text: the asset lookup's hook, the movies' track; docs/settings.md)
     src/enhance/fades.cpp  # (M19: Fades Original / Fast: the screen fade's hook; docs/settings.md)
     src/enhance/page_text.cpp  # (M20: our pages' texts in the five languages; docs/settings.md)
+    src/enhance/controls.cpp  # (M21: the PC's next / previous weapon; docs/input.md)
     src/host/audio_out.cpp
 )
 if(WIN32)
