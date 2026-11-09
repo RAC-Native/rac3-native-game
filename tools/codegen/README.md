@@ -117,7 +117,8 @@ runs `orig` as it is (an observer: `src/mrp/frame_hooks.h` notes each pass's ran
 (the MRP's skinning at 0x3f6ff0; a hand port), or around it. Level 1's are the skinning, the draw frame 0x4010d0, its
 passes (sky, tfrag, tie, shrub, the moby pass and its mode-2 form, the draw loop, the moby and drop shadows), its effects
 (particles, decals, lens flare, screen effects, set 8's setup, the five draw lists), the GUI's draw and the camera update
-(`docs/renderer-port.md`, M0).
+(`docs/renderer-port.md`, M0); the player's options' (the Options pages, M7 / M10; the asset lookup and the screen fade, M19's Voice
+and Fades: `docs/settings.md`).
 
 - A hook point must be a helper of its unit (the uniform ABI): an entry is called through its declaration, where no hook
   can go, and the generator refuses a hook point that is one.

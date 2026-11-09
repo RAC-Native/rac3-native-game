@@ -13,6 +13,10 @@ namespace rac3 {
 // level's). nullptr (the default): none, the original's
 using MovieSkipFn = bool (*)(uint32_t lsn, uint32_t mode, bool front);
 void movie_set_skip(MovieSkipFn fn);
+// (M19, Voice: src/enhance/voice.h) the sound track the player opens, from the one the game asks for (its third argument, the
+// language). nullptr (the default): the game's
+using MovieTrackFn = uint32_t (*)(uint32_t track);
+void movie_set_track(MovieTrackFn fn);
 
 }  // namespace rac3
 

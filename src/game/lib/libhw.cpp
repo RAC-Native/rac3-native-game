@@ -1,4 +1,5 @@
 #include <game/lib/libhw.h>
+#include <game/lib/gs_vsync.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -54,11 +55,17 @@ int32_t lib_delay_thread_hyp(uint32_t) {
 // (the time points, libhw.h)
 void lib_time_passes_hyp() { time_passes(); }
 
+namespace {
+int g_vsync_hidden = 0;  // (M19, Fades: Fast: lib_gs_vsync_hidden, gs_vsync.h)
+}  // namespace
+
+void lib_gs_vsync_hidden(bool hidden) { g_vsync_hidden += hidden ? 1 : -1; }
+
 // orig: 0x0012c908
 int32_t lib_gs_sync_v_hyp(int32_t) {
     time_passes();
     iop_vsync();
-    ee_thread_vsync(EeVsyncFrame::Kicked);
+    ee_thread_vsync(EeVsyncFrame::Kicked, g_vsync_hidden <= 0);
     const uint32_t field = hw_vsync_field_flip();
     kernel_raise_intc(2);  // VBLANK start
     kernel_raise_intc(3);  // VBLANK end
