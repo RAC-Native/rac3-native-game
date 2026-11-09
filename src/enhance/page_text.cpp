@@ -96,6 +96,14 @@ constexpr Text kTexts[] = {
     {{"Left Click", "Clic gauche", "Linksklick", "Clic izquierdo", "Clic sinistro"}},
     {{"Right Click", "Clic droit", "Rechtsklick", "Clic derecho", "Clic destro"}},
     {{"Middle Click", "Clic milieu", "Mittelklick", "Clic central", "Clic centrale"}},
+    // (M21) the weapon actions, the mouse, the vibration
+    {{"Next Weapon", "Arme suivante", "Nächste Waffe", "Arma siguiente", "Arma successiva"}},  // (rac1)
+    {{"Previous Weapon", "Arme précédente", "Vorherige Waffe", "Arma anterior", "Arma precedente"}},  // (rac1)
+    {{"Wheel Up", "Molette haut", "Mausrad hoch", "Rueda arriba", "Rotella su"}},
+    {{"Wheel Down", "Molette bas", "Mausrad runter", "Rueda abajo", "Rotella giù"}},
+    {{"Mouse Look", "Vue à la souris", "Maussteuerung", "Vista con ratón", "Visuale col mouse"}},
+    {{"Mouse Sensitivity", "Sensibilité souris", "Mausempfindlichkeit", "Sensibilidad del ratón", "Sensibilità mouse"}},  // (rac1)
+    {{"Vibration Strength", "Force des vibrations", "Vibrationsstärke", "Intensidad de vibración", "Intensità vibrazione"}},
 
     // Advanced
     {{"Subtitles", "Sous-titres", "Untertitel", "Subtítulos", "Sottotitoli"}},  // (game: 0x148)

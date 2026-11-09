@@ -1,6 +1,8 @@
-// The host's controller: the window's keyboard and the first mapped gamepad (GLFW) through the bindings of
+// The host's controller: the window's keyboard, mouse and the first mapped gamepad (GLFW) through the bindings of
 // host_input.h (~/.config/rac3-native/controls.txt) made into port 0's DualShock 2, the pad libpad's stand-in gives the
-// game (src/game/lib/libpad.h). Host code, carried over from rac1-native-game's orig_main.cpp.
+// game (src/game/lib/libpad.h); (M21) the mouse captured for its stick bindings, the wheel's notches, the PC's weapon actions
+// (src/enhance/controls.h), the game's motors given to the gamepad's rumble (rumble.h). Host code, carried over from
+// rac1-native-game's orig_main.cpp. docs/input.md.
 #ifndef RAC3_HOST_HOST_PAD_H
 #define RAC3_HOST_HOST_PAD_H
 
@@ -12,8 +14,11 @@ struct GLFWwindow;
 
 namespace rac3::host {
 
-// The controller database and the bindings (a headless run uses neither: its pad is idle, or RAC3_PAD_SCRIPT's)
+// The controller database and the bindings (a headless run uses neither: its pad is idle, or RAC3_PAD_SCRIPT's; testing:
+// RAC3_HOST_INPUT scripts the devices through the bindings, host_pad.cpp)
 void host_pad_init(GLFWwindow* win, bool headless);
+// The gamepad's motors stilled and its device let go (the game's end)
+void host_pad_shutdown();
 // Once a host frame, before the game's frame: the devices read into the game's pad. `idle`: the game gets an idle pad
 // (the debug menu has the input)
 void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle);

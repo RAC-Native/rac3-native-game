@@ -1,12 +1,18 @@
 #include <host/host_pad.h>
 
+#include <enhance/controls.h>
 #include <game/lib/libpad.h>
+#include <game/lib/libpad_host.h>
 #include <host/host_input.h>
+#include <host/rumble.h>
+#include <runtime/kernel/ee_memory.h>
 
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -15,6 +21,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace rac3::host {
 
@@ -24,6 +31,7 @@ namespace hi = host_input;
 
 hi::Bindings g_bindings = hi::default_bindings();
 bool g_ready = false;
+bool g_headless = false;
 // the Controls page's (controls_page): guarded by g_m, the game's thread reading and stepping, the host's feeding the rebinding
 std::mutex g_m;
 hi::Remapper g_remap;
@@ -92,17 +100,79 @@ void joystick_check(int j) {
     std::fflush(stdout);
 }
 
-// What the window's keyboard and first mapped gamepad hold now (host_input.h's HostState; the mouse is not read yet)
-hi::HostState host_state(GLFWwindow* win) {
+// The mouse (M21, rac1's orig_main.cpp host_input_poll): with mouse_look on and a mouse movement bound, a left click in the window
+// captures the cursor (raw motion where the system has it: no pointer acceleration); that click is not the game's. Losing the
+// focus, the debug menu taking the input, or mouse_look turned off lets it go. Its movement is gathered for the next game frame;
+// the wheel's notches are presses (host_input.h WheelPulse).
+bool g_cursor_captured = false;
+bool g_capture_click_held = false;
+bool g_cursor_free = false;
+double g_cursor_x = 0.0, g_cursor_y = 0.0;
+float g_mouse_dx = 0.0f, g_mouse_dy = 0.0f;
+hi::WheelPulse g_wheel;
+GLFWscrollfun g_prev_scroll = nullptr;  // (the callback before ours, chained)
+std::string g_pad_guid;                 // the gamepad read (its rumble: rumble.h), "" none
+
+void scroll_callback(GLFWwindow* win, double x, double y) {
+    if (!g_cursor_free) g_wheel.scroll(y);
+    if (g_prev_scroll != nullptr) g_prev_scroll(win, x, y);
+}
+
+void cursor_capture(GLFWwindow* win, bool on) {
+    if (on == g_cursor_captured) return;
+    glfwSetInputMode(win, GLFW_CURSOR, on ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+    glfwGetCursorPos(win, &g_cursor_x, &g_cursor_y);
+    g_cursor_captured = on;
+    g_mouse_dx = g_mouse_dy = 0.0f;
+}
+
+void mouse_poll(GLFWwindow* win, bool cursor_free) {
+    g_cursor_free = cursor_free;
+    bool mouse_bound = false;
+    for (const auto& v : g_bindings.map)
+        for (const auto& in : v) mouse_bound |= in.kind == hi::InputKind::kMouseAxis;
+    const bool focused = glfwGetWindowAttrib(win, GLFW_FOCUSED) != 0;
+    if (g_cursor_captured && (!focused || cursor_free || !g_bindings.mouse_look)) cursor_capture(win, false);
+    if (!g_cursor_captured && focused && !cursor_free && g_bindings.mouse_look && mouse_bound &&
+        glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
+        cursor_capture(win, true);
+        g_capture_click_held = true;
+    }
+    if (g_capture_click_held && glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) g_capture_click_held = false;
+    if (g_cursor_captured) {
+        double x = 0.0, y = 0.0;
+        glfwGetCursorPos(win, &x, &y);
+        g_mouse_dx += static_cast<float>(x - g_cursor_x);
+        g_mouse_dy += static_cast<float>(y - g_cursor_y);
+        g_cursor_x = x;
+        g_cursor_y = y;
+    }
+}
+
+// What the window's keyboard, mouse and first mapped gamepad hold now (host_input.h's HostState). `raw`: the mouse's buttons as
+// they are (a rebinding takes any click)
+hi::HostState host_state(GLFWwindow* win, bool raw) {
     hi::HostState st;
-    if (glfwGetWindowAttrib(win, GLFW_FOCUSED) != 0)
+    const bool focused = glfwGetWindowAttrib(win, GLFW_FOCUSED) != 0;
+    if (focused)
         for (int k = GLFW_KEY_SPACE; k <= GLFW_KEY_LAST; ++k) st.keys[k] = glfwGetKey(win, k) == GLFW_PRESS;
+    if (focused && !g_cursor_free) {  // (the debug menu's clicks are not the game's)
+        for (int m = 0; m < static_cast<int>(st.mouse_buttons.size()); ++m) st.mouse_buttons[m] = glfwGetMouseButton(win, m) == GLFW_PRESS;
+        // (the click that captured the cursor is not the game's; nor a left click while the cursor is not captured)
+        if (!raw && (g_capture_click_held || (g_bindings.mouse_look && !g_cursor_captured))) st.mouse_buttons[GLFW_MOUSE_BUTTON_LEFT] = false;
+    }
+    st.mouse_dx = g_mouse_dx;
+    st.mouse_dy = g_mouse_dy;
+    g_mouse_dx = g_mouse_dy = 0.0f;
+    g_wheel.frame(st);  // (a notch's press, or its release)
     GLFWgamepadstate s;
+    g_pad_guid.clear();
     for (int j = GLFW_JOYSTICK_1; j <= GLFW_JOYSTICK_LAST; ++j) {
         joystick_check(j);  // (a pad connected while the game runs)
         if (!glfwJoystickIsGamepad(j) || !glfwGetGamepadState(j, &s)) continue;
         st.pad_present = true;
         if (const char* n = glfwGetGamepadName(j)) g_style = hi::pad_style(n);
+        if (const char* g = glfwGetJoystickGUID(j)) g_pad_guid = g;
         for (int b = 0; b < static_cast<int>(st.pad_buttons.size()); ++b) st.pad_buttons[b] = s.buttons[b] == GLFW_PRESS;
         for (int a = 0; a < static_cast<int>(st.pad_axes.size()); ++a) st.pad_axes[a] = s.axes[a];
         break;
@@ -110,21 +180,181 @@ hi::HostState host_state(GLFWwindow* win) {
     return st;
 }
 
+// (testing) RAC3_HOST_INPUT: the host's devices scripted in a headless run, through the same bindings, mouse and wheel handling as a
+// window's: "<from>[-<to>]:<input>[+<input>..],..", each input held from host frame `from` to `to` (`to` = `from` when left out):
+// key:<name>, mouse:left / right / ..., pad:<SDL name> / pad:+<axis> (a gamepad present), as controls.txt names them;
+// mouse:wheelup / wheeldown a notch at `from`; move:<dx>/<dy> the mouse moved that many pixels each frame (the cursor taken as
+// captured: counted only with mouse_look on, as a window's click would capture it). The bindings of a headless run: the defaults,
+// then RAC3_CONTROLS_TEXT (controls.txt's lines, ';' between them; the vibration's strength too). RAC3_HOST_INPUT_LOG=1 prints
+// the pad made and the game's pad record (*(0x1d52fc): +0x1a0 the buttons held, +0x100..+0x10c the sticks: right x, y, left x, y)
+// when they change.
+struct SimStep {
+    uint64_t from = 0, to = 0;
+    std::vector<hi::HostInput> held;
+    float dx = 0.0f, dy = 0.0f;
+};
+std::vector<SimStep> g_sim;
+bool g_sim_on = false;
+bool g_input_log = false;
+
+void sim_read() {
+    if (const char* t = std::getenv("RAC3_CONTROLS_TEXT")) {
+        std::string text(t);
+        std::replace(text.begin(), text.end(), ';', '\n');
+        std::vector<std::string> warnings;
+        g_bindings = hi::bindings_from_text(text, &warnings);
+        for (const std::string& w : warnings) std::fprintf(stderr, "[hostin] RAC3_CONTROLS_TEXT: %s\n", w.c_str());
+    }
+    const char* e = std::getenv("RAC3_HOST_INPUT");
+    if (e == nullptr) return;
+    g_sim_on = true;
+    const std::string all(e);
+    size_t i = 0;
+    while (i < all.size()) {
+        size_t j = all.find(',', i);
+        if (j == std::string::npos) j = all.size();
+        const std::string item = all.substr(i, j - i);
+        i = j + 1;
+        const size_t colon = item.find(':');
+        if (colon == std::string::npos) continue;
+        SimStep st;
+        char* q = nullptr;
+        st.from = std::strtoull(item.c_str(), &q, 10);
+        st.to = *q == '-' ? std::strtoull(q + 1, nullptr, 10) : st.from;
+        const std::string ins = item.substr(colon + 1);
+        size_t k = 0;
+        while (k < ins.size()) {
+            size_t p = ins.find('+', k);
+            if (p != std::string::npos && p > k && ins[p - 1] == ':') p = ins.find('+', p + 1);  // ("pad:+leftx": its sign)
+            if (p == std::string::npos) p = ins.size();
+            const std::string tok = ins.substr(k, p - k);
+            k = p + 1;
+            hi::HostInput in;
+            if (tok.rfind("move:", 0) == 0) std::sscanf(tok.c_str() + 5, "%f/%f", &st.dx, &st.dy);
+            else if (hi::input_from_string(tok, in)) st.held.push_back(in);
+            else std::fprintf(stderr, "[hostin] RAC3_HOST_INPUT: no input '%s'\n", tok.c_str());
+        }
+        g_sim.push_back(st);
+    }
+    std::printf("[hostin] scripted host input: %zu steps, mouse_look %d, sensitivity %g, vibration %g\n", g_sim.size(),
+                g_bindings.mouse_look ? 1 : 0, g_bindings.mouse_sensitivity, g_bindings.vibration);
+}
+
+hi::HostState sim_state(uint64_t frame) {
+    hi::HostState st;
+    for (const SimStep& s : g_sim) {
+        if (frame == s.from)
+            for (const hi::HostInput& in : s.held)
+                if (in.kind == hi::InputKind::kMouseWheel) g_wheel.scroll(in.sign);
+        if (frame < s.from || frame > s.to) continue;
+        for (const hi::HostInput& in : s.held) {
+            if (in.kind == hi::InputKind::kKey && in.code >= 0 && in.code < static_cast<int>(st.keys.size())) st.keys[in.code] = true;
+            if (in.kind == hi::InputKind::kMouseButton && in.code >= 0 && in.code < 8) st.mouse_buttons[in.code] = true;
+            if (in.kind == hi::InputKind::kPadButton && in.code >= 0 && in.code < 15) {
+                st.pad_present = true;
+                st.pad_buttons[in.code] = true;
+            }
+            if (in.kind == hi::InputKind::kPadAxis && in.code >= 0 && in.code < 6) {
+                st.pad_present = true;
+                st.pad_axes[in.code] = static_cast<float>(in.sign);
+            }
+        }
+        if (g_bindings.mouse_look) {  // (the movement of a captured cursor)
+            st.mouse_dx += s.dx;
+            st.mouse_dy += s.dy;
+        }
+    }
+    g_wheel.frame(st);
+    return st;
+}
+
+// (testing) RAC3_HOST_INPUT_LOG: the pad made, and the game's pad record as its last frame built it, when they change
+void input_log(uint64_t frame, const PadState& s, bool next, bool prev) {
+    static PadState last;
+    static bool nl = false, pl = false, first = true;
+    if (first || s.buttons != last.buttons || s.lx != last.lx || s.ly != last.ly || s.rx != last.rx || s.ry != last.ry || next != nl || prev != pl)
+        std::printf("[hostin] frame %llu: pad buttons %04x right %02x %02x left %02x %02x next %d prev %d\n",
+                    static_cast<unsigned long long>(frame), s.buttons, s.rx, s.ry, s.lx, s.ly, next ? 1 : 0, prev ? 1 : 0);
+    first = false;
+    last = s;
+    nl = next;
+    pl = prev;
+    const uint32_t rec = ee_read<uint32_t>(0x001d52fc);  // the game's first pad record
+    if (rec == 0) return;
+    static uint32_t held = 0;
+    static float sticks[4] = {};
+    float now[4];
+    for (int i = 0; i < 4; ++i) now[i] = ee_read<float>(rec + 0x100 + 4 * static_cast<uint32_t>(i));
+    const uint32_t h = ee_read<uint32_t>(rec + 0x1a0);
+    if (h != held || std::memcmp(now, sticks, sizeof now) != 0)
+        std::printf("[hostin] frame %llu: game pad held %04x right %.3f %.3f left %.3f %.3f\n", static_cast<unsigned long long>(frame), h,
+                    now[0], now[1], now[2], now[3]);
+    held = h;
+    std::memcpy(sticks, now, sizeof now);
+}
+
+// The game's motors to the pad's (M21): RAC3's own vibration (its DualShock 2's small motor on / off and the big one's level, as the
+// game sets them each frame with scePadSetActDirect: the game's own Vibration switch decides), scaled by the Controls page's
+// Vibration (controls.txt `vibration_strength`): the big motor to the pad's low-frequency one, the small to its high-frequency one
+// (a DualSense: the left and the right actuator). Stilled when the game has not set them for 150 ms (a load, the debug menu's
+// pause, Pause on Focus Loss), as rac1's.
+void vibration_frame(uint64_t frame) {
+    using Clock = std::chrono::steady_clock;
+    static uint64_t sets = 0;
+    static Clock::time_point when{};
+    static rumble::Output last;
+    const uint64_t n = pad_host_motor_sets();
+    const Clock::time_point now = Clock::now();
+    if (n != sets) {
+        sets = n;
+        when = now;
+    }
+    rumble::Output out;
+    if (n != 0 && (g_headless || now - when < std::chrono::milliseconds(150))) {  // (a headless run: not by the clock)
+        const PadMotors m = pad_host_motors();
+        out.low = g_bindings.vibration * static_cast<float>(m.big) / 255.0f;
+        out.high = g_bindings.vibration * (m.small ? 1.0f : 0.0f);
+        out.left = out.low;
+        out.right = out.high;
+    }
+    static const bool vlog = std::getenv("RAC3_VIBRATION_LOG") != nullptr;  // (testing: the pad's rumble when it changes)
+    if (vlog && (out.low != last.low || out.high != last.high))
+        std::printf("[vibe] host frame %llu low %.3f high %.3f\n", static_cast<unsigned long long>(frame), out.low, out.high);
+    last = out;
+    // (testing) RAC3_DUALSENSE_OUT in a headless run: a DualSense taken as connected, its output reports appended to that file
+    static const bool fake_pad = g_headless && std::getenv("RAC3_DUALSENSE_OUT") != nullptr;
+    if (fake_pad) rumble::set("fake-dualsense", out);
+    else if (g_ready) rumble::set(g_pad_guid, out);
+}
+
 }  // namespace
 
-void host_pad_init(GLFWwindow*, bool headless) {
-    if (headless) return;  // (a headless run is deterministic: no devices, no player's files)
+void host_pad_init(GLFWwindow* win, bool headless) {
+    g_headless = headless;
+    g_input_log = std::getenv("RAC3_HOST_INPUT_LOG") != nullptr;
+    if (headless) {  // (a headless run is deterministic: no devices, no player's files; RAC3_HOST_INPUT scripts the devices)
+        sim_read();
+        return;
+    }
     load_controller_db();
     g_bindings = hi::load_or_create(hi::controls_path());
     for (int j = GLFW_JOYSTICK_1; j <= GLFW_JOYSTICK_LAST; ++j) joystick_check(j);
+    if (glfwRawMouseMotionSupported()) glfwSetInputMode(win, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
+    std::printf("[controls] mouse: look %s, raw motion %s\n", g_bindings.mouse_look ? "on" : "off",
+                glfwRawMouseMotionSupported() ? "on" : "not supported");
+    g_prev_scroll = glfwSetScrollCallback(win, scroll_callback);
     g_ready = true;
 }
 
+void host_pad_shutdown() { rumble::shutdown(); }
+
 void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
     PadState s;
-    if (g_ready) {
+    bool next = false, prev = false;
+    if (g_ready || g_sim_on) {
         std::lock_guard<std::mutex> lk(g_m);
-        const hi::HostState st = host_state(win);
+        if (g_ready) mouse_poll(win, idle);
+        const hi::HostState st = g_ready ? host_state(win, g_remap.active()) : sim_state(frame);
         if (g_remap.active()) {  // (the Controls page's rebinding: the game's pad idle until it ends and everything is let go)
             idle |= g_remap.frame(g_bindings, st);
             std::vector<int> swapped;
@@ -132,25 +362,33 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
         }
         if (g_dirty) {
             g_dirty = false;
-            if (!hi::save(g_bindings, hi::controls_path())) std::fprintf(stderr, "[controls] could not write %s\n", hi::controls_path().c_str());
+            if (g_ready && !hi::save(g_bindings, hi::controls_path())) std::fprintf(stderr, "[controls] could not write %s\n", hi::controls_path().c_str());
         }
         if (!idle) {
             uint8_t p[6];
-            hi::to_packet(hi::compute(g_bindings, st), p);
+            const hi::PadOutput o = hi::compute(g_bindings, st);  // (Stick: Direct is not built in RAC3, host_input.h MouseMode)
+            hi::to_packet(o, p);
             s.buttons = static_cast<uint16_t>(~((p[0] << 8) | p[1]));
             s.rx = p[2];
             s.ry = p[3];
             s.lx = p[4];
             s.ly = p[5];
+            next = o.next_item;
+            prev = o.prev_item;
         }
     }
+    enhance::controls_host_items(next, prev);
+    if (g_input_log) input_log(frame, s, next, prev);
     pad_host_set(s);
     pad_host_frame(frame);
+    vibration_frame(frame);
 }
 
 namespace {
-// the Controls page's rows: the device, the remapping rows (host_input.h's 15), the look's inversion, the device's defaults
-constexpr int kRowDevice = 0, kRowFirstRemap = 1, kRowInvert = kRowFirstRemap + hi::kRemapRowCount, kRowReset = kRowInvert + 1;
+// the Controls page's rows: the device, the remapping rows (host_input.h's 17: M21 adds the next / previous weapon), the look's
+// inversion, (M21) the mouse's look and sensitivity, the gamepad's vibration, the device's defaults
+constexpr int kRowDevice = 0, kRowFirstRemap = 1, kRowInvert = kRowFirstRemap + hi::kRemapRowCount, kRowMouseLook = kRowInvert + 1,
+              kRowMouseSens = kRowMouseLook + 1, kRowVibration = kRowMouseSens + 1, kRowReset = kRowVibration + 1;
 constexpr int kControlsRows = kRowReset + 1;
 constexpr const char* kDirs[4] = {"Up", "Down", "Left", "Right"};
 
@@ -169,6 +407,18 @@ void controls_row(int i, std::string& name, std::string& value) {
     } else if (i == kRowInvert) {
         name = "Invert Look (Y)";
         value = g_bindings.invert_look_y ? "On" : "Off";
+    } else if (i == kRowMouseLook) {
+        name = "Mouse Look";
+        value = g_bindings.mouse_look ? "On" : "Off";
+    } else if (i == kRowMouseSens) {
+        name = "Mouse Sensitivity";
+        char b[16];
+        std::snprintf(b, sizeof b, "%.2f", g_bindings.mouse_sensitivity);
+        value = b;
+    } else if (i == kRowVibration) {
+        name = "Vibration Strength";
+        const int pct = static_cast<int>(std::lround(g_bindings.vibration * 100.0f));
+        value = pct == 0 ? "Off" : std::to_string(pct) + "%";
     } else if (i == kRowReset) {
         name = pad ? "Gamepad Defaults" : "Keyboard / Mouse Defaults";
         value = "Cross";
@@ -184,6 +434,19 @@ void controls_step(int i, int dir) {
         if (dir == 0 && g_ready) g_remap.begin(i - kRowFirstRemap, g_device);
     } else if (i == kRowInvert) {
         g_bindings.invert_look_y = !g_bindings.invert_look_y;
+        g_dirty = true;
+    } else if (i == kRowMouseLook) {
+        g_bindings.mouse_look = !g_bindings.mouse_look;
+        g_dirty = true;
+    } else if (i == kRowMouseSens) {  // (rac1's: 0.25 to 4 by 0.25; Cross the next, round)
+        const int v = static_cast<int>(std::lround(g_bindings.mouse_sensitivity * 4.0f));
+        const int n = dir == 0 ? (v >= 16 ? 1 : v + 1) : std::clamp(v + dir, 1, 16);
+        g_bindings.mouse_sensitivity = static_cast<float>(n) / 4.0f;
+        g_dirty = true;
+    } else if (i == kRowVibration) {  // (Off, 25 %, 50 %, 75 %, 100 %)
+        const int v = static_cast<int>(std::lround(g_bindings.vibration * 4.0f));
+        const int n = dir == 0 ? (v >= 4 ? 0 : v + 1) : std::clamp(v + dir, 0, 4);
+        g_bindings.vibration = static_cast<float>(n) / 4.0f;
         g_dirty = true;
     } else if (i == kRowReset && dir == 0) {
         hi::reset_device(g_bindings, g_device);

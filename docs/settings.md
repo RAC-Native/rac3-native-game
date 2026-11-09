@@ -325,8 +325,9 @@ input is pressed and everything let go; a swap with the control that had it), fe
 writes `controls.txt` when a row changed. The rows live with the bindings in `src/host/host_pad.cpp` (`controls_page`, one mutex
 between the game's thread and the host's). Headless: no devices, the rows show the defaults and rebinding is not offered; the
 headless screenshots show the page, both devices' rows and Invert Look stepped. **Not verified**: the rebinding itself (it needs
-a window and a device; every run here is headless). The mouse's rows of rac1's page (mouse look, sensitivity) are not offered:
-the host does not read the mouse yet.
+a window and a device; every run here is headless). **M21** adds Next Weapon and Previous Weapon (17 remapping rows), Mouse Look
+(Off by default), Mouse Sensitivity (0.25 to 4) and Vibration Strength (Off, 25 % .. 100 %, of the game's own motors): the mouse,
+the wheel, the weapon actions and the rumble in [input.md](input.md).
 
 **The Advanced page (M17, below).** Pause > Options > Advanced (after Controls), the same screen: the global rows (Pause on
 Focus Loss, Intro Movies). rac1's gameplay rows (Quick Select pause, aiming, movement, Buy All Ammo, skip cutscenes) are either

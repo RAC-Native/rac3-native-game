@@ -78,6 +78,7 @@
 #include <enhance/fades.h>
 #include <enhance/voice.h>
 #include <enhance/page_text.h>
+#include <enhance/controls.h>
 #include <game/lib/movie_skip.h>
 #include <host/audio_out.h>
 #include <host/frame_pipe.h>
@@ -762,6 +763,7 @@ int main(int /*argc*/, char** /*argv*/) {
             if (j.game_frames > 0) {
                 enhance::language_frame();
                 enhance::advanced_game_frame();
+                enhance::controls_game_frame();  // (M21: the PC's next / previous weapon)
             }  // (M17: the text language set once the front end's bank is loaded, kept)
             {
                 RAC3_PROF_ZONE(kAudioStep);
@@ -968,6 +970,7 @@ int main(int /*argc*/, char** /*argv*/) {
         if (game_frames > 0) {
             enhance::language_frame();
             enhance::advanced_game_frame();
+            enhance::controls_game_frame();  // (M21: the PC's next / previous weapon)
         }  // (M17: the text language set once the front end's bank is loaded, kept)
         {
             RAC3_PROF_ZONE(kAudioStep);
@@ -1062,6 +1065,7 @@ int main(int /*argc*/, char** /*argv*/) {
     devtools::dev_menu_shutdown();
 #endif
     host::audio_out_stop();
+    host::host_pad_shutdown();  // (M21: the gamepad's motors stilled)
     movie_hw_close();  // (a movie still playing: its file's loader stopped)
     glfwDestroyWindow(window);
     glfwTerminate();

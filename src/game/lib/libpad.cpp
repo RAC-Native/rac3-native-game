@@ -1,9 +1,11 @@
 #include <game/lib/libpad.h>
+#include <game/lib/libpad_host.h>
 #include <game/level_map.h>
 
 #include <runtime/kernel/ee_memory.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -16,10 +18,27 @@ namespace rac3 {
 namespace {
 
 PadState g_pad;        // port 0's pad, as the host set it
-PadMotors g_motors;
+PadState g_host;       // (testing) the host's pad while RAC3_PAD_SCRIPT runs: merged into what the game reads (seen) when not idle
+std::atomic<uint32_t> g_motors{0};  // the motors as the game set them (bit 8 the small one, the low byte the big one's level): the
+std::atomic<uint64_t> g_motor_sets{0};  // game's thread writes them, the host's reads (host_pad.cpp)
 bool g_open = false;   // port 0 slot 0 opened (scePadPortOpen)
 
 bool host_pad(int32_t port, int32_t slot) { return port == 0 && slot == 0; }
+
+// What the game reads: the pad; with a pad script, its buttons and the host's (the host's sticks where they are not centred) once
+// the host's pad holds anything (testing: RAC3_HOST_INPUT's mouse and keys beside a pad script, src/host/host_pad.cpp). An idle
+// host pad (every headless run without it) leaves the script's state as it is.
+PadState seen() {
+    const PadState& h = g_host;
+    if (h.buttons == 0 && h.lx == 0x80 && h.ly == 0x80 && h.rx == 0x80 && h.ry == 0x80) return g_pad;
+    PadState s = g_pad;
+    s.buttons = static_cast<uint16_t>(s.buttons | h.buttons);
+    if (h.lx != 0x80) s.lx = h.lx;
+    if (h.ly != 0x80) s.ly = h.ly;
+    if (h.rx != 0x80) s.rx = h.rx;
+    if (h.ry != 0x80) s.ry = h.ry;
+    return s;
+}
 
 // --- the script (testing) ---
 struct Step {
@@ -142,7 +161,7 @@ int32_t pad_enter_press_mode(int32_t, int32_t) { return 1; }
 // orig: 0x0012f3f8
 int32_t pad_read(int32_t port, int32_t slot, uint32_t data) {
     if (!host_pad(port, slot) || !g_open) return 0;
-    const PadState& s = g_pad;
+    const PadState s = seen();
     const uint16_t raw = static_cast<uint16_t>(~s.buttons);
     uint8_t d[32] = {};
     d[0] = 0;
@@ -163,15 +182,16 @@ int32_t pad_read(int32_t port, int32_t slot, uint32_t data) {
 // orig: 0x0012f918
 int32_t pad_set_act_direct(int32_t port, int32_t slot, uint32_t data) {
     if (host_pad(port, slot)) {
-        g_motors.small = ee_read<uint8_t>(data) != 0;
-        g_motors.big = ee_read<uint8_t>(data + 1);
+        g_motors.store((ee_read<uint8_t>(data) != 0 ? 0x100u : 0u) | ee_read<uint8_t>(data + 1), std::memory_order_relaxed);
+        g_motor_sets.fetch_add(1, std::memory_order_release);
     }
     return 1;
 }
 
 void pad_host_set(const PadState& s) {
     if (!g_script_read) read_script();
-    if (g_script.empty()) g_pad = s;  // (testing: RAC3_PAD_SCRIPT's presses, not the host's)
+    if (g_script.empty()) g_pad = s;  // (testing: RAC3_PAD_SCRIPT's presses, not the host's; the host's beside them, seen())
+    else g_host = s;
 }
 
 // orig: (none) testing (RAC3_AUTOPILOT=<from>-<to>:x/y;x/y[/j]..[,<from>-<to>:..]): from those host frames the left stick pushed toward
@@ -266,8 +286,13 @@ void pad_host_frame(uint64_t frame) {
     autopilot(frame);
 }
 
-PadState pad_host_seen() { return g_pad; }
+PadState pad_host_seen() { return seen(); }
 
-PadMotors pad_host_motors() { return g_motors; }
+PadMotors pad_host_motors() {
+    const uint32_t m = g_motors.load(std::memory_order_relaxed);
+    return PadMotors{(m & 0x100u) != 0, static_cast<uint8_t>(m)};
+}
+
+uint64_t pad_host_motor_sets() { return g_motor_sets.load(std::memory_order_acquire); }
 
 }  // namespace rac3

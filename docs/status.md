@@ -191,13 +191,19 @@ the boot ELF's loader, which unpacks the game.
     (pause menu; main menu in the game's Sound entry's place): Mix Original / High Precision and Speakers Stereo / 5.1 / 7.1, rac1's
     ([audio.md](audio.md#the-high-precision-mix-m20)). No regeneration. Defaults: RAM every frame, the pictures and the sound's WAV
     the same as main's (reference run, tour); High Precision, 5.1, 7.1: RAM every frame and the pictures the same, only the sound.
+  - **M21: the Controls items (2026-11-09)**: the mouse (rac1's Stick mode: Mouse Look, off by default, captures the cursor on a
+    click; Mouse Sensitivity), the wheel's notches, Next / Previous Weapon (the quick select's rings put in hand as its release does,
+    or the open ring's selection moved), the host's vibration (the game's own motors to the gamepad, rac1's `rumble.h`, Vibration
+    Strength) ([input.md](input.md)). No regeneration. Defaults: RAM every frame and the pictures the same as main's (reference
+    run, tour); scripted host input (`RAC3_HOST_INPUT`) proves the pad states and the weapon switches. Direct mouse designed: a hook
+    point on `cam0_turn` 0x3e7668, a regeneration.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the
   IOP's modules ([`docs/reversing/iop.md`](reversing/iop.md), decision 15), the DMA channels, the GS's registers, the
   memory card (`src/game/lib/libmc.h`, a virtual card, in memory unless `RAC3_MEMCARD_DIR` names a folder), the pad
-  (`src/game/lib/libpad.h`, [`docs/reversing/pad.md`](reversing/pad.md): the keyboard and the first gamepad through
-  the bindings in `~/.config/rac3-native/controls.txt`, rac1-native-game's).
+  (`src/game/lib/libpad.h`, [`docs/reversing/pad.md`](reversing/pad.md): the keyboard, the mouse and the first gamepad through
+  the bindings in `~/.config/rac3-native/controls.txt`, rac1-native-game's; [input.md](input.md)).
 - The debug menu (`--debug-tools`, F1 / R3), rac1-native-game's carried over ([Settings: debug tools](settings.md#debug-tools),
   `src/_devtools/README.md`): Game, Player, Items, Mobys, Camera, Rendering, Audio, Levels, Engine and Profiler, on RAC3's
   addresses (each checked in a run) and the game's own functions (give_item, moby_retire, the level exit); the host profiler
