@@ -26,7 +26,7 @@ On the in-game Graphics page (Pause > Options > Graphics, and the main menu's Op
 | Sun Rays (`sun_rays_quality`) | Off, Low, Medium, High | Off | rac1's shafts of light from the sky's openings toward the sun |
 
 All but Lighting act only with Lighting not Original. Testing overrides (environment, over the rows): `RAC3_LIGHTING`,
-`RAC3_SHADOW_STRENGTH`, `RAC3_SHADOW_DISTANCE`, `RAC3_POINT_SHADOWS`, `RAC3_SECONDARY_LIGHTS`, `RAC3_AO`, `RAC3_SUN_RAYS`;
+`RAC3_SHADOW_STRENGTH`, `RAC3_SHADOW_DISTANCE`, `RAC3_POINT_SHADOWS`, `RAC3_SECONDARY_LIGHTS`, `RAC3_AO`, `RAC3_AO_INTENSITY` (M17), `RAC3_SUN_RAYS`;
 `RAC3_SUN_DIR=x,y,z` turns the sun (world, z up; a weight of 1 where the game has none); `RAC3_SUN_TRACE=1` prints the hero's light
 sets and the level's sets when they change; `RAC3_SHADOW_DEBUG` 1 the cascades as tints, 2 the sun's visibility, 3 the point lights'
 term, 4 the world point as a 4-unit grid, 5 the distance to the camera (grey, 64 units white), 6 the drawing program per pixel

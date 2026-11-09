@@ -12,14 +12,14 @@ namespace rac3::enhance {
 namespace {
 enum Row : int {
     kDisplay, kWindow, kVsync, kFpsCap, kScale, kAspect, kFit, kHud, kFov, kLod, kTexture,
-    kLighting, kShadowStrength, kShadowDistance, kDynShadows, kSecondary, kAo, kSunRays,  // (M12: rac1's lighting rows)
+    kLighting, kShadowStrength, kShadowDistance, kDynShadows, kSecondary, kAo, kAoIntensity, kSunRays,  // (M12: rac1's lighting rows; M17 AO Intensity)
     kParticles,  // (M14: rac1's ambient particles)
     kRows
 };
 constexpr const char* kNames[kRows] = {"Display", "Window Size", "V-Sync", "Frame Rate Cap", "Render Resolution", "Aspect Ratio",
                                        "Fit to Screen", "HUD", "Field of View", "Level of Detail", "Texture Detail",
                                        "Lighting", "Shadow Strength", "Shadow Distance", "Dynamic Shadows", "Secondary Lights",
-                                       "Ambient Occlusion", "Sun Rays", "Ambient Particles"};
+                                       "Ambient Occlusion", "AO Intensity", "Sun Rays", "Ambient Particles"};
 constexpr const char* kLightingNames[] = {"Original", "Low", "Medium", "High"};
 constexpr const char* kDistanceNames[] = {"Low", "Medium", "High", "Maximum"};
 constexpr const char* kSecondaryNames[] = {"Off", "Game's", "All"};
@@ -61,6 +61,7 @@ int count(int i) {
     case kShadowDistance: return 4;
     case kSecondary: return 3;
     case kAo: return 3;
+    case kAoIntensity: return static_cast<int>(std::size(kAoIntensities));
     case kSunRays: return 4;
     case kParticles: return 3;
     default: return 2;
@@ -85,6 +86,7 @@ int current(const Graphics& g, int i) {
     case kDynShadows: return g.dynamic_shadows ? 1 : 0;
     case kSecondary: return g.secondary_lights;
     case kAo: return g.ao;
+    case kAoIntensity: return index_of(kAoIntensities, g.ao_intensity);
     case kSunRays: return g.sun_rays;
     case kParticles: return g.ambient_particles;
     default: return 0;
@@ -109,6 +111,7 @@ void set(Graphics& g, int i, int v) {
     case kDynShadows: g.dynamic_shadows = v != 0; break;
     case kSecondary: g.secondary_lights = v; break;
     case kAo: g.ao = v; break;
+    case kAoIntensity: g.ao_intensity = kAoIntensities[v]; break;
     case kSunRays: g.sun_rays = v; break;
     case kParticles: g.ambient_particles = v; break;
     default: break;
@@ -163,6 +166,10 @@ void graphics_page_row(int i, std::string& name, std::string& value) {
     case kDynShadows: value = g.dynamic_shadows ? "On" : "Off"; break;
     case kSecondary: value = kSecondaryNames[std::clamp(g.secondary_lights, 0, 2)]; break;
     case kAo: value = kAoNames[std::clamp(g.ao, 0, 2)]; break;
+    case kAoIntensity:
+        std::snprintf(t, sizeof t, "%d %%", g.ao_intensity);
+        value = t;
+        break;
     case kSunRays: value = kRaysNames[std::clamp(g.sun_rays, 0, 3)]; break;
     case kParticles: value = kParticlesNames[std::clamp(g.ambient_particles, 0, 2)]; break;
     default: break;

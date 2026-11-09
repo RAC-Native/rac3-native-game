@@ -427,6 +427,7 @@ LightingSettings lighting_settings() {
     s.dyn_shadows = env_int("RAC3_POINT_SHADOWS", gr.dynamic_shadows ? 1 : 0) != 0;
     s.secondary = std::clamp(env_int("RAC3_SECONDARY_LIGHTS", gr.secondary_lights), 0, 2);  // (All: as Game's, no other lights yet)
     s.ao = std::clamp(env_int("RAC3_AO", gr.ao), 0, 2);
+    s.ao_intensity = std::clamp(env_int("RAC3_AO_INTENSITY", gr.ao_intensity), 0, 200);
     s.rays = std::clamp(env_int("RAC3_SUN_RAYS", gr.sun_rays), 0, 3);
     return s;
 }
@@ -833,7 +834,7 @@ void main() {
                 ws += wt;
             }
         float ao = s / max(ws, 1e-4);
-        o *= mix(1.0, ao, uMode.y);
+        o *= max(mix(1.0, ao, uMode.y), 0.0);  // (uMode.y AO Intensity: 0.75 the default; above 1 the occlusion deepened)
     }
     if (uMode.z > 0.0) {
         vec3 r = min(texture(uRays, vUv).rgb * uMode.w, vec3(uRaysMax));
@@ -1032,7 +1033,7 @@ void lighting_post_pass(const PostTarget& t, const RenderView& v) {
     glViewport(0, 0, w, h);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
     post_uniforms(P.comp, t, v, w, h);
-    glUniform4f(glGetUniformLocation(P.comp, "uMode"), g.set.ao != 0 ? 1.0f : 0.0f, 0.75f, rays ? 1.0f : 0.0f, kGain[rs] * g.sun_k);
+    glUniform4f(glGetUniformLocation(P.comp, "uMode"), g.set.ao != 0 ? 1.0f : 0.0f, static_cast<float>(g.set.ao_intensity) / 100.0f, rays ? 1.0f : 0.0f, kGain[rs] * g.sun_k);
     glUniform1f(glGetUniformLocation(P.comp, "uRaysMax"), kMax[rs]);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);

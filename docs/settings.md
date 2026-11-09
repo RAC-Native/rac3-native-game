@@ -3,8 +3,9 @@
 What a player can set, where it is kept, and the debug tools. rac3-native follows rac1-native-game's
 [Settings](https://github.com/RAC-Native/rac1-native-game/blob/main/docs/settings.md): its Graphics, Controls and Advanced pages
 come over as the port reaches them (M7, [renderer-port.md](renderer-port.md)). The controls' bindings are in
-`~/.config/rac3-native/controls.txt` ([`reversing/pad.md`](reversing/pad.md)), the memory card in
-`~/.local/share/rac3-native/memcard` (another with `RAC3_MEMCARD_DIR`, a testing variable).
+`~/.config/rac3-native/controls.txt` ([`reversing/pad.md`](reversing/pad.md)), the Advanced page's rows in `advanced_options.txt`
+and the console's language in `console.txt` (M17, below), the memory card in `~/.local/share/rac3-native/memcard` (another with
+`RAC3_MEMCARD_DIR`, a testing variable). What rac1 has and rac3 does not yet: [port-inventory.md](port-inventory.md).
 
 ## Graphics
 
@@ -33,6 +34,7 @@ section, which writes the preferences as the page does).
 | Dynamic Shadows (`dynamic_shadows`) | Off, On | Off | built (M12): the point lights' cube shadows; seen with All's zone lights (M13), the game's dynamic lights never lit in the runs made |
 | Secondary Lights (`secondary_lights`) | Off, Game's, All | Off | built (M12): the game's point lights per pixel (their shadows); All (M13): the level's zone lights added, their reach ours ([lighting.md](lighting.md#point-lights-m13)) |
 | Ambient Occlusion (`ambient_occlusion`) | Off, SSAO, SSAO 1/2 | Off | done (M12) |
+| AO Intensity (`ao_intensity`) | 25 .. 125 % | 75 % | done (M17): the occlusion's weight in the picture (75 % the weight it had before the row: the picture the same; rac1's row, which scales its modes' strength); nothing without Ambient Occlusion |
 | Sun Rays (`sun_rays_quality`) | Off, Low, Medium, High | Off | done (M12) |
 | Ambient Particles (`ambient_particles`) | Off, Low, High | Off | done (M14, rac1's renderer): our dust, ash, motes, fireflies in the air of the levels a table names ([particles.md](particles.md)); independent of Lighting |
 
@@ -178,7 +180,7 @@ section, which writes the preferences as the page does).
 
 **Where they are kept**: `~/.config/rac3-native/graphics_options.txt` (`$XDG_CONFIG_HOME` when set; `%APPDATA%\rac3-native\` on
 Windows; `RAC3_GRAPHICS_FILE` another file), rac1's keys (`display`, `window`, `render_scale`, `aspect`, `fit`, `lod`, `fov`,
-`vsync`, `fps_cap`, `texture_detail`, `hud`), written when a row changes. `RAC3_WINDOW`, `RAC3_FULLSCREEN` and `RAC3_VSYNC` (the
+`vsync`, `fps_cap`, `texture_detail`, `hud`, the lighting's, `ao_intensity`), written when a row changes. `RAC3_WINDOW`, `RAC3_FULLSCREEN` and `RAC3_VSYNC` (the
 player's variables before M7) still apply over the file. rac1 also keeps the picture rows in each save's `save<N>.pc`: not yet.
 
 ## The in-game pages (Graphics, Controls, Advanced): what RAC3's menu is, and the plan
@@ -222,7 +224,7 @@ it is.
 Game (5 rows shown, the list scrolling); Graphics opens the Audio / Visual page's own screen (its frame, title, picture, rows' list,
 cursor, Toggle / Back) with our rows: Display, Window Size, V-Sync, Frame Rate Cap, Render Resolution, Aspect Ratio, Fit to Screen,
 HUD, Field of View, Level of Detail, Texture Detail, and since M12 Lighting, Shadow Strength, Shadow Distance, Dynamic Shadows,
-Secondary Lights, Ambient Occlusion, Sun Rays, and since M14 Ambient Particles (19 rows; 18 until M14 as the Controls page's; a headless pad script, `scratch/m12/page_pads.sh`,
+Secondary Lights, Ambient Occlusion, Sun Rays, since M14 Ambient Particles and since M17 AO Intensity after Ambient Occlusion (20 rows; 18 until M14 as the Controls page's; a headless pad script, `scratch/m12/page_pads.sh`,
 scrolled to Lighting, stepped it to High, scrolled to Sun Rays and closed the menu: the game drawn lit at once) (8 shown, the list scrolling; HUD and Level of Detail since M8, 2026-11-04: a
 headless pad script at 4:3 stepped HUD to 32:9 and Level of Detail to Low and scrolled to Texture Detail). Left / Right step a row to its ends, Cross steps it round; the game's toggle sound; each step is `graphics_set` (the
 window, the widened view, the 3D's resolution change at once, as from the debug menu; written to the preferences with a window,
@@ -268,9 +270,9 @@ headless screenshots show the page, both devices' rows and Invert Look stepped. 
 a window and a device; every run here is headless). The mouse's rows of rac1's page (mouse look, sensitivity) are not offered:
 the host does not read the mouse yet.
 
-**Advanced (not done).** rac1's Advanced rows are its gameplay enhancements (Quick Select pause, aiming, movement, fades, Buy All
-Ammo, vibration, skip cutscenes), none of which RAC3 has yet (RAC3's own Quick Select pause and vibration are on its Controls /
-Camera page); the page comes with the first of them (`gui_pages_set` takes up to 4 pages).
+**The Advanced page (M17, below).** Pause > Options > Advanced (after Controls), the same screen: the global rows (Pause on
+Focus Loss, Intro Movies). rac1's gameplay rows (Quick Select pause, aiming, movement, Buy All Ammo, skip cutscenes) are either
+RAC3's own options already or not ported ([port-inventory.md](port-inventory.md)).
 
 **Other levels (M10).** The pages and every hook above are written against level 1's addresses and read them through the level
 map (`src/game/level_map.h`: `LV(0x2eb338)` is the Options table of the level in memory); on a level whose code is generated
@@ -296,18 +298,68 @@ not offer (the widened view and the window's own modes stand for them, as the pa
 - Cross on ours: the handler notes the row, the input's hook then makes the list again with our page's rows (0x3b5f78 ported,
   its count a parameter: `list_make`) and the refresh writes our rows' names and values in the two columns, the page's name as
   the screen's title (element 0x1c0004). Left / Right / Cross step the selected row, Triangle makes the game's list again.
+- (M17) The Subtitles entry's place is the Advanced page's: the list reads **GRAPHICS, CONTROLS, ADVANCED, SOUND, LANGUAGE**; the
+  main menu's Advanced page has the game's Subtitles row first (its byte 0x143956, stepped by its own handler 0x3b6530), then the
+  global rows. The Language entry's handler is the host's with the five languages (below).
 - Nothing of this runs before the Options screen is opened: the reference run (which does not open it) gives EE memory the same as
   M9's at every frame, but the IOP clock's bytes (the host's date). Opened (headless screenshots, scratch/m10's fe_b): the list
-  reads GRAPHICS, CONTROLS, SUBTITLES, SOUND, LANGUAGE; Cross on Graphics shows Display, Window Size, V-Sync, Frame Rate Cap,
+  read GRAPHICS, CONTROLS, SUBTITLES, SOUND, LANGUAGE until M17; Cross on Graphics shows Display, Window Size, V-Sync, Frame Rate Cap,
   Render Resolution .. with their values, Right steps Window Size (960 x 720 to 1024 x 768), Triangle the list again, Controls
   shows the device and the bindings, Triangle twice the main menu. **Not verified**: in a window (every run headless).
 
-### Advanced
+### Advanced (M17)
 
-Not started (M10). rac1's Quick Select: Pause has no use here: RAC3's own Controls / Camera page has a Quick Select pause. rac1's
-Modern aiming (L2 aims, R2 fires, the right stick turns the aim, the shoulder view, the shots along the screen's centre: weeks of
-work in rac1, each weapon's hand code hooked) would be built on RAC3's own lock-strafe; nothing of it is done. The page (a third
-GuiPage, `gui_pages_set` takes four) comes with the first such row.
+`src/enhance/advanced.{h,cpp}`: the global rows, the machine's settings, kept in `~/.config/rac3-native/advanced_options.txt`
+(rac1's file; `RAC3_ADVANCED_FILE` another), never in a save; both are ours (rac1 has neither). The pause menu's page has the two
+rows; the main menu's has the game's Subtitles row first (above). Headless runs keep both at their defaults (the file neither read
+nor written; `RAC3_ADVANCED="key value,.."`, testing, sets them for a run). rac1's gameplay rows: RAC3 has Quick Select pause,
+the strafe, Buy All Ammo's vendor, its cutscenes' START skip and a vibration switch as its own options; Modern aiming, Fades and the
+rest are listed with estimates in [port-inventory.md](port-inventory.md).
+
+| Row (file key) | Values | Default | What it does |
+|---|---|---|---|
+| Pause on Focus Loss (`focus_pause`) | Off, On | Off | On: while the window does not have the focus (another window chosen, minimised) the host's loop runs no game frame, draws and presents nothing (the last picture stays on the screen) and holds the sound (the IOP's mirror does not play alone, as for the debug menu's pause); the game goes on from the same frame when the focus comes back. A line in the log at each change |
+| Intro Movies (`skip_intro`) | Original, Skip | Original | Skip: the movies the front end plays on its own are ended at their first picture by the movie player's own skip (the return value START gives): the logos at the start (sector 0x63444, the front end's mode 0x80: START cannot skip them in the original) - the game then goes to the main menu without the intro (0x9d5), as when START skips the intro - and the attract loop's movies when the main menu waits. "On its own": no button pressed in the front end since the start or since its movie before; NEW GAME's movie (0x47d0) and the multiplayer tutorial follow a press and play, the levels' movies always play |
+
+Proofs (`RAC3_RAMHASH`, every frame, headless, one run at a time; scratch/m17):
+
+| Run | Against | Result |
+|---|---|---|
+| defaults: the reference run to 4000, the tour to 20,000 | main (376bf39), the same input | EE memory the same at every frame (4,000 and 20,000 frames); the pictures 1649 / 3000 / 3500 / 4000 and 5000 / 9000 / 13,000 / 17,000 the same, 0 pixels |
+| Pause on Focus Loss On, the window seen without the focus for 100 turns of the loop at frame 3000 (`RAC3_TEST_UNFOCUSED=3000,100`) | main | the same at every frame and the pictures 3000 / 3500 / 4000 the same: the game held, nothing of it changed (the log: lost at frame 3000, back after 100 turns) |
+| the same, the row Off | main | the same (no pause) |
+| Intro Movies: Skip, the reference run's input | main | differs from the logos on, as it must: the logos skipped at their first picture, the intro not played, the main menu at frame 500 (the original: the intro until START at 1350); NEW GAME's movie played, level 1 reached with the reference input (frame 2950 the vendor's greeting) |
+
+### Language (M17)
+
+`src/enhance/language.{h,cpp}`. The main menu's Options > Language row (the game's own, 0x14f) steps through **English, French,
+German, Spanish, Italian**: its handler (the table's 0x3b64d8, NTSC's English / French / Spanish cycle) is the host's for the PAL
+build's handler 0x3b65b8 (`if (lang == 0) lang = 1; lang = (lang + 1) % 6`, then text_bank_load 0x3b6560, as both builds). The NTSC
+disc carries the five languages' texts, voices and subtitles and its code handles German (3) and Italian (5) on every path
+([languages.md](reversing/languages.md) §6): only its console mapping and its menu leave them out. In the port's runs: the front
+end's menus, the level's subtitles and texts in German and Italian (umlauts, ß, accents drawn by the game's font), NEW GAME's movie
+with its language's track (track 3 in German). As in the game the level's texts and voices follow at the next level load.
+
+The language is kept as the console's (rac1's `console.txt`: `language <0|2|3|4|5>` in `~/.config/rac3-native/`): the one last
+chosen is the console's at the next start; the first time the system's language when the disc has it, else English. It is set at
+the end of the first frame the front end's text bank is loaded in (frame 3), as the menu's row sets it (the byte 0x143a07 and
+text_bank_load), not through the console's GetOsdConfigParam (the host's word has its version field 0, with which the game reads
+no language from it, and the NTSC mapping would leave German and Italian out). So a German start is the game's state after a
+player chose German in the menu at frame 3 (the bank loaded twice), not a German console's byte for byte.
+
+Headless runs start in English, keep nothing and have the game's own three-language row; `RAC3_LANGUAGE=en|fr|de|es|it`
+(testing) sets the language of a run, `RAC3_TEXT_LANGUAGES=5` the five-language row. Proofs: the defaults are the table's above
+(the reference run and the tour the same as main's at every frame); `RAC3_LANGUAGE=de` / `it` / `fr`: the reference run differs
+from frame 3 on (the text bank) and plays through to level 1 (frame 2950: the vendor's greeting in that language); a headless pad
+script on the main menu (scratch/m17 `fe_pads.txt`, `RAC3_TEXT_LANGUAGES=5`): Options lists GRAPHICS, CONTROLS, ADVANCED, AUDIO
+/ SON / SPRACHE .., Cross on the language steps FRANÇAIS, DEUTSCH, ESPAÑOL, ITALIANO, ENGLISH, the screen's own texts in each
+language at once; the Advanced page's Subtitles Off -> On, Pause on Focus Loss and Intro Movies stepped; the main menu in German
+after Triangle.
+
+**Limits.** Our pages' names and rows are English in every language (rac1 translates its own; RAC3's are not yet). The NTSC
+layout was not made for German: the Options screen's button bar has UMSCHALTEN over the R1 box (the PAL build's layout not
+compared). Voice apart from the text (rac1's Voice row) is not offered: the voices follow the text language as in the game
+([port-inventory.md](port-inventory.md)).
 
 ## Debug tools
 
@@ -344,4 +396,4 @@ profiler (`src/profiler/`) stays in the program, its zones one atomic load each 
 
 **Environment variables a player may use** (always honoured: `PLAYER_ENV` in `src/host/main.cpp`): `RAC3_ISO` (the disc
 image's path), `RAC3_WINDOW`, `RAC3_FULLSCREEN`, `RAC3_VSYNC`, `RAC3_NO_AUDIO`, `RAC3_PIPELINE`,
-`RAC3_SINK_THREAD`, `RAC3_RENDERER`, `RAC3_GRAPHICS_FILE`. `RAC3_HEADLESS` runs without a visible window for automated tests, and also allows the testing variables.
+`RAC3_SINK_THREAD`, `RAC3_RENDERER`, `RAC3_GRAPHICS_FILE`, `RAC3_ADVANCED_FILE`. `RAC3_HEADLESS` runs without a visible window for automated tests, and also allows the testing variables.
