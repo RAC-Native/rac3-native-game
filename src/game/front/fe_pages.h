@@ -4,7 +4,7 @@
 // (0x3b6430), 0x148 (0x3b6530, the byte 0x143956), 0x146 (0x3b6548, the word 0x143958), the language (0x3b64d8), in a list widget
 // of two columns (0x3b9eb0(0): the name, the value). Our pages (gui_pages.h's, the pause menu's) take the places of 16:9 and
 // Progressive Scan, which the port does not offer (the widened view and the window's own modes stand for them, as the pause
-// menu's Audio / Visual page, docs/settings.md); Cross on one shows its rows in the same list, Left / Right / Cross step them,
+// menu's Audio / Visual page, docs/settings.md), and since M17 the Subtitles row's (the main menu's Advanced page has it); Cross on one shows its rows in the same list, Left / Right / Cross step them,
 // Triangle goes back to the list.
 //
 // The hook points (tools/codegen/gen/hooks.txt, the boot module's, `main`): 0x3b5f78 (the list made), 0x3b6220 (its texts and
@@ -18,9 +18,16 @@
 #ifndef RAC3_GAME_FRONT_FE_PAGES_H
 #define RAC3_GAME_FRONT_FE_PAGES_H
 
+#include <game/dispatch.h>
+#include <game/ovl/gui_pages.h>
+
 namespace rac3 {
 
-// The hooks installed (at the start, with gui_pages_install: the pages are gui_pages_set's).
+// The pages shown (before the game runs; at most 3, in the places of 16:9, Progressive Scan and, M17, Subtitles: the main menu's
+// Advanced page has the game's Subtitles row) and the language entry's handler (nullptr: the game's own; M17, the host's with the
+// five languages, src/enhance/language.h). Their names' texts are gui_pages' (the same order as gui_pages_set's).
+void fe_pages_set(const GuiPage* const* pages, int n, PortedFn language);
+// The hooks installed (at the start, with gui_pages_install).
 void fe_pages_install();
 
 }  // namespace rac3

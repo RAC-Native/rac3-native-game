@@ -187,6 +187,8 @@ set(RAC3_HOST_SOURCES
     src/render/mrp_particles.cpp  # (M14: rac1's ambient particles, docs/particles.md)
     src/enhance/graphics.cpp  # (M7: the Graphics settings, rac1's preferences; docs/settings.md)
     src/enhance/graphics_page.cpp  # (M7: the in-game Graphics page, src/game/ovl/gui_pages.h)
+    src/enhance/advanced.cpp  # (M17: the Advanced page's global rows, advanced_options.txt; docs/settings.md)
+    src/enhance/language.cpp  # (M17: the text language, console.txt, the five-language row; docs/settings.md)
     src/host/audio_out.cpp
 )
 if(WIN32)

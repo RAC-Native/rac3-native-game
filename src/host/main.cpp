@@ -53,6 +53,10 @@
 //                     RAC3_ACCESS_MAP_TO=<frame>) per 16-byte line of RAM: written in the draw frame, read / written outside it
 //                     (runtime/kernel/ee_read_watch.h); RAC3_RAMHASH_MASK=<lo>-<hi>,..,packets,map:<file> ranges left out of RAC3_RAMHASH
 //   RAC3_OPTIONS_DESC=<off>=<hex>,..  the Options page's list description's words (testing, src/game/ovl/options_page.cpp)
+//   RAC3_ADVANCED="key value,.."  the Advanced page's global rows for a test run (advanced_options.txt's keys: focus_pause 1, skip_intro 1;
+//                     src/enhance/advanced.h); RAC3_TEST_UNFOCUSED=<first>,<last> those host frames seen as the window without the focus
+//   RAC3_LANGUAGE=en|fr|de|es|it  the text language of a test run (src/enhance/language.h; a headless run's is English);
+//                     RAC3_TEXT_LANGUAGES=5 the main menu's Language row with the five languages (a window's), 3 the game's own
 //   RAC3_FRAME_PROF=1  each 120 frames' mean update (of which the DMA sink), display and (pipelined) wall time per frame; each
 //                     update longer than a 60 Hz frame on a line of its own (pipelined)
 // The player's: RAC3_NO_AUDIO=1 no sound device (src/host/audio_out.h); RAC3_VSYNC=0 no vsync (the game still paced to 60 Hz by a
@@ -65,6 +69,9 @@
 #include <game/level_map.h>
 #include <enhance/graphics.h>
 #include <enhance/graphics_page.h>
+#include <enhance/advanced.h>
+#include <enhance/language.h>
+#include <game/lib/movie_skip.h>
 #include <host/audio_out.h>
 #include <host/frame_pipe.h>
 #include <host/gs_display.h>
@@ -136,10 +143,13 @@ namespace {
 // as shipped to the player; every RAC3_* variable but the player-facing ones below is removed from the environment
 // before anything reads it (this runs before the C++ static initialisers, which may read some of them).
 bool g_debug_tools = false;    // the debug tools asked for
+// orig: (none) (M17) Intro Movies: Skip (src/enhance/advanced.h): the front end's opening movies ended at their first picture
+bool intro_movie_skipped(uint32_t lsn, uint32_t mode, bool front) { return enhance::advanced_intro_movie(lsn, mode, front); }
+
 bool g_test_switches = false;  // the RAC3_* testing variables honoured (headless, or the debug tools)
 constexpr const char* PLAYER_ENV[] = {
     "RAC3_DEBUG_TOOLS", "RAC3_HEADLESS", "RAC3_ISO", "RAC3_WINDOW", "RAC3_FULLSCREEN", "RAC3_VSYNC", "RAC3_NO_AUDIO", "RAC3_PIPELINE", "RAC3_SINK_THREAD", "RAC3_RENDERER",
-    "RAC3_GRAPHICS_FILE",
+    "RAC3_GRAPHICS_FILE", "RAC3_ADVANCED_FILE",
 };
 
 // orig: (host) the gate, from the ELF's .init_array before the static initialisers (glibc passes argc / argv; on Windows
@@ -544,6 +554,8 @@ int main(int /*argc*/, char** /*argv*/) {
     // the Graphics settings (src/enhance/graphics.h): the player's preferences, none read in a headless run (every setting its
     // default, the original's picture) but RAC3_GRAPHICS (testing) and the window's RAC3_WINDOW
     enhance::graphics_load(!headless);
+    enhance::advanced_load(!headless);  // (M17: the Advanced page's global rows, advanced_options.txt)
+    enhance::language_start(!headless);  // (M17: the console's language, console.txt; before the game's boot reads it)
     const enhance::Graphics g0 = enhance::graphics();
     GLFWmonitor* fs_monitor = g0.fullscreen && !headless ? glfwGetPrimaryMonitor() : nullptr;
     const GLFWvidmode* fs_mode = fs_monitor != nullptr ? glfwGetVideoMode(fs_monitor) : nullptr;
@@ -558,6 +570,7 @@ int main(int /*argc*/, char** /*argv*/) {
     enhance::Graphics gfx_last = g0;
     auto display_settings = [&] {
         enhance::graphics_frame();
+        enhance::advanced_frame();
         const uint32_t sn = enhance::graphics_serial();
         if (sn == gfx_serial) return;
         gfx_serial = sn;
@@ -595,9 +608,14 @@ int main(int /*argc*/, char** /*argv*/) {
        // menu as it is until one is chosen, src/game/ovl/gui_pages.h. Testing: RAC3_GUI_PAGES=0, none
         const char* e = std::getenv("RAC3_GUI_PAGES");
         if (e == nullptr || std::atoi(e) != 0) {
-            static const GuiPage* const pages[] = {&enhance::graphics_page(), &host::controls_page()};
-            gui_pages_set(pages, 2);
+            static const GuiPage* const pages[] = {&enhance::graphics_page(), &host::controls_page(), &enhance::advanced_page()};
+            gui_pages_set(pages, 3);
+            // (M17) the main menu's: the Advanced page with the game's Subtitles row, whose place it takes; the Language row's five
+            // languages (src/enhance/language.h)
+            static const GuiPage* const fe[] = {&enhance::graphics_page(), &host::controls_page(), &enhance::advanced_main_page()};
+            fe_pages_set(fe, 3, enhance::language_all_texts() ? &enhance::language_cycle : nullptr);
         }
+        movie_set_skip(&intro_movie_skipped);  // (M17: Intro Movies, src/enhance/advanced.h)
         gui_pages_install();
         fe_pages_install();  // (M10: the main menu's Options shows them too, src/game/front/fe_pages.h)
     }
@@ -683,6 +701,10 @@ int main(int /*argc*/, char** /*argv*/) {
 #ifdef RAC3_DEVTOOLS
             if (j.game_frames == 0) devtools::dev_menu_game_frame();  // (paused: its requests still done)
 #endif
+            if (j.game_frames > 0) {
+                enhance::language_frame();
+                enhance::advanced_game_frame();
+            }  // (M17: the text language set once the front end's bank is loaded, kept)
             {
                 RAC3_PROF_ZONE(kAudioStep);
                 host::audio_out_step(false);
@@ -786,6 +808,7 @@ int main(int /*argc*/, char** /*argv*/) {
             game_frames = devtools::dev_menu_game_frames();  // (pause, single step, speed)
 #endif
             display_settings();
+            if (enhance::advanced_focus_paused(headless || glfwGetWindowAttrib(window, GLFW_FOCUSED) != 0, frame)) game_frames = 0;  // (M17: Pause on Focus Loss)
             if (game_frames == 1) game_frames = pacer.steps;  // (Frame Rate Cap 30: two game frames a picture)
             prof::frame_steps(game_frames);
             bool menu_input = false, in_a_row = false;
@@ -835,6 +858,7 @@ int main(int /*argc*/, char** /*argv*/) {
         game_frames = devtools::dev_menu_game_frames();  // (pause, single step, speed)
 #endif
         display_settings();
+        if (enhance::advanced_focus_paused(headless || glfwGetWindowAttrib(window, GLFW_FOCUSED) != 0, frame)) game_frames = 0;  // (M17: Pause on Focus Loss)
         if (game_frames == 1) game_frames = pacer.steps;  // (Frame Rate Cap 30: two game frames a picture)
         prof::frame_steps(game_frames);
         bool menu_input = false;
@@ -871,6 +895,10 @@ int main(int /*argc*/, char** /*argv*/) {
 #ifdef RAC3_DEVTOOLS
         if (game_frames == 0) devtools::dev_menu_game_frame();  // (paused: its requests still done)
 #endif
+        if (game_frames > 0) {
+            enhance::language_frame();
+            enhance::advanced_game_frame();
+        }  // (M17: the text language set once the front end's bank is loaded, kept)
         {
             RAC3_PROF_ZONE(kAudioStep);
             host::audio_out_step(false);

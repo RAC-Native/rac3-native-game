@@ -1,5 +1,6 @@
 #include <game/lib/libmovie.h>
 #include <game/level_map.h>
+#include <game/lib/movie_skip.h>
 
 #include <game/dispatch.h>
 #include <game/lib/libhw.h>
@@ -13,10 +14,17 @@ namespace rac3 {
 
 namespace {
 bool g_open = false;
+uint32_t g_lsn = 0;
+MovieSkipFn g_skip = nullptr;
 
 // orig: (none) the player's loop (0x3afc70, level 1's 0x4cedb8) with its code's pad reader (0x3a3e30, level 1's 0x45e370)
 int32_t movie_loop(uint32_t pads_fn) {
     std::vector<uint8_t> rgba;
+    const uint32_t mode0 = ee_read<uint32_t>(0x001d4d40u);
+    const bool front = pads_fn == 0x003a3e30u;
+    const bool host_skip = g_open && g_skip != nullptr && g_skip(g_lsn, mode0, front);
+    std::fprintf(stderr, "[movie] sector 0x%x: the %s player, mode 0x%x%s\n", g_lsn, front ? "front end's" : "level's", mode0,
+                 host_skip ? ", skipped (Intro Movies: Skip)" : "");
     int32_t skipped = 0;
     int pictures = 0;    // (0x1da14c: the pictures shown, counted by the display handler 0x3b0f78)
     bool armed = false;  // s6: nothing held on the pad since the movie showed its pictures
@@ -33,7 +41,7 @@ int32_t movie_loop(uint32_t pads_fn) {
         const uint32_t held = ee_read<uint32_t>(pad + 0x1a0), pressed = ee_read<uint32_t>(pad + 0x1a4);
         const bool shown = pictures > 9;
         if (held == 0 && shown) armed = true;
-        bool skip = false;
+        bool skip = host_skip;  // (M17: Intro Movies: Skip, the player's own skip at the first picture)
         const uint32_t mode = ee_read<uint32_t>(0x001d4d40u);
         if (armed && (mode & 0x80u) == 0 && (mode & ~0xc0u) != 2) {
             if ((mode & ~0xc0u) == 0 && held != 0 && pressed == 0) skip = true;
@@ -61,6 +69,7 @@ int32_t movie_loop(uint32_t pads_fn) {
 // orig: 0x003affe8
 void movie_open_hyp(uint32_t lsn, uint32_t size, uint32_t track) {
     g_open = movie_hw_open(lsn, size, static_cast<int>(track));
+    g_lsn = lsn;
     std::fprintf(stderr, "[movie] sector 0x%x, %u bytes, track %u: %s\n", lsn, size, track, g_open ? "playing" : "cannot be opened");
 }
 
@@ -69,6 +78,8 @@ int32_t movie_loop_hyp(uint32_t, uint32_t, uint32_t) { return movie_loop(0x003a3
 
 // orig: 0x004cedb8 (level 1)
 int32_t movie_loop_lv1_hyp(uint32_t, uint32_t, uint32_t) { return movie_loop(lv_addr_routine(0x0045e370u)); }  // (and its copies in the other levels, with or without RAC3_LEVEL_MAPS: src/game/level_map.h)
+
+void movie_set_skip(MovieSkipFn fn) { g_skip = fn; }
 
 // orig: 0x003b01c0
 void movie_close_hyp() {
