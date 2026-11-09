@@ -29,9 +29,9 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 |---|---|---|---|---|---|
 | Display / Graphics | 18 of rac1's rows (all of Display but Renderer and Monitor; the lighting, AO, sun rays, particles) | Monitor, AO Intensity; **M18**: the Graphics switch + presets, Lighting Original, the other AO modes | - | Renderer (Vulkan), Surface Detail / water / grass | Overscan (removed in rac1) |
 | Controls | the bindings page, Invert Look | - | - | mouse (look, modes, sensitivities), Next / Previous Weapon, vibration on the host, the DualSense | - |
-| Advanced (global) | - | Pause on Focus Loss, Intro Movies (ours) | - | Fades, Corrected Texts (PAL data disc), cut content | 1.02 Fixes / Gameplay (RAC1's later build) |
+| Advanced (global) | - | Pause on Focus Loss, Intro Movies (ours); **M19**: Fades, Voice | - | Corrected Texts (PAL data disc), cut content | 1.02 Fixes / Gameplay (RAC1's later build) |
 | Advanced (gameplay) | the game's own Quick Select pause, strafe, vibration switch, cutscene skip, buy-all-ammo vendor | - | - | Modern aiming | Movement RAC 3 (it is RAC3's), Buy All Ammo (RAC3's vendor has it) |
-| Language | the game's text row (3 languages), Subtitles | the Text row's five languages, console.txt | - | Voice apart from Text (and the movies' track) | Movie Subtitles (RAC3's movies have the game's own subtitles) |
+| Language | the game's text row (3 languages), Subtitles | the Text row's five languages, console.txt; **M19**: Voice apart from Text (and the movies' track) | - | - | Movie Subtitles (RAC3's movies have the game's own subtitles) |
 | Sound | the 989snd mirror, stereo | - | - | 5.1 / 7.1, High Precision mix | - |
 | Front end | the main menu's Options with our pages | the main menu's Advanced page | - | New Game: Original / Modern + graphics preset, the update check | - |
 | Distribution | setup.sh | - | - | launcher, mods, saves' .pc files, progress.json | - |
@@ -68,7 +68,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | Quick Select: Pause | gameplay, per save | the game's own (Controls / Camera: Quick Select pause) | nothing | - | - |
 | Aiming: Modern / Modern, No Zoom | gameplay, per save | no | RAC3's lock-strafe exists; the modern aim (L2 aims, R2 fires, the right stick turns the aim, shoulder view) hooks each weapon's firing code | P | large (weeks) |
 | Movement: Strafing / RAC 3 | gameplay, per save | is the game itself | - | n/a | - |
-| Fades: Fast / Original | a removed compromise, per save | **no** (M18: studied, not built) | RAC3's screen fade is 0x402a10 (rac1's 0x1f9838: a DMA wait, a vsync, the counter, then n frames of a black sprite at alpha (s << 7) / (s + 1) each with a vsync, then a last vsync), in every level unit (level 10 has a second copy) and in the front end's code; called with n = 2 (mode 6's end), 4, 6 (`level_exit`): 4 to 8 vsyncs, a tenth of a second. Its vsyncs are sceGsSyncV 0x12c908 (`lib_gs_sync_v_hyp`, host code, 34 calls in each level unit), which cannot tell the fade's calls from the other blocking loops' (the generated code passes no return address; the fade sets no flag of its own in memory). Fast needs the fade as a hook point (tools/codegen/gen/hooks.txt, +main), run with its vsyncs not shown (`ee_thread_vsync(kind, false)`): a regeneration and all 34 level units rebuilt at -j1, as Voice's hook; the two belong in one regeneration. RAC3's default stays Original | G | small after the regeneration (0.5 d) |
+| Fades: Fast / Original | a removed compromise, per save | **M19**: the Advanced page's Fades row (`fades`, rac1's key), global (the machine's, not a save's), default Original | RAC3's screen fade 0x402a10 (rac1's 0x1f9838; n + 2 vsyncs through sceGsSyncV 0x12c908) in every level unit and the boot module's: a hook point (`+main`, M19's regeneration) that runs it with its vsyncs not shown (`lib_gs_vsync_hidden`, `ee_thread_vsync(kind, false)`). settings.md "Fades" | G | done |
 | Buy All Ammo | gameplay, per save | the game's own (rac1 copied it from RAC3) | - | n/a | - |
 | Vibration, Adaptive Triggers | machine | see Controls | | G | |
 | Skip Cutscenes: Always | gameplay, per save | the game's own START skips its scenes and movies (the reference run skips the new game's) | check every scene kind (planet arrivals, help desks) for a condition; likely nothing to do | P | small check (0.5 d) |
@@ -83,7 +83,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | rac1 row | rac3 | RAC3 needs differently | Kind | Estimate |
 |---|---|---|---|---|
 | Text: English, French, German, Spanish, Italian (`console.txt`) | before M17 the game's row: English, French, Spanish (NTSC's cycle); **M17: the five**, console.txt | NTSC's code handles German (3) and Italian (5) everywhere (languages.md §6): the row's handler swapped for the PAL build's cycle; German / Italian at the start set after the boot (the NTSC console mapping leaves them out) | G | done |
-| Voice: Same as Text, en, fr, de, es, it (`voice_language`) | no | `asset_lookup_by_id` 0x3a1630 (boot) and each level's copy pick the voice by `lang'`: a hook point there (+main, every level unit regenerated and rebuilt), the scenes' slots by `lang`; the movies' track (`movie_open_hyp`'s third argument; the PSS has 6 tracks) is host code already | G | medium (2 d + the rebuild) |
+| Voice: Same as Text, en, fr, de, es, it (`voice_language`) | **M19**: the Advanced page's Voice row | `asset_lookup_by_id` (level 1's 0x45b5a0, each level's copy, the boot module's 0x3a1630) a hook point (`+main`): the lookup by the voice language (the scenes' slots by `lang`, the voice lines by `lang'`), a line the voice lacks the text's; the movies' track (`movie_open_hyp`'s third argument). settings.md "Voice" | G | done |
 | Japanese voice (Japanese data disc) | no | RAC3's Japanese disc not surveyed | G | large |
 | Subtitles (`subtitles`) | the game's (pause > Audio / Visual; the main menu's row moved to its Advanced page in M17) | rac1 applies the preference to every game read (New Game, loads): RAC3's subtitle byte 0x143956 is in its save? (not checked) | G | small |
 | Movie Subtitles (speech to text files) | n/a | RAC3's movies have the game's own subtitle tables (34 of 36, all five languages) | - | - |
@@ -115,10 +115,10 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 1. **Done in M17** (cheap, global, provable): Pause on Focus Loss, Intro Movies, the Text row's five languages with console.txt, the
    Advanced page in the pause menu and the main menu, Monitor, AO Intensity.
 2. **Done in M18**: Graphics: Original / Enhanced + presets, Lighting Original, the other AO modes, the sound's player variables.
-3. **Fades: Fast** as an option, default Original: needs a hook point at the screen fade (M18's finding below), so a regeneration and
-   every level unit rebuilt: do it with Voice's hook in one regeneration.
-4. **Voice** apart from Text (one regeneration with the hook on 0x3a1630 and its copies; the movies' track), then **Corrected Texts**
-   from the PAL data disc (the merge decision 14 designed); our pages' texts translated (rac1's four languages).
+3. **Done in M19** (one regeneration, every level unit rebuilt once): **Fades: Fast** as an option (default Original), **Voice** apart
+   from Text (the hooks on the asset lookup and the screen fade; the movies' track).
+4. **Corrected Texts** from the PAL data disc (the merge decision 14 designed; no PAL disc image in assets/ yet); our pages' texts
+   translated (rac1's four languages).
 5. **Sound**: High Precision mix, then 5.1 / 7.1.
 6. **Controls**: the mouse (stick mode first), Next / Previous Weapon, the host's vibration.
 7. Gameplay rows (per save, New Game's modes): Modern aiming; cut content after a census. Then mods, the launcher, the update check.
