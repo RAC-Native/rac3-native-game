@@ -390,6 +390,47 @@ Proofs (`RAC3_RAMHASH`, every frame, headless, one run at a time; scratch/m17):
 | the same, the row Off | main | the same (no pause) |
 | Intro Movies: Skip, the reference run's input | main | differs from the logos on, as it must: the logos skipped at their first picture, the intro not played, the main menu at frame 500 (the original: the intro until START at 1350); NEW GAME's movie played, level 1 reached with the reference input (frame 2950 the vendor's greeting) |
 
+### Voice and Fades (M19)
+
+Two rows of rac1's that needed hook points in the generated code: one regeneration (`tools/codegen/gen/hooks.txt`, both `+main`)
+and every level unit rebuilt once (33 level units and level 1's at -j1: about 2 h 10 min, the generation about 1 h 55 min at two
+jobs; the disk's free space stayed at 22 GB: the objects are replaced in place). Both rows are on the Advanced page, in the pause
+menu and the main menu (after the game's Subtitles row there); both are the machine's (advanced_options.txt), never a save's.
+
+**Voice** (`src/enhance/voice.{h,cpp}`; rac1's row, its key `voice_language` and names `same`, `en`, `fr`, `de`, `es`, `it`): the
+spoken language apart from the text. RAC3 has one language byte, 0x143a07, for both; the host keeps the voice language beside it.
+`asset_lookup_by_id` (level 1's 0x45b5a0, its copy in every level and the boot module's 0x3a1630; [languages.md](reversing/languages.md)
+§4; a leaf, called only by the stream player 0x45b800 / its copies) is a hook point: for the ids it looks up by the language (the
+scenes' soundtracks, < 1000 and 4000..4999, by `lang`; the voice lines 1000..2999 and from 6000, by `lang'`) the hook runs it with the
+byte set to the voice language and puts the byte back; an empty entry there (the global lines: 259 in English, 233..234 in the other
+languages) is looked up again in the text language, as rac1 plays a line the voice lacks in the text language. The movies' sound track
+(the player's third argument, the language: `movie_open_hyp`, `movie_set_track`) is the voice language's (each PSS has six tracks). The
+subtitles stay the text's (the scene record's slot 1 and the tables' columns are read elsewhere). Same as Text (the default): nothing
+is changed or read. Japanese (rac1's with its Japanese data disc) is not offered: RAC3's Japanese disc is not surveyed.
+
+**Fades** (`src/enhance/fades.{h,cpp}`; rac1's row and key `fades`, 1 Original, 0 Fast): the screen fade (level 1's 0x402a10, every
+level's copy, the boot module's; rac1's 0x1f9838) waits for n + 2 vsyncs through sceGsSyncV 0x12c908. **Original is RAC3's default**
+(rac1's is Fast): each of the fade's frames shown as on the PS2. Fast: the fade is a hook point that runs it with its vsyncs not
+shown (`lib_gs_vsync_hidden`, `src/game/lib/gs_vsync.h`: `ee_thread_vsync(kind, false)`), so its loop runs whole inside one host frame
+(the same memory writes, the frame counter by n + 2, the sound's vsyncs) and the screen cuts. 30 calls in level 1's code, 32..43
+in the other levels', 13 in the boot module's.
+
+`RAC3_ADVANCED="voice_language de,fades 0"` sets them for a test run; `RAC3_ADVANCED_HOOKS=0` leaves both hooks out (the generated
+callees called as they are).
+
+Proofs (`RAC3_RAMHASH` every frame, headless, one run at a time; scratch/m19; the baseline made with main's binary 171a187 before
+the regeneration):
+
+| Run | Against | Result |
+|---|---|---|
+| defaults: the reference run to 4000, the tour to 20,000 | main's binary, the same input | EE memory the same at every frame (4,000 and 20,000); the pictures 1649 / 3000 / 3500 / 4000 and 5000 / 9000 / 13,000 / 17,000 the same (hashes of the pixels) |
+| the hooks not installed (`RAC3_ADVANCED_HOOKS=0`), the reference run and the tour | the defaults | the same at every frame, the same pictures |
+| Voice English, Fades Original given (`voice_language en,fades 1`: the hooks' own paths with the text's language) | the defaults | the same at every frame, the same pictures |
+| levels 2, 3, 8, 20, 31 by the warp at 3100, 4,500 frames | main's binary | the same at every frame, the pictures 3900 / 4400 the same |
+| the Advanced page (main menu, `scratch/m19/page_pads.txt`) | - | Voice steps Same as Text, English, French, German; Fades Original -> Fast; the other rows as before |
+| **Voice German**, English text, the reference run | the defaults | the pictures 3000 / 4000 the same; the movies with track 3 (the logos, the intro, NEW GAME's); the sound differs only in seconds 32..34 (NEW GAME's movie) and 48..54 (level 1's first lines, the vendor's greeting); the state line every 50 frames (mode, Ratchet's position, his state, bolts, level) the same to 4000; EE memory differs from frame 2945 on (the first voice line), at frame 3300 in 27 KB: the stream player's records and the sound's (0x140b05, 0x1d4be1, 0x1a35f4..0x1a37c3, 0x1a8524, 0x2e5f74) and 0x5ba7d0.. (buffers of the stream's data) |
+| **Fades Fast**, the reference run and the tour | the defaults | EE memory the same to frame 371, then from the first fade (the front end's, frame 372) frame f is the Original run's f + 6 exactly (the fade's n + 2 = 6 vsyncs in one host frame) until the scripted START at 1350 lands 6 frames later in the game's time; from there the runs' input (pads by host frame, the tour's pokes and autopilot) meets the game at other moments: the tour plays the same route to level 2 (positions the same at most state lines, bolts differ by what the steering picked up). The pictures differ (shifted). Not checked: a window (all runs headless) |
+
 ### Language (M17)
 
 `src/enhance/language.{h,cpp}`. The main menu's Options > Language row (the game's own, 0x14f) steps through **English, French,
@@ -418,8 +459,7 @@ after Triangle.
 
 **Limits.** Our pages' names and rows are English in every language (rac1 translates its own; RAC3's are not yet). The NTSC
 layout was not made for German: the Options screen's button bar has UMSCHALTEN over the R1 box (the PAL build's layout not
-compared). Voice apart from the text (rac1's Voice row) is not offered: the voices follow the text language as in the game
-([port-inventory.md](port-inventory.md)).
+compared). Voice apart from the text (rac1's Voice row): M19, the Advanced page's Voice row ("Voice and Fades (M19)" above).
 
 ## Debug tools
 

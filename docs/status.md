@@ -179,6 +179,12 @@ the boot ELF's loader, which unpacks the game.
     Ambient Occlusion's SSAO+, HBAO, GTAO, MXAO and their 1/2 in the view's space of the post pass ([lighting.md](lighting.md#the-other-occlusion-modes-m18));
     the sound's player variables. Defaults: RAM every frame and the pictures the same as main's (reference run, tour). Fades
     studied: the screen fade 0x402a10 needs a hook point, a regeneration ([port-inventory.md](port-inventory.md)).
+  - **M19: Voice and Fades, one regeneration (2026-11-09)**: two hook points (`+main`): the asset lookup 0x45b5a0 / 0x3a1630 and the
+    screen fade 0x402a10, every level unit rebuilt once. The Advanced page's Voice (rac1's `voice_language`: the scenes' soundtracks,
+    the voice lines and the movies' track in another language than the text) and Fades (Original, the default; Fast: the fade's
+    frames in one host frame) ([settings.md](settings.md#voice-and-fades-m19)). Defaults and the hooks left out: RAM every frame and
+    the pictures the same as main's (reference run, tour, levels 2, 3, 8, 20, 31). Corrected Texts studied (the PAL disc's English
+    differences are regional wording): a decision first.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the
