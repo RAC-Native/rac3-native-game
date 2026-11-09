@@ -16,6 +16,7 @@ namespace {
 bool g_open = false;
 uint32_t g_lsn = 0;
 MovieSkipFn g_skip = nullptr;
+MovieTrackFn g_track = nullptr;  // (M19: Voice, movie_set_track)
 
 // orig: (none) the player's loop (0x3afc70, level 1's 0x4cedb8) with its code's pad reader (0x3a3e30, level 1's 0x45e370)
 int32_t movie_loop(uint32_t pads_fn) {
@@ -68,6 +69,7 @@ int32_t movie_loop(uint32_t pads_fn) {
 
 // orig: 0x003affe8
 void movie_open_hyp(uint32_t lsn, uint32_t size, uint32_t track) {
+    if (g_track != nullptr) track = g_track(track);  // (M19: the voice language's track, src/enhance/voice.h)
     g_open = movie_hw_open(lsn, size, static_cast<int>(track));
     g_lsn = lsn;
     std::fprintf(stderr, "[movie] sector 0x%x, %u bytes, track %u: %s\n", lsn, size, track, g_open ? "playing" : "cannot be opened");
@@ -80,6 +82,8 @@ int32_t movie_loop_hyp(uint32_t, uint32_t, uint32_t) { return movie_loop(0x003a3
 int32_t movie_loop_lv1_hyp(uint32_t, uint32_t, uint32_t) { return movie_loop(lv_addr_routine(0x0045e370u)); }  // (and its copies in the other levels, with or without RAC3_LEVEL_MAPS: src/game/level_map.h)
 
 void movie_set_skip(MovieSkipFn fn) { g_skip = fn; }
+
+void movie_set_track(MovieTrackFn fn) { g_track = fn; }
 
 // orig: 0x003b01c0
 void movie_close_hyp() {

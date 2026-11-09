@@ -2,6 +2,8 @@
 // per line) and the pages' rows. Host code.
 #include <enhance/advanced.h>
 
+#include <enhance/voice.h>
+
 #include <game/dispatch.h>
 #include <game/lib/ee_regs.h>
 #include <platform/platform.h>
@@ -23,14 +25,23 @@ std::mutex g_m;
 bool g_enabled = false;  // (the preferences read and written: not in a headless run)
 bool g_dirty = false;
 std::atomic<bool> g_skip_intro{false};
+std::atomic<bool> g_fast_fades{false};
+std::atomic<int> g_voice{-1};
 std::atomic<bool> g_pressed_since_movie{false};  // (Intro Movies: a button pressed in the front end since its last movie)
 
 // orig: (none) one key's value applied; false: not a key of ours
 bool apply_key(Advanced& a, const char* key, const char* val) {
+    if (std::strcmp(key, "voice_language") == 0) {
+        const int c = voice_choice_from_name(val);
+        if (c == -2) return false;
+        a.voice = c;
+        return true;
+    }
     int v = 0;
     if (std::sscanf(val, "%d", &v) != 1) return false;
     if (std::strcmp(key, "focus_pause") == 0) a.focus_pause = v != 0;
     else if (std::strcmp(key, "skip_intro") == 0) a.skip_intro = v != 0;
+    else if (std::strcmp(key, "fades") == 0) a.fast_fades = v == 0;
     else return false;
     return true;
 }
@@ -59,13 +70,22 @@ void prefs_write(const Advanced& a) {
         std::fprintf(stderr, "[advanced] could not write %s\n", path.string().c_str());
         return;
     }
-    std::fprintf(f, "focus_pause %d\nskip_intro %d\n", a.focus_pause ? 1 : 0, a.skip_intro ? 1 : 0);
+    std::fprintf(f, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\n", a.focus_pause ? 1 : 0, a.skip_intro ? 1 : 0,
+                 a.fast_fades ? 0 : 1, voice_choice_name(a.voice));
     std::fclose(f);
 }
 
 // ---- the pages ----
-enum Row : int { kSubtitles, kFocusPause, kSkipIntro, kRows };
-constexpr const char* kNames[kRows] = {"Subtitles", "Pause on Focus Loss", "Intro Movies"};
+enum Row : int { kSubtitles, kVoice, kFocusPause, kSkipIntro, kFades, kRows };
+constexpr const char* kNames[kRows] = {"Subtitles", "Voice", "Pause on Focus Loss", "Intro Movies", "Fades"};
+constexpr int kVoices = static_cast<int>(sizeof kVoiceChoices / sizeof kVoiceChoices[0]);
+
+// orig: (none) the Voice row's place of a choice
+int voice_index(int c) {
+    for (int i = 0; i < kVoices; ++i)
+        if (kVoiceChoices[i] == c) return i;
+    return 0;
+}
 constexpr uint32_t kSubtitlesByte = 0x00143956;  // (the game's Subtitles option, the main menu's row 0x148)
 constexpr uint32_t kSubtitlesToggle = 0x003b6530;  // (the main menu's handler of that row: the byte toggled)
 
@@ -77,6 +97,8 @@ void row_value(int r, std::string& name, std::string& value) {
     case kSubtitles: value = ee_read<uint8_t>(kSubtitlesByte) != 0 ? "On" : "Off"; break;
     case kFocusPause: value = a.focus_pause ? "On" : "Off"; break;
     case kSkipIntro: value = a.skip_intro ? "Skip" : "Original"; break;
+    case kVoice: value = voice_choice_text(a.voice); break;
+    case kFades: value = a.fast_fades ? "Fast" : "Original"; break;
     default: break;
     }
 }
@@ -94,6 +116,15 @@ void row_step(int r, int dir) {
     }
     case kFocusPause: a.focus_pause = dir == 0 ? !a.focus_pause : dir > 0; break;
     case kSkipIntro: a.skip_intro = dir == 0 ? !a.skip_intro : dir > 0; break;
+    case kFades: a.fast_fades = dir == 0 ? !a.fast_fades : dir > 0; break;
+    case kVoice: {
+        int i = voice_index(a.voice);
+        if (dir == 0) i = (i + 1) % kVoices;
+        else if (dir > 0 && i + 1 < kVoices) ++i;
+        else if (dir < 0 && i > 0) --i;
+        a.voice = kVoiceChoices[i];
+        break;
+    }
     default: return;
     }
     advanced_set(a);
@@ -142,7 +173,7 @@ void advanced_load(bool enhancements) {
     std::lock_guard<std::mutex> lk(g_m);
     g_enabled = enhancements;
     if (enhancements && prefs_read(advanced_prefs_path(), g_a)) std::printf("[advanced] preferences: %s\n", advanced_prefs_path().c_str());
-    // testing: RAC3_ADVANCED="skip_intro 1,focus_pause 1" (any of the file's keys), never written to the preferences
+    // testing: RAC3_ADVANCED="skip_intro 1,focus_pause 1,fades 0,voice_language de" (any of the file's keys), never written to the preferences
     if (const char* e = std::getenv("RAC3_ADVANCED")) {
         std::string s = e;
         size_t p = 0;
@@ -154,6 +185,8 @@ void advanced_load(bool enhancements) {
         }
     }
     g_skip_intro.store(g_a.skip_intro, std::memory_order_release);
+    g_fast_fades.store(g_a.fast_fades, std::memory_order_release);
+    g_voice.store(g_a.voice, std::memory_order_release);
 }
 
 void advanced_set(const Advanced& a) {
@@ -162,6 +195,8 @@ void advanced_set(const Advanced& a) {
     g_a = a;
     g_dirty = true;
     g_skip_intro.store(g_a.skip_intro, std::memory_order_release);
+    g_fast_fades.store(g_a.fast_fades, std::memory_order_release);
+    g_voice.store(g_a.voice, std::memory_order_release);
 }
 
 void advanced_frame() {
@@ -185,6 +220,10 @@ bool advanced_focus_paused(bool focused, uint64_t frame) {
     }
     return paused;
 }
+
+bool advanced_fast_fades() { return g_fast_fades.load(std::memory_order_acquire); }
+
+int advanced_voice() { return g_voice.load(std::memory_order_acquire); }
 
 bool advanced_skip_intro() { return g_skip_intro.load(std::memory_order_acquire); }
 

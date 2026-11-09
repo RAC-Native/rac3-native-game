@@ -47,3 +47,7 @@
 0x003b6220 main  # the Options list's texts and values written (from 0x3b56b4 at the screen's start, 0x3b59ac each frame)
 0x003b5ee0 main  # the Options screen's selected row and its help (from the screen's frame 0x3b5998)
 0x003b5dc8 main  # the Options screen's input, a1 the presses: Cross the row's handler, Triangle back (from 0x3b59a4)
+# the player's options of M19 (docs/settings.md "Voice", "Fades"; src/enhance/voice.h, fades.h), both `+main`: their copies in the
+# boot module too
+0x0045b5a0 +main  # asset_lookup_by_id (the boot module's 0x3a1630; languages.md §4): Voice, the lookup by the voice language
+0x00402a10 +main  # the screen fade (rac1's 0x1f9838; a0 its frames): Fades Fast, its vsyncs not shown

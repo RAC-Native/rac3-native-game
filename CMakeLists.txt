@@ -189,6 +189,8 @@ set(RAC3_HOST_SOURCES
     src/enhance/graphics_page.cpp  # (M7: the in-game Graphics page, src/game/ovl/gui_pages.h)
     src/enhance/advanced.cpp  # (M17: the Advanced page's global rows, advanced_options.txt; docs/settings.md)
     src/enhance/language.cpp  # (M17: the text language, console.txt, the five-language row; docs/settings.md)
+    src/enhance/voice.cpp  # (M19: Voice apart from the text: the asset lookup's hook, the movies' track; docs/settings.md)
+    src/enhance/fades.cpp  # (M19: Fades Original / Fast: the screen fade's hook; docs/settings.md)
     src/host/audio_out.cpp
 )
 if(WIN32)

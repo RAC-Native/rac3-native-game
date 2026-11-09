@@ -11,6 +11,10 @@
 //    the start or its movie before: the logos and the intro at the start, the same and the demo while it waits at the main menu) at
 //    their first picture, through the movie player's own skip (as its START); NEW GAME's movie, the multiplayer tutorial and the
 //    levels' movies are played.
+//  - Voice (`voice_language`, rac1's key and names: same, en, fr, de, es, it; M19): the spoken language apart from the text's.
+//    Same as Text (the default) is the original. src/enhance/voice.h.
+//  - Fades (`fades`, rac1's key: 1 Original, 0 Fast; M19): Original (RAC3's default) shows the screen fade's frames as on the PS2,
+//    Fast runs them inside one host frame (rac1's default; a removed compromise). src/enhance/fades.h.
 //  - The main menu's version of the page adds the game's own Subtitles row (0x148, its byte 0x143956, its handler 0x3b6530), whose
 //    place in the main menu's Options list the page takes (src/game/front/fe_pages.h).
 #ifndef RAC3_ENHANCE_ADVANCED_H
@@ -26,6 +30,8 @@ namespace rac3::enhance {
 struct Advanced {
     bool focus_pause = false;
     bool skip_intro = false;
+    bool fast_fades = false;  // (`fades 0`)
+    int voice = -1;           // (-1 the same as the text, else the game's language code: src/enhance/voice.h)
     bool operator==(const Advanced&) const = default;
 };
 
@@ -49,6 +55,11 @@ bool advanced_skip_intro();
 bool advanced_intro_movie(uint32_t lsn, uint32_t mode, bool front);
 // After each host frame's game frames, on the game's thread: the front end's presses noted (Intro Movies)
 void advanced_game_frame();
+
+// Fades: Fast (read by the screen fade's hook, src/enhance/fades.cpp)
+bool advanced_fast_fades();
+// Voice: -1 the same as the text, else the game's language code (read by src/enhance/voice.cpp)
+int advanced_voice();
 
 // The pages: the pause menu's (the global rows) and the main menu's (the game's Subtitles row first)
 const GuiPage& advanced_page();
