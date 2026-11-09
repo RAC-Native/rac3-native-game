@@ -193,7 +193,8 @@ eer::TrRet cam_turn_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint6
         if (r32(MODE()) == 0) g_follow_ran.store(true, std::memory_order_relaxed);
         const float dx = g_look[0].exchange(0.0f, std::memory_order_relaxed), dy = g_look[1].exchange(0.0f, std::memory_order_relaxed);
         const uint32_t w = ru(cam + 0x70), s = w + 0x1e0, off = w + 0x180;
-        const float h0 = g_log && (dx != 0.0f || dy != 0.0f) ? heading(off) : 0.0f;
+        const bool log = g_log && (dx != 0.0f || dy != 0.0f || f12 != 0.0f);  // (testing: the mouse's or the stick's turn)
+        const float h0 = log ? heading(off) : 0.0f;
         const float b0 = f13;
         if (dx != 0.0f)  // (the offset turned by +a turns the view's heading by +a, as cam0_turn's yaw: the mouse's right is -a)
             game_call_v(FN_ROTATE(), off, off, PLAYERS() + 0x20, -dx);
@@ -212,7 +213,7 @@ eer::TrRet cam_turn_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint6
                 f13 = g_mouse_pitch == 0.0f ? 0.0f : (0.0f < g_mouse_pitch ? g_mouse_pitch * k + CAM_PITCH_DEAD : g_mouse_pitch * k - CAM_PITCH_DEAD);
             }
         }
-        if (g_log && (dx != 0.0f || dy != 0.0f)) {
+        if (log) {
             const float h1 = heading(off);
             const eer::TrRet r = orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
             std::printf("[direct] look %.5f %.5f: offset heading %.5f -> %.5f (turned %.5f) -> after cam0_turn %.5f; yaw input %.3f, pitch input "
