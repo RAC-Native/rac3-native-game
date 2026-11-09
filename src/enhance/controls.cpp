@@ -25,7 +25,7 @@ constexpr uint32_t IN_HAND = 0x001a5e08;        // the item in Ratchet's hand (t
 constexpr uint32_t ASKED = 0x001a71d8;          // the item asked for (the quick select's and 0x449ae8's request)
 constexpr uint32_t HERO_MOBY = 0x001a71a0;      // his moby (0 before a level's hero exists)
 constexpr uint32_t HERO_STATE = 0x001a71a4;     // his state
-constexpr uint32_t HERO_KIND = 0x001a71c4;      // which quick select opens: 0 / 3 Ratchet's (0x41aac8), 1 Clank's (0x41be10)
+constexpr uint32_t HERO_KIND = 0x001a71c4;      // (byte) which quick select opens: 0 / 3 Ratchet's (0x41aac8), 1 Clank's (0x41be10)
 constexpr uint32_t HEALTH = 0x001a7430;
 constexpr uint32_t RINGS = 0x001d4c60;          // the quick select's two rings of 8 items (0x1d4c60, 0x1d4c80)
 constexpr uint32_t VERSION = 0x001425c0;        // each item's version: its row in the items' table
@@ -72,14 +72,17 @@ bool g_log = false;                // (testing) RAC3_HOST_INPUT_LOG
 
 uint32_t row(int item) { return ITEM_ROWS() + static_cast<uint32_t>(r8(VERSION + static_cast<uint32_t>(item))) * 0xf0; }
 
-// Where the hero's own code (0x503b68) could open Ratchet's quick select this frame (its conditions there, Triangle aside)
+// Where the game could open Ratchet's quick select this frame, Triangle aside: the conditions both its openers share, the hero's
+// own (0x503b68, the quick select without the game's Quick Select pause) and the gameplay mode's (0x4b5368, with it: 0x143a06 set)
 bool could_open() {
     if (r32(MODE()) != 0 || ru(HERO_MOBY) == 0 || r32(HEALTH) < 1) return false;
-    const int32_t kind = r32(HERO_KIND);
+    const uint8_t kind = r8(HERO_KIND);  // (a byte: lbu 0x25e4 of the player block)
     if (kind != 0 && kind != 3) return false;
-    if (r8(0x001a5dfc) == 2 || r32(LV(0x002d1630)) != 0 || r8(0x00143a06) != 0 || r32(LV(0x001dfbc8)) <= 7) return false;
-    if (r32(HERO_STATE) == 0x58) return false;
-    const bool free = kind == 1 || ee_read<int16_t>(0x001a4db2) != 0;
+    if (r32(LV(0x002d1630)) != 0 || r32(LV(0x001dfbc8)) < 8 || r8(0x001a71d2) != 0 || r8(0x001a5dfc) == 2) return false;
+    const int32_t state = r32(HERO_STATE);
+    if (state == 0x58 || state == 0x74 || state == 0x39 || state == 0x1c || state == 0x31) return false;
+    if (!(ee_read<float>(LV(0x001df9d0)) < 0.2f)) return false;
+    const bool free = ee_read<int16_t>(0x001a4db2) != 0;  // (0x503b68: the locks below do not hold then)
     if (r8(0x001a71cd) != 0 && !free) return false;
     if (r8(0x001a71c8) != 0 && !free) return false;
     return true;
@@ -148,6 +151,7 @@ void item_cycle(int dir) {
         if (!equip(item)) {
             g_pending = item;
             g_pending_frames = 0;
+            if (g_log) std::printf("[items] item 0x%x: its model loading\n", item);
         }
         return;
     }
@@ -174,7 +178,10 @@ void controls_game_frame() {
         return;
     }
     if (g_pending != 0) {  // (an item whose model was loading: put in hand once loaded, while the hand could still change)
-        if (++g_pending_frames > 120 || !could_open() || ru(HUD() + 3 * 0x90 + 0x34) != 0) g_pending = 0;
+        if (++g_pending_frames > 120 || !could_open() || ru(HUD() + 3 * 0x90 + 0x34) != 0) {
+            if (g_log) std::printf("[items] item 0x%x dropped (%d frames)\n", g_pending, g_pending_frames);
+            g_pending = 0;
+        }
         else if (equip(g_pending)) g_pending = 0;
     }
     for (int i = 0; i < 2; ++i) {

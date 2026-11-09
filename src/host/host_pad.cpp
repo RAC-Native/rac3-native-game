@@ -225,7 +225,7 @@ void sim_read() {
         size_t k = 0;
         while (k < ins.size()) {
             size_t p = ins.find('+', k);
-            if (p == std::string::npos || (p > k && ins[p - 1] == ':')) p = ins.find('+', p + 1);  // ("pad:+leftx": its sign)
+            if (p != std::string::npos && p > k && ins[p - 1] == ':') p = ins.find('+', p + 1);  // ("pad:+leftx": its sign)
             if (p == std::string::npos) p = ins.size();
             const std::string tok = ins.substr(k, p - k);
             k = p + 1;

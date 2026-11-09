@@ -28,7 +28,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | | Have (before M17) | Ported in M17 | Missing, cheap (G) | Missing, medium / large | Not applicable to RAC3 |
 |---|---|---|---|---|---|
 | Display / Graphics | 18 of rac1's rows (all of Display but Renderer and Monitor; the lighting, AO, sun rays, particles) | Monitor, AO Intensity; **M18**: the Graphics switch + presets, Lighting Original, the other AO modes | - | Renderer (Vulkan), Surface Detail / water / grass | Overscan (removed in rac1) |
-| Controls | the bindings page, Invert Look | - | - | mouse (look, modes, sensitivities), Next / Previous Weapon, vibration on the host, the DualSense | - |
+| Controls | the bindings page, Invert Look | **M21**: the mouse (Stick: look, sensitivity), the wheel, Next / Previous Weapon, the host's vibration (the DualSense's actuators as rumble) | - | the mouse's Direct mode (a hook point: a regeneration, designed in input.md), Aim Sensitivity, the DualSense's triggers / light bar (rac1's own pulses) | - |
 | Advanced (global) | - | Pause on Focus Loss, Intro Movies (ours); **M19**: Fades, Voice | - | Corrected Texts (PAL data disc), cut content | 1.02 Fixes / Gameplay (RAC1's later build) |
 | Advanced (gameplay) | the game's own Quick Select pause, strafe, vibration switch, cutscene skip, buy-all-ammo vendor | - | - | Modern aiming | Movement RAC 3 (it is RAC3's), Buy All Ammo (RAC3's vendor has it) |
 | Language | the game's text row (3 languages), Subtitles | the Text row's five languages, console.txt; **M19**: Voice apart from Text (and the movies' track) | - | - | Movie Subtitles (RAC3's movies have the game's own subtitles) |
@@ -57,9 +57,11 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | rac1 | rac3 | RAC3 needs differently | Kind | Estimate |
 |---|---|---|---|---|
 | Device, the 15 bindings, Defaults, Invert Look | yes (M7) | - | G | - |
-| Next Weapon / Previous Weapon (PC actions), the mouse wheel | no | RAC3's quick select / weapon list (its own item table, `give_item` known) | P-ish (input only, but it equips through the game) | medium (2 d) |
-| Mouse look, Mouse Mode (Direct / Stick), Mouse / Aim Sensitivity | no: the host reads no mouse | the host's mouse (capture, raw motion), the stick mode first (pure input); Direct turns RAC3's camera (its camera code reversed) | G (stick) / P (direct) | medium (stick 1 d) / large (direct) |
-| Vibration (experimental), Adaptive Triggers, light bar | no on the host; the game has its own Vibration switch (Controls / Camera) | libpad's actuator words to the host's rumble (rac1's `dualsense.cpp`, kernel FF, XInput) | G | medium (2 d) |
+| Next Weapon / Previous Weapon (PC actions), the mouse wheel | **M21** | the quick select's two rings, put in hand as its release 0x41ab20 does, or the open ring's selection moved, between game frames ([input.md](input.md#the-wheel-and-the-weapon-actions)) | G (input; equips through the game's own code) | done |
+| Mouse look, Mouse Sensitivity (Stick) | **M21** | the host's mouse (capture on a click, raw motion), rac1's Stick mode; Mouse Look off by default | G | done |
+| Mouse Mode Direct, Aim Sensitivity | no | the follow camera's `cam0_turn` 0x3e7668 a hook point (a regeneration), rac1's `advanced_mouse_camera` on RAC3's offsets ([input.md](input.md#direct-the-design)) | G | medium, with a regeneration |
+| Vibration (on the host) | **M21** | the game's own motors (scePadSetActDirect) to rac1's `rumble.h` (kernel FF, XInput, a DualSense's report), Vibration Strength; the game's Vibration switch stays the game's | G | done |
+| Adaptive Triggers, light bar | no | rac1's are its own pulses (RAC1 has no vibration); RAC3 would need its own events | G | medium |
 
 ## Advanced (rac1: advanced.md)
 
@@ -120,7 +122,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 4. **Corrected Texts** from the PAL data disc (the merge decision 14 designed; the PAL image is in assets/iso; a decision first, M19).
    **Done in M20**: our pages' texts translated (the five languages, settings.md "Our pages' languages").
 5. **Done in M20**: **Sound**: High Precision mix, 5.1 / 7.1 (the Sound page).
-6. **Controls**: the mouse (stick mode first), Next / Previous Weapon, the host's vibration.
+6. **Controls**: the mouse (stick mode first), Next / Previous Weapon, the host's vibration (M21: done but Direct, which waits for a regeneration).
 7. Gameplay rows (per save, New Game's modes): Modern aiming; cut content after a census. Then mods, the launcher, the update check.
 
 Proofs of each port: [settings.md](settings.md) "Advanced (M17)", "Language (M17)" and the Graphics table.

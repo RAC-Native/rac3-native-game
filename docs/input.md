@@ -56,6 +56,31 @@ camera code takes the angles beside the pad. In RAC3 the camera code is generate
 camera, so a regeneration (every level unit rebuilt once, as M19's). See "Direct: the design" below. Until then `mouse_mode
 direct` is read as `stick` and the page offers no Mouse Mode row.
 
+### Direct: the design
+
+rac1 (`camera_follow.cpp` `cam0_place_frame` 0x2e9bb0): `cam0_stick(cam, a, b)` reads the right stick, then
+`advanced_mouse_camera(cam, b)` turns the follow camera's offset (`*(cam + 0x70) + 0x130`) by the mouse's yaw about the up
+axis and holds the stick's pitch spring (`*(cam + 0x70) + 0x1a8`, its +8 target, +0xc speed) where the mouse put it, then
+`cam0_turn(cam, a, b)`, the collision and the aim run as they are. The cross-game map pairs RAC3's follow camera with it
+(`assets/generated/xmatch/functions.txt`, level 1): `cam0_place_frame` 0x3e87b0 (graph, high), `cam0_stick` 0x3e7478 (call,
+0.71), **`cam0_turn` 0x3e7668** (fuzzy, 0.77), `camera_angle_spring` 0x3f1438. The port:
+
+1. `cam0_turn` 0x3e7668 a hook point (`tools/codegen/gen/hooks.txt`, `+main`: the generated function still there, the hook
+   calling it), as M19's asset lookup and screen fade: **a regeneration**, every level unit rebuilt once (M19: about 2 h of
+   generation at `--jobs 2`, the level units about 215 s each at -j1).
+2. The hook (host code, `src/enhance/controls.cpp`): when Direct is on and the mouse moved, the angles (`host_input.h`
+   `direct_look`, rac1's 0.0025 rad a pixel at sensitivity 1) applied as rac1's `advanced_mouse_camera`, on RAC3's offsets
+   (to read first from 0x3e7478 / 0x3e7668 against rac1's 0x2e89b0 / 0x2e8bb8: the offset vector, the pitch spring, the
+   stick's dead zone and range), then the generated `cam0_turn`; the host asks for the angles only when the hook ran the frame
+   before (rac1's `advanced_mouse_direct`), else the mouse stays a stick (menus, the ring, scenes, Clank, the ship).
+3. Proofs: Direct off, RAM every frame and pictures the same as main's; Direct on with no movement, the same; a scripted
+   movement (`RAC3_HOST_INPUT` `move:`), the camera's heading turned by the expected angle (`RAC3_WATCH` on the camera).
+4. The page's Mouse Mode row (Direct, Stick) and Aim Sensitivity once RAC3 has an aim mode to give it (rac1's modern aim is
+   its own; RAC3's lock-strafe aims with the stick).
+
+Several items can share that regeneration (Corrected Texts' text hook is already a hook point; the Advanced page's gameplay
+rows if any need one).
+
 ## The wheel and the weapon actions
 
 The wheel's notches are presses (rac1's `WheelPulse`): one host frame held, one released, up to 4 waiting a direction.
@@ -65,14 +90,16 @@ The wheel's notches are presses (rac1's `WheelPulse`): one host frame held, one 
 - **The quick select open** (Triangle held: the HUD element in slot 3 of the table `0x2e6110` has the update 0x41ab20): its
   selection (+0x74) moves to the next (previous) slot holding an item, the choice's fade (+0x71) restarted, as the D-pad
   moves it (0x41ab20's own D-pad branch uses the slots' neighbour fields). The game equips it when Triangle is let go.
-- **Else**, where the hero's own code could open the quick select (0x503b68's conditions: gameplay mode, the hero there and
-  alive, `0x1a71c4` 0 or 3, `0x1a5dfc` not 2, `0x2d1630` / `0x143a06` clear, `0x1dfbc8` over 7, the state not 0x58, the
+- **Else**, where the game could open the quick select (the conditions its two openers share, the hero's 0x503b68 and, with
+  the game's own Quick Select pause `0x143a06`, the gameplay mode's 0x4b5368: gameplay mode, the hero there and alive, the
+  byte `0x1a71c4` 0 or 3 (Ratchet), `0x2d1630` clear (set at a level's start), `0x1dfbc8` 8 or more, `0x1a71d2` clear,
+  `0x1a5dfc` not 2, the hero's state not 0x58 / 0x74 / 0x39 / 0x1c / 0x31, `0x1df9d0` under 0.2, the
   `0x1a71cd` / `0x1a71c8` locks), and the quick select's slot empty: the next (previous) item of the two rings (`0x1d4c60`,
   `0x1d4c80`, 16 slots in turn) after the one in hand (`0x1a5e08`) is put in hand as 0x41ab20 does on Triangle's release:
   the switch counters (`0x1a7d00` + 1 when the item changes, `0x1a7d04` the play time's max, `0x1a7d08` the level's bit),
   the item asked for `0x1a71d8`, the recent items `0x503930(item)`, the ammo clamped to the version's most (row +0x8a when
   +0x84 is set). The item's model is loaded first when it is not (`0x429fc8` / `0x429db0`, as the ring does while an item is
-  selected), the switch done once it is (within 2 s). The vision items 0x24..0x26 (the ring's specials: they set
+  selected), the switch done once it is (within 2 s). The special items 0x24..0x26 (the ring's specials: they set
   `0x1439f4` and call `0x510530`, nothing in hand) are passed over.
 
 The addresses are level 1's, other levels' through their maps (`LV`); on a level without a map nothing is done.
@@ -108,3 +135,22 @@ window: `<from>[-<to>]:<input>[+<input>..],..` with controls.txt's input names (
 (`RAC3_PAD_SCRIPT`) the host's pad is merged into it while it holds anything (libpad's `seen`; an idle host pad, every other
 headless run, leaves the script as it is). `RAC3_HOST_INPUT_LOG=1` prints the pad made and the game's pad record when they
 change, and the weapon actions' choices (`[items]`).
+
+## Proofs (M21, `scratch/m21/tests.sh`, headless)
+
+| Run | What | Result |
+|---|---|---|
+| Defaults: reference run (4000 frames), tour (20000) | M21's binary against main 518e9c3's, fresh baselines | RAM hashes every frame and the screenshots the same |
+| `mouse` | `mouse_look 1`; `move:10/0` | pad right x 0xbf (half tilt), the game's record +0x100 0.210 (after its dead zone) |
+| | `move:-40/5` | right 0x00 / 0x9f: the game's -1.000 / 0 (0x1f inside the dead zone) |
+| | `move:0/-15` + `key:w` | right y 0x1f, left y 0x00: the game's -0.631 and -1.000, held 0x1000 (its stick-as-D-pad bit) |
+| | `key:space`, `key:d` | Cross 0x0040; left x 0xff, the game's 1.000, held 0x2000 |
+| | two wheel notches a frame apart, X, wheel up | next on frames 3140 and 3142 (the second waited for the release), next, previous: one frame each |
+| `mouse_off` | the same script, the defaults (`mouse_look 0`) | the mouse's movement gives nothing; keys and the wheel as above |
+| `sens` | sensitivity 2, Invert Look; `move:5/5` | right 0xd9 / 0x25 (0.5, 0.5 inverted, taken to the square stick): the game's 0.552 / -0.552 |
+| `items` | 0x27, 0x2f, 0x77 given, 0x27 in hand (the debug menu's actions); X, wheel up, wheel up | 0x27 -> 0x2f -> 0x27 -> 0x77 (its model loaded first): `0x1a71d8` the item asked, the hand 0 then the item 3 to 5 frames later, as the ring's own switch; a press while `0x2d1630` is set (the level's start) does nothing |
+| | Triangle held (the ring open, game mode 4), two wheel notches | the selection -1 -> 0 -> 1; let go, 0x2f in hand (the game's own release) |
+| `vibe` | the tour, `vibration_strength 0.5`, `RAC3_DUALSENSE_OUT` | the game's motors from frame 4242 (the Shock Blaster's shots): low 0.411 (the big motor's 210 / 255, halved), high 0.5; 336 DualSense reports (USB, flags 0x02 / 0x04, right 128, left 105); RAM and pictures the same as main's |
+
+**Not verified here** (every run is headless): the cursor's capture and raw motion in a window, a real gamepad's rumble
+(kernel force feedback, XInput, a DualSense's hidraw node), the Controls page's new rows on screen.

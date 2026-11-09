@@ -5,11 +5,11 @@
 //
 //  - The quick select open (its HUD element, slot 3 of the element table 0x2e6110, updated by 0x41ab20): the ring's selection
 //    (+0x74) moves to the next (previous) slot holding an item, as the D-pad moves it; the game equips it when Triangle is let go.
-//  - Else, where the hero could open the quick select (the conditions of the hero's own code, 0x503b68), the next (previous) item of
+//  - Else, where the game could open the quick select (the conditions of its openers 0x503b68 / 0x4b5368), the next (previous) item of
 //    the quick select's two rings (0x1d4c60, 0x1d4c80: 16 slots in turn) after the one in hand (0x1a5e08) is put in Ratchet's hand
 //    as 0x41ab20 does when Triangle is let go: the switch counters 0x1a7d00..0x1a7d08, the item asked for 0x1a71d8, the recent
 //    items 0x503930, the ammo clamped to the version's most; the item's model loaded first (0x429fc8 / 0x429db0) when it is not.
-//    The quick select's three vision items (0x24..0x26: not put in the hand, they set 0x1439f4) are passed over.
+//    The quick select's three special items (0x24..0x26: not put in the hand, they set 0x1439f4) are passed over.
 // With no press nothing here runs: the defaults (and every headless run without RAC3_HOST_INPUT) leave the game as it is.
 #ifndef RAC3_ENHANCE_CONTROLS_H
 #define RAC3_ENHANCE_CONTROLS_H
