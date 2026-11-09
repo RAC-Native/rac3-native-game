@@ -354,7 +354,7 @@ walk 4.5..4.7 ms a frame, the mobys' beside it). Headless, unpaced: at 60 Hz bot
   stretched. Wider than 4:3: `Viewport::xscale` = 4:3 over the view's shape (the 2D drawn on the 4:3 frame in the middle, rac1's
   rule; a 2D primitive over the frame's whole width or height reaches the view's edges), `xscale_3d` 1 (the projected 3D, and now
   the strips that copy the 3D's frame-sized target to the screen, over the view's whole width). Movies keep their 4:3 box.
-- **The widened view** (`src/render/view_widen.{h,cpp}`): the draw frame (0x4010d0, the outermost hook) runs twice from the same
+- **The widened view** (`src/render/view_widen.{h,cpp}`; the double run, the default): the draw frame (0x4010d0, the outermost hook) runs twice from the same
   state: widened on a journal (RAC3's projection set-up 0x3ffac8 run again as a hand port, `projection_setup_scaled`: the game
   derives its y tangent from x, so the original cannot widen x alone; x times the widening and the field of view, y times the field
   of view; the frame draws in that view: the VU programs' constants, the passes' culling, the EE's effects, the frame hooks' notes
@@ -369,13 +369,14 @@ walk 4.5..4.7 ms a frame, the mobys' beside it). Headless, unpaced: at 60 Hz bot
   (`view_window_tangents`), so its NDC scale stays 1: the VU's screen points are already the widened view's. Testing:
   `RAC3_VIEW_DEBUG=1` (every 60 draw frames: the runs' bytes, the pages that differ, the packet's parts), `RAC3_VIEW_FORCE=1` (the two
   runs at 4:3 too: the picture as the game's own).
-- **The single run** (`RAC3_VIEW_RUNS=1`, testing; settings.md "The single run"): the draw frame once, widened, with the targeted
-  fixes (the projection and view back at its end, the moby drawn flag +0x31 on both paths, the tie and particle passes run first
-  in the game's own view by `own_view_run`). The tools it was found with stay: `RAC3_VIEW_ORACLE=1` (the double run, its first run
-  the single run's; `[view-oracle]` lines: per frame the lines the single run leaves otherwise, at exit the ranges with their
-  frames; `RAC3_VIEW_ORACLE_SHOW=<lo>-<hi>,..` both runs' words there), the access map and the read / write watches
-  (`runtime/kernel/ee_read_watch.h`: the slow read / write path of `ee_memory.cpp` below the watched ranges' start, the host's
-  call stack per site; offsets resolved with `nm` or `addr2line` on the binary), `RAC3_RAMHASH_MASK`.
+- **The single run** (M15, `RAC3_VIEW_RUNS=1`, not the default; settings.md "The single run"): the draw frame once, as steps each run twice in a row - in
+  the game's own world, quietly, then widened - with the own world kept beside the picture's (memory and the scratchpad by byte, the
+  packet buffers by page, the registers, VU0, the hardware's registers) and put in memory at the frame's end, the picture's bytes kept
+  for the packet's parts as the double run keeps them: the game's state the 4:3 game's but for bytes of the frame packet buffers, the
+  pictures the double run's, not faster on the tour. The tools: `RAC3_VIEW_ORACLE=1` (the
+  double run, its first run the single run without the own runs; `[view-oracle]` lines), `RAC3_VIEW_ORACLE=2` (the single run against
+  the game's own run of each frame from the same state; `_SHOW`, `_ALL`), `RAC3_VIEW_TRACE_ADDR`, the access map and the read / write
+  watches (`runtime/kernel/ee_read_watch.h`), `RAC3_RAMHASH_MASK`, `RAC3_RAMHASH_FILE`.
 - **The HUD in the frame-sized target** (`runtime/gs/gs_draw.cpp`, M7 part 3; M8: with the frame's sections noted, the 2D there is the
   HUD block's primitives only, below "The sky gap"): RAC3 draws its HUD into the frame-sized target with
   the 3D, then copies the target to the screen in strips over the view's whole width: in a widened view the HUD was stretched with
@@ -667,6 +668,29 @@ rac1), and Aquatos's underwater fog takes those far objects to its blue; the bat
 the batch MRP 34,268 (22,286): the two renderers agree once both fog or neither does, and with the fog both hide the objects alike.
 The fog is the GS's (FGE, FOGCOL, the vertices' F bytes the VU programs compute); a picture of the PS2 itself was not compared.
 
+## M15: the single run made exact (2026-11-08)
+
+settings.md "The single run" has what it does, how it was found, the proofs and the timings. Here what changed in the drawing's code:
+
+- `render_frame.cpp`: every stretch of the draw frame between and around its passes is a step (`frame_step`, through
+  `g_frame_step_wrap`, render_frame_window.h; nothing changes with the wrapper's default, the port check's original untouched); each
+  step's run starts from the registers the step started with, the own world's run from the own world's (`StepRegs`: where they are as
+  the last step's widened run left them, as its own run left them; f0 too).
+- `view_widen.cpp`: the own world (`OwnWorld`, `g_pkt_own`, `g_own_regs`, `g_own_vu`, `g_own_hw`), the steps' two runs (`rerun_pass`,
+  `own_view_run`), the frame's end as a Picture (`own_close`), the packet's write pointer carried (`own_refresh`); `RAC3_VIEW_ORACLE=2`,
+  `RAC3_VIEW_TRACE_ADDR`, `RAC3_VIEW_PASS_PROF`.
+- `runtime/kernel/ee_memory.cpp` `ee_journal_skip`: a journal's pages in a range left out of its runs (put back, or not saved), each
+  handed to a callback: the packet buffers' pages, whose byte runs were most of the journals' cost.
+- A fix for both runs (`on_kick`): a part's kick goes to the newest picture of its buffer. A level's load on the tour (frames 9074..
+  9082) left a picture half sent; the next one drawn into the same buffer had its first part sent as the game's own (no picture),
+  the rest widened: the scene's tfrag draws missing for its runs, rac1's renderer crashed at 9085 in the single run (the double run
+  drew a mixed frame there).
+- `src/host/main.cpp`: `RAC3_RAMHASH_FILE` (the hash lines to a file, never cut by other threads' output); `RAC3_RAMHASH_MASK`'s
+  `packets` leaves out the packet's write pointer and statistics too (the level's own addresses).
+
+Defaults (4:3) and the double run: the reference run's RAM the same as M14's at every frame and its pictures at 3000 / 3500 / 4000
+0 pixels; the double run at 16:9 against 4:3 the same at every frame, unmasked.
+
 ## Switches
 
 - `RAC3_PERF_OPAQUE=0|1|2`, `RAC3_PERF_PKT_MEMO=0|1|2` (M9: rac1's held opaque runs and the instances' memo; 2 their checks),
@@ -675,7 +699,10 @@ The fog is the GS's (FGE, FOGCOL, the vertices' F bytes the VU programs compute)
   rac1's renderer (the default when the setup exported its assets) or the batch MRP (the default for the batch MRP's checks).
 - `RAC3_GRAPHICS="key value,.."` (testing) the Graphics settings for a run (settings.md); `RAC3_VIEW_PROJ_CHECK=1` the projection
   set-up's hand port against 0x3ffac8 at each draw frame; `RAC3_VIEW_DEBUG=1`, `RAC3_VIEW_FORCE=1` the widened view's two runs (above);
-  `RAC3_VIEW_RUNS=1` the single run, `RAC3_VIEW_ORACLE=1` (`_EVERY`, `_SHOW`), `RAC3_VIEW_TIE_RERUN=0`, `RAC3_VIEW_TIE_TRACE=1` (above);
+  `RAC3_VIEW_RUNS=1` the single run (M15), `RAC3_VIEW_ORACLE=1` (`_EVERY`, `_SHOW`), `RAC3_VIEW_ORACLE=2`
+  (`_SHOW`, `_ALL`), `RAC3_VIEW_RERUN=0` (the single run's steps once, widened: not exact), `RAC3_VIEW_TRACE_ADDR=<hex>`,
+  `RAC3_VIEW_PASS_PROF=1` (the passes' and the single run's host time), `RAC3_VIEW_DEBUG_ALL=1` (with `RAC3_VIEW_DEBUG`: every frame's
+  picture and packet kick), `RAC3_RAMHASH_FILE=<file>` (above);
   `RAC3_READ_WATCH`, `RAC3_WRITE_WATCH`, `RAC3_WATCH_EXACT=1`, `RAC3_ACCESS_MAP=<file>` (`RAC3_ACCESS_MAP_TO=<frame>`), `RAC3_RAMHASH_MASK`;
   `RAC3_RAMHASH=1`, `RAC3_RAMDUMPS=<f1>,..:<prefix>` EE RAM hashed after every frame, dumped at those frames; `RAC3_CLOCK=<unix
   seconds>` the clock the game reads (sceCdReadClock) fixed, for runs compared frame by frame (level 16 reads it; M11); `RAC3_MRPW_TARGETDBG=1` where the world renderer's marks draw.

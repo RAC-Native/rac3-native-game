@@ -151,6 +151,14 @@ the boot ELF's loader, which unpacks the game.
     interiors' table's places; soft against the 3D's depth. Defaults: RAM and pictures the same as main's (reference run, tour, levels
     2, 3, 8, 20); High: RAM the same but for level 2's read back picture (MBs 6, 7). Materials, water and grass: studied, a proposal
     ([materials.md](materials.md)), not built.
+  - **M15: the widened view's single run (2026-11-08)**, settings.md "The single run", rendering.md "M15": the draw frame run once as
+    steps, each run in the game's own world then widened, the own world kept beside the picture's (memory, the packet buffers, the
+    registers, VU0, the hardware's registers) and put in memory at the frame's end. Against 4:3 (16:9, 32:9, field of view x1.50; the
+    reference run, the tour, levels 2, 3, 8, 20): the game's state the same at every frame but for the sun flare's known frames and
+    some bytes of the frame packet buffers (the moby skinning's area at their far end; seen at level changes); the pictures the
+    double run's. Not faster than the double run on the tour (337 s against 316 s, 4:3 192 s): the double run stays the default,
+    `RAC3_VIEW_RUNS=1` the single run. A fix for both: a packet part's kick goes to the newest picture of its buffer (the tour's
+    level load at 9074 left one half sent).
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the
