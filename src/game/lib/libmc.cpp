@@ -385,6 +385,10 @@ int32_t mc_get_dir(int32_t port, int32_t slot, uint32_t name, int32_t mode, int3
         std::string dir;
         if (!resolve(k == std::string::npos ? std::string() : pat.substr(0, k + 1), dir) || !dir_exists(dir)) return post(0xd, NOT_FOUND);
         const std::string leaf = k == std::string::npos ? pat : pat.substr(k + 1);
+        // a directory's first two entries on a PS2 card, "." and "..", listed as its files are (the game's
+        // check of its save directory counts them: 8 files and these 2)
+        for (const char* d : {".", ".."})
+            if (wild(leaf.c_str(), d)) g_card.listing.push_back(dir.empty() ? std::string(d) : dir + "/" + d);
         std::vector<std::pair<uint64_t, std::string>> m;
         for (const auto& [p, e] : g_card.entries)
             if (parent_of(p) == dir && wild(leaf.c_str(), p.substr(dir.empty() ? 0 : dir.size() + 1).c_str())) m.emplace_back(e.order, p);
@@ -394,15 +398,25 @@ int32_t mc_get_dir(int32_t port, int32_t slot, uint32_t name, int32_t mode, int3
     int32_t n = 0;
     while (n < max && g_card.listed < g_card.listing.size()) {
         const std::string p = g_card.listing[g_card.listed++];
-        const auto it = g_card.entries.find(p);
-        if (it == g_card.entries.end()) continue;
+        const std::string leaf = p.substr(p.rfind('/') == std::string::npos ? 0 : p.rfind('/') + 1);
+        const bool dot = leaf == "." || leaf == "..";
+        const auto it = g_card.entries.find(dot ? parent_of(p) : p);
+        if (!dot && it == g_card.entries.end()) continue;
         const uint32_t t = table + static_cast<uint32_t>(n) * 0x40;
         for (uint32_t i = 0; i < 0x40; i += 4) ee_write<uint32_t>(t + i, 0);
-        date(t, it->second.created);
-        date(t + 8, it->second.modified);
-        ee_write<uint32_t>(t + 0x10, static_cast<uint32_t>(it->second.data.size()));
-        ee_write<uint16_t>(t + 0x14, it->second.dir ? 0x8427 : 0x8497);
-        const std::string leaf = p.substr(p.rfind('/') == std::string::npos ? 0 : p.rfind('/') + 1);
+        if (dot) {
+            // the directory's own times (the root's: none), size 0; ".." hidden (0x2000), not readable
+            if (it != g_card.entries.end()) {
+                date(t, it->second.created);
+                date(t + 8, it->second.modified);
+            }
+            ee_write<uint16_t>(t + 0x14, leaf == "." ? 0x8427 : 0xa426);
+        } else {
+            date(t, it->second.created);
+            date(t + 8, it->second.modified);
+            ee_write<uint32_t>(t + 0x10, static_cast<uint32_t>(it->second.data.size()));
+            ee_write<uint16_t>(t + 0x14, it->second.dir ? 0x8427 : 0x8497);
+        }
         for (size_t i = 0; i < leaf.size() && i < 31; ++i) ee_write<uint8_t>(t + 0x20 + static_cast<uint32_t>(i), static_cast<uint8_t>(leaf[i]));
         ++n;
     }

@@ -48,7 +48,8 @@ int32_t mc_read(int32_t fd, uint32_t buf, int32_t size);
 int32_t mc_write(int32_t fd, uint32_t buf, int32_t size);
 // sceMcGetDir(port, slot, pattern, mode 0 first / 1 next, max, table of 64-byte entries): the
 // entries written (+0 created, +8 modified (sceMcStDateTime), +0x10 size, +0x14 attributes,
-// +0x20 the name).
+// +0x20 the name). A directory's "." and ".." come first, as on a PS2 card (size 0; the game's
+// check of its save directory counts 10 entries: its 8 files and these 2).
 // orig: 0x0012e580 — sceMcGetDir (host: the virtual card)
 int32_t mc_get_dir(int32_t port, int32_t slot, uint32_t name, int32_t mode, int32_t max, uint32_t table);
 // sceMcChdir(port, slot, dir, &current or 0): 0, or -4 no such directory.
