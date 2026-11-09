@@ -165,6 +165,10 @@ void voice_apply(Stream& s) {
     const snd::VolPair v = stream_volume(s);
     if (r == nullptr) {
         s.voice->SetVolume(static_cast<uint16_t>(v.left), static_cast<uint16_t>(v.right));
+        // (M20, rac1's) in 5.1 / 7.1 the speech on the centre speaker, its pan towards the front left / right: the dialogue
+        // (group 2) and RAC3's announcer (group 6, the stream the ducker is keyed on); the others on the front left / right.
+        // Only the speakers' output reads it (Synth::Tick's `multi`)
+        s.voice->SetPlace(s.group == 2 || s.group == 6 ? snd::Voice::Place::Centre : snd::Voice::Place::Front, s.pan);
     } else {
         s.voice->SetVolume(static_cast<uint16_t>(v.left), 0);
         if (r->voice) r->voice->SetVolume(0, static_cast<uint16_t>(v.right)), r->voice->SetPitch(static_cast<uint16_t>(r->pitch));

@@ -185,6 +185,12 @@ the boot ELF's loader, which unpacks the game.
     frames in one host frame) ([settings.md](settings.md#voice-and-fades-m19)). Defaults and the hooks left out: RAM every frame and
     the pictures the same as main's (reference run, tour, levels 2, 3, 8, 20, 31). Corrected Texts studied (the PAL disc's English
     differences are regional wording): a decision first.
+  - **M20: our pages translated, the Sound page (2026-11-09)**: our pages' names, rows and values in the game's text language
+    (rac1's German / Spanish / Italian with their accents, French and RAC3's rows ours; the font's accented letters as the game's
+    0x80 pairs; German's R1 help the PAL build's shorter text) ([settings.md](settings.md#our-pages-languages-m20)); the Sound page
+    (pause menu; main menu in the game's Sound entry's place): Mix Original / High Precision and Speakers Stereo / 5.1 / 7.1, rac1's
+    ([audio.md](audio.md#the-high-precision-mix-m20)). No regeneration. Defaults: RAM every frame, the pictures and the sound's WAV
+    the same as main's (reference run, tour); High Precision, 5.1, 7.1: RAM every frame and the pictures the same, only the sound.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the

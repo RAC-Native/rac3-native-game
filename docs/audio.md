@@ -115,7 +115,8 @@ usual gaps) and the queue runs low, the mirror renders alone, so the music and t
 on a PS2 whose IOP is a processor of its own. `RAC3_IOP_MIRROR=0` plays the game's IOP's own output instead;
 `RAC3_IOP_VERIFY=1` compares the two every vsync.
 
-**The device** (`audio_out_start`): miniaudio's default device, 48 kHz stereo s16, three periods of 10 ms. The queue
+**The device** (`audio_out_start`): miniaudio's default device, 48 kHz stereo s16 (M20: or 6 / 8 channels, or f32 with the
+high-precision mix, below), three periods of 10 ms. The queue
 between the threads keeps a target fill of 50 ms (raised when it runs dry), reads at 1 ± 0.5 % of the device's rate to
 absorb the drift, ramps out and in over 2.5 ms when it runs dry, and skips the excess when far too much is queued (a
 display faster than 60 Hz runs the game's frames faster than real time; the excess is dropped). `RAC3_NO_AUDIO=1`
@@ -126,7 +127,64 @@ sound crackles; `RAC3_MOVIE_VOLUME` (the movies' gain, default 1.0); `RAC3_AUDIO
 also in a window). Not checked on a sound device here (every run headless).
 
 **The WAV dump**: `RAC3_AUDIO_WAV=<file>` writes each vsync's mix of the game's IOP (the movie's sound included),
-48 kHz stereo s16, in a headless run too. The header is rewritten every 2 s, so a run cut short leaves a valid file.
+48 kHz stereo s16 (M20: 6 / 8 channels with 5.1 / 7.1, f32 with High Precision, as chosen at the start), in a headless run too. The header is rewritten every 2 s, so a run cut short leaves a valid file.
+
+## The high-precision mix (M20)
+
+Options > Sound > Mix: **High Precision** (rac1's row and key, `audio_mix 1` in `advanced_options.txt`; [settings.md](settings.md#sound-m20);
+`RAC3_AUDIO_MIX=hp` / `original` for a test run). Original, the default, is the mix as before: the voices summed in 32 bits, the
+sum clamped to 16 bits once, then the master volume (the SPU2's own output is 16-bit). High Precision is rac1's, taken whole:
+
+- each voice's output also in float (`Voice::Run`'s `hp`: the four interpolation taps, the envelope and the volumes multiplied
+  exactly, where the SPU2 truncates each product to 16 bits);
+- the sums in float (`Synth::Tick`'s `hp` / `hpMulti`): core 0's output not clamped before core 1, the reverb run a second time in
+  float on an effect area of its own (`StepReverb`'s `hpIn`), the reverb depth and the master volume in float; the 5.1 / 7.1
+  speakers the same way; the movie's sound added in float (`movie_hw_audio_add_f`);
+- at the end a look-ahead peak limiter (`src/host/audio_limiter.h`, rac1's as it is): untouched under -0.2 dBFS, above it the
+  channels' gain lowered together over 1 ms of look-ahead, released over ~80 ms;
+- the device in f32. RAC3's streams (the music, the dialogue, the announcer) are synth voices here, so they take the same path;
+  RAC3's group volumes and duckers act on the voices' volumes, which both mixes read.
+
+Only the samples heard change: every voice's state, the s16 mix and every reply to the game are computed as before (the floats
+beside them, never fed back). The game's IOP renders the floats only when the WAV dump or the queue without the mirror wants them
+(`snd989_set_extras`); the mirror when the device was opened for them. `RAC3_AUDIO_WAV` with it holds f32 samples (full scale 1.0,
+after the limiter, 47 frames later); the exit's `[audio]` line gives the peak before the limiter and the frames it lowered.
+
+Measured (headless, `scratch/m20`, `wav.py`):
+
+| Run | Against | Result |
+|---|---|---|
+| the reference run to 4000 and the tour to 20,000, High Precision | Original | EE memory the same at every frame; the pictures the same |
+| the reference run's sound (66.7 s) | Original's WAV | the same level (gain 1.00002); the difference 52 dB under the signal over the run, 59..71 dB in the menus and the movies, mostly a DC step: the SPU2's truncations put the mix's mean at -34 in level 1's fight, High Precision's at -23 (the rest, 3..4 LSB rms, 60 dB under) |
+| the tour's sound (333 s) | Original's WAV | Original clips: the sum past 16 bits 1,072 times (32765 / 32766 after the master volume, in the fights at 80..160 s); High Precision peaks at +4.5 dBFS before the limiter and is limited there (its gain on average 0.15..0.22 dB lower over those 20 s windows); elsewhere the two differ by 47..74 dB under the signal |
+| the null device (`RAC3_AUDIO_DEVICE=null`, `RAC3_IOP_VERIFY=1`), High Precision and 7.1, the reference run | - | the mirror and the IOP thread in f32 and 8 channels, the s16 mirror equal to the game's IOP on 3994 of 4000 vsyncs (the 6 others in the opening movie, as before M20); EE memory the same |
+
+Not checked: a sound device (every run headless), the cost on a core (rac1: 1.4 % -> 1.8 %).
+
+## Surround: 5.1 and 7.1 (M20)
+
+Options > Sound > Speakers: **Stereo, 5.1, 7.1** (rac1's `audio_channels 6 / 8`; `RAC3_AUDIO_CHANNELS=6|8` for a test run). rac1 puts
+them after Stereo on its game's Mono / Stereo row; RAC3's Sound page has a row of its own for them (the game's Mono / Stereo row is
+the game's, in the main menu's page and the pause menu's Audio / Visual). The device is opened with 6 or 8 channels (the WAVE order:
+FL FR FC LFE SL SR, or FL FR FC LFE BL BR SL SR); a device that cannot take them is opened in stereo, said in an `[audio]` line.
+The mirror renders each voice on the speakers (`Synth::Tick`'s `multi`, rac1's; the stereo mix made as before, sample for sample):
+
+- **the world's sounds** (a sound played or moved with a pan: `blocksound_handler`'s positional sounds) by their pan, an azimuth
+  (0 ahead, 90 right, 180 behind): equal power between the two speakers either side (front at 30 degrees, 5.1's surrounds at 110,
+  7.1's sides at 90 and backs at 150). RAC3's pans are such azimuths: in the tour the game played sounds at every angle (1,349 of
+  2,443 within 30 degrees of ahead, the rest all round);
+- **the speech on the centre**: the streams of group 2 (the dialogue) and, RAC3's, group 6 (the announcer, the ducker's key),
+  spread towards the front left / right by a pan; the other streams (the music: stereo pairs), the menus' sounds and **the movies'
+  sound** on the front left / right, their stereo mix;
+- the reverb spread over its side's speakers at equal power, the LFE silent (the original has none); in the game's Mono mode every
+  voice on the front.
+
+Measured (`RAC3_AUDIO_WAV` writes the 6 / 8 channels; the energy is the channels' summed power over the stereo WAV's): the reference
+run and the tour EE memory the same at every frame as Stereo's, the pictures the same; the reference run's 5.1 and 7.1 1.0002 of
+the stereo energy (the front 89 %, the centre 11 %: the dialogue, 34 % of 40..50 s), nothing behind (level 1's first fight: its
+sounds ahead); the tour's 7.1 0.992 (0.94..1.01 in 10 s windows: the speakers clamped one by one where the stereo sum clipped once),
+the backs and sides 28 % (up to 50 % of a window in the fights), the centre 3.6 % (76 % of the cinematic at 320 s). With High
+Precision the speakers are summed in float (`hpMulti`) and limited together.
 
 ## Movies
 

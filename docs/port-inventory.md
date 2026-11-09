@@ -32,8 +32,8 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | Advanced (global) | - | Pause on Focus Loss, Intro Movies (ours); **M19**: Fades, Voice | - | Corrected Texts (PAL data disc), cut content | 1.02 Fixes / Gameplay (RAC1's later build) |
 | Advanced (gameplay) | the game's own Quick Select pause, strafe, vibration switch, cutscene skip, buy-all-ammo vendor | - | - | Modern aiming | Movement RAC 3 (it is RAC3's), Buy All Ammo (RAC3's vendor has it) |
 | Language | the game's text row (3 languages), Subtitles | the Text row's five languages, console.txt; **M19**: Voice apart from Text (and the movies' track) | - | - | Movie Subtitles (RAC3's movies have the game's own subtitles) |
-| Sound | the 989snd mirror, stereo | - | - | 5.1 / 7.1, High Precision mix | - |
-| Front end | the main menu's Options with our pages | the main menu's Advanced page | - | New Game: Original / Modern + graphics preset, the update check | - |
+| Sound | the 989snd mirror, stereo | **M20**: the Sound page: Mix (High Precision), Speakers (5.1 / 7.1) | - | - | - |
+| Front end | the main menu's Options with our pages | the main menu's Advanced page; **M20**: its Sound page; our pages in the five languages | - | New Game: Original / Modern + graphics preset, the update check | - |
 | Distribution | setup.sh | - | - | launcher, mods, saves' .pc files, progress.json | - |
 
 ## Display and Graphics (rac1: Options > Display, Options > Graphics)
@@ -93,8 +93,8 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | rac1 | rac3 | RAC3 needs differently | Kind | Estimate |
 |---|---|---|---|---|
 | The mirror (sound through loads) | yes | - | G | - |
-| 5.1 / 7.1 (`audio_channels`) | no | RAC3's sound slots' pan (its own `sound_pan` counterpart), the dialogue's group (2), the duckers; the miniaudio device in 6 / 8 channels | G | medium-large (3-4 d) |
-| Mix: High Precision (`audio_mix`) | no | the synth's float path (rac1's `Synth::Tick`), RAC3's group volumes and duckers | G | medium (2 d) |
+| 5.1 / 7.1 (`audio_channels`) | **M20**: the Sound page's Speakers row (rac1 has them on its game's Mono / Stereo row) | RAC3's pans are azimuths as rac1's (the tour: every angle); the speech on the centre: the dialogue (group 2) and RAC3's announcer (group 6); the device in 6 / 8 channels. audio.md "Surround" | G | done |
+| Mix: High Precision (`audio_mix`) | **M20**: the Sound page's Mix row | rac1's float path (`Voice::Run`, `Synth::Tick`, the float reverb, its limiter) as it is; RAC3's streams are synth voices, its group volumes and duckers act on the volumes both mixes read. audio.md "The high-precision mix" | G | done |
 | `RAC1_MOVIE_VOLUME`, `_AUDIO_DEVICE`, `_AUDIO_PERIOD_MS`, `_AUDIO_PERIODS` | **M18**: `RAC3_MOVIE_VOLUME` (there, testing only before), `RAC3_AUDIO_DEVICE`, `RAC3_AUDIO_PERIOD_MS`, `RAC3_AUDIO_PERIODS` (new) kept in a player's window (main.cpp `PLAYER_ENV`) | the player's variables | G | done |
 
 ## Front end, saves, distribution
@@ -117,9 +117,9 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 2. **Done in M18**: Graphics: Original / Enhanced + presets, Lighting Original, the other AO modes, the sound's player variables.
 3. **Done in M19** (one regeneration, every level unit rebuilt once): **Fades: Fast** as an option (default Original), **Voice** apart
    from Text (the hooks on the asset lookup and the screen fade; the movies' track).
-4. **Corrected Texts** from the PAL data disc (the merge decision 14 designed; no PAL disc image in assets/ yet); our pages' texts
-   translated (rac1's four languages).
-5. **Sound**: High Precision mix, then 5.1 / 7.1.
+4. **Corrected Texts** from the PAL data disc (the merge decision 14 designed; the PAL image is in assets/iso; a decision first, M19).
+   **Done in M20**: our pages' texts translated (the five languages, settings.md "Our pages' languages").
+5. **Done in M20**: **Sound**: High Precision mix, 5.1 / 7.1 (the Sound page).
 6. **Controls**: the mouse (stick mode first), Next / Previous Weapon, the host's vibration.
 7. Gameplay rows (per save, New Game's modes): Modern aiming; cut content after a census. Then mods, the launcher, the update check.
 
