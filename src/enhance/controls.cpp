@@ -216,8 +216,8 @@ eer::TrRet cam_turn_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint6
         if (log) {
             const float h1 = heading(off);
             const eer::TrRet r = orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
-            std::printf("[direct] look %.5f %.5f: offset heading %.5f -> %.5f (turned %.5f) -> after cam0_turn %.5f; yaw input %.3f, pitch input "
-                        "%.3f -> %.3f, spring %.4f (target %.4f rad)\n", dx, dy, h0, h1, std::remainder(h1 - h0, 6.2831853f), heading(off), f12,
+            std::printf("[direct] view heading %.5f (the frame before); look %.5f %.5f: offset heading %.5f -> %.5f (turned %.5f) -> after cam0_turn %.5f; yaw input %.3f, pitch input "
+                        "%.3f -> %.3f, spring %.4f (target %.4f rad)\n", heading(cam), dx, dy, h0, h1, std::remainder(h1 - h0, 6.2831853f), heading(off), f12,
                         b0, f13, ee_read<float>(s + 8), ee_read<float>(s + 8) * CAM_PITCH_RANGE);
             return r;
         }

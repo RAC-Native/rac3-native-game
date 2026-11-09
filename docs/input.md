@@ -165,3 +165,25 @@ change, and the weapon actions' choices (`[items]`).
 
 **Not verified here** (every run is headless): the cursor's capture and raw motion in a window, a real gamepad's rumble
 (kernel force feedback, XInput, a DualSense's hidraw node), the Controls page's new rows on screen.
+
+## Proofs (M22, `scratch/m22/tests.sh`, headless)
+
+The binary of the regeneration (the hook point at cam0_turn in every level unit) against main 73361d3's, fresh baselines.
+
+| Run | What | Result |
+|---|---|---|
+| Defaults: reference run (4000 frames), tour (20000), levels 2, 3, 8, 20, 31 (the warp, 4500) | Stick, Mouse Look off | RAM hashes every frame and the screenshots the same as main's |
+| `hookoff` | `RAC3_ADVANCED_HOOKS=0` (reference run, tour) | the same as main's |
+| `still` | Mouse Look on, Mouse Mode Direct, the mouse still (reference run, tour) | the same as main's: the hook passes cam0_turn its own inputs |
+| `direct` | Direct, sensitivity 1: `move:20/0` 10 frames, `-40/0` 10, `0/20` 5, `0/-40` 5, `20/10` + `key:w` 10, `400/0` once | the offset's heading turned -0.0500 rad a frame (20 px x 0.0025), +0.1000, the 400 px -1.0000 rad at once; the view's heading (`*(cam)`) follows the offset at the game's own camera springs: -0.08 rad after the 10 frames, the rest within about 20 frames (1.5708 -> 1.117, the offset at -2.071 + pi = 1.071); the heading decreasing is the view turned to the right (the far scenery moves left on the screen). The pitch: the spring's target moved by dy / 0.6982 a frame (0.0716 for 20 px; cam0_turn's input 0.350, 0.400 ..), the elevation following at cam0_turn's own rate (its cap: the spring held at the elevation reached) |
+| | the same script with Stick (`stick`) | RAM the same as `direct` every frame up to 3100, different from 3101 (the first movement's next frame): only the camera and what follows from it |
+| | Stick's turn, for the direction | the mouse's right is the stick's right, cam0_turn's yaw input +1 (RAC3's default camera option orbits: the offset's heading +0.050 a frame, the view against the stick); Direct turns the view with the mouse, rac1's choice (`mouse_yaw`: the game's Camera options are the stick's) |
+| `direct2` | sensitivity 2, Invert Look | -0.1000 rad a frame for 20 px; `move:0/20` lowers the pitch target (inverted) |
+
+Any scripted host input (`RAC3_HOST_INPUT`, M21's runs too) changes the core's megabyte 1 from frame 10 against a run without it
+(the host pad present), so a scripted run is compared with another scripted run.
+
+**Not verified here** (headless): Direct's feel in a window (the view follows the offset through the game's own springs, as the
+stick's turn does: a lag of some frames), the lock-strafe with Direct (whether Ratchet's heading follows the turned camera), the
+Mouse Mode row on screen.
+
