@@ -40,6 +40,8 @@
 //                     RAC3_PORT_CHECK_FROM..RAC3_PORT_CHECK_TO (2900..4500; src/host/port_check.h; with RAC3_SINK_THREAD=0);
 //                     RAC3_PORT_ORIG=<hex addr>,.. the ports' inner callees by their originals (src/game/lib/orig_regs.h)
 //   RAC3_AUDIO_WAV=<file>  the sound (each vsync's mix of the game's IOP) written to a WAV file, 48 kHz stereo
+//                     (M20: 6 / 8 channels with 5.1 / 7.1, f32 with High Precision, as chosen at the start);
+//   RAC3_AUDIO_MIX=hp|original, RAC3_AUDIO_CHANNELS=2|6|8  the Sound page's Mix / Speakers for a test run (src/enhance/advanced.h)
 //   RAC3_SND_TRACE=1  the sound driver's commands and banks printed
 //   RAC3_PACE=1  a headless run paced to 60 Hz by the clock, as a window whose display's refresh does not divide into 60 Hz
 //   RAC3_GRAPHICS="key value,.."  the Graphics settings for a test run (graphics_options.txt's keys: aspect 2, fov 120, render_scale 50,
@@ -75,6 +77,7 @@
 #include <enhance/language.h>
 #include <enhance/fades.h>
 #include <enhance/voice.h>
+#include <enhance/page_text.h>
 #include <game/lib/movie_skip.h>
 #include <host/audio_out.h>
 #include <host/frame_pipe.h>
@@ -586,8 +589,10 @@ int main(int /*argc*/, char** /*argv*/) {
     // a headless run's in memory only, empty (deterministic), unless RAC3_MEMCARD_DIR names one
     if (const char* md = std::getenv("RAC3_MEMCARD_DIR"); md != nullptr || !headless) mc_card_insert(mc_default_card_dir());
     else mc_card_insert("");
-    // the sound: the device (not headless) and the WAV dump (RAC3_AUDIO_WAV), before the game's first sound command
-    host::audio_out_start(headless);
+    // the sound: the device (not headless) and the WAV dump (RAC3_AUDIO_WAV), before the game's first sound command; (M20) in the form the
+    // Sound page's Speakers and Mix keep (advanced_options.txt, read first)
+    enhance::advanced_load(!headless);  // (M17: the Advanced page's global rows, advanced_options.txt)
+    host::audio_out_start(headless, enhance::advanced().audio_channels, enhance::advanced().audio_hp);
 
     if (!glfwInit()) { std::fprintf(stderr, "rac3-native: GLFW init failed\n"); return 1; }
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
@@ -598,7 +603,6 @@ int main(int /*argc*/, char** /*argv*/) {
     // default, the original's picture) but RAC3_GRAPHICS (testing) and the window's RAC3_WINDOW
     if (!headless) enhance::graphics_set_monitors(monitor_names());  // (M17: the Monitor row's values; none headless)
     enhance::graphics_load(!headless);
-    enhance::advanced_load(!headless);  // (M17: the Advanced page's global rows, advanced_options.txt)
     enhance::language_start(!headless);  // (M17: the console's language, console.txt; before the game's boot reads it)
     const enhance::Graphics g0 = enhance::graphics();
     GLFWmonitor* fs_monitor = g0.fullscreen && !headless ? display_monitor() : nullptr;
@@ -616,6 +620,7 @@ int main(int /*argc*/, char** /*argv*/) {
     auto display_settings = [&] {
         enhance::graphics_frame();
         enhance::advanced_frame();
+        host::audio_out_set(enhance::advanced().audio_channels, enhance::advanced().audio_hp);  // (M20: the Sound page's Speakers / Mix)
         const uint32_t sn = enhance::graphics_serial();
         if (sn == gfx_serial) return;
         gfx_serial = sn;
@@ -653,12 +658,14 @@ int main(int /*argc*/, char** /*argv*/) {
        // menu as it is until one is chosen, src/game/ovl/gui_pages.h. Testing: RAC3_GUI_PAGES=0, none
         const char* e = std::getenv("RAC3_GUI_PAGES");
         if (e == nullptr || std::atoi(e) != 0) {
-            static const GuiPage* const pages[] = {&enhance::graphics_page(), &host::controls_page(), &enhance::advanced_page()};
-            gui_pages_set(pages, 3);
+            static const GuiPage* const pages[] = {&enhance::graphics_page(), &host::controls_page(), &enhance::advanced_page(), &enhance::sound_page()};
+            gui_pages_set(pages, 4);
             // (M17) the main menu's: the Advanced page with the game's Subtitles row, whose place it takes; the Language row's five
             // languages (src/enhance/language.h)
-            static const GuiPage* const fe[] = {&enhance::graphics_page(), &host::controls_page(), &enhance::advanced_main_page()};
-            fe_pages_set(fe, 3, enhance::language_all_texts() ? &enhance::language_cycle : nullptr);
+            // (M20) and the Sound page with the game's Sound row (Mono / Stereo), whose place it takes
+            static const GuiPage* const fe[] = {&enhance::graphics_page(), &host::controls_page(), &enhance::advanced_main_page(), &enhance::sound_main_page()};
+            fe_pages_set(fe, 4, enhance::language_all_texts() ? &enhance::language_cycle : nullptr);
+            gui_pages_set_translator(&enhance::page_text);  // (M20: our pages in the game's text language, src/enhance/page_text.h)
         }
         movie_set_skip(&intro_movie_skipped);  // (M17: Intro Movies, src/enhance/advanced.h)
         // (M19) Voice's and Fades' hook points (src/enhance/voice.h, fades.h): pass-through at the defaults. Testing:

@@ -359,6 +359,8 @@ not offer (the widened view and the window's own modes stand for them, as the pa
 - (M17) The Subtitles entry's place is the Advanced page's: the list reads **GRAPHICS, CONTROLS, ADVANCED, SOUND, LANGUAGE**; the
   main menu's Advanced page has the game's Subtitles row first (its byte 0x143956, stepped by its own handler 0x3b6530), then the
   global rows. The Language entry's handler is the host's with the five languages (below).
+- (M20) The Sound entry's place is our Sound page's ("Sound (M20)" below): the game's Sound row (Mono / Stereo) first, stepped by its
+  own handler, then Mix and Speakers. The list still reads GRAPHICS, CONTROLS, ADVANCED, SOUND, LANGUAGE, in the game's language.
 - Nothing of this runs before the Options screen is opened: the reference run (which does not open it) gives EE memory the same as
   M9's at every frame, but the IOP clock's bytes (the host's date). Opened (headless screenshots, scratch/m10's fe_b): the list
   read GRAPHICS, CONTROLS, SUBTITLES, SOUND, LANGUAGE until M17; Cross on Graphics shows Display, Window Size, V-Sync, Frame Rate Cap,
@@ -457,9 +459,68 @@ script on the main menu (scratch/m17 `fe_pads.txt`, `RAC3_TEXT_LANGUAGES=5`): Op
 language at once; the Advanced page's Subtitles Off -> On, Pause on Focus Loss and Intro Movies stepped; the main menu in German
 after Triangle.
 
-**Limits.** Our pages' names and rows are English in every language (rac1 translates its own; RAC3's are not yet). The NTSC
-layout was not made for German: the Options screen's button bar has UMSCHALTEN over the R1 box (the PAL build's layout not
-compared). Voice apart from the text (rac1's Voice row): M19, the Advanced page's Voice row ("Voice and Fades (M19)" above).
+**Limits.** (Before M20 our pages were English in every language: "Our pages' languages (M20)" below.) The NTSC layout was not
+made for German: the Options screen's button bar had UMSCHALTEN under the R1 box; M20 answers the PAL build's own shorter R1 help
+(below). Voice apart from the text (rac1's Voice row): M19, the Advanced page's Voice row ("Voice and Fades (M19)" above).
+
+### Our pages' languages (M20)
+
+`src/enhance/page_text.{h,cpp}`: our pages' names, rows and values in the game's text language (the byte 0x143a07, read at each
+lookup: the pages follow the Language row at once), English, French, German, Spanish and Italian. The code keeps the English text,
+the table gives the others (`page_text`, the translator `gui_pages_set_translator` hands to the pages' writers in
+`src/game/ovl/gui_pages.cpp` and `src/game/front/fe_pages.cpp`); a text not in it (a number, a size, a monitor's or a key's name,
+the occlusion modes' names) is shown as it is.
+
+- **Where the words come from**: rac1-native-game's own pages (its `graphics.cpp`, `controls.cpp`, `advanced.cpp`, `language.cpp`
+  tables: German, Spanish, Italian; French in English there) where RAC3 has the same row, with the accents rac1's font lacked put
+  back (Fenstergröße, Auflösung, Resolución, Modalità ...); French, and the rows only RAC3 has (Pause on Focus Loss, Intro Movies,
+  No Sun, Primary, the Defaults rows, Speakers), ours; the game's own words where it has them (its bank's 0x175 / 0x176 ON / OFF:
+  OUI / NON, EIN / AUS, SÍ / NO, SÌ / NO; 0x237 STEREO: STÉRÉO, ESTÉREO; 0x148 SUBTITLES, 0x18d VOICE, 0x146 SOUND: SON, AUDIO,
+  SONIDO; COMMANDES as its CONTROLS / CAMERA).
+- **The font's letters** (`gui_put`, `gui_pages.h`): the game's texts write an accented letter as a pair 0x80 xx; read from its
+  level 1 banks in the four languages: 0x0b..0x1e the capitals À Á Â Ä Ç È É Ê Ì Í Î Ï Ñ Ó Ô Ö Ù Ú Û Ü, 0x1f ß (kept in its
+  capitals too: SCHLIEßEN), 0x20.. the small letters (not used: our pages are in capitals, as before). The UTF-8 text is decoded
+  and each letter written as its capital's pair; anything the font has not (Ò, Œ, a monitor's other letters) as '?'. Plain ASCII
+  is written as before (the same bytes).
+- **German's R1 help**: on the Options screens the NTSC build's German R1 help, "R1 BILDPOSITION ANPASSEN" (id 0x1ebd), is too wide
+  for the bar: Cross's UMSCHALTEN ran under the R1 box (M17). The text lookup's hook (0x4181a0, the boot module's copy too) answers
+  the PAL build's own text for it in German, "R1 BILD. ANPASSEN" (the PAL bank's 0x1ebd): the bar then reads UMSCHALTEN, R1 BILD.
+  ANPASSEN, ZURÜCK apart. The other languages' are the game's.
+- **Fit**: the pages' two columns: a name too long for its column and a value for its own are drawn narrower by the game's list
+  widget (its own fitting, as for its long texts): in German STEUERKREUZ as a value, in French BANDES NOIRES, COMME LE TEXTE; the
+  longest names (UMGEBUNGSVERDECKUNG, PARTÍCULAS AMBIENTALES, INTENSITÉ DES OMBRES) fit at full width. Checked in pictures of
+  every page in each language, the main menu's and the pause menu's (`scratch/m20/{fe,pause}_<lang>_grid.png`, headless runs:
+  `RAC3_LANGUAGE`, the pad scripts `scratch/m20/fe_pads.txt`, `pause_pads.txt`).
+
+Proofs: with English (every headless run, the reference run and the tour) EE memory the same as main's at every frame and the
+pictures the same ("Sound (M20)" below, the defaults' row); the translated pages in the pictures above.
+
+### Sound (M20)
+
+The Sound page (rac1's Options > Sound rows that the host keeps; `src/enhance/advanced.{h,cpp}`, `advanced_options.txt` with rac1's
+keys): in the pause menu after Advanced (Pause > Options lists Save, Load, Controls / Camera, Audio / Visual, Graphics, Controls,
+Advanced, Sound, Quit Game), in the main menu in the game's Sound entry's place with the game's own Sound row first (0x146, Mono /
+Stereo: its word 0x143958, its handler 0x3b6548). The sound's design: [audio.md](audio.md#the-high-precision-mix-m20).
+
+| Row (file key) | Values | Default | What it does |
+|---|---|---|---|
+| Sound (the game's) | Mono, Stereo | the game's | the game's own row (main menu only; the pause menu's Audio / Visual has it) |
+| Mix (`audio_mix`: 0, 1) | Original, High Precision | Original | High Precision: the voices summed in float without the SPU2's 16-bit steps, a look-ahead limiter at the end, the device in f32 |
+| Speakers (`audio_channels`: 2, 6, 8) | Stereo, 5.1, 7.1 | Stereo | 5.1 / 7.1: the device opened with 6 / 8 channels, the world's sounds placed around the listener by their pan, the speech on the centre |
+
+Changing Mix or Speakers opens the device again (a moment of silence). Nothing the game reads changes: its byte and word stay its
+own, every reply of the sound driver is the same. Testing: `RAC3_AUDIO_MIX=hp|original`, `RAC3_AUDIO_CHANNELS=2|6|8` (rac1's), or
+`RAC3_ADVANCED="audio_mix 1,audio_channels 6"`; `RAC3_AUDIO_WAV` then writes the mix in that form (the proofs: audio.md).
+
+Proofs (`RAC3_RAMHASH` every frame, headless, one run at a time; scratch/m20; the baseline made with main's binary 08ab3c8 first):
+
+| Run | Against | Result |
+|---|---|---|
+| defaults (English, Original, Stereo): the reference run to 4000, the tour to 20,000, with `RAC3_AUDIO_WAV` | main's binary, the same input | EE memory the same at every frame; the pictures 1649 / 3000 / 3500 / 4000 and 5000 / 9000 / 13,000 / 17,000 the same (hashes of the pixels); the WAV files byte for byte the same (12.8 MB, 64 MB) |
+| Mix High Precision: the reference run and the tour | the defaults | EE memory the same at every frame, the same pictures; the sound: audio.md |
+| Speakers 5.1, 7.1, High Precision with 7.1: the reference run; 7.1: the tour | the defaults | the same at every frame, the same pictures; the sound: audio.md |
+| the null device's mirror (`RAC3_AUDIO_DEVICE=null`), Stereo and High Precision 7.1 | the defaults | the same at every frame, the same pictures |
+| the pages (`scratch/m20/fe_pads.txt`, `pause_pads.txt`; `RAC3_LANGUAGE` en, fr, de, es, it) | - | every page in each language (the pictures `scratch/m20/ffe_<lang>_grid.png`, `fpause_<lang>_grid.png`); the Sound page's Mix Original -> High Precision, Speakers Stereo -> 5.1 -> 7.1 stepped |
 
 ## Debug tools
 

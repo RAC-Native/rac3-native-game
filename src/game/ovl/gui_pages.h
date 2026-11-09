@@ -48,6 +48,15 @@ const GuiPage* gui_page(int k);
 // Our page shown on the Audio / Visual screen now: its rows' count, else -1 (the game's own page; options_page.cpp).
 int gui_page_rows();
 
+// (M20) The pages' texts in the game's language: the host's translator (English in, UTF-8 out; src/enhance/page_text.h), given to
+// every name, row and value the pages show; none: as they are.
+void gui_pages_set_translator(std::string (*tr)(const std::string& english));
+std::string gui_text(const std::string& english);
+// A text into EE RAM at `at` for the game's font, at most n - 1 bytes and its 0: uppercase; printable ASCII; the font's pad glyphs
+// 0x10..0x19 as they are; (M20) the accented letters as the font's pairs 0x80 xx (the game's own texts' code: 0x0b..0x1e
+// À Á Â Ä Ç È É Ê Ì Í Î Ï Ñ Ó Ô Ö Ù Ú Û Ü, 0x1f ß; the UTF-8 letter, upper or lower case, given as the capital), anything else '?'.
+uint32_t gui_put(uint32_t at, const std::string& s, uint32_t n);
+
 }  // namespace rac3
 
 #endif
