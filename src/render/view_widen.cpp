@@ -1550,9 +1550,9 @@ void view_widen_install() {
     const char* runs = std::getenv("RAC3_VIEW_RUNS");
     g_oracle = std::getenv("RAC3_VIEW_ORACLE") != nullptr && std::atoi(std::getenv("RAC3_VIEW_ORACLE")) != 2;
     g_oracle2 = std::getenv("RAC3_VIEW_ORACLE") != nullptr && std::atoi(std::getenv("RAC3_VIEW_ORACLE")) == 2;
-    // (M15) the single run is the default (the game's state proved the same as the double run's: settings.md); RAC3_VIEW_RUNS=2 the
-    // double run (and Level of Detail other than Original: frame_hook)
-    g_double = !g_oracle2 && (g_oracle || (runs != nullptr && std::atoi(runs) == 2));
+    // the double run is the default; RAC3_VIEW_RUNS=1 the single run (M15: the game's state the same as at 4:3 but for bytes of the
+    // frame packet buffers, the same pictures, not faster on the tour: settings.md "The single run")
+    g_double = !g_oracle2 && (g_oracle || runs == nullptr || std::atoi(runs) != 1);
     if (const char* e = std::getenv("RAC3_VIEW_ORACLE_EVERY")) g_oracle_every = std::max<uint64_t>(1, std::strtoull(e, nullptr, 10));
     g_prev = dispatch_hook_of(kFrame);
     dispatch_set_hook(kFrame, &frame_hook);

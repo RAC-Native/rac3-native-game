@@ -94,34 +94,51 @@ section, which writes the preferences as the page does).
   draws from the frame at sbp 10048.. and reads back) then differs by 2,112 bytes, values off by 1..2 in the last tiles, instead
   of 625,102; not exact, so left out.
 
-  **The single run (M7 part 3, testing: `RAC3_VIEW_RUNS=1`; not the default).** rac2's way: the draw frame run once, widened, and
-  each output of the drawing the game's update reads kept as the game's own view leaves it. Found with the double run as an oracle
-  (`RAC3_VIEW_ORACLE=1`: per frame, what the single run leaves that the game's own run does not, by 16-byte line), access maps
-  (`RAC3_ACCESS_MAP`: per line of RAM, written in the draw frame, read or written outside it; the tour's level-1 part and the
-  reference run, at 4:3) and byte-exact read / write watches (`RAC3_READ_WATCH`, `RAC3_WRITE_WATCH`, `RAC3_WATCH_EXACT`: who
-  reads a byte outside the draw frame, with the host's call stack). What the drawing leaves that the update reads, and the fix:
-  - the projection block and the view's matrices: made again from the game's own at the frame's end (M7 part 1's);
-  - the moby draw loop's drawn flag +0x31 (read by the mobys' updates): the side test redone with the game's own constants on
-    both its paths, the plain one and the deferred drop-shadow mobys' (L_43fd80, missed by part 1: 0x1d65d31 and others);
-  - the particle systems' drawn bit (+1 & 0x20 of the records of 0x40 bytes at *(0x1eaa24): set by the particle pass 0x45e810 at
-    0x45ef20, read by their updates 0x4b5368, 0x46cbe8, 0x4a9f80, 0x46de20, rac2's "particles spawned only when drawn"): the pass
-    run first in the game's own view, quietly on a journal (`own_view_run`: the projection's bytes the game's, render_view_setup
-    0x3fe8f8 run again, its transfers silent), then widened; at the frame's end the bit as the game's own run left it;
-  - the tie instances' +0x14 / +0x15 / +0x1f (records of 0x20 bytes, *(0x1e0f54)..*(0x1e0f58); written by the tie pass's 0x4b2aa0,
-    read by 0x319aa8): the tie pass run in the game's own view first too, the instance array kept in two histories (the game's in
-    memory, the picture's apart for the next widened run), the packet's transfers walked with the picture's bytes (`tie_send`; the
-    packet reads the instances, and with the game's values VU1 ran garbage).
+  **The single run (M15; `RAC3_VIEW_RUNS=1`, not the default).** The draw frame runs once, as a sequence of steps, each
+  run twice in a row: first in the game's own world, quietly, then widened for the picture. The steps are every pass at its hook point
+  and the draw frame's own code between them (`render_frame.cpp` `frame_step`: its start with render_view_setup, the markers and the
+  draw lists between the world passes, the sky and tfrag, the ties, the shrubs, the mobys, the effects' block, the HUD block, the tints,
+  the world passes' lighting and ends, the mobys' textures' slots, the fog). Memory holds the picture's world; the own world is kept
+  beside it where the two differ: EE memory and the scratchpad by byte, the frame packet buffers by page, the registers the draw frame
+  hands from step to step (the EE's and its own `OrigRegs`, with f0), VU0's registers and data and the hardware's registers. What runs
+  once between the steps (the DMA waits, the VU0 programs' upload, the frame's time) is both worlds'; the packet's write pointer is
+  carried by what it appends. At the draw frame's end the own world is put in memory - the game's state as the double run's second run
+  leaves it, its packet and write pointer included - and the picture's bytes are kept apart as the double run keeps them, sent with the
+  packet's parts. Each widened step starts from what the own world left at the frame before and from what the widened steps before it
+  left: the double run's first run, so the same picture.
 
-  Everything else the single run leaves otherwise is never read outside the draw frame (the access maps; byte-exact for the
-  globals 0x1e0090..0x1e009b, 0x1e00e0..0x1e00e7, 0x1e0f68..0x1e0f6f, 0x1e1668..0x1e166b, the drop-shadow records 0x21f0e0..0x21f12f
-  and the tie instances' +0x16) or is the packets' (0x51e000..0x89e000, the packet's cursor 0x1e10e8 and statistics 0x1e10f0..,
-  read by the packet code only). Proof so far (the tour to 20,000, 4:3 against 16:9, `RAC3_RAMHASH_MASK` leaving those out): the
-  first frame differing is 3079 (the drop-shadow records, since shown unread), 3,540 frames of 19,531 differ (before: from frame
-  2537, every frame). **Not exact**: the tie pass's run in the game's own view reads what the earlier passes of the same frame left
-  in the widened view (scratchpad and draw state), so some instances' +0x14 / +0x1f still differ from the 4:3 run's (about 50 bytes
-  at frame 2997) and the update reads them; exact would need those passes' own-view state too (a chain of passes run twice). So
-  the double run stays the default; the single run costs about 10 % (the tour 378 s at 4:3, 412 s at 16:9) against the double run's
-  about 100 %.
+  How it was found (M7 part 3 had the targeted fixes - the moby drawn flag, the particles' drawn bit, the tie instances' fields - and was
+  not exact): `RAC3_VIEW_ORACLE=2` runs the single run's frame and the game's own run of it from the same state every frame and lists
+  what differs at the end (`RAC3_VIEW_ORACLE_SHOW=<lo>-<hi>,..` the words, `RAC3_VIEW_ORACLE_ALL=1` the packets too), so each frame's
+  difference is its own; `RAC3_VIEW_TRACE_ADDR=<hex>` follows a byte through the steps (which step's own and widened runs wrote what).
+  In order: the tie and shrub passes leave visibility lists (0x240880 .., DMA'd from the scratchpad) the next frame reads; the world
+  passes' lighting and ends (0x4aec50 / 0x4b3368 / 0x4a3d80 and 0x4adb20 / 0x4af610 / 0x4a2090) write the instances' lighting caches
+  (0x1a7.., 0x1ae.., 0x18fe3e0) from the widened lists; the moby pass's mobys drawn only widened are skinned (their joints' matrices,
+  0x14f5660 .. on the tour), their texture groups uploaded (the slots 0x2002f0, the classes' TEX0 0x188edd0 ..), their drop shadows
+  listed (0x21f0e0); the draw frame's own code and the steps' registers carry packet pointers (0x1df9f4, 0x201d80, the low memory
+  0x0..0x6f a particle record at 0 writes); the steps' f0. Running every pass in both worlds made each of these exact by construction;
+  the cost is the steps' second runs and their journals, not a whole second frame's: the moby pass's own run is most of it.
+
+  Proofs (`RAC3_RAMHASH=1` with `RAC3_RAMHASH_FILE`, every frame, one run at a time, 4:3 against 16:9, 32:9 at 1920 x 540 and the
+  field of view x1.50, `RAC3_RAMHASH_MASK=packets`: the two frame packet buffers, the packet's write pointer and statistics): the
+  reference run to 4000 the same at every frame; the tour to 20,000 the same but frames 10,425..10,427 (the sun flare's occlusion
+  share 0x1e1a88, as the double run) and 18,791..19,192 (MB 7, below); levels 2, 3, 8, 20 (the warp at 3100, to 4600) the same but
+  for MB 7 from the warp until the new level's data covers it (to 3502, 3502, 4006, 3475). Without the mask the reference run is the
+  same at every frame but for those MBs (6..8) from frame 2560: a few hundred bytes the moby pass's skinning leaves at the far end of
+  the frame packet buffers (b + 0x1626ec .., floats; b + 0x10321c ..) differ from the 4:3 run's. They are the drawing's own data,
+  written by the moby pass and read by nothing outside the draw frame; MB 7's differences at a level change are the same bytes, left
+  in level 1's buffers after the level's map moved them. Not traced further (the double run leaves them as the 4:3 run). Pictures:
+  the single run's and the double run's the same, 0 pixels (16:9: the reference run's 3000 / 3500 / 4000, the tour's 5000 / 9000 /
+  13,000 / 17,000; 32:9 the tour's four; the field of view x1.50 the reference run's three).
+
+  **Not the default: it is not faster where it matters.** Seconds, unpaced, headless, one run at a time, the machine shared (load about
+  4..5; an earlier batch at load 11..32 is not counted): the reference run to 4000 at 4:3 21.2, the single run (16:9) 35.8, the double
+  run 43.2 (the widened view's cost 14.6 s against 22.0); the tour to 20,000 at 4:3 192, the single run 337, the double run 316. The
+  steps' second runs are most of a second frame's work (the moby pass's own run above all), and the per-step bookkeeping (the
+  registers', VU0's and the hardware's states saved and compared, the journals' pages, the own world's bytes) costs more than the
+  double run's two whole journals on the tour's heavier frames. With the bytes of the packet buffers above left over, the double
+  run stays the default; the single run stays selectable for testing and as the base for a cheaper one (its moby pass's own run is
+  where the time is: a moby pass whose own run only redoes what the own view decides differently would be the next step).
 - **HUD** (M8, `src/render/hud_wide.h`; rac2's "HUD in a wide picture" and rac1's `render_view_hud_note`, adapted): in a widened view
   the 2D stays on the 4:3 frame in the middle; with the row wider than 4:3 the HUD's panels anchored to a corner are moved to the
   corners of the HUD's box (its width the row's aspect, never wider than the view; Fit Screen the view's): the ammo panel (the weapon's
