@@ -216,7 +216,10 @@ done:  // 0x800420
 
 // orig: 0x00800488
 uint32_t stub_unpack() {
-    uint32_t p = 0x008bc700u;  // the buffer: the end of the stub's .bss
+    // the buffer: the end of the stub's .bss, as its own lui / addiu at 0x800498 build it (SCUS_973.53: 0x8bc700; the
+    // multiplayer's I5BOOTN.ELF, the same stub: 0x8c5f00)
+    const uint32_t lo = lw(0x0080049cu) & 0xffffu;
+    uint32_t p = ((lw(0x00800498u) & 0xffffu) << 16) + lo - ((lo & 0x8000u) << 1);
     uint32_t entry = 0;
     stub_wad_decompress(0x00806080u, p);
     for (;;) {

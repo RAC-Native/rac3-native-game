@@ -133,6 +133,12 @@ def main():
     with open(os.path.join(ASSETS, "dumps", boot), "wb") as f:
         f.write(elf)
     print(f"[setup] boot ELF: assets/dumps/{boot} ({len(elf)} bytes)")
+    # the multiplayer's executable (the main menu's MULTIPLAYER runs it by LoadExecPS2: docs/reversing/multiplayer.md), when
+    # the disc has it: the same stub packs it, rac3-unpack unpacks it below (the multiplayer levels run on its core)
+    mp = next((n for n in ("I5BOOTN.ELF;1", "I5BOOTN.ELF") if n in files), None)
+    if mp is not None:
+        with open(os.path.join(ASSETS, "dumps", "I5BOOTN.ELF"), "wb") as f:
+            f.write(read_file(iso, *files[mp]))
 
     # the data discs (none read by the game yet): their builds checked, listed for runtime/kernel/disc.cpp
     data = list(dict.fromkeys(state.get("data_isos", []) + a.data_iso))
@@ -167,6 +173,9 @@ def main():
     build("--target", "rac3-unpack")
     # the game's executable, unpacked by the ported loader (for the tools that read the game's code)
     subprocess.run([exe("rac3-unpack"), os.path.join(ASSETS, "dumps")], check=True)
+    mp_elf = os.path.join(ASSETS, "dumps", "I5BOOTN.ELF")
+    if os.path.isfile(mp_elf):  # (the multiplayer's executable: rac3_mp_main.bin)
+        subprocess.run([exe("rac3-unpack"), os.path.join(ASSETS, "dumps"), mp_elf, "rac3_mp_main"], check=True)
     # the levels' code, laid out above the core as the game loads it (tools/codegen/level_image.py): the generators' images
     # (every level the TOC has: the generated levels' images, and the level map's, tools/codegen/level_map.py; ~4.5 MB each)
     sys.path.insert(0, os.path.join(ROOT, "tools", "codegen"))

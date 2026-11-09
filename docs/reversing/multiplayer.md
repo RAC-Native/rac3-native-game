@@ -7,6 +7,72 @@ tools on the setup's level images (`assets/dumps/rac3_level<N>.{bin,txt}`) and w
 masked scan), `scratch/m11/mpmp.py <a> <b>` (level a paired with level b by entry, `level_map.build`),
 `scratch/m11/mpentry.py <level>` (the entry's calls with their level 1 counterparts).
 
+## 0. They run in another executable (M16, 2026-11-09)
+
+**The main menu's MULTIPLAYER leaves the game for another ELF of the disc**, `cdrom0:\I5BOOTN.ELF;1` (809,864 bytes in the
+disc's root, beside `SCUS_973.53`, `DEV9.IRX`, `IOPRP300.IMG`, `DNAS300.IMG`, `NETGUI/`). Measured in a headless run (the pad
+script `1350:start,1550:down,1650:down,1750:cross`: MULTIPLAYER is the menu's third item, under LOAD GAME and NEW GAME) and
+read in the code:
+
+- the menu's choice calls **0x398040**: argv[1] = `"BOPT="` (0x1d5f00) followed by the boot options word as 16 hex digits
+  (0x13b0c8: the screen mode bit 0x1d5520, the screen settings at 0x143950 + 0x08 / 0x0c / 0x10 / 0xad / 0xb7, the language
+  `<< 0x19`, the halves 0x1d4d08 / 0x1d4d0c; the word boot_sequence.md and languages.md read at the boot), argv[0] = the stack
+  pointer (not written), argc 2, argv at 0x1d9fc8 (gp - 0x28e8); then **0x397fb8**(path, argc, argv): the sound stopped
+  (0x38a5c0(5)), the CD drained, 0x3a56f0, 0x3a2818, 0x3a1ee8, **scePadEnd 0x12ef10**, 0x121b38 (the SIF's end), then
+  **LoadExecPS2** (the wrapper 0x124ed8, syscall 6). 0x3824c8 is the same call for the Sly 2 demo (`cdrom0:\SLY2\SLY2.ELF;1`,
+  no arguments).
+- (MULTIPLAYER TUTORIAL, the fourth item, is a movie of 121.6 s played by the story's executable, sector 0x97aa1: no level.)
+- So **nothing is handed off in memory**: LoadExecPS2 resets the EE and loads the new ELF; the only hand-off is that argv
+  string (the boot options). The candidate block 0x220000..0x2201c0 of the M11 reading below is no hand-off (see the layout).
+- **The port stops there today**: scePadEnd is not a host stand-in (`src/game/lib/libpad.h` has the pad's other calls), so
+  0x12ef10 runs libpad's own code, whose RPC to padman (client 0x15bb40, never bound: the host's libpad never binds it) fails
+  and is retried for ever (0x12fd50's loop at 0x12fda0): the frames stop at the menu, 100% CPU. And the host does not do
+  LoadExecPS2 (`runtime/kernel/ee_kernel.cpp`: "leaving the game for another ELF, which the host does not do").
+
+**I5BOOTN.ELF is packed by the same stub** as SCUS_973.53 (the same loader code; only the buffer differs, the stub's own
+lui / addiu at 0x800498: 0x8c5f00 instead of 0x8bc700). `rac3-unpack <dir> <elf> <name>` unpacks it (the setup does, to
+`assets/dumps/rac3_mp_main.{bin,records.txt}` and `_hi.bin`). Its records (entry **0x192e08**):
+
+| records | what (by the layout and the code) | SCUS_973.53's |
+|---|---|---|
+| 0x100080..0x118e40, 0x118e80..0x19d690 (code, 542,736 bytes), 0x19d700.., 0x1b3480.. (data), 0x1c2c80..0x2408a0 (bss), 0x240900..0x241b48 | **the multiplayer's core**: SCUS's core relinked with more (the network libraries and the rest: 3.5 times SCUS's 156,832 bytes of core code) | 0x100080..0x1d5640 |
+| 0x241b80 (0x2588), 0x244180..0x2785d0 (bss), 0x278600, 0x27b080.., 0x27b200..0x2a09c8 (code, 153,544 bytes) | **its front end** (the multiplayer menus), where the multiplayer levels load (0x241b80), as SCUS's boot module sits where the story's load (0x1d5680) | 0x1d5680..0x3f2618 |
+| 0x1800000..0x1869a9c | the same bytes as SCUS's | |
+
+- **The multiplayer levels call the multiplayer's core**: level 40's code makes 764 calls to 157 functions below
+  0x241b80 (0x118e98..0x19d650); 152 of them start a function in I5BOOTN's core, 4 in SCUS's (`scratch/m16/mpcore.py`).
+- So **the region 0x1d5680..0x241b80** the levels read (§1) is **the multiplayer core's data and bss** (0x19d700..0x2408a0,
+  0x240900..), not a front-end hand-off: 0x220000..0x2201c0 lies in its bss. The setup's images of levels 39..55
+  (`tools/codegen/level_image.py`) lay them over SCUS's core: wrong below 0x241b80 (their own records are right, and so is
+  the level-to-level pairing below). They must be laid over `rac3_mp_main.bin`.
+- **The two cores** (`scratch/m16/corecmp.py`: each function start of SCUS's core, its masked listing searched in
+  I5BOOTN's core code): of 634, 465 found once (157,324 of the 166,840 bytes listed), 145 several times, 24 not found
+  (short ones). At the multiplayer's addresses, e.g.: load_overlay 0x13aff8 -> 0x193058, cd_read_sync 0x13d290 -> 0x194fc8,
+  the 989snd client 0x13c578 -> 0x1942b0, scePadInit 0x12ec90 -> 0x13c268, scePadEnd 0x12ef10 -> 0x13c4e8, sceMtapInit
+  0x12ea38 -> 0x13bf90, libmc 0x12da60 -> 0x13af60, the LoadExecPS2 wrapper 0x124ed8 -> 0x12d318. Of the host's 210
+  stand-ins at core addresses (`// orig: 0x001xxxxx` in the headers), the scan finds 45; the others are the syscall stubs
+  (four words: found by their pattern, not by the scan) and short wrappers.
+
+**What this changes.** The multiplayer levels cannot be generated and run as the story's were (M10 / M11: a unit per level
+over the one core the host runs): they need **the multiplayer's executable as a second program** first:
+
+1. LoadExecPS2 in the host (both ways: the menu's MULTIPLAYER to I5BOOTN.ELF with its BOPT, and I5BOOTN's way back to
+   SCUS_973.53 and to SLY2.ELF): the EE's memory, the kernel's state, the IOP's modules and the GS reset, the new ELF's
+   stub run (the ported loader: `stub_unpack` reads its buffer from the stub since M16), its crt0 entered; and scePadEnd
+   (0x12ef10, and its copy) as a host stand-in (a change of `libpad.h`: the generated code made again).
+2. The multiplayer core and front end as generated units of their own (as `core_init`, `front_init`, `front_main` from
+   `rac3_main.bin`), and the dispatcher's tables per program: the two cores put different code at the same addresses
+   (0x100000..0x241b80), so every address the dispatcher, the hooks and the hand-written code key by needs the program
+   beside it (as the overlays are today), and the host's stand-ins (`orig:` declarations) their I5BOOTN addresses (a map
+   as the levels', from the scan above).
+3. The IOP: I5BOOTN sends its own modules (the network's: DEV9, the stack, DNAS from `IOPRP300.IMG` / `DNAS300.IMG`); the
+   host's IOP must answer them as a PS2 with no network adapter, so that a local game is offered.
+4. Then the multiplayer levels' images over `rac3_mp_main.bin` (`level_image.py`), their units with level 40 as the
+   reference (§1, §2 below: the overlay-to-overlay pairing stands), the menus' path to a local game (players: the multitap,
+   two to four pads, §2.7), and §2's items 4..9.
+
+Until then the multiplayer levels stay unported, and MULTIPLAYER stops the game at the menu (above).
+
 ## 1. What they are
 
 The level table has 51 levels: 1..14, 16..24, 26..36 (the story's, one engine relinked, generated since M10 / M11) and
@@ -21,7 +87,8 @@ The level table has 51 levels: 1..14, 16..24, 26..36 (the story's, one engine re
   NOBITS laid out elsewhere) is the first thing to read (the loader's path from the main menu's multiplayer entry; `0x1d545c`
   is the level number's writer list in level_load.md §6).
 
-  **First reading (M11, static, not checked by a run; `scratch/m11/mpgap.py`).** The region is **data, not code**: no `jal`
+  **First reading (M11, static, not checked by a run; `scratch/m11/mpgap.py`; superseded by §0: the region is the
+  multiplayer core's data and bss, the level images used here had SCUS's core below the records).** The region is **data, not code**: no `jal`
   of level 40 lands in it. Level 40's code builds 2,173 loads, 456 stores and 758 addresses into it by `lui` pairs (279 / 181 / 157
   distinct addresses; most at 0x240000..0x241b7f, then 0x1f0000.., 0x220000.., 0x230000..), where a story level reaches ~30
   places outside its records. It overlaps the boot module's image (0x1d5680..0x3f2618, which a multiplayer level's records start
@@ -98,5 +165,5 @@ counterpart (the game's rules, the split screen's views, the HUD per player).
 9. **The proofs**, as M10's per level: reach it (the debug menu's level jump needs the multiplayer set-up the menu makes:
    players, game type), 5,400 frames, no unported call, no address the map lacks, the port checks, hooks on / off.
 
-Order: 1 (RE), 2 + 3 with the hooks off on these levels (the generated code alone, the batch MRP), the menu's path to a local
+(Item 1 is answered by §0: the multiplayer's own core; §0's four steps come before items 2..9.) Order (M11's): 1 (RE), 2 + 3 with the hooks off on these levels (the generated code alone, the batch MRP), the menu's path to a local
 game, then 4..7.
