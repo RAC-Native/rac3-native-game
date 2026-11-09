@@ -8,7 +8,8 @@
 // queue runs low, the mirror plays alone, as the PS2's IOP did.
 //
 // Environment: RAC3_NO_AUDIO=1 no device; RAC3_IOP_MIRROR=0 the game's IOP's own output queued (no mirror);
-// RAC3_AUDIO_WAV=<file> each vsync's mix of the game's IOP written to a WAV file (48 kHz stereo s16; headless runs too:
+// RAC3_AUDIO_WAV=<file> each vsync's mix of the game's IOP written to a WAV file (48 kHz stereo s16, or (M20) the speakers' / the
+// high-precision mix's form chosen at the start; headless runs too:
 // a headless run opens no device); (testing) RAC3_AUDIO_DEVICE=null miniaudio's null device (nothing heard, the
 // mirror and the queue run), RAC3_IOP_VERIFY=1 the mirror's output compared with the game's IOP's every vsync.
 #pragma once
@@ -18,8 +19,14 @@
 namespace rac3::host {
 
 // Opens the device (unless `headless` or RAC3_NO_AUDIO) and the WAV file (RAC3_AUDIO_WAV). Before the game's first
-// command to the sound driver (the mirror records from it).
-void audio_out_start(bool headless);
+// command to the sound driver (the mirror records from it). (M20, rac1's Sound page) `channels`: 2, or 6 / 8 (5.1 / 7.1: the
+// mirror renders each voice on the speakers, the device opened with that many channels, the WAVE order FL FR FC LFE, then SL SR /
+// BL BR SL SR; a device that cannot take them in stereo); `hp`: the high-precision mix (the voices summed in float, a look-ahead
+// limiter at its end, the device in f32). The WAV file keeps the form chosen at the start (6 / 8 channels; f32 with `hp`).
+void audio_out_start(bool headless, int channels = 2, bool hp = false);
+// (M20) The Sound page's Speakers / Mix changed: the device opened again in that form (a moment of silence); the host's thread,
+// between game frames. Nothing without a device.
+void audio_out_set(int channels, bool hp);
 // The game's thread enters (true) / leaves (false) a game frame: a stall is a frame that lasts.
 void audio_out_step(bool in_step);
 // The host holds the game (the debug menu's pause): the mirror does not play alone meanwhile.

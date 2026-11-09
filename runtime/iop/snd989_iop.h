@@ -30,8 +30,22 @@ void snd989_loader_server(uint32_t fno, uint32_t send, uint32_t ssize, uint32_t 
 void snd989_iop_vsync();
 // The host's sink of each vsync's mix (the game's IOP's output and the movie's: 800 stereo frames), on the game's
 // thread: the WAV dump (RAC3_AUDIO_WAV), the device's queue without the mirror. Null: none.
-using Snd989Sink = void (*)(const int16_t* pcm, int frames);
+// (M20, rac1's Mix and 5.1 / 7.1) With the mix the extras asked for (snd989_set_extras): `multi` the output on 5.1 / 7.1 speakers
+// (`channels` 6 / 8 per frame, the WAVE order FL FR FC LFE, then SL SR / BL BR SL SR; the voices placed by Synth::Tick), `hp` /
+// `hp_multi` the high-precision mix (Synth::Tick: the voices, volumes, reverb and master volume summed in float on the s16 scale,
+// without the SPU2's 16-bit clamps), stereo / `channels` per frame; each null when not asked for. Nothing the game reads changes:
+// only these outputs (every voice's state, the s16 mix and the driver's replies are the same with or without them).
+struct Snd989Out {
+    const int16_t* pcm;
+    const int16_t* multi;
+    int channels;  // (multi's and hp_multi's; 2 without them)
+    const float* hp;
+    const float* hp_multi;
+};
+using Snd989Sink = void (*)(const Snd989Out& out, int frames);
 void snd989_set_sink(Snd989Sink sink);
+// (M20) What the game's IOP's vsync also renders for the sink: `channels` 6 / 8 the speakers' output (2: none), `hp` the float mix.
+void snd989_set_extras(int channels, bool hp);
 
 // Host knobs: the output's gain (0 mutes), the command trace (RAC3_SND_TRACE).
 extern float g_snd989_gain;
@@ -48,10 +62,11 @@ int snd989_mirror_queued();
 bool snd989_mirror_wait(double ms);
 // The audio thread: the commands up to the next queued vsync applied and its 800 frames rendered into `out` (the
 // movie's samples of that vsync added); false (nothing done) when no vsync is queued.
-bool snd989_mirror_next(int16_t* out);
+// (M20) `multi` / `hp` / `hp_multi`: also the extras (as the sink's, Snd989Out), else nullptr.
+bool snd989_mirror_next(int16_t* out, int16_t* multi = nullptr, int channels = 2, float* hp = nullptr, float* hp_multi = nullptr);
 // The audio thread: the game's thread is stalled. The commands it already sent applied, then 800 frames rendered by the
 // mirror alone, its streams' reader run after them (the IRX's reader reads on whatever the EE does).
-void snd989_mirror_alone(int16_t* out);
+void snd989_mirror_alone(int16_t* out, int16_t* multi = nullptr, int channels = 2, float* hp = nullptr, float* hp_multi = nullptr);
 // The mirror's counters, printed at exit: vsyncs rendered, frames rendered alone, (RAC3_IOP_VERIFY) vsyncs equal / not
 // equal to the game's mix before the first frame alone.
 void snd989_mirror_report();

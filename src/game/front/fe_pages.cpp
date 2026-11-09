@@ -19,7 +19,7 @@ namespace {
 constexpr uint32_t kTable = 0x0037f8b0;
 constexpr uint32_t kEntry = 0x10;
 constexpr uint32_t kGameIds[5] = {0x508, 0x509, 0x148, 0x146, 0x14f};  // 16:9, Progressive Scan, 0x148, 0x146, the language
-constexpr int kMaxOurs = 3;  // our entries: in the places of the first three (16:9, Progressive Scan, Subtitles: M17)
+constexpr int kMaxOurs = 4;  // our entries: in the places of the first four (16:9, Progressive Scan, Subtitles: M17, Sound: M20)
 constexpr int kLangEntry = 4;  // the language's entry (its handler ours with the five languages: M17)
 // the presses (the menu's pad word *(0x1d52fc) + 0x1c4, the frame 0x3b5978's s0)
 constexpr uint32_t kCross = 0x40, kTriangle = 0x10, kRight = 0x2000, kLeft = 0x8000;
@@ -42,15 +42,7 @@ PortedFn g_lang = nullptr;
 bool on() { return dispatch_overlay() == 0 && g_fe_n > 0; }
 const GuiPage* fe_page(int k) { return k >= 0 && k < g_fe_n ? g_fe[k] : nullptr; }
 
-uint32_t put(uint32_t at, const std::string& s, uint32_t n) {
-    uint32_t i = 0;
-    for (; i < s.size() && i + 1 < n; ++i) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        sb(at + i, (c >= 0x20 && c < 0x7f) ? static_cast<uint32_t>(std::toupper(c)) : (c >= 0x10 && c <= 0x19) ? c : '?');
-    }
-    sb(at + i, 0);
-    return at;
-}
+uint32_t put(uint32_t at, const std::string& s, uint32_t n) { return gui_put(at, s, n); }  // (M20: the accents, gui_pages.h)
 
 // orig: (none) (M10) the table with our entries in the places of 16:9 and Progressive Scan (their handlers ours, their help kept)
 bool swap_in() {
@@ -184,7 +176,7 @@ eer::TrRet refresh_hook(HOOK_PARAMS) {
         const eer::TrRet r = orig(ORIG_ARGS);
         swap_out();
         const XrKeep keep;
-        for (int k = 0; k < g_fe_n; ++k) put(cell(1, k), "", 2);  // (the values the original wrote for 16:9, Progressive Scan, Subtitles)
+        for (int k = 0; k < g_fe_n; ++k) put(cell(1, k), "", 2);  // (the values the original wrote for 16:9, Progressive Scan, Subtitles, Sound)
         return r;
     }
     const XrKeep keep;
@@ -194,10 +186,10 @@ eer::TrRet refresh_hook(HOOK_PARAMS) {
         name.clear();
         value.clear();
         p.row(i, name, value);
-        put(cell(0, i), name, 0x30);
-        put(cell(1, i), value, 0x30);
+        put(cell(0, i), gui_text(name), 0x30);
+        put(cell(1, i), gui_text(value), 0x30);
     }
-    game(0x003e7ee8, kTitle, put(kBlock, p.name, kSlot));
+    game(0x003e7ee8, kTitle, put(kBlock, gui_text(p.name), kSlot));
     return {0, f0};
 }
 

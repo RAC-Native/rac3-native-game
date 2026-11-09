@@ -30,7 +30,9 @@ constexpr uint32_t kPicture = 0x001e0003;  // the page's picture element (0x5131
 constexpr uint32_t kTitleId = 0xcbd;       // AUDIO / VISUAL
 // our texts: their ids after every id of the game's bank (which end at 0x1fcf), their strings in the EE RAM block
 constexpr uint32_t kTextBase = 0x7e00;
-constexpr uint32_t kBlock = 0x000f0000, kSlot = 0x40;  // slot k: our page k's name; kMaxPages: the title shown
+constexpr uint32_t kBlock = 0x000f0000, kSlot = 0x40;  // slot k: our page k's name; kMaxPages: the title shown; + 1: (M20) 0x1ebd
+constexpr uint32_t kAdjustScreenId = 0x1ebd;  // (M20) "R1 ADJUST SCREEN", the Options screens' help bar
+constexpr uint32_t kLanguage = 0x00143a07;    // the game's text language (3 German)
 // the pad's presses (the menu's word *(0x1d52fc) + 0x1c4)
 constexpr uint32_t kCross = 0x40, kRight = 0x2000, kLeft = 0x8000;
 
@@ -42,16 +44,39 @@ uint8_t g_saved[(5 + kMaxPages + 1) * kEntry];
 
 bool level1() { return lv_here() && g_n > 0; }  // (level 1, or a level with a map: src/game/level_map.h)
 
-// a string into EE RAM (the game's font: printable ASCII, uppercase, and its pad buttons' glyphs), at most n - 1 characters
-uint32_t put(uint32_t at, const std::string& s, uint32_t n) {
-    uint32_t i = 0;
-    for (; i < s.size() && i + 1 < n; ++i) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        sb(at + i, (c >= 0x20 && c < 0x7f) ? static_cast<uint32_t>(std::toupper(c)) : (c >= 0x10 && c <= 0x19) ? c : '?');  // (0x10..0x19: the font's pad glyphs)
+std::string (*g_tr)(const std::string&) = nullptr;
+
+// (M20) the font's code of a Latin-1 letter, as its capital (0 none): the game's texts' pairs 0x80 xx
+uint32_t font_accent(uint32_t cp) {
+    if (cp >= 0xe0 && cp <= 0xfe && cp != 0xf7) cp -= 0x20;  // (the capital)
+    switch (cp) {
+    case 0xc0: return 0x0b;  // À
+    case 0xc1: return 0x0c;  // Á
+    case 0xc2: return 0x0d;  // Â
+    case 0xc4: return 0x0e;  // Ä
+    case 0xc7: return 0x0f;  // Ç
+    case 0xc8: return 0x10;  // È
+    case 0xc9: return 0x11;  // É
+    case 0xca: return 0x12;  // Ê
+    case 0xcc: return 0x13;  // Ì
+    case 0xcd: return 0x14;  // Í
+    case 0xce: return 0x15;  // Î
+    case 0xcf: return 0x16;  // Ï
+    case 0xd1: return 0x17;  // Ñ
+    case 0xd3: return 0x18;  // Ó
+    case 0xd4: return 0x19;  // Ô
+    case 0xd6: return 0x1a;  // Ö
+    case 0xd9: return 0x1b;  // Ù
+    case 0xda: return 0x1c;  // Ú
+    case 0xdb: return 0x1d;  // Û
+    case 0xdc: return 0x1e;  // Ü
+    case 0xdf: return 0x1f;  // ß (the game keeps it in its capitals: SCHLIEßEN)
+    default: return 0;
     }
-    sb(at + i, 0);
-    return at;
 }
+
+// a string into EE RAM (gui_put, gui_pages.h)
+uint32_t put(uint32_t at, const std::string& s, uint32_t n) { return gui_put(at, s, n); }
 
 uint32_t table_bytes() { return (5 + static_cast<uint32_t>(g_n) + 1) * kEntry; }
 
@@ -117,9 +142,12 @@ eer::TrRet text_hook(HOOK_PARAMS) {
     const uint32_t id = static_cast<uint32_t>(a0);
     if (id >= kTextBase && id < kTextBase + static_cast<uint32_t>(g_n)) {
         const int k = static_cast<int>(id - kTextBase);
-        return {put(kBlock + k * kSlot, g_pages[k]->name, kSlot), f0};
+        return {put(kBlock + k * kSlot, gui_text(g_pages[k]->name), kSlot), f0};
     }
-    if (id == kTitleId && g_mode >= 0 && dispatch_overlay() != 0) return {put(kBlock + kMaxPages * kSlot, g_pages[g_mode]->name, kSlot), f0};
+    if (id == kTitleId && g_mode >= 0 && dispatch_overlay() != 0) return {put(kBlock + kMaxPages * kSlot, gui_text(g_pages[g_mode]->name), kSlot), f0};
+    // (M20) German's R1 help on the Options screens (R1 BILDPOSITION ANPASSEN) is too wide for the NTSC layout: Cross's UMSCHALTEN runs
+    // under the R1 box. The PAL build's own shorter text (its bank's 0x1ebd), as the PAL layout has it
+    if (id == kAdjustScreenId && lbu(kLanguage) == 3) return {put(kBlock + (kMaxPages + 1) * kSlot, "\x15" "BILD. ANPASSEN", kSlot), f0};
     return call_orig(orig, ORIG_ARGS);
 }
 
@@ -171,8 +199,8 @@ eer::TrRet av_values_hook(HOOK_PARAMS) {
         name.clear();
         value.clear();
         p.row(i, name, value);
-        put(cell(0, i), name + ":", kCell - 4);
-        put(cell(1, i), value, kCell - 4);
+        put(cell(0, i), gui_text(name) + ":", kCell - 4);
+        put(cell(1, i), gui_text(value), kCell - 4);
     }
     const int32_t sel = static_cast<int32_t>(lw(kAvSel()));
     if (sel >= 0) {
@@ -223,6 +251,36 @@ int gui_pages_count() { return g_n; }
 const GuiPage* gui_page(int k) { return k >= 0 && k < g_n ? g_pages[k] : nullptr; }
 
 int gui_page_rows() { return level1() && g_mode >= 0 ? g_pages[g_mode]->rows : -1; }
+
+void gui_pages_set_translator(std::string (*tr)(const std::string&)) { g_tr = tr; }
+
+std::string gui_text(const std::string& english) { return g_tr != nullptr && !english.empty() ? g_tr(english) : english; }
+
+uint32_t gui_put(uint32_t at, const std::string& s, uint32_t n) {
+    uint32_t w = 0;
+    for (size_t i = 0; i < s.size() && w + 1 < n; ++i) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) {
+            sb(at + w++, (c >= 0x20 && c < 0x7f) ? static_cast<uint32_t>(std::toupper(c)) : (c >= 0x10 && c <= 0x19) ? c : '?');  // (0x10..0x19: the font's pad glyphs)
+            continue;
+        }
+        // (M20) a UTF-8 sequence: its code point, an accented letter as the font's pair
+        int more = (c & 0xe0) == 0xc0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : (c & 0xf8) == 0xf0 ? 3 : 0;
+        uint32_t cp = more == 1 ? (c & 0x1fu) : more == 2 ? (c & 0x0fu) : (c & 0x07u);
+        for (; more > 0 && i + 1 < s.size() && (static_cast<unsigned char>(s[i + 1]) & 0xc0) == 0x80; --more) cp = (cp << 6) | (static_cast<unsigned char>(s[++i]) & 0x3fu);
+        const uint32_t f = more == 0 ? font_accent(cp) : 0;
+        if (f != 0 && w + 2 < n) {
+            sb(at + w++, 0x80);
+            sb(at + w++, f);
+        } else if (f == 0) {
+            sb(at + w++, '?');
+        } else {
+            break;  // (the pair does not fit)
+        }
+    }
+    sb(at + w, 0);
+    return at;
+}
 
 void gui_pages_install() {
     dispatch_set_hook(0x004181a0, &text_hook);

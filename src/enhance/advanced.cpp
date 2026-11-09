@@ -42,6 +42,8 @@ bool apply_key(Advanced& a, const char* key, const char* val) {
     if (std::strcmp(key, "focus_pause") == 0) a.focus_pause = v != 0;
     else if (std::strcmp(key, "skip_intro") == 0) a.skip_intro = v != 0;
     else if (std::strcmp(key, "fades") == 0) a.fast_fades = v == 0;
+    else if (std::strcmp(key, "audio_mix") == 0) a.audio_hp = v == 1;  // (M20, rac1's keys)
+    else if (std::strcmp(key, "audio_channels") == 0) a.audio_channels = v == 6 || v == 8 ? v : 2;
     else return false;
     return true;
 }
@@ -70,8 +72,8 @@ void prefs_write(const Advanced& a) {
         std::fprintf(stderr, "[advanced] could not write %s\n", path.string().c_str());
         return;
     }
-    std::fprintf(f, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\n", a.focus_pause ? 1 : 0, a.skip_intro ? 1 : 0,
-                 a.fast_fades ? 0 : 1, voice_choice_name(a.voice));
+    std::fprintf(f, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\n", a.focus_pause ? 1 : 0,
+                 a.skip_intro ? 1 : 0, a.fast_fades ? 0 : 1, voice_choice_name(a.voice), a.audio_hp ? 1 : 0, a.audio_channels);
     std::fclose(f);
 }
 
@@ -137,6 +139,61 @@ void pause_step(int i, int dir) { row_step(i + 1, dir); }
 const GuiPage kPage{"ADVANCED", kRows - 1, &pause_row, &pause_step, 1};
 const GuiPage kMainPage{"ADVANCED", kRows, &row_value, &row_step, 1};
 
+// ---- (M20) the Sound pages ----
+enum SoundRow : int { kSoundMode, kMix, kSpeakers, kSoundRows };
+constexpr uint32_t kSoundWord = 0x00143958;    // (the game's Sound option, the main menu's row 0x146: 0 Mono, else Stereo)
+constexpr uint32_t kSoundToggle = 0x003b6548;  // (the main menu's handler of that row: the word toggled)
+constexpr int kChannels[] = {2, 6, 8};
+
+void sound_value(int r, std::string& name, std::string& value) {
+    const Advanced& a = advanced();
+    switch (r) {
+    case kSoundMode:
+        name = "Sound";
+        value = ee_read<uint32_t>(kSoundWord) != 0 ? "Stereo" : "Mono";
+        break;
+    case kMix:
+        name = "Mix";
+        value = a.audio_hp ? "High Precision" : "Original";
+        break;
+    case kSpeakers:
+        name = "Speakers";
+        value = a.audio_channels == 8 ? "7.1" : a.audio_channels == 6 ? "5.1" : "Stereo";
+        break;
+    default: break;
+    }
+}
+void sound_step(int r, int dir) {
+    Advanced a = advanced();
+    switch (r) {
+    case kSoundMode: {
+        const bool stereo = ee_read<uint32_t>(kSoundWord) != 0;
+        if ((dir > 0 && stereo) || (dir < 0 && !stereo)) return;
+        eer::Q128 keep[32];  // (the game's handler called by address, the exchange's registers kept)
+        std::memcpy(keep, eer::g_xr, sizeof keep);
+        dispatch_tr(kSoundToggle, 0, 0, 0, 0, 0, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        std::memcpy(eer::g_xr, keep, sizeof keep);
+        return;
+    }
+    case kMix: a.audio_hp = dir == 0 ? !a.audio_hp : dir > 0; break;
+    case kSpeakers: {
+        int i = a.audio_channels == 8 ? 2 : a.audio_channels == 6 ? 1 : 0;
+        if (dir == 0) i = (i + 1) % 3;
+        else i = std::clamp(i + dir, 0, 2);
+        a.audio_channels = kChannels[i];
+        break;
+    }
+    default: return;
+    }
+    advanced_set(a);
+}
+// the pause menu's page: Mix, Speakers (its row i is the table's i + 1; the game's Sound row is on its Audio / Visual page)
+void sound_pause_value(int i, std::string& name, std::string& value) { sound_value(i + 1, name, value); }
+void sound_pause_step(int i, int dir) { sound_step(i + 1, dir); }
+
+const GuiPage kSoundPage{"SOUND", kSoundRows - 1, &sound_pause_value, &sound_pause_step, 1};
+const GuiPage kSoundMainPage{"SOUND", kSoundRows, &sound_value, &sound_step, 1};
+
 // testing: RAC3_TEST_UNFOCUSED=<frame>,<turns>: at that frame, that many turns of the host's loop without the focus
 bool test_unfocused(uint64_t frame) {
     static uint64_t at = 0, turns = 0;
@@ -174,6 +231,9 @@ void advanced_load(bool enhancements) {
     g_enabled = enhancements;
     if (enhancements && prefs_read(advanced_prefs_path(), g_a)) std::printf("[advanced] preferences: %s\n", advanced_prefs_path().c_str());
     // testing: RAC3_ADVANCED="skip_intro 1,focus_pause 1,fades 0,voice_language de" (any of the file's keys), never written to the preferences
+    // (M20, testing, rac1's) RAC3_AUDIO_MIX=hp|original, RAC3_AUDIO_CHANNELS=2|6|8
+    if (const char* e = std::getenv("RAC3_AUDIO_MIX")) g_a.audio_hp = std::strcmp(e, "hp") == 0;
+    if (const char* e = std::getenv("RAC3_AUDIO_CHANNELS")) g_a.audio_channels = std::atoi(e) == 6 || std::atoi(e) == 8 ? std::atoi(e) : 2;
     if (const char* e = std::getenv("RAC3_ADVANCED")) {
         std::string s = e;
         size_t p = 0;
@@ -244,5 +304,7 @@ void advanced_game_frame() {
 
 const GuiPage& advanced_page() { return kPage; }
 const GuiPage& advanced_main_page() { return kMainPage; }
+const GuiPage& sound_page() { return kSoundPage; }
+const GuiPage& sound_main_page() { return kSoundMainPage; }
 
 }  // namespace rac3::enhance

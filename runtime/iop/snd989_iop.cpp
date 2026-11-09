@@ -82,6 +82,9 @@ Iop& mirror() {
 
 Snd989Sink g_sink = nullptr;
 uint64_t g_vsyncs = 0;  // (the trace) the game's IOP's vsyncs
+// (M20) what the game's IOP's vsync also renders for the sink (snd989_set_extras): the speakers (2: none, 6 / 8), the float mix
+std::atomic<int> g_extra_channels{2};
+std::atomic<bool> g_extra_hp{false};
 
 bool trace() { return g_snd989_trace; }
 
@@ -253,14 +256,20 @@ void mirror_apply(Op& op) {
 }
 
 // orig: (none) 1/60 s of an IOP's output: the voices' mix, then its streams' reader (the halves played refilled) and
-// the voices of the groups whose duck moved given their volume again
-void render(Iop& io, int16_t* out, int frames) {
+// the voices of the groups whose duck moved given their volume again. (M20, rac1's) `multi`: also the 5.1 / 7.1 speakers'
+// output (`channels` 6 / 8 per frame; Synth::Tick), else nullptr; `hp` / `hp_multi`: also the high-precision mix's (float,
+// stereo / `channels` per frame), else nullptr. The extras change nothing of the driver's state or of `out`.
+void render(Iop& io, int16_t* out, int frames, int16_t* multi = nullptr, int channels = 2, float* hp = nullptr, float* hp_multi = nullptr) {
     std::scoped_lock lock(io.render_lock);
+    if (multi == nullptr && hp_multi == nullptr) channels = 2;
     if (!io.player) {
         std::memset(out, 0, static_cast<size_t>(frames) * 4);
+        if (multi != nullptr) std::memset(multi, 0, static_cast<size_t>(frames * channels) * 2);
+        if (hp != nullptr) std::fill(hp, hp + frames * 2, 0.0f);
+        if (hp_multi != nullptr) std::fill(hp_multi, hp_multi + frames * channels, 0.0f);
         return;
     }
-    io.player->Tick(reinterpret_cast<snd::s16Output*>(out), frames);
+    io.player->Tick(reinterpret_cast<snd::s16Output*>(out), frames, multi, channels, hp, hp_multi);
     if (const uint32_t ducked = io.player->TakeDuckChanges(); ducked != 0) {
         snd989_stream_group_volume(io.streams, ducked);
         static uint64_t logged = ~0ull;  // (the trace: a ducker moving, once a vsync)
@@ -270,11 +279,41 @@ void render(Iop& io, int16_t* out, int frames) {
     snd989_stream_update(io.streams);
     const float gain = g_snd989_gain;
     if (gain != 1.0f) {
-        for (int i = 0; i < frames * 2; ++i) {
-            const float v = static_cast<float>(out[i]) * gain;
-            out[i] = static_cast<int16_t>(std::clamp(v, -32768.0f, 32767.0f));
-        }
+        auto scale = [gain](int16_t* b, int n) {
+            for (int i = 0; i < n; ++i) {
+                const float v = static_cast<float>(b[i]) * gain;
+                b[i] = static_cast<int16_t>(std::clamp(v, -32768.0f, 32767.0f));
+            }
+        };
+        scale(out, frames * 2);
+        if (multi != nullptr) scale(multi, frames * channels);
+        auto scale_f = [gain](float* b, int n) {
+            for (int i = 0; i < n; ++i) b[i] *= gain;
+        };
+        if (hp != nullptr) scale_f(hp, frames * 2);
+        if (hp_multi != nullptr) scale_f(hp_multi, frames * channels);
     }
+}
+
+// orig: (none) (M20, rac1's) the movie's sound in a 5.1 / 7.1 output: on the front left / right (its stereo mix's samples)
+void movie_add_multi(int16_t* multi, int channels, const int16_t* movie, int movie_frames, float gl, float gr) {
+    int16_t st[kFrames * 2] = {};
+    const int n = std::min(movie_frames, kFrames);
+    movie_hw_audio_add(st, movie, n, gl, gr);
+    for (int i = 0; i < n; ++i)
+        for (int c = 0; c < 2; ++c) {
+            int16_t& o = multi[i * channels + c];
+            o = static_cast<int16_t>(std::clamp(o + st[i * 2 + c], -32768, 32767));
+        }
+}
+
+// orig: (none) (M20) the movie's samples added to the extras an IOP rendered (as to its s16 mix)
+void movie_add_extras(int16_t* multi, int channels, float* hp, float* hp_multi, const int16_t* movie, int movie_frames, float gl, float gr) {
+    if (movie_frames <= 0) return;
+    const int n = std::min(movie_frames, kFrames);
+    if (multi != nullptr) movie_add_multi(multi, channels, movie, n, gl, gr);
+    if (hp != nullptr) movie_hw_audio_add_f(hp, 2, movie, n, gl, gr);
+    if (hp_multi != nullptr) movie_hw_audio_add_f(hp_multi, channels, movie, n, gl, gr);
 }
 
 // The movie's sound at the volume the driver gives a stream's voices with volume 127, pan 0, in the group's master
@@ -455,12 +494,25 @@ void snd989_iop_stop() {
 
 void snd989_set_sink(Snd989Sink sink) { g_sink = sink; }
 
+void snd989_set_extras(int channels, bool hp) {
+    g_extra_channels.store(channels == 6 || channels == 8 ? channels : 2, std::memory_order_relaxed);
+    g_extra_hp.store(hp, std::memory_order_relaxed);
+}
+
 // orig: (none) the IOP's 1/60 s at a vsync of the game (decision 13: the game's IOP; the mirror records it)
 void snd989_iop_vsync() {
     Iop& io = game();
     static int16_t pcm[kFrames * 2];
+    // (M20) the sink's extras: the speakers' s16 (5.1 / 7.1), the float mix (and its speakers)
+    static int16_t multi[kFrames * 8];
+    static float fpcm[kFrames * 2], fmulti[kFrames * 8];
+    const int ch = g_extra_channels.load(std::memory_order_relaxed);
+    const bool hp = g_extra_hp.load(std::memory_order_relaxed);
+    int16_t* const mp = ch > 2 ? multi : nullptr;
+    float* const fp = hp ? fpcm : nullptr;
+    float* const fmp = hp && ch > 2 ? fmulti : nullptr;
     ++g_vsyncs;
-    render(io, pcm, kFrames);
+    render(io, pcm, kFrames, mp, ch, fp, fmp);
     {
         std::scoped_lock lock(io.render_lock);
         snd989_stream_vsync(io.streams);
@@ -470,7 +522,8 @@ void snd989_iop_vsync() {
     static int16_t movie[kFrames * 2];
     const int movie_frames = movie_hw_audio_take(movie, kFrames);
     movie_hw_audio_add(pcm, movie, movie_frames, gl, gr);
-    if (g_sink != nullptr) g_sink(pcm, kFrames);
+    movie_add_extras(mp, ch, fp, fmp, movie, movie_frames, gl, gr);
+    if (g_sink != nullptr) g_sink(Snd989Out{pcm, mp, ch > 2 ? ch : 2, fp, fmp}, kFrames);
     if (g_rec.on.load(std::memory_order_relaxed)) {
         Op op = op_of(Op::Vsync);
         if (movie_frames > 0) op.movie.assign(movie, movie + movie_frames * 2);
@@ -515,7 +568,7 @@ bool snd989_mirror_wait(double ms) {
 }
 
 // orig: (none) decision 13: the mirror's next vsync
-bool snd989_mirror_next(int16_t* out) {
+bool snd989_mirror_next(int16_t* out, int16_t* multi, int channels, float* hp, float* hp_multi) {
     std::deque<Op> ops;
     {
         std::scoped_lock lock(g_rec.m);
@@ -531,12 +584,15 @@ bool snd989_mirror_next(int16_t* out) {
     for (Op& op : ops) mirror_apply(op);
     Op& v = ops.back();
     Iop& m = mirror();
-    render(m, out, kFrames);
+    render(m, out, kFrames, multi, channels, hp, hp_multi);
     {
         std::scoped_lock lock(m.render_lock);
         snd989_stream_vsync(m.streams);
     }
-    if (!v.movie.empty()) movie_hw_audio_add(out, v.movie.data(), static_cast<int>(v.movie.size() / 2), v.gl, v.gr);
+    if (!v.movie.empty()) {
+        movie_hw_audio_add(out, v.movie.data(), static_cast<int>(v.movie.size() / 2), v.gl, v.gr);
+        movie_add_extras(multi, channels, hp, hp_multi, v.movie.data(), static_cast<int>(v.movie.size() / 2), v.gl, v.gr);
+    }
     ++g_rec.rendered;
     if (!v.game_pcm.empty() && g_rec.alone == 0) {
         if (std::memcmp(v.game_pcm.data(), out, kFrames * 4) == 0) {
@@ -549,7 +605,7 @@ bool snd989_mirror_next(int16_t* out) {
 }
 
 // orig: (none) decision 13: the IOP running while the EE is busy
-void snd989_mirror_alone(int16_t* out) {
+void snd989_mirror_alone(int16_t* out, int16_t* multi, int channels, float* hp, float* hp_multi) {
     std::deque<Op> ops;
     {
         std::scoped_lock lock(g_rec.m);
@@ -559,7 +615,7 @@ void snd989_mirror_alone(int16_t* out) {
         }
     }
     for (Op& op : ops) mirror_apply(op);
-    render(mirror(), out, kFrames);
+    render(mirror(), out, kFrames, multi, channels, hp, hp_multi);
     ++g_rec.alone;
 }
 

@@ -15,6 +15,12 @@
 //    Same as Text (the default) is the original. src/enhance/voice.h.
 //  - Fades (`fades`, rac1's key: 1 Original, 0 Fast; M19): Original (RAC3's default) shows the screen fade's frames as on the PS2,
 //    Fast runs them inside one host frame (rac1's default; a removed compromise). src/enhance/fades.h.
+//  - (M20) The Sound page (rac1's Options > Sound rows the host keeps, in advanced_options.txt as rac1's): Mix (`audio_mix`: 0
+//    Original, the SPU2's 16-bit mix, the default; 1 High Precision, the voices summed in float, a limiter at the end) and Speakers
+//    (`audio_channels`: 2 Stereo, the default; 6 5.1; 8 7.1: the voices placed on the speakers). Only the sound heard changes,
+//    never the game's state (docs/audio.md "The high-precision mix", "Surround: 5.1 and 7.1"). The main menu's page has the game's
+//    own Sound row first (0x146, Mono / Stereo: its word 0x143958, its handler 0x3b6548), whose place in the Options list it takes.
+//    Testing: RAC3_AUDIO_MIX=hp|original, RAC3_AUDIO_CHANNELS=2|6|8 (rac1's), over the file.
 //  - The main menu's version of the page adds the game's own Subtitles row (0x148, its byte 0x143956, its handler 0x3b6530), whose
 //    place in the main menu's Options list the page takes (src/game/front/fe_pages.h).
 #ifndef RAC3_ENHANCE_ADVANCED_H
@@ -32,6 +38,8 @@ struct Advanced {
     bool skip_intro = false;
     bool fast_fades = false;  // (`fades 0`)
     int voice = -1;           // (-1 the same as the text, else the game's language code: src/enhance/voice.h)
+    bool audio_hp = false;    // (M20) the Sound page's Mix: High Precision (`audio_mix 1`)
+    int audio_channels = 2;   // (M20) the Sound page's Speakers: 2 Stereo, 6 (5.1), 8 (7.1) (`audio_channels`)
     bool operator==(const Advanced&) const = default;
 };
 
@@ -64,6 +72,9 @@ int advanced_voice();
 // The pages: the pause menu's (the global rows) and the main menu's (the game's Subtitles row first)
 const GuiPage& advanced_page();
 const GuiPage& advanced_main_page();
+// (M20) The Sound pages: the pause menu's (Mix, Speakers) and the main menu's (the game's Sound row first)
+const GuiPage& sound_page();
+const GuiPage& sound_main_page();
 
 }  // namespace rac3::enhance
 

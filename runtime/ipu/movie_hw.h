@@ -51,6 +51,9 @@ void movie_hw_audio_mix(int16_t* out, int frames, float gain_left = 1.0f, float 
 // frames there were, 0 when no movie), then added to `out` as movie_hw_audio_mix does (the gains times g_movie_volume).
 int movie_hw_audio_take(int16_t* dst, int frames);
 void movie_hw_audio_add(int16_t* out, const int16_t* src, int frames, float gain_left, float gain_right);
+// (M20, rac1's) the same added to a float output of `channels` per frame (its first two: front left / right), not rounded or clamped
+// (the high-precision mix)
+void movie_hw_audio_add_f(float* out, int channels, const int16_t* src, int frames, float gain_left, float gain_right);
 // The sound decoded and not yet played (sample frames).
 int movie_hw_audio_queued();
 
