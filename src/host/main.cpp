@@ -56,7 +56,7 @@
 //                     (runtime/kernel/ee_read_watch.h); RAC3_RAMHASH_MASK=<lo>-<hi>,..,packets,map:<file> ranges left out of RAC3_RAMHASH
 //   RAC3_OPTIONS_DESC=<off>=<hex>,..  the Options page's list description's words (testing, src/game/ovl/options_page.cpp)
 //   RAC3_ADVANCED="key value,.."  the Advanced page's global rows for a test run (advanced_options.txt's keys: focus_pause 1, skip_intro 1;
-//                     fades 0, voice_language de; src/enhance/advanced.h); RAC3_ADVANCED_HOOKS=0 Voice's and Fades' hooks not installed;
+//                     fades 0, voice_language de; src/enhance/advanced.h); RAC3_ADVANCED_HOOKS=0 Voice's, Fades' and (M22) the Direct mouse's hooks not installed;
 //                     RAC3_TEST_UNFOCUSED=<frame>,<turns> the window seen without the focus for that many
 //                     turns of the host's loop at that frame
 //   RAC3_LANGUAGE=en|fr|de|es|it  the text language of a test run (src/enhance/language.h; a headless run's is English);
@@ -669,11 +669,13 @@ int main(int /*argc*/, char** /*argv*/) {
             gui_pages_set_translator(&enhance::page_text);  // (M20: our pages in the game's text language, src/enhance/page_text.h)
         }
         movie_set_skip(&intro_movie_skipped);  // (M17: Intro Movies, src/enhance/advanced.h)
-        // (M19) Voice's and Fades' hook points (src/enhance/voice.h, fades.h): pass-through at the defaults. Testing:
-        // RAC3_ADVANCED_HOOKS=0, not installed (the generated callees called as they are)
+        // (M19) Voice's and Fades' hook points (src/enhance/voice.h, fades.h), (M22) the follow camera's for the Direct mouse
+        // (src/enhance/controls.h): pass-through at the defaults. Testing: RAC3_ADVANCED_HOOKS=0, not installed (the generated callees
+        // called as they are)
         if (const char* h = std::getenv("RAC3_ADVANCED_HOOKS"); h == nullptr || std::atoi(h) != 0) {
             enhance::voice_install();
             enhance::fades_install();
+            enhance::controls_camera_install();
         }
         gui_pages_install();
         fe_pages_install();  // (M10: the main menu's Options shows them too, src/game/front/fe_pages.h)

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -157,7 +158,89 @@ void item_cycle(int dir) {
     }
 }
 
+// ---- (M22) the Direct mouse: the follow camera (rac1's advanced_mouse_camera on RAC3's cam0_turn; controls.h) ----
+constexpr uint32_t kCamTurn = 0x003e7668;       // cam0_turn: the hook's key (level 1's; every level's copy)
+uint32_t FN_ROTATE() { return LV(0x0040cca0); } // (a0 out, a1 vector, a2 axis, f12 angle): a vector turned about an axis
+uint32_t PLAYERS() { return LV(0x001e2b20); }   // the players' blocks, 0x460 each: +0x20 the up axis (cam0_turn's)
+const float CAM_PITCH_RANGE = eer::u2f(0x3f32b8c2u); // the stick's pitch target at full tilt (cam0_turn's 0.6982)
+constexpr float CAM_PITCH_DEAD = 0.3f;          // its dead zone (cam0_turn's)
+std::atomic<bool> g_follow_ran{false};          // player 0's follow camera turned in gameplay since the host last asked
+std::atomic<bool> g_pitch_reset{false};         // (the host's thread: it did not; the mouse's pitch let go)
+std::atomic<float> g_look[2] = {};              // the angles of the host frame (x, y), taken once by the camera
+bool g_mouse_pitch_on = false;                  // the mouse holds the pitch (since its last movement, until the stick's)
+float g_mouse_pitch = 0.0f;                     // its pitch target (the spring's units: -1..1)
+
+// A game function as the game's code calls it, from a hook (in the middle of the game's frame): the register exchange and VU0's
+// registers put back afterwards, the callee's work left in memory only
+void game_call_v(uint32_t addr, uint64_t a0, uint64_t a1, uint64_t a2, float f12) {
+    std::array<eer::Q128, 32> xr;
+    std::copy(std::begin(eer::g_xr), std::end(eer::g_xr), xr.begin());
+    const VUState vu = vu0::global().st;
+    dispatch_tr(addr, a0, a1, a2, 0, 0, 0, 0, 0, 0.0f, f12, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    std::copy(xr.begin(), xr.end(), std::begin(eer::g_xr));
+    vu0::global().st = vu;
+}
+
+float heading(uint32_t v) { return std::atan2(ee_read<float>(v + 4), ee_read<float>(v)); }
+
+// orig: (none) (M22) cam0_turn 0x3e7668 (hook; a0 the camera, f12 the yaw input, f13 the pitch input): with the Direct mouse's angles,
+// rac1's advanced_mouse_camera (rac1-native-game's src/game/enhance/advanced.cpp) on RAC3's offsets, then the game's cam0_turn
+eer::TrRet cam_turn_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3,
+                         float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
+    const uint32_t cam = static_cast<uint32_t>(a0);
+    if (lv_here() && cam != 0 && r32(cam + 0x94) == 0) {  // (player 0's camera: the host's mouse is port 0's)
+        if (g_pitch_reset.exchange(false, std::memory_order_relaxed)) g_mouse_pitch_on = false;
+        if (r32(MODE()) == 0) g_follow_ran.store(true, std::memory_order_relaxed);
+        const float dx = g_look[0].exchange(0.0f, std::memory_order_relaxed), dy = g_look[1].exchange(0.0f, std::memory_order_relaxed);
+        const uint32_t w = ru(cam + 0x70), s = w + 0x1e0, off = w + 0x180;
+        const float h0 = g_log && (dx != 0.0f || dy != 0.0f) ? heading(off) : 0.0f;
+        const float b0 = f13;
+        if (dx != 0.0f)  // (the offset turned by +a turns the view's heading by +a, as cam0_turn's yaw: the mouse's right is -a)
+            game_call_v(FN_ROTATE(), off, off, PLAYERS() + 0x20, -dx);
+        if ((r32(s + 0x10) & 2) != 0 || CAM_PITCH_DEAD < std::fabs(f13)) {  // a scripted pitch, or the stick's: theirs
+            g_mouse_pitch_on = false;
+        } else {
+            if (dy != 0.0f) {  // (a positive pitch input raises the camera: the view looks down, as the mouse moved down)
+                if (!g_mouse_pitch_on) g_mouse_pitch = ee_read<float>(s + 8);
+                g_mouse_pitch_on = true;
+                g_mouse_pitch = std::clamp(g_mouse_pitch + dy / CAM_PITCH_RANGE, -1.0f, 1.0f);
+            }
+            if (g_mouse_pitch_on) {  // the spring at the target, at rest, and the input that asks for it (cam0_turn: (b -+ 0.3) / 0.7)
+                ee_write<float>(s + 8, g_mouse_pitch);
+                ee_write<float>(s + 0xc, 0.0f);
+                const float k = 1.0f - CAM_PITCH_DEAD;
+                f13 = g_mouse_pitch == 0.0f ? 0.0f : (0.0f < g_mouse_pitch ? g_mouse_pitch * k + CAM_PITCH_DEAD : g_mouse_pitch * k - CAM_PITCH_DEAD);
+            }
+        }
+        if (g_log && (dx != 0.0f || dy != 0.0f)) {
+            const float h1 = heading(off);
+            const eer::TrRet r = orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
+            std::printf("[direct] look %.5f %.5f: offset heading %.5f -> %.5f (turned %.5f) -> after cam0_turn %.5f; yaw input %.3f, pitch input "
+                        "%.3f -> %.3f, spring %.4f (target %.4f rad)\n", dx, dy, h0, h1, std::remainder(h1 - h0, 6.2831853f), heading(off), f12,
+                        b0, f13, ee_read<float>(s + 8), ee_read<float>(s + 8) * CAM_PITCH_RANGE);
+            return r;
+        }
+    }
+    return orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
+}
+
 }  // namespace
+
+bool controls_mouse_direct() {
+    const bool ran = g_follow_ran.exchange(false, std::memory_order_relaxed);
+    if (!ran) g_pitch_reset.store(true, std::memory_order_relaxed);  // (another camera, a menu: the follow camera's own pitch when back)
+    return ran;
+}
+
+void controls_host_look(float x, float y) {
+    g_look[0].store(x, std::memory_order_relaxed);
+    g_look[1].store(y, std::memory_order_relaxed);
+}
+
+void controls_camera_install() {
+    g_log = std::getenv("RAC3_HOST_INPUT_LOG") != nullptr;
+    dispatch_set_hook(kCamTurn, &cam_turn_hook);
+}
 
 void controls_host_items(bool next, bool prev) {
     g_held[0].store(next, std::memory_order_relaxed);

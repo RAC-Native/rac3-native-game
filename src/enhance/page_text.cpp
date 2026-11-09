@@ -102,6 +102,9 @@ constexpr Text kTexts[] = {
     {{"Wheel Up", "Molette haut", "Mausrad hoch", "Rueda arriba", "Rotella su"}},
     {{"Wheel Down", "Molette bas", "Mausrad runter", "Rueda abajo", "Rotella giù"}},
     {{"Mouse Look", "Vue à la souris", "Maussteuerung", "Vista con ratón", "Visuale col mouse"}},
+    {{"Mouse Mode", "Mode souris", "Mausmodus", "Modo del ratón", "Modo mouse"}},  // (M22; rac1)
+    {{"Direct", "Direct", "Direkt", "Directo", "Diretto"}},  // (rac1)
+    {{"Stick", "Joystick", "Stick", "Stick", "Levetta"}},  // (rac1; French as the Right Stick row's)
     {{"Mouse Sensitivity", "Sensibilité souris", "Mausempfindlichkeit", "Sensibilidad del ratón", "Sensibilità mouse"}},  // (rac1)
     {{"Vibration Strength", "Force des vibrations", "Vibrationsstärke", "Intensidad de vibración", "Intensità vibrazione"}},
 
