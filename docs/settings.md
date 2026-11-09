@@ -229,9 +229,17 @@ particles); the Display rows above it apply in both.
 
 | Run | Settings | EE RAM | Pictures |
 |---|---|---|---|
-| reference run to 4000 | defaults (Graphics Original) | PROOF_DEF_REF | PROOF_DEF_REF_PIC |
-| tour to 20,000 | defaults | PROOF_DEF_TOUR | PROOF_DEF_TOUR_PIC |
-PROOF_ROWS
+| reference run to 4000 | defaults (Graphics Original) | the same at every frame (also the final build, with the sound variables) | 1649, 3000, 3500, 4000: 0 pixels differ |
+| tour to 20,000 | defaults | the same at every frame | 5000, 9000, 13,000, 17,000: 0 pixels differ |
+| reference run to 4000 | Enhanced, the preset Low's rows | the same at every frame | 3000 / 3500 / 4000: 18 % of the pixels differ (the sun's shadows, the particles), mean luma 70.6 -> 69.1 |
+| reference run to 4000 | Enhanced, Medium (GTAO 1/2, rays Low) | the same at every frame | 49 % differ, 70.6 -> 67.4 |
+| reference run to 4000 | Enhanced (the rows' defaults: High, MXAO) | the same at every frame | 50 % differ, 70.6 -> 67.5 |
+| reference run to 4000 | Enhanced, Lighting Original (the rest High) | the same at every frame | 45 % differ, 70.6 -> 69.2 (no sun: the log's 1460 frames "inside an interior", no cascades; the occlusion, the secondary lights and the particles drawn) |
+| tour to 20,000 | Enhanced (High) | the same at every frame (the 3D picture read backs gave nothing different here) | 5000 / 9000 / 13,000 differ (61 %, 55 %, 6 %), 17,000 the same (no lit 3D) |
+| reference run to 4100, the pause menu's Graphics page | the page stepped: Graphics to Enhanced, Preset High -> Low, Lighting to Original | (paused: the game's own menu run) | `scratch/m18/page_grid.png`: Graphics Original / Enhanced, Preset Low, Custom with Lighting Original, Shadow Strength and Distance "No Sun" |
+
+Pictures: `scratch/m18/presets_3000.png` (main | Low | Medium | High | Lighting Original), `high_tour.png`, `ao_modes_grid.png`,
+`ao_ratio.png`, `page_grid.png`.
 
 ## The in-game pages (Graphics, Controls, Advanced): what RAC3's menu is, and the plan
 
