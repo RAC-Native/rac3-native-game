@@ -233,8 +233,9 @@ The cutscene audio and the level voice lines are byte for byte the PAL disc's.
 
 **Hypotheses / not checked:**
 
-- That the game *plays* correctly in German or Italian from the NTSC disc (not run): the fonts'
-  glyphs for those languages (the `0x80 xx` escapes, §3), text widths, and the save's language.
+- That the game *plays* correctly in German or Italian from the NTSC disc: run in the port (M17, settings.md "Language"): the
+  front end's menus, level 1's subtitles and NEW GAME's movie (track 3 in German) in both, the font's umlauts, ß and accents
+  drawn; the Options screen's button bar is too narrow for UMSCHALTEN (the NTSC layout). The save's language not checked.
 - The movies: both builds have one soundtrack per movie, the samples differ (correlation of the
   left channels 0.05..0.29, `scratch/tools/pss_corr.py`) while the 20 ms loudness envelopes match
   at 0.67..0.71 for movies with speech and 0.99 for movie 29. So the PAL movies are another encode

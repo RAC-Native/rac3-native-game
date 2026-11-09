@@ -4,8 +4,9 @@
 // Every default is the original's behaviour; with the defaults nothing of the game's state or its pictures changes.
 //
 //  - Pause on Focus Loss (`focus_pause`, ours: rac1 has none): Off, On. On, the game holds still while its window does not have the
-//    focus (another window chosen, minimised): no game frame runs, the sound held, as the debug menu's pause; the game goes on where
-//    it stopped when the window has the focus again. Never in a headless run (testing: RAC3_TEST_UNFOCUSED).
+//    focus (another window chosen, minimised): no game frame runs, nothing is drawn or presented (the last picture stays), the
+//    sound held (the mirror does not play alone); the game goes on where it stopped when the window has the focus again. Never in
+//    a headless run (testing: RAC3_TEST_UNFOCUSED).
 //  - Intro Movies (`skip_intro`, ours): Original, Skip. Skip ends the movies the front end plays on its own (no button pressed since
 //    the start or its movie before: the logos and the intro at the start, the same and the demo while it waits at the main menu) at
 //    their first picture, through the movie player's own skip (as its START); NEW GAME's movie, the multiplayer tutorial and the
@@ -38,8 +39,9 @@ void advanced_frame();
 bool advanced_apply(Advanced& a, const std::string& item);
 std::string advanced_prefs_path();
 
-// Pause on Focus Loss: true while the game is to hold still this host frame (`focused`: the window has the focus; testing:
-// RAC3_TEST_UNFOCUSED=<first>,<last>: those host frames, last exclusive, seen as unfocused, headless too)
+// Pause on Focus Loss: true while the game is to hold still (`focused`: the window has the focus): the host's loop turns without a
+// game frame, a picture or a present. Testing: RAC3_TEST_UNFOCUSED=<frame>,<turns>: at that frame, that many turns of the loop
+// seen without the focus, headless too
 bool advanced_focus_paused(bool focused, uint64_t frame);
 // Intro Movies: Skip (read by the movie player, src/game/lib/libmovie.cpp)
 bool advanced_skip_intro();

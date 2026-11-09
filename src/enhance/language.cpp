@@ -4,7 +4,6 @@
 #include <game/dispatch.h>
 #include <game/lib/ee_regs.h>
 #include <platform/platform.h>
-#include <runtime/kernel/ee_kernel.h>
 #include <runtime/kernel/ee_memory.h>
 
 #include <cstdio>
@@ -87,10 +86,9 @@ void language_start(bool keep) {
         }
         g_kept = want;
     }
-    // the console's language (GetOsdConfigParam: 1 English, 2 French, 3 Spanish ...); boot_init maps French and Spanish
-    if (want == 2) kernel_set_osd(2, 0);
-    else if (want == 4) kernel_set_osd(3, 0);
-    else if (want == 3 || want == 5) g_pending = want;
+    // (not through the console's GetOsdConfigParam: the host's word has the version field 0, with which osd_get_language 0x13a880
+    // reads another bit, and the NTSC mapping would leave German and Italian out anyway; every language is set as the menu sets it)
+    if (want != 0) g_pending = want;
 }
 
 void language_frame() {

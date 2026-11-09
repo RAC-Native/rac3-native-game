@@ -54,7 +54,8 @@
 //                     (runtime/kernel/ee_read_watch.h); RAC3_RAMHASH_MASK=<lo>-<hi>,..,packets,map:<file> ranges left out of RAC3_RAMHASH
 //   RAC3_OPTIONS_DESC=<off>=<hex>,..  the Options page's list description's words (testing, src/game/ovl/options_page.cpp)
 //   RAC3_ADVANCED="key value,.."  the Advanced page's global rows for a test run (advanced_options.txt's keys: focus_pause 1, skip_intro 1;
-//                     src/enhance/advanced.h); RAC3_TEST_UNFOCUSED=<first>,<last> those host frames seen as the window without the focus
+//                     src/enhance/advanced.h); RAC3_TEST_UNFOCUSED=<frame>,<turns> the window seen without the focus for that many
+//                     turns of the host's loop at that frame
 //   RAC3_LANGUAGE=en|fr|de|es|it  the text language of a test run (src/enhance/language.h; a headless run's is English);
 //                     RAC3_TEXT_LANGUAGES=5 the main menu's Language row with the five languages (a window's), 3 the game's own
 //   RAC3_FRAME_PROF=1  each 120 frames' mean update (of which the DMA sink), display and (pipelined) wall time per frame; each
@@ -808,7 +809,13 @@ int main(int /*argc*/, char** /*argv*/) {
             game_frames = devtools::dev_menu_game_frames();  // (pause, single step, speed)
 #endif
             display_settings();
-            if (enhance::advanced_focus_paused(headless || glfwGetWindowAttrib(window, GLFW_FOCUSED) != 0, frame)) game_frames = 0;  // (M17: Pause on Focus Loss)
+            if (enhance::advanced_focus_paused(headless || glfwGetWindowAttrib(window, GLFW_FOCUSED) != 0, frame)) {
+                // (M17: Pause on Focus Loss) no game frame, nothing drawn or presented (the last picture stays), the sound held
+                host::audio_out_hold(true);
+                prof::end(ev_zone);
+                glfwWaitEventsTimeout(1.0 / 60.0);
+                continue;
+            }
             if (game_frames == 1) game_frames = pacer.steps;  // (Frame Rate Cap 30: two game frames a picture)
             prof::frame_steps(game_frames);
             bool menu_input = false, in_a_row = false;
@@ -858,7 +865,13 @@ int main(int /*argc*/, char** /*argv*/) {
         game_frames = devtools::dev_menu_game_frames();  // (pause, single step, speed)
 #endif
         display_settings();
-        if (enhance::advanced_focus_paused(headless || glfwGetWindowAttrib(window, GLFW_FOCUSED) != 0, frame)) game_frames = 0;  // (M17: Pause on Focus Loss)
+        if (enhance::advanced_focus_paused(headless || glfwGetWindowAttrib(window, GLFW_FOCUSED) != 0, frame)) {
+            // (M17: Pause on Focus Loss) no game frame, nothing drawn or presented (the last picture stays), the sound held
+            host::audio_out_hold(true);
+            prof::end(ev_zone);
+            glfwWaitEventsTimeout(1.0 / 60.0);
+            continue;
+        }
         if (game_frames == 1) game_frames = pacer.steps;  // (Frame Rate Cap 30: two game frames a picture)
         prof::frame_steps(game_frames);
         bool menu_input = false;

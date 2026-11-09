@@ -106,18 +106,21 @@ void pause_step(int i, int dir) { row_step(i + 1, dir); }
 const GuiPage kPage{"ADVANCED", kRows - 1, &pause_row, &pause_step, 1};
 const GuiPage kMainPage{"ADVANCED", kRows, &row_value, &row_step, 1};
 
-// testing: RAC3_TEST_UNFOCUSED=<first>,<last>
+// testing: RAC3_TEST_UNFOCUSED=<frame>,<turns>: at that frame, that many turns of the host's loop without the focus
 bool test_unfocused(uint64_t frame) {
-    static const auto range = [] {
-        std::pair<uint64_t, uint64_t> r{0, 0};
+    static uint64_t at = 0, turns = 0;
+    static const bool read = [] {
         if (const char* e = std::getenv("RAC3_TEST_UNFOCUSED")) {
             char* q = nullptr;
-            r.first = std::strtoull(e, &q, 10);
-            if (q != nullptr && *q == ',') r.second = std::strtoull(q + 1, nullptr, 10);
+            at = std::strtoull(e, &q, 10);
+            if (q != nullptr && *q == ',') turns = std::strtoull(q + 1, nullptr, 10);
         }
-        return r;
+        return true;
     }();
-    return frame >= range.first && frame < range.second;
+    (void)read;
+    if (frame != at || turns == 0) return false;
+    --turns;
+    return true;
 }
 }  // namespace
 
@@ -169,8 +172,18 @@ void advanced_frame() {
 }
 
 bool advanced_focus_paused(bool focused, uint64_t frame) {
-    if (test_unfocused(frame)) focused = false;  // (testing: the host frames a run sees as unfocused)
-    return g_a.focus_pause && !focused;
+    if (test_unfocused(frame)) focused = false;  // (testing: the turns a run sees as unfocused)
+    const bool paused = g_a.focus_pause && !focused;
+    static bool was = false;
+    static uint64_t turns = 0;
+    if (paused) ++turns;
+    if (paused != was) {
+        if (paused) std::printf("[advanced] frame %llu: the window lost the focus, the game held (Pause on Focus Loss)\n", static_cast<unsigned long long>(frame));
+        else std::printf("[advanced] frame %llu: the focus back after %llu turns, the game goes on\n", static_cast<unsigned long long>(frame), static_cast<unsigned long long>(turns));
+        if (!paused) turns = 0;
+        was = paused;
+    }
+    return paused;
 }
 
 bool advanced_skip_intro() { return g_skip_intro.load(std::memory_order_acquire); }
