@@ -166,6 +166,12 @@ the boot ELF's loader, which unpacks the game.
     data. `rac3-unpack` unpacks it (the setup: `assets/dumps/rac3_mp_main.bin`). Not ported: the host's LoadExecPS2, the second
     program (its core and front end as units, the dispatcher per program, its IOP modules), then the levels; MULTIPLAYER
     stops the game at the menu (scePadEnd 0x12ef10, no host stand-in, retries its RPC for ever).
+  - **M17: rac1's player features inventoried, the first global ones ported (2026-11-09)**, [port-inventory.md](port-inventory.md):
+    every rac1 option against rac3's (have, missing, kind, estimate, order). Ported: the Advanced page (Pause > Options and the main
+    menu's Options, in the Subtitles entry's place: Subtitles moved onto it) with Pause on Focus Loss and Intro Movies (ours,
+    `advanced_options.txt`), the Language row's five languages (the PAL build's cycle on the NTSC code; German and Italian run from
+    the NTSC disc) and rac1's `console.txt` ([settings.md](settings.md#advanced-m17)). Defaults: RAM every frame and the pictures the
+    same as main's (reference run, tour); Pause on Focus Loss on and held 100 turns: the same; the others' differences listed there.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the

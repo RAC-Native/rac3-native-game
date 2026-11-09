@@ -19,6 +19,7 @@ std::mutex g_m;
 std::atomic<uint32_t> g_serial{0};
 bool g_enabled = false;  // (the preferences read and written: not in a headless run)
 bool g_dirty = false;
+std::vector<std::string> g_monitors;  // (the host's, at the start)
 
 template <size_t N>
 int nearest(const int (&list)[N], int v) {
@@ -31,6 +32,10 @@ int nearest(const int (&list)[N], int v) {
 // orig: (none) one key's value applied (the preferences file's and RAC3_GRAPHICS's); false: not a key of ours
 bool apply_key(Graphics& g, const char* key, const char* val) {
     int a = 0, b = 0;
+    if (std::strcmp(key, "monitor") == 0) {  // (the name, the rest of the line: rac1's key; empty the primary)
+        g.monitor = val;
+        return true;
+    }
     if (std::strcmp(key, "window") == 0) {
         if (std::sscanf(val, "%d %d", &a, &b) == 2 || std::sscanf(val, "%dx%d", &a, &b) == 2)
             if (a >= 320 && b >= 240 && a <= 16384 && b <= 16384) {
@@ -56,6 +61,7 @@ bool apply_key(Graphics& g, const char* key, const char* val) {
     else if (std::strcmp(key, "dynamic_shadows") == 0) g.dynamic_shadows = a != 0;
     else if (std::strcmp(key, "secondary_lights") == 0 && a >= 0 && a < 3) g.secondary_lights = a;
     else if (std::strcmp(key, "ambient_occlusion") == 0 && a >= 0 && a < 3) g.ao = a;
+    else if (std::strcmp(key, "ao_intensity") == 0) g.ao_intensity = nearest(kAoIntensities, a);
     else if (std::strcmp(key, "sun_rays_quality") == 0 && a >= 0 && a < 4) g.sun_rays = a;
     else if (std::strcmp(key, "ambient_particles") == 0 && a >= 0 && a < 3) g.ambient_particles = a;  // (rac1's: 0 Off, 1 Low, 2 High)
     else return false;
@@ -92,10 +98,10 @@ void prefs_write(const Graphics& g) {
     const int lod_i = static_cast<int>(std::find(std::begin(kLods), std::end(kLods), g.lod) - std::begin(kLods));
     std::fprintf(f, "display %d\nwindow %d %d\nrender_scale %d\naspect %d\nfit %d\nlod %d\nfov %d\nvsync %d\nfps_cap %d\nlighting %d\ndynamic_shadows %d\n"
                     "secondary_lights %d\nshadow_distance %d\nambient_occlusion %d\ntexture_detail %d\nshadow_strength %d\nsun_rays_quality %d\nambient_particles %d\n"
-                    "hud %d\n",
+                    "hud %d\nao_intensity %d\nmonitor %s\n",
                  g.fullscreen ? 1 : 0, g.win_w, g.win_h, g.render_scale, g.aspect, g.stretch ? 1 : 0, lod_i < 5 ? lod_i : 0, g.fov, g.vsync ? 1 : 0, g.fps_cap,
                  g.lighting, g.dynamic_shadows ? 1 : 0, g.secondary_lights, g.shadow_distance, g.ao, g.texture_full ? 0 : 1, g.shadow_strength, g.sun_rays, g.ambient_particles,
-                 g.hud);
+                 g.hud, g.ao_intensity, g.monitor.c_str());
     std::fclose(f);
 }
 }  // namespace
@@ -156,6 +162,22 @@ void graphics_frame() {
     if (!g_dirty) return;
     g_dirty = false;
     if (g_enabled) prefs_write(g_g);
+}
+
+void graphics_set_monitors(std::vector<std::string> names) {
+    std::lock_guard<std::mutex> lk(g_m);
+    g_monitors = std::move(names);
+}
+std::vector<std::string> graphics_monitors() {
+    std::lock_guard<std::mutex> lk(g_m);
+    return g_monitors;
+}
+int graphics_monitor_index(const Graphics& g) {
+    if (g.monitor.empty()) return -1;
+    const std::vector<std::string> m = graphics_monitors();
+    for (size_t i = 0; i < m.size(); ++i)
+        if (m[i] == g.monitor) return static_cast<int>(i);
+    return -1;
 }
 
 float graphics_view_aspect(int win_w, int win_h) {

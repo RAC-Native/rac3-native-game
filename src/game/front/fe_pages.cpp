@@ -19,12 +19,14 @@ namespace {
 constexpr uint32_t kTable = 0x0037f8b0;
 constexpr uint32_t kEntry = 0x10;
 constexpr uint32_t kGameIds[5] = {0x508, 0x509, 0x148, 0x146, 0x14f};  // 16:9, Progressive Scan, 0x148, 0x146, the language
-constexpr int kOurs = 2;  // our entries: in the places of the first two
+constexpr int kMaxOurs = 3;  // our entries: in the places of the first three (16:9, Progressive Scan, Subtitles: M17)
+constexpr int kLangEntry = 4;  // the language's entry (its handler ours with the five languages: M17)
 // the presses (the menu's pad word *(0x1d52fc) + 0x1c4, the frame 0x3b5978's s0)
 constexpr uint32_t kCross = 0x40, kTriangle = 0x10, kRight = 0x2000, kLeft = 0x8000;
 // our entries' handler (Cross: the table's +8, called by address): an address no code of the game has, in the PS2 kernel's
 // first megabyte (beside gui_pages.cpp's strings at 0xf0000)
 constexpr uint32_t kHandler = 0x000f0f00;
+constexpr uint32_t kLangHandler = 0x000f0f08;  // (M17) the language's, when the host gives one
 constexpr uint32_t kTextBase = 0x7e00;           // our pages' names (gui_pages.cpp's text ids)
 constexpr uint32_t kBlock = 0x000f0800, kSlot = 0x40;  // our strings here: the page's title
 constexpr uint32_t kTitle = 0x001c0004;           // the screen's title element (0x3e7ee8: its text)
@@ -32,9 +34,13 @@ constexpr uint32_t kTitle = 0x001c0004;           // the screen's title element 
 int g_mode = -1;      // our page shown in the list (gui_pages' index), -1 the game's list
 int g_pending = -1;   // the page Cross chose (the handler ran inside the input's original)
 int g_swaps = 0;
-uint8_t g_saved[kOurs * kEntry];
+uint8_t g_saved[(kLangEntry + 1) * kEntry];
+const GuiPage* g_fe[kMaxOurs] = {};
+int g_fe_n = 0;
+PortedFn g_lang = nullptr;
 
-bool on() { return dispatch_overlay() == 0 && gui_pages_count() > 0; }
+bool on() { return dispatch_overlay() == 0 && g_fe_n > 0; }
+const GuiPage* fe_page(int k) { return k >= 0 && k < g_fe_n ? g_fe[k] : nullptr; }
 
 uint32_t put(uint32_t at, const std::string& s, uint32_t n) {
     uint32_t i = 0;
@@ -54,18 +60,18 @@ bool swap_in() {
     }
     for (int i = 0; i < 5; ++i)
         if (lw(kTable + i * kEntry) != kGameIds[i]) return false;
-    for (uint32_t i = 0; i < kOurs * kEntry; ++i) g_saved[i] = static_cast<uint8_t>(lbu(kTable + i));
-    const int n = gui_pages_count() < kOurs ? gui_pages_count() : kOurs;
-    for (int k = 0; k < n; ++k) {
+    for (uint32_t i = 0; i < sizeof g_saved; ++i) g_saved[i] = static_cast<uint8_t>(lbu(kTable + i));
+    for (int k = 0; k < g_fe_n; ++k) {
         sw(kTable + k * kEntry, kTextBase + static_cast<uint32_t>(k));
         sw(kTable + k * kEntry + 8, kHandler);
     }
+    if (g_lang != nullptr) sw(kTable + kLangEntry * kEntry + 8, kLangHandler);
     g_swaps = 1;
     return true;
 }
 void swap_out() {
     if (--g_swaps > 0) return;
-    for (uint32_t i = 0; i < kOurs * kEntry; ++i) sb(kTable + i, g_saved[i]);
+    for (uint32_t i = 0; i < sizeof g_saved; ++i) sb(kTable + i, g_saved[i]);
 }
 
 #define HOOK_PARAMS                                                                                                                  \
@@ -140,7 +146,7 @@ void list_make(int32_t count) {
 void show(int k) {
     g_mode = k;
     if (k >= 0) {
-        list_make(gui_page(k)->rows);
+        list_make(fe_page(k)->rows);
     } else {
         swap_in();
         game(0x003b5f78);  // (the original, through the hook: the table has our entries)
@@ -151,7 +157,11 @@ void show(int k) {
 // orig: (none) (M10) our entries' handler (Cross on one, called by the input's original through the table)
 void handler() {
     const int sel = static_cast<int>(lw(GP - 0x3ec8));
-    if (sel >= 0 && sel < kOurs && sel < gui_pages_count()) g_pending = sel;
+    if (sel >= 0 && sel < g_fe_n) g_pending = sel;
+}
+// orig: (none) (M17) the language's handler (Cross on its entry): the host's (the five languages)
+void lang_handler() {
+    if (g_lang != nullptr) g_lang();
 }
 
 // orig: (none) (M10) the list made (0x3b5f78, hook): the game's with our entries, or our page's
@@ -174,12 +184,11 @@ eer::TrRet refresh_hook(HOOK_PARAMS) {
         const eer::TrRet r = orig(ORIG_ARGS);
         swap_out();
         const XrKeep keep;
-        const int n = gui_pages_count() < kOurs ? gui_pages_count() : kOurs;
-        for (int k = 0; k < n; ++k) put(cell(1, k), "", 2);  // (the values of 16:9 and Progressive Scan the original wrote)
+        for (int k = 0; k < g_fe_n; ++k) put(cell(1, k), "", 2);  // (the values the original wrote for 16:9, Progressive Scan, Subtitles)
         return r;
     }
     const XrKeep keep;
-    const GuiPage& p = *gui_page(g_mode);
+    const GuiPage& p = *fe_page(g_mode);
     std::string name, value;
     for (int i = 0; i < p.rows; ++i) {
         name.clear();
@@ -230,7 +239,7 @@ eer::TrRet input_hook(HOOK_PARAMS) {
         return {0, f0};
     }
     if ((a1 & (kCross | kLeft | kRight)) != 0) {
-        const GuiPage& p = *gui_page(g_mode);
+        const GuiPage& p = *fe_page(g_mode);
         const int32_t sel = static_cast<int32_t>(lw(GP - 0x3ec8));
         if (sel >= 0 && sel < p.rows) {
             p.step(sel, (a1 & kLeft) != 0 ? -1 : (a1 & kRight) != 0 ? 1 : 0);
@@ -241,8 +250,15 @@ eer::TrRet input_hook(HOOK_PARAMS) {
 }
 }  // namespace
 
+void fe_pages_set(const GuiPage* const* pages, int n, PortedFn language) {
+    g_fe_n = n < kMaxOurs ? n : kMaxOurs;
+    for (int k = 0; k < g_fe_n; ++k) g_fe[k] = pages[k];
+    g_lang = language;
+}
+
 void fe_pages_install() {
     dispatch_register(kHandler, &handler, 0);
+    dispatch_register(kLangHandler, &lang_handler, 0);
     dispatch_set_hook(0x003b5f78, &list_hook);
     dispatch_set_hook(0x003b6220, &refresh_hook);
     dispatch_set_hook(0x003b5ee0, &update_hook);

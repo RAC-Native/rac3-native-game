@@ -37,6 +37,7 @@ struct LightSnap;
 // secondary lights (0 Off, 1 the game's, 2 all), the ambient occlusion (0 Off, 1 SSAO, 2 SSAO 1/2), the sun's rays (0 Off .. 3 High)
 struct LightingSettings {
     int lighting = 0, strength = 70, distance = 3, ao = 0, rays = 0, secondary = 0;
+    int ao_intensity = 75;  // (M17) percent: the occlusion's weight in the picture (rac1's AO Intensity)
     bool dyn_shadows = false;
 };
 LightingSettings lighting_settings();

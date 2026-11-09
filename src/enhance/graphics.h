@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace rac3::enhance {
 
@@ -20,6 +21,7 @@ enum Hud : int { kHud43 = 0, kHud169 = 1, kHud219 = 2, kHud329 = 3, kHudFit = 4 
 struct Graphics {
     // the window's (the machine's: preferences only)
     bool fullscreen = false;
+    std::string monitor;  // (M17) the monitor chosen, by its name (GLFW's order is not stable); empty: the primary
     int win_w = 960, win_h = 720;  // the size in window mode
     bool vsync = true;
     int fps_cap = 60;  // 30, 60, 120, 144, 240; 0 unlimited
@@ -39,6 +41,7 @@ struct Graphics {
     bool dynamic_shadows = false;  // the point lights' cube shadows
     int secondary_lights = 0;   // 0 Off, 1 Game's (the game's dynamic point lights per pixel), 2 All (also the level's own point lights)
     int ao = 0;                 // Ambient Occlusion: 0 Off, 1 SSAO, 2 SSAO 1/2
+    int ao_intensity = 75;      // (M17) AO Intensity: percent, 25..125 (75: the occlusion's weight in the picture before the row)
     int sun_rays = 0;           // 0 Off, 1 Low, 2 Medium, 3 High
     // (M14) rac1's ambient particles (src/render/mrp_particles.h, docs/particles.md)
     int ambient_particles = 0;  // 0 Off, 1 Low, 2 High
@@ -51,6 +54,7 @@ inline constexpr int kFovs[] = {75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 130
 inline constexpr int kLods[] = {0, 25, 50, 75, 100};
 inline constexpr int kCaps[] = {30, 60, 120, 144, 240, 0};
 inline constexpr int kShadowStrengths[] = {50, 60, 70, 80, 90, 100};
+inline constexpr int kAoIntensities[] = {25, 50, 75, 100, 125};  // (rac1's AO_STRS)
 struct Size {
     int w, h;
 };
@@ -72,6 +76,11 @@ void graphics_frame();
 bool graphics_apply(Graphics& g, const std::string& item);
 // The preferences file's path ($RAC3_GRAPHICS_FILE, else the config directory's graphics_options.txt)
 std::string graphics_prefs_path();
+// (M17) The Monitor row's values: the monitors' names (the host's, at the start; none in a headless run)
+void graphics_set_monitors(std::vector<std::string> names);
+std::vector<std::string> graphics_monitors();
+// The chosen monitor's index in that list, -1 the primary (none chosen, or not connected now: rac1's fallback)
+int graphics_monitor_index(const Graphics& g);
 // The view's shape for a window w x h: 4:3, 16:9, or the window's own (Fill Screen, 4:3 .. 32:9)
 float graphics_view_aspect(int win_w, int win_h);
 
