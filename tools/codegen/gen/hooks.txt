@@ -51,3 +51,5 @@
 # boot module too
 0x0045b5a0 +main  # asset_lookup_by_id (the boot module's 0x3a1630; languages.md §4): Voice, the lookup by the voice language
 0x00402a10 +main  # the screen fade (rac1's 0x1f9838; a0 its frames): Fades Fast, its vsyncs not shown
+# the player's options of M22 (docs/input.md "Mouse: Direct"; src/enhance/controls.h): the follow camera's turn by the stick
+0x003e7668  # cam0_turn (rac1's 0x2e8bb8; a0 the camera, f12 the yaw input, f13 the pitch input; from cam0_place_frame 0x3e87b0): the Direct mouse

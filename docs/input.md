@@ -10,13 +10,14 @@ GLFW: keys, mouse buttons, the captured cursor's movement, the wheel, the first 
   -> libpad's stand-in (src/game/lib/libpad.h): port 0's pad, read by the game's own 0x3a3a00 / 0x3a3088
   -> the pad record *(0x1d52fc): +0x1a0 buttons held, +0x100..+0x10c the sticks (right x, y, left x, y)
 the PC's actions (next / previous weapon) -> src/enhance/controls.h, between game frames
+(M22) Direct: the right stick's mouse movement as angles -> src/enhance/controls.h, the hook at cam0_turn 0x3e7668
 the game's motors (scePadSetActDirect) -> host_pad.cpp vibration_frame -> rumble.h -> the gamepad
 ```
 
 Host code only: `src/host/host_input.{h,cpp}` (the bindings, rac1's), `src/host/host_pad.{h,cpp}` (the devices, the
 Controls page), `src/host/rumble.{h,cpp}` and `dualsense.{h,cpp}` (rac1's, as they are), `src/enhance/controls.{h,cpp}`
 (the weapon actions). Nothing under `src/game/` changes but libpad's stand-in (a host file: the motors' counter for the
-host, `libpad_host.h`); no regeneration.
+host, `libpad_host.h`); M21 needed no regeneration, M22's Direct mouse one hook point (below).
 
 ## The bindings, `controls.txt`
 
@@ -31,8 +32,8 @@ A file written before M21 keeps its bindings; the new actions get their defaults
 | `mouse_look` | 0, 1: a click in the window captures the cursor for the mouse's stick bindings | **0** (rac1: 1) | same key |
 | `mouse_sensitivity` | 0.25 .. 4 on the page (the file: up to 100): 1.0 is 20 pixels in a game frame for a full tilt | 1 | same |
 | `invert_look_y` | 0, 1 | 0 | same |
-| `mouse_mode` | `stick`; `direct` is read but taken as `stick` (below) | stick (rac1: direct) | same key |
-| `aim_sensitivity` | kept for rac1's Direct; unused | 1 | same |
+| `mouse_mode` | `stick`, `direct` (M22: the follow camera turned by the movement, below) | stick (rac1: direct) | same key |
+| `aim_sensitivity` | kept for rac1's modern aim; unused | 1 | same |
 | `vibration_strength` | 0 .. 1: the game's motors scaled (the page: Off, 25 %, 50 %, 75 %, 100 %) | 1 | rac1's Vibration is its own pulses (Advanced, `vibration` Off / Low / High) |
 
 Default bindings are rac1's where RAC3 had them (M7), plus the weapons: **Next Weapon** wheel down and X, **Previous
@@ -49,37 +50,47 @@ of a full tilt, clamped (rac1's relative-analog way, `host_input.cpp` `input_val
 round-to-square stick and the packet. Invert Look swaps the right stick's up and down whatever drives it. The camera then
 turns at the stick's speed with RAC3's own springs and Camera options, everywhere the right stick works.
 
-### Mouse: Direct (designed, not built)
+### Mouse: Direct (M22)
 
-rac1's Direct mode turns the follow camera by an angle proportional to the movement (no stick, no speed cap): its hand-ported
-camera code takes the angles beside the pad. In RAC3 the camera code is generated: the angles need a hook point in RAC3's follow
-camera, so a regeneration (every level unit rebuilt once, as M19's). See "Direct: the design" below. Until then `mouse_mode
-direct` is read as `stick` and the page offers no Mouse Mode row.
+rac1's Direct mode: with **Mouse Mode** Direct (`mouse_mode direct`; the default stays Stick, as Mouse Look stays off) the mouse's
+movement bound to the right stick turns the follow camera by an angle proportional to it (no stick, no speed cap): rac1's
+`kDirectRadPerPixel` 0.0025 rad a pixel times Mouse Sensitivity, Invert Look applied (`host_input.h` `direct_look`). Everywhere
+else (menus, the quick select, scenes, Clank, the ship, any other camera) the mouse stays a stick. The camera code is generated,
+so the angles go in at a hook point (one regeneration, every level unit rebuilt once).
 
-### Direct: the design
+### Direct: how it is done
 
 rac1 (`camera_follow.cpp` `cam0_place_frame` 0x2e9bb0): `cam0_stick(cam, a, b)` reads the right stick, then
-`advanced_mouse_camera(cam, b)` turns the follow camera's offset (`*(cam + 0x70) + 0x130`) by the mouse's yaw about the up
-axis and holds the stick's pitch spring (`*(cam + 0x70) + 0x1a8`, its +8 target, +0xc speed) where the mouse put it, then
-`cam0_turn(cam, a, b)`, the collision and the aim run as they are. The cross-game map pairs RAC3's follow camera with it
-(`assets/generated/xmatch/functions.txt`, level 1): `cam0_place_frame` 0x3e87b0 (graph, high), `cam0_stick` 0x3e7478 (call,
-0.71), **`cam0_turn` 0x3e7668** (fuzzy, 0.77), `camera_angle_spring` 0x3f1438. The port:
+`advanced_mouse_camera(cam, b)` turns the follow camera's offset by the mouse's yaw and holds the stick's pitch spring where the
+mouse put it, then `cam0_turn(cam, a, b)`, the collision and the aim run as they are. RAC3's `cam0_place_frame` 0x3e87b0 is the same
+sequence (the cross-game map, `assets/generated/xmatch/functions.txt`: `cam0_stick` 0x3e7478, `cam0_turn` 0x3e7668), so the hook
+point is **`cam0_turn` 0x3e7668** (`tools/codegen/gen/hooks.txt`; every level's copy, keyed by level 1's address; the boot module
+has none). RAC3's offsets against rac1's, read from the two listings:
 
-1. `cam0_turn` 0x3e7668 a hook point (`tools/codegen/gen/hooks.txt`, `+main`: the generated function still there, the hook
-   calling it), as M19's asset lookup and screen fade: **a regeneration**, every level unit rebuilt once (M19: about 2 h of
-   generation at `--jobs 2`, the level units about 215 s each at -j1).
-2. The hook (host code, `src/enhance/controls.cpp`): when Direct is on and the mouse moved, the angles (`host_input.h`
-   `direct_look`, rac1's 0.0025 rad a pixel at sensitivity 1) applied as rac1's `advanced_mouse_camera`, on RAC3's offsets
-   (to read first from 0x3e7478 / 0x3e7668 against rac1's 0x2e89b0 / 0x2e8bb8: the offset vector, the pitch spring, the
-   stick's dead zone and range), then the generated `cam0_turn`; the host asks for the angles only when the hook ran the frame
-   before (rac1's `advanced_mouse_direct`), else the mouse stays a stick (menus, the ring, scenes, Clank, the ship).
-3. Proofs: Direct off, RAM every frame and pictures the same as main's; Direct on with no movement, the same; a scripted
-   movement (`RAC3_HOST_INPUT` `move:`), the camera's heading turned by the expected angle (`RAC3_WATCH` on the camera).
-4. The page's Mouse Mode row (Direct, Stick) and Aim Sensitivity once RAC3 has an aim mode to give it (rac1's modern aim is
-   its own; RAC3's lock-strafe aims with the stick).
+| | rac1 | RAC3 (level 1) |
+|---|---|---|
+| the camera's work block | `*(cam + 0x70)` | the same |
+| the stick's springs (yaw +0 / +4, pitch +8 value / +0xc speed, +0x10 flags: 2 a scripted pitch, +0x24 its value) | work + 0x1a8 | work + **0x1e0** |
+| the offset turned by the yaw | work + 0x130 | work + **0x180** |
+| the up axis | `0x166e30` | the player's block `0x1e2b20 + 0x460 * *(cam + 0x94)` + 0x20 |
+| the pitch: dead zone, range | 0.3, 0.6982 (0x3f32b8c2) | the same |
+| the stick's input | 0x13ca40 / 0x13ca44, options 0x15ede0 / 0x15eddc | the pad record `*(0x1e2c10 + 0x460 p + 0x134)` +0x100 / +0x104, options 0x143a70 / 0x143a10 (+0x20 a player) |
+| the arguments | `a`, `b` | a0 the camera, f12 the yaw input, f13 the pitch input |
 
-Several items can share that regeneration (Corrected Texts' text hook is already a hook point; the Advanced page's gameplay
-rows if any need one).
+The hook (`src/enhance/controls.cpp` `cam_turn_hook`; player 0's camera only, `*(cam + 0x94)` 0): the offset turned about the up
+axis by -yaw (the game's own rotation 0x40cca0, called with the register exchange and VU0 put back, as cam0_turn turns it by its
+yaw input, which is minus the stick's x with the default option), the pitch rac1's way (a mouse movement moves the spring's target
+by `dy / 0.6982`, clamped to -1..1, the spring at rest there, and f13 the input that asks for that target: `p * 0.7 +- 0.3`; a
+scripted pitch or the stick past its dead zone take it back), then the game's cam0_turn with that f13. In gameplay (the mode
+0x1d6694 0) it notes that the follow camera ran; the host (`host_pad_frame`, once a host frame) asks
+(`enhance::controls_mouse_direct`) and gives the angles of that frame only then (`controls_host_look`), else the mouse's
+movement goes into the stick as in Stick mode; a frame without the follow camera lets the mouse's pitch go. Nothing runs without
+mouse movement: Stick, or Direct with the mouse still, call cam0_turn as it is. `RAC3_ADVANCED_HOOKS=0` leaves the hook out;
+`RAC3_HOST_INPUT_LOG=1` prints a `[direct]` line for each turn (the mouse's or the stick's): the offset's heading before, after
+the mouse's turn and after cam0_turn, the inputs, the pitch spring.
+
+Aim Sensitivity (`aim_sensitivity`) stays read and unused: rac1 gives it to its modern aim, which RAC3 does not have (its
+lock-strafe aims with the stick).
 
 ## The wheel and the weapon actions
 
@@ -122,7 +133,7 @@ DualSense as connected and appends its output reports to the file.
 ## The Controls page
 
 Pause > Options > Controls (and the main menu's): Device, the 17 remapping rows (rac1's: Cross .. Right Stick, **Next
-Weapon**, **Previous Weapon**), Invert Look (Y), **Mouse Look** (Off, On), **Mouse Sensitivity** (0.25 to 4 by 0.25),
+Weapon**, **Previous Weapon**), Invert Look (Y), **Mouse Look** (Off, On), **Mouse Mode** (Stick, Direct: M22), **Mouse Sensitivity** (0.25 to 4 by 0.25),
 **Vibration Strength** (Off, 25 %, 50 %, 75 %, 100 %), the device's Defaults (the gamepad's put back the vibration's
 strength, the keyboard and mouse's the sensitivity). Every row in the five languages (`src/enhance/page_text.cpp`).
 
@@ -154,3 +165,25 @@ change, and the weapon actions' choices (`[items]`).
 
 **Not verified here** (every run is headless): the cursor's capture and raw motion in a window, a real gamepad's rumble
 (kernel force feedback, XInput, a DualSense's hidraw node), the Controls page's new rows on screen.
+
+## Proofs (M22, `scratch/m22/tests.sh`, headless)
+
+The binary of the regeneration (the hook point at cam0_turn in every level unit) against main 73361d3's, fresh baselines.
+
+| Run | What | Result |
+|---|---|---|
+| Defaults: reference run (4000 frames), tour (20000), levels 2, 3, 8, 20, 31 (the warp, 4500) | Stick, Mouse Look off | RAM hashes every frame and the screenshots the same as main's |
+| `hookoff` | `RAC3_ADVANCED_HOOKS=0` (reference run, tour) | the same as main's |
+| `still` | Mouse Look on, Mouse Mode Direct, the mouse still (reference run, tour) | the same as main's: the hook passes cam0_turn its own inputs |
+| `direct` | Direct, sensitivity 1: `move:20/0` 10 frames, `-40/0` 10, `0/20` 5, `0/-40` 5, `20/10` + `key:w` 10, `400/0` once | the offset's heading turned -0.0500 rad a frame (20 px x 0.0025), +0.1000, the 400 px -1.0000 rad at once; the view's heading (`*(cam)`) follows the offset at the game's own camera springs: -0.08 rad after the 10 frames, the rest within about 20 frames (1.5708 -> 1.117, the offset at -2.071 + pi = 1.071); the heading decreasing is the view turned to the right (the far scenery moves left on the screen). The pitch: the spring's target moved by dy / 0.6982 a frame (0.0716 for 20 px; cam0_turn's input 0.350, 0.400 ..), the elevation following at cam0_turn's own rate (its cap: the spring held at the elevation reached) |
+| | the same script with Stick (`stick`) | RAM the same as `direct` every frame up to 3100, different from 3101 (the first movement's next frame): only the camera and what follows from it |
+| | Stick's turn, for the direction | the mouse's right is the stick's right, cam0_turn's yaw input +1 (RAC3's default camera option orbits: the offset's heading +0.050 a frame, the view against the stick); Direct turns the view with the mouse, rac1's choice (`mouse_yaw`: the game's Camera options are the stick's) |
+| `direct2` | sensitivity 2, Invert Look | -0.1000 rad a frame for 20 px; `move:0/20` lowers the pitch target (inverted) |
+
+Any scripted host input (`RAC3_HOST_INPUT`, M21's runs too) changes the core's megabyte 1 from frame 10 against a run without it
+(the host pad present), so a scripted run is compared with another scripted run.
+
+**Not verified here** (headless): Direct's feel in a window (the view follows the offset through the game's own springs, as the
+stick's turn does: a lag of some frames), the lock-strafe with Direct (whether Ratchet's heading follows the turned camera), the
+Mouse Mode row on screen.
+

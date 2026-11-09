@@ -351,6 +351,10 @@ void host_pad_shutdown() { rumble::shutdown(); }
 void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
     PadState s;
     bool next = false, prev = false;
+    float look_x = 0.0f, look_y = 0.0f;
+    // (M22) the Direct mouse when the game takes it this frame (player 0's follow camera turned in gameplay the frame before; asked
+    // once a host frame): the right stick's mouse movement given to the camera as angles (src/enhance/controls.h)
+    const bool game_direct = enhance::controls_mouse_direct();
     if (g_ready || g_sim_on) {
         std::lock_guard<std::mutex> lk(g_m);
         if (g_ready) mouse_poll(win, idle);
@@ -366,7 +370,8 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
         }
         if (!idle) {
             uint8_t p[6];
-            const hi::PadOutput o = hi::compute(g_bindings, st);  // (Stick: Direct is not built in RAC3, host_input.h MouseMode)
+            const bool direct = game_direct && g_bindings.mouse_mode == hi::MouseMode::kDirect;
+            const hi::PadOutput o = hi::compute(g_bindings, st, direct);
             hi::to_packet(o, p);
             s.buttons = static_cast<uint16_t>(~((p[0] << 8) | p[1]));
             s.rx = p[2];
@@ -375,9 +380,12 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
             s.ly = p[5];
             next = o.next_item;
             prev = o.prev_item;
+            look_x = o.look_x;
+            look_y = o.look_y;
         }
     }
     enhance::controls_host_items(next, prev);
+    enhance::controls_host_look(look_x, look_y);
     if (g_input_log) input_log(frame, s, next, prev);
     pad_host_set(s);
     pad_host_frame(frame);
@@ -386,9 +394,9 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
 
 namespace {
 // the Controls page's rows: the device, the remapping rows (host_input.h's 17: M21 adds the next / previous weapon), the look's
-// inversion, (M21) the mouse's look and sensitivity, the gamepad's vibration, the device's defaults
+// inversion, (M21) the mouse's look and sensitivity, the gamepad's vibration, the device's defaults; (M22) the mouse's mode
 constexpr int kRowDevice = 0, kRowFirstRemap = 1, kRowInvert = kRowFirstRemap + hi::kRemapRowCount, kRowMouseLook = kRowInvert + 1,
-              kRowMouseSens = kRowMouseLook + 1, kRowVibration = kRowMouseSens + 1, kRowReset = kRowVibration + 1;
+              kRowMouseMode = kRowMouseLook + 1, kRowMouseSens = kRowMouseMode + 1, kRowVibration = kRowMouseSens + 1, kRowReset = kRowVibration + 1;
 constexpr int kControlsRows = kRowReset + 1;
 constexpr const char* kDirs[4] = {"Up", "Down", "Left", "Right"};
 
@@ -410,6 +418,9 @@ void controls_row(int i, std::string& name, std::string& value) {
     } else if (i == kRowMouseLook) {
         name = "Mouse Look";
         value = g_bindings.mouse_look ? "On" : "Off";
+    } else if (i == kRowMouseMode) {  // (rac1's row: Direct, Stick)
+        name = "Mouse Mode";
+        value = g_bindings.mouse_mode == hi::MouseMode::kDirect ? "Direct" : "Stick";
     } else if (i == kRowMouseSens) {
         name = "Mouse Sensitivity";
         char b[16];
@@ -437,6 +448,9 @@ void controls_step(int i, int dir) {
         g_dirty = true;
     } else if (i == kRowMouseLook) {
         g_bindings.mouse_look = !g_bindings.mouse_look;
+        g_dirty = true;
+    } else if (i == kRowMouseMode) {
+        g_bindings.mouse_mode = g_bindings.mouse_mode == hi::MouseMode::kDirect ? hi::MouseMode::kStick : hi::MouseMode::kDirect;
         g_dirty = true;
     } else if (i == kRowMouseSens) {  // (rac1's: 0.25 to 4 by 0.25; Cross the next, round)
         const int v = static_cast<int>(std::lround(g_bindings.mouse_sensitivity * 4.0f));

@@ -58,17 +58,17 @@ bool input_from_string(std::string_view s, HostInput& out);
 
 // How the mouse's movement bound to the right stick reaches the game (#117)
 enum class MouseMode : uint8_t {
-    kDirect,  // turns the camera by an angle proportional to the movement (rac1's; RAC3: needs the follow camera's hook point,
-              // designed in docs/input.md "Mouse: Direct", not built: taken as kStick until then)
+    kDirect,  // turns the follow camera by an angle proportional to the movement (rac1's; RAC3 M22: the hook at cam0_turn,
+              // src/enhance/controls.h; elsewhere the mouse stays a stick)
     kStick,   // a simulated stick deflection (the camera then turns at the stick's speed)
 };
 struct Bindings {
     std::array<std::vector<HostInput>, kControlCount> map;
     float mouse_sensitivity = 1.0f;  // Stick: 1.0 is 20 pixels in a game frame for a full tilt; Direct: 1.0 is kDirectRadPerPixel
-    float aim_sensitivity = 1.0f;    // Direct, while aiming: a factor of mouse_sensitivity (rac1's key; RAC3: kept, unused until Direct)
+    float aim_sensitivity = 1.0f;    // Direct, while aiming: a factor of mouse_sensitivity (rac1's key, for its modern aim; RAC3: kept, unused)
     bool mouse_look = false;         // a click in the window captures the cursor for the mouse's stick bindings (RAC3: off by default)
     bool invert_look_y = false;      // the right stick's up / down swapped, whatever drives it (pad, mouse, keys)
-    MouseMode mouse_mode = MouseMode::kStick;  // (RAC3: Stick, the only one built; rac1's default is Direct)
+    MouseMode mouse_mode = MouseMode::kStick;  // (RAC3: Stick by default, as Mouse Look is off; rac1's default is Direct)
     float vibration = 1.0f;          // (RAC3) the host pad's rumble: the game's motors scaled by it (0 off .. 1 full; host_pad.cpp)
 };
 // Direct: the camera's turn for one pixel of mouse movement at sensitivity 1 (radians: 0.143 degrees, a turn in 2500 pixels)
@@ -114,7 +114,7 @@ struct PadOutput {
 // How much an input is pressed, 0..1.
 float input_value(const HostInput& in, const HostState& s, const Bindings& b);
 // `direct`: the mouse's movement bound to the right stick given as look_* / aim_* instead of a stick deflection (the
-// game consumes it: rac1's advanced_mouse_direct; RAC3: never yet); false: as a stick (MouseMode::kStick, or the game not able to)
+// game consumes it: rac1's advanced_mouse_direct; RAC3: enhance::controls_mouse_direct); false: as a stick (MouseMode::kStick, or the game not able to)
 PadOutput compute(const Bindings& b, const HostState& s, bool direct = false);
 // The right stick's mouse movement (dx, dy pixels) as Direct's angles into o (look_* / aim_*)
 void direct_look(const Bindings& b, float dx, float dy, PadOutput& o);

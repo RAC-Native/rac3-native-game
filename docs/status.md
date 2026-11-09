@@ -197,6 +197,12 @@ the boot ELF's loader, which unpacks the game.
     Strength) ([input.md](input.md)). No regeneration. Defaults: RAM every frame and the pictures the same as main's (reference
     run, tour); scripted host input (`RAC3_HOST_INPUT`) proves the pad states and the weapon switches. Direct mouse designed: a hook
     point on `cam0_turn` 0x3e7668, a regeneration.
+  - **M22: the Direct mouse, one regeneration (2026-11-09)**: `cam0_turn` 0x3e7668 a hook point (every level's copy; every level
+    unit rebuilt once): rac1's `advanced_mouse_camera` on RAC3's offsets (the follow camera's offset turned by the mouse's yaw with
+    the game's rotation 0x40cca0, the pitch spring held where the mouse put it), the angles given only when player 0's follow camera
+    ran in gameplay; the Controls page's Mouse Mode row (Stick, the default; Direct) in the five languages ([input.md](input.md#mouse-direct-m22)).
+    Defaults, the hook left out, Direct with the mouse still: RAM every frame and the pictures the same as main's (reference run,
+    tour, levels 2, 3, 8, 20, 31); scripted movement: 0.0025 rad a pixel times the sensitivity, the view turned with the mouse.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the

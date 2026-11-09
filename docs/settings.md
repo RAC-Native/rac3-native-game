@@ -327,7 +327,8 @@ between the game's thread and the host's). Headless: no devices, the rows show t
 headless screenshots show the page, both devices' rows and Invert Look stepped. **Not verified**: the rebinding itself (it needs
 a window and a device; every run here is headless). **M21** adds Next Weapon and Previous Weapon (17 remapping rows), Mouse Look
 (Off by default), Mouse Sensitivity (0.25 to 4) and Vibration Strength (Off, 25 % .. 100 %, of the game's own motors): the mouse,
-the wheel, the weapon actions and the rumble in [input.md](input.md).
+the wheel, the weapon actions and the rumble in [input.md](input.md). **M22** adds Mouse Mode (Stick, the default; Direct: rac1's,
+the follow camera turned by the mouse's movement through a hook point at cam0_turn, [input.md](input.md#mouse-direct-m22)).
 
 **The Advanced page (M17, below).** Pause > Options > Advanced (after Controls), the same screen: the global rows (Pause on
 Focus Loss, Intro Movies). rac1's gameplay rows (Quick Select pause, aiming, movement, Buy All Ammo, skip cutscenes) are either

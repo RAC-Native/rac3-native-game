@@ -235,7 +235,7 @@ std::string bindings_to_text(const Bindings& b) {
     o << "mouse_sensitivity = " << buf << "\n";
     std::snprintf(buf, sizeof(buf), "%g", b.aim_sensitivity);
     o << "aim_sensitivity = " << buf << "  # Direct mouse while aiming: a factor of mouse_sensitivity\n";
-    o << "mouse_mode = " << (b.mouse_mode == MouseMode::kStick ? "stick" : "direct") << "  # stick: a simulated right stick (direct: not built in rac3 yet, read as stick)\n";
+    o << "mouse_mode = " << (b.mouse_mode == MouseMode::kStick ? "stick" : "direct") << "  # direct: the mouse turns the follow camera by its movement; stick: a simulated right stick\n";
     o << "mouse_look = " << (b.mouse_look ? 1 : 0) << "  # 1: a click in the window captures the mouse for its right stick bindings\n";
     std::snprintf(buf, sizeof(buf), "%g", b.vibration);
     o << "vibration_strength = " << buf << "  # the gamepad's rumble, of what the game asks (0 off .. 1; the game's own Vibration switch first)\n";
