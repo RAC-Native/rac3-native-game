@@ -212,6 +212,44 @@ bool testing_draws_from_update() {
     return false;
 }
 
+// orig: (none) (M17) the monitor the Graphics page's Monitor row chose (rac1's host_fullscreen_monitor: by its name in GLFW's
+// list), else the primary one (also when the chosen one is not connected now)
+GLFWmonitor* display_monitor() {
+    const int i = enhance::graphics_monitor_index(enhance::graphics());
+    int n = 0;
+    GLFWmonitor** all = glfwGetMonitors(&n);
+    return all != nullptr && i >= 0 && i < n ? all[i] : glfwGetPrimaryMonitor();
+}
+// orig: (none) (M17) the monitors' names for the Monitor row: GLFW's, two of the same name told apart by their place (rac1's)
+std::vector<std::string> monitor_names() {
+    std::vector<std::string> names;
+    int n = 0;
+    GLFWmonitor** all = glfwGetMonitors(&n);
+    for (int i = 0; all != nullptr && i < n; ++i) {
+        const char* nm = glfwGetMonitorName(all[i]);
+        std::string name = nm != nullptr ? nm : "Monitor";
+        int same = 0;
+        for (int k = 0; k < n; ++k)
+            if (const char* o = glfwGetMonitorName(all[k]); o != nullptr && name == o) ++same;
+        if (same > 1) {
+            int x = 0, y = 0;
+            glfwGetMonitorPos(all[i], &x, &y);
+            name += " (at " + std::to_string(x) + "," + std::to_string(y) + ")";
+        }
+        names.push_back(name);
+    }
+    return names;
+}
+// orig: (none) (M17) a window (not fullscreen) centred on the chosen monitor (on Wayland its place is the compositor's: GLFW ignores it)
+void window_on_monitor(GLFWwindow* w, int win_w, int win_h) {
+    GLFWmonitor* m = display_monitor();
+    const GLFWvidmode* mode = m != nullptr ? glfwGetVideoMode(m) : nullptr;
+    int mx = 0, my = 0;
+    if (m != nullptr) glfwGetMonitorPos(m, &mx, &my);
+    const int x = mode != nullptr ? mx + std::max(0, (mode->width - win_w) / 2) : 64, y = mode != nullptr ? my + std::max(0, (mode->height - win_h) / 2) : 64;
+    glfwSetWindowMonitor(w, nullptr, x, y, win_w, win_h, 0);
+}
+
 // orig: (none) The game's 60 Hz on the window (the NTSC game makes one frame per vsync; above 60 Hz the sound's queue drops
 // the excess and the game runs fast): the swap interval the display's refresh divides into 60 Hz (60, 120, 180 ... Hz: 1, 2,
 // 3 ...); any other refresh (75, 144, 165 Hz ...), RAC3_VSYNC=0, or a refresh not known: each picture presented at the next
@@ -240,7 +278,7 @@ struct Pacer {
         const bool vsync = g.vsync;
         steps = g.fps_cap == 30 ? 2 : 1;
         int hz = 0;
-        if (GLFWmonitor* m = glfwGetPrimaryMonitor())
+        if (GLFWmonitor* m = display_monitor())  // (M17: the Monitor row's, else the primary)
             if (const GLFWvidmode* mode = glfwGetVideoMode(m)) hz = mode->refreshRate;
         const int mult = hz >= 59 ? (hz + 1) / 60 : 0;  // (59 / 60 / 61 Hz: 1, 119..121: 2 ...)
         const bool divides = mult >= 1 && std::abs(hz - 60 * mult) <= mult;
@@ -554,16 +592,18 @@ int main(int /*argc*/, char** /*argv*/) {
     if (headless) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     // the Graphics settings (src/enhance/graphics.h): the player's preferences, none read in a headless run (every setting its
     // default, the original's picture) but RAC3_GRAPHICS (testing) and the window's RAC3_WINDOW
+    if (!headless) enhance::graphics_set_monitors(monitor_names());  // (M17: the Monitor row's values; none headless)
     enhance::graphics_load(!headless);
     enhance::advanced_load(!headless);  // (M17: the Advanced page's global rows, advanced_options.txt)
     enhance::language_start(!headless);  // (M17: the console's language, console.txt; before the game's boot reads it)
     const enhance::Graphics g0 = enhance::graphics();
-    GLFWmonitor* fs_monitor = g0.fullscreen && !headless ? glfwGetPrimaryMonitor() : nullptr;
+    GLFWmonitor* fs_monitor = g0.fullscreen && !headless ? display_monitor() : nullptr;
     const GLFWvidmode* fs_mode = fs_monitor != nullptr ? glfwGetVideoMode(fs_monitor) : nullptr;
     GLFWwindow* window = glfwCreateWindow(fs_mode != nullptr ? fs_mode->width : g0.win_w, fs_mode != nullptr ? fs_mode->height : g0.win_h,
                                           "Ratchet & Clank: Up Your Arsenal", fs_mode != nullptr ? fs_monitor : nullptr, nullptr);
     if (window == nullptr) { std::fprintf(stderr, "rac3-native: no OpenGL 4.6 window\n"); return 1; }
     glfwMakeContextCurrent(window);
+    if (!headless && fs_mode == nullptr && !g0.monitor.empty()) window_on_monitor(window, g0.win_w, g0.win_h);  // (M17: the Monitor row's)
     Pacer pacer;
     pacer.init(headless);
     // the Graphics settings' window rows applied when they change (the debug menu), the preferences written
@@ -576,19 +616,19 @@ int main(int /*argc*/, char** /*argv*/) {
         if (sn == gfx_serial) return;
         gfx_serial = sn;
         const enhance::Graphics g = enhance::graphics();
-        if (!headless && (g.fullscreen != gfx_last.fullscreen || (!g.fullscreen && (g.win_w != gfx_last.win_w || g.win_h != gfx_last.win_h)))) {
-            GLFWmonitor* m = glfwGetPrimaryMonitor();
+        if (!headless && (g.fullscreen != gfx_last.fullscreen || g.monitor != gfx_last.monitor ||
+                          (!g.fullscreen && (g.win_w != gfx_last.win_w || g.win_h != gfx_last.win_h)))) {
+            GLFWmonitor* m = display_monitor();  // (M17: the Monitor row's, else the primary)
             const GLFWvidmode* mode = m != nullptr ? glfwGetVideoMode(m) : nullptr;
             if (g.fullscreen && mode != nullptr) {
                 glfwSetWindowMonitor(window, m, 0, 0, mode->width, mode->height, mode->refreshRate);
             } else {
-                const int x = mode != nullptr ? std::max(0, (mode->width - g.win_w) / 2) : 64, y = mode != nullptr ? std::max(0, (mode->height - g.win_h) / 2) : 64;
-                glfwSetWindowMonitor(window, nullptr, x, y, g.win_w, g.win_h, 0);
+                window_on_monitor(window, g.win_w, g.win_h);
             }
             std::printf("[host] the window: %s %dx%d\n", g.fullscreen ? "fullscreen" : "window", g.fullscreen && mode != nullptr ? mode->width : g.win_w,
                         g.fullscreen && mode != nullptr ? mode->height : g.win_h);
         }
-        if (!headless && (g.vsync != gfx_last.vsync || g.fps_cap != gfx_last.fps_cap || g.fullscreen != gfx_last.fullscreen)) pacer.apply();
+        if (!headless && (g.vsync != gfx_last.vsync || g.fps_cap != gfx_last.fps_cap || g.fullscreen != gfx_last.fullscreen || g.monitor != gfx_last.monitor)) pacer.apply();
         gfx_last = g;
     };
     if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) { std::fprintf(stderr, "rac3-native: GL load failed\n"); return 1; }

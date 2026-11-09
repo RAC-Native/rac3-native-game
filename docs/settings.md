@@ -18,6 +18,7 @@ section, which writes the preferences as the page does).
 | Row (file key) | Values | Default | State |
 |---|---|---|---|
 | Display (`display`) | Window, Fullscreen (the primary monitor at its mode) | Window | done |
+| Monitor (`monitor <name>`) | Primary, then the connected monitors by name (GLFW's; two of one name told apart by their place) | Primary | done (M17, rac1's row): fullscreen on it at its mode, a window centred on it (on Wayland the compositor places windows); its refresh for the pacing; kept by name, a monitor not connected at the start falls back to the primary. **Not verified** in a window (every run headless: no monitors listed, the row shows Primary) |
 | Window Size (`window w h`) | 640x480 to 3840x2160, rac1's 16 sizes | 960x720 | done |
 | V-Sync (`vsync`) | Off, On | On | done (the swap interval; the game still paced to 60 Hz, `Pacer`) |
 | Frame Rate Cap (`fps_cap`) | 30, 60, 120, 144, 240, Unlimited | 60 | done: 30 shows every second game frame (two game frames a picture); above 60 nothing changes (the game makes 60 pictures a second) |
@@ -34,7 +35,7 @@ section, which writes the preferences as the page does).
 | Dynamic Shadows (`dynamic_shadows`) | Off, On | Off | built (M12): the point lights' cube shadows; seen with All's zone lights (M13), the game's dynamic lights never lit in the runs made |
 | Secondary Lights (`secondary_lights`) | Off, Game's, All | Off | built (M12): the game's point lights per pixel (their shadows); All (M13): the level's zone lights added, their reach ours ([lighting.md](lighting.md#point-lights-m13)) |
 | Ambient Occlusion (`ambient_occlusion`) | Off, SSAO, SSAO 1/2 | Off | done (M12) |
-| AO Intensity (`ao_intensity`) | 25 .. 125 % | 75 % | done (M17): the occlusion's weight in the picture (75 % the weight it had before the row: the picture the same; rac1's row, which scales its modes' strength); nothing without Ambient Occlusion |
+| AO Intensity (`ao_intensity`) | 25 .. 125 % | 75 % | done (M17): the occlusion's weight in the picture (75 % the weight it had before the row; rac1's row, which scales its modes' strength); nothing without Ambient Occlusion. Proof (Lighting High, SSAO, the reference run to 3600): 75 % the pictures 3000 / 3500 the same as before the row (0 px), 125 % / 25 % darker / lighter (up to 11 / 10 levels, 30 % of the pixels); RAM the same at every frame |
 | Sun Rays (`sun_rays_quality`) | Off, Low, Medium, High | Off | done (M12) |
 | Ambient Particles (`ambient_particles`) | Off, Low, High | Off | done (M14, rac1's renderer): our dust, ash, motes, fireflies in the air of the levels a table names ([particles.md](particles.md)); independent of Lighting |
 
@@ -180,7 +181,7 @@ section, which writes the preferences as the page does).
 
 **Where they are kept**: `~/.config/rac3-native/graphics_options.txt` (`$XDG_CONFIG_HOME` when set; `%APPDATA%\rac3-native\` on
 Windows; `RAC3_GRAPHICS_FILE` another file), rac1's keys (`display`, `window`, `render_scale`, `aspect`, `fit`, `lod`, `fov`,
-`vsync`, `fps_cap`, `texture_detail`, `hud`, the lighting's, `ao_intensity`), written when a row changes. `RAC3_WINDOW`, `RAC3_FULLSCREEN` and `RAC3_VSYNC` (the
+`vsync`, `fps_cap`, `texture_detail`, `hud`, the lighting's, `ao_intensity`, `monitor`), written when a row changes. `RAC3_WINDOW`, `RAC3_FULLSCREEN` and `RAC3_VSYNC` (the
 player's variables before M7) still apply over the file. rac1 also keeps the picture rows in each save's `save<N>.pc`: not yet.
 
 ## The in-game pages (Graphics, Controls, Advanced): what RAC3's menu is, and the plan

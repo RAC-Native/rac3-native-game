@@ -27,7 +27,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 
 | | Have (before M17) | Ported in M17 | Missing, cheap (G) | Missing, medium / large | Not applicable to RAC3 |
 |---|---|---|---|---|---|
-| Display / Graphics | 18 of rac1's rows (all of Display but Renderer and Monitor; the lighting, AO, sun rays, particles) | - | Monitor | Renderer (Vulkan), the Graphics switch + presets, AO modes, Surface Detail / water / grass | Overscan (removed in rac1) |
+| Display / Graphics | 18 of rac1's rows (all of Display but Renderer and Monitor; the lighting, AO, sun rays, particles) | Monitor, AO Intensity | the Graphics switch + presets | Renderer (Vulkan), AO modes, Surface Detail / water / grass | Overscan (removed in rac1) |
 | Controls | the bindings page, Invert Look | - | - | mouse (look, modes, sensitivities), Next / Previous Weapon, vibration on the host, the DualSense | - |
 | Advanced (global) | - | Pause on Focus Loss, Intro Movies (ours) | - | Fades, Corrected Texts (PAL data disc), cut content | 1.02 Fixes / Gameplay (RAC1's later build) |
 | Advanced (gameplay) | the game's own Quick Select pause, strafe, vibration switch, cutscene skip, buy-all-ammo vendor | - | - | Modern aiming | Movement RAC 3 (it is RAC3's), Buy All Ammo (RAC3's vendor has it) |
@@ -42,11 +42,12 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 |---|---|---|---|---|
 | Renderer (`renderer`): Vulkan, OpenGL | no: OpenGL 4.6 only (`RAC3_RENDERER` picks the MRP: batch or rac1's) | the Vulkan back end of rac1's renderer (rac1's vulkan.md) over RAC3's MRP passes; RAC3's GS replica path | G | large (weeks) |
 | Display Mode (`display`) | yes (M7) | - | G | - |
-| Monitor (`monitor`, by name) | **no** | GLFW monitor list by name, fullscreen on it / window centred on it (rac1's `host_fullscreen_monitor`); not checkable headless | G | cheap (0.5 d), next |
+| Monitor (`monitor`, by name) | **M17** | GLFW's monitors by name, fullscreen on it / a window centred on it (rac1's `host_fullscreen_monitor`), its refresh for the pacing; not checkable headless | G | done |
 | Window Size, V-Sync, Frame Rate Cap, Render Resolution, Aspect Ratio, Fit to Screen, HUD, Field of View, Level of Detail, Texture Detail | yes (M7, M8) | RAC3's widened view is a double run of the draw frame (settings.md) | G | - |
 | Graphics: Original / Enhanced, Preset (Low / Medium / High) | no (each row on its own, all Off by default) | one switch over the M12-M14 rows, the presets' table; keys `graphics`, `lighting_quality` and the old `lighting` (rac1's settings.md "Before the switch") | G | cheap-medium (1 d) |
 | Lighting, Shadow Strength, Shadow Distance, Dynamic Shadows, Secondary Lights, Sun Rays | yes (M12, M13) | RAC3's interiors table, zone lights | G | - |
-| Ambient Occlusion: SSAO+, HBAO, GTAO, MXAO (and 1/2), AO Intensity | partly: Off, SSAO, SSAO 1/2 | rac1's other AO passes and the intensity row (renderer code, no game logic) | G | medium (2 d) |
+| AO Intensity (`ao_intensity`) | **M17** | the occlusion's weight in rac3's composite (rac1 scales its modes' strength) | G | done |
+| Ambient Occlusion: SSAO+, HBAO, GTAO, MXAO (and 1/2) | partly: Off, SSAO, SSAO 1/2 | rac1's other AO passes (renderer code, no game logic) | G | medium (2 d) |
 | Surface Detail, Water Reflections, Grass | no (studied: [materials.md](materials.md)) | RAC3's levels' texture tags (light files), water planes | G | large |
 | Ambient Particles | yes (M14) | - | G | - |
 | Lighting: Original (the game's light with the effects) | no | follows the switch above | G | cheap, with the switch |
@@ -112,14 +113,13 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 ## Suggested order
 
 1. **Done in M17** (cheap, global, provable): Pause on Focus Loss, Intro Movies, the Text row's five languages with console.txt, the
-   Advanced page in the pause menu and the main menu.
-2. **Monitor row** (host only; 0.5 d).
-3. **Graphics: Original / Enhanced + presets** over the existing rows (1 d), the other AO modes and AO Intensity (2 d).
-4. **Fades: Fast** as an option, default Original (2-3 d: the blocking vsync waits sorted first).
-5. **Voice** apart from Text (one regeneration with the hook on 0x3a1630 and its copies; the movies' track), then **Corrected Texts**
-   from the PAL data disc (the merge decision 14 designed).
-6. **Sound**: High Precision mix, then 5.1 / 7.1.
-7. **Controls**: the mouse (stick mode first), Next / Previous Weapon, the host's vibration.
-8. Gameplay rows (per save, New Game's modes): Modern aiming; cut content after a census. Then mods, the launcher, the update check.
+   Advanced page in the pause menu and the main menu, Monitor, AO Intensity.
+2. **Graphics: Original / Enhanced + presets** over the existing rows (1 d), then the other AO modes (2 d).
+3. **Fades: Fast** as an option, default Original (2-3 d: the blocking vsync waits sorted first).
+4. **Voice** apart from Text (one regeneration with the hook on 0x3a1630 and its copies; the movies' track), then **Corrected Texts**
+   from the PAL data disc (the merge decision 14 designed); our pages' texts translated (rac1's four languages).
+5. **Sound**: High Precision mix, then 5.1 / 7.1.
+6. **Controls**: the mouse (stick mode first), Next / Previous Weapon, the host's vibration.
+7. Gameplay rows (per save, New Game's modes): Modern aiming; cut content after a census. Then mods, the launcher, the update check.
 
-Proofs of each port: [settings.md](settings.md) "Advanced" and "Language".
+Proofs of each port: [settings.md](settings.md) "Advanced (M17)", "Language (M17)" and the Graphics table.
