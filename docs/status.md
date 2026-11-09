@@ -159,6 +159,13 @@ the boot ELF's loader, which unpacks the game.
     double run's. Not faster than the double run on the tour (337 s against 316 s, 4:3 192 s): the double run stays the default,
     `RAC3_VIEW_RUNS=1` the single run. A fix for both: a packet part's kick goes to the newest picture of its buffer (the tour's
     level load at 9074 left one half sent).
+  - **M16: the multiplayer levels assessed by a run (2026-11-09)**, [multiplayer.md](reversing/multiplayer.md) §0: the main
+    menu's MULTIPLAYER leaves the game by LoadExecPS2 for another executable of the disc, `I5BOOTN.ELF` (argv: the boot
+    options, `BOPT=`; nothing else handed off), packed by the same stub; levels 39..55 run on its core (0x100000..0x241b80,
+    SCUS's relinked with the network's libraries, 3.5 times its code), and the region below their records is that core's
+    data. `rac3-unpack` unpacks it (the setup: `assets/dumps/rac3_mp_main.bin`). Not ported: the host's LoadExecPS2, the second
+    program (its core and front end as units, the dispatcher per program, its IOP modules), then the levels; MULTIPLAYER
+    stops the game at the menu (scePadEnd 0x12ef10, no host stand-in, retries its RPC for ever).
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the

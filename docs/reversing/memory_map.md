@@ -59,6 +59,8 @@ entry:
 Level 1's records, for example: 0x1d5680 data (0xa120), 0x1df800 NOBITS (0xc4c40), 0x2a4480 data,
 three small tables at 0x2f6880 / 0x2f7700 / 0x2f7800, code 0x2f7880 (0x2263f8 bytes).
 *Hypothesis:* levels 39..55 are the multiplayer maps; their entries are not the single-player main loop ([`main_loop.md`](main_loop.md) §6).
+Levels 39..55 are the multiplayer maps, and they are loaded by another executable, `I5BOOTN.ELF`, whose core fills
+0x100000..0x241b80 and whose front end sits at 0x241b80 (where these levels then load): [`multiplayer.md`](multiplayer.md) §0.
 
 ## 4. The run-time layout block 0x227600
 

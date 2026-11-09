@@ -104,6 +104,7 @@ The front end's code takes the same path when it is read back: `front_reload_rea
   the gameplay file holds the level's eight text banks ([`languages.md`](languages.md) §5), the rest is unread.
 - Global headers 0, 2, 4, 6, 7; LEVEL header fields `+0xc`, `+0x18`, `+0x28` on; the AUDIO and SCENE
   headers beyond the lookups in [`languages.md`](languages.md).
-- Levels 39..55 (multiplayer?; 55 also has a TOC entry; on NTSC their AUDIO sector is 0) and their loader.
+- Levels 39..55: the multiplayer's, loaded by another executable, `I5BOOTN.ELF` (the main menu's MULTIPLAYER runs it by
+  LoadExecPS2), over its own core: [`multiplayer.md`](multiplayer.md) §0. Its loader is load_overlay's copy 0x193058.
 - How the level number 0x1d9d84 is chosen outside the title's "new game" state (0x3bd088, 0x3bd310,
   0x39eef0, 0x39c5c8 write 0x1d545c).
