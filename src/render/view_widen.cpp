@@ -631,7 +631,7 @@ void part_send(Picture& pic, size_t k, uint32_t chcr) {
     }
     // (M24) the picture's pages put in memory as the part's walk reads them (g_dma_read_hook), not all of them for every part:
     // RAC3_PERF_VIEW_LAZY=0 all first, as before; =2 both ways, the streams handed on compared
-    static const int lazy = std::getenv("RAC3_PERF_VIEW_LAZY") == nullptr ? 0 : std::atoi(std::getenv("RAC3_PERF_VIEW_LAZY"));
+    static const int lazy = std::getenv("RAC3_PERF_VIEW_LAZY") == nullptr ? 1 : std::atoi(std::getenv("RAC3_PERF_VIEW_LAZY"));
     static std::vector<uint8_t> saved;  // the pages changed, as they were
     static std::vector<uint32_t> saved_pn;
     saved.clear();
