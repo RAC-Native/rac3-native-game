@@ -70,8 +70,8 @@ else()
     endforeach()
     set(RAC3_LEVEL_UNITS "${RAC3_LEVEL_UNITS}" CACHE INTERNAL "the levels' object libraries (src/game/CMakeLists.txt)")
     target_sources(rac3_game PRIVATE ${_rac3_core_gen})
-    # (M25) level 1's hottest VU0 routines copied from its unit with their macro ops inline (tools/vu0local/gen_vu0l.py, made here
-    # at build time from the generated unit, never kept: src/perf/vu0l.h), and the host's side of them
+    # (M25) level 1's hottest VU0 routines copied from its unit, their macro ops on a copy of VU0's registers (tools/vu0local/
+    # gen_vu0l.py, made here at build time from the generated unit, never kept: src/perf/vu0l.h), and the host's side of them
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     set(_rac3_vu0l_roots 439e00,437b48,4a0830,4af6d0,4a2198,4adbc0,405768,45e810,402830)
     set(_rac3_vu0l_out "${CMAKE_BINARY_DIR}/generated_vu0l/vu0l_level1.cpp")
@@ -80,7 +80,7 @@ else()
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/vu0local/gen_vu0l.py" "${RAC3_GENERATED_SRC}/game/level/level1.cpp" lv1
                 "${_rac3_vu0l_out}" ${_rac3_vu0l_roots}
         DEPENDS "${RAC3_GENERATED_SRC}/game/level/level1.cpp" "${CMAKE_SOURCE_DIR}/tools/vu0local/gen_vu0l.py"
-        COMMENT "Level 1's VU0 routines inlined (tools/vu0local/gen_vu0l.py)" VERBATIM)
+        COMMENT "Level 1's VU0 routines copied onto a copy of VU0's registers (tools/vu0local/gen_vu0l.py)" VERBATIM)
     target_sources(rac3_game PRIVATE "${_rac3_vu0l_out}" "${CMAKE_SOURCE_DIR}/src/perf/vu0l.cpp")
     # The generated code must match the generators and the headers it is built against: a `git pull` that changes them
     # reconfigures the build (CMAKE_CONFIGURE_DEPENDS), and this check then asks for ./setup.sh, which generates it again.

@@ -743,7 +743,7 @@ int main(int /*argc*/, char** /*argv*/) {
     mrpf::tfrag_mrp_install();  // (the MRP's terrain: RAC3_MRP_TFRAG, after the ties')
     mrp::prof_install();        // (testing, RAC3_MRP_PROF=1: the VU1 starts timed; the outermost hook)
     render_ports_install();         // (level 1's draw frame and moby pass ported by hand, at their hook points; RAC3_HAND_PORTS=0: the originals)
-    vu0l::install();  // (M25: level 1's hottest VU0 routines with their macro ops inline, inside the frame hooks': src/perf/vu0l.h)
+    vu0l::install();  // (M25: level 1's hottest VU0 routines on a copy of VU0's registers, inside the frame hooks': src/perf/vu0l.h)
     {  // (M7) the Options page without the game's own 16:9 and Progressive Scan rows: with the enhancements (not headless; testing:
        // RAC3_OPTIONS_TRIM=1 / 0), src/game/ovl/options_page.h
         const char* t = std::getenv("RAC3_OPTIONS_TRIM");

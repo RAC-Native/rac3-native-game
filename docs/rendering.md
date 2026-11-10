@@ -720,8 +720,17 @@ colour), which `glBlitFramebuffer` clips, so they are whole as Vulkan's `copy_im
 Vulkan's within rounding (mean 0.018 of 255, max 16; before mean 9.9, max 205); every other picture of the proofs and RAM unchanged.
 `RAC3_GL_ZFX_SCISSOR=1` (testing): as before.
 
+## M25: the widened view's second draw frame weighed (2026-11-10)
+
+[performance.md](performance.md) "M25": the double run keeps its form. rac1's way (its draw frame once, the moby pass, effects, lists
+and sky as journaled shadows) leans on two things RAC3's renderer does not do yet: the world drawn from the host's own decisions (here
+the scene is the widened world passes' chain, decoded) and the mobys skinned from the poses (here the CPU-skinned vertices in the
+chain). M25 made the runs' routines cheaper instead (level 1's VU0 routines on a copy of VU0's registers, the skinning's records
+taken from the picture's run's); the pictures and RAM are main's.
+
 ## Switches
 
+- M25's: performance.md "Switches" (`RAC3_PERF_VU0L`, `_VU0L_EVERY`, `RAC3_PERF_SKIN_RECMEMO`).
 - M24's: performance.md "Switches" (`RAC3_PERF_VIEW_PAGES`, `_VIEW_MERGE`, `_VIEW_LAZY`, `_DMA_COPY`, `_SKIN_SIMD`, `_SKIN_MEMO`,
   `RAC3_MRP_SKIN_SHADOW`, `RAC3_GL_ZFX_SCISSOR`).
 - `RAC3_PERF_OPAQUE=0|1|2`, `RAC3_PERF_PKT_MEMO=0|1|2` (M9: rac1's held opaque runs and the instances' memo; 2 their checks),

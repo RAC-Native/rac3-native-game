@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# The hot VU0 routines of a level, copied from its generated unit with their VU0 macro ops inlined (M25, docs/performance.md
-# "The VU0 routines inlined"). Host build tooling, not a code generator of the game: it reads a generated level unit
+# The hot VU0 routines of a level, copied from its generated unit, their VU0 macro ops on a copy of VU0's registers (M25, docs/performance.md
+# "M25"). Host build tooling, not a code generator of the game: it reads a generated level unit
 # (assets/generated/src/game/level/levelN.cpp, made by tools/codegen from your disc) and writes, into the build directory, a
 # copy of the functions reachable by direct calls from the roots, in a namespace of their own, whose VU0 macro ops run on a copy
 # of VU0's registers (src/perf/vu0l_ops.h): each `cop2_k<W>(r)` (ee_regs.h: an out-of-line op on VU0's register file) becomes

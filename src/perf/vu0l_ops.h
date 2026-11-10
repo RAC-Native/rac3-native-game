@@ -1,4 +1,4 @@
-// The VU0 macro ops of the inlined VU0 routines (M25, docs/performance.md "The VU0 routines inlined"; tools/vu0local/gen_vu0l.py
+// The VU0 macro ops of the copied VU0 routines (M25, docs/performance.md "M25"; tools/vu0local/gen_vu0l.py
 // writes the routines). The routines' VU0 registers are a copy of VU0's (LState: the 32 VF registers, ACC, Q, I and the MAC /
 // status flags) while they run, written back to VU0 before anything else can see or change them (a call out of the copied
 // routines, a VU0 micro program, a hardware register's access, an operation done by VU0's own routine) and read again after.

@@ -218,6 +218,15 @@ the boot ELF's loader, which unpacks the game.
     hand, the reference's rows in SSE). OpenGL's Z buffer views copied whole (level 8's haze, now Vulkan's picture). RAM every frame
     and the pictures the same as main's (reference run, tour, levels 2, 3, 8, 20, 31, defaults and widened Enhanced; level 8's haze
     frames the fix's). Game code on level 1: 12-14 to 7-8 ms at the defaults, 43 to 24 ms widened Enhanced (level 2: 29-35 to 15-16 ms widened).
+  - **M25: the widened view's game thread, measured again (2026-11-10)**, [performance.md](performance.md#m25-the-second-draw-frame-measured-the-vu0-routines-on-a-copy-of-vu0s-registers-the-records-skinning-memo):
+    the second draw frame weighed against rac1's moby-only shadow run (it saves nothing here until the host decides the world and the
+    moby skinning leaves the game's thread: both listed); ported instead: level 1's hottest VU0 routines (the pose, the moby / drop
+    shadows, the tie / shrub / tfrag passes, the sky, the particles, the decals: 83 functions) copied from the generated unit at build
+    time (`tools/vu0local/`, never kept), their VU0 operations on a copy of VU0's registers with the flags made only where read; the
+    moby skinning's records taken from the picture's run's when their inputs are the same; the parts' vertex data decoded once; the
+    sink's queue not zero-filled. RAM every frame and the pictures the same as main's (reference run, tour, levels 2, 3, 8, 20, 31,
+    defaults and widened Enhanced); the check modes 0 differing. Game code on level 1 widened Enhanced 23.6-25.3 to 22.7-23.9 ms; the
+    defaults and the other levels within the noise. Vulkan's whole frame there: the GPU busy 20.7 ms (1920 x 1080, the 890M), a limit too.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the

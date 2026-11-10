@@ -428,7 +428,7 @@ void moby_skin_all(OrigRegs& r) {
     while (r.w(R_AT) != 0) {
         r.set(R_A0, rec);
         r.set(R_A1, work);
-        if (vu0l::pose_on()) vu0l::pose(r, LV(0x0043e9f0), 0x0307ffcau);  // (M25: its copy with the VU0 ops inline, src/perf/vu0l.h)
+        if (vu0l::pose_on()) vu0l::pose(r, LV(0x0043e9f0), 0x0307ffcau);  // (M25: its copy on a copy of VU0's registers, src/perf/vu0l.h)
         else r.tr(0x00439e00, LV(0x0043e9f0), 0x0307ffcau);  // the record's joints' pose (rac1 moby_joints_pose)
         r.set(R_A0, rec);
         r.set(R_A1, work);

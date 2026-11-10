@@ -193,7 +193,7 @@ void install() {
     static_assert(sizeof raws / sizeof raws[0] == sizeof g_roots / sizeof g_roots[0]);
     for (size_t i = 0; i < sizeof raws / sizeof raws[0]; ++i) g_roots[i].raw = raws[i];
     install_hooks(std::make_index_sequence<sizeof g_roots / sizeof g_roots[0]>{});  // (the pose, [0], is called by moby_pass.cpp)
-    std::printf("[vu0l] level 1's VU0 routines inlined (%s)\n", g_mode == 2 ? "checked against the generated ones" : "on");
+    std::printf("[vu0l] level 1's VU0 routines on a copy of VU0's registers (%s)\n", g_mode == 2 ? "checked against the generated ones" : "on");
 }
 
 bool pose_on() { return g_mode != 0 && dispatch_overlay() == 1; }
