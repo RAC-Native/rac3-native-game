@@ -73,6 +73,9 @@ struct SkinInput {
 // slot the position (s16 x, y, z and the w the program also gives) and the colour.
 void skin_packet(const SkinPacket& p, const SkinInput& in, SkinState& st, std::vector<std::array<int16_t, 4>>& pos,
                  std::vector<std::array<uint8_t, 4>>& rgba);
+// (M24) skin_packet with the rows as SSE vectors (moby_skin_simd.cpp): the same bits (the replacement's, RAC3_PERF_SKIN_SIMD).
+void skin_packet_simd(const SkinPacket& p, const SkinInput& in, SkinState& st, std::vector<std::array<int16_t, 4>>& pos,
+                      std::vector<std::array<uint8_t, 4>>& rgba);
 // The part's output as the skinning sends it to the chain (see above): colours, then positions, each block padded to a
 // quadword (`uniques`: the part's unique vertices, whose position stores leave a w after them as the duplicates' do,
 // but where the position ends on a doubleword).

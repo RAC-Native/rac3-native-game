@@ -214,6 +214,30 @@ void memo_key(const Part& pt, const SkinInput& in, const SkinState& st, std::vec
     put(in.flat, 4);
 }
 
+// orig: (none) (M24) the reference for a part: its SSE form (RAC3_PERF_SKIN_SIMD, default on; =2 both, compared: the positions,
+// colours, VU0's rows and marks, the vertex cache and its marks), or skin_packet's
+uint64_t g_simd_checked = 0, g_simd_differ = 0;
+void skin_ref(const SkinPacket& pk, const SkinInput& in, SkinState& st, std::vector<std::array<int16_t, 4>>& pos, std::vector<std::array<uint8_t, 4>>& rgba) {
+    static const int simd = std::getenv("RAC3_PERF_SKIN_SIMD") == nullptr ? 1 : std::atoi(std::getenv("RAC3_PERF_SKIN_SIMD"));
+    if (simd == 0) {
+        skin_packet(pk, in, st, pos, rgba);
+        return;
+    }
+    if (simd == 2) {
+        SkinState ref = st;
+        std::vector<std::array<int16_t, 4>> rp;
+        std::vector<std::array<uint8_t, 4>> rr;
+        skin_packet(pk, in, ref, rp, rr);
+        skin_packet_simd(pk, in, st, pos, rgba);
+        ++g_simd_checked;
+        const bool same = rp == pos && rr == rgba && std::memcmp(ref.vu0.data(), st.vu0.data(), sizeof st.vu0) == 0 && ref.written == st.written &&
+                          ref.cache_pos == st.cache_pos && ref.cache_rgba == st.cache_rgba && ref.cache_written == st.cache_written;
+        if (!same && g_simd_differ++ < 10) note("skin simd: a part differs from skin_packet's");
+        return;
+    }
+    skin_packet_simd(pk, in, st, pos, rgba);
+}
+
 // orig: (none) skin_packet's work for the part, through the memo
 void skin_part(Part& pt, const SkinInput& in, SkinState& st) {
     if (g_memo_mode < 0) {
@@ -221,7 +245,7 @@ void skin_part(Part& pt, const SkinInput& in, SkinState& st) {
         g_memo_mode = e == nullptr ? 0 : std::atoi(e);  // (off by default until measured a gain)
     }
     if (g_memo_mode == 0) {
-        skin_packet(pt.pk, in, st, pt.pos, pt.rgba);
+        skin_ref(pt.pk, in, st, pt.pos, pt.rgba);
         return;
     }
     static std::vector<uint8_t> key;
@@ -278,7 +302,7 @@ void skin_part(Part& pt, const SkinInput& in, SkinState& st) {
         return;
     }
     ++g_memo_misses;
-    skin_packet(pt.pk, in, st, pt.pos, pt.rgba);
+    skin_ref(pt.pk, in, st, pt.pos, pt.rgba);
     MemoEntry& e = slot;
     e.hash = h;
     e.key.assign(key.begin(), key.end());
@@ -688,6 +712,7 @@ void moby_skin_report() {
     auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
     std::fprintf(stderr, "[mrp skin] %llu calls: %llu replaced; the routine ran for %llu with a shadow mesh, %llu not decoded, %llu with VU0 running, %llu in another overlay\n",
                  u(s.calls), u(s.replaced), u(s.shadow), u(s.undecoded), u(s.vu0_running), u(s.other_overlay));
+    if (g_simd_checked != 0) std::fprintf(stderr, "[mrp skin] the SSE reference: %llu parts checked, %llu differ\n", u(g_simd_checked), u(g_simd_differ));
     if (g_memo_hits + g_memo_misses != 0)
         std::fprintf(stderr, "[mrp skin] the parts' memo: %llu hits, %llu misses; checked %llu, %llu differ\n", u(g_memo_hits), u(g_memo_misses), u(g_memo_checked),
                      u(g_memo_differ));

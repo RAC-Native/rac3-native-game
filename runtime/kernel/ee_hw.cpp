@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 #include <cstdio>
@@ -57,6 +58,30 @@ bool g_gs_finish = false;  // GS CSR's FINISH (hw_gs_finish)
 bool g_keep_sources = false;          // (testing: hw_dma_sources)
 std::vector<DmaSource> g_sources;
 
+// (M24) a transfer's stream: bytes appended without zero-filling them first, the storage kept from one transfer to the next
+// (std::vector's resize zero-fills before the copy over it: two passes over every byte a frame's chains carry)
+struct StreamBuf {
+    std::unique_ptr<uint8_t[]> p;
+    size_t n = 0, cap = 0;
+    uint8_t* data() { return p.get(); }
+    size_t size() const { return n; }
+    bool empty() const { return n == 0; }
+    void clear() { n = 0; }
+    uint8_t* grow(size_t k) {  // (k bytes appended, not initialised: the caller writes them)
+        if (n + k > cap) {
+            const size_t c = std::max(n + k, cap * 2 + 4096);
+            std::unique_ptr<uint8_t[]> q(new uint8_t[c]);
+            if (n != 0) std::memcpy(q.get(), p.get(), n);
+            p = std::move(q);
+            cap = c;
+        }
+        n += k;
+        return p.get() + n - k;
+    }
+};
+StreamBuf g_stream_bufs[4];  // (one per nesting depth; a deeper one gets its own)
+int g_stream_depth = 0;
+
 void dma_chain(int ch, uint32_t base) {
     // a silent walk (hw_dma_silence): the DMAC's work as always, nothing handed to the sink or the observers
     const bool silent = (g_dma_silent >> ch & 1u) != 0;
@@ -65,7 +90,13 @@ void dma_chain(int ch, uint32_t base) {
     uint32_t chcr = reg(base);
     const uint32_t mode = (chcr >> 2) & 3;
     const bool tte = (chcr & 0x40u) != 0, tie = (chcr & 0x80u) != 0;
-    std::vector<uint8_t> stream;  // the transfer's data, in order, for the sink
+    struct Depth {
+        Depth() { ++g_stream_depth; }
+        ~Depth() { --g_stream_depth; }
+    } depth;
+    StreamBuf local;
+    StreamBuf& stream = g_stream_depth <= 4 ? g_stream_bufs[g_stream_depth - 1] : local;  // the transfer's data, in order, for the sink
+    stream.clear();
     // an address of the DMAC: bit 31 set, the scratchpad (its 16 KB), else main memory
     const DmaReadHook read_hook = g_dma_read_hook;
     auto word_at = [read_hook](uint32_t a) -> uint32_t {
@@ -81,7 +112,7 @@ void dma_chain(int ch, uint32_t base) {
     auto copy = [&](uint32_t addr, uint32_t bytes) {
         if (sink == nullptr || ch == 0) return;
         const size_t at = stream.size();
-        stream.resize(at + bytes);
+        stream.grow(bytes);
         // (main memory without its wrap or the null page: its bytes at once, as word_at's words; M24: also while the journal is on -
         // a read saves nothing - but not while a read watch or the access map notes the reads, ee_read_watch.h)
         const uint32_t ram = addr & 0x01fffffcu;
@@ -104,7 +135,7 @@ void dma_chain(int ch, uint32_t base) {
         if (qwc != 0) copy(addr & 0xfffffff0u, qwc * 16);
     };
     struct Flush {  // (the stream handed on as the transfer stops, whatever path it stops by)
-        std::vector<uint8_t>& s;
+        StreamBuf& s;
         int ch;
         DmaSink to;
         ~Flush() {
@@ -165,6 +196,7 @@ void dma_chain(int ch, uint32_t base) {
         vu0::vif0_send_chain(tadr, tte);
     }
     uint32_t top = tadr;  // (testing: hw_dma_sources) the tag at the chain's own level
+    uint32_t madr_end = reg(base + 0x10);  // (M24: MADR kept here while the tags are walked, not in the registers' map at each tag)
     for (int guard = 0; guard < 0x100000; ++guard) {
         const uint64_t tag = tag_at(tadr & 0xfffffff0u);
         if (keep) {
@@ -176,7 +208,7 @@ void dma_chain(int ch, uint32_t base) {
         const bool irq = (tag >> 31) & 1;
         const uint32_t addr = static_cast<uint32_t>(tag >> 32) & 0xfffffff0u;
         if (tte && ch == 1) {  // the tag's quadword: its lower half as VIF NOPs, its upper half the VIF codes (the data stays aligned)
-            stream.resize(stream.size() + 8, 0);
+            std::memset(stream.grow(8), 0, 8);
             copy(tadr + 8, 8);
         }
         static const bool tag_trace = std::getenv("RAC3_DMA_TAGS") != nullptr;  // testing: each tag of the VIF1 / GIF chains
@@ -208,11 +240,12 @@ void dma_chain(int ch, uint32_t base) {
             break;
         default: data(tadr + 16, qwc); end = true; break;                               // end
         }
-        g_regs[base + 0x10] = (id == 0 || id == 3 || id == 4 ? addr : tadr + 16) + qwc * 16;  // MADR past the data
-        g_regs[base + 0x20] = 0;
+        madr_end = (id == 0 || id == 3 || id == 4 ? addr : tadr + 16) + qwc * 16;  // MADR past the data (written at the end)
         tadr = next;
         if (end || (irq && tie)) break;
     }
+    g_regs[base + 0x10] = madr_end;
+    g_regs[base + 0x20] = 0;
     // testing: RAC3_SKIP_SEG=<marker hex> drops the VIF1 runs that stop on a tag with that marker (bits 16-25: a pass)
     static const uint32_t skip_seg = std::getenv("RAC3_SKIP_SEG") ? static_cast<uint32_t>(std::strtoul(std::getenv("RAC3_SKIP_SEG"), nullptr, 16)) : 0;
     if (skip_seg != 0 && ch == 1 && ((static_cast<uint32_t>(seg_last_tag) >> 16) & 0x3ff) == skip_seg) stream.clear();
