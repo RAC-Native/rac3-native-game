@@ -56,7 +56,7 @@ void wr(uint8_t* b, size_t at, T v) {
 // A record as the replacement takes it: its parts decoded, worked out by the reference
 struct Part {
     uint32_t w0 = 0, w1 = 0, vd = 0, qwc = 0;
-    SkinPacket pk;
+    std::shared_ptr<const SkinPacket> pk;  // (M25: its vertex data decoded, kept while those bytes stay the same: decoded())
     std::vector<std::array<int16_t, 4>> pos;
     std::vector<std::array<uint8_t, 4>> rgba;
     std::vector<uint8_t> out;
@@ -92,6 +92,28 @@ uint32_t mul_zero(uint32_t w) {
     return vun::u_of(f) & 0x80000000u;
 }
 
+// orig: (none) (M25) a part's vertex data decoded (skin_decode), kept by its address and size with its bytes: decoded again only
+// when those bytes changed (nullptr: not one skin_decode decodes)
+std::shared_ptr<const SkinPacket> decoded(uint32_t vd, uint32_t qwc) {
+    struct Entry {
+        std::vector<uint8_t> bytes;
+        std::shared_ptr<const SkinPacket> pk;
+    };
+    static std::unordered_map<uint64_t, Entry> cache;
+    const uint8_t* p = ram(vd);
+    const size_t n = 16 * static_cast<size_t>(qwc);
+    Entry& e = cache[(static_cast<uint64_t>(vd) << 8) | qwc];
+    if (e.pk != nullptr && e.bytes.size() == n && std::memcmp(e.bytes.data(), p, n) == 0) return e.pk;
+    auto pk = std::make_shared<SkinPacket>();
+    if (!skin_decode(p, qwc, *pk)) {
+        e.pk = nullptr;
+        return nullptr;
+    }
+    e.bytes.assign(p, p + n);
+    e.pk = std::move(pk);
+    return e.pk;
+}
+
 // orig: (none) the record at `rec` decoded (false: the routine runs it: a shadow mesh, a part the reference does not decode)
 bool plan(uint32_t rec, uint32_t work, Record& r) {
     const uint8_t* p = ram(rec);
@@ -112,11 +134,12 @@ bool plan(uint32_t rec, uint32_t work, Record& r) {
         pt.w1 = rd<uint32_t>(p, 0xc4 + 8 * k);
         pt.vd = (pt.w0 >> 8) << 4;
         pt.qwc = pt.w0 & 0xff;
-        if (!skin_decode(ram(pt.vd), pt.qwc, pt.pk)) {
+        pt.pk = decoded(pt.vd, pt.qwc);
+        if (pt.pk == nullptr) {
             ++g_st.undecoded;
             return false;
         }
-        mrpa::check_moby_skin(ram(pt.vd), pt.qwc, pt.pk);  // (testing: RAC3_MRP_ASSET_CHECK, the moby asset's skinning)
+        mrpa::check_moby_skin(ram(pt.vd), pt.qwc, *pt.pk);  // (testing: RAC3_MRP_ASSET_CHECK, the moby asset's skinning)
         r.parts.push_back(std::move(pt));
     }
     if (r.parts.size() != r.count || r.parts.empty()) {
@@ -187,11 +210,11 @@ void memo_key(const Part& pt, const SkinInput& in, const SkinState& st, std::vec
             put(st.vu0[row].data(), 16);
         }
     };
-    for (const auto& mt : pt.pk.matrix_transfers) {
+    for (const auto& mt : pt.pk->matrix_transfers) {
         joint(mt[0]);
         store(mt[1]);
     }
-    for (const SkinVertex& sv : pt.pk.vertices) {
+    for (const SkinVertex& sv : pt.pk->vertices) {
         if (sv.kind == SkinKind::Single) {
             joint(sv.joint);
             store(sv.store);
@@ -245,14 +268,14 @@ void skin_part(Part& pt, const SkinInput& in, SkinState& st) {
         g_memo_mode = e == nullptr ? 0 : std::atoi(e);  // (off by default until measured a gain)
     }
     if (g_memo_mode == 0) {
-        skin_ref(pt.pk, in, st, pt.pos, pt.rgba);
+        skin_ref(*pt.pk, in, st, pt.pos, pt.rgba);
         return;
     }
     static std::vector<uint8_t> key;
     std::array<bool, 256> wrote;
     memo_key(pt, in, st, key, wrote);
     const uint64_t h = memo_hash(key);
-    const size_t n = pt.pk.vertices.size();
+    const size_t n = pt.pk->vertices.size();
     if (g_memo.empty()) g_memo.resize(kMemoSlots);
     MemoEntry& slot = g_memo[(h ^ (h >> 29)) & (kMemoSlots - 1)];
     if (slot.hash == h && slot.key == key) {
@@ -263,10 +286,10 @@ void skin_part(Part& pt, const SkinInput& in, SkinState& st) {
         std::vector<std::array<uint8_t, 4>> rrgba;
         if (g_memo_mode == 2) {  // (the check: the reference on a copy of the state)
             ref = std::make_unique<SkinState>(st);
-            skin_packet(pt.pk, in, *ref, rpos, rrgba);
+            skin_packet(*pt.pk, in, *ref, rpos, rrgba);
         }
-        pt.pos.assign(pt.pk.n_slots, {0, 0, 0, 0});
-        pt.rgba.assign(pt.pk.n_slots, {0, 0, 0, 0});
+        pt.pos.assign(pt.pk->n_slots, {0, 0, 0, 0});
+        pt.rgba.assign(pt.pk->n_slots, {0, 0, 0, 0});
         for (size_t v = 0; v < n && v < pt.pos.size(); ++v) {
             pt.pos[v] = e.pos[v];
             pt.rgba[v] = e.rgba[v];
@@ -280,13 +303,13 @@ void skin_part(Part& pt, const SkinInput& in, SkinState& st) {
             std::memcpy(st.cache_rgba[ci].data(), c.data() + 8, 4);
             st.cache_written[ci] = true;
         }
-        for (size_t d = 0; d < pt.pk.duplicates.size(); ++d) {  // (skin_packet's end)
+        for (size_t d = 0; d < pt.pk->duplicates.size(); ++d) {  // (skin_packet's end)
             const size_t sl = n + d;
             if (sl >= pt.pos.size()) break;
-            pt.pos[sl] = st.cache_pos[pt.pk.duplicates[d] & 0x1ff];
-            pt.rgba[sl] = st.cache_rgba[pt.pk.duplicates[d] & 0x1ff];
+            pt.pos[sl] = st.cache_pos[pt.pk->duplicates[d] & 0x1ff];
+            pt.rgba[sl] = st.cache_rgba[pt.pk->duplicates[d] & 0x1ff];
         }
-        for (uint32_t sl = pt.pk.n_slots - pt.pk.tail; sl < pt.pk.n_slots; ++sl) std::memcpy(pt.rgba[sl].data(), in.flat, 4);
+        for (uint32_t sl = pt.pk->n_slots - pt.pk->tail; sl < pt.pk->n_slots; ++sl) std::memcpy(pt.rgba[sl].data(), in.flat, 4);
         if (ref) {
             ++g_memo_checked;
             const bool same = rpos == pt.pos && rrgba == pt.rgba && std::memcmp(ref->vu0.data(), st.vu0.data(), sizeof st.vu0) == 0 && ref->written == st.written && ref->cache_pos == st.cache_pos &&
@@ -302,7 +325,7 @@ void skin_part(Part& pt, const SkinInput& in, SkinState& st) {
         return;
     }
     ++g_memo_misses;
-    skin_ref(pt.pk, in, st, pt.pos, pt.rgba);
+    skin_ref(*pt.pk, in, st, pt.pos, pt.rgba);
     MemoEntry& e = slot;
     e.hash = h;
     e.key.assign(key.begin(), key.end());
@@ -313,7 +336,7 @@ void skin_part(Part& pt, const SkinInput& in, SkinState& st) {
         if (wrote[static_cast<size_t>(r)]) e.rows.emplace_back(static_cast<uint8_t>(r), st.vu0[static_cast<size_t>(r)]);
     e.cache.clear();
     std::array<bool, 512> ci_done{};
-    for (const SkinVertex& sv : pt.pk.vertices) {
+    for (const SkinVertex& sv : pt.pk->vertices) {
         if (ci_done[sv.cache_index]) continue;
         ci_done[sv.cache_index] = true;
         std::array<uint8_t, 12> c;
@@ -321,6 +344,206 @@ void skin_part(Part& pt, const SkinInput& in, SkinState& st) {
         std::memcpy(c.data() + 8, st.cache_rgba[sv.cache_index].data(), 4);
         e.cache.emplace_back(sv.cache_index, c);
     }
+}
+
+// ---- (M25) the records' skinning memo ----
+
+// orig: (none) A record's skinning by the reference (its parts' skin_part in order) depends only on (M24's memo, above, per part):
+// the parts' vertex data, the joints they name, VU0's matrix rows read before the record writes them, the normal table, the
+// record's light rows and flat colour. The widened view's second draw frame (the game's own) skins the mobys the first (the
+// picture's) skinned, from the same poses: the record's whole work is taken from the first's when those bytes are the same,
+// compared in place (no key gathered: M24's per-part memo built its key a vertex at a time and cost more than it saved). Kept:
+// each part's positions and colours, VU0's rows the record wrote (their last values), the vertex cache entries it wrote.
+// RAC3_PERF_SKIN_RECMEMO=0: off; =2 every hit skinned again and compared (positions, colours, VU0's rows and marks, the vertex
+// cache and its marks).
+struct RecMemo {
+    std::vector<uint32_t> w0;             // the parts' first words (their vertex data's address and size)
+    std::vector<uint8_t> vd;              // the parts' vertex data
+    std::vector<uint8_t> joint_ids;       // the joints named
+    std::vector<uint8_t> joints;          // their rows (64 bytes each, zeros past the table)
+    std::vector<uint8_t> row_ids;         // VU0's rows read before written
+    std::vector<uint8_t> rows;            // their values (16 bytes each)
+    std::array<uint8_t, 0x800> normals{};  // the normal table (the scratchpad's 0x3800)
+    std::array<uint8_t, 128 + 4> light{};  // the light rows and the flat colour
+    std::vector<std::vector<std::array<int16_t, 4>>> pos;
+    std::vector<std::vector<std::array<uint8_t, 4>>> rgba;
+    std::vector<std::pair<uint8_t, std::array<float, 4>>> wrote_rows;
+    std::vector<std::pair<uint16_t, std::array<uint8_t, 12>>> wrote_cache;
+    uint64_t used = 0;
+};
+constexpr size_t kRecBuckets = 1024, kRecWays = 4;
+std::vector<std::array<RecMemo, kRecWays>> g_rec;
+int g_rec_mode = -1;
+uint64_t g_rec_hits = 0, g_rec_misses = 0, g_rec_checked = 0, g_rec_differ = 0, g_rec_clock = 0;
+
+// orig: (none) the joints a record names and VU0's rows it reads before writing them (M24's memo_key's walk, over the record's parts)
+void rec_reads(const Record& r, std::vector<uint8_t>& joint_ids, std::vector<uint8_t>& row_ids) {
+    joint_ids.clear();
+    row_ids.clear();
+    std::array<bool, 256> wrote{}, taken{}, jt{};
+    auto joint = [&](uint8_t j) {
+        if (!jt[j]) {
+            jt[j] = true;
+            joint_ids.push_back(j);
+        }
+    };
+    auto store = [&](uint8_t at) {
+        for (int k = 0; k < 4; ++k) wrote[static_cast<uint8_t>(at + k)] = true;
+    };
+    auto read = [&](uint8_t at) {
+        for (int k = 0; k < 4; ++k) {
+            const uint8_t row = static_cast<uint8_t>(at + k);
+            if (wrote[row] || taken[row]) continue;
+            taken[row] = true;
+            row_ids.push_back(row);
+        }
+    };
+    for (const Part& pt : r.parts) {
+        for (const auto& mt : pt.pk->matrix_transfers) {
+            joint(mt[0]);
+            store(mt[1]);
+        }
+        for (const SkinVertex& sv : pt.pk->vertices) {
+            if (sv.kind == SkinKind::Single) {
+                joint(sv.joint);
+                store(sv.store);
+                read(sv.src[0]);
+            } else {
+                if (sv.kind == SkinKind::TwoWay) {
+                    joint(sv.joint);
+                    store(sv.store);
+                }
+                read(sv.src[0]);
+                read(sv.src[1]);
+                if (sv.kind == SkinKind::ThreeWay) read(sv.src[2]);
+                store(sv.blend_store);
+            }
+        }
+    }
+}
+const uint8_t* joint_bytes(const SkinInput& in, uint8_t j) {
+    static const float zero16[16] = {};
+    return reinterpret_cast<const uint8_t*>(j < in.joint_count ? in.joints[j] : zero16);
+}
+uint64_t rec_bucket(const Record& r) {
+    uint64_t h = 0x9e3779b97f4a7c15ull ^ r.parts.size();
+    for (const Part& pt : r.parts) h = (h ^ pt.w0) * 0xff51afd7ed558ccdull, h ^= h >> 31;
+    return h & (kRecBuckets - 1);
+}
+// orig: (none) the entry whose inputs are the record's now (nullptr: none)
+RecMemo* rec_find(const Record& r, const SkinInput& in, const SkinState& st) {
+    auto& b = g_rec[rec_bucket(r)];
+    for (RecMemo& e : b) {
+        if (e.w0.size() != r.parts.size() || e.used == 0) continue;
+        bool same = true;
+        for (size_t k = 0; k < r.parts.size() && same; ++k) same = e.w0[k] == r.parts[k].w0;
+        if (!same) continue;
+        size_t at = 0;
+        for (const Part& pt : r.parts) {
+            const size_t n = 16 * static_cast<size_t>(pt.qwc);
+            if (at + n > e.vd.size() || std::memcmp(e.vd.data() + at, ram(pt.vd), n) != 0) {
+                same = false;
+                break;
+            }
+            at += n;
+        }
+        if (!same || at != e.vd.size()) continue;
+        if (std::memcmp(e.light.data(), in.light, 128) != 0 || std::memcmp(e.light.data() + 128, in.flat, 4) != 0) continue;
+        for (size_t k = 0; k < e.joint_ids.size() && same; ++k) same = std::memcmp(e.joints.data() + 64 * k, joint_bytes(in, e.joint_ids[k]), 64) == 0;
+        for (size_t k = 0; k < e.row_ids.size() && same; ++k) same = std::memcmp(e.rows.data() + 16 * k, st.vu0[e.row_ids[k]].data(), 16) == 0;
+        if (!same || std::memcmp(e.normals.data(), in.normal_table, 0x800) != 0) continue;
+        e.used = ++g_rec_clock;
+        return &e;
+    }
+    return nullptr;
+}
+// orig: (none) the record's inputs (before its skinning: `st0` VU0's rows as it started) and what its skinning left kept
+void rec_keep(const Record& r, const SkinInput& in, const SkinState& st0, const SkinState& st) {
+    auto& b = g_rec[rec_bucket(r)];
+    RecMemo* e = &b[0];
+    for (RecMemo& c : b)
+        if (c.used < e->used) e = &c;
+    e->w0.clear();
+    e->vd.clear();
+    for (const Part& pt : r.parts) {
+        e->w0.push_back(pt.w0);
+        const size_t n = 16 * static_cast<size_t>(pt.qwc), at = e->vd.size();
+        e->vd.resize(at + n);
+        std::memcpy(e->vd.data() + at, ram(pt.vd), n);
+    }
+    rec_reads(r, e->joint_ids, e->row_ids);
+    e->joints.resize(64 * e->joint_ids.size());
+    for (size_t k = 0; k < e->joint_ids.size(); ++k) std::memcpy(e->joints.data() + 64 * k, joint_bytes(in, e->joint_ids[k]), 64);
+    e->rows.resize(16 * e->row_ids.size());
+    for (size_t k = 0; k < e->row_ids.size(); ++k) std::memcpy(e->rows.data() + 16 * k, st0.vu0[e->row_ids[k]].data(), 16);
+    std::memcpy(e->normals.data(), in.normal_table, 0x800);
+    std::memcpy(e->light.data(), in.light, 128);
+    std::memcpy(e->light.data() + 128, in.flat, 4);
+    e->pos.resize(r.parts.size());
+    e->rgba.resize(r.parts.size());
+    for (size_t k = 0; k < r.parts.size(); ++k) {
+        e->pos[k] = r.parts[k].pos;
+        e->rgba[k] = r.parts[k].rgba;
+    }
+    e->wrote_rows.clear();
+    for (int q = 0; q < 256; ++q)
+        if (st.written[static_cast<size_t>(q)]) e->wrote_rows.emplace_back(static_cast<uint8_t>(q), st.vu0[static_cast<size_t>(q)]);
+    e->wrote_cache.clear();
+    for (int c = 0; c < 512; ++c)
+        if (st.cache_written[static_cast<size_t>(c)]) {
+            std::array<uint8_t, 12> v;
+            std::memcpy(v.data(), st.cache_pos[static_cast<size_t>(c)].data(), 8);
+            std::memcpy(v.data() + 8, st.cache_rgba[static_cast<size_t>(c)].data(), 4);
+            e->wrote_cache.emplace_back(static_cast<uint16_t>(c), v);
+        }
+    e->used = ++g_rec_clock;
+}
+// orig: (none) the record's parts skinned: from the memo when its inputs were seen (rec_find), else by skin_part (and kept)
+void skin_record(Record& r, const SkinInput& in, SkinState& st) {
+    if (g_rec_mode < 0) {
+        const char* e = std::getenv("RAC3_PERF_SKIN_RECMEMO");
+        g_rec_mode = e == nullptr ? 1 : std::atoi(e);
+        if (g_rec_mode != 0) g_rec.resize(kRecBuckets);
+    }
+    if (g_rec_mode == 0) {
+        for (Part& pt : r.parts) skin_part(pt, in, st);
+        return;
+    }
+    if (RecMemo* e = rec_find(r, in, st)) {
+        ++g_rec_hits;
+        std::unique_ptr<SkinState> ref;
+        std::vector<Part> rparts;
+        if (g_rec_mode == 2) {  // (the check: the record skinned again on a copy)
+            ref = std::make_unique<SkinState>(st);
+            rparts = r.parts;
+            for (Part& pt : rparts) skin_part(pt, in, *ref);
+        }
+        for (size_t k = 0; k < r.parts.size(); ++k) {
+            r.parts[k].pos = e->pos[k];
+            r.parts[k].rgba = e->rgba[k];
+        }
+        for (const auto& [row, v] : e->wrote_rows) {
+            st.vu0[row] = v;
+            st.written[row] = true;
+        }
+        for (const auto& [c, v] : e->wrote_cache) {
+            std::memcpy(st.cache_pos[c].data(), v.data(), 8);
+            std::memcpy(st.cache_rgba[c].data(), v.data() + 8, 4);
+            st.cache_written[c] = true;
+        }
+        if (ref) {
+            ++g_rec_checked;
+            bool same = std::memcmp(ref->vu0.data(), st.vu0.data(), sizeof st.vu0) == 0 && ref->written == st.written && ref->cache_pos == st.cache_pos &&
+                        ref->cache_rgba == st.cache_rgba && ref->cache_written == st.cache_written;
+            for (size_t k = 0; k < r.parts.size(); ++k) same = same && rparts[k].pos == r.parts[k].pos && rparts[k].rgba == r.parts[k].rgba;
+            if (!same && g_rec_differ++ < 10) note("skin record memo: a hit differs from the reference");
+        }
+        return;
+    }
+    ++g_rec_misses;
+    auto st0 = std::make_unique<SkinState>(st);
+    for (Part& pt : r.parts) skin_part(pt, in, st);
+    rec_keep(r, in, *st0, st);
 }
 
 // orig: (none) the record skinned by the reference and what the routine leaves written (moby_skin_mrp.h)
@@ -344,17 +567,17 @@ void replace(Record& r, const eer::Q128& ra) {
     }
     // the record's copy (toSPR 0x1c00), the routine's variables
     std::memcpy(s + 0x1c00, ram(r.rec + 0x40), 16 * ((r.count >> 1) + 9));
+    skin_record(r, in, *st);  // (M25: the parts' skinning, through the records' memo)
     for (size_t k = 0; k < r.parts.size(); ++k) {
         Part& pt = r.parts[k];
-        skin_part(pt, in, *st);
-        pack_output(pt.pos, pt.rgba, pt.pk.vertices.size(), pt.out);
+        pack_output(pt.pos, pt.rgba, pt.pk->vertices.size(), pt.out);
         // the part's vertex data in its input buffer, its output in its output buffer and at its chain address
         std::memcpy(s + (0x2000 ^ (0x800 * (k & 1))), ram(pt.vd), 16 * static_cast<size_t>(pt.qwc));
         uint8_t* ob = s + (0x3000 ^ (0x400 * (k & 1)));
         std::memcpy(ob, pt.out.data(), pt.out.size());
         {  // (the last slot's 8-byte position store: its w past the block when the positions end on a quadword)
             const size_t n = pt.pos.size(), cb = (n * 4 + 15) & ~size_t{15}, at = cb + 6 * (n - 1);
-            const bool wide = n - 1 >= pt.pk.vertices.size() || ((6 * (n - 1) + 6) & 7) != 0;
+            const bool wide = n - 1 >= pt.pk->vertices.size() || ((6 * (n - 1) + 6) & 7) != 0;
             if (n > 0 && wide && at + 8 > pt.out.size() && ob + at + 8 <= s + 0x3800) std::memcpy(ob + at + 6, &pt.pos[n - 1][3], 2);
         }
         std::memcpy(ram_w(pt.w1 & 0x1ffffff0u, pt.out.size()), pt.out.data(), pt.out.size());
@@ -410,7 +633,7 @@ void take(Snap& s, const Record& r) {
     s.cache.assign(ram(r.work), ram(r.work) + 0x2000);
     s.chain.clear();
     for (const Part& pt : r.parts) {
-        const size_t n = (pt.pk.n_slots * 4 + 15) / 16 * 16 + (pt.pk.n_slots * 6 + 15) / 16 * 16;
+        const size_t n = (pt.pk->n_slots * 4 + 15) / 16 * 16 + (pt.pk->n_slots * 6 + 15) / 16 * 16;
         s.chain.emplace_back(ram(pt.w1 & 0x1ffffff0u), ram(pt.w1 & 0x1ffffff0u) + n);
     }
     std::copy(eer::g_xr, eer::g_xr + 32, s.xr.begin());
@@ -509,7 +732,7 @@ void compare(const Snap& a, const Snap& b, const Record& r) {
                     w += b2;
                 }
                 const Part& lp = r.parts.back();
-                std::snprintf(b2, sizeof b2, "  spr %04x (the last part: %u slots, %zu unique, output %zu bytes at %04x):", o, lp.pk.n_slots, lp.pk.vertices.size(), lp.out.size(),
+                std::snprintf(b2, sizeof b2, "  spr %04x (the last part: %u slots, %zu unique, output %zu bytes at %04x):", o, lp.pk->n_slots, lp.pk->vertices.size(), lp.out.size(),
                               static_cast<unsigned>(0x3000u ^ (0x400u * ((r.parts.size() - 1) & 1))));
                 note(b2 + std::string(" the routine's") + g + ", the replacement's" + w);
                 break;
@@ -716,6 +939,9 @@ void moby_skin_report() {
     if (g_memo_hits + g_memo_misses != 0)
         std::fprintf(stderr, "[mrp skin] the parts' memo: %llu hits, %llu misses; checked %llu, %llu differ\n", u(g_memo_hits), u(g_memo_misses), u(g_memo_checked),
                      u(g_memo_differ));
+    if (g_rec_hits + g_rec_misses != 0)
+        std::fprintf(stderr, "[mrp skin] the records' memo: %llu hits, %llu misses; checked %llu, %llu differ\n", u(g_rec_hits), u(g_rec_misses), u(g_rec_checked),
+                     u(g_rec_differ));
     if (s.shadow_replaced != 0 || s.shadow_checked != 0)
         std::fprintf(stderr, "[mrp skin] shadow meshes: %llu records replaced (the parts by the reference, the mesh by the routine's tail); checked %llu, %llu differ\n",
                      u(s.shadow_replaced), u(s.shadow_checked), u(s.shadow_differ));

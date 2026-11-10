@@ -1,8 +1,8 @@
 # Performance
 
 After rac1-native-game's [Performance](https://github.com/RAC-Native/rac1-native-game/blob/main/docs/performance.md) page: where a
-frame's time goes in RAC3, what was changed to bring it down (M24, November 2026), how a change is measured and proved, and what is
-left toward 60 frames a second with the view widened and Graphics Enhanced.
+frame's time goes in RAC3, what was changed to bring it down (M24 and M25, November 2026), how a change is measured and proved, and what
+is left toward 60 frames a second with the view widened and Graphics Enhanced.
 
 ## A frame
 
@@ -107,25 +107,114 @@ The switches' checks: `RAC3_MRP_SKIN_SHADOW=2` the reference run to 4000, 6,246 
 `RAC3_PERF_SKIN_SIMD=2` widened to 4000, 924,173 parts, 0 differ; `RAC3_PERF_VIEW_LAZY=2` widened to 4000, every part (6,000+), 0
 streams differ; `RAC3_PERF_SKIN_MEMO=2` 526,159 hits, 0 differ. No RAM difference accepted.
 
+## M25: the second draw frame measured, the VU0 routines on a copy of VU0's registers, the records' skinning memo
+
+### Measured first
+
+The sampler on level 1 widened Enhanced (1920 x 1080 Fill Screen, frames 3000..3700, main's 1109044), inclusive shares of the game
+thread: the draw frame 0x4010d0 82 % (both runs), the moby pass 42 % (its skinning 17 %, the moby shadows 0x437b48 12 % - the drop
+shadows 0x4a0830 and the clipping 0x4a0b88 / 0x43c028 -, the pose 0x439e00 10 %), the next frame's packet kick 15 % (the DMAC's walk of
+the widened packet's parts, the world scene's capture, the sink's queue), the tie pass 7 %, the shrub pass 6 %, the game's update
+0x4b5368 7 %. `cop2_fmac` (the generated code's VU0 operations, out of line, ~150 instructions each with the flags) was most of the
+routines' own time (70 to 90 % of 0x437b48's, 0x439e00's, 0x4a0830's samples). `RAC3_VIEW_PASS_PROF=1` per draw frame (ms, the
+widened run / the game's own): the moby pass 3.9 / 3.9, tie 0.9 / 0.9, shrub 0.6 / 0.6, the sky 0.3 / 0.35, tfrag 0.3 / 0.3, the lists
+0.2 / 0.2; the whole double run 17.5 ms, of which the passes 12.8, the packet's kick and the host's work around the runs the rest.
+
+**The second draw frame, rac1's way, does not port as it is.** rac1 runs its draw frame once (the game's own) and re-runs only the moby
+pass, the effects, the draw lists and the sky as journaled shadows; its world (tfrag, tie, shrub) is made by the host from the level's
+tables with the widened frustum (`mrp_world_static`, `tfrag_decide`, the direct world), and its moby shadow pass is cheap because rac1's
+MRP skins the mobys on the GPU from the poses (the shadow's skinning skipped, `RAC1_MRP_SKIP_FLIGHT` / the pose memo's records). RAC3's
+renderer draws the world from the widened world passes' chain and the mobys from the CPU-skinned vertices in the chain
+(mrp_scene.h: "rac1's GPU skinning from the poses is not used yet"). Run that way here, the shadows (the moby pass 3.9 ms, the world
+passes 1.8 ms, the sky) cost what the widened run costs now: nothing is saved until (1) the world is decided by the host as rac1's
+(RAC3's tie format is its own: the tie pass 0x4af6d0's cull 0x4afa28 and instance records to port, pixel for pixel the widened passes'
+decisions for the pictures to stay the same), and (2) the moby skinning leaves the game's thread (the renderer skinning from the poses,
+bit for bit the CPU reference's output, or the reference on a worker). Both are milestones of their own; M25 took the exact,
+contained items first.
+
+### What changed (each behind a switch, `=0`: as before; each exact)
+
+- **The VU0 routines on a copy of VU0's registers** (`RAC3_PERF_VU0L`; `tools/vu0local/gen_vu0l.py`, `src/perf/vu0l_ops.h`,
+  `src/perf/vu0l.cpp`). At build time a tool copies, out of level 1's generated unit (never kept in the repository: the copy is made in
+  the build directory from `assets/generated/`), the functions reachable from the pose 0x439e00, the moby shadows 0x437b48, the drop
+  shadows 0x4a0830, the tie 0x4af6d0, shrub 0x4a2198 and tfrag 0x4adbc0 passes, the sky 0x405768, the particles 0x45e810 and the decals
+  0x402830 (83 functions), statement for statement, their VU0 macro operations rewritten onto a copy of VU0's registers (the 32 VF
+  registers, ACC, Q, I, the MAC / status / clip flags) inline: an FMAC operation is cop2_fmac's steps (the operands clamped, the
+  operation, the result through the MAC flag rules, the lanes written) with its flags kept as what makes them (the last operation's raw
+  result and lanes, the sticky bits' lanes ORed) and made words only where read (CFC2, the copy written back); QMFC2 / QMTC2, CFC2 of the
+  flags / Q / I, MOVE, MR32, ITOF, FTOI, ABS, CLIP, MAX / MINI, DIV / SQRT / RSQRT, WAITQ are done on the copy as VU0's routine
+  (`vu_cop2.h`) does them; any other operation, a VU0 micro program, VIF0, a call out of the copies (the dispatcher, the kernel) and a
+  hardware register's access write the copy back first and read it again after. Installed at the hook points inside the frame hooks'
+  (the pose: moby_pass.cpp's moby_joints), on level 1 only (another level's code is its own). The check `=2` runs, at every call
+  (`RAC3_PERF_VU0L_EVERY=n`: one in n), the unit's function and the copy from the same state and compares what each leaves: EE RAM
+  (32 MB), the scratchpad, VU0 (its registers, flags, data memory, whether it runs), the exchange registers, sp, the result, the
+  DMAC's scratchpad and VIF1 registers.
+- **The records' skinning memo** (`RAC3_PERF_SKIN_RECMEMO`, `src/mrp/moby_skin_mrp.cpp`). The widened view's game's own run skins the
+  mobys the picture's run skinned, from the same poses (M24 found the parts' inputs the same; its per-part memo gathered its key a
+  vertex at a time and cost more than it saved). A record's whole work is kept (each part's positions and colours, VU0's rows it wrote,
+  the vertex cache entries it wrote) with its inputs, and taken again when they are the same, compared in place: the parts' vertex
+  data, the joints they name, VU0's rows read before the record writes them, the normal table, the light rows and the flat colour.
+  `=2` skins every hit again on a copy and compares the positions, colours, VU0's rows and marks, the vertex cache and its marks.
+  Also on every level (the skinning's hook is level-mapped) and at 4:3 (a moby not animating hits the frame before's).
+- **The parts' vertex data decoded once** (always): kept by its address and size with its bytes, decoded again only when they change.
+- **The DMA sink's queue not zero-filled** (always, `gs_display.cpp`): the queue's bytes appended without std::vector's zero-fill
+  before the copy over them.
+
+### Results
+
+`Game code (EE update)`, ms a frame (mean of the 600-frame window as M24's; level 1 frames 3001..3600 of the reference run, the levels
+3601..4200 after the warp), main's 1109044 against M25's final build, interleaved rounds on the shared machine (load 2 to 4; widened =
+Graphics Enhanced, 1920 x 1080 Fill Screen):
+
+| | Defaults: main | M25 | Widened Enhanced: main | M25 |
+|---|---|---|---|---|
+| Level 1 | 6.9 / 7.6 | 6.7 / 7.4 | 25.3 / 23.8 / 24.6 / 23.6 | **22.9 / 23.3 / 22.7 / 23.9** |
+| Level 2 | 3.6 / 3.5 | 3.6 / 3.7 | 8.3 / 9.0 | 8.8 / 9.1 |
+| Level 3 | 3.4 / 3.1 | 3.4 / 3.2 | 9.7 / 8.9 | 8.4 / 9.6 |
+| Level 31 | 1.9 / 2.1 | 1.8 / 1.9 | 6.8 / 7.0 | 6.8 / 7.1 |
+
+Level 1 widened: about 1 to 1.5 ms (5 %) less; the other levels within the noise (the copies are level 1's; the memo saves little
+there). The sampler's view of level 1 widened after M25: `cop2_fmac` gone from the copied routines (their own statements are now
+most of their time: the generated code's GPRs as 128-bit pairs, the accessors), the skinning's reference 9.2 to 4.6 % of the samples
+(55 % of the records' skinning taken from the memo widened, 27 % at 4:3), the packet's kick now the largest single item (~19 %).
+(Level 2's widened time here is about half M24's table's: the same window, main's binary; M24's runs were on a more loaded machine.)
+
+The whole frame with Vulkan (headless, level 1 widened Enhanced 1920 x 1080, the window above): 45.7 frames a second, a frame 21.9 ms:
+the GPU busy 20.7 ms (93 % of the frame, the Radeon 890M), the main thread's drawing 12.3 ms of CPU, the DMA sink 7.3 ms, the game
+code 21.7 ms. **The GPU's work is a limit too**: under 16.7 ms of game code the frame would still be about 21 ms at this resolution
+and Enhanced on this GPU (OpenGL: 32.9 ms of GPU).
+
+### Proofs (M25)
+
+The same as M24's (`scratch/m25/proof.sh`, `run.sh`): `RAC3_RAMHASH=1` every frame and the screenshots' hashes, main's 1109044 binary
+against M25's, headless, one run at a time: the reference run (4000), the tour (20,000), levels 2, 3, 8, 20, 31 (5,400), each at the
+defaults and widened Enhanced: EE RAM the same at every frame in all 14 runs (the reference run 4,000 frames, the tour 20,000,
+each level 5,400), every screenshot the same (30 of them). No RAM difference accepted. The final build (comments changed since the
+proved one) against the proved one: the reference run widened to 4000, every frame's RAM and its three pictures the same.
+
+The check modes (the reference run to 3500 widened Enhanced unless said): `RAC3_PERF_VU0L=2` one call in five: the pose 12,650 calls,
+the passes and the moby / drop shadows 249..384 each, 0 differ; one in three at the defaults: 9,862 and 174..320, 0 differ; level 2's
+run (level 1 to the warp, every call): 35,015 and 1,122..1,510, 0 differ. `RAC3_PERF_SKIN_RECMEMO=2`: 34,984 hits widened, 7,873 at the
+defaults, 28,687 on level 2's run (its own records after the warp among them), 0 differ.
+
 ## What is left toward 60 frames a second
 
-The game thread after M24 (the sampler, level 1 widened Enhanced, inclusive shares): the moby skinning's replacement 12 % (the
-reference itself, both runs), the moby shadows 0x437b48 12 % (with the clipping 0x4a0b88 / 0x43c028), the pose 0x439e00 10 %, the
-drop shadows 0x4a0830 8 %, the tie pass 6 % (its cull 0x4afa28 4 %), the shrub pass 5 % (0x4a2200), the ties' lighting 0x4b3368 4 %,
-the game's update 0x4b5368 5 %, the packet parts' walks 15 % (the stream to the sink and the world scene's capture: work the 4:3
-frame has too, for the game's own packet). Most of the routines' own time is the VU0 macro ops (`cop2_fmac`, out of line, the flags
-made at every op: 18 % of the samples).
+The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
+12 %, the pose 7.5 %, the draw loop 3 %), the packet's kick ~19 % (the DMAC's walk of the widened parts, the world scene's capture, the
+sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368 7 %, the IOP's sound at the vsync ~2 %.
 
-- **The second draw frame**: a view wider than 4:3 still runs the whole draw frame twice. rac1 re-runs only the moby pass, the
-  effects, the draw lists and the sky (its world drawn from the host's decisions, `RAC1_PERF_DIRECT_WORLD`); RAC3's world renderer
-  still decodes the widened world passes' chain. That port (the direct world, then a shadow run of the moby pass only) is the largest
-  item left.
-- **rac1's hand ports**: the culls (`RAC1_WORLD_CULL_FAST`), the drop shadows and the moby shadows, the pose's loops in SIMD
-  (`moby_joints`): rac1 measured 30-45 %, 9-14 % and a quarter off those stages. Each is a port of 300 to 1,700 generated lines with
-  an oracle batch.
-- **VU0 ops without flags** (`vu0_nf`): one regeneration and every level unit rebuilt. The flags are about a third of a `cop2_fmac`'s
-  work, so at most about 6 % of the game thread; not done in M24.
-- The skinning memo (above) and a finer journal were measured or weighed and left.
+- **The second draw frame** (the largest): the host deciding the world as rac1 (`mrp_world_static`, `tfrag_decide`, the direct world:
+  RAC3's tie and shrub records, the pictures the same as the widened passes'), then the moby pass as the only shadow - which pays only
+  once its skinning leaves the game's thread: the renderer skinning from the poses (rac1's GPU skin_packet, or the CPU reference on the
+  moby scene's worker, bit for bit the chain's vertices) for the picture's run, the records' memo for the game's own.
+- **The packet's kick off the game's thread**: its DMAC walk must stay (the interrupts, the parts' handler 0x4c2908), but the copies of
+  the stream (into the sink's queue, the world capture's ranges) could be made by the sink's thread from the packet's pages.
+- **rac1's hand ports**: the copies above took the VU0 operations' share; what is left in those routines is the generated code's own
+  form (the GPRs, the accessors), which a hand port organised by what the routine does (rac1's culls, drop shadows, `moby_joints`)
+  removes.
+- **The copies on every level** (the level map's addresses for each level's unit): not needed for levels 2, 3, 31 (under 10 ms).
+- **VU0 ops without flags** (`vu0_nf`, one regeneration): for the code not copied; at most a few %.
+- **The GPU** (above): 20.7 ms busy at 1920 x 1080 Enhanced on the 890M with Vulkan: its stages to profile (rac1's "GPU" rounds).
 
 ## Switches
 
@@ -138,5 +227,7 @@ made at every op: 18 % of the samples).
 | `RAC3_MRP_SKIN_SHADOW=0` | the shadow-mesh records skinned by the routine (`=2`: both, compared) |
 | `RAC3_PERF_SKIN_SIMD=0` | the reference's scalar skin_packet (`=2`: both, compared) |
 | `RAC3_PERF_SKIN_MEMO=1` | (off by default) the parts' skinning memo (`=2`: every hit checked) |
+| `RAC3_PERF_VU0L=0` | (M25) level 1's VU0 routines as generated (`=2`: the unit's function and the copy compared at each call; `RAC3_PERF_VU0L_EVERY=n` one in n) |
+| `RAC3_PERF_SKIN_RECMEMO=0` | (M25) every record skinned by the reference (`=2`: every hit skinned again and compared) |
 | `RAC3_GL_ZFX_SCISSOR=1` | (testing) OpenGL's Z buffer views copied under the scissor test, as before M24 (rendering.md "M24") |
 | `RAC3_SAMPLE_STACKS=<thread>` | (testing) the sampler's call stacks of that thread |

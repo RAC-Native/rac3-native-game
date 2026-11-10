@@ -330,11 +330,32 @@ void sink_run(int channel, const uint8_t* bytes, size_t n) {
 // copy is the game's memory as the transfer reads it), run on the sink's thread in the order sent, while the game's thread goes
 // on. The game's thread reads nothing the sink writes - the VU1, the GS replica, the MRP's batches - but where it waits for it
 // (sink_drain): the frame taken (gs_display_take / gs_display_frame), a GS -> EE transfer (gs::chain_join), CSR (FINISH).
+// (M25) the queue's bytes: grown without being zero-filled first (resize then memcpy: every byte appended is written, the
+// padding to 16 never read; std::vector's resize zero-filled them all, a second pass over a frame's chains)
+template <class T>
+struct NoInitAlloc : std::allocator<T> {
+    template <class U>
+    struct rebind {
+        using other = NoInitAlloc<U>;
+    };
+    NoInitAlloc() = default;
+    template <class U>
+    NoInitAlloc(const NoInitAlloc<U>&) noexcept {}
+    template <class U>
+    void construct(U* p) noexcept {
+        ::new (static_cast<void*>(p)) U;
+    }
+    template <class U, class... A>
+    void construct(U* p, A&&... a) {
+        ::new (static_cast<void*>(p)) U(std::forward<A>(a)...);
+    }
+};
+using SinkBytes = std::vector<uint8_t, NoInitAlloc<uint8_t>>;
 struct AsyncSink {
     std::thread th;
     std::mutex m;
     std::condition_variable cv;
-    std::vector<uint8_t> fill;  // the streams sent, not yet taken: (channel, bytes) 16-byte headers, the data padded to 16
+    SinkBytes fill;  // the streams sent, not yet taken: (channel, bytes) 16-byte headers, the data padded to 16
     bool busy = false;          // the thread runs a batch
     bool quit = false;
     std::exception_ptr error;
@@ -352,7 +373,7 @@ void sink_loop() {
     prof::thread_name("DMA sink thread");
     ps2fpu::enter_ee_rounding();  // (the VU1's ports round as the game's thread)
     AsyncSink& a = *g_async;
-    std::vector<uint8_t> work;
+    SinkBytes work;
     for (;;) {
         {
             std::unique_lock<std::mutex> lk(a.m);
