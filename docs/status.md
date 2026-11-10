@@ -217,7 +217,7 @@ the boot ELF's loader, which unpacks the game.
     as their walk reads them, the shadow-mesh records' parts by the CPU reference and their mesh by the routine's own tail ported by
     hand, the reference's rows in SSE). OpenGL's Z buffer views copied whole (level 8's haze, now Vulkan's picture). RAM every frame
     and the pictures the same as main's (reference run, tour, levels 2, 3, 8, 20, 31, defaults and widened Enhanced; level 8's haze
-    frames the fix's). Game code on level 1: 12-14 to 7-8 ms at the defaults, 43 to 24 ms widened Enhanced (level 2: 15-35 to 15-16 ms widened).
+    frames the fix's). Game code on level 1: 12-14 to 7-8 ms at the defaults, 43 to 24 ms widened Enhanced (level 2: 29-35 to 15-16 ms widened).
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the
