@@ -452,6 +452,49 @@ std::unique_ptr<Picture> picture_make(const std::vector<EeByteRun>& wide, const 
     return pic;
 }
 
+// orig: (none) (M24) the runs of bytes where a and b differ in [b0, b1) (offsets in the page), appended to `out`: eight bytes at a
+// time, the first and last differing byte of a word found from the bits of their xor (the same runs as a byte by byte scan)
+void diff_runs(const uint8_t* a, const uint8_t* b, uint32_t b0, uint32_t b1, std::vector<std::pair<uint16_t, uint16_t>>& out) {
+    constexpr uint64_t k7f = 0x7f7f7f7f7f7f7f7full;
+    auto eq_mask = [](uint64_t d) { return ~(((d & k7f) + k7f) | d | k7f); };  // (0x80 in each byte where d is 0)
+    uint32_t o = b0;
+    while (o < b1) {
+        if (o + 8 <= b1) {
+            uint64_t x, y;
+            std::memcpy(&x, a + o, 8);
+            std::memcpy(&y, b + o, 8);
+            const uint64_t d = x ^ y;
+            if (d == 0) {
+                o += 8;
+                continue;
+            }
+            o += static_cast<uint32_t>(__builtin_ctzll(d)) / 8;  // (the first byte that differs)
+        } else if (a[o] == b[o]) {
+            ++o;
+            continue;
+        }
+        uint32_t e = o + 1;  // (the run's end: the first equal byte after it)
+        while (e < b1) {
+            if (e + 8 <= b1) {
+                uint64_t x, y;
+                std::memcpy(&x, a + e, 8);
+                std::memcpy(&y, b + e, 8);
+                const uint64_t m = eq_mask(x ^ y);
+                if (m == 0) {
+                    e += 8;
+                    continue;
+                }
+                e += static_cast<uint32_t>(__builtin_ctzll(m)) / 8;
+                break;
+            }
+            if (a[e] == b[e]) break;
+            ++e;
+        }
+        out.emplace_back(static_cast<uint16_t>(o), static_cast<uint16_t>(e - o));
+        o = e;
+    }
+}
+
 // orig: (none) (M24) the picture from the two runs' pages (picture_make's result, without the byte runs): `w_pages` / `w_saved` the
 // widened run's journal (its pages, their bytes before it), `w_after` those pages as it left them, `w_spr` the scratchpad as it left
 // it; `o_pages` / `o_saved` the game's run's journal (memory is now the game's run's). A page's widened image is the widened run's
@@ -460,12 +503,13 @@ std::unique_ptr<Picture> picture_make(const std::vector<EeByteRun>& wide, const 
 // the game closes its packet in when either run changed a byte of it (picture_make makes a page for a byte changed only)
 std::unique_ptr<Picture> picture_make_pages(const std::vector<uint32_t>& w_pages, const std::vector<uint8_t>& w_saved, const std::vector<uint8_t>& w_after,
                                             const std::vector<uint8_t>& w_spr, const std::vector<uint32_t>& o_pages, const std::vector<uint8_t>& o_saved,
-                                            uint32_t own_end) {
+                                            uint32_t own_end, uint32_t base, uint32_t wide_end) {
     auto pic = std::make_unique<Picture>();
     const uint8_t* ram = ee_get_ram_base();
     const uint8_t* spr = ee_get_scratchpad_base();
     constexpr uint32_t kRamPages = 0x02000000u / kPage;  // (the bytes above 32 MB: not the picture's, as picture_make's)
     const uint32_t end_page = own_end / kPage;
+    const uint32_t lo = base & 0x01fffff0u, hi = wide_end & 0x01fffff0u;  // (part_send's packet span)
     static std::vector<int32_t> w_at, o_at;  // (per page: its index in the widened / the game's journal, -1 none)
     if (w_at.empty()) w_at.assign(kRamPages, -1), o_at.assign(kRamPages, -1);
     for (size_t i = 0; i < w_pages.size(); ++i)
@@ -478,27 +522,19 @@ std::unique_ptr<Picture> picture_make_pages(const std::vector<uint32_t>& w_pages
         w_at[pn] = o_at[pn] = -1;
         const uint8_t* own = ram + static_cast<size_t>(pn) * kPage;
         const uint8_t* wide = wi >= 0 ? w_after.data() + static_cast<size_t>(wi) * kPage : o_saved.data() + static_cast<size_t>(oi) * kPage;
+        // the runs where the bytes differ, but inside the widened packet's span [lo, hi), which part_send copies whole and whose runs
+        // it skips: there only whether they differ
         std::vector<std::pair<uint16_t, uint16_t>> diffs;
-        for (uint32_t o = 0; o < kPage;) {
-            if (o + 8 <= kPage) {
-                uint64_t x, y;
-                std::memcpy(&x, own + o, 8);
-                std::memcpy(&y, wide + o, 8);
-                if (x == y) {
-                    o += 8;
-                    continue;
-                }
-            }
-            if (own[o] == wide[o]) {
-                ++o;
-                continue;
-            }
-            uint32_t e = o + 1;
-            while (e < kPage && own[e] != wide[e]) ++e;
-            diffs.emplace_back(static_cast<uint16_t>(o), static_cast<uint16_t>(e - o));
-            o = e;
+        const uint32_t a0 = pn * kPage, f0 = std::max(a0, lo), f1 = std::min(a0 + kPage, hi);
+        bool inside = false;
+        if (f0 < f1) {
+            diff_runs(own, wide, 0, f0 - a0, diffs);
+            inside = std::memcmp(own + (f0 - a0), wide + (f0 - a0), f1 - f0) != 0;
+            diff_runs(own, wide, f1 - a0, kPage, diffs);
+        } else {
+            diff_runs(own, wide, 0, kPage, diffs);
         }
-        bool keep = !diffs.empty();
+        bool keep = !diffs.empty() || inside;
         if (!keep && pn == end_page)  // (a byte of it changed by either run)
             keep = (oi >= 0 && std::memcmp(own, o_saved.data() + static_cast<size_t>(oi) * kPage, kPage) != 0) ||
                    (wi >= 0 && std::memcmp(w_after.data() + static_cast<size_t>(wi) * kPage, w_saved.data() + static_cast<size_t>(wi) * kPage, kPage) != 0);
@@ -593,16 +629,20 @@ void part_send(Picture& pic, size_t k, uint32_t chcr) {
         if (tail.empty()) ++g_tails_not;
         else if (tail.size() > 16) ++g_tails, g_tail_bytes += tail.size() - 16;
     }
-    std::vector<uint8_t> saved;  // the pages changed, as they were
-    std::vector<uint32_t> saved_pn;
-    saved.reserve((pic.pages.size() + 2) * kPage);
+    // (M24) the picture's pages put in memory as the part's walk reads them (g_dma_read_hook), not all of them for every part:
+    // RAC3_PERF_VIEW_LAZY=0 all first, as before; =2 both ways, the streams handed on compared
+    static const int lazy = std::getenv("RAC3_PERF_VIEW_LAZY") == nullptr ? 0 : std::atoi(std::getenv("RAC3_PERF_VIEW_LAZY"));
+    static std::vector<uint8_t> saved;  // the pages changed, as they were
+    static std::vector<uint32_t> saved_pn;
+    saved.clear();
+    saved_pn.clear();
     auto save = [&](uint32_t pn) {
         for (const uint32_t s : saved_pn)
             if (s == pn) return;
         saved_pn.push_back(pn);
         append_bytes(saved, ram + pn * kPage, ram + (pn + 1) * kPage);
     };
-    for (const auto& [pn, p] : pic.pages) {
+    auto apply = [&](uint32_t pn, const PageImg* p) {
         saved_pn.push_back(pn);
         append_bytes(saved, ram + pn * kPage, ram + (pn + 1) * kPage);
         uint8_t* m = ram + pn * kPage;
@@ -625,6 +665,17 @@ void part_send(Picture& pic, size_t k, uint32_t chcr) {
             if (std::max(b0, p1) < b1) merge_where_own(m + std::max(b0, p1), p->own + std::max(b0, p1), p->wide + std::max(b0, p1), b1 - std::max(b0, p1));
         }
         g_bytes += p->diffs.size();
+    };
+    // (the pages the closing tag or the tail is written into: put in first, the tail written over them as before)
+    const uint32_t t0 = hi / kPage, t1 = (hi + static_cast<uint32_t>(std::max<size_t>(tail.size(), 16)) - 1) / kPage;
+    static std::vector<uint8_t> done;  // (per page: looked at for this part)
+    static std::vector<uint32_t> touched;  // (the pages marked in `done`)
+    if (done.empty()) done.assign(0x02000000u / kPage, 0);
+    for (const auto& [pn, p] : pic.pages) {
+        if (lazy == 1 && (pn < t0 || pn > t1)) continue;
+        apply(pn, p.get());
+        done[pn] = 1;
+        touched.push_back(pn);
     }
     if (!tail.empty() && hi + tail.size() <= 0x02000000u) {  // the game's tail and its closing tag
         for (uint32_t pn = hi / kPage; pn <= (hi + static_cast<uint32_t>(tail.size()) - 1) / kPage; ++pn) save(pn);
@@ -640,9 +691,95 @@ void part_send(Picture& pic, size_t k, uint32_t chcr) {
         spr_saved.assign(spr, spr + kSpr);
         merge_where_own(spr, pic.spr_own.data(), pic.spr_wide.data(), kSpr);
     }
-    hw_dma_walk_copy(1, pic.wide_parts[k], chcr & ~0x30u);
+    static Picture* s_pic = nullptr;  // (the hook's: the picture, and the part's apply)
+    static decltype(&apply) s_apply = nullptr;
+    if (lazy == 1) {
+        s_pic = &pic;
+        s_apply = &apply;
+        g_dma_read_hook = [](uint32_t a, uint32_t n) {
+            for (uint32_t pn = a / kPage, e = (a + n - 1) / kPage; pn <= e && pn < 0x02000000u / kPage; ++pn) {
+                if (done[pn] != 0) continue;
+                done[pn] = 1;
+                touched.push_back(pn);
+                const auto it = s_pic->pages.find(pn);
+                if (it != s_pic->pages.end()) (*s_apply)(pn, it->second.get());
+            }
+        };
+    }
+    std::vector<uint8_t> lazy_stream;  // (=2: the eager walk's stream, then the lazy one's compared with it)
+    if (lazy == 2) {
+        static std::vector<uint8_t>* s_into = nullptr;
+        s_into = &lazy_stream;
+        const DmaSink real = hw_dma_sink();
+        const auto obs = g_vif1_stream_observer;
+        g_vif1_stream_observer = nullptr;
+        hw_set_dma_sink([](int ch, const uint8_t* b, size_t n) {
+            s_into->push_back(static_cast<uint8_t>(ch));
+            s_into->insert(s_into->end(), b, b + n);
+        });
+        hw_dma_walk_copy(1, pic.wide_parts[k], chcr & ~0x30u);
+        hw_set_dma_sink(real);
+        g_vif1_stream_observer = obs;
+        // memory as the part found it, then the lazy walk from it
+        for (size_t i = saved_pn.size(); i-- > 0;) std::memcpy(ram + saved_pn[i] * kPage, saved.data() + i * kPage, kPage);
+        saved.clear();
+        saved_pn.clear();
+        for (const uint32_t pn : touched) done[pn] = 0;
+        touched.clear();
+        static std::vector<uint8_t> got;
+        got.clear();
+        for (const auto& [pn, p] : pic.pages) {
+            if (pn < t0 || pn > t1) continue;
+            apply(pn, p.get());
+            done[pn] = 1;
+            touched.push_back(pn);
+        }
+        if (!tail.empty() && hi + tail.size() <= 0x02000000u) {
+            for (uint32_t pn = hi / kPage; pn <= (hi + static_cast<uint32_t>(tail.size()) - 1) / kPage; ++pn) save(pn);
+            std::memcpy(ram + hi, tail.data(), tail.size());
+        } else if (hi + 16 <= 0x02000000u) {
+            save(hi / kPage);
+            if (hi % kPage + 16 > kPage) save(hi / kPage + 1);
+            const uint32_t tag[4] = {0x70000000u, 0, 0, 0};
+            std::memcpy(ram + hi, tag, 16);
+        }
+        s_pic = &pic;
+        s_apply = &apply;
+        g_dma_read_hook = [](uint32_t a, uint32_t n) {
+            for (uint32_t pn = a / kPage, e = (a + n - 1) / kPage; pn <= e && pn < 0x02000000u / kPage; ++pn) {
+                if (done[pn] != 0) continue;
+                done[pn] = 1;
+                touched.push_back(pn);
+                const auto it = s_pic->pages.find(pn);
+                if (it != s_pic->pages.end()) (*s_apply)(pn, it->second.get());
+            }
+        };
+        static std::vector<uint8_t>* s_got = nullptr;
+        s_got = &got;
+        static DmaSink s_real = nullptr;
+        s_real = real;
+        hw_set_dma_sink([](int ch, const uint8_t* b, size_t n) {
+            s_got->push_back(static_cast<uint8_t>(ch));
+            s_got->insert(s_got->end(), b, b + n);
+            s_real(ch, b, n);
+        });
+        hw_dma_walk_copy(1, pic.wide_parts[k], chcr & ~0x30u);
+        hw_set_dma_sink(real);
+        g_dma_read_hook = nullptr;
+        static uint64_t parts = 0, differ = 0;
+        ++parts;
+        if (got != lazy_stream && differ++ < 10)
+            std::fprintf(stderr, "[view] lazy pages: part %zu of frame %llu: the stream differs (%zu / %zu bytes)\n", k, static_cast<unsigned long long>(g_host_frame), got.size(),
+                         lazy_stream.size());
+        if (parts % 2000 == 0) std::fprintf(stderr, "[view] lazy pages: %llu parts checked, %llu differ\n", static_cast<unsigned long long>(parts), static_cast<unsigned long long>(differ));
+    } else {
+        hw_dma_walk_copy(1, pic.wide_parts[k], chcr & ~0x30u);
+    }
+    g_dma_read_hook = nullptr;
+    for (const uint32_t pn : touched) done[pn] = 0;
+    touched.clear();
     if (!spr_saved.empty()) std::memcpy(spr, spr_saved.data(), kSpr);
-    for (size_t i = 0; i < saved_pn.size(); ++i) std::memcpy(ram + saved_pn[i] * kPage, saved.data() + i * kPage, kPage);
+    for (size_t i = saved_pn.size(); i-- > 0;) std::memcpy(ram + saved_pn[i] * kPage, saved.data() + i * kPage, kPage);
     ++g_segs;
 }
 
@@ -1643,7 +1780,7 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     g_spr_dma_observer = spr_obs;
     g_moby_draw_observer = moby_obs;
     // the picture the packet is sent as (on_kick)
-    std::unique_ptr<Picture> pic = pages_ok ? picture_make_pages(w_pages, w_saved, w_after, w_spr, o_pages, o_saved, own_end)
+    std::unique_ptr<Picture> pic = pages_ok ? picture_make_pages(w_pages, w_saved, w_after, w_spr, o_pages, o_saved, own_end, base, wide_end)
                                                                  : picture_make(wide, own, own_end);
     pic->base = base;
     pic->own_end = own_end;

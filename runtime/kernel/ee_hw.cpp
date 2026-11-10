@@ -21,6 +21,7 @@ SprDmaObserver g_spr_dma_observer = nullptr;
 DmaKickObserver g_dma_kick_observer = nullptr;
 void (*g_gs_priv_sync)() = nullptr;
 Vif1StreamObserver g_vif1_stream_observer = nullptr;
+DmaReadHook g_dma_read_hook = nullptr;
 uint64_t g_dma_sink_transfers = 0;
 uint64_t g_dma_sink_hash = 0xcbf29ce484222325ull;
 bool g_dma_sink_hash_on = false;
@@ -66,12 +67,14 @@ void dma_chain(int ch, uint32_t base) {
     const bool tte = (chcr & 0x40u) != 0, tie = (chcr & 0x80u) != 0;
     std::vector<uint8_t> stream;  // the transfer's data, in order, for the sink
     // an address of the DMAC: bit 31 set, the scratchpad (its 16 KB), else main memory
-    auto word_at = [](uint32_t a) -> uint32_t {
+    const DmaReadHook read_hook = g_dma_read_hook;
+    auto word_at = [read_hook](uint32_t a) -> uint32_t {
         if ((a & 0x80000000u) != 0) {
             uint32_t w;
             std::memcpy(&w, ee_get_scratchpad_base() + (a & 0x3ffcu), 4);
             return w;
         }
+        if (read_hook != nullptr) read_hook(a & 0x01fffffcu, 4);
         return ee_read<uint32_t>(a & 0x01fffffcu);
     };
     auto tag_at = [&](uint32_t a) { return static_cast<uint64_t>(word_at(a)) | static_cast<uint64_t>(word_at(a + 4)) << 32; };
@@ -83,6 +86,10 @@ void dma_chain(int ch, uint32_t base) {
         // a read saves nothing - but not while a read watch or the access map notes the reads, ee_read_watch.h)
         const uint32_t ram = addr & 0x01fffffcu;
         static const bool fast_journal = std::getenv("RAC3_PERF_DMA_COPY") == nullptr || std::atoi(std::getenv("RAC3_PERF_DMA_COPY")) != 0;
+        if (read_hook != nullptr && (addr & 0x80000000u) == 0 && bytes != 0) {  // (the range, wrapped at 32 MB as word_at reads it)
+            if (static_cast<uint64_t>(ram) + bytes <= 0x02000000u) read_hook(ram, bytes);
+            else read_hook(ram, 0x02000000u - ram), read_hook(0, bytes - (0x02000000u - ram));
+        }
         if ((addr & 0x80000000u) == 0 && ram != 0 && (addr & 3u) == 0 && static_cast<uint64_t>(ram) + bytes <= 0x02000000u &&
             (!ee_journal_active() || (fast_journal && !ee_read_watch_any()))) {
             std::memcpy(stream.data() + at, ee_get_ram_base() + ram, bytes);

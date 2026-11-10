@@ -23,6 +23,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace rac3::mrpm {
@@ -125,6 +126,179 @@ bool plan(uint32_t rec, uint32_t work, Record& r) {
     return true;
 }
 
+// ---- (M24) the parts' skinning memo ----
+
+// orig: (none) A part's skinning by the reference (skin_packet) depends only on: its vertex data (the packet), the joints it
+// names (the scratchpad's rows), VU0's matrix rows it reads before writing them, the normal table's entries it names, the
+// record's light rows (and its flat colour); and of the vertex cache, only through its duplicates, which copy entries. Those
+// bytes are the memo's key, taken in the order the reference reads them; its value what the reference leaves: the unique
+// vertices' positions and colours, VU0's rows it wrote (their last values), the vertex cache entries its unique vertices wrote.
+// A hit puts these back and makes the duplicates and the tail as skin_packet does. The widened view's second draw frame skins
+// the same mobys from the same poses; a moby not animating skins the same every frame. RAC3_PERF_SKIN_MEMO=0: off; =2 every
+// hit skinned again and compared (positions, colours, VU0's rows and their marks, the whole vertex cache and its marks)
+struct MemoEntry {
+    uint64_t hash = 0;
+    std::vector<uint8_t> key;
+    std::vector<std::array<int16_t, 4>> pos;  // the unique vertices'
+    std::vector<std::array<uint8_t, 4>> rgba;
+    std::vector<std::pair<uint8_t, std::array<float, 4>>> rows;  // VU0's rows written (the last value)
+    std::vector<std::pair<uint16_t, std::array<uint8_t, 12>>> cache;  // the cache entries written (position, colour; the last)
+};
+constexpr size_t kMemoSlots = 4096;  // (direct-mapped by the key's hash: a slot's vectors reused, nothing freed while it runs)
+std::vector<MemoEntry> g_memo;
+int g_memo_mode = -1;
+uint64_t g_memo_hits = 0, g_memo_misses = 0, g_memo_checked = 0, g_memo_differ = 0;
+
+uint64_t memo_hash(const std::vector<uint8_t>& k) {
+    uint64_t h = 0x9e3779b97f4a7c15ull ^ k.size();
+    size_t i = 0;
+    for (; i + 8 <= k.size(); i += 8) {
+        uint64_t w;
+        std::memcpy(&w, k.data() + i, 8);
+        h = (h ^ w) * 0xff51afd7ed558ccdull;
+        h ^= h >> 32;
+    }
+    for (; i < k.size(); ++i) h = (h ^ k[i]) * 0x100000001b3ull;
+    return h;
+}
+
+// orig: (none) the key: the part's inputs in the order the reference reads them; `wrote` the VU0 rows the part writes
+void memo_key(const Part& pt, const SkinInput& in, const SkinState& st, std::vector<uint8_t>& key, std::array<bool, 256>& wrote) {
+    key.clear();
+    auto put = [&](const void* p, size_t n) {
+        const size_t at = key.size();
+        key.resize(at + n);
+        std::memcpy(key.data() + at, p, n);
+    };
+    put(ram(pt.vd), 16 * static_cast<size_t>(pt.qwc));
+    wrote.fill(false);
+    std::array<bool, 256> taken{};
+    static const float zero16[16] = {};
+    auto joint = [&](uint32_t j) { put(j < in.joint_count ? in.joints[j] : zero16, 64); };
+    auto store = [&](uint8_t at) {
+        for (int r = 0; r < 4; ++r) wrote[static_cast<uint8_t>(at + r)] = true;
+    };
+    auto read = [&](uint8_t at) {
+        for (int r = 0; r < 4; ++r) {
+            const uint8_t row = static_cast<uint8_t>(at + r);
+            if (wrote[row] || taken[row]) continue;
+            taken[row] = true;
+            put(&row, 1);
+            put(st.vu0[row].data(), 16);
+        }
+    };
+    for (const auto& mt : pt.pk.matrix_transfers) {
+        joint(mt[0]);
+        store(mt[1]);
+    }
+    for (const SkinVertex& sv : pt.pk.vertices) {
+        if (sv.kind == SkinKind::Single) {
+            joint(sv.joint);
+            store(sv.store);
+            read(sv.src[0]);
+        } else {
+            if (sv.kind == SkinKind::TwoWay) {
+                joint(sv.joint);
+                store(sv.store);
+            }
+            read(sv.src[0]);
+            read(sv.src[1]);
+            if (sv.kind == SkinKind::ThreeWay) read(sv.src[2]);
+            store(sv.blend_store);
+        }
+        static const float zero2[2] = {};
+        put(in.normal_table != nullptr ? in.normal_table[sv.normal[0]] : zero2, 8);
+        put(in.normal_table != nullptr ? in.normal_table[sv.normal[1]] : zero2, 8);
+    }
+    put(in.light, sizeof in.light);
+    put(in.flat, 4);
+}
+
+// orig: (none) skin_packet's work for the part, through the memo
+void skin_part(Part& pt, const SkinInput& in, SkinState& st) {
+    if (g_memo_mode < 0) {
+        const char* e = std::getenv("RAC3_PERF_SKIN_MEMO");
+        g_memo_mode = e == nullptr ? 0 : std::atoi(e);  // (off by default until measured a gain)
+    }
+    if (g_memo_mode == 0) {
+        skin_packet(pt.pk, in, st, pt.pos, pt.rgba);
+        return;
+    }
+    static std::vector<uint8_t> key;
+    std::array<bool, 256> wrote;
+    memo_key(pt, in, st, key, wrote);
+    const uint64_t h = memo_hash(key);
+    const size_t n = pt.pk.vertices.size();
+    if (g_memo.empty()) g_memo.resize(kMemoSlots);
+    MemoEntry& slot = g_memo[(h ^ (h >> 29)) & (kMemoSlots - 1)];
+    if (slot.hash == h && slot.key == key) {
+        ++g_memo_hits;
+        const MemoEntry& e = slot;
+        std::unique_ptr<SkinState> ref;
+        std::vector<std::array<int16_t, 4>> rpos;
+        std::vector<std::array<uint8_t, 4>> rrgba;
+        if (g_memo_mode == 2) {  // (the check: the reference on a copy of the state)
+            ref = std::make_unique<SkinState>(st);
+            skin_packet(pt.pk, in, *ref, rpos, rrgba);
+        }
+        pt.pos.assign(pt.pk.n_slots, {0, 0, 0, 0});
+        pt.rgba.assign(pt.pk.n_slots, {0, 0, 0, 0});
+        for (size_t v = 0; v < n && v < pt.pos.size(); ++v) {
+            pt.pos[v] = e.pos[v];
+            pt.rgba[v] = e.rgba[v];
+        }
+        for (const auto& [row, val] : e.rows) {
+            st.vu0[row] = val;
+            st.written[row] = true;
+        }
+        for (const auto& [ci, c] : e.cache) {
+            std::memcpy(st.cache_pos[ci].data(), c.data(), 8);
+            std::memcpy(st.cache_rgba[ci].data(), c.data() + 8, 4);
+            st.cache_written[ci] = true;
+        }
+        for (size_t d = 0; d < pt.pk.duplicates.size(); ++d) {  // (skin_packet's end)
+            const size_t sl = n + d;
+            if (sl >= pt.pos.size()) break;
+            pt.pos[sl] = st.cache_pos[pt.pk.duplicates[d] & 0x1ff];
+            pt.rgba[sl] = st.cache_rgba[pt.pk.duplicates[d] & 0x1ff];
+        }
+        for (uint32_t sl = pt.pk.n_slots - pt.pk.tail; sl < pt.pk.n_slots; ++sl) std::memcpy(pt.rgba[sl].data(), in.flat, 4);
+        if (ref) {
+            ++g_memo_checked;
+            const bool same = rpos == pt.pos && rrgba == pt.rgba && std::memcmp(ref->vu0.data(), st.vu0.data(), sizeof st.vu0) == 0 && ref->written == st.written && ref->cache_pos == st.cache_pos &&
+                              ref->cache_rgba == st.cache_rgba && ref->cache_written == st.cache_written;
+            if (!same && g_memo_differ++ < 10) {
+                char t[160];
+                std::snprintf(t, sizeof t, "skin memo: a hit differs from the reference (pos %d rgba %d vu0 %d written %d cache %d %d %d)", rpos == pt.pos, rrgba == pt.rgba,
+                              std::memcmp(ref->vu0.data(), st.vu0.data(), sizeof st.vu0) == 0, ref->written == st.written, ref->cache_pos == st.cache_pos, ref->cache_rgba == st.cache_rgba,
+                              ref->cache_written == st.cache_written);
+                note(t);
+            }
+        }
+        return;
+    }
+    ++g_memo_misses;
+    skin_packet(pt.pk, in, st, pt.pos, pt.rgba);
+    MemoEntry& e = slot;
+    e.hash = h;
+    e.key.assign(key.begin(), key.end());
+    e.pos.assign(pt.pos.begin(), pt.pos.begin() + static_cast<std::ptrdiff_t>(std::min(n, pt.pos.size())));
+    e.rgba.assign(pt.rgba.begin(), pt.rgba.begin() + static_cast<std::ptrdiff_t>(std::min(n, pt.rgba.size())));
+    e.rows.clear();
+    for (int r = 0; r < 256; ++r)
+        if (wrote[static_cast<size_t>(r)]) e.rows.emplace_back(static_cast<uint8_t>(r), st.vu0[static_cast<size_t>(r)]);
+    e.cache.clear();
+    std::array<bool, 512> ci_done{};
+    for (const SkinVertex& sv : pt.pk.vertices) {
+        if (ci_done[sv.cache_index]) continue;
+        ci_done[sv.cache_index] = true;
+        std::array<uint8_t, 12> c;
+        std::memcpy(c.data(), st.cache_pos[sv.cache_index].data(), 8);
+        std::memcpy(c.data() + 8, st.cache_rgba[sv.cache_index].data(), 4);
+        e.cache.emplace_back(sv.cache_index, c);
+    }
+}
+
 // orig: (none) the record skinned by the reference and what the routine leaves written (moby_skin_mrp.h)
 void replace(Record& r, const eer::Q128& ra) {
     uint8_t* s = spr();
@@ -148,7 +322,7 @@ void replace(Record& r, const eer::Q128& ra) {
     std::memcpy(s + 0x1c00, ram(r.rec + 0x40), 16 * ((r.count >> 1) + 9));
     for (size_t k = 0; k < r.parts.size(); ++k) {
         Part& pt = r.parts[k];
-        skin_packet(pt.pk, in, *st, pt.pos, pt.rgba);
+        skin_part(pt, in, *st);
         pack_output(pt.pos, pt.rgba, pt.pk.vertices.size(), pt.out);
         // the part's vertex data in its input buffer, its output in its output buffer and at its chain address
         std::memcpy(s + (0x2000 ^ (0x800 * (k & 1))), ram(pt.vd), 16 * static_cast<size_t>(pt.qwc));
@@ -514,6 +688,9 @@ void moby_skin_report() {
     auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
     std::fprintf(stderr, "[mrp skin] %llu calls: %llu replaced; the routine ran for %llu with a shadow mesh, %llu not decoded, %llu with VU0 running, %llu in another overlay\n",
                  u(s.calls), u(s.replaced), u(s.shadow), u(s.undecoded), u(s.vu0_running), u(s.other_overlay));
+    if (g_memo_hits + g_memo_misses != 0)
+        std::fprintf(stderr, "[mrp skin] the parts' memo: %llu hits, %llu misses; checked %llu, %llu differ\n", u(g_memo_hits), u(g_memo_misses), u(g_memo_checked),
+                     u(g_memo_differ));
     if (s.shadow_replaced != 0 || s.shadow_checked != 0)
         std::fprintf(stderr, "[mrp skin] shadow meshes: %llu records replaced (the parts by the reference, the mesh by the routine's tail); checked %llu, %llu differ\n",
                      u(s.shadow_replaced), u(s.shadow_checked), u(s.shadow_differ));
