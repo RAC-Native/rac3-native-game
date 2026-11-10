@@ -117,4 +117,4 @@ The GPU's time is a quarter of OpenGL's (the world's many small batches, about 1
 cost the GL driver far more). The drawing's CPU time is about the same: the world renderer's per-batch work (6 ms a frame on the
 reference run either way) and the replica's primitives; with OpenGL part of it runs on the driver's own threads. The frame is bound by
 the game's update on the game thread (18 to 30 ms at defaults; 70 ms with the widened view's two draw frames at 16:9 / Fill Screen):
-the next milestone's work (status.md).
+the next milestone's work (rac1's docs/performance.md, "The game's update").
