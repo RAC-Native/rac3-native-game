@@ -709,8 +709,21 @@ x / y 256 and a see-through Ratchet in OpenGL); Vulkan's copy is whole. One line
 that blit; checked: the two then agree, mean 0.018 of 255): not made in M23 (the OpenGL picture and its proofs unchanged), left for a
 decision. `rt_read_copy`'s blit in `zfx_draw` mode 1 is worth the same check.
 
+## M24: the game's update, OpenGL's Z buffer views (2026-11-10)
+
+[performance.md](performance.md) has the update's work: the widened view's double run keeps its form (two draw frames), its host work
+around them is cheaper (the journals ended as pages, `ee_journal_end_pages`; the picture from them, `picture_make_pages`; the packet
+parts' pages put in memory as the DMAC's walk reads them, `g_dma_read_hook` in `ee_hw_observe.h`; the merges eight bytes at a time).
+
+OpenGL's Z buffer views (M23's open item): `zfx_draw` now turns the scissor test off before its copies (the depth, and in mode 1 the
+colour), which `glBlitFramebuffer` clips, so they are whole as Vulkan's `copy_image`. Level 8 at 4250 / 4400: OpenGL's picture now
+Vulkan's within rounding (mean 0.018 of 255, max 16; before mean 9.9, max 205); every other picture of the proofs and RAM unchanged.
+`RAC3_GL_ZFX_SCISSOR=1` (testing): as before.
+
 ## Switches
 
+- M24's: performance.md "Switches" (`RAC3_PERF_VIEW_PAGES`, `_VIEW_MERGE`, `_VIEW_LAZY`, `_DMA_COPY`, `_SKIN_SIMD`, `_SKIN_MEMO`,
+  `RAC3_MRP_SKIN_SHADOW`, `RAC3_GL_ZFX_SCISSOR`).
 - `RAC3_PERF_OPAQUE=0|1|2`, `RAC3_PERF_PKT_MEMO=0|1|2` (M9: rac1's held opaque runs and the instances' memo; 2 their checks),
   `RAC3_PERF_COPIES=0`, `RAC3_PERF_XGKICK=0` (M8's) - each on by default, `=0` as before.
 - `RAC3_RENDERER=vulkan|opengl|auto` (M23: the graphics API for one run, [vulkan.md](vulkan.md); comma-separated with the words below),

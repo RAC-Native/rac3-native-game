@@ -34,6 +34,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | Language | the game's text row (3 languages), Subtitles | the Text row's five languages, console.txt; **M19**: Voice apart from Text (and the movies' track) | - | - | Movie Subtitles (RAC3's movies have the game's own subtitles) |
 | Sound | the 989snd mirror, stereo | **M20**: the Sound page: Mix (High Precision), Speakers (5.1 / 7.1) | - | - | - |
 | Front end | the main menu's Options with our pages | the main menu's Advanced page; **M20**: its Sound page; our pages in the five languages | - | New Game: Original / Modern + graphics preset, the update check | - |
+| Performance (rac1's performance.md) | the pipelined frame, the sink's thread, rac1's M8 / M9 items; **M23**: Vulkan | **M24**: the game's update ([performance.md](performance.md)): the host's work around it, the shadow-mesh skinning, the reference in SSE | - | rac1's direct world and moby-only shadow run, the culls / shadows / pose by hand, VU0 ops without flags (a regeneration) | - |
 | Distribution | setup.sh | - | - | launcher, mods, saves' .pc files, progress.json | - |
 
 ## Display and Graphics (rac1: Options > Display, Options > Graphics)
@@ -126,6 +127,8 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 6. **Controls**: the mouse (stick mode first), Next / Previous Weapon, the host's vibration (M21); **Direct** mouse (M22, one regeneration:
    no other hook point was ready to share it: Corrected Texts' hook point exists but waits for its decision, Aim Sensitivity for an aim
    mode, Subtitles and the cutscene check need none).
-7. Gameplay rows (per save, New Game's modes): Modern aiming; cut content after a census. Then mods, the launcher, the update check.
+7. **M24**: the game's update toward 60 FPS (performance.md, "What is left"): next the direct world and a moby-only second run for
+   the widened view, then rac1's hand ports (culls, shadows, pose), and `vu0_nf` with the next regeneration.
+8. Gameplay rows (per save, New Game's modes): Modern aiming; cut content after a census. Then mods, the launcher, the update check.
 
 Proofs of each port: [settings.md](settings.md) "Advanced (M17)", "Language (M17)" and the Graphics table.

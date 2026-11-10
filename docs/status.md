@@ -210,6 +210,14 @@ the boot ELF's loader, which unpacks the game.
     `RAC3_RENDERER=vulkan|opengl|auto`. OpenGL unchanged: RAM every frame and the pictures the same as main's (reference run, tour, levels
     2, 3, 8, 20, 31). Vulkan, headless, against OpenGL: vulkan.md "Results" (the same pictures within a level or two of 255 but level 8's
     haze, where OpenGL's depth copy is the wrong one: rendering.md "M23"). No regeneration; the level units not rebuilt.
+  - **M24: the game's update made faster (2026-11-10)**, [performance.md](performance.md): measured first with the sampler (now with
+    call stacks, `RAC3_SAMPLE_STACKS`): the DMA sink's byte hash (the port check's only), byte-loop appends, the widened view's journals
+    and picture byte by byte, and the moby skinning's shadow-mesh records (Ratchet's) running the hand-written routine with its VU0
+    program: those replaced (the journals as pages, the picture's runs and merges eight bytes at a time, the packet parts' pages put in
+    as their walk reads them, the shadow-mesh records' parts by the CPU reference and their mesh by the routine's own tail ported by
+    hand, the reference's rows in SSE). OpenGL's Z buffer views copied whole (level 8's haze, now Vulkan's picture). RAM every frame
+    and the pictures the same as main's (reference run, tour, levels 2, 3, 8, 20, 31, defaults and widened Enhanced; level 8's haze
+    frames the fix's). Game code on level 1: 12-14 to 7-8 ms at the defaults, 43 to 24 ms widened Enhanced (level 2: 29-35 to 15-16 ms widened).
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the

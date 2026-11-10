@@ -117,6 +117,8 @@ void fast_path_update(bool journal_on) {
 
 bool g_watch_stopped = false;
 void ee_read_watch_phase(int phase) { g_watch_phase = g_watch_stopped ? -1 : phase; }
+bool ee_read_watch_any() { return !g_access.empty() || !g_watch.empty(); }
+
 void ee_read_watch_stop() {
     g_watch_stopped = true;
     g_watch_phase = -1;
@@ -181,6 +183,13 @@ void shutdown_memory() {
     fast_path_update(false);
 }
 
+// (M24) bytes appended to a vector by resize and memcpy: vector<uint8_t>::insert of a pointer range compiles to a byte loop here
+// (GCC 15, -O2), a tenth of the game thread's time on level 1 in the stream captures and the journal
+[[maybe_unused]] inline void append_bytes(std::vector<uint8_t>& v, const uint8_t* b, const uint8_t* e) {
+    const size_t at = v.size(), n = static_cast<size_t>(e - b);
+    v.resize(at + n);
+    if (n != 0) std::memcpy(v.data() + at, b, n);
+}
 bool g_ee_null_is_ram = false;
 bool g_ee_oob_is_zero = false;
 
@@ -213,7 +222,7 @@ void journal_touch(u32 phys, u32 size) {
         // before): the widened view's picture run journals every draw frame
         static const bool append = std::getenv("RAC3_PERF_COPIES") == nullptr || std::atoi(std::getenv("RAC3_PERF_COPIES")) != 0;
         if (append) {
-            g_journal_data.insert(g_journal_data.end(), src, src + JPAGE);
+            append_bytes(g_journal_data, src, src + JPAGE);
         } else {
             const size_t at = g_journal_data.size();
             g_journal_data.resize(at + JPAGE);
@@ -316,6 +325,20 @@ size_t ee_journal_commit(std::vector<EeByteRun>& out) {
     byte_runs(g_journal_spr.data(), g_scratchpad_buffer.data(), g_scratchpad_buffer.size(), 0x70000000u, out);
     g_journal_pages.clear();
     return out.size() - n0;
+}
+
+bool ee_journal_end_pages(std::vector<u32>& pages, std::vector<u8>& saved, std::vector<u8>& spr_saved) {
+    if (!g_journal_on || g_skip_lo != g_skip_hi || g_skip_fn != nullptr) return false;
+    g_journal_on = false;
+    ee_detail::g_jseen = nullptr;
+    fast_path_update(false);
+    for (const u32 p : g_journal_pages) g_journal_seen[p & 0x7fffffffu] = 0;
+    pages.swap(g_journal_pages);
+    saved.swap(g_journal_data);
+    spr_saved.swap(g_journal_spr);
+    g_journal_pages.clear();
+    g_journal_data.clear();
+    return true;
 }
 
 bool ee_journal_active() { return g_journal_on; }

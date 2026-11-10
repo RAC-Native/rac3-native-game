@@ -210,6 +210,7 @@ set(RAC3_HOST_SOURCES
     src/mrp/mrp_world_check.cpp
     src/mrp/moby_mrp.cpp
     src/mrp/moby_skin_ref.cpp
+    src/mrp/moby_skin_simd.cpp
     src/mrp/moby_assets.cpp
     src/mrp/mrp_batch.cpp
     src/mrp/shrub_mrp.cpp
