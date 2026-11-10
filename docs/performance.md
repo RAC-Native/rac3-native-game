@@ -188,7 +188,9 @@ and Enhanced on this GPU (OpenGL: 32.9 ms of GPU).
 
 The same as M24's (`scratch/m25/proof.sh`, `run.sh`): `RAC3_RAMHASH=1` every frame and the screenshots' hashes, main's 1109044 binary
 against M25's, headless, one run at a time: the reference run (4000), the tour (20,000), levels 2, 3, 8, 20, 31 (5,400), each at the
-defaults and widened Enhanced. PROOF_RESULTS
+defaults and widened Enhanced: EE RAM the same at every frame in all 14 runs (the reference run 4,000 frames, the tour 20,000,
+each level 5,400), every screenshot the same (30 of them). No RAM difference accepted. The final build (comments changed since the
+proved one) against the proved one: the reference run widened to 4000, every frame's RAM and its three pictures the same.
 
 The check modes (the reference run to 3500 widened Enhanced unless said): `RAC3_PERF_VU0L=2` one call in five: the pose 12,650 calls,
 the passes and the moby / drop shadows 249..384 each, 0 differ; one in three at the defaults: 9,862 and 174..320, 0 differ; level 2's
