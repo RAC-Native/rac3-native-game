@@ -917,15 +917,16 @@ struct VkPipeKey {
     int dfmt = 0;
     bool stencil = false;
     int prog = 0;  // (0 the replica's, 1 the Z buffer views')
-    bool operator<(const VkPipeKey& o) const {
-        return std::tie(topo, zt, zw, cmp, blend, sf, df, op, mask, dfmt, stencil, prog) <
-               std::tie(o.topo, o.zt, o.zw, o.cmp, o.blend, o.sf, o.df, o.op, o.mask, o.dfmt, o.stencil, o.prog);
+    uint64_t packed() const {  // (a hash map's key)
+        auto f = [](int v) { return static_cast<uint64_t>(static_cast<uint32_t>(v)); };
+        return f(topo) | f(zt) << 4 | f(zw) << 5 | f(cmp) << 6 | f(blend) << 9 | f(sf) << 10 | f(df) << 15 | f(op) << 20 | static_cast<uint64_t>(mask) << 24 |
+               (f(dfmt) & 0xffff) << 32 | f(stencil) << 48 | f(prog) << 49;
     }
 };
 VkShaderModule g_vvs = VK_NULL_HANDLE, g_vfs = VK_NULL_HANDLE, g_zvs = VK_NULL_HANDLE, g_zfs = VK_NULL_HANDLE;
 VkDescriptorSetLayout g_vset = VK_NULL_HANDLE, g_zset = VK_NULL_HANDLE;
 VkPipelineLayout g_vlayout = VK_NULL_HANDLE, g_zlayout = VK_NULL_HANDLE;
-std::map<VkPipeKey, VkPipeline> g_vpipes;
+std::unordered_map<uint64_t, VkPipeline> g_vpipes;
 vk::GpuImage g_vscreen;  // the screen's copy (the primitives that read the frame: DATE, the frame as a texture)
 vk::GpuImage g_vzdepth;  // the Z buffer views' copy of a target's depth
 uint64_t g_vk_skipped_batches = 0;
@@ -1004,7 +1005,7 @@ void vk_target_formats(VkPipeKey& k) {
     k.stencil = false;
 }
 VkPipeline vk_pipe(const VkPipeKey& k) {
-    const auto it = g_vpipes.find(k);
+    const auto it = g_vpipes.find(k.packed());
     if (it != g_vpipes.end()) return it->second;
     vk::GraphicsPipelineDesc d{};
     d.layout = k.prog == 0 ? g_vlayout : g_zlayout;
@@ -1040,7 +1041,7 @@ VkPipeline vk_pipe(const VkPipeKey& k) {
         d.vertex_attribs = {{0, 0, VK_FORMAT_R32G32_SFLOAT, 0}};
     }
     const VkPipeline p = vk::create_graphics_pipeline(d);
-    g_vpipes[k] = p;
+    g_vpipes[k.packed()] = p;
     return p;
 }
 VkDescriptorImageInfo vk_image_info(VkImageView view, VkSampler smp) {

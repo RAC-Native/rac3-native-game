@@ -677,9 +677,12 @@ bool init_gl() {
 // the draw commands drawn by vkCmdDraw(Indexed)Indirect with the commands the GL multi-draws (their baseInstance: gl_InstanceIndex)
 struct VkPipeKey {
     int prog = 0, mask = 0, zt = 0, zw = 0, cmp = 0, blend = 0, sf = 0, df = 0, op = 0, cfmt = 0, dfmt = 0, sten = 0, bias = 0, clamp = 0;
-    bool operator<(const VkPipeKey& o) const {
-        return std::tie(prog, mask, zt, zw, cmp, blend, sf, df, op, cfmt, dfmt, sten, bias, clamp) <
-               std::tie(o.prog, o.mask, o.zt, o.zw, o.cmp, o.blend, o.sf, o.df, o.op, o.cfmt, o.dfmt, o.sten, o.bias, o.clamp);
+    // (the fields packed into one word: a hash map's key, looked up for every run of every batch - a std::map of tuples cost 7 % of
+    // the drawing thread)
+    uint64_t packed() const {
+        auto f = [](int v) { return static_cast<uint64_t>(static_cast<uint32_t>(v)); };
+        return f(prog) | f(mask) << 8 | f(zt) << 12 | f(zw) << 13 | f(cmp) << 14 | f(blend) << 17 | f(sf) << 18 | f(df) << 23 | f(op) << 28 |
+               (f(cfmt) & 0xffff) << 32 | (f(dfmt) & 0x3fff) << 48 | f(sten) << 62 | f(bias) << 63 | (f(clamp) != 0 ? 0x80ull : 0);
     }
 };
 struct VkWorld {
@@ -687,7 +690,7 @@ struct VkWorld {
     VkShaderModule vs[2][kProgs] = {}, fs[4] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early
     VkDescriptorSetLayout set0 = VK_NULL_HANDLE, set1 = VK_NULL_HANDLE, set2 = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
-    std::map<VkPipeKey, VkPipeline> pipes;
+    std::unordered_map<uint64_t, VkPipeline> pipes;
     vk::GpuBuffer dummy;  // (a storage buffer standing for one not made: the tfrag compute's vertices without the program)
     // the frame's words (prepare's; put in the ring again when a mark of the same scene is drawn in a later Vulkan frame)
     uint64_t frame = ~0ull;
@@ -787,8 +790,16 @@ VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d) {
     k.sten = t.stencil_view != VK_NULL_HANDLE ? 1 : 0;
     k.bias = d.depth_bias_enable ? 1 : 0;
     k.clamp = d.depth_clamp ? 1 : 0;
-    const auto it = g_vkw.pipes.find(k);
-    if (it != g_vkw.pipes.end()) return it->second;
+    const uint64_t pk = k.packed();
+    static uint64_t s_last = ~0ull;  // (the last one asked: most runs of a batch use one)
+    static VkPipeline s_last_p = VK_NULL_HANDLE;
+    if (pk == s_last && s_last_p != VK_NULL_HANDLE) return s_last_p;
+    const auto it = g_vkw.pipes.find(pk);
+    if (it != g_vkw.pipes.end()) {
+        s_last = pk;
+        s_last_p = it->second;
+        return it->second;
+    }
     vk::GraphicsPipelineDesc x = d;
     x.layout = g_vkw.layout;
     const bool lit = pi >= 2 * kProgs, early = (pi / kProgs) % 2 == 1;
@@ -799,7 +810,7 @@ VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d) {
     x.vertex_bindings.clear();
     x.vertex_attribs.clear();
     const VkPipeline p = vk::create_graphics_pipeline(x);
-    g_vkw.pipes[k] = p;
+    g_vkw.pipes[pk] = p;
     return p;
 }
 

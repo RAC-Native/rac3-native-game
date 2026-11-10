@@ -27,7 +27,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 
 | | Have (before M17) | Ported in M17 | Missing, cheap (G) | Missing, medium / large | Not applicable to RAC3 |
 |---|---|---|---|---|---|
-| Display / Graphics | 18 of rac1's rows (all of Display but Renderer and Monitor; the lighting, AO, sun rays, particles) | Monitor, AO Intensity; **M18**: the Graphics switch + presets, Lighting Original, the other AO modes | - | Renderer (Vulkan), Surface Detail / water / grass | Overscan (removed in rac1) |
+| Display / Graphics | 18 of rac1's rows (all of Display but Renderer and Monitor; the lighting, AO, sun rays, particles) | Monitor, AO Intensity; **M18**: the Graphics switch + presets, Lighting Original, the other AO modes; **M23**: Renderer (Vulkan) | - | Surface Detail / water / grass | Overscan (removed in rac1) |
 | Controls | the bindings page, Invert Look | **M21**: the mouse (Stick: look, sensitivity), the wheel, Next / Previous Weapon, the host's vibration (the DualSense's actuators as rumble); **M22**: the mouse's Direct mode (a hook point at cam0_turn: a regeneration) | - | Aim Sensitivity (needs an aim mode), the DualSense's triggers / light bar (rac1's own pulses) | - |
 | Advanced (global) | - | Pause on Focus Loss, Intro Movies (ours); **M19**: Fades, Voice | - | Corrected Texts (PAL data disc), cut content | 1.02 Fixes / Gameplay (RAC1's later build) |
 | Advanced (gameplay) | the game's own Quick Select pause, strafe, vibration switch, cutscene skip, buy-all-ammo vendor | - | - | Modern aiming | Movement RAC 3 (it is RAC3's), Buy All Ammo (RAC3's vendor has it) |
@@ -40,7 +40,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 
 | rac1 row (file key) | rac3 | RAC3 needs differently | Kind | Estimate |
 |---|---|---|---|---|
-| Renderer (`renderer`): Vulkan, OpenGL | no: OpenGL 4.6 only (`RAC3_RENDERER` picks the MRP: batch or rac1's) | the Vulkan back end of rac1's renderer (rac1's vulkan.md) over RAC3's MRP passes; RAC3's GS replica path | G | large (weeks) |
+| Renderer (`renderer`): Vulkan, OpenGL | **M23** ([vulkan.md](vulkan.md)) | the Vulkan back end of rac1's renderer over RAC3's world renderer, lighting and particles, and RAC3's GS replica path (rac1 drew its 2D apart); `RAC3_RENDERER` also picks the MRP (batch or rac1's) | G | done |
 | Display Mode (`display`) | yes (M7) | - | G | - |
 | Monitor (`monitor`, by name) | **M17** | GLFW's monitors by name, fullscreen on it / a window centred on it (rac1's `host_fullscreen_monitor`), its refresh for the pacing; not checkable headless | G | done |
 | Window Size, V-Sync, Frame Rate Cap, Render Resolution, Aspect Ratio, Fit to Screen, HUD, Field of View, Level of Detail, Texture Detail | yes (M7, M8) | RAC3's widened view is a double run of the draw frame (settings.md) | G | - |

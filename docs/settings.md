@@ -17,10 +17,11 @@ section, which writes the preferences as the page does).
 
 | Row (file key) | Values | Default | State |
 |---|---|---|---|
+| Renderer (`renderer`, `renderer_set`) | Vulkan, OpenGL (`renderer auto` until chosen) | auto: Vulkan in a window, OpenGL headless | done (M23, rac1's row, first on the page): read once at the start, a change takes effect at the next start; OpenGL when Vulkan cannot start or its last run failed, the reason in the log's `[renderer]` line and the row showing `Vulkan (OpenGL)`; `RAC3_RENDERER=vulkan\|opengl\|auto` for one run ([vulkan.md](vulkan.md)). **Not verified** in a window (every run headless) |
 | Display (`display`) | Window, Fullscreen (the primary monitor at its mode) | Window | done |
 | Monitor (`monitor <name>`) | Primary, then the connected monitors by name (GLFW's; two of one name told apart by their place) | Primary | done (M17, rac1's row): fullscreen on it at its mode, a window centred on it (on Wayland the compositor places windows); its refresh for the pacing; kept by name, a monitor not connected at the start falls back to the primary. **Not verified** in a window (every run headless: no monitors listed, the row shows Primary) |
 | Window Size (`window w h`) | 640x480 to 3840x2160, rac1's 16 sizes | 960x720 | done |
-| V-Sync (`vsync`) | Off, On | On | done (the swap interval; the game still paced to 60 Hz, `Pacer`) |
+| V-Sync (`vsync`) | Off, On | On | done (the swap interval; with Vulkan (M23) the present mode, a picture held for several refreshes paced by the clock; the game still paced to 60 Hz, `Pacer`) |
 | Frame Rate Cap (`fps_cap`) | 30, 60, 120, 144, 240, Unlimited | 60 | done: 30 shows every second game frame (two game frames a picture); above 60 nothing changes (the game makes 60 pictures a second) |
 | Render Resolution (`render_scale`) | Original (the GS's: 512 x 448), x0.50 to x2.00 of the window's | Original | done: the 3D's targets (below) |
 | Aspect Ratio (`aspect`) | 4:3 Original, 16:9, Fill Screen (the window's shape, 4:3 to 32:9) | 4:3 Original | done: the game's state the same as at 4:3 but the sun flare's occlusion (below) |
