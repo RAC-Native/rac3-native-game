@@ -93,6 +93,7 @@
 #include <game/ovl/gui_pages.h>
 #include <game/ovl/options_page.h>
 #include <render/view_widen.h>
+#include <perf/vu0l.h>
 #include <render/hud_wide.h>
 #include <runtime/kernel/ee_read_watch.h>
 #include <mrp/moby_draw_mrp.h>
@@ -742,6 +743,7 @@ int main(int /*argc*/, char** /*argv*/) {
     mrpf::tfrag_mrp_install();  // (the MRP's terrain: RAC3_MRP_TFRAG, after the ties')
     mrp::prof_install();        // (testing, RAC3_MRP_PROF=1: the VU1 starts timed; the outermost hook)
     render_ports_install();         // (level 1's draw frame and moby pass ported by hand, at their hook points; RAC3_HAND_PORTS=0: the originals)
+    vu0l::install();  // (M25: level 1's hottest VU0 routines with their macro ops inline, inside the frame hooks': src/perf/vu0l.h)
     {  // (M7) the Options page without the game's own 16:9 and Progressive Scan rows: with the enhancements (not headless; testing:
        // RAC3_OPTIONS_TRIM=1 / 0), src/game/ovl/options_page.h
         const char* t = std::getenv("RAC3_OPTIONS_TRIM");
@@ -1148,6 +1150,7 @@ int main(int /*argc*/, char** /*argv*/) {
     rac3::mrp::prof_report();
     rac3::mrp::frame_hooks_report();
     rac3::mrpw::view_widen_report();
+    rac3::vu0l::report();
     rac3::ee_read_watch_report();
     rac3::mrpw::mrp_world_report();
     rac3::host::port_check_report();
