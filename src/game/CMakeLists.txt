@@ -18,6 +18,7 @@ add_library(rac3_game STATIC
     render/render_frame.cpp
     ovl/moby_pass.cpp
     ovl/moby_draw.cpp
+    ovl/moby_skin_shadow.cpp
     ovl/options_page.cpp
     ovl/gui_pages.cpp
     front/fe_pages.cpp  # (M10: the main menu's Options with our pages)

@@ -5,6 +5,9 @@
 
 #include <mrp/moby_mrp.h>
 #include <game/dispatch.h>
+#include <game/ovl/moby_skin_shadow.h>
+#include <host/ee_run_state.h>
+#include <runtime/kernel/ee_hw.h>
 
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/vu/vu0.h>
@@ -16,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -29,6 +33,9 @@ constexpr uint32_t kSkin = 0x3f6ff0;  // level 1's
 
 int g_mode = 0;
 bool g_on = false;  // the replacement
+// (M24) the records with a shadow mesh: their parts by the reference too, then the routine's tail (moby_skin_shadow.h);
+// RAC3_MRP_SKIN_SHADOW=0 the routine for them as before, =2 both at every such record and compared (the replacement's kept)
+int g_shadow = 1;
 
 uint8_t* ram(uint32_t a) { return ee_get_ram_base() + (a & 0x1ffffffu); }
 // (a write's bytes: through the journal when one is on - the widened view's two draw frames, src/render/view_widen.h)
@@ -55,11 +62,13 @@ struct Part {
 };
 struct Record {
     uint32_t rec = 0, work = 0, count = 0, next = 0;
+    uint32_t shadow = 0;  // (M24) +0x14: the shadow mesh (0 none)
     std::vector<Part> parts;
 };
 
 struct Stats {
     uint64_t calls = 0, replaced = 0, shadow = 0, undecoded = 0, vu0_running = 0, other_overlay = 0;
+    uint64_t shadow_replaced = 0, shadow_checked = 0, shadow_differ = 0;  // (M24)
     double ns_replaced = 0, ns_orig = 0;
     uint64_t n_orig_timed = 0;
     // the check
@@ -88,7 +97,8 @@ bool plan(uint32_t rec, uint32_t work, Record& r) {
     r.rec = rec;
     r.work = work;
     r.count = rd<uint16_t>(p, 0);
-    if (rd<uint32_t>(p, 0x14) != 0) {
+    r.shadow = rd<uint32_t>(p, 0x14);
+    if (r.shadow != 0 && g_shadow == 0) {
         ++g_st.shadow;
         return false;
     }
@@ -158,7 +168,7 @@ void replace(Record& r, const eer::Q128& ra) {
     wr<uint32_t>(s, 0x1fcc, 0x70003000u ^ (0x400u * (n & 1)));
     wr<uint32_t>(s, 0x1fd0, static_cast<uint32_t>(r.parts.back().out.size() / 16));
     wr<uint32_t>(s, 0x1fd4, r.next);
-    wr<uint32_t>(s, 0x1fd8, 0);
+    wr<uint32_t>(s, 0x1fd8, r.shadow);  // (the routine's start: the record's +0x14)
     wr<uint64_t>(s, 0x1ff0, ra.lo);
     wr<uint64_t>(s, 0x1ff8, ra.hi);
     // VU0's 0xfb..0xff as the EE stores them first (0x3f70c0..0x3f7128: row 6 with x y z at most 0 and w times 0, rows 0 1 2,
@@ -338,6 +348,92 @@ void poison_left() {
     v.q = 1.5f + static_cast<float>(rnd() & 0xff);
 }
 
+// ---- (M24) the records with a shadow mesh ----
+
+// orig: (none) the record's parts replaced, then its shadow mesh by the routine's own tail (moby_skin_shadow.h) on the VU0
+// registers the routine's tail reads before writing as the routine leaves them: vf25..vf27 VU0's 0xfc..0xfe (the light rows the
+// routine's start stores there and its program loads back), vf28..vf31 the record's rows 3, 4, 5, 7 (its start's lqc2, which no
+// later instruction writes); returns the next record
+uint32_t replace_shadow(Record& r, const eer::Q128& ra) {
+    replace(r, ra);
+    VUState& v = vu0::global().st;
+    for (int k = 0; k < 3; ++k) std::memcpy(&v.vf[static_cast<size_t>(25 + k)], &v.mem[16 * static_cast<size_t>(0xfc + k)], 16);
+    std::memcpy(&v.vf[28], ram(r.rec + 0x70), 16);
+    std::memcpy(&v.vf[29], ram(r.rec + 0x80), 16);
+    std::memcpy(&v.vf[30], ram(r.rec + 0x90), 16);
+    std::memcpy(&v.vf[31], ram(r.rec + 0xb0), 16);
+    return moby_skin_shadow_tail();
+}
+
+// orig: (none) (testing, RAC3_MRP_SKIN_SHADOW=2) the routine and the replacement from the same state, what each leaves compared:
+// EE RAM (32 MB), the scratchpad, VU0's data memory, the scratchpad channels' registers, the next record; the replacement's kept
+struct WholeSnap {
+    std::vector<uint8_t> ram, spr;
+    std::array<uint8_t, 4096> vu0mem{};
+    std::array<uint32_t, 16> dmac{};
+    uint32_t next = 0;
+};
+void whole_take(WholeSnap& w) {
+    w.ram.assign(ee_get_ram_base(), ee_get_ram_base() + 0x02000000u);
+    w.spr.assign(spr(), spr() + 0x4000);
+    std::memcpy(w.vu0mem.data(), vu0::global().st.mem.data(), 4096);
+    static const uint32_t regs[16] = {0x1000d000, 0x1000d010, 0x1000d020, 0x1000d030, 0x1000d080, 0x1000d400, 0x1000d410, 0x1000d420,
+                                      0x1000d430, 0x1000d480, 0, 0, 0, 0, 0, 0};
+    for (int i = 0; i < 10; ++i) w.dmac[static_cast<size_t>(i)] = hw_read32(regs[i]);
+}
+eer::TrRet shadow_check(Record& r, const std::function<eer::TrRet()>& run_orig) {
+    host::EeRunState st0;
+    host::ee_run_save(st0);
+    std::vector<uint8_t> ram0(ee_get_ram_base(), ee_get_ram_base() + 0x02000000u), spr0(spr(), spr() + 0x4000);
+    WholeSnap a, b;
+    const eer::TrRet ro = run_orig();
+    whole_take(a);
+    a.next = static_cast<uint32_t>(ro.v0);
+    std::memcpy(ee_get_ram_base(), ram0.data(), ram0.size());  // (inside a journal: the pages it saved hold these bytes already)
+    std::memcpy(spr(), spr0.data(), spr0.size());
+    host::ee_run_restore(st0);
+    b.next = replace_shadow(r, eer::g_xr[31]);
+    whole_take(b);
+    ++g_st.shadow_checked;
+    std::string d;
+    char t[160];
+    for (uint32_t o = 0; o < 0x02000000u; o += 16)
+        if (std::memcmp(&a.ram[o], &b.ram[o], 16) != 0) {
+            uint32_t e = o;
+            while (e < 0x02000000u && std::memcmp(&a.ram[e], &b.ram[e], 16) != 0) e += 16;
+            std::snprintf(t, sizeof t, " ram %06x..%06x;", o, e);
+            d += t;
+            o = e;
+            if (d.size() > 400) break;
+        }
+    for (uint32_t o = 0; o < 0x4000; o += 16)
+        if (std::memcmp(&a.spr[o], &b.spr[o], 16) != 0) {
+            std::snprintf(t, sizeof t, " spr %04x;", o);
+            d += t;
+            if (d.size() > 600) break;
+        }
+    for (int q = 0; q < 256; ++q)
+        if (std::memcmp(&a.vu0mem[16 * static_cast<size_t>(q)], &b.vu0mem[16 * static_cast<size_t>(q)], 16) != 0) {
+            std::snprintf(t, sizeof t, " vu0 mem %02x;", q);
+            d += t;
+        }
+    for (int i = 0; i < 10; ++i)
+        if (a.dmac[static_cast<size_t>(i)] != b.dmac[static_cast<size_t>(i)]) {
+            std::snprintf(t, sizeof t, " dmac #%d %08x / %08x;", i, a.dmac[static_cast<size_t>(i)], b.dmac[static_cast<size_t>(i)]);
+            d += t;
+        }
+    if (a.next != b.next) {
+        std::snprintf(t, sizeof t, " next %08x / %08x;", a.next, b.next);
+        d += t;
+    }
+    if (!d.empty()) {
+        ++g_st.shadow_differ;
+        std::snprintf(t, sizeof t, "shadow record %08x (%zu parts, shadow %08x):", r.rec, r.parts.size(), r.shadow);
+        note(t + d);
+    }
+    return eer::TrRet{b.next, 0.0f};
+}
+
 // ---- the hook ----
 
 // orig: (none) the hook at 0x3f6ff0 (dispatch.h HookFn): one ring record skinned; v0 the next record
@@ -355,6 +451,7 @@ eer::TrRet skin_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t 
     }
     Record r;
     if (!plan(static_cast<uint32_t>(a0), static_cast<uint32_t>(a1), r)) return run_orig();
+    if ((g_mode == 6 || g_mode == 7) && r.shadow != 0) return run_orig();  // (M24: the shadow records' check is RAC3_MRP_SKIN_SHADOW=2)
     if (g_mode == 6 || g_mode == 7) {
         Snap s0, so, sr;
         take(s0, r);
@@ -375,6 +472,16 @@ eer::TrRet skin_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t 
         return eer::TrRet{r.next, f0};
     }
     if (!g_on) return run_orig();
+    if (r.shadow != 0) {  // (M24)
+        if (g_shadow == 2) {
+            const eer::TrRet t = shadow_check(r, run_orig);
+            ++g_st.shadow_replaced;
+            return eer::TrRet{t.v0, f0};
+        }
+        const uint32_t next = replace_shadow(r, eer::g_xr[31]);
+        ++g_st.shadow_replaced;
+        return eer::TrRet{next, f0};
+    }
     static const bool poison = std::getenv("RAC3_MRP_SKIN_POISON") != nullptr;
     static const bool timing = std::getenv("RAC3_MRP_SKIN_TIME") != nullptr;
     const auto t_0 = timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -392,6 +499,7 @@ void moby_skin_install() {
     g_mode = moby_mode();
     const char* e = std::getenv("RAC3_MRP_MOBY_SKIN");
     const bool want = e == nullptr || std::atoi(e) != 0;
+    if (const char* sh = std::getenv("RAC3_MRP_SKIN_SHADOW")) g_shadow = std::atoi(sh);
     g_on = want && (g_mode == 1 || g_mode == 3 || g_mode == 4 || g_mode == 5 || g_mode == 7);
     if (!g_on && g_mode != 6) return;
     dispatch_set_hook(kSkin, &skin_hook);
@@ -406,6 +514,9 @@ void moby_skin_report() {
     auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
     std::fprintf(stderr, "[mrp skin] %llu calls: %llu replaced; the routine ran for %llu with a shadow mesh, %llu not decoded, %llu with VU0 running, %llu in another overlay\n",
                  u(s.calls), u(s.replaced), u(s.shadow), u(s.undecoded), u(s.vu0_running), u(s.other_overlay));
+    if (s.shadow_replaced != 0 || s.shadow_checked != 0)
+        std::fprintf(stderr, "[mrp skin] shadow meshes: %llu records replaced (the parts by the reference, the mesh by the routine's tail); checked %llu, %llu differ\n",
+                     u(s.shadow_replaced), u(s.shadow_checked), u(s.shadow_differ));
     if (s.ns_replaced > 0) std::fprintf(stderr, "[mrp skin] the replacement: %.1f us a record\n", s.ns_replaced / 1000.0 / static_cast<double>(std::max<uint64_t>(s.replaced, 1)));
     if (g_mode == 6 || g_mode == 7) {
         std::string w;
