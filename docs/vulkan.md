@@ -85,3 +85,36 @@ python3 scratch/m23/imgcmp.py scratch/m23/gl_ref scratch/m23/vk_ref
 The reference pictures are OpenGL's and stay so; a Vulkan picture is compared with OpenGL's of the same run (the results: below).
 
 ## Results (M23)
+
+**The pictures**, headless, the same run drawn by OpenGL then by Vulkan (`scratch/m23/vkproof.sh`; `imgcmp.py`: mean |d| of 255, the
+largest difference; 960 x 720), and the game's RAM every frame (`RAC3_RAMHASH`):
+
+| Run | Defaults | Graphics Enhanced (`RAC3_GRAPHICS="graphics 1"`) |
+|---|---|---|
+| reference run 1649 (main menu) | 0.001, max 1 | 0.001, max 1 |
+| reference run 3000 / 3500 / 4000 | 0.019 / 0.020 / 0.019, max 2 | 0.021 / 0.022 / 0.022, max 5 |
+| tour 5000 / 9000 / 13000 / 17000 | 0.014 / 0.017 / 0.016 / 0.000, max 2 | 0.020 / 0.020 (0.009 % over 8, max 26) / 0.016 / 0.000 |
+| levels 2, 3, 20, 31 (3900 / 4400) | 0.003 .. 0.005, max 1 .. 6 | - |
+| level 8 3900 / 4400 | 0.000, max 1 / **9.9** (below) | 0.000 / **10.1** |
+| RAM | the same every frame (reference run, tour, level 8); levels 2, 3, 20, 31: MBs 6-7 from 3515 / 3803, the picture the game reads back (the scene skip's), each renderer's pixels | the same (reference run, tour, level 8) |
+
+Level 8 from frame ~4210 (the aquarium room): OpenGL's picture is the wrong one, its depth copy for the haze clipped by the scissor
+(rendering.md "M23"); with the one-line fix there both agree (mean 0.018). One Vulkan tour of about six (a heavily loaded machine) lost
+the moby pictures the assets do not name for a stretch (frames 5000..13000 off by up to 16 on average, `texture not known` 724,854):
+its scene threads found fewer moby draws in the assets, before any drawing; the scene's counts vary from run to run on OpenGL too
+(timing). Not reproduced since; open.
+
+**The timings** (headless, level 1, frames 3001..3600 of the reference run, `RAC3_FRAME_PROF=1 RAC3_PROFILER_DUMP=600`, OpenGL and
+Vulkan interleaved, two rounds, `scratch/m23/timing.sh`; a loaded machine: rac1-native and rac2's game ran beside it, so the game code's
+own time moved by a fifth from run to run). ms a frame, the main thread's Draw stage CPU / its GPU time:
+
+| Settings | OpenGL Draw CPU / GPU | Vulkan Draw CPU / GPU | DMA sink thread (both) |
+|---|---|---|---|
+| defaults, 960 x 720 | 7.3 / 31.6, 10.4 / 37.1 | 8.1 / 8.1, 9.7 / 8.2 | 6.8 .. 8.9 |
+| Graphics Enhanced, 1920 x 1080 Fill Screen, Render Resolution x1.00 | 14.7 / 87.0, 20.6 / 86.2 | 12.7 / 22.8, 14.6 / 23.1 | 7.7 .. 9.5 |
+
+The GPU's time is a quarter of OpenGL's (the world's many small batches, about 1,150 to 1,650 a frame and 2,300 to 3,250 draw calls,
+cost the GL driver far more). The drawing's CPU time is about the same: the world renderer's per-batch work (6 ms a frame on the
+reference run either way) and the replica's primitives; with OpenGL part of it runs on the driver's own threads. The frame is bound by
+the game's update on the game thread (18 to 30 ms at defaults; 70 ms with the widened view's two draw frames at 16:9 / Fill Screen):
+the next milestone's work (status.md).
