@@ -1398,6 +1398,11 @@ void zfx_draw_vk(uint32_t page, RenderTarget& r, const std::vector<float>& boxes
 // other than the mode set by the caller, the program in use); the colour copy `color_tex` on unit 3 (mode 1)
 void zfx_draw(uint32_t page, RenderTarget& r, const std::vector<float>& boxes, int mode, GLuint color_tex) {
     Zfx& z = g_zfx;
+    // (M24) the copies whole, as Vulkan's (copy_image): a blit is clipped by the scissor test, which the drawing before left on -
+    // the depth copied only in the scissor's box (level 8's haze from frame ~4210: seams, Ratchet seen through). Testing,
+    // RAC3_GL_ZFX_SCISSOR=1: as before
+    static const bool old_scissor = std::getenv("RAC3_GL_ZFX_SCISSOR") != nullptr && std::atoi(std::getenv("RAC3_GL_ZFX_SCISSOR")) != 0;
+    if (!old_scissor) glDisable(GL_SCISSOR_TEST);
     zfx_copy_depth(r);
     if (mode == 1) {  // the target's colour as it is now (the bytes the 16-bit writes keep)
         const RtRead& c = rt_read_copy(page, r);
