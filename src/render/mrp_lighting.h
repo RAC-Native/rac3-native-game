@@ -77,6 +77,11 @@ void lighting_bind_receiver(const LitLocs& l, const RenderView& v);
 // orig: (none) the casters' uniforms (the program bound): the view, the light's view-projection; `cube` the point light's sphere
 // (x, y, z, far) for a cube's face (its depth the distance), null for a cascade
 void lighting_bind_caster(const LitLocs& l, const RenderView& v, const float* light_vp, const float* cube);
+// orig: (none) (M23, Vulkan) the lit programs' uniform block (std140, tools/gen_vk_shaders_world.py: vk_shaders.h ubo::kLit_*, zeroed
+// by the caller) as lighting_bind_receiver (`light_vp` null) or lighting_bind_caster sets the GL's; the maps' image views (VkImageView
+// handles) for the lit programs' samplers
+void lighting_vk_block(uint8_t* block, const RenderView& v, const float* light_vp, const float* cube);
+void lighting_vk_maps(uint64_t* map, uint64_t* cube);
 // orig: (none) the frame's depth: the GS Z of a view depth w (Z = A + B / w, shared by every program: their pictures meet in one Z
 // buffer) from a moby record (mrp_world_scene.h kMobyRecHead's: the rows, the offset, the numerator), whose w is the view's; the
 // lit programs take the depth of a GS stream's, shrub A's and tie A's vertices from their Z (their w is in their own scale)
@@ -92,6 +97,7 @@ struct PostTarget {
     float xyoff[2] = {0, 0};
     float zscale = 1.0f / 16777216.0f;
     float sx = 1.0f;  // (M14, the particles: the replica's horizontal scale of the target, gs_draw.h HostState::sx)
+    int vk_page = -1;  // (M23, Vulkan: the render target's frame page, gs_draw_vk.h vk_rt_color / vk_rt_depth; fbo is it + 1)
 };
 // orig: (none) after the 3D (the world and the mobys drawn, before the effects and the 2D: at the frame's last moby place): the
 // ambient occlusion and the sun's rays over it (nothing unless this frame is lit and they are on); the GL state the replica's again

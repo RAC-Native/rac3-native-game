@@ -44,6 +44,14 @@ bool apply_key(Graphics& g, const char* key, const char* val, Seen* seen = nullp
         g.monitor = val;
         return true;
     }
+    if (std::strcmp(key, "renderer") == 0) {  // (M23: a name, rac1's: opengl / vulkan / auto)
+        char name[32] = {};
+        if (std::sscanf(val, "%31s", name) == 1) {
+            g.vulkan = std::strcmp(name, "vulkan") == 0;
+            g.renderer_auto = std::strcmp(name, "auto") == 0;
+        }
+        return true;
+    }
     if (std::strcmp(key, "window") == 0) {
         if (std::sscanf(val, "%d %d", &a, &b) == 2 || std::sscanf(val, "%dx%d", &a, &b) == 2)
             if (a >= 320 && b >= 240 && a <= 16384 && b <= 16384) {
@@ -54,6 +62,7 @@ bool apply_key(Graphics& g, const char* key, const char* val, Seen* seen = nullp
     }
     if (std::sscanf(val, "%d", &a) != 1) return false;
     if (std::strcmp(key, "display") == 0) g.fullscreen = a != 0;
+    else if (std::strcmp(key, "renderer_set") == 0) g.renderer_set = a != 0;  // (M23)
     else if (std::strcmp(key, "vsync") == 0) g.vsync = a != 0;
     else if (std::strcmp(key, "fps_cap") == 0) g.fps_cap = nearest(kCaps, a);
     else if (std::strcmp(key, "render_scale") == 0) g.render_scale = nearest(kScales, a);
@@ -114,6 +123,9 @@ bool prefs_read(const std::filesystem::path& path, Graphics& g) {
         if (g.ao == 2) g.ao = 6;
         g_rewrite = true;
     }
+    // (M23) the Renderer row, rac1's: `vulkan` kept; `auto`, or a file whose row the player never chose (no `renderer_set`), auto
+    if (!g.renderer_set && !g.vulkan) g.renderer_auto = true;
+    if (g.renderer_auto) g.vulkan = false;
     return true;
 }
 
@@ -131,10 +143,11 @@ void prefs_write(const Graphics& g) {
     const int lod_i = static_cast<int>(std::find(std::begin(kLods), std::end(kLods), g.lod) - std::begin(kLods));
     std::fprintf(f, "display %d\nwindow %d %d\nrender_scale %d\naspect %d\nfit %d\nlod %d\nfov %d\nvsync %d\nfps_cap %d\nlighting %d\ndynamic_shadows %d\n"
                     "secondary_lights %d\nshadow_distance %d\nambient_occlusion %d\ntexture_detail %d\nshadow_strength %d\nsun_rays_quality %d\nambient_particles %d\n"
-                    "hud %d\nao_intensity %d\nmonitor %s\ngraphics %d\nlighting_quality %d\n",
+                    "hud %d\nao_intensity %d\nmonitor %s\ngraphics %d\nlighting_quality %d\nrenderer %s\nrenderer_set %d\n",
                  g.fullscreen ? 1 : 0, g.win_w, g.win_h, g.render_scale, g.aspect, g.stretch ? 1 : 0, lod_i < 5 ? lod_i : 0, g.fov, g.vsync ? 1 : 0, g.fps_cap,
                  (!g.enhanced || g.lighting == 3) ? 0 : g.lighting + 1, g.dynamic_shadows ? 1 : 0, g.secondary_lights, g.shadow_distance, g.ao, g.texture_full ? 0 : 1, g.shadow_strength, g.sun_rays, g.ambient_particles,
-                 g.hud, g.ao_intensity, g.monitor.c_str(), g.enhanced ? 1 : 0, g.lighting);
+                 g.hud, g.ao_intensity, g.monitor.c_str(), g.enhanced ? 1 : 0, g.lighting, g.renderer_auto ? "auto" : g.vulkan ? "vulkan" : "opengl",
+                 g.renderer_set ? 1 : 0);
     std::fclose(f);
 }
 }  // namespace
@@ -182,12 +195,35 @@ void graphics_load(bool enhancements) {
     g_serial.fetch_add(1, std::memory_order_release);
 }
 
+namespace {
+bool g_run_known = false, g_run_vulkan = false;
+RendererWhy g_run_why = RendererWhy::kNone;
+void (*g_chosen_hook)() = nullptr;
+}  // namespace
+
+void graphics_set_renderer_running(bool vulkan, RendererWhy why) {
+    g_run_known = true;
+    g_run_vulkan = vulkan;
+    g_run_why = why;
+}
+bool graphics_renderer_running_vulkan() { return g_run_vulkan; }
+RendererWhy graphics_renderer_why() { return g_run_why; }
+void graphics_set_renderer_chosen_hook(void (*fn)()) { g_chosen_hook = fn; }
+
 void graphics_set(const Graphics& g) {
-    std::lock_guard<std::mutex> lk(g_m);
+    std::unique_lock<std::mutex> lk(g_m);
     if (g == g_g) return;
+    // (M23) the Renderer row chosen: auto no more, written as chosen; the safety net's markers removed
+    const bool chosen = g.vulkan != g_g.vulkan || g.renderer_auto != g_g.renderer_auto;
     g_g = g;
+    if (chosen) {
+        g_g.renderer_auto = false;
+        g_g.renderer_set = true;
+    }
     g_dirty = true;
     g_serial.fetch_add(1, std::memory_order_release);
+    lk.unlock();
+    if (chosen && g_chosen_hook != nullptr) g_chosen_hook();
 }
 
 void graphics_frame() {

@@ -45,6 +45,9 @@ public:
     const uint32_t* data() const { return words_.data(); }
     // the buffer, its words up to date (GL: called while drawing)
     unsigned buffer();
+    // (M23) Vulkan: frame slot `slot`'s copy (one per frame in flight: a slot's is written once its frame is done), its words up to
+    // date; the VkBuffer's handle (called while drawing)
+    uint64_t vk_buffer(uint32_t slot);
 
 private:
     std::mutex lock_;
@@ -53,6 +56,10 @@ private:
     std::vector<std::pair<uint32_t, uint32_t>> dirty_;  // (reused, not uploaded yet: offset, size)
     unsigned buf_ = 0;
     size_t cap_ = 0, uploaded_ = 0;
+    // (M23) the Vulkan copies (vk::GpuBuffer each, mrp_batch.cpp), their words uploaded and the reused ones not yet
+    void* vk_buf_[2] = {nullptr, nullptr};
+    size_t vk_uploaded_[2] = {0, 0};
+    std::vector<std::pair<uint32_t, uint32_t>> vk_dirty_[2];
 };
 
 // The frames taken so far (gs_display.cpp: each frame's end, where the DMA sink runs): the clock the templates' use is told by.

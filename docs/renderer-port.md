@@ -349,3 +349,10 @@ All with the zone lights: [lighting.md](lighting.md#interiors-m13). Nothing of t
 rac1's ambient particles ported to `src/render/mrp_particles.{h,cpp}`, drawn through the frame's VU projection after the last moby place,
 the levels' lines a table of ours (`mrp_particles.inc`), the light, the fog and the interiors read from the game / the lighting:
 [particles.md](particles.md). rac1's materials, water and grass studied, not built: [materials.md](materials.md).
+
+## M23 (2026-11-10)
+
+The Vulkan back end ([vulkan.md](vulkan.md)): rac1's `runtime/vk/vk_context`, the safety net, the shaders' generator; a Vulkan branch in
+`runtime/gs/gs_draw.cpp` (RAC3's own: rac1 drew its 2D apart, RAC3 draws everything inside the replica's order, so `gs_draw_vk.h` is the
+contract its drawers meet), `mrp_world_renderer`, `mrp_tfrag_gpu`, `mrp_lighting`, `mrp_particles`, `gs_display` and the debug menu. Not
+ported: the batch MRP's drawers (OpenGL only).

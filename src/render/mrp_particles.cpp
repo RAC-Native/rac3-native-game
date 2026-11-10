@@ -5,6 +5,9 @@
 #include <enhance/graphics.h>
 #include <render/mrp_lighting.h>
 #include <render/render_view.h>
+#include <runtime/gs/gs_draw_vk.h>
+#include <runtime/vk/vk_context.h>
+#include <runtime/vk/vk_shaders.h>
 
 #include <glad/glad.h>
 
@@ -13,6 +16,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <map>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -314,6 +319,74 @@ bool gl_init() {
     return true;
 }
 
+// ---- (M23) the Vulkan form: the same program (tools/gen_vk_shaders_world.py: kCommon + kVs / kFs in Vulkan's form; set 0 the block
+// of the uniforms, vk_shaders.h ubo::kPart_*, and the depth's copy), drawn into the target's colour as a target of ours (its alpha
+// kept, the blend per line as the GL's), the 3D's scissor kept as the GL's is
+struct Vk {
+    bool tried = false, ok = false;
+    VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
+    VkDescriptorSetLayout set = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    std::map<std::pair<int, int>, VkPipeline> pipes;  // (additive, the target's format)
+    vk::GpuImage depth;
+    int w = 0, h = 0;
+} g_vk;
+void vk_shutdown() {
+    const VkDevice d = vk::device();
+    for (auto& [k, p] : g_vk.pipes) vkDestroyPipeline(d, p, nullptr);
+    for (VkShaderModule m : {g_vk.vs, g_vk.fs})
+        if (m != VK_NULL_HANDLE) vkDestroyShaderModule(d, m, nullptr);
+    if (g_vk.layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, g_vk.layout, nullptr);
+    if (g_vk.set != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(d, g_vk.set, nullptr);
+    vk::destroy_image_now(g_vk.depth);
+    g_vk = Vk{};
+}
+bool vk_init() {
+    if (g_vk.tried) return g_vk.ok;
+    g_vk.tried = true;
+    vk::register_shutdown_callback(vk_shutdown);
+    g_vk.vs = vk::create_shader_module(vk::shaders::kPartVs, sizeof vk::shaders::kPartVs);
+    g_vk.fs = vk::create_shader_module(vk::shaders::kPartFs, sizeof vk::shaders::kPartFs);
+    VkDescriptorSetLayoutBinding b[2]{};
+    b[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    b[1] = {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo sci{};
+    sci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    sci.bindingCount = 2;
+    sci.pBindings = b;
+    vkCreateDescriptorSetLayout(vk::device(), &sci, nullptr, &g_vk.set);
+    VkPipelineLayoutCreateInfo pci{};
+    pci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pci.setLayoutCount = 1;
+    pci.pSetLayouts = &g_vk.set;
+    vkCreatePipelineLayout(vk::device(), &pci, nullptr, &g_vk.layout);
+    g_vk.ok = g_vk.vs != VK_NULL_HANDLE && g_vk.fs != VK_NULL_HANDLE && g_vk.layout != VK_NULL_HANDLE;
+    return g_vk.ok;
+}
+VkPipeline vk_pipe(bool additive) {
+    const vk::RenderTarget& t = vk::current_target();
+    VkPipeline& p = g_vk.pipes[{additive ? 1 : 0, static_cast<int>(t.color_format)}];
+    if (p != VK_NULL_HANDLE) return p;
+    vk::GraphicsPipelineDesc d{};
+    d.layout = g_vk.layout;
+    d.vs = g_vk.vs;
+    d.fs = g_vk.fs;
+    d.depth_test = false;
+    d.depth_write = false;
+    d.has_depth_attachment = false;
+    d.has_stencil_attachment = false;
+    d.blend_enable = true;
+    d.src_color_blend = VK_BLEND_FACTOR_SRC_ALPHA;
+    d.dst_color_blend = additive ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    d.color_blend_op = VK_BLEND_OP_ADD;
+    d.src_alpha_blend = VK_BLEND_FACTOR_ZERO;
+    d.dst_alpha_blend = VK_BLEND_FACTOR_ONE;
+    d.alpha_blend_op = VK_BLEND_OP_ADD;
+    d.color_write_mask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
+    p = vk::create_graphics_pipeline(d);
+    return p;
+}
+
 // ---- the state -----------------------------------------------------------------------------------------------------------------
 struct State {
     uint32_t frame = 0xffffffffu;  // (the game's frame counter last drawn)
@@ -334,10 +407,41 @@ int particles_setting() {
 bool particles_wanted(const RenderView& v) { return particles_setting() > 0 && v.ok && v.light.ok && !lines_for(v.light.level).empty(); }
 
 void particles_draw(const PostTarget& t, const RenderView& v, const float zab[2], const float focal[2], const float ndc[2]) {
-    if (!particles_wanted(v) || t.fbo == 0 || !gl_init()) return;
+    const bool vkon = vk::is_active();  // (M23)
+    if (!particles_wanted(v) || t.fbo == 0 || (vkon ? !vk_init() : !gl_init())) return;
     const auto t0 = std::chrono::steady_clock::now();
     const LightSnap& L = v.light;
     const std::vector<Line>& lines = lines_for(L.level);
+    vk::GpuImage* vtc = nullptr;  // (M23: the target's colour image)
+    int vk_vp[4] = {}, vk_sc[4] = {};
+    bool vk_sc_on = false;
+    GLint w = 0, h = 0;
+    if (vkon) {  // (M23) the target's size, its depth copied (the GL's blit), the target ours: its colour alone
+        vtc = t.vk_page >= 0 ? gs::vk_rt_color(static_cast<uint32_t>(t.vk_page)) : nullptr;
+        vk::GpuImage* vtd = t.vk_page >= 0 ? gs::vk_rt_depth(static_cast<uint32_t>(t.vk_page)) : nullptr;
+        if (vtc == nullptr || vtd == nullptr) return;
+        w = static_cast<GLint>(vtc->width), h = static_cast<GLint>(vtc->height);
+        if (w <= 0 || h <= 0) return;
+        if (g_vk.w != w || g_vk.h != h) {
+            g_vk.w = w, g_vk.h = h;
+            vk::destroy_image(g_vk.depth);
+            vk::create_image(static_cast<uint32_t>(w), static_cast<uint32_t>(h), VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                             VK_IMAGE_ASPECT_DEPTH_BIT, g_vk.depth);
+        }
+        vk_sc_on = vk::get_scissor(vk_sc);
+        vk::get_viewport(vk_vp);
+        gs::vk_unbind();
+        vk::copy_image(*vtd, 0, 0, g_vk.depth, 0, 0, w, h, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (vtc->layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) vk::transition_image(vk::cmd(), *vtc, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        vk::RenderTarget rt{};
+        rt.color_view = vtc->view;
+        rt.color_format = vtc->format;
+        rt.width = vtc->width;
+        rt.height = vtc->height;
+        vk::push_target(rt);
+        vk::set_viewport(0, 0, w, h);
+    } else {
     // the target's size (its colour texture's), its depth copied (a renderbuffer: blitted into a texture the shader samples)
     GLint type = 0, name = 0, dtype = 0;
     glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
@@ -345,7 +449,6 @@ void particles_draw(const PostTarget& t, const RenderView& v, const float zab[2]
     glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
     glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &dtype);
     if (type != GL_TEXTURE || name == 0 || dtype == GL_NONE) return;
-    GLint w = 0, h = 0;
     glActiveTexture(GL_TEXTURE0 + kDepthUnit);
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(name));
     glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
@@ -375,6 +478,7 @@ void particles_draw(const PostTarget& t, const RenderView& v, const float zab[2]
     if (scissor) glEnable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
     glBindTexture(GL_TEXTURE_2D, g_gl.depth);
+    }
 
     // the frame's time (the game's frame counter: the same in every run of a test), the camera and its velocity (rain's streaks)
     const V3f cam{v.cam[0], v.cam[1], v.cam[2]};
@@ -405,8 +509,30 @@ void particles_draw(const PostTarget& t, const RenderView& v, const float zab[2]
     const bool fog_ok = std::isfinite(L.fog[0]) && std::isfinite(L.fog[1]) && L.fog[1] > L.fog[0] && L.fog[0] >= 0.0f && env_int("RAC3_PARTICLES_FOG", 1) != 0;
     const float fog_near_k = fog_ok ? std::clamp(1.0f - L.fog[2] / 255.0f, 0.0f, 1.0f) : 0.0f, fog_far_k = fog_ok ? std::clamp(1.0f - L.fog[3] / 255.0f, 0.0f, 1.0f) : 0.0f;
 
-    // the GL state (the replica's again after it: host_bind)
+    // (M23) the uniforms' block of the Vulkan form (vk_shaders.h ubo::kPart_*): what the GL's calls below set, by their offsets
+    namespace U = vk::shaders::ubo;
+    uint8_t vblk[U::kPart_size] = {};
+    auto v4 = [&vblk](uint32_t o, float a, float b, float c, float d) {
+        const float x[4] = {a, b, c, d};
+        std::memcpy(vblk + o, x, 16);
+    };
+    const float fx = focal[0] > 0.0f ? focal[0] : 256.0f / v.tx, fy = focal[1] > 0.0f ? focal[1] : 208.0f / v.ty;
+    const GLint* u = g_gl.loc;
     GLint prev_prog = 0, prev_vao = 0, prev_vp[4];
+    if (vkon) {
+        for (int r = 0; r < 3; ++r)  // (mat3: three columns of a vec4's stride)
+            v4(U::kPart_uRot + 16 * r, v.rot[0][r], v.rot[1][r], v.rot[2][r], 0.0f);
+        v4(U::kPart_uCam, cam.x, cam.y, cam.z, time);
+        v4(U::kPart_uScr, v.offx, v.offy, fx, fy);
+        v4(U::kPart_uZ, t.zscale, zab[0], zab[1], 0.0f);
+        v4(U::kPart_uTgt, t.lw, t.lh, t.xyoff[0], t.xyoff[1]);
+        v4(U::kPart_uMap, t.sx, ndc[0], ndc[1], static_cast<float>(w) / std::max(t.lw, 1.0f));
+        v4(U::kPart_uCamVel, g.cam_vel.x, g.cam_vel.y, g.cam_vel.z, 0.0f);
+        v4(U::kPart_uSun, sun[0], sun[1], sun[2], std::clamp(sun_w, 0.0f, 1.0f));
+        v4(U::kPart_uFogC, fog_rgb[0], fog_rgb[1], fog_rgb[2], fog_ok ? 1.0f : 0.0f);
+        v4(U::kPart_uFogR, L.fog[0] / 1024.0f, L.fog[1] / 1024.0f, fog_near_k, fog_far_k);
+    } else {
+    // the GL state (the replica's again after it: host_bind)
     glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
     glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
     glGetIntegerv(GL_VIEWPORT, prev_vp);
@@ -418,13 +544,11 @@ void particles_draw(const PostTarget& t, const RenderView& v, const float zab[2]
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);  // (the target's alpha kept: the GS's blending reads it)
     glUseProgram(g_gl.prog);
     glBindVertexArray(g_gl.vao);
-    const GLint* u = g_gl.loc;
     float rot[9];
     for (int r = 0; r < 3; ++r)
         for (int i = 0; i < 3; ++i) rot[r * 3 + i] = v.rot[i][r];
     glUniformMatrix3fv(u[L_ROT], 1, GL_FALSE, rot);
     glUniform4f(u[L_CAM], cam.x, cam.y, cam.z, time);
-    const float fx = focal[0] > 0.0f ? focal[0] : 256.0f / v.tx, fy = focal[1] > 0.0f ? focal[1] : 208.0f / v.ty;
     glUniform4f(u[L_SCR], v.offx, v.offy, fx, fy);
     glUniform3f(u[L_Z], t.zscale, zab[0], zab[1]);
     glUniform4f(u[L_TGT], t.lw, t.lh, t.xyoff[0], t.xyoff[1]);
@@ -434,6 +558,7 @@ void particles_draw(const PostTarget& t, const RenderView& v, const float zab[2]
     glUniform4f(u[L_FOGC], fog_rgb[0], fog_rgb[1], fog_rgb[2], fog_ok ? 1.0f : 0.0f);
     glUniform4f(u[L_FOGR], L.fog[0] / 1024.0f, L.fog[1] / 1024.0f, fog_near_k, fog_far_k);
     glUniform1i(u[L_DEPTH], kDepthUnit);
+    }
     const float q = particles_setting() >= 2 ? 1.0f : 0.5f;
     int seed = 0, total = 0, draws = 0;
     for (const Line& ln : lines) {
@@ -444,9 +569,11 @@ void particles_draw(const PostTarget& t, const RenderView& v, const float zab[2]
         if (K.outdoors) alpha *= 1.0f - g.interior_k;
         const int count = std::clamp(static_cast<int>(static_cast<float>(K.count) * ln.density * q), 0, kMaxCount);
         if (count <= 0 || alpha <= 0.0f) continue;
-        glUniform4f(u[L_BOX], K.box.x, K.box.y, K.box.z, static_cast<float>(count));
+        if (vkon) v4(U::kPart_uBox, K.box.x, K.box.y, K.box.z, static_cast<float>(count));
+        else glUniform4f(u[L_BOX], K.box.x, K.box.y, K.box.z, static_cast<float>(count));
         const float gust = 1.0f + 0.25f * ln.gust * std::sin(time * 0.37f) * std::sin(time * 0.13f + 1.0f);
-        glUniform4f(u[L_VEL], ln.wind_x * gust, ln.wind_y * gust, K.fall, static_cast<float>(ln.kind));
+        if (vkon) v4(U::kPart_uVel, ln.wind_x * gust, ln.wind_y * gust, K.fall, static_cast<float>(ln.kind));
+        else glUniform4f(u[L_VEL], ln.wind_x * gust, ln.wind_y * gust, K.fall, static_cast<float>(ln.kind));
         // the colour: the kind's, toward the fog's by the line's share (the air's colour), lit by the zone (glows their own light)
         float base[3] = {K.col.x, K.col.y, K.col.z};
         if (L.fog_rgb[0] + L.fog_rgb[1] + L.fog_rgb[2] != 0 && ln.fog_tint > 0.0f)
@@ -456,14 +583,51 @@ void particles_draw(const PostTarget& t, const RenderView& v, const float zab[2]
         if (ln.kind == kFireflies) alpha *= std::clamp(1.35f - lum, 0.25f, 1.0f);  // (in the dark: brighter)
         if (ln.kind == kMotes)
             for (int i = 0; i < 3; ++i) c[i] = base[i] * std::clamp(lit[i] * 1.1f, 0.3f, 1.2f);
+        if (vkon) {  // (M23) the block in the frame's ring, the line's blend in its pipeline
+            v4(U::kPart_uCol, c[0], c[1], c[2], alpha);
+            v4(U::kPart_uSize, K.size, K.spread, K.streak, K.soft);
+            v4(U::kPart_uMisc, K.drift, static_cast<float>(seed * 7919), K.min_px, K.wander);
+            const vk::RingAlloc ra = vk::alloc_ring(U::kPart_size, 256);
+            std::memcpy(ra.ptr, vblk, U::kPart_size);
+            const VkDescriptorSet set = vk::alloc_descriptor_set(g_vk.set);
+            const VkDescriptorBufferInfo bi{ra.buffer, ra.offset, U::kPart_size};
+            VkDescriptorImageInfo ii{};
+            ii.imageView = g_vk.depth.view;
+            ii.sampler = vk::get_sampler(VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+            ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            VkWriteDescriptorSet wr[2]{};
+            for (uint32_t k = 0; k < 2; ++k) {
+                wr[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                wr[k].dstSet = set;
+                wr[k].dstBinding = k;
+                wr[k].descriptorCount = 1;
+            }
+            wr[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            wr[0].pBufferInfo = &bi;
+            wr[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            wr[1].pImageInfo = &ii;
+            vkUpdateDescriptorSets(vk::device(), 2, wr, 0, nullptr);
+            const VkPipeline pipe = vk_pipe(K.additive);
+            vk::ensure_rendering();
+            const VkCommandBuffer cb = vk::cmd();
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk.layout, 0, 1, &set, 0, nullptr);
+            vkCmdDraw(cb, static_cast<uint32_t>(count * 6), 1, 0, 0);
+        } else {
         glUniform4f(u[L_COL], c[0], c[1], c[2], alpha);
         glUniform4f(u[L_SIZE], K.size, K.spread, K.streak, K.soft);
         glUniform4f(u[L_MISC], K.drift, static_cast<float>(seed * 7919), K.min_px, K.wander);
         glBlendFuncSeparate(GL_SRC_ALPHA, K.additive ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
         glDrawArrays(GL_TRIANGLES, 0, count * 6);
+        }
         total += count;
         ++draws;
     }
+    if (vkon) {  // (M23) our target popped, the viewport and the scissor the replica's again
+        vk::pop_target();
+        vk::set_viewport(vk_vp[0], vk_vp[1], vk_vp[2], vk_vp[3]);
+        vk::set_scissor(vk_sc_on, vk_sc[0], vk_sc[1], vk_sc[2], vk_sc[3]);
+    } else {
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glDisable(GL_BLEND);
     glDepthMask(GL_TRUE);
@@ -472,6 +636,7 @@ void particles_draw(const PostTarget& t, const RenderView& v, const float zab[2]
     glUseProgram(static_cast<GLuint>(prev_prog));
     glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0);
+    }
     ++g.frames;
     g.draws += static_cast<uint64_t>(draws);
     g.particles += static_cast<uint64_t>(total);

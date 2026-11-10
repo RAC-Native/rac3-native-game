@@ -50,8 +50,24 @@ struct Graphics {
     int sun_rays = 1;           // 0 Off, 1 Low, 2 Medium, 3 High
     // (M14) rac1's ambient particles (src/render/mrp_particles.h, docs/particles.md)
     int ambient_particles = 2;  // 0 Off, 1 Low, 2 High
+    // (M23) the Renderer row (rac1's keys `renderer` opengl / vulkan / auto and `renderer_set`; docs/vulkan.md): read once, when the
+    // host makes its window (a change takes effect at the next start). Never chosen (`renderer auto`, the default): Vulkan in a window
+    // (OpenGL when it cannot start), OpenGL in a headless run; chosen by the player: `vulkan` 1 / 0, renderer_set
+    bool vulkan = false;
+    bool renderer_auto = true;
+    bool renderer_set = false;
     bool operator==(const Graphics&) const = default;
 };
+
+// (M23) Why the renderer running is OpenGL when Vulkan was asked for (rac1's RendererWhy: vk::InitFailure's kinds 1..6 in its order,
+// then the safety net's markers, then RAC3_RENDERER's choice)
+enum class RendererWhy { kNone, kNoShaders, kNoDriver, kNoVulkan13, kNoDevice, kMissing, kOther, kStartFailed, kDeviceLost, kEnv };
+// The renderer the host runs, said once after making its window, and why it is not the one asked for
+void graphics_set_renderer_running(bool vulkan, RendererWhy why);
+bool graphics_renderer_running_vulkan();
+RendererWhy graphics_renderer_why();
+// The host's function called when the player chooses the Renderer row (the safety net's markers removed: src/host/vk_safety.h)
+void graphics_set_renderer_chosen_hook(void (*fn)());
 
 // The lists the rows step through (rac1's)
 inline constexpr int kScales[] = {0, 50, 75, 100, 125, 150, 175, 200};

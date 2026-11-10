@@ -203,6 +203,13 @@ the boot ELF's loader, which unpacks the game.
     ran in gameplay; the Controls page's Mouse Mode row (Stick, the default; Direct) in the five languages ([input.md](input.md#mouse-direct-m22)).
     Defaults, the hook left out, Direct with the mouse still: RAM every frame and the pictures the same as main's (reference run,
     tour, levels 2, 3, 8, 20, 31); scripted movement: 0.0025 rad a pixel times the sensitivity, the view turned with the mouse.
+  - **M23: the Vulkan renderer (2026-11-10)**, [vulkan.md](vulkan.md): rac1's Vulkan backend (its context, safety net, shaders built by
+    glslc at build time) under every module of the picture: the GS replica's drawing, the world renderer, the terrain's compute program,
+    the lighting, the ambient particles, the pictures put back, the debug menu, the profiler's GPU stages. The Graphics page's Renderer row
+    (five languages; `renderer auto`: Vulkan in a window, OpenGL headless, OpenGL with the reason logged when Vulkan cannot start),
+    `RAC3_RENDERER=vulkan|opengl|auto`. OpenGL unchanged: RAM every frame and the pictures the same as main's (reference run, tour, levels
+    2, 3, 8, 20, 31). Vulkan, headless, against OpenGL: vulkan.md "Results" (the same pictures within a level or two of 255 but level 8's
+    haze, where OpenGL's depth copy is the wrong one: rendering.md "M23"). No regeneration; the level units not rebuilt.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the

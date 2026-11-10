@@ -1,0 +1,120 @@
+# The Vulkan renderer
+
+rac1-native-game's Vulkan backend (its docs/vulkan.md), carried over to RAC3 in M23: Options > Graphics > **Renderer** (Vulkan or
+OpenGL), or `RAC3_RENDERER=vulkan` / `opengl` for one run. It draws what the OpenGL path draws - the GS replica's primitives (the
+2D, the HUD, the effects, the render targets, the Z buffer views of level 8's haze), rac1's world renderer at the replica's places
+(tfrag with its compute program, ties, shrubs, the sky, the mobys), the [modern lighting](lighting.md) (the sun's cascades, the point
+lights' cube shadows, the occlusion modes, sun rays), the [ambient particles](particles.md) - from the same decisions; only the API
+calls differ. Nothing of the game's state depends on it but the pictures the game reads back (the pause menu's stored frame, the lens
+flare's occlusion queries: [Rendering](rendering.md)), which are the same pictures within a driver's rounding.
+
+The renderer is read once, when the window is made: a change on the Graphics page takes effect at the next start. When Vulkan cannot
+start, or the last Vulkan run went wrong, the game opens with OpenGL and says why; the saved choice is kept.
+
+## Choosing it
+
+The preferences (`graphics_options.txt`) say `renderer auto` until the player chooses the row: Vulkan in a window (OpenGL when it
+cannot start; the row shows the renderer running), OpenGL in a headless run, so the tests' pictures do not move. Choosing the row
+writes `renderer opengl` or `renderer vulkan` with `renderer_set 1`; a file without `renderer_set` is read as auto (rac1's rule). The
+row (first on the Graphics page, in the five languages: Renderer, Moteur de rendu, Renderer, Renderizador, Renderer) shows the
+choice, and the renderer running beside it when it is the other one: `Vulkan (OpenGL)`.
+
+`RAC3_RENDERER` takes comma-separated words: `vulkan` (or `vk`), `opengl` (`gl`), `auto` (the auto path headless too, the safety net
+included) choose the API; `batch` / `mrp1` still choose the MRP (docs/rendering.md). A headless run with `RAC3_RENDERER=vulkan` makes
+an invisible GLFW window without a GL context and no swapchain, and draws into the frame's own image, read back for the screenshots:
+the same test runs as OpenGL's.
+
+At the start the log names the device (`[vk] <name>, Vulkan x.y.z, driver ...`) and checks what the renderer relies on (rac1's list:
+dynamic rendering, synchronization2, scalar block layout, cube arrays, multi-draw indirect, depth clamp, clip distances, dual-source
+blending, subgroup ballot, 128 bytes of push constants, the target formats); a device missing one is passed over, then OpenGL.
+
+## When Vulkan cannot start
+
+rac1's safety net (`src/host/vk_safety.{h,cpp}`), as rac1's docs/vulkan.md describes it: the shaders built (glslc), a Vulkan 1.3
+loader and driver, a device that passes the check, and the last Vulkan run's markers in the settings' folder (`vk_start_pending`,
+written before the start and removed after 600 frames or a normal close; `vk_failed`, written when the device is lost): either sends
+every start to OpenGL until the player chooses the Renderer row again. The log's line:
+
+```
+[renderer] OpenGL instead of Vulkan: <the reason>
+```
+
+Each path can be tried headless with fake failures, rac1's: `RAC3_VK_FAIL=loader|check|first|crash|lost`, the markers with
+`RAC3_RENDERER=auto RAC3_VK_MARKERS=1` (or a preferences file with `renderer vulkan`, `XDG_CONFIG_HOME` / `RAC3_GRAPHICS_FILE`).
+
+## How it is built
+
+- `runtime/vk/vk_context.{h,cpp}`: rac1's, as it is (ray queries left off: RAC3 has no Water Reflections), plus `read_image_region`
+  (any aspect, any rectangle: the depth the occlusion queries read). The scene is drawn into an RGBA8 image with a D32S8 depth in
+  OpenGL's orientation (row 0 the bottom; depth -1..1 by `VK_EXT_depth_clip_control`; the last vertex provokes), blitted onto the
+  swapchain at the present, so every viewport, scissor and `gl_Position` of the OpenGL code carries over unchanged.
+- The loader is volk, the headers Vulkan-Headers (rac1's releases, `cmake/dependencies.cmake`), in a library of their own (`rac3_vk`)
+  linked PRIVATE by `runtime/` and the program: the definitions never reach the game's generated units, whose flags do not change.
+- The shaders: `tools/gen_vk_shaders.py` (the GS replica's program, the Z buffer views', the picture) and
+  `tools/gen_vk_shaders_world.py` (the world renderer's, the terrain's compute, the lighting's passes, the ambient particles: read
+  from the C++ sources' GLSL and made Vulkan's, one source for both APIs), compiled to SPIR-V at build time by `glslc` into
+  `build/generated_vk/`. `RAC3_VULKAN=REQUIRED` stops the configuration without a compiler; a bare `cmake` builds without them (the
+  renderer then never starts).
+- `runtime/gs/gs_draw.cpp` (the GS replica's drawing) keeps its OpenGL code and gains a Vulkan branch beside each GL call: the same
+  decisions, the targets on vk_context's stack (`vk_bind`), a pipeline per GL state the replica sets (blend, colour mask, depth,
+  the target's formats), the uniforms as push constants. `runtime/gs/gs_draw_vk.h` is the contract for the drawers at the replica's
+  places: `host_bind` binds the target and names the GS state for a pipeline (`vk_pipeline_state`), `vk_ready` begins the rendering.
+- `src/render/mrp_world_renderer.cpp`, `mrp_tfrag_gpu.cpp`, `mrp_lighting.cpp`, `mrp_particles.cpp`: each module's Vulkan branch
+  (rac1's way: `vk::is_active()`, the GL calls only wrapped).
+- `src/host/main.cpp`: the choice, the fallback, the frame begun and presented (`frame_begin` / `frame_present`), the screenshots
+  read back from the frame's image; the pacing's V-Sync is the present mode (a picture held for several refreshes is paced by the
+  clock). `src/profiler`: rac1's `GpuApi` (Vulkan's timestamps for the GPU stages). The debug menu: ImGui's Vulkan backend.
+
+Requirements: Vulkan 1.3 with rac1's features (above).
+
+## What it does not do
+
+- The batch MRP's drawers (`RAC3_RENDERER=batch`, `RAC3_MRP_*` check modes): OpenGL's only; with Vulkan their batches are not drawn
+  (the default renderer draws none).
+- The testing comparisons that draw both ways (`RAC3_MRP_DUAL`, `gs::rt_snapshot`), `RAC3_PERF_OPAQUE=2`'s occlusion queries,
+  `RAC3_MRPW_TEXCHECK`.
+- Switching the renderer while the game runs.
+
+## Checking it
+
+```sh
+KEEP_PNG=1 scratch/m23/run.sh build/rac3-native vk_ref ref 3500 3000,3500 RAC3_RENDERER=vulkan
+python3 scratch/m23/imgcmp.py scratch/m23/gl_ref scratch/m23/vk_ref
+```
+
+The reference pictures are OpenGL's and stay so; a Vulkan picture is compared with OpenGL's of the same run (the results: below).
+
+## Results (M23)
+
+**The pictures**, headless, the same run drawn by OpenGL then by Vulkan (`scratch/m23/vkproof.sh`; `imgcmp.py`: mean |d| of 255, the
+largest difference; 960 x 720), and the game's RAM every frame (`RAC3_RAMHASH`):
+
+| Run | Defaults | Graphics Enhanced (`RAC3_GRAPHICS="graphics 1"`) |
+|---|---|---|
+| reference run 1649 (main menu) | 0.001, max 1 | 0.001, max 1 |
+| reference run 3000 / 3500 / 4000 | 0.019 / 0.020 / 0.019, max 2 | 0.021 / 0.022 / 0.022, max 5 |
+| tour 5000 / 9000 / 13000 / 17000 | 0.014 / 0.017 / 0.016 / 0.000, max 2 | 0.020 / 0.020 (0.009 % over 8, max 26) / 0.016 / 0.000 |
+| levels 2, 3, 20, 31 (3900 / 4400) | 0.003 .. 0.005, max 1 .. 6 | - |
+| level 8 3900 / 4400 | 0.000, max 1 / **9.9** (below) | 0.000 / **10.1** |
+| RAM | the same every frame (reference run, tour, level 8); levels 2, 3, 20, 31: MBs 6-7 from 3515 / 3803, the picture the game reads back (the scene skip's), each renderer's pixels | the same (reference run, tour, level 8) |
+
+Level 8 from frame ~4210 (the aquarium room): OpenGL's picture is the wrong one, its depth copy for the haze clipped by the scissor
+(rendering.md "M23"); with the one-line fix there both agree (mean 0.018). One Vulkan tour of about six (a heavily loaded machine) lost
+the moby pictures the assets do not name for a stretch (frames 5000..13000 off by up to 16 on average, `texture not known` 724,854):
+its scene threads found fewer moby draws in the assets, before any drawing; the scene's counts vary from run to run on OpenGL too
+(timing). Not reproduced since; open.
+
+**The timings** (headless, level 1, frames 3001..3600 of the reference run, `RAC3_FRAME_PROF=1 RAC3_PROFILER_DUMP=600`, OpenGL and
+Vulkan interleaved, two rounds, `scratch/m23/timing.sh`; a loaded machine: rac1-native and rac2's game ran beside it, so the game code's
+own time moved by a fifth from run to run). ms a frame, the main thread's Draw stage CPU / its GPU time:
+
+| Settings | OpenGL Draw CPU / GPU | Vulkan Draw CPU / GPU | DMA sink thread (both) |
+|---|---|---|---|
+| defaults, 960 x 720 | 7.3 / 31.6, 10.4 / 37.1 | 8.1 / 8.1, 9.7 / 8.2 | 6.8 .. 8.9 |
+| Graphics Enhanced, 1920 x 1080 Fill Screen, Render Resolution x1.00 | 14.7 / 87.0, 20.6 / 86.2 | 12.7 / 22.8, 14.6 / 23.1 | 7.7 .. 9.5 |
+
+The GPU's time is a quarter of OpenGL's (the world's many small batches, about 1,150 to 1,650 a frame and 2,300 to 3,250 draw calls,
+cost the GL driver far more). The drawing's CPU time is about the same: the world renderer's per-batch work (6 ms a frame on the
+reference run either way) and the replica's primitives; with OpenGL part of it runs on the driver's own threads. The frame is bound by
+the game's update on the game thread (18 to 30 ms at defaults; 70 ms with the widened view's two draw frames at 16:9 / Fill Screen):
+the next milestone's work (rac1's docs/performance.md, "The game's update").

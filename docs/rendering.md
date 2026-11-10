@@ -691,10 +691,30 @@ settings.md "The single run" has what it does, how it was found, the proofs and 
 Defaults (4:3) and the double run: the reference run's RAM the same as M14's at every frame and its pictures at 3000 / 3500 / 4000
 0 pixels; the double run at 16:9 against 4:3 the same at every frame, unmasked.
 
+## M23: the Vulkan renderer (2026-11-10)
+
+rac1's Vulkan backend ([vulkan.md](vulkan.md)): Options > Graphics > Renderer, `renderer auto` (Vulkan in a window, OpenGL headless),
+`RAC3_RENDERER=vulkan|opengl|auto`. Every OpenGL module keeps its code and gains a Vulkan branch: the GS replica's drawing
+(`runtime/gs/gs_draw.cpp`: the targets on vk_context's stack, a pipeline per GL state, `gs_draw_vk.h` the contract for the drawers at
+its places), the world renderer, the terrain's compute program, the lighting (cascades, cube shadows, the AO modes and MXAO, sun rays,
+the composite), the ambient particles, the frame's picture put back and the movies (`gs_display.cpp`), the debug menu (ImGui's Vulkan
+backend), the profiler's GPU stages (rac1's `GpuApi`). The batch MRP's drawers stay OpenGL's (not drawn with Vulkan: the default
+renderer draws none).
+
+Vulkan against OpenGL, headless, the same runs (the pictures `scratch/m23/imgcmp.py`, the game's RAM every frame): vulkan.md
+"Results". Level 8's aquarium room from frame ~4210 differs, and OpenGL's picture is the wrong one: `zfx_copy_depth` (the Z buffer
+views, "Level 8's white, striped picture" above) copies the target's depth with `glBlitFramebuffer` while the scissor test is on, so
+the copy holds only the last primitive's 256 x 256 scissor box and the haze's inversion writes depth 1.0 over the rest (seams at
+x / y 256 and a see-through Ratchet in OpenGL); Vulkan's copy is whole. One line fixes OpenGL (`glDisable(GL_SCISSOR_TEST)` before
+that blit; checked: the two then agree, mean 0.018 of 255): not made in M23 (the OpenGL picture and its proofs unchanged), left for a
+decision. `rt_read_copy`'s blit in `zfx_draw` mode 1 is worth the same check.
+
 ## Switches
 
 - `RAC3_PERF_OPAQUE=0|1|2`, `RAC3_PERF_PKT_MEMO=0|1|2` (M9: rac1's held opaque runs and the instances' memo; 2 their checks),
   `RAC3_PERF_COPIES=0`, `RAC3_PERF_XGKICK=0` (M8's) - each on by default, `=0` as before.
+- `RAC3_RENDERER=vulkan|opengl|auto` (M23: the graphics API for one run, [vulkan.md](vulkan.md); comma-separated with the words below),
+  `RAC3_VK_FAIL=loader|check|first|crash|lost`, `RAC3_VK_MARKERS=1`, `RAC3_VK_VALIDATION=1`, `RAC3_VK_PIPELINE_CACHE=0|1` (rac1's).
 - `RAC3_RENDERER=mrp1|batch` (a player's switch; the debug menu's Rendering tab, `RAC3_DEVMENU_DO=<frame>:renderer:mrp1`):
   rac1's renderer (the default when the setup exported its assets) or the batch MRP (the default for the batch MRP's checks).
 - `RAC3_GRAPHICS="key value,.."` (testing) the Graphics settings for a run (settings.md); `RAC3_VIEW_PROJ_CHECK=1` the projection

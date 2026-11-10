@@ -279,7 +279,7 @@ void memory_section() {
     const prof::Resources& R = prof::resources();
     ImGui::Text("Process: resident %.0f MB (peak %.0f MB), address space %.0f MB", mb(R.rss), mb(R.rss_peak), mb(R.virt));
     ImGui::TextDisabled("The EE's RAM (32 MB) and scratchpad, the IOP's RAM: fixed, inside the resident memory");
-    ImGui::Text("GPU: %s (%s, OpenGL)", R.gl_renderer.c_str(), R.gl_vendor.c_str());
+    ImGui::Text("GPU: %s (%s, %s)", R.gl_renderer.c_str(), R.gl_vendor.c_str(), R.api.c_str());
     if (R.drm) {
         ImGui::Text("Kernel (%s): this process %.0f MB in VRAM, %.0f MB in GTT (system memory the GPU maps)", R.drm_driver.c_str(), mb(R.drm_vram), mb(R.drm_gtt));
         if (R.dev_vram_total > 0)

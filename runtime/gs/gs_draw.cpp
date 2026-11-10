@@ -1,7 +1,10 @@
 // See gs_draw.h.
 #include <runtime/gs/gs_draw.h>
+#include <runtime/gs/gs_draw_vk.h>
 
 #include <glad/glad.h>
+#include <runtime/vk/vk_context.h>
+#include <runtime/vk/vk_shaders.h>
 
 #include <algorithm>
 #include <chrono>
@@ -13,6 +16,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 namespace rac3::gs {
@@ -147,8 +151,29 @@ struct RenderTarget {
     int zbp = -1;
     uint32_t zpsm = 0;
     uint64_t zuse = 0;
+    // (M23, Vulkan: docs/vulkan.md) its colour image (RGBA8) and depth image (D32): `fbo`, `tex` and `depth` are then 1 when made (the
+    // GL code's tests of them hold), the images these
+    vk::GpuImage vc, vd;
 };
 uint64_t g_zuse = 0;
+// (M23) the Vulkan target bound by the replica's drawing (vk_bind): -1 the frame's own (the screen), else a render target's page
+int g_vk_bound = -1;
+void vk_bind(int want);
+// (M23) a new image cleared whole (colour 0, depth 1), left in `final`
+void vk_clear_new(vk::GpuImage& img, bool depth, VkImageLayout final) {
+    vk::end_rendering();
+    vk::transition_image(vk::cmd(), img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    if (depth) {
+        const VkClearDepthStencilValue dv = {1.0f, 0};
+        const VkImageSubresourceRange sr = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        vkCmdClearDepthStencilImage(vk::cmd(), img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dv, 1, &sr);
+    } else {
+        const VkClearColorValue cc = {{0.0f, 0.0f, 0.0f, 0.0f}};
+        const VkImageSubresourceRange sr = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(vk::cmd(), img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cc, 1, &sr);
+    }
+    vk::transition_image(vk::cmd(), img, final);
+}
 // orig: (none) the bound framebuffer's buffers `what` cleared whole (colour 0, depth 1), whatever the drawing's scissor test and
 // masks; those restored
 void clear_whole(GLbitfield what) {
@@ -165,8 +190,26 @@ void clear_whole(GLbitfield what) {
     glColorMask(cm[0], cm[1], cm[2], cm[3]);
     glDepthMask(dm);
 }
+std::map<uint32_t, RenderTarget>& g_rt_all();
 // the target's depth buffer, its size the target's (attached to its framebuffer; the framebuffer left bound)
 void render_target_depth(RenderTarget& r) {
+    if (vk::is_active()) {  // (M23) a D32 image, cleared to the far end; a target bound gets it at once
+        r.depth = 1;
+        if (r.depth_w == r.w && r.depth_h == r.h && r.vd.image != VK_NULL_HANDLE) return;
+        int page = -1;
+        for (const auto& [pg, t] : g_rt_all()) if (&t == &r) page = static_cast<int>(pg);
+        const bool bound = page >= 0 && g_vk_bound == page;
+        if (bound) vk_bind(-1);
+        vk::destroy_image(r.vd);
+        vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT,
+                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                         VK_IMAGE_ASPECT_DEPTH_BIT, r.vd);
+        vk_clear_new(r.vd, true, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        r.depth_w = r.w;
+        r.depth_h = r.h;
+        if (bound) vk_bind(page);
+        return;
+    }
     if (r.depth == 0) glGenRenderbuffers(1, &r.depth);
     glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
     if (r.depth_w != r.w || r.depth_h != r.h) {
@@ -180,6 +223,7 @@ void render_target_depth(RenderTarget& r) {
     }
 }
 std::map<uint32_t, RenderTarget> g_rt;
+std::map<uint32_t, RenderTarget>& g_rt_all() { return g_rt; }
 // (M7) the frame-sized targets' resolution (Viewport::rt_kx / rt_ky, set by draw()) and the frame's width in 64 pixels (the targets of
 // that width are scaled: the 3D's, the screen's copies; the half-size ones - the bloom's - and the menus' are not)
 float g_rt_kx = 1.0f, g_rt_ky = 1.0f;
@@ -199,6 +243,23 @@ bool rt_stale(const RenderTarget& r, int w, int h) {
 RenderTarget& render_target(uint32_t fbp, int w, int h) {
     RenderTarget& r = g_rt[fbp];
     if (!rt_stale(r, w, h)) return r;
+    if (vk::is_active()) {  // (M23) its colour image made (again), cleared whole; its depth image with it
+        if (g_vk_bound == static_cast<int>(fbp)) vk_bind(-1);
+        r.fbo = 1;
+        r.tex = 1;
+        rt_scale_of(w, r.kx, r.ky);
+        r.lw = w;
+        r.lh = h;
+        r.w = r.kx == 1.0f ? w : static_cast<int>(std::lround(static_cast<float>(w) * r.kx));
+        r.h = r.ky == 1.0f ? h : static_cast<int>(std::lround(static_cast<float>(h) * r.ky));
+        vk::destroy_image(r.vc);
+        vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_R8G8B8A8_UNORM,
+                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                         VK_IMAGE_ASPECT_COLOR_BIT, r.vc);
+        vk_clear_new(r.vc, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (r.depth != 0) render_target_depth(r);
+        return r;
+    }
     if (r.fbo == 0) {
         glGenFramebuffers(1, &r.fbo);
         glGenTextures(1, &r.tex);
@@ -226,6 +287,8 @@ int g_screen_w = 0, g_screen_h = 0;
 struct TexEntry {
     GLuint id = 0;
     uint64_t gen = ~0ull;
+    vk::GpuImage img;  // (M23, Vulkan: the texture's image)
+    bool made() const { return id != 0 || img.image != VK_NULL_HANDLE; }
 };
 std::unordered_map<std::pair<uint64_t, uint64_t>, TexEntry, TexKeyHash> g_tex;
 
@@ -252,10 +315,24 @@ namespace {
 struct RtRead {
     GLuint fbo = 0, tex = 0;
     int w = 0, h = 0;
+    vk::GpuImage img;  // (M23, Vulkan)
 };
 std::map<uint32_t, RtRead> g_rt_read;
 const RtRead& rt_read_copy(uint32_t page, const RenderTarget& r) {
     RtRead& c = g_rt_read[page];
+    if (vk::is_active()) {  // (M23) an RGBA8 image of the target's size
+        if (c.img.image == VK_NULL_HANDLE || c.w != r.w || c.h != r.h) {
+            vk::destroy_image(c.img);
+            vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_R8G8B8A8_UNORM,
+                             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT, c.img);
+            vk_clear_new(c.img, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            c.w = r.w;
+            c.h = r.h;
+            c.fbo = 1;
+            c.tex = 1;
+        }
+        return c;
+    }
     if (c.fbo == 0 || c.w != r.w || c.h != r.h) {
         if (c.fbo == 0) {
             glGenFramebuffers(1, &c.fbo);
@@ -285,6 +362,27 @@ std::map<uint32_t, RtCopy> g_rt_copy;
 }  // namespace
 
 void rt_read(std::map<uint32_t, RtPicture>& out) {
+    if (vk::is_active()) {  // (M23) the targets' colour images read back (waited for), rows from row 0 as GL's
+        for (auto& [page, r] : g_rt) {
+            if (r.vc.image == VK_NULL_HANDLE) continue;
+            RtPicture& p = out[page];
+            p.w = r.lw;
+            p.h = r.lh;
+            std::vector<uint8_t> phys(static_cast<size_t>(r.w) * static_cast<size_t>(r.h) * 4);
+            vk::read_image_region(r.vc, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, r.w, r.h, 4, phys.data());
+            if (r.w == r.lw && r.h == r.lh) {
+                p.px = std::move(phys);
+                continue;
+            }
+            p.px.resize(static_cast<size_t>(r.lw) * static_cast<size_t>(r.lh) * 4);
+            for (int y = 0; y < r.lh; ++y)
+                for (int x = 0; x < r.lw; ++x) {
+                    const int px = std::min(r.w - 1, static_cast<int>((static_cast<float>(x) + 0.5f) * r.kx)), py = std::min(r.h - 1, static_cast<int>((static_cast<float>(y) + 0.5f) * r.ky));
+                    std::memcpy(&p.px[(static_cast<size_t>(y) * static_cast<size_t>(r.lw) + static_cast<size_t>(x)) * 4], &phys[(static_cast<size_t>(py) * static_cast<size_t>(r.w) + static_cast<size_t>(px)) * 4], 4);
+                }
+        }
+        return;
+    }
     GLint fb = 0;
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &fb);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -320,24 +418,29 @@ bool rt_read_z(uint32_t zbp, int x, int y, int w, int h, std::vector<uint32_t>& 
     const int x0 = std::max(x, 0), y0 = std::max(y, 0), x1 = std::min(x + w, t->lw), y1 = std::min(y + h, t->lh);
     if (x1 <= x0 || y1 <= y0) return true;
     std::vector<float> d(static_cast<size_t>(x1 - x0) * static_cast<size_t>(y1 - y0));
+    const bool vkon = vk::is_active();  // (M23: the depth image read back)
     GLint fb = 0;
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &fb);
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, t->fbo);
+    if (!vkon) {
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &fb);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, t->fbo);
+    }
     if (t->w == t->lw && t->h == t->lh) {
-        glReadPixels(x0, y0, x1 - x0, y1 - y0, GL_DEPTH_COMPONENT, GL_FLOAT, d.data());
+        if (vkon) vk::read_image_region(const_cast<RenderTarget*>(t)->vd, VK_IMAGE_ASPECT_DEPTH_BIT, x0, y0, x1 - x0, y1 - y0, 4, d.data());
+        else glReadPixels(x0, y0, x1 - x0, y1 - y0, GL_DEPTH_COMPONENT, GL_FLOAT, d.data());
     } else {  // (a scaled target: each GS pixel's depth the nearest of its pixels)
         const int px0 = static_cast<int>(static_cast<float>(x0) * t->kx), py0 = static_cast<int>(static_cast<float>(y0) * t->ky);
         const int px1 = std::min(t->w, static_cast<int>(std::ceil(static_cast<float>(x1) * t->kx))), py1 = std::min(t->h, static_cast<int>(std::ceil(static_cast<float>(y1) * t->ky)));
         std::vector<float> pd(static_cast<size_t>(px1 - px0) * static_cast<size_t>(py1 - py0));
-        glReadPixels(px0, py0, px1 - px0, py1 - py0, GL_DEPTH_COMPONENT, GL_FLOAT, pd.data());
+        if (vkon) vk::read_image_region(const_cast<RenderTarget*>(t)->vd, VK_IMAGE_ASPECT_DEPTH_BIT, px0, py0, px1 - px0, py1 - py0, 4, pd.data());
+        else glReadPixels(px0, py0, px1 - px0, py1 - py0, GL_DEPTH_COMPONENT, GL_FLOAT, pd.data());
         for (int yy = y0; yy < y1; ++yy)
             for (int xx = x0; xx < x1; ++xx) {
                 const int px = std::clamp(static_cast<int>((static_cast<float>(xx) + 0.5f) * t->kx), px0, px1 - 1), py = std::clamp(static_cast<int>((static_cast<float>(yy) + 0.5f) * t->ky), py0, py1 - 1);
                 d[static_cast<size_t>(yy - y0) * static_cast<size_t>(x1 - x0) + static_cast<size_t>(xx - x0)] = pd[static_cast<size_t>(py - py0) * static_cast<size_t>(px1 - px0) + static_cast<size_t>(px - px0)];
             }
     }
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(fb));
+    if (!vkon) glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(fb));
     // window depth d = 1 - Z s (draw(): s 2^-32 / 2^-24 / 2^-16 by ZBUF's PSM): Z = (1 - d) / s, the nearest, within the format
     const double s = t->zpsm == 0 ? 1.0 / 4294967296.0 : t->zpsm == 1 ? 1.0 / 16777216.0 : 1.0 / 65536.0;
     const double zmax = t->zpsm == 0 ? 4294967295.0 : t->zpsm == 1 ? 16777215.0 : 65535.0;
@@ -350,6 +453,7 @@ bool rt_read_z(uint32_t zbp, int x, int y, int w, int h, std::vector<uint32_t>& 
 }
 
 void rt_snapshot(bool restore) {
+    if (vk::is_active()) return;  // (M23: the dual check is OpenGL's only)
     GLint fb = 0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
     glDisable(GL_SCISSOR_TEST);
@@ -455,7 +559,7 @@ uint32_t texture_for(const Gs& gs, uint64_t tex0, uint64_t texa, const TexImage*
     TexEntry& e = tex_entry(key0, texa);
     // the image the primitive sampled (its id), or the memory as it is now (its generation)
     const uint64_t ver = img != nullptr ? img->id : gs.generation() | (1ull << 63);
-    if (e.id != 0 && e.gen == ver) return e.id;
+    if (e.made() && e.gen == ver) return e.id;
     const int tw = 1 << std::min(10u, field(tex0, 26, 4)), th = 1 << std::min(10u, field(tex0, 30, 4));
     std::vector<uint32_t> px;
     if (img == nullptr) {
@@ -463,9 +567,18 @@ uint32_t texture_for(const Gs& gs, uint64_t tex0, uint64_t texa, const TexImage*
         for (int y = 0; y < th; ++y)
             for (int x = 0; x < tw; ++x) px[static_cast<size_t>(y) * tw + x] = gs.texel(tex0, texa, x, y);
     }
-    if (e.id == 0) glGenTextures(1, &e.id);
-    glBindTexture(GL_TEXTURE_2D, e.id);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, img != nullptr ? img->px.data() : px.data());
+    if (vk::is_active()) {  // (M23) the texture's image (made again for another size), uploaded in the frame's commands
+        if (e.img.image == VK_NULL_HANDLE || e.img.width != static_cast<uint32_t>(tw) || e.img.height != static_cast<uint32_t>(th)) {
+            vk::destroy_image(e.img);
+            vk::create_image(static_cast<uint32_t>(tw), static_cast<uint32_t>(th), VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                             VK_IMAGE_ASPECT_COLOR_BIT, e.img);
+        }
+        vk::upload_image_2d(e.img, img != nullptr ? static_cast<const void*>(img->px.data()) : static_cast<const void*>(px.data()), static_cast<size_t>(tw) * static_cast<size_t>(th) * 4, 0, 0, tw, th);
+    } else {
+        if (e.id == 0) glGenTextures(1, &e.id);
+        glBindTexture(GL_TEXTURE_2D, e.id);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, img != nullptr ? img->px.data() : px.data());
+    }
     ++g_stat_gl_up;
     static FILE* s_hash = [] { const char* f = std::getenv("RAC3_TEX_HASH"); return f != nullptr ? std::fopen(f, "w") : nullptr; }();
     if (s_hash != nullptr) {  // testing: a hash of each upload's texels, with the draw() it was made in
@@ -487,7 +600,7 @@ bool texture_stale(const Gs& gs, uint64_t tex0, uint64_t texa, const TexImage* i
     const uint64_t key0 = tex0 & 0x1fffffffffffffffull;
     const TexEntry& e = tex_entry(key0, texa);
     const uint64_t ver = img != nullptr ? img->id : gs.generation() | (1ull << 63);
-    return !(e.id != 0 && e.gen == ver);
+    return !(e.made() && e.gen == ver);
 }
 
 struct V {
@@ -545,6 +658,7 @@ void find_locs(GLuint prog, DrawLocs& l) {
 }  // namespace
 
 unsigned batch_program(const char* vs) {
+    if (vk::is_active()) return 0;  // (M23: the batch MRP's drawers are OpenGL's: none with Vulkan)
     draw_init();
     // (the replica's fragment shader, the same source: the same code)
     const GLuint prog = glCreateProgram();
@@ -619,6 +733,53 @@ void blend_state(const DrawState& st, bool to_rt) {
     glBlendFuncSeparate(sf, df, GL_ONE, GL_ZERO);
 }
 
+// orig: (none) (M23) blend_state's choice for Vulkan: the same factors and equations, Vulkan's enums, into `o` (vk_blend, vk_sf,
+// vk_df, vk_op, vk_fix: the constant alpha FIX)
+void vk_blend_of(const DrawState& st, bool to_rt, HostState& o) {
+    o.vk_blend = field(st.prim, 6, 1) != 0;
+    o.vk_sf = VK_BLEND_FACTOR_ONE;
+    o.vk_df = VK_BLEND_FACTOR_ZERO;
+    o.vk_op = VK_BLEND_OP_ADD;
+    o.vk_fix = 0.0f;
+    if (!o.vk_blend) return;
+    const uint32_t A = field(st.alpha, 0, 2), B = field(st.alpha, 2, 2), C = field(st.alpha, 4, 2), D = field(st.alpha, 6, 2);
+    o.vk_fix = std::min(static_cast<float>(field(st.alpha, 32, 8)) / 128.0f, 1.0f);
+    const VkBlendFactor cf = C == 2 ? VK_BLEND_FACTOR_CONSTANT_ALPHA : (C == 1 ? VK_BLEND_FACTOR_DST_ALPHA : VK_BLEND_FACTOR_SRC_ALPHA);
+    const VkBlendFactor cf1 = C == 2 ? VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA : (C == 1 ? VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+    auto factor = [&](uint32_t who, VkBlendFactor& f) {
+        const int k0 = D == who ? 1 : 0, k1 = (A == who ? 1 : 0) - (B == who ? 1 : 0);
+        if (k1 == 0) {
+            f = k0 != 0 ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ZERO;
+            return 1;
+        }
+        if (k0 == 0) {
+            f = cf;
+            return k1;
+        }
+        f = k1 < 0 ? cf1 : VK_BLEND_FACTOR_ONE;
+        return 1;
+    };
+    VkBlendFactor sf = VK_BLEND_FACTOR_ZERO, df = VK_BLEND_FACTOR_ZERO;
+    const int ss = factor(0, sf), ds = factor(1, df);
+    VkBlendOp op = VK_BLEND_OP_ADD;
+    if (ss >= 0 && ds >= 0) op = VK_BLEND_OP_ADD;
+    else if (ss < 0 && ds >= 0) op = VK_BLEND_OP_REVERSE_SUBTRACT;
+    else if (ss >= 0) op = VK_BLEND_OP_SUBTRACT;
+    else sf = df = VK_BLEND_FACTOR_ZERO;
+    if (to_rt) {
+        auto as_gs = [](VkBlendFactor f) {
+            if (f == VK_BLEND_FACTOR_SRC_ALPHA) return VK_BLEND_FACTOR_SRC1_ALPHA;
+            if (f == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA) return VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
+            return f;
+        };
+        sf = as_gs(sf);
+        df = as_gs(df);
+    }
+    o.vk_sf = sf;
+    o.vk_df = df;
+    o.vk_op = op;
+}
+
 // orig: (none) see gs_draw.h: draw_list's per-primitive decisions for a projected 3D primitive of state `st`, applied at once
 bool host_bind(const HostDrawCtx& c, const DrawState& st, HostState& o) {
     const Viewport& v = c.v;
@@ -656,6 +817,14 @@ bool host_bind(const HostDrawCtx& c, const DrawState& st, HostState& o) {
     }
     int x0 = static_cast<int>(field(st.scissor, 0, 11)), x1 = static_cast<int>(field(st.scissor, 16, 11));
     int y0 = static_cast<int>(field(st.scissor, 32, 11)), y1 = static_cast<int>(field(st.scissor, 48, 11));
+    const bool vkon = vk::is_active();  // (M23: the target bound and the state named for Vulkan, gs_draw_vk.h)
+    auto scissor = [vkon](int sx, int sy, int sw, int sh) {
+        if (vkon) vk::set_scissor(true, sx, sy, sw, sh);
+        else {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(sx, sy, sw, sh);
+        }
+    };
     if (o.to_rt) {
         const int rw = std::max(64, static_cast<int>(field(st.frame, 16, 6)) * 64), rh = std::max(rw, 512);
         RenderTarget& r = render_target(fbp, rw, rh);
@@ -665,20 +834,29 @@ bool host_bind(const HostDrawCtx& c, const DrawState& st, HostState& o) {
             r.zuse = ++g_zuse;
             render_target_depth(r);
         }
-        glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
-        glViewport(0, 0, r.w, r.h);
+        if (vkon) {
+            vk_bind(static_cast<int>(fbp));
+            vk::set_viewport(0, 0, r.w, r.h);
+        } else {
+            glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
+            glViewport(0, 0, r.w, r.h);
+        }
         o.fbw = static_cast<float>(r.lw);
         o.fbh = static_cast<float>(r.lh);
         o.rt = 1;
         o.sx = 1.0f;
-        glEnable(GL_SCISSOR_TEST);
-        if (r.kx == 1.0f && r.ky == 1.0f) glScissor(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
-        else glScissor(static_cast<int>(std::lround(static_cast<float>(x0) * r.kx)), static_cast<int>(std::lround(static_cast<float>(y0) * r.ky)),
-                       static_cast<int>(std::lround(static_cast<float>(x1 + 1) * r.kx)) - static_cast<int>(std::lround(static_cast<float>(x0) * r.kx)),
-                       static_cast<int>(std::lround(static_cast<float>(y1 + 1) * r.ky)) - static_cast<int>(std::lround(static_cast<float>(y0) * r.ky)));
+        if (r.kx == 1.0f && r.ky == 1.0f) scissor(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+        else scissor(static_cast<int>(std::lround(static_cast<float>(x0) * r.kx)), static_cast<int>(std::lround(static_cast<float>(y0) * r.ky)),
+                     static_cast<int>(std::lround(static_cast<float>(x1 + 1) * r.kx)) - static_cast<int>(std::lround(static_cast<float>(x0) * r.kx)),
+                     static_cast<int>(std::lround(static_cast<float>(y1 + 1) * r.ky)) - static_cast<int>(std::lround(static_cast<float>(y0) * r.ky)));
     } else {
-        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(c.screen_fbo));
-        glViewport(v.x, v.y, v.w, v.h);
+        if (vkon) {
+            vk_bind(-1);
+            vk::set_viewport(v.x, v.y, v.w, v.h);
+        } else {
+            glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(c.screen_fbo));
+            glViewport(v.x, v.y, v.w, v.h);
+        }
         o.fbw = c.fb_w;
         o.fbh = c.fb_h;
         o.rt = 0;
@@ -689,11 +867,17 @@ bool host_bind(const HostDrawCtx& c, const DrawState& st, HostState& o) {
         const bool wide = sx < 1.0f && !v.cut_3d;
         const int sx0 = wide && x0 <= 0 ? v.x : static_cast<int>(wx(static_cast<float>(x0)));
         const int sx1 = wide && static_cast<float>(x1 + 1) >= FB_W ? v.x + v.w : static_cast<int>(wx(static_cast<float>(x1 + 1)));
-        glEnable(GL_SCISSOR_TEST);
-        glScissor(sx0, static_cast<int>(static_cast<float>(v.y) + static_cast<float>(v.h) - static_cast<float>(y1 + 1) * sy), sx1 - sx0,
-                  static_cast<int>(static_cast<float>(y1 - y0 + 1) * sy));
+        scissor(sx0, static_cast<int>(static_cast<float>(v.y) + static_cast<float>(v.h) - static_cast<float>(y1 + 1) * sy), sx1 - sx0,
+                static_cast<int>(static_cast<float>(y1 - y0 + 1) * sy));
     }
     const uint32_t m = o.fbmsk;
+    if (vkon) {
+        o.vk_mask = ((m & 0xffu) != 0xffu ? 1u : 0u) | ((m & 0xff00u) != 0xff00u ? 2u : 0u) | ((m & 0xff0000u) != 0xff0000u ? 4u : 0u) |
+                    ((m & 0xff000000u) != 0xff000000u ? 8u : 0u);
+        vk_blend_of(st, o.to_rt, o);
+        o.vk_cmp = !o.ztest ? VK_COMPARE_OP_ALWAYS : ztst == 0 ? VK_COMPARE_OP_NEVER : ztst == 1 ? VK_COMPARE_OP_ALWAYS : ztst == 2 ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_LESS;
+        return true;
+    }
     glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, (m & 0xff000000u) != 0xff000000u);
     blend_state(st, o.to_rt);
     if (o.ztest) {
@@ -707,7 +891,277 @@ bool host_bind(const HostDrawCtx& c, const DrawState& st, HostState& o) {
     return true;
 }
 
+// ---- (M23) the replica's drawing with Vulkan (docs/vulkan.md): the GL program's uniforms as push constants, its five samplers as a
+// set, a pipeline per GL state the replica sets (the blend, the colour mask, the depth test, the target's formats); the targets bound
+// on vk_context's stack (vk_bind), viewports and scissors as the GL's (the images in OpenGL's orientation) ----
+namespace {
+struct VkPush {
+    float uFb[2];
+    float uScaleX;
+    int32_t uRt;
+    float uFogCol[3];
+    int32_t uFge;
+    float uScrMap[4];
+    int32_t uTme, uTfx, uTcc, uAte, uAtst, uAref, uAfail, uPass, uScrTex, uDate, uDatm, uMipN, uMipLo, uMipLcm, uMipMxl;
+    float uMipK, uMipL;
+    int32_t _pad[3];
+};
+static_assert(sizeof(VkPush) == 128);
+struct VkPipeKey {
+    int topo = 0;
+    bool zt = false, zw = false;
+    int cmp = 0;
+    bool blend = false;
+    int sf = 0, df = 0, op = 0;
+    uint32_t mask = 0xf;
+    int dfmt = 0;
+    bool stencil = false;
+    int prog = 0;  // (0 the replica's, 1 the Z buffer views')
+    uint64_t packed() const {  // (a hash map's key)
+        auto f = [](int v) { return static_cast<uint64_t>(static_cast<uint32_t>(v)); };
+        return f(topo) | f(zt) << 4 | f(zw) << 5 | f(cmp) << 6 | f(blend) << 9 | f(sf) << 10 | f(df) << 15 | f(op) << 20 | static_cast<uint64_t>(mask) << 24 |
+               (f(dfmt) & 0xffff) << 32 | f(stencil) << 48 | f(prog) << 49;
+    }
+};
+VkShaderModule g_vvs = VK_NULL_HANDLE, g_vfs = VK_NULL_HANDLE, g_zvs = VK_NULL_HANDLE, g_zfs = VK_NULL_HANDLE;
+VkDescriptorSetLayout g_vset = VK_NULL_HANDLE, g_zset = VK_NULL_HANDLE;
+VkPipelineLayout g_vlayout = VK_NULL_HANDLE, g_zlayout = VK_NULL_HANDLE;
+std::unordered_map<uint64_t, VkPipeline> g_vpipes;
+vk::GpuImage g_vscreen;  // the screen's copy (the primitives that read the frame: DATE, the frame as a texture)
+vk::GpuImage g_vzdepth;  // the Z buffer views' copy of a target's depth
+uint64_t g_vk_skipped_batches = 0;
+void vk_draw_shutdown() {
+    const VkDevice d = vk::device();
+    for (auto& [k, p] : g_vpipes) vkDestroyPipeline(d, p, nullptr);
+    g_vpipes.clear();
+    for (VkShaderModule* m : {&g_vvs, &g_vfs, &g_zvs, &g_zfs})
+        if (*m != VK_NULL_HANDLE) vkDestroyShaderModule(d, *m, nullptr), *m = VK_NULL_HANDLE;
+    for (VkPipelineLayout* l : {&g_vlayout, &g_zlayout})
+        if (*l != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, *l, nullptr), *l = VK_NULL_HANDLE;
+    for (VkDescriptorSetLayout* l : {&g_vset, &g_zset})
+        if (*l != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(d, *l, nullptr), *l = VK_NULL_HANDLE;
+    vk::destroy_image_now(g_vscreen);
+    vk::destroy_image_now(g_vzdepth);
+    for (auto& [p, r] : g_rt) {
+        vk::destroy_image_now(r.vc);
+        vk::destroy_image_now(r.vd);
+    }
+    g_rt.clear();
+    for (auto& [p, c] : g_rt_read) vk::destroy_image_now(c.img);
+    g_rt_read.clear();
+    for (auto& [k, e] : g_tex) vk::destroy_image_now(e.img);
+    g_tex.clear();
+    g_vk_bound = -1;
+}
+VkDescriptorSetLayout vk_set_layout(int n) {
+    std::vector<VkDescriptorSetLayoutBinding> b(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        b[static_cast<size_t>(i)].binding = static_cast<uint32_t>(i);
+        b[static_cast<size_t>(i)].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        b[static_cast<size_t>(i)].descriptorCount = 1;
+        b[static_cast<size_t>(i)].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    ci.bindingCount = static_cast<uint32_t>(n);
+    ci.pBindings = b.data();
+    VkDescriptorSetLayout l = VK_NULL_HANDLE;
+    vkCreateDescriptorSetLayout(vk::device(), &ci, nullptr, &l);
+    return l;
+}
+VkPipelineLayout vk_pipe_layout(VkDescriptorSetLayout set, uint32_t push) {
+    VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, push};
+    VkPipelineLayoutCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    ci.setLayoutCount = 1;
+    ci.pSetLayouts = &set;
+    ci.pushConstantRangeCount = 1;
+    ci.pPushConstantRanges = &pcr;
+    VkPipelineLayout l = VK_NULL_HANDLE;
+    vkCreatePipelineLayout(vk::device(), &ci, nullptr, &l);
+    return l;
+}
+void vk_draw_init() {
+    if (g_vlayout != VK_NULL_HANDLE) return;
+    vk::register_shutdown_callback(vk_draw_shutdown);
+    g_vvs = vk::create_shader_module(vk::shaders::kGsDrawVs, sizeof(vk::shaders::kGsDrawVs));
+    g_vfs = vk::create_shader_module(vk::shaders::kGsDrawFs, sizeof(vk::shaders::kGsDrawFs));
+    g_zvs = vk::create_shader_module(vk::shaders::kGsZfxVs, sizeof(vk::shaders::kGsZfxVs));
+    g_zfs = vk::create_shader_module(vk::shaders::kGsZfxFs, sizeof(vk::shaders::kGsZfxFs));
+    g_vset = vk_set_layout(5);
+    g_zset = vk_set_layout(2);
+    g_vlayout = vk_pipe_layout(g_vset, sizeof(VkPush));
+    g_zlayout = vk_pipe_layout(g_zset, 64);
+}
+// the bound target's depth format (the frame's own: the window's depth and stencil; a render target's D32, or none yet)
+void vk_target_formats(VkPipeKey& k) {
+    if (g_vk_bound < 0) {
+        k.dfmt = static_cast<int>(vk::depth_stencil_format());
+        k.stencil = true;
+        return;
+    }
+    const RenderTarget& r = g_rt[static_cast<uint32_t>(g_vk_bound)];
+    k.dfmt = r.vd.image != VK_NULL_HANDLE ? static_cast<int>(VK_FORMAT_D32_SFLOAT) : 0;
+    k.stencil = false;
+}
+VkPipeline vk_pipe(const VkPipeKey& k) {
+    const auto it = g_vpipes.find(k.packed());
+    if (it != g_vpipes.end()) return it->second;
+    vk::GraphicsPipelineDesc d{};
+    d.layout = k.prog == 0 ? g_vlayout : g_zlayout;
+    d.vs = k.prog == 0 ? g_vvs : g_zvs;
+    d.fs = k.prog == 0 ? g_vfs : g_zfs;
+    d.topology = static_cast<VkPrimitiveTopology>(k.topo);
+    d.cull_mode = VK_CULL_MODE_NONE;
+    d.depth_test = k.zt;
+    d.depth_write = k.zw;
+    d.depth_compare = static_cast<VkCompareOp>(k.cmp);
+    d.blend_enable = k.blend;
+    d.src_color_blend = static_cast<VkBlendFactor>(k.sf);
+    d.dst_color_blend = static_cast<VkBlendFactor>(k.df);
+    d.color_blend_op = static_cast<VkBlendOp>(k.op);
+    d.src_alpha_blend = VK_BLEND_FACTOR_ONE;
+    d.dst_alpha_blend = VK_BLEND_FACTOR_ZERO;
+    d.alpha_blend_op = VK_BLEND_OP_ADD;
+    d.color_write_mask = k.mask;
+    d.has_depth_attachment = k.dfmt != 0;
+    d.has_stencil_attachment = k.stencil;
+    if (k.prog == 0) {
+        d.vertex_bindings = {{0, sizeof(V), VK_VERTEX_INPUT_RATE_VERTEX}};
+        d.vertex_attribs = {
+            {0, 0, VK_FORMAT_R32G32_SFLOAT, 0},
+            {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 2 * sizeof(float)},
+            {2, 0, VK_FORMAT_R32G32B32_SFLOAT, 6 * sizeof(float)},
+            {3, 0, VK_FORMAT_R32_SFLOAT, 9 * sizeof(float)},
+            {4, 0, VK_FORMAT_R32_SFLOAT, 10 * sizeof(float)},
+            {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 11 * sizeof(float)},
+        };
+    } else {
+        d.vertex_bindings = {{0, 2 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX}};
+        d.vertex_attribs = {{0, 0, VK_FORMAT_R32G32_SFLOAT, 0}};
+    }
+    const VkPipeline p = vk::create_graphics_pipeline(d);
+    g_vpipes[k.packed()] = p;
+    return p;
+}
+VkDescriptorImageInfo vk_image_info(VkImageView view, VkSampler smp) {
+    VkDescriptorImageInfo i{};
+    i.sampler = smp;
+    i.imageView = view;
+    i.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    return i;
+}
+void vk_write_set(VkDescriptorSet set, const VkDescriptorImageInfo* infos, int n) {
+    std::vector<VkWriteDescriptorSet> w(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        VkWriteDescriptorSet& x = w[static_cast<size_t>(i)];
+        x.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        x.dstSet = set;
+        x.dstBinding = static_cast<uint32_t>(i);
+        x.descriptorCount = 1;
+        x.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        x.pImageInfo = &infos[i];
+    }
+    vkUpdateDescriptorSets(vk::device(), static_cast<uint32_t>(n), w.data(), 0, nullptr);
+}
+// an image sampled now: in the shaders' layout (a render target drawn into before: its rendering ended by the transition)
+void vk_sampled(vk::GpuImage& img) {
+    if (img.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) vk::transition_image(vk::cmd(), img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+}  // namespace
+
+namespace {
+// orig: (none) (M23) the Vulkan target the drawing goes to: -1 the frame's own (vk_context's main images, the bottom of its stack),
+// else the render target at that page, pushed on the stack (one at a time)
+void vk_bind(int want) {
+    if (g_vk_bound == want) return;
+    if (g_vk_bound >= 0) vk::pop_target();
+    g_vk_bound = -1;
+    if (want < 0) return;
+    RenderTarget& r = g_rt[static_cast<uint32_t>(want)];
+    if (r.vc.image == VK_NULL_HANDLE) return;
+    vk::RenderTarget t{};
+    t.color_view = r.vc.view;
+    t.color_format = r.vc.format;
+    if (r.vd.image != VK_NULL_HANDLE) {
+        t.depth_view = r.vd.view;
+        t.depth_format = r.vd.format;
+    }
+    t.width = static_cast<uint32_t>(r.w);
+    t.height = static_cast<uint32_t>(r.h);
+    vk::push_target(t);
+    g_vk_bound = want;
+}
+}  // namespace
+
+// orig: (none) gs_draw_vk.h
+int vk_bound_page() { return g_vk_bound; }
+// orig: (none)
+vk::GpuImage* vk_bound_color() { return g_vk_bound < 0 ? &vk::active_color_image() : &g_rt[static_cast<uint32_t>(g_vk_bound)].vc; }
+// orig: (none)
+vk::GpuImage* vk_bound_depth() {
+    if (g_vk_bound < 0) return &vk::active_depth_image();
+    RenderTarget& r = g_rt[static_cast<uint32_t>(g_vk_bound)];
+    return r.vd.image != VK_NULL_HANDLE ? &r.vd : nullptr;
+}
+// orig: (none)
+vk::GpuImage* vk_rt_color(uint32_t fbp, int* lw, int* lh) {
+    const auto it = g_rt.find(fbp);
+    if (it == g_rt.end() || it->second.vc.image == VK_NULL_HANDLE) return nullptr;
+    if (lw != nullptr) *lw = it->second.lw;
+    if (lh != nullptr) *lh = it->second.lh;
+    return &it->second.vc;
+}
+// orig: (none)
+vk::GpuImage* vk_rt_depth(uint32_t fbp) {
+    const auto it = g_rt.find(fbp);
+    return it == g_rt.end() || it->second.vd.image == VK_NULL_HANDLE ? nullptr : &it->second.vd;
+}
+// orig: (none)
+void vk_unbind() { vk_bind(-1); }
+// orig: (none)
+void vk_ready(float fix) {
+    vk::GpuImage* c = vk_bound_color();
+    vk::GpuImage* d = vk_bound_depth();
+    if (c != nullptr && c->layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) vk::transition_image(vk::cmd(), *c, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    if (d != nullptr && d->layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+        vk::transition_image(vk::cmd(), *d, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    vk::ensure_rendering();
+    if (fix >= 0.0f) {
+        const float bc[4] = {0.0f, 0.0f, 0.0f, fix};
+        vkCmdSetBlendConstants(vk::cmd(), bc);
+    }
+}
+// orig: (none)
+void vk_pipeline_state(const HostState& hs, vk::GraphicsPipelineDesc& d) {
+    d.depth_test = hs.ztest;
+    d.depth_write = hs.ztest && hs.zwrite;
+    d.depth_compare = static_cast<VkCompareOp>(hs.vk_cmp);
+    d.blend_enable = hs.vk_blend;
+    d.src_color_blend = static_cast<VkBlendFactor>(hs.vk_sf);
+    d.dst_color_blend = static_cast<VkBlendFactor>(hs.vk_df);
+    d.color_blend_op = static_cast<VkBlendOp>(hs.vk_op);
+    d.src_alpha_blend = VK_BLEND_FACTOR_ONE;
+    d.dst_alpha_blend = VK_BLEND_FACTOR_ZERO;
+    d.alpha_blend_op = VK_BLEND_OP_ADD;
+    d.color_write_mask = hs.vk_mask;
+    VkPipeKey k;
+    vk_target_formats(k);
+    d.has_depth_attachment = k.dfmt != 0;
+    d.has_stencil_attachment = k.stencil;
+    if (k.dfmt == 0) d.depth_test = d.depth_write = false;
+}
+// orig: (none)
+vk::GpuImage* vk_texture_for(const Gs& gs, uint64_t tex0, uint64_t texa, const TexImage* img) {
+    texture_for(gs, tex0, texa, img);
+    return &tex_entry(tex0 & 0x1fffffffffffffffull, texa).img;
+}
+
 void draw_init() {
+    if (vk::is_active()) {  // (M23)
+        vk_draw_init();
+        return;
+    }
     if (g_prog != 0) return;
     g_prog = glCreateProgram();
     glAttachShader(g_prog, compile(GL_VERTEX_SHADER, VS));
@@ -878,6 +1332,68 @@ void zfx_copy_depth(const RenderTarget& r) {
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, z.dfbo);
     glBlitFramebuffer(0, 0, r.w, r.h, 0, 0, r.w, r.h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
 }
+// (M23) the program's other uniforms, for the Vulkan form (its push constants)
+struct ZfxParams {
+    int tfx = 0, tcc = 0, ta0 = 0, ta1 = 0, aem = 0, m16 = 0, dst = 0, src = 0;
+    int vc[4] = {0, 0, 0, 0};
+};
+// orig: (none) (M23) zfx_draw with Vulkan: the depth image copied (g_vzdepth), the colour image too in mode 1, the quads drawn into the
+// target with the Z buffer views' pipeline
+void zfx_draw_vk(uint32_t page, RenderTarget& r, const std::vector<float>& boxes, int mode, const ZfxParams& zp) {
+    if (r.vd.image == VK_NULL_HANDLE || r.vc.image == VK_NULL_HANDLE) return;
+    if (g_vzdepth.image == VK_NULL_HANDLE || g_vzdepth.width != static_cast<uint32_t>(r.w) || g_vzdepth.height != static_cast<uint32_t>(r.h)) {
+        vk::destroy_image(g_vzdepth);
+        vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                         VK_IMAGE_ASPECT_DEPTH_BIT, g_vzdepth);
+    }
+    vk::copy_image(r.vd, 0, 0, g_vzdepth, 0, 0, r.w, r.h, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    VkImageView color = vk::white_texture().view;
+    if (mode == 1) {
+        RtRead& c = const_cast<RtRead&>(rt_read_copy(page, r));
+        vk::copy_image(r.vc, 0, 0, c.img, 0, 0, r.w, r.h, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        color = c.img.view;
+    }
+    vk_bind(static_cast<int>(page));
+    vk::set_viewport(0, 0, r.w, r.h);
+    vk::set_scissor(false);
+    VkPipeKey k;
+    k.prog = 1;
+    k.topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    k.zt = true;
+    k.zw = mode == 0;
+    k.cmp = VK_COMPARE_OP_ALWAYS;
+    k.mask = mode == 0 ? 0u : 0xfu;
+    vk_target_formats(k);
+    std::vector<float> tri;
+    tri.reserve(boxes.size() / 4 * 12);
+    for (size_t i = 0; i + 3 < boxes.size(); i += 4) {
+        const float x0 = boxes[i], y0 = boxes[i + 1], x1 = boxes[i + 2], y1 = boxes[i + 3];
+        const float q[12] = {x0, y0, x1, y0, x0, y1, x1, y0, x1, y1, x0, y1};
+        tri.insert(tri.end(), q, q + 12);
+    }
+    if (tri.empty()) return;
+    const VkPipeline pipe = vk_pipe(k);
+    vk_ready();
+    const VkCommandBuffer cb = vk::cmd();
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    const VkSampler near = vk::get_sampler(VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+    const VkDescriptorImageInfo infos[2] = {vk_image_info(g_vzdepth.view, near), vk_image_info(color, near)};
+    const VkDescriptorSet set = vk::alloc_descriptor_set(g_zset);
+    vk_write_set(set, infos, 2);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_zlayout, 0, 1, &set, 0, nullptr);
+    struct {
+        float fb[2];
+        int32_t mode, dst, src, tfx, tcc, ta0, ta1, aem, m16, pad;
+        int32_t vc[4];
+    } push{{static_cast<float>(r.lw), static_cast<float>(r.lh)}, mode, zp.dst, zp.src, zp.tfx, zp.tcc, zp.ta0, zp.ta1, zp.aem, zp.m16, 0, {zp.vc[0], zp.vc[1], zp.vc[2], zp.vc[3]}};
+    static_assert(sizeof(push) == 64);
+    vkCmdPushConstants(cb, g_zlayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+    const vk::RingAlloc ra = vk::alloc_ring(tri.size() * sizeof(float), 16);
+    std::memcpy(ra.ptr, tri.data(), tri.size() * sizeof(float));
+    vkCmdBindVertexBuffers(cb, 0, 1, &ra.buffer, &ra.offset);
+    vkCmdDraw(cb, static_cast<uint32_t>(tri.size() / 2), 1, 0, 0);
+}
 // orig: (none) the quads `boxes` (GS pixels of `r`: x0, y0, x1, y1) drawn into `r` with the program in mode `mode` (the uniforms
 // other than the mode set by the caller, the program in use); the colour copy `color_tex` on unit 3 (mode 1)
 void zfx_draw(uint32_t page, RenderTarget& r, const std::vector<float>& boxes, int mode, GLuint color_tex) {
@@ -939,7 +1455,13 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     g_rt_kx = v.rt_kx;
     g_rt_ky = v.rt_ky;
     g_rt_fbw = v.screen_fbw;
+    // (M23) with Vulkan: the same decisions, the GL calls replaced by vk_context's (the targets on its stack, the state a pipeline's,
+    // drawn at flush()); the frame's own target is the one bound when draw() is called
+    const bool vkon = vk::is_active();
     GLint depth_func = GL_LESS;
+    if (vkon) {
+        vk_bind(-1);
+    } else {
     glGetIntegerv(GL_DEPTH_FUNC, &depth_func);
     glUseProgram(g_prog);
     glBindVertexArray(g_vao);
@@ -948,6 +1470,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     glDisable(GL_CULL_FACE);
     glEnable(GL_SCISSOR_TEST);
     glActiveTexture(GL_TEXTURE0);
+    }
     // the program in use (the replica's, or an MRP batch's: Primitive type 9). The uniforms of the GS state are set on a program
     // when it draws (sync below): a run of one state may draw with both (a batch's triangles between the replica's)
     GLuint cur_prog = g_prog;
@@ -955,9 +1478,13 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     int cur_rtflag = 0;
     int cur_pass = 0;  // (uPass)
     float scr_map[4] = {0, 0, 0, 0};  // (uScrMap: the frame's copy, of the primitive drawn alone)
-    glViewport(v.x, v.y, v.w, v.h);
     GLint screen_fbo = 0;
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &screen_fbo);
+    if (vkon) {
+        vk::set_viewport(v.x, v.y, v.w, v.h);
+    } else {
+        glViewport(v.x, v.y, v.w, v.h);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &screen_fbo);
+    }
     // the frame pages drawn into and then sampled (TEX0's base = FRAME's page * 32): render targets
     // A page sampled as CT32, CT24 or CT16 / CT16S counts: level 1's cutscenes draw the frame at half size into a CT16 page
     // (FRAME 0x2040193: 256 x 256 at page 0x193) and sample it as CT16 in the same frame (the distortion's triangles); counting
@@ -987,11 +1514,11 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         std::uint32_t fogcol = 0;
         int tme = 0, tfx = 0, tcc = 0, ate = 0, atst = 0, aref = 0, afail = 0, datm = 0, scr = 0, dt = 0;
         std::uint32_t fbmsk = 0;
-        GLuint tex = 0;
+        std::uint64_t tex = 0;  // (a GL texture's name; with Vulkan its vk::GpuImage's address)
         int lin = 0, wrap_s = 0, wrap_t = 0;
         int mip_n = 0, mip_lo = 0, lcm = 0, mxl = 0, lin_min = 0;
         float mip_k = 0.0f, mip_l = 0.0f;
-        GLuint mip_id[3] = {0, 0, 0};
+        std::uint64_t mip_id[3] = {0, 0, 0};
         bool blend = false;
         std::uint64_t alpha = 0;
         bool ztest = false, zwrite = false;
@@ -1082,7 +1609,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     bool last_tex_valid = false;
     const TexImage* last_tex_img = nullptr;
     uint64_t last_tex0 = 0, last_texa = 0;
-    GLuint last_tex_id = 0;
+    std::uint64_t last_tex_id = 0;
     GLenum batch_mode = GL_TRIANGLES;
     constexpr size_t kVboBytes = sizeof(V) * 131072;
     size_t vbo_off = kVboBytes;  // (a new buffer at the first draw)
@@ -1121,9 +1648,120 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             glDepthFunc(applied.ztst == 0 ? GL_NEVER : applied.ztst == 1 ? GL_ALWAYS : applied.ztst == 2 ? GL_LEQUAL : GL_LESS);
         }
     };
+    // (M23) flush()'s drawing with Vulkan: the textures' images in the shaders' layout, the pipeline of `applied` (the AFAIL split's
+    // two passes and RGB_ONLY's mask as issue()'s), the replica's runs drawn from the vertices put in the frame's ring
+    auto vk_flush_draw = [&] {
+        if (batch.empty()) return;
+        const Key& k = applied;
+        vk::GpuImage* tex = k.tme != 0 && k.tex != 0 ? reinterpret_cast<vk::GpuImage*>(k.tex) : nullptr;
+        if (tex != nullptr && tex->image != VK_NULL_HANDLE) vk_sampled(*tex);
+        else tex = nullptr;
+        vk::GpuImage* mips[3] = {nullptr, nullptr, nullptr};
+        for (int m = 0; m < 3; ++m)
+            if (k.tme != 0 && m < k.mip_n && k.mip_id[m] != 0) {
+                mips[m] = reinterpret_cast<vk::GpuImage*>(k.mip_id[m]);
+                if (mips[m]->image != VK_NULL_HANDLE) vk_sampled(*mips[m]);
+                else mips[m] = nullptr;
+            }
+        const bool scr = k.scr != 0 || k.dt != 0;
+        if (scr && g_vscreen.image != VK_NULL_HANDLE) vk_sampled(g_vscreen);
+        DrawState bs{};
+        bs.prim = k.blend ? (1ull << 6) : 0;
+        bs.alpha = k.alpha;
+        HostState hs;
+        vk_blend_of(bs, k.to_rt, hs);
+        VkPipeKey pk;
+        pk.topo = k.lines ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        pk.zt = k.ztest;
+        pk.zw = k.ztest && k.zwrite;
+        pk.cmp = !k.ztest ? VK_COMPARE_OP_ALWAYS : k.ztst == 0 ? VK_COMPARE_OP_NEVER : k.ztst == 1 ? VK_COMPARE_OP_ALWAYS : k.ztst == 2 ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_LESS;
+        pk.blend = hs.vk_blend;
+        pk.sf = hs.vk_sf;
+        pk.df = hs.vk_df;
+        pk.op = hs.vk_op;
+        const std::uint32_t m = k.fbmsk;
+        pk.mask = ((m & 0xffu) != 0xffu ? 1u : 0u) | ((m & 0xff00u) != 0xff00u ? 2u : 0u) | ((m & 0xff0000u) != 0xff0000u ? 4u : 0u) | ((m & 0xff000000u) != 0xff000000u ? 8u : 0u);
+        vk_target_formats(pk);
+        if (pk.dfmt == 0) pk.zt = pk.zw = false;
+        static const bool no_split = std::getenv("RAC3_GS_AFAIL_SPLIT") != nullptr && std::atoi(std::getenv("RAC3_GS_AFAIL_SPLIT")) == 0;
+        const bool split = !no_split && k.ztest && k.zwrite && k.ate != 0 && k.atst != 1 && k.afail != 0;
+        const bool rgb_only = k.ate != 0 && k.atst == 0 && k.afail == 3;
+        const vk::RingAlloc ra = vk::alloc_ring(batch.size() * sizeof(V), 16);
+        std::memcpy(ra.ptr, batch.data(), batch.size() * sizeof(V));
+        const VkSamplerAddressMode ws = k.wrap_s != 0 ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        const VkSamplerAddressMode wt = k.wrap_t != 0 ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        const VkFilter f0 = k.lin != 0 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST, f1 = k.lin_min != 0 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+        const VkSampler s0 = vk::get_sampler(f0, f0, ws, wt), s1 = vk::get_sampler(f1, f1, ws, wt);
+        const VkSampler near = vk::get_sampler(VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+        const VkImageView white = vk::white_texture().view;
+        const VkDescriptorImageInfo infos[5] = {
+            vk_image_info(tex != nullptr ? tex->view : white, s0),
+            vk_image_info(scr && g_vscreen.image != VK_NULL_HANDLE ? g_vscreen.view : white, near),
+            vk_image_info(mips[0] != nullptr ? mips[0]->view : white, s1),
+            vk_image_info(mips[1] != nullptr ? mips[1]->view : white, s1),
+            vk_image_info(mips[2] != nullptr ? mips[2]->view : white, s1),
+        };
+        const VkDescriptorSet set = vk::alloc_descriptor_set(g_vset);
+        vk_write_set(set, infos, 5);
+        VkPush push{};
+        push.uFb[0] = cur_fbw;
+        push.uFb[1] = cur_fbh;
+        push.uScaleX = k.sx;
+        push.uRt = cur_rtflag;
+        push.uFogCol[0] = static_cast<float>(k.fogcol & 0xff) / 255.0f;
+        push.uFogCol[1] = static_cast<float>((k.fogcol >> 8) & 0xff) / 255.0f;
+        push.uFogCol[2] = static_cast<float>((k.fogcol >> 16) & 0xff) / 255.0f;
+        push.uFge = k.fge;
+        for (int i = 0; i < 4; ++i) push.uScrMap[i] = scr_map[i];
+        push.uTme = k.tme;
+        push.uTfx = k.tfx;
+        push.uTcc = k.tcc;
+        push.uAte = k.ate;
+        push.uAtst = k.atst;
+        push.uAref = k.aref;
+        push.uAfail = k.afail;
+        push.uScrTex = k.scr;
+        push.uDate = k.dt;
+        push.uDatm = k.datm;
+        push.uMipN = k.mip_n;
+        push.uMipLo = k.mip_lo;
+        push.uMipLcm = k.lcm;
+        push.uMipMxl = k.mxl;
+        push.uMipK = k.mip_k;
+        push.uMipL = k.mip_l;
+        // (the pipelines made before the rendering begins: their formats the bound target's)
+        VkPipeKey zk = pk;
+        zk.mask = 0;
+        const VkPipeline zpipe = split ? vk_pipe(zk) : VK_NULL_HANDLE;
+        if (split) {
+            pk.zw = false;
+            if (k.ztst >= 2) pk.cmp = VK_COMPARE_OP_LESS_OR_EQUAL;
+        }
+        if (rgb_only) pk.mask &= ~8u;
+        const VkPipeline cpipe = vk_pipe(pk);
+        vk_ready(hs.vk_blend ? hs.vk_fix : -1.0f);
+        const VkCommandBuffer cb = vk::cmd();
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vlayout, 0, 1, &set, 0, nullptr);
+        vkCmdBindVertexBuffers(cb, 0, 1, &ra.buffer, &ra.offset);
+        auto pass = [&](VkPipeline pipe, int upass) {
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+            push.uPass = upass;
+            vkCmdPushConstants(cb, g_vlayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+            for (const Item& it : items)
+                if (!it.host) vkCmdDraw(cb, static_cast<uint32_t>(it.count), 1, static_cast<uint32_t>(it.first), 0);
+        };
+        if (split) pass(zpipe, 1);
+        pass(cpipe, 0);
+    };
     auto flush = [&] {
         if (items.empty()) return;
         ++g_stat_draws;
+        if (vkon) {  // (M23)
+            vk_flush_draw();
+            batch.clear();
+            items.clear();
+            return;
+        }
         // the vertices appended to one big buffer (a new one when it is full), drawn from their offset
         const size_t bytes = batch.size() * sizeof(V);
         if (bytes != 0) {
@@ -1271,6 +1909,13 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             static bool s_said = false;  // (the runs' logs: whether a frame had such a draw)
             if (!s_said) std::fprintf(stderr, "[gs_draw] a view of a render target's Z buffer drawn on its depth buffer (the first)\n");
             s_said = true;
+            if (vkon) {  // (M23: the state set again from the next key)
+                cur_rt = -2;
+                dirty = true;
+                screen_bound = false;
+                last_tex_valid = false;
+                return;
+            }
             glUseProgram(g_prog);
             cur_prog = g_prog;
             glBindVertexArray(g_vao);
@@ -1309,11 +1954,12 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             y1 = std::min(std::ceil(y1), static_cast<float>(field(st.scissor, 48, 11) + 1));
             if (x1 <= x0 || y1 <= y0) return 1;
             close_batch();
-            zfx_init();
+            if (!vkon) zfx_init();
             uint32_t zpage = 0;
             for (auto& [pg, r] : g_rt)
                 if (&r == zr) zpage = pg;
-            zfx_draw(zpage, *zr, {x0, y0, x1, y1}, 0, 0);
+            if (vkon) zfx_draw_vk(zpage, *zr, {x0, y0, x1, y1}, 0, ZfxParams{});
+            else zfx_draw(zpage, *zr, {x0, y0, x1, y1}, 0, 0);
             restore();
             return 1;
         }
@@ -1380,6 +2026,20 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 }
         }
         close_batch();
+        // FBMSK's 16-bit form: each channel's top five bits, the alpha's top bit
+        const uint32_t m16 = ((fbmsk >> 3) & 0x1fu) | (((fbmsk >> 11) & 0x1fu) << 5) | (((fbmsk >> 19) & 0x1fu) << 10) | (((fbmsk >> 31) & 1u) << 15);
+        ZfxParams zp;  // (M23: the uniforms below, for the Vulkan form)
+        zp.tfx = static_cast<int>(tfx);
+        zp.tcc = static_cast<int>(field(st.tex0, 34, 1));
+        zp.ta0 = static_cast<int>(field(st.texa, 0, 8));
+        zp.ta1 = static_cast<int>(field(st.texa, 32, 8));
+        zp.aem = static_cast<int>(field(st.texa, 15, 1));
+        zp.m16 = static_cast<int>(m16);
+        zp.vc[0] = c.r;
+        zp.vc[1] = c.g;
+        zp.vc[2] = c.b;
+        zp.vc[3] = c.a;
+        if (!vkon) {
         zfx_init();
         glUseProgram(g_zfx.prog);
         glUniform1i(g_zfx.tfx, static_cast<GLint>(tfx));
@@ -1387,10 +2047,9 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         glUniform1i(g_zfx.ta0, static_cast<GLint>(field(st.texa, 0, 8)));
         glUniform1i(g_zfx.ta1, static_cast<GLint>(field(st.texa, 32, 8)));
         glUniform1i(g_zfx.aem, static_cast<GLint>(field(st.texa, 15, 1)));
-        // FBMSK's 16-bit form: each channel's top five bits, the alpha's top bit
-        const uint32_t m16 = ((fbmsk >> 3) & 0x1fu) | (((fbmsk >> 11) & 0x1fu) << 5) | (((fbmsk >> 19) & 0x1fu) << 10) | (((fbmsk >> 31) & 1u) << 15);
         glUniform1i(g_zfx.m16, static_cast<GLint>(m16));
         glUniform4i(g_zfx.vc, c.r, c.g, c.b, c.a);
+        }
         for (int h = 0; h < 2; ++h)
             for (int sh = 0; sh < 2; ++sh) {
                 std::vector<float>& bx = boxes[h][sh];
@@ -1401,6 +2060,12 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 bool full = bx.size() / 4 == static_cast<size_t>(max_by) * bw_blocks && cv.size() >= static_cast<size_t>(max_by) * bw_blocks;
                 for (size_t q = 0; full && q < static_cast<size_t>(max_by) * bw_blocks; ++q) full = cv[q] != 0;
                 if (full) bx = {0.0f, 0.0f, static_cast<float>(r.lw), static_cast<float>(max_by * 8)};
+                if (vkon) {
+                    zp.dst = h;
+                    zp.src = sh;
+                    zfx_draw_vk(fbp, r, bx, 1, zp);
+                    continue;
+                }
                 glUseProgram(g_zfx.prog);
                 glUniform1i(g_zfx.dst, h);
                 glUniform1i(g_zfx.src, sh);
@@ -1423,6 +2088,24 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             const auto rt = g_rt.find(field(pr.st.frame, 0, 9));
             if (prim_filter == 1 || pr.tex == nullptr || rt == g_rt.end() || rt->second.fbo == 0) continue;
             close_batch();
+            if (vkon) {  // (M23: into its colour image, as the GL's texture)
+                RenderTarget& rr = rt->second;
+                if (rr.w == rr.lw && rr.h == rr.lh) {
+                    vk::upload_image_2d(rr.vc, pr.tex->px.data(), pr.tex->px.size() * 4, 0, 0, std::min(pr.tex->w, rr.w), std::min(pr.tex->h, rr.h), pr.tex->w);
+                } else {
+                    const int lw = std::min(pr.tex->w, rr.lw), lh = std::min(pr.tex->h, rr.lh);
+                    const int pw = static_cast<int>(std::lround(static_cast<float>(lw) * rr.kx)), ph = static_cast<int>(std::lround(static_cast<float>(lh) * rr.ky));
+                    std::vector<uint32_t> up(static_cast<size_t>(pw) * static_cast<size_t>(ph));
+                    for (int y = 0; y < ph; ++y)
+                        for (int x = 0; x < pw; ++x) {
+                            const int sx2 = std::min(lw - 1, static_cast<int>(static_cast<float>(x) / rr.kx)), sy2 = std::min(lh - 1, static_cast<int>(static_cast<float>(y) / rr.ky));
+                            std::memcpy(&up[static_cast<size_t>(y) * static_cast<size_t>(pw) + static_cast<size_t>(x)], &pr.tex->px[static_cast<size_t>(sy2) * static_cast<size_t>(pr.tex->w) + static_cast<size_t>(sx2)], 4);
+                        }
+                    vk::upload_image_2d(rr.vc, up.data(), up.size() * 4, 0, 0, std::min(pw, rr.w), std::min(ph, rr.h), pw);
+                }
+                dirty = true;
+                continue;
+            }
             glBindTexture(GL_TEXTURE_2D, rt->second.tex);  // (the target's rows from its row 0, as the memory's)
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
             const RenderTarget& rr = rt->second;
@@ -1448,6 +2131,14 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         if (pr.type == 7) {  // the frame's picture put back: drawn by the host, the GL state set again after it
             if (prim_filter == 1 || v.screen_picture == nullptr || pr.tex == nullptr) continue;
             close_batch();
+            if (vkon) {  // (M23: onto the frame's own target, the scissor off)
+                vk_bind(-1);
+                vk::set_scissor(false);
+                v.screen_picture(*pr.tex, v);
+                cur_rt = -2;
+                dirty = true;
+                continue;
+            }
             glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(screen_fbo));
             glDisable(GL_SCISSOR_TEST);
             glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -1471,6 +2162,14 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             hc.sampled = &sampled;
             hc.depth = depth;
             v.world_3d(pr, hc);
+            if (vkon) {  // (M23: the drawer bound what it drew into through host_bind: set again from the next key)
+                cur_rt = -2;
+                dirty = true;
+                screen_bound = false;
+                last_tex_valid = false;
+                host_run_fbp = -1;
+                continue;
+            }
             glUseProgram(g_prog);
             cur_prog = g_prog;
             glBindVertexArray(g_vao);
@@ -1488,7 +2187,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         }
         if (pr.type == 8) {  // the host's 3D here (the MRP's mobys drawn into a render target: the menus' item models)
             const uint32_t tfbp = field(pr.st.frame, 0, 9);
-            if (v.host_3d == nullptr || static_cast<int>(tfbp) == v.screen_fbp || sampled.count(tfbp * 32) == 0) {
+            if (vkon || v.host_3d == nullptr || static_cast<int>(tfbp) == v.screen_fbp || sampled.count(tfbp * 32) == 0) {
                 host_run_fbp = -1;
                 continue;
             }
@@ -1528,6 +2227,10 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         const HostBatch* hb = nullptr;
         const BatchDrawer* drawer = nullptr;
         size_t nseg = 1;
+        if (pr.type == 9 && vkon) {  // (M23: the batch MRP's drawers are OpenGL's)
+            ++g_vk_skipped_batches;
+            continue;
+        }
         if (pr.type == 9) {
             hb = pr.batch.get();
             const auto it = hb != nullptr ? g_drawers.find(hb->kind) : g_drawers.end();
@@ -1851,9 +2554,10 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                         close_batch();  // (making the copy binds its texture)
                         dirty = true;
                     }
-                    k.tex = rt_read_copy(fbp, src_rt->second).tex;  // (the target as the run's first primitive finds it: below)
+                    k.tex = vkon ? reinterpret_cast<std::uint64_t>(&const_cast<RtRead&>(rt_read_copy(fbp, src_rt->second)).img)
+                                 : rt_read_copy(fbp, src_rt->second).tex;  // (the target as the run's first primitive finds it: below)
                 } else if (from_rt) {
-                    k.tex = src_rt->second.tex;
+                    k.tex = vkon ? reinterpret_cast<std::uint64_t>(&src_rt->second.vc) : src_rt->second.tex;
                 } else if (last_tex_valid && p.tex.get() == last_tex_img && st.tex0 == last_tex0 && st.texa == last_texa) {
                     k.tex = last_tex_id;  // (the previous primitive's texture: as it was, nothing changed it since)
                 } else {
@@ -1863,6 +2567,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                         dirty = true;  // (the upload binds the texture on the unit)
                     }
                     k.tex = texture_for(gs, st.tex0, st.texa, p.tex.get());
+                    if (vkon) k.tex = reinterpret_cast<std::uint64_t>(&tex_entry(st.tex0 & 0x1fffffffffffffffull, st.texa).img);
                     last_tex_valid = true;
                     last_tex_img = p.tex.get();
                     last_tex0 = st.tex0;
@@ -1880,6 +2585,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                         dirty = true;
                     }
                     k.mip_id[m] = texture_for(gs, p.mip_tex0[m], st.texa, p.mip_tex[m].get());
+                    if (vkon) k.mip_id[m] = reinterpret_cast<std::uint64_t>(&tex_entry(p.mip_tex0[m] & 0x1fffffffffffffffull, st.texa).img);
                     last_tex_valid = false;  // (this may have replaced an entry the cache stands for)
                 }
                 // (a texture bound by the uploads above is not the batch's: the state is set again)
@@ -1982,21 +2688,63 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 if (want != cur_rt) {
                     if (to_rt) {
                         const RenderTarget& r = g_rt[fbp];
-                        glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
-                        glViewport(0, 0, r.w, r.h);
+                        if (vkon) {
+                            vk_bind(static_cast<int>(fbp));
+                            vk::set_viewport(0, 0, r.w, r.h);
+                        } else {
+                            glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
+                            glViewport(0, 0, r.w, r.h);
+                        }
                         cur_fbw = static_cast<float>(r.lw);
                         cur_fbh = static_cast<float>(r.lh);
                         cur_rtflag = 1;
                     } else {
-                        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(screen_fbo));
-                        glViewport(v.x, v.y, v.w, v.h);
+                        if (vkon) {
+                            vk_bind(-1);
+                            vk::set_viewport(v.x, v.y, v.w, v.h);
+                        } else {
+                            glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(screen_fbo));
+                            glViewport(v.x, v.y, v.w, v.h);
+                        }
                         cur_fbw = FB_W;
                         cur_fbh = FB_H;
                         cur_rtflag = 0;
                     }
                     cur_rt = want;
                 }
-                if (scr_tex || date) {
+                if ((scr_tex || date) && vkon) {
+                    // (M23) the screen's copy: as the GL's, which the default filter leaves incomplete (texelFetch reads zeros, see below)
+                    // unless RAC3_GS_SCREEN_FILTER: an image cleared to zeros, copied into only then
+                    static const bool s_filter = std::getenv("RAC3_GS_SCREEN_FILTER") != nullptr;
+                    if (g_vscreen.image == VK_NULL_HANDLE || g_vscreen.width != static_cast<uint32_t>(win_w) || g_vscreen.height != static_cast<uint32_t>(win_h)) {
+                        vk::destroy_image(g_vscreen);
+                        vk::create_image(static_cast<uint32_t>(win_w), static_cast<uint32_t>(win_h), VK_FORMAT_R8G8B8A8_UNORM,
+                                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT, g_vscreen);
+                        vk_clear_new(g_vscreen, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    }
+                    const float bx = static_cast<float>(v.w) * 0.5f * sx * 2.0f / FB_W, ax = static_cast<float>(v.x) + 0.5f * static_cast<float>(v.w) * (1.0f - sx);
+                    const float by = -static_cast<float>(v.h) / FB_H, ay = static_cast<float>(v.y + v.h);
+                    if (s_filter) {
+                        float bx0 = 1e9f, bx1 = -1e9f, by0 = 1e9f, by1 = -1e9f;
+                        for (const V& q : verts) {
+                            bx0 = std::min(bx0, ax + bx * q.x);
+                            bx1 = std::max(bx1, ax + bx * q.x);
+                            by0 = std::min(by0, ay + by * q.y);
+                            by1 = std::max(by1, ay + by * q.y);
+                        }
+                        const int cx0 = std::clamp(static_cast<int>(bx0) - 1, 0, win_w), cx1 = std::clamp(static_cast<int>(bx1) + 2, 0, win_w);
+                        const int cy0 = std::clamp(static_cast<int>(by0) - 1, 0, win_h), cy1 = std::clamp(static_cast<int>(by1) + 2, 0, win_h);
+                        vk::GpuImage& scr = vk::active_color_image();
+                        if (cx1 > cx0 && cy1 > cy0 && static_cast<uint32_t>(cx1) <= scr.width && static_cast<uint32_t>(cy1) <= scr.height)
+                            vk::copy_image(scr, cx0, cy0, g_vscreen, cx0, cy0, cx1 - cx0, cy1 - cy0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    }
+                    const float tw0 = static_cast<float>(1 << std::min(10u, field(st.tex0, 26, 4))), th0 = static_cast<float>(1 << std::min(10u, field(st.tex0, 30, 4)));
+                    scr_map[0] = ax;
+                    scr_map[1] = bx * tw0;
+                    scr_map[2] = ay;
+                    scr_map[3] = by * th0;
+                } else if (scr_tex || date) {
                     // the screen under the primitive copied (its window bounding box), sampled at the
                     // window position its texture coordinates name (GS pixel -> window as the vertices)
                     if (g_screen_copy == 0 || g_screen_w != win_w || g_screen_h != win_h) {
@@ -2040,6 +2788,19 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     scr_map[2] = ay;
                     scr_map[3] = by * th0;
                 }
+                if (vkon) {  // (M23: the copy of a target sampling itself; the scissor; the rest is the pipeline's, at flush())
+                    if (from_rt && feedback) {
+                        RenderTarget& r = g_rt[fbp];
+                        RtRead& c = const_cast<RtRead&>(rt_read_copy(fbp, r));
+                        vk::copy_image(r.vc, 0, 0, c.img, 0, 0, r.w, r.h, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    }
+                    vk::set_scissor(true, k.sc[0], k.sc[1], k.sc[2], k.sc[3]);
+                    cur = k;
+                    applied = k;
+                    dirty = false;
+                    have = !alone;
+                } else {
                 if (chg(&Key::fbmsk)) glColorMask((k.fbmsk & 0xffu) != 0xffu, (k.fbmsk & 0xff00u) != 0xff00u, (k.fbmsk & 0xff0000u) != 0xff0000u, (k.fbmsk & 0xff000000u) != 0xff000000u);
                 if (from_rt && feedback) {  // the copy of the target, made now (the run's primitives read it)
                     const RenderTarget& r = g_rt[fbp];
@@ -2053,7 +2814,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 }
                 if (tme) {
                     if (chg(&Key::tex) || chg(&Key::lin) || chg(&Key::wrap_s) || chg(&Key::wrap_t)) {
-                        glBindTexture(GL_TEXTURE_2D, k.tex);
+                        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(k.tex));
                         const bool lin = k.lin != 0;
                         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, lin ? GL_LINEAR : GL_NEAREST);
                         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, lin ? GL_LINEAR : GL_NEAREST);
@@ -2065,7 +2826,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                         const bool lin_min = k.lin_min != 0;
                         for (int m = 0; m < p.mip_n; ++m) {
                             glActiveTexture(GL_TEXTURE2 + m);
-                            glBindTexture(GL_TEXTURE_2D, k.mip_id[m]);
+                            glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(k.mip_id[m]));
                             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, lin_min ? GL_LINEAR : GL_NEAREST);
                             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, lin_min ? GL_LINEAR : GL_NEAREST);
                             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, k.wrap_s ? GL_REPEAT : GL_CLAMP_TO_EDGE);
@@ -2093,6 +2854,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 applied = k;
                 dirty = false;
                 have = !alone;
+                }
             }
             if (hb != nullptr) {  // the drawer's triangles, drawn in the run with the replica's of this state
                 ++g_stat_segs;
@@ -2129,7 +2891,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         }
     }
     close_batch();
-    if (cur_prog != g_prog) glUseProgram(g_prog);
+    if (!vkon && cur_prog != g_prog) glUseProgram(g_prog);
     ++g_draw_calls;
     static const bool s_stats = std::getenv("RAC3_FRAME_PROF") != nullptr;
     if (s_stats) {
@@ -2148,6 +2910,17 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             g_stat_stale = 0; g_stat_draw_ms = 0;
             g_stat_calls = g_stat_prims = g_stat_draws = 0;
         }
+    }
+    if (vkon) {  // (M23: the frame's own target bound again, the scissor off)
+        vk_bind(-1);
+        vk::set_viewport(v.x, v.y, v.w, v.h);
+        vk::set_scissor(false);
+        static uint64_t s_said = 0;
+        if (g_vk_skipped_batches != s_said && s_said == 0)
+            std::fprintf(stderr, "[gs_draw] Vulkan: the batch MRP's batches (type 9) are not drawn (OpenGL's drawers)\n");
+        s_said = g_vk_skipped_batches;
+        g_stat_draw_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - draw_t0).count();
+        return;
     }
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     if (cur_rt != -1) glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(screen_fbo));

@@ -16,6 +16,9 @@
 #include <render/mrp_tfrag_gpu.h>
 #include <render/mrp_world_scene.h>
 #include <runtime/gs/gs_draw.h>
+#include <runtime/gs/gs_draw_vk.h>
+#include <runtime/vk/vk_context.h>
+#include <runtime/vk/vk_shaders.h>
 #include <runtime/gs/gs_emu.h>
 #include <runtime/vu/vu_native.h>
 
@@ -55,6 +58,7 @@ uint32_t fld(uint64_t v, int lo, int n) { return static_cast<uint32_t>((v >> lo)
 struct Bucket {
     uint32_t w = 0, h = 0, levels = 0;
     GLuint tex = 0;
+    vk::GpuImage img;  // (M23, Vulkan: the array image, every level)
     std::vector<std::pair<int, int>> textures;  // (table, index) per layer
 };
 struct TexRef {
@@ -101,6 +105,45 @@ std::shared_ptr<PreloadedTextures> read_level_textures(int level) {
 }
 
 namespace {
+
+// orig: (none) (M23) a bucket's texels (load_textures's: palette[CSM1 index] per layer and level) into its Vulkan array image, by one
+// copy from the frame's ring
+void vk_upload_bucket(const Level& L, Bucket& b, uint32_t layers) {
+    vk::create_image(b.w, b.h, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, b.img,
+                     std::max(1u, layers), 0, VK_IMAGE_VIEW_TYPE_2D_ARRAY, b.levels);
+    if (b.img.image == VK_NULL_HANDLE) return;
+    size_t total = 0;
+    for (uint32_t l = 0; l < b.levels; ++l) total += static_cast<size_t>(std::max(1u, b.w >> l)) * std::max(1u, b.h >> l) * 4 * layers;
+    const vk::RingAlloc ra = vk::alloc_ring(std::max<size_t>(total, 16), 16);
+    auto csm1 = [](uint32_t i) { return ((i & 0x08) != 0) != ((i & 0x10) != 0) ? i ^ 0x18u : i; };
+    std::vector<VkBufferImageCopy> regions;
+    size_t at = 0;
+    for (size_t layer = 0; layer < b.textures.size(); ++layer) {
+        const formats::Texture& t = L.tex[b.textures[layer].first][static_cast<size_t>(b.textures[layer].second)];
+        uint32_t pal[256];
+        for (uint32_t i = 0; i < 256; ++i) pal[i] = t.palette[csm1(i)];
+        for (uint32_t l = 0; l < b.levels; ++l) {
+            const uint32_t w = std::max(1u, b.w >> l), h = std::max(1u, b.h >> l);
+            uint32_t* px = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(ra.ptr) + at);
+            const size_t n = static_cast<size_t>(w) * h;
+            if (l < t.mips.size() && t.mips[l].size() >= n)
+                for (size_t q = 0; q < n; ++q) px[q] = pal[t.mips[l][q]];
+            else
+                std::memset(px, 0, n * 4);
+            VkBufferImageCopy c{};
+            c.bufferOffset = ra.offset + at;
+            c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, static_cast<uint32_t>(layer), 1};
+            c.imageExtent = {w, h, 1};
+            regions.push_back(c);
+            at += n * 4;
+        }
+    }
+    vk::end_rendering();
+    vk::transition_image(vk::cmd(), b.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    if (!regions.empty())
+        vkCmdCopyBufferToImage(vk::cmd(), ra.buffer, b.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(regions.size()), regions.data());
+    vk::transition_image(vk::cmd(), b.img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
 
 // orig: (none) the level's textures (the world's, the mobys': read ahead by the level's load, else now) to RGBA (palette[CSM1 index],
 // the GS's 0..0x80 alpha kept) in one texture array per size, every mip (rac1's load_textures)
@@ -157,6 +200,10 @@ void load_textures(Level& L) {
         while ((b.w >> maxl) > 0 && (b.h >> maxl) > 0 && maxl < b.levels) ++maxl;
         b.levels = std::max(1u, std::min(b.levels, maxl));
         const uint32_t layers = static_cast<uint32_t>(b.textures.size());
+        if (vk::is_active()) {  // (M23) the same texels into an array image
+            vk_upload_bucket(L, b, layers);
+            continue;
+        }
         glGenTextures(1, &b.tex);
         glBindTexture(GL_TEXTURE_2D_ARRAY, b.tex);
         for (uint32_t l = 0; l < b.levels; ++l)
@@ -178,15 +225,17 @@ void load_textures(Level& L) {
             }
         }
     }
-    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    if (!vk::is_active()) glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
     L.ms_upload = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     std::fprintf(stderr, "[mrpw] level %d's textures: %zu tables, %zu arrays; read in %.0f ms (%s), made and uploaded in %.0f ms\n", L.id, L.tex.size(), L.buckets.size(),
                  L.ms_read, L.preloaded ? "ahead, at the level's load" : "now", L.ms_upload);
 }
 
 void free_level(Level& L) {
-    for (Bucket& b : L.buckets)
+    for (Bucket& b : L.buckets) {
+        if (b.img.image != VK_NULL_HANDLE) vk::destroy_image(b.img);  // (M23)
         if (b.tex != 0) glDeleteTextures(1, &b.tex);
+    }
     L = Level{};
 }
 
@@ -526,6 +575,8 @@ GLuint g_rec_buf = 0, g_sv_buf = 0, g_desc_buf = 0, g_cmda_buf = 0, g_cmde_buf =
 size_t g_rec_cap = 0, g_sv_cap = 0, g_desc_cap = 0, g_cmda_cap = 0, g_cmde_cap = 0;
 bool g_gl_tried = false, g_gl_ok = false;
 
+bool vk_world_init();  // (M23, below)
+
 GLuint compile(GLenum type, const std::string& src) {
     const GLuint sh = glCreateShader(type);
     const char* p = src.c_str();
@@ -544,6 +595,11 @@ GLuint compile(GLenum type, const std::string& src) {
 bool init_gl() {
     if (g_gl_tried) return g_gl_ok;
     g_gl_tried = true;
+    if (vk::is_active()) {  // (M23)
+        g_gl_ok = vk_world_init() && (tfrag_gpu_init() || !tfrag_gpu_enabled());
+        if (!g_gl_ok) std::fprintf(stderr, "[mrpw] the Vulkan programs or the tfrag compute program not made\n");
+        return g_gl_ok;
+    }
     p_mdai = reinterpret_cast<PfnMultiDrawArraysIndirect>(glfwGetProcAddress("glMultiDrawArraysIndirect"));
     p_mdei = reinterpret_cast<PfnMultiDrawElementsIndirect>(glfwGetProcAddress("glMultiDrawElementsIndirect"));
     if (p_mdai == nullptr || p_mdei == nullptr) return false;
@@ -610,6 +666,269 @@ bool init_gl() {
     g_gl_ok = tfrag_gpu_init() || !tfrag_gpu_enabled();
     if (!g_gl_ok) std::fprintf(stderr, "[mrpw] the tfrag compute program did not build\n");
     return g_gl_ok;
+}
+
+// ---- (M23) the Vulkan form (vk::is_active; docs/vulkan.md) ---------------------------------------------------------------------
+// The same programs (tools/gen_vk_shaders_world.py: the GLSL above in Vulkan's form): set 0 the five storage buffers (the template
+// words, the records, the stream vertices, the tfrag compute's vertices, the draw commands' words), set 1 a batch's uniforms (a std140
+// block in the frame's ring: vk_shaders.h ubo::kWorld_*) and its texture, set 2 the lit programs' (the lighting's block and maps);
+// uPass / uCheck push constants. A pipeline per program and GL state the GL path sets (host_bind's blend, mask, depth; the AFAIL
+// split's and RGB_ONLY's changes, as draw_batch makes them), and the bound target's formats. The frame's words in the frame's ring,
+// the draw commands drawn by vkCmdDraw(Indexed)Indirect with the commands the GL multi-draws (their baseInstance: gl_InstanceIndex)
+struct VkPipeKey {
+    int prog = 0, mask = 0, zt = 0, zw = 0, cmp = 0, blend = 0, sf = 0, df = 0, op = 0, cfmt = 0, dfmt = 0, sten = 0, bias = 0, clamp = 0;
+    // (the fields packed into one word: a hash map's key, looked up for every run of every batch - a std::map of tuples cost 7 % of
+    // the drawing thread)
+    uint64_t packed() const {
+        auto f = [](int v) { return static_cast<uint64_t>(static_cast<uint32_t>(v)); };
+        return f(prog) | f(mask) << 8 | f(zt) << 12 | f(zw) << 13 | f(cmp) << 14 | f(blend) << 17 | f(sf) << 18 | f(df) << 23 | f(op) << 28 |
+               (f(cfmt) & 0xffff) << 32 | (f(dfmt) & 0x3fff) << 48 | f(sten) << 62 | f(bias) << 63 | (f(clamp) != 0 ? 0x80ull : 0);
+    }
+};
+struct VkWorld {
+    bool tried = false, ok = false;
+    VkShaderModule vs[2][kProgs] = {}, fs[4] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early
+    VkDescriptorSetLayout set0 = VK_NULL_HANDLE, set1 = VK_NULL_HANDLE, set2 = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    std::unordered_map<uint64_t, VkPipeline> pipes;
+    vk::GpuBuffer dummy;  // (a storage buffer standing for one not made: the tfrag compute's vertices without the program)
+    // the frame's words (prepare's; put in the ring again when a mark of the same scene is drawn in a later Vulkan frame)
+    uint64_t frame = ~0ull;
+    std::vector<uint32_t> cmda, cmde, desc;
+    VkDescriptorBufferInfo rec{}, sv{}, dsc{};
+    VkBuffer cmda_buf = VK_NULL_HANDLE, cmde_buf = VK_NULL_HANDLE;
+    VkDeviceSize cmda_off = 0, cmde_off = 0;
+    // bind_run_texture's choice
+    VkImageView tex = VK_NULL_HANDLE;
+    VkSampler smp = VK_NULL_HANDLE;
+    VkDescriptorSet lit_set = VK_NULL_HANDLE;  // (the lit programs' set 2 of the frame: the receivers')
+    uint64_t lit_frame = ~0ull;                // (the Vulkan frame it was made in: its pool's)
+} g_vkw;
+
+void vk_world_shutdown() {
+    const VkDevice d = vk::device();
+    for (auto& [k, p] : g_vkw.pipes) vkDestroyPipeline(d, p, nullptr);
+    for (auto& v : g_vkw.vs)
+        for (VkShaderModule m : v)
+            if (m != VK_NULL_HANDLE) vkDestroyShaderModule(d, m, nullptr);
+    for (VkShaderModule m : g_vkw.fs)
+        if (m != VK_NULL_HANDLE) vkDestroyShaderModule(d, m, nullptr);
+    if (g_vkw.layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, g_vkw.layout, nullptr);
+    for (VkDescriptorSetLayout l : {g_vkw.set0, g_vkw.set1, g_vkw.set2})
+        if (l != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(d, l, nullptr);
+    vk::destroy_buffer_now(g_vkw.dummy);
+    g_vkw = VkWorld{};
+}
+
+VkDescriptorSetLayout vk_set_layout(const std::vector<std::pair<VkDescriptorType, VkShaderStageFlags>>& b) {
+    std::vector<VkDescriptorSetLayoutBinding> v(b.size());
+    for (size_t i = 0; i < b.size(); ++i) v[i] = {static_cast<uint32_t>(i), b[i].first, 1, b[i].second, nullptr};
+    VkDescriptorSetLayoutCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    ci.bindingCount = static_cast<uint32_t>(v.size());
+    ci.pBindings = v.data();
+    VkDescriptorSetLayout l = VK_NULL_HANDLE;
+    vkCreateDescriptorSetLayout(vk::device(), &ci, nullptr, &l);
+    return l;
+}
+
+// orig: (none) init_gl's Vulkan form: the shader modules, the sets' and the pipelines' layouts
+bool vk_world_init() {
+    namespace sh = vk::shaders;
+    auto mod = [](const uint32_t* c, size_t n) { return vk::create_shader_module(c, n); };
+#define RAC3_MRPW_VS(i, N) g_vkw.vs[0][i] = mod(sh::kMrpw##N##Vs, sizeof sh::kMrpw##N##Vs), g_vkw.vs[1][i] = mod(sh::kMrpw##N##LitVs, sizeof sh::kMrpw##N##LitVs)
+    RAC3_MRPW_VS(kProgStream, Stream);
+    RAC3_MRPW_VS(kProgTfrag, Tfrag);
+    RAC3_MRPW_VS(kProgShrub, Shrub);
+    RAC3_MRPW_VS(kProgTie, Tie);
+    RAC3_MRPW_VS(kProgMoby, Moby);
+#undef RAC3_MRPW_VS
+    g_vkw.fs[0] = mod(sh::kMrpwFs, sizeof sh::kMrpwFs);
+    g_vkw.fs[1] = mod(sh::kMrpwEarlyFs, sizeof sh::kMrpwEarlyFs);
+    g_vkw.fs[2] = mod(sh::kMrpwLitFs, sizeof sh::kMrpwLitFs);
+    g_vkw.fs[3] = mod(sh::kMrpwLitEarlyFs, sizeof sh::kMrpwLitEarlyFs);
+    const VkShaderStageFlags vs = VK_SHADER_STAGE_VERTEX_BIT, fs = VK_SHADER_STAGE_FRAGMENT_BIT;
+    const VkDescriptorType sb = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, ub = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, ci = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    g_vkw.set0 = vk_set_layout({{sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}});
+    g_vkw.set1 = vk_set_layout({{ub, vs | fs}, {ci, fs}});
+    g_vkw.set2 = vk_set_layout({{ub, vs | fs}, {ci, fs}, {ci, fs}});
+    const VkDescriptorSetLayout sets[3] = {g_vkw.set0, g_vkw.set1, g_vkw.set2};
+    const VkPushConstantRange pcr{vs | fs, 0, 8};
+    VkPipelineLayoutCreateInfo pci{};
+    pci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pci.setLayoutCount = 3;
+    pci.pSetLayouts = sets;
+    pci.pushConstantRangeCount = 1;
+    pci.pPushConstantRanges = &pcr;
+    vkCreatePipelineLayout(vk::device(), &pci, nullptr, &g_vkw.layout);
+    vk::create_buffer(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, g_vkw.dummy);
+    vk::register_shutdown_callback(vk_world_shutdown);
+    for (const auto& v : g_vkw.vs)
+        for (VkShaderModule m : v)
+            if (m == VK_NULL_HANDLE) return false;
+    for (VkShaderModule m : g_vkw.fs)
+        if (m == VK_NULL_HANDLE) return false;
+    return g_vkw.layout != VK_NULL_HANDLE;
+}
+
+// orig: (none) the pipeline of program `pi` (g_prog's index) in the GL state `d` names (vk_pipeline_state's, the pass's changes), for
+// the target bound now
+VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d) {
+    const vk::RenderTarget& t = vk::current_target();
+    VkPipeKey k;
+    k.prog = pi;
+    k.mask = static_cast<int>(d.color_write_mask);
+    k.zt = d.depth_test ? 1 : 0;
+    k.zw = d.depth_write ? 1 : 0;
+    k.cmp = static_cast<int>(d.depth_compare);
+    k.blend = d.blend_enable ? 1 : 0;
+    k.sf = static_cast<int>(d.src_color_blend);
+    k.df = static_cast<int>(d.dst_color_blend);
+    k.op = static_cast<int>(d.color_blend_op);
+    k.cfmt = static_cast<int>(t.color_format);
+    k.dfmt = t.depth_view != VK_NULL_HANDLE ? static_cast<int>(t.depth_format) : 0;
+    k.sten = t.stencil_view != VK_NULL_HANDLE ? 1 : 0;
+    k.bias = d.depth_bias_enable ? 1 : 0;
+    k.clamp = d.depth_clamp ? 1 : 0;
+    const uint64_t pk = k.packed();
+    static uint64_t s_last = ~0ull;  // (the last one asked: most runs of a batch use one)
+    static VkPipeline s_last_p = VK_NULL_HANDLE;
+    if (pk == s_last && s_last_p != VK_NULL_HANDLE) return s_last_p;
+    const auto it = g_vkw.pipes.find(pk);
+    if (it != g_vkw.pipes.end()) {
+        s_last = pk;
+        s_last_p = it->second;
+        return it->second;
+    }
+    vk::GraphicsPipelineDesc x = d;
+    x.layout = g_vkw.layout;
+    const bool lit = pi >= 2 * kProgs, early = (pi / kProgs) % 2 == 1;
+    x.vs = g_vkw.vs[lit ? 1 : 0][pi % kProgs];
+    x.fs = g_vkw.fs[(lit ? 2 : 0) + (early ? 1 : 0)];
+    x.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    x.cull_mode = VK_CULL_MODE_NONE;
+    x.vertex_bindings.clear();
+    x.vertex_attribs.clear();
+    const VkPipeline p = vk::create_graphics_pipeline(x);
+    g_vkw.pipes[pk] = p;
+    return p;
+}
+
+// orig: (none) (M23) the frame's words in the Vulkan frame's ring (prepare's, or again for a mark of the same scene in a later frame)
+void vk_frame_words(const SceneFrame& S) {
+    auto put = [](const void* data, size_t bytes, VkDescriptorBufferInfo& bi) {
+        const vk::RingAlloc ra = vk::alloc_ring(std::max<size_t>(bytes, 16), 16);
+        if (bytes != 0) std::memcpy(ra.ptr, data, bytes);
+        bi = {ra.buffer, ra.offset, std::max<size_t>(bytes, 16)};
+    };
+    put(g_vkw.desc.data(), g_vkw.desc.size() * 4, g_vkw.dsc);
+    put(S.recs.data(), S.recs.size() * 4, g_vkw.rec);
+    put(S.sverts.data(), S.sverts.size() * sizeof(StreamVertex), g_vkw.sv);
+    VkDescriptorBufferInfo a{}, e{};
+    put(g_vkw.cmda.data(), g_vkw.cmda.size() * 4, a);
+    put(g_vkw.cmde.data(), g_vkw.cmde.size() * 4, e);
+    g_vkw.cmda_buf = a.buffer, g_vkw.cmda_off = a.offset;
+    g_vkw.cmde_buf = e.buffer, g_vkw.cmde_off = e.offset;
+    g_vkw.frame = vk::frame_number();
+}
+
+// orig: (none) (M23) set 0 (the storage buffers: glBindBufferBase 0..4's) and the tfrag triangles' index buffer bound for the draws
+void vk_bind_words() {
+    VkDescriptorBufferInfo bi[5];
+    const VkBuffer tw = reinterpret_cast<VkBuffer>(tpl_words().vk_buffer(vk::frame_index()));
+    const VkBuffer tv = reinterpret_cast<VkBuffer>(tfrag_gpu_vk_vbo()), ti = reinterpret_cast<VkBuffer>(tfrag_gpu_vk_ibo());
+    bi[0] = {tw != VK_NULL_HANDLE ? tw : g_vkw.dummy.buffer, 0, VK_WHOLE_SIZE};
+    bi[1] = g_vkw.rec;
+    bi[2] = g_vkw.sv;
+    bi[3] = {tv != VK_NULL_HANDLE ? tv : g_vkw.dummy.buffer, 0, VK_WHOLE_SIZE};
+    bi[4] = g_vkw.dsc;
+    const VkDescriptorSet set = vk::alloc_descriptor_set(g_vkw.set0);
+    VkWriteDescriptorSet w[5]{};
+    for (uint32_t i = 0; i < 5; ++i) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].dstSet = set;
+        w[i].dstBinding = i;
+        w[i].descriptorCount = 1;
+        w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        w[i].pBufferInfo = &bi[i];
+    }
+    vkUpdateDescriptorSets(vk::device(), 5, w, 0, nullptr);
+    const VkCommandBuffer cb = vk::cmd();
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkw.layout, 0, 1, &set, 0, nullptr);
+    if (ti != VK_NULL_HANDLE) vkCmdBindIndexBuffer(cb, ti, 0, VK_INDEX_TYPE_UINT32);
+}
+
+// orig: (none) (M23) a batch's set 1: its uniforms' block (filled by `fill`, ubo::kWorld_* offsets) and its texture (bind_run_texture's;
+// none: a white one), bound
+template <typename F>
+void vk_bind_batch(F&& fill) {
+    const vk::RingAlloc ra = vk::alloc_ring(vk::shaders::ubo::kWorld_size, 256);
+    std::memset(ra.ptr, 0, vk::shaders::ubo::kWorld_size);
+    fill(static_cast<uint8_t*>(ra.ptr));
+    const VkDescriptorSet set = vk::alloc_descriptor_set(g_vkw.set1);
+    const VkDescriptorBufferInfo bi{ra.buffer, ra.offset, vk::shaders::ubo::kWorld_size};
+    VkDescriptorImageInfo ii{};
+    ii.imageView = g_vkw.tex != VK_NULL_HANDLE ? g_vkw.tex : vk::white_texture_array().view;
+    ii.sampler = g_vkw.smp != VK_NULL_HANDLE ? g_vkw.smp
+                                              : vk::get_sampler(VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+    ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet w[2]{};
+    for (int i = 0; i < 2; ++i) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].dstSet = set;
+        w[i].dstBinding = static_cast<uint32_t>(i);
+        w[i].descriptorCount = 1;
+    }
+    w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    w[0].pBufferInfo = &bi;
+    w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w[1].pImageInfo = &ii;
+    vkUpdateDescriptorSets(vk::device(), 2, w, 0, nullptr);
+    vkCmdBindDescriptorSets(vk::cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkw.layout, 1, 1, &set, 0, nullptr);
+}
+// orig: (none) (M23) a lit programs' set 2: the lighting's block (mrp_lighting.h lighting_vk_block: the receivers' with `vp` null, else
+// a caster pass's) and the maps (the cascades' and the cubes', compared LEQUAL with a linear filter, as the GL's textures)
+VkDescriptorSet vk_lit_set(const RenderView& v, const float* vp, const float* cube) {
+    const uint32_t n = vk::shaders::ubo::kLit_size;
+    const vk::RingAlloc ra = vk::alloc_ring(n, 256);
+    std::memset(ra.ptr, 0, n);
+    lighting_vk_block(static_cast<uint8_t*>(ra.ptr), v, vp, cube);
+    uint64_t map = 0, cmap = 0;
+    lighting_vk_maps(&map, &cmap);
+    const VkDescriptorSet set = vk::alloc_descriptor_set(g_vkw.set2);
+    const VkDescriptorBufferInfo bi{ra.buffer, ra.offset, n};
+    const VkSampler cmp = vk::get_sampler(VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, true,
+                                          VK_COMPARE_OP_LESS_OR_EQUAL, 1.0f, VK_SAMPLER_MIPMAP_MODE_NEAREST, 0.0f);
+    VkDescriptorImageInfo ii[2]{};
+    ii[0] = {cmp, reinterpret_cast<VkImageView>(map), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    ii[1] = {cmp, reinterpret_cast<VkImageView>(cmap), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w[3]{};
+    for (uint32_t i = 0; i < 3; ++i) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].dstSet = set;
+        w[i].dstBinding = i;
+        w[i].descriptorCount = 1;
+        w[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        if (i == 0) w[i].pBufferInfo = &bi;
+        else w[i].pImageInfo = &ii[i - 1];
+    }
+    vkUpdateDescriptorSets(vk::device(), 3, w, 0, nullptr);
+    return set;
+}
+// the block's fields by their offsets
+struct UboW {
+    uint8_t* p;
+    void f(uint32_t o, float v) const { std::memcpy(p + o, &v, 4); }
+    void i(uint32_t o, int32_t v) const { std::memcpy(p + o, &v, 4); }
+    void u(uint32_t o, uint32_t v) const { std::memcpy(p + o, &v, 4); }
+    void fv(uint32_t o, const float* v, int n) const { std::memcpy(p + o, v, static_cast<size_t>(n) * 4); }
+};
+// the GS's sampler of MMAG / MMIN / the wrap (g_samplers' index `s`), its levels sampled by textureLod
+VkSampler vk_sampler(uint32_t s) {
+    const VkFilter mag = (s & 1) != 0 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST, mn = (s & 2) != 0 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    return vk::get_sampler(mn, mag, (s & 4) != 0 ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                           (s & 8) != 0 ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, false, VK_COMPARE_OP_LESS_OR_EQUAL, 1.0f,
+                           VK_SAMPLER_MIPMAP_MODE_NEAREST, 16.0f);
 }
 
 // ---- the frame -----------------------------------------------------------------------------------------------------------------
@@ -796,6 +1115,11 @@ bool prepare(WorldFrame& wf) {
             }
             }
         }
+        if (vk::is_active()) {  // (M23: kept for the frame's ring, vk_frame_words)
+            g_vkw.cmda = cmda;
+            g_vkw.cmde = cmde;
+            g_vkw.desc = desc;
+        } else {
         upload(g_desc_buf, g_desc_cap, desc.data(), desc.size() * 4);
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmda_buf);
         if (cmda.size() * 4 > g_cmda_cap) g_cmda_cap = std::max(cmda.size() * 4, g_cmda_cap * 3 / 2);
@@ -806,10 +1130,15 @@ bool prepare(WorldFrame& wf) {
         glBufferData(GL_DRAW_INDIRECT_BUFFER, static_cast<GLsizeiptr>(std::max<size_t>(g_cmde_cap, 16)), nullptr, GL_STREAM_DRAW);
         if (!cmde.empty()) glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, static_cast<GLsizeiptr>(cmde.size() * 4), cmde.data());
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+        }
     }
-    upload(g_rec_buf, g_rec_cap, S.recs.data(), S.recs.size() * 4);
     static_assert(sizeof(StreamVertex) == 32);
+    if (vk::is_active()) {  // (M23)
+        vk_frame_words(S);
+    } else {
+    upload(g_rec_buf, g_rec_cap, S.recs.data(), S.recs.size() * 4);
     upload(g_sv_buf, g_sv_cap, S.sverts.data(), S.sverts.size() * sizeof(StreamVertex));
+    }
     g_st.ms_prep += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return true;
 }
@@ -856,6 +1185,7 @@ std::vector<std::pair<uint64_t, std::shared_ptr<const gs::TexImage>>> g_frame_gs
 struct GsTexGl {
     GLuint tex = 0;
     uint64_t used = 0;
+    vk::GpuImage img;  // (M23, Vulkan: a one-layer array image)
 };
 std::unordered_map<uint64_t, GsTexGl> g_gs_tex_gl;  // by the picture's id
 const gs::TexImage* gs_texture(uint64_t tex0) {
@@ -864,6 +1194,17 @@ const gs::TexImage* gs_texture(uint64_t tex0) {
     for (size_t i = g_frame_gs_tex.size(); i-- > 0;)  // (the texture's registers, not TCC / TFX / the CLUT's)
         if ((g_frame_gs_tex[i].first & 0x3fffffffffull) == (tex0 & 0x3fffffffffull) && g_frame_gs_tex[i].second) return g_frame_gs_tex[i].second.get();
     return nullptr;
+}
+// orig: (none) (M23) gs_texture_gl's Vulkan form
+vk::GpuImage& gs_texture_vk(const gs::TexImage& img) {
+    GsTexGl& e = g_gs_tex_gl[img.id];
+    e.used = g_st.frames;
+    if (e.img.image != VK_NULL_HANDLE) return e.img;
+    vk::create_image(static_cast<uint32_t>(img.w), static_cast<uint32_t>(img.h), VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                     VK_IMAGE_ASPECT_COLOR_BIT, e.img, 1, 0, VK_IMAGE_VIEW_TYPE_2D_ARRAY, 1);
+    vk::upload_image_2d(e.img, img.px.data(), img.px.size() * 4, 0, 0, img.w, img.h);
+    ++g_st.gs_tex_uploads;
+    return e.img;
 }
 GLuint gs_texture_gl(const gs::TexImage& img) {
     GsTexGl& e = g_gs_tex_gl[img.id];
@@ -881,7 +1222,8 @@ void gs_texture_frame() {  // (a frame's start: the old GL textures dropped)
     g_frame_gs_tex.clear();
     for (auto it = g_gs_tex_gl.begin(); it != g_gs_tex_gl.end();)
         if (it->second.used + 120 < g_st.frames) {
-            glDeleteTextures(1, &it->second.tex);
+            if (it->second.img.image != VK_NULL_HANDLE) vk::destroy_image(it->second.img);  // (M23)
+            if (it->second.tex != 0) glDeleteTextures(1, &it->second.tex);
             it = g_gs_tex_gl.erase(it);
         } else {
             ++it;
@@ -1001,6 +1343,8 @@ void bind_run_texture(const RunKey& k, bool tme, int& white, float& layer, int& 
     white = 0;
     layer = 0;
     mip_n = 0;
+    g_vkw.tex = VK_NULL_HANDLE;  // (M23: none chosen yet - a white one bound)
+    g_vkw.smp = VK_NULL_HANDLE;
     // the texture: the level's (its array, layer, the sampler of MMAG / MMIN / the wrap), the levels the GS may pick
     if (tme) {
         const TexRef* r = nullptr;
@@ -1008,10 +1352,15 @@ void bind_run_texture(const RunKey& k, bool tme, int& white, float& layer, int& 
             r = &g_level.ref[k.table][static_cast<size_t>(k.tex)];
         const gs::TexImage* gimg = r == nullptr && k.tex == mrpm::kSpecialTexture ? gs_texture(st.tex0) : nullptr;
         if (gimg != nullptr) {  // (a moby texture the assets do not name: its picture from the GS replica's memory, level 0)
+            const uint32_t s = (fld(st.tex1, 5, 1) != 0 ? 1u : 0u) | (fld(st.tex1, 6, 3) >= 4 ? 2u : 0u) | (fld(st.clamp, 0, 2) == 0 ? 4u : 0u) | (fld(st.clamp, 2, 2) == 0 ? 8u : 0u);
+            if (vk::is_active()) {  // (M23)
+                g_vkw.tex = gs_texture_vk(*gimg).view;
+                g_vkw.smp = vk_sampler(s);
+            } else {
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D_ARRAY, gs_texture_gl(*gimg));
-            const uint32_t s = (fld(st.tex1, 5, 1) != 0 ? 1u : 0u) | (fld(st.tex1, 6, 3) >= 4 ? 2u : 0u) | (fld(st.clamp, 0, 2) == 0 ? 4u : 0u) | (fld(st.clamp, 2, 2) == 0 ? 8u : 0u);
             glBindSampler(0, g_samplers[s]);
+            }
             layer = 0;
             mip_n = 0;
             ++g_st.gs_tex_batches;
@@ -1025,10 +1374,15 @@ void bind_run_texture(const RunKey& k, bool tme, int& white, float& layer, int& 
                 std::fprintf(stderr, "[mrpw dbg] texture not known: run kind %d table %d tex %d, TEX0 %016llx\n", kind0, k.table, k.tex,
                              static_cast<unsigned long long>(st.tex0));
         } else {
+            const uint32_t s = (fld(st.tex1, 5, 1) != 0 ? 1u : 0u) | (fld(st.tex1, 6, 3) >= 4 ? 2u : 0u) | (fld(st.clamp, 0, 2) == 0 ? 4u : 0u) | (fld(st.clamp, 2, 2) == 0 ? 8u : 0u);
+            if (vk::is_active()) {  // (M23)
+                g_vkw.tex = g_level.buckets[static_cast<size_t>(r->bucket)].img.view;
+                g_vkw.smp = vk_sampler(s);
+            } else {
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D_ARRAY, g_level.buckets[static_cast<size_t>(r->bucket)].tex);
-            const uint32_t s = (fld(st.tex1, 5, 1) != 0 ? 1u : 0u) | (fld(st.tex1, 6, 3) >= 4 ? 2u : 0u) | (fld(st.clamp, 0, 2) == 0 ? 4u : 0u) | (fld(st.clamp, 2, 2) == 0 ? 8u : 0u);
             glBindSampler(0, g_samplers[s]);
+            }
             layer = static_cast<float>(r->layer);
             const uint32_t mxl = std::min(fld(st.tex1, 2, 3), 3u);
             const bool mipmapped = mxl != 0 && fld(st.prim, 8, 1) == 0 && fld(st.tex1, 6, 3) >= 2;
@@ -1052,7 +1406,12 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     const gs::DrawState& st = k.st;
     if ((g_lit_now || g_part_now) && hs.depth_mode == 2) {  // (M12: the post pass's target, a render target with its depth; M14 the particles')
         GLint fb = 0;
+        if (vk::is_active()) {  // (M23: the render target's page; fbo != 0 its mark)
+            g_post_target.vk_page = gs::vk_bound_page();
+            fb = g_post_target.vk_page + 1;
+        } else {
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
+        }
         g_post_target.fbo = static_cast<unsigned>(fb);
         g_post_target.lw = hs.fbw;
         g_post_target.lh = hs.fbh;
@@ -1070,6 +1429,91 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     const bool fog_on = g_mrp_world_fog == 2 ? hs.fog : g_mrp_world_fog != 0;
     const int fge = fog_on && fld(st.prim, 5, 1) != 0 ? 1 : 0;
     const uint32_t fogcol = fge != 0 ? static_cast<uint32_t>(st.fogcol & 0xffffff) : 0;
+    if (vk::is_active()) {  // (M23) the same draws with Vulkan: the uniforms `use` sets in one block, the passes' GL state in pipelines
+        namespace U = vk::shaders::ubo;
+        vk_bind_batch([&](uint8_t* p) {
+            const UboW w{p};
+            w.f(U::kWorld_uOff, offx), w.f(U::kWorld_uOff + 4, offy);
+            w.i(U::kWorld_uDepthMode, hs.depth_mode);
+            w.fv(U::kWorld_uDepthAB, hs.dab, 4);
+            w.f(U::kWorld_uFb, hs.fbw), w.f(U::kWorld_uFb + 4, hs.fbh);
+            w.i(U::kWorld_uRt, hs.rt);
+            w.f(U::kWorld_uScaleX, hs.sx);
+            w.i(U::kWorld_uFlat, fld(st.prim, 3, 1) == 0 ? 1 : 0);
+            w.i(U::kWorld_uProj, g_mrp_world_projection);
+            w.fv(U::kWorld_uNdc, g_ndc, 2);
+            w.f(U::kWorld_uLayer, layer);
+            w.i(U::kWorld_uWhite, white);
+            w.i(U::kWorld_uFge, fge);
+            const float fc[3] = {static_cast<float>(fogcol & 0xff) / 255.0f, static_cast<float>((fogcol >> 8) & 0xff) / 255.0f, static_cast<float>((fogcol >> 16) & 0xff) / 255.0f};
+            w.fv(U::kWorld_uFogCol, fc, 3);
+            w.i(U::kWorld_uTme, tme ? 1 : 0);
+            w.i(U::kWorld_uTfx, static_cast<int>(fld(st.tex0, 35, 2)));
+            w.i(U::kWorld_uTcc, static_cast<int>(fld(st.tex0, 34, 1)));
+            w.i(U::kWorld_uAte, static_cast<int>(fld(st.test, 0, 1)));
+            w.i(U::kWorld_uAtst, static_cast<int>(fld(st.test, 1, 3)));
+            w.i(U::kWorld_uAref, static_cast<int>(fld(st.test, 4, 8)));
+            w.i(U::kWorld_uAfail, static_cast<int>(fld(st.test, 12, 2)));
+            w.i(U::kWorld_uMipN, mip_n);
+            w.i(U::kWorld_uMipFull, enhance::graphics().texture_full ? 1 : 0);
+            w.i(U::kWorld_uMipLcm, static_cast<int>(fld(st.tex1, 0, 1)));
+            w.i(U::kWorld_uMipMxl, static_cast<int>(std::min(fld(st.tex1, 2, 3), 3u)));
+            w.f(U::kWorld_uMipK, static_cast<float>(static_cast<int32_t>(fld(st.tex1, 32, 12) << 20) >> 20) / 16.0f);
+            w.f(U::kWorld_uMipL, static_cast<float>(1u << fld(st.tex1, 19, 2)));
+            w.u(U::kWorld_uLaunder, 0u);
+        });
+        if (g_lit_now && g_vkw.lit_set != VK_NULL_HANDLE)
+            vkCmdBindDescriptorSets(vk::cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkw.layout, 2, 1, &g_vkw.lit_set, 0, nullptr);
+        // the passes' states (issue()'s): the Z pass (split: no colour), the colour pass (split: no Z writes, LEQUAL; RGB_ONLY: no alpha)
+        vk::GraphicsPipelineDesc zd{}, cd{};
+        gs::vk_pipeline_state(hs, cd);
+        zd = cd;
+        zd.color_write_mask = 0;
+        if (hs.split) {
+            cd.depth_write = false;
+            if (hs.ztst >= 2) cd.depth_compare = VK_COMPARE_OP_LESS_OR_EQUAL;
+        }
+        if (hs.rgb_only) cd.color_write_mask &= ~static_cast<VkColorComponentFlags>(VK_COLOR_COMPONENT_A_BIT);
+        // the subranges (draw_all's) and their pipelines, made before the rendering begins
+        struct Sub {
+            size_t i, j;
+            int pi;
+            bool tfrag;
+            VkPipeline zp, cp;
+        };
+        static thread_local std::vector<Sub> subs;
+        subs.clear();
+        for (size_t i = 0; i < runs.size();) {
+            const RunKind kind = S.runs[runs[i]].kind;
+            const uint8_t e = early[i];
+            size_t j = i + 1;
+            while (j < runs.size() && S.runs[runs[j]].kind == kind && early[j] == e) ++j;
+            const int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
+                           (e != 0 ? kProgs : 0) + (g_lit_now ? 2 * kProgs : 0);
+            subs.push_back({i, j, pi, kind == RunKind::Tfrag, hs.split ? vk_world_pipe(pi, zd) : VK_NULL_HANDLE, vk_world_pipe(pi, cd)});
+            i = j;
+        }
+        gs::vk_ready(hs.vk_blend ? hs.vk_fix : -1.0f);
+        const VkCommandBuffer cb = vk::cmd();
+        auto draw_all_vk = [&](int pass) {
+            const int32_t push[2] = {pass, 0};
+            vkCmdPushConstants(cb, g_vkw.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, push);
+            for (const Sub& sb : subs) {
+                const uint32_t first = runs[sb.i], last = runs[sb.j - 1];
+                const uint32_t n = last - first + 1;
+                g_st.segs += static_cast<uint64_t>(sb.j - sb.i), ++g_st.draw_calls;
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pass == 1 ? sb.zp : sb.cp);
+                if (sb.tfrag) vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(first) * 20, n, 20);
+                else vkCmdDrawIndirect(cb, g_vkw.cmda_buf, g_vkw.cmda_off + static_cast<VkDeviceSize>(first) * 16, n, 16);
+            }
+        };
+        if (hs.split) {
+            ++g_st.splits;
+            draw_all_vk(1);
+        }
+        draw_all_vk(0);
+        return;
+    }
     bool set[kAllProgs] = {};
     auto use = [&](int pi, int pass) {
         glUseProgram(g_prog[pi]);
@@ -1205,6 +1649,71 @@ void caster_batch(const RunKey& k, bool solid, const std::vector<uint32_t>& runs
     float layer = 0;
     if (tme) bind_run_texture(k, tme, white, layer, mip_n, static_cast<int>(S.runs[runs[0]].kind));
     const bool alpha = !solid && !(tme && white != 0);  // (a texture not known: the caster solid)
+    if (vk::is_active()) {  // (M23) the same uniforms in a block, the casters' state (LESS, the offset, the clamp for a cascade) in pipelines
+        if (!tme) g_vkw.tex = VK_NULL_HANDLE, g_vkw.smp = VK_NULL_HANDLE;
+        namespace U = vk::shaders::ubo;
+        vk_bind_batch([&](uint8_t* p) {
+            const UboW w{p};
+            w.i(U::kWorld_uDepthMode, 0);
+            w.f(U::kWorld_uFb, hs.fbw), w.f(U::kWorld_uFb + 4, hs.fbh);
+            w.i(U::kWorld_uRt, hs.rt);
+            w.f(U::kWorld_uScaleX, hs.sx);
+            w.i(U::kWorld_uProj, 0);
+            w.fv(U::kWorld_uNdc, g_ndc, 2);
+            w.i(U::kWorld_uFge, 0);
+            w.i(U::kWorld_uMipFull, 0);
+            w.f(U::kWorld_uOff, static_cast<float>(fld(st.xyoffset, 0, 16))), w.f(U::kWorld_uOff + 4, static_cast<float>(fld(st.xyoffset, 32, 16)));
+            w.i(U::kWorld_uFlat, fld(st.prim, 3, 1) == 0 ? 1 : 0);
+            w.i(U::kWorld_uAte, alpha ? 1 : 0);
+            if (alpha) {
+                w.f(U::kWorld_uLayer, layer);
+                w.i(U::kWorld_uWhite, white);
+                w.i(U::kWorld_uTme, tme && white == 0 ? 1 : 0);
+                w.i(U::kWorld_uTfx, static_cast<int>(fld(st.tex0, 35, 2)));
+                w.i(U::kWorld_uTcc, static_cast<int>(fld(st.tex0, 34, 1)));
+                w.i(U::kWorld_uAtst, static_cast<int>(fld(st.test, 1, 3)));
+                w.i(U::kWorld_uAref, static_cast<int>(fld(st.test, 4, 8)));
+                w.i(U::kWorld_uAfail, static_cast<int>(fld(st.test, 12, 2)));
+                w.i(U::kWorld_uMipN, mip_n);
+                w.i(U::kWorld_uMipLcm, static_cast<int>(fld(st.tex1, 0, 1)));
+                w.i(U::kWorld_uMipMxl, static_cast<int>(std::min(fld(st.tex1, 2, 3), 3u)));
+                w.f(U::kWorld_uMipK, static_cast<float>(static_cast<int32_t>(fld(st.tex1, 32, 12) << 20) >> 20) / 16.0f);
+                w.f(U::kWorld_uMipL, static_cast<float>(1u << fld(st.tex1, 19, 2)));
+            } else {
+                w.i(U::kWorld_uTme, 0);
+            }
+        });
+        vk::GraphicsPipelineDesc d{};
+        d.depth_test = true;
+        d.depth_write = true;
+        d.depth_compare = VK_COMPARE_OP_LESS;
+        d.blend_enable = false;
+        d.color_write_mask = 0;
+        d.depth_clamp = cube == nullptr;
+        d.depth_bias_enable = true;
+        d.depth_bias_constant = 2.0f;
+        d.depth_bias_slope = 1.5f;
+        const VkCommandBuffer cb = vk::cmd();
+        const int32_t push[2] = {0, 0};
+        for (size_t i = 0; i < runs.size();) {
+            const RunKind kind = S.runs[runs[i]].kind;
+            size_t j = i + 1;
+            while (j < runs.size() && S.runs[runs[j]].kind == kind) ++j;
+            const int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
+                           2 * kProgs;
+            const VkPipeline pipe = vk_world_pipe(pi, d);
+            vk::ensure_rendering();
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+            vkCmdPushConstants(cb, g_vkw.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, push);
+            const uint32_t first = runs[i], last = runs[j - 1];
+            const uint32_t n = last - first + 1;
+            if (kind == RunKind::Tfrag) vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(first) * 20, n, 20);
+            else vkCmdDrawIndirect(cb, g_vkw.cmda_buf, g_vkw.cmda_off + static_cast<VkDeviceSize>(first) * 16, n, 16);
+            ++g_cst.draws;
+            i = j;
+        }
+        return;
+    }
     size_t i = 0;
     while (i < runs.size()) {
         const RunKind kind = S.runs[runs[i]].kind;
@@ -1268,6 +1777,11 @@ void caster_batch(const RunKey& k, bool solid, const std::vector<uint32_t>& runs
 // or tests none casts nothing; consecutive runs casting whole drawn together, the alpha-tested ones by their state
 void draw_casters(const SceneFrame& S, const uint64_t* regs0, const gs::HostState& hs, const RenderView& v, const float* vp, const float* cube, bool mobys_only = false) {
     std::fill(std::begin(g_caster_set), std::end(g_caster_set), false);
+    if (vk::is_active()) {  // (M23) the pass's sets: the words (set 0), the casters' block (set 2: lighting_bind_caster's)
+        vk_bind_words();
+        const VkDescriptorSet ls = vk_lit_set(v, vp, cube);
+        vkCmdBindDescriptorSets(vk::cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkw.layout, 2, 1, &ls, 0, nullptr);
+    }
     uint64_t regs[0x80];
     std::memcpy(regs, regs0, sizeof regs);
     int32_t tex[2] = {-1, -1};
@@ -1375,7 +1889,11 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
             break;
         }
     }
+    const bool vkon = vk::is_active();
     if (hs_ok) {
+        if (vkon) {  // (M23) the frame's words in this Vulkan frame's ring (set 0 bound again by each caster target's batches)
+            if (g_vkw.frame != vk::frame_number()) vk_frame_words(S);
+        } else {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, tpl_words().buffer());
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, g_rec_buf);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, g_sv_buf);
@@ -1383,6 +1901,7 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, g_desc_buf);
         glBindVertexArray(g_tfrag_vao);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tfrag_gpu_ibo());
+        }
         float vp[16], sph[4];
         for (int k = 0; k < lighting_cascades(); ++k) {
             lighting_cascade_begin(k, vp);
@@ -1395,6 +1914,11 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
             }
     }
     lighting_casters_end();
+    if (vkon) {  // (M23) the receivers' set 2: their block, the maps
+        g_vkw.lit_set = vk_lit_set(v, nullptr, nullptr);
+        g_vkw.lit_frame = vk::frame_number();
+        return;
+    }
     for (int i = 2 * kProgs; i < kAllProgs; ++i) {
         glUseProgram(g_prog[i]);
         lighting_bind_receiver(g_lit_loc[i], v);
@@ -1448,6 +1972,15 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
     }
     g_lit_now = lighting_active() && sp->pass <= kPassMobyRange;
     g_part_now = g_part_frame && sp->pass <= kPassMobyRange;
+    const bool vkon = vk::is_active();
+    if (vkon) {  // (M23) the frame's words (in this Vulkan frame's ring), set 0 and the index buffer
+        if (g_vkw.frame != vk::frame_number()) vk_frame_words(S);
+        vk_bind_words();
+        if (g_lit_now && g_vkw.lit_frame != vk::frame_number()) {  // (a mark of the same scene in a later Vulkan frame: the set made again)
+            g_vkw.lit_set = vk_lit_set(wf.cap->view, nullptr, nullptr);
+            g_vkw.lit_frame = vk::frame_number();
+        }
+    } else {
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, tpl_words().buffer());
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, g_rec_buf);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, g_sv_buf);
@@ -1455,6 +1988,7 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, g_desc_buf);
     glBindVertexArray(g_tfrag_vao);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tfrag_gpu_ibo());
+    }
     // the GS's registers as the range starts (the replica's), the range's writes applied in order up to each run
     uint64_t regs[0x80];
     std::memcpy(regs, wm->regs, sizeof regs);
@@ -1571,12 +2105,14 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
     }
     g_lit_now = false;
     g_part_now = false;
+    if (!vkon) {
     glBindVertexArray(0);
     glUseProgram(0);
     for (GLuint i = 0; i < 5; ++i) glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, 0);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
     glBindSampler(0, 0);
+    }
     g_st.ms_draw += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
@@ -1601,7 +2137,7 @@ const std::vector<uint32_t>& asset_rgba(int table, int idx) {
 // orig: (none) testing (RAC3_MRPW_TEXCHECK=1 with RAC3_MRPW_SCENE_CHECK=1: the replica runs the world's programs): each world triangle's
 // texture as the replica read it from its GS memory at the kick against the level texture the scene names for its TEX0
 void mrp_world_texcheck(const std::vector<gs::Primitive>& prims, const std::shared_ptr<WorldFrame>& wf) {
-    if (!wf) return;
+    if (!wf || vk::is_active()) return;  // (M23: testing, OpenGL's only)
     wf->ready();
     const SceneFrame& S = wf->scene;
     if (!S.ok) return;

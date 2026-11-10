@@ -145,6 +145,14 @@ struct HostState {
     uint32_t fbmsk = 0;
     float fbw = 0, fbh = 0, sx = 1.0f;
     float dab[4] = {0, 0, 0, 0};
+    // (M23, Vulkan: host_bind leaves the GL state alone and names it here, gs_draw_vk.h vk_pipeline_state) the blend (on; VkBlendFactor of
+    // the source and the destination colour, VkBlendOp; the constant alpha FIX for vkCmdSetBlendConstants), the colour write mask
+    // (VkColorComponentFlags), the depth compare (VkCompareOp; the test on: ztest, the writes: zwrite)
+    bool vk_blend = false;
+    int vk_sf = 1, vk_df = 0, vk_op = 0;
+    float vk_fix = 0.0f;
+    uint32_t vk_mask = 0xf;
+    int vk_cmp = 7;
 };
 // Binds the target and sets what the replica sets for a primitive of state `st` (framebuffer and viewport, scissor, colour mask,
 // blending, the depth test and writes); false: the replica would not draw it (a page skipped)

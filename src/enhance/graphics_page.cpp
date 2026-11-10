@@ -11,13 +11,14 @@ namespace rac3::enhance {
 
 namespace {
 enum Row : int {
+    kRenderer,  // (M23: rac1's, first on its Display page)
     kDisplay, kMonitor, kWindow, kVsync, kFpsCap, kScale, kAspect, kFit, kHud, kFov, kLod, kTexture,
     kGraphics, kPreset,  // (M18: rac1's switch and preset; the rows after them are the switch's)
     kLighting, kShadowStrength, kShadowDistance, kDynShadows, kSecondary, kAo, kAoIntensity, kSunRays,  // (M12: rac1's lighting rows; M17 AO Intensity)
     kParticles,  // (M14: rac1's ambient particles)
     kRows
 };
-constexpr const char* kNames[kRows] = {"Display", "Monitor", "Window Size", "V-Sync", "Frame Rate Cap", "Render Resolution", "Aspect Ratio",
+constexpr const char* kNames[kRows] = {"Renderer", "Display", "Monitor", "Window Size", "V-Sync", "Frame Rate Cap", "Render Resolution", "Aspect Ratio",
                                        "Fit to Screen", "HUD", "Field of View", "Level of Detail", "Texture Detail",
                                        "Graphics", "Preset", "Lighting", "Shadow Strength", "Shadow Distance", "Dynamic Shadows", "Secondary Lights",
                                        "Ambient Occlusion", "AO Intensity", "Sun Rays", "Ambient Particles"};
@@ -71,6 +72,7 @@ int count(int i) {
 }
 int current(const Graphics& g, int i) {
     switch (i) {
+    case kRenderer: return g.renderer_auto ? (graphics_renderer_running_vulkan() ? 1 : 0) : (g.vulkan ? 1 : 0);
     case kDisplay: return g.fullscreen ? 1 : 0;
     case kMonitor: return g.monitor.empty() ? 0 : graphics_monitor_index(g) + 1;  // (a monitor not connected now: -1 + 1, Primary's place)
     case kWindow: return window_index(g);
@@ -99,6 +101,10 @@ int current(const Graphics& g, int i) {
 }
 void set(Graphics& g, int i, int v) {
     switch (i) {
+    case kRenderer:
+        g.vulkan = v != 0;
+        g.renderer_auto = false;
+        break;
     case kDisplay: g.fullscreen = v != 0; break;
     case kMonitor: {
         const std::vector<std::string> m = graphics_monitors();
@@ -165,6 +171,12 @@ void graphics_page_row(int i, std::string& name, std::string& value) {
     name = kNames[i];
     char t[32];
     switch (i) {
+    case kRenderer: {  // (M23, rac1's: the choice, and the renderer running beside it when another; auto: the one running)
+        const bool run = graphics_renderer_running_vulkan();
+        if (g.renderer_auto) value = run ? "Vulkan" : "OpenGL";
+        else value = std::string(g.vulkan ? "Vulkan" : "OpenGL") + (run != g.vulkan ? (run ? " (Vulkan)" : " (OpenGL)") : "");
+        break;
+    }
     case kDisplay: value = g.fullscreen ? "Fullscreen" : "Window"; break;
     case kMonitor: value = g.monitor.empty() ? "Primary" : g.monitor; break;
     case kWindow:

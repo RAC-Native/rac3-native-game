@@ -23,6 +23,7 @@ constexpr Text kTexts[] = {
     {{"SOUND", "SON", "AUDIO", "SONIDO", "AUDIO"}},  // (game: 0x146)
 
     // Graphics: the rows
+    {{"Renderer", "Moteur de rendu", "Renderer", "Renderizador", "Renderer"}},  // (M23: rac1's; French ours)
     {{"Display", "Affichage", "Anzeigemodus", "Modo de pantalla", "Modalità schermo"}},  // (rac1's Display Mode)
     {{"Monitor", "Moniteur", "Bildschirm", "Monitor", "Monitor"}},  // (rac1)
     {{"Window Size", "Taille de fenêtre", "Fenstergröße", "Tamaño de ventana", "Finestra"}},  // (rac1)
