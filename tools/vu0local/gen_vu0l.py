@@ -85,6 +85,8 @@ def main():
         out.append('    vu0l_%s::vl_S.out();' % prefix)
         out.append('    return r;')
         out.append('}')
+        out.append('// (the copy itself, as a copy calling the hook point hands it on: src/perf/vu0l.cpp tells it from the unit\'s)')
+        out.append('TrFn vu0l_%s_raw_%s() { return &vu0l_%s::%s_%s_tr; }' % (prefix, a, prefix, prefix, a))
     out += ['', '}  // namespace rac3', '']
     open(out_path + '.tmp', 'w', encoding='utf-8').write('\n'.join(out))
     import os

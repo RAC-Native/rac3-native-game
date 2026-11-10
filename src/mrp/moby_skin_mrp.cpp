@@ -56,7 +56,7 @@ void wr(uint8_t* b, size_t at, T v) {
 // A record as the replacement takes it: its parts decoded, worked out by the reference
 struct Part {
     uint32_t w0 = 0, w1 = 0, vd = 0, qwc = 0;
-    SkinPacket pk;
+    std::shared_ptr<const SkinPacket> pk;  // (M25: its vertex data decoded, kept while those bytes stay the same: decoded())
     std::vector<std::array<int16_t, 4>> pos;
     std::vector<std::array<uint8_t, 4>> rgba;
     std::vector<uint8_t> out;
@@ -92,6 +92,28 @@ uint32_t mul_zero(uint32_t w) {
     return vun::u_of(f) & 0x80000000u;
 }
 
+// orig: (none) (M25) a part's vertex data decoded (skin_decode), kept by its address and size with its bytes: decoded again only
+// when those bytes changed (nullptr: not one skin_decode decodes)
+std::shared_ptr<const SkinPacket> decoded(uint32_t vd, uint32_t qwc) {
+    struct Entry {
+        std::vector<uint8_t> bytes;
+        std::shared_ptr<const SkinPacket> pk;
+    };
+    static std::unordered_map<uint64_t, Entry> cache;
+    const uint8_t* p = ram(vd);
+    const size_t n = 16 * static_cast<size_t>(qwc);
+    Entry& e = cache[(static_cast<uint64_t>(vd) << 8) | qwc];
+    if (e.pk != nullptr && e.bytes.size() == n && std::memcmp(e.bytes.data(), p, n) == 0) return e.pk;
+    auto pk = std::make_shared<SkinPacket>();
+    if (!skin_decode(p, qwc, *pk)) {
+        e.pk = nullptr;
+        return nullptr;
+    }
+    e.bytes.assign(p, p + n);
+    e.pk = std::move(pk);
+    return e.pk;
+}
+
 // orig: (none) the record at `rec` decoded (false: the routine runs it: a shadow mesh, a part the reference does not decode)
 bool plan(uint32_t rec, uint32_t work, Record& r) {
     const uint8_t* p = ram(rec);
@@ -112,11 +134,12 @@ bool plan(uint32_t rec, uint32_t work, Record& r) {
         pt.w1 = rd<uint32_t>(p, 0xc4 + 8 * k);
         pt.vd = (pt.w0 >> 8) << 4;
         pt.qwc = pt.w0 & 0xff;
-        if (!skin_decode(ram(pt.vd), pt.qwc, pt.pk)) {
+        pt.pk = decoded(pt.vd, pt.qwc);
+        if (pt.pk == nullptr) {
             ++g_st.undecoded;
             return false;
         }
-        mrpa::check_moby_skin(ram(pt.vd), pt.qwc, pt.pk);  // (testing: RAC3_MRP_ASSET_CHECK, the moby asset's skinning)
+        mrpa::check_moby_skin(ram(pt.vd), pt.qwc, *pt.pk);  // (testing: RAC3_MRP_ASSET_CHECK, the moby asset's skinning)
         r.parts.push_back(std::move(pt));
     }
     if (r.parts.size() != r.count || r.parts.empty()) {
@@ -187,11 +210,11 @@ void memo_key(const Part& pt, const SkinInput& in, const SkinState& st, std::vec
             put(st.vu0[row].data(), 16);
         }
     };
-    for (const auto& mt : pt.pk.matrix_transfers) {
+    for (const auto& mt : pt.pk->matrix_transfers) {
         joint(mt[0]);
         store(mt[1]);
     }
-    for (const SkinVertex& sv : pt.pk.vertices) {
+    for (const SkinVertex& sv : pt.pk->vertices) {
         if (sv.kind == SkinKind::Single) {
             joint(sv.joint);
             store(sv.store);
@@ -245,14 +268,14 @@ void skin_part(Part& pt, const SkinInput& in, SkinState& st) {
         g_memo_mode = e == nullptr ? 0 : std::atoi(e);  // (off by default until measured a gain)
     }
     if (g_memo_mode == 0) {
-        skin_ref(pt.pk, in, st, pt.pos, pt.rgba);
+        skin_ref(*pt.pk, in, st, pt.pos, pt.rgba);
         return;
     }
     static std::vector<uint8_t> key;
     std::array<bool, 256> wrote;
     memo_key(pt, in, st, key, wrote);
     const uint64_t h = memo_hash(key);
-    const size_t n = pt.pk.vertices.size();
+    const size_t n = pt.pk->vertices.size();
     if (g_memo.empty()) g_memo.resize(kMemoSlots);
     MemoEntry& slot = g_memo[(h ^ (h >> 29)) & (kMemoSlots - 1)];
     if (slot.hash == h && slot.key == key) {
@@ -263,10 +286,10 @@ void skin_part(Part& pt, const SkinInput& in, SkinState& st) {
         std::vector<std::array<uint8_t, 4>> rrgba;
         if (g_memo_mode == 2) {  // (the check: the reference on a copy of the state)
             ref = std::make_unique<SkinState>(st);
-            skin_packet(pt.pk, in, *ref, rpos, rrgba);
+            skin_packet(*pt.pk, in, *ref, rpos, rrgba);
         }
-        pt.pos.assign(pt.pk.n_slots, {0, 0, 0, 0});
-        pt.rgba.assign(pt.pk.n_slots, {0, 0, 0, 0});
+        pt.pos.assign(pt.pk->n_slots, {0, 0, 0, 0});
+        pt.rgba.assign(pt.pk->n_slots, {0, 0, 0, 0});
         for (size_t v = 0; v < n && v < pt.pos.size(); ++v) {
             pt.pos[v] = e.pos[v];
             pt.rgba[v] = e.rgba[v];
@@ -280,13 +303,13 @@ void skin_part(Part& pt, const SkinInput& in, SkinState& st) {
             std::memcpy(st.cache_rgba[ci].data(), c.data() + 8, 4);
             st.cache_written[ci] = true;
         }
-        for (size_t d = 0; d < pt.pk.duplicates.size(); ++d) {  // (skin_packet's end)
+        for (size_t d = 0; d < pt.pk->duplicates.size(); ++d) {  // (skin_packet's end)
             const size_t sl = n + d;
             if (sl >= pt.pos.size()) break;
-            pt.pos[sl] = st.cache_pos[pt.pk.duplicates[d] & 0x1ff];
-            pt.rgba[sl] = st.cache_rgba[pt.pk.duplicates[d] & 0x1ff];
+            pt.pos[sl] = st.cache_pos[pt.pk->duplicates[d] & 0x1ff];
+            pt.rgba[sl] = st.cache_rgba[pt.pk->duplicates[d] & 0x1ff];
         }
-        for (uint32_t sl = pt.pk.n_slots - pt.pk.tail; sl < pt.pk.n_slots; ++sl) std::memcpy(pt.rgba[sl].data(), in.flat, 4);
+        for (uint32_t sl = pt.pk->n_slots - pt.pk->tail; sl < pt.pk->n_slots; ++sl) std::memcpy(pt.rgba[sl].data(), in.flat, 4);
         if (ref) {
             ++g_memo_checked;
             const bool same = rpos == pt.pos && rrgba == pt.rgba && std::memcmp(ref->vu0.data(), st.vu0.data(), sizeof st.vu0) == 0 && ref->written == st.written && ref->cache_pos == st.cache_pos &&
@@ -302,7 +325,7 @@ void skin_part(Part& pt, const SkinInput& in, SkinState& st) {
         return;
     }
     ++g_memo_misses;
-    skin_ref(pt.pk, in, st, pt.pos, pt.rgba);
+    skin_ref(*pt.pk, in, st, pt.pos, pt.rgba);
     MemoEntry& e = slot;
     e.hash = h;
     e.key.assign(key.begin(), key.end());
@@ -313,7 +336,7 @@ void skin_part(Part& pt, const SkinInput& in, SkinState& st) {
         if (wrote[static_cast<size_t>(r)]) e.rows.emplace_back(static_cast<uint8_t>(r), st.vu0[static_cast<size_t>(r)]);
     e.cache.clear();
     std::array<bool, 512> ci_done{};
-    for (const SkinVertex& sv : pt.pk.vertices) {
+    for (const SkinVertex& sv : pt.pk->vertices) {
         if (ci_done[sv.cache_index]) continue;
         ci_done[sv.cache_index] = true;
         std::array<uint8_t, 12> c;
@@ -376,11 +399,11 @@ void rec_reads(const Record& r, std::vector<uint8_t>& joint_ids, std::vector<uin
         }
     };
     for (const Part& pt : r.parts) {
-        for (const auto& mt : pt.pk.matrix_transfers) {
+        for (const auto& mt : pt.pk->matrix_transfers) {
             joint(mt[0]);
             store(mt[1]);
         }
-        for (const SkinVertex& sv : pt.pk.vertices) {
+        for (const SkinVertex& sv : pt.pk->vertices) {
             if (sv.kind == SkinKind::Single) {
                 joint(sv.joint);
                 store(sv.store);
@@ -547,14 +570,14 @@ void replace(Record& r, const eer::Q128& ra) {
     skin_record(r, in, *st);  // (M25: the parts' skinning, through the records' memo)
     for (size_t k = 0; k < r.parts.size(); ++k) {
         Part& pt = r.parts[k];
-        pack_output(pt.pos, pt.rgba, pt.pk.vertices.size(), pt.out);
+        pack_output(pt.pos, pt.rgba, pt.pk->vertices.size(), pt.out);
         // the part's vertex data in its input buffer, its output in its output buffer and at its chain address
         std::memcpy(s + (0x2000 ^ (0x800 * (k & 1))), ram(pt.vd), 16 * static_cast<size_t>(pt.qwc));
         uint8_t* ob = s + (0x3000 ^ (0x400 * (k & 1)));
         std::memcpy(ob, pt.out.data(), pt.out.size());
         {  // (the last slot's 8-byte position store: its w past the block when the positions end on a quadword)
             const size_t n = pt.pos.size(), cb = (n * 4 + 15) & ~size_t{15}, at = cb + 6 * (n - 1);
-            const bool wide = n - 1 >= pt.pk.vertices.size() || ((6 * (n - 1) + 6) & 7) != 0;
+            const bool wide = n - 1 >= pt.pk->vertices.size() || ((6 * (n - 1) + 6) & 7) != 0;
             if (n > 0 && wide && at + 8 > pt.out.size() && ob + at + 8 <= s + 0x3800) std::memcpy(ob + at + 6, &pt.pos[n - 1][3], 2);
         }
         std::memcpy(ram_w(pt.w1 & 0x1ffffff0u, pt.out.size()), pt.out.data(), pt.out.size());
@@ -610,7 +633,7 @@ void take(Snap& s, const Record& r) {
     s.cache.assign(ram(r.work), ram(r.work) + 0x2000);
     s.chain.clear();
     for (const Part& pt : r.parts) {
-        const size_t n = (pt.pk.n_slots * 4 + 15) / 16 * 16 + (pt.pk.n_slots * 6 + 15) / 16 * 16;
+        const size_t n = (pt.pk->n_slots * 4 + 15) / 16 * 16 + (pt.pk->n_slots * 6 + 15) / 16 * 16;
         s.chain.emplace_back(ram(pt.w1 & 0x1ffffff0u), ram(pt.w1 & 0x1ffffff0u) + n);
     }
     std::copy(eer::g_xr, eer::g_xr + 32, s.xr.begin());
@@ -709,7 +732,7 @@ void compare(const Snap& a, const Snap& b, const Record& r) {
                     w += b2;
                 }
                 const Part& lp = r.parts.back();
-                std::snprintf(b2, sizeof b2, "  spr %04x (the last part: %u slots, %zu unique, output %zu bytes at %04x):", o, lp.pk.n_slots, lp.pk.vertices.size(), lp.out.size(),
+                std::snprintf(b2, sizeof b2, "  spr %04x (the last part: %u slots, %zu unique, output %zu bytes at %04x):", o, lp.pk->n_slots, lp.pk->vertices.size(), lp.out.size(),
                               static_cast<unsigned>(0x3000u ^ (0x400u * ((r.parts.size() - 1) & 1))));
                 note(b2 + std::string(" the routine's") + g + ", the replacement's" + w);
                 break;

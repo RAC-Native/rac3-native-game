@@ -73,7 +73,7 @@ else()
     # (M25) level 1's hottest VU0 routines copied from its unit with their macro ops inline (tools/vu0local/gen_vu0l.py, made here
     # at build time from the generated unit, never kept: src/perf/vu0l.h), and the host's side of them
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
-    set(_rac3_vu0l_roots 439e00,437b48,4a0830,4af6d0,4a2198,4adbc0)
+    set(_rac3_vu0l_roots 439e00,437b48,4a0830,4af6d0,4a2198,4adbc0,405768,45e810,402830)
     set(_rac3_vu0l_out "${CMAKE_BINARY_DIR}/generated_vu0l/vu0l_level1.cpp")
     add_custom_command(OUTPUT "${_rac3_vu0l_out}"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/generated_vu0l"

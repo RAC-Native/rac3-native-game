@@ -23,13 +23,17 @@ namespace rac3 {
 // the copies' entries (the build's vu0l_level1.cpp, tools/vu0local/gen_vu0l.py)
 #define VU0L_ENTRY(a)                                                                                                                       \
     eer::TrRet vu0l_lv1_##a(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3, float f0, \
-                            float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19);
+                            float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19); \
+    TrFn vu0l_lv1_raw_##a();
 VU0L_ENTRY(439e00)
 VU0L_ENTRY(437b48)
 VU0L_ENTRY(4a0830)
 VU0L_ENTRY(4af6d0)
 VU0L_ENTRY(4a2198)
 VU0L_ENTRY(4adbc0)
+VU0L_ENTRY(405768)
+VU0L_ENTRY(45e810)
+VU0L_ENTRY(402830)
 #undef VU0L_ENTRY
 
 namespace vu0l {
@@ -45,11 +49,15 @@ struct Root {
     TrFn copy;
     HookFn prev;
     uint64_t calls, checked, differ;
+    TrFn raw = nullptr;  // (the copy's own function, as a copy calling the hook point hands it on)
+    TrFn gen = nullptr;  // (the unit's, as its callers hand it on: the check's original)
 };
 Root g_roots[] = {
     {0x00439e00, &vu0l_lv1_439e00, nullptr, 0, 0, 0}, {0x00437b48, &vu0l_lv1_437b48, nullptr, 0, 0, 0},
     {0x004a0830, &vu0l_lv1_4a0830, nullptr, 0, 0, 0}, {0x004af6d0, &vu0l_lv1_4af6d0, nullptr, 0, 0, 0},
     {0x004a2198, &vu0l_lv1_4a2198, nullptr, 0, 0, 0}, {0x004adbc0, &vu0l_lv1_4adbc0, nullptr, 0, 0, 0},
+    {0x00405768, &vu0l_lv1_405768, nullptr, 0, 0, 0}, {0x0045e810, &vu0l_lv1_45e810, nullptr, 0, 0, 0},
+    {0x00402830, &vu0l_lv1_402830, nullptr, 0, 0, 0},
 };
 int g_notes = 0;
 
@@ -152,12 +160,21 @@ template <size_t I>
 eer::TrRet hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3, float f0, float f12,
                 float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
     Root& rt = g_roots[I];
+    // (the generated function: called from a copy, `orig` is the copy's own; then the unit's as its callers hand it on)
+    if (orig != rt.raw) rt.gen = orig;
+    const TrFn g = orig == rt.raw && rt.gen != nullptr ? rt.gen : orig;
     auto o = [&]() {
+        return rt.prev != nullptr ? rt.prev(g, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19)
+                                  : g(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
+    };
+    if (dispatch_overlay() != 1)  // (another level's code: its own function, as the generated caller hands it)
         return rt.prev != nullptr ? rt.prev(orig, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19)
                                   : orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
-    };
-    if (dispatch_overlay() != 1) return o();
     auto c = [&]() { return rt.copy(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19); };
+    if (g == rt.raw && t_in == 0) {  // (no generated function seen yet to check against: the copy)
+        ++rt.calls;
+        return c();
+    }
     return run(rt, o, c);
 }
 template <size_t... I>
@@ -171,6 +188,10 @@ void install() {
     if (const char* e = std::getenv("RAC3_PERF_VU0L")) g_mode = std::atoi(e);
     if (const char* e = std::getenv("RAC3_PERF_VU0L_EVERY")) g_every = std::max<uint64_t>(1, std::strtoull(e, nullptr, 10));
     if (g_mode == 0) return;
+    const TrFn raws[] = {vu0l_lv1_raw_439e00(), vu0l_lv1_raw_437b48(), vu0l_lv1_raw_4a0830(), vu0l_lv1_raw_4af6d0(), vu0l_lv1_raw_4a2198(),
+                         vu0l_lv1_raw_4adbc0(), vu0l_lv1_raw_405768(), vu0l_lv1_raw_45e810(), vu0l_lv1_raw_402830()};
+    static_assert(sizeof raws / sizeof raws[0] == sizeof g_roots / sizeof g_roots[0]);
+    for (size_t i = 0; i < sizeof raws / sizeof raws[0]; ++i) g_roots[i].raw = raws[i];
     install_hooks(std::make_index_sequence<sizeof g_roots / sizeof g_roots[0]>{});  // (the pose, [0], is called by moby_pass.cpp)
     std::printf("[vu0l] level 1's VU0 routines inlined (%s)\n", g_mode == 2 ? "checked against the generated ones" : "on");
 }
