@@ -17,7 +17,9 @@
 #include <profiler/host_profiler.h>
 #include <mrp/mrp_prof.h>
 #include <runtime/gs/gs_draw.h>
+#include <runtime/gs/gs_draw_vk.h>
 #include <runtime/gs/gs_emu.h>
+#include <runtime/vk/vk_shaders.h>
 #include <runtime/gs/gs_store.h>
 #include <runtime/ipu/movie_hw.h>
 #include <runtime/ee/ps2_fpu.h>
@@ -78,7 +80,92 @@ void picture(const gs::TexImage& img, const gs::Viewport& vp) {
     const Display d = g_drawn;
     picture_scaled(img, vp, static_cast<float>(d.w) / static_cast<float>(img.w), static_cast<float>(d.h) / static_cast<float>(img.h));
 }
+// orig: (none) (M23) picture_scaled with Vulkan: the picture's image (made again for another size), a quad over the viewport `vp` of
+// the frame's own target, sampled linear at uv * (sx, sy), no blend, no depth
+struct PicVk {
+    vk::GpuImage img;
+    VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
+    VkDescriptorSetLayout set = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkPipeline pipe = VK_NULL_HANDLE;
+};
+PicVk g_picvk;
+void picture_vk_shutdown() {
+    PicVk& p = g_picvk;
+    const VkDevice d = vk::device();
+    vk::destroy_image_now(p.img);
+    if (p.pipe != VK_NULL_HANDLE) vkDestroyPipeline(d, p.pipe, nullptr);
+    if (p.layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, p.layout, nullptr);
+    if (p.set != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(d, p.set, nullptr);
+    if (p.vs != VK_NULL_HANDLE) vkDestroyShaderModule(d, p.vs, nullptr);
+    if (p.fs != VK_NULL_HANDLE) vkDestroyShaderModule(d, p.fs, nullptr);
+    p = PicVk{};
+}
+void picture_scaled_vk(const gs::TexImage& img, const gs::Viewport& vp, float sx, float sy) {
+    PicVk& p = g_picvk;
+    if (p.layout == VK_NULL_HANDLE) {
+        vk::register_shutdown_callback(picture_vk_shutdown);
+        p.vs = vk::create_shader_module(vk::shaders::kPicVs, sizeof(vk::shaders::kPicVs));
+        p.fs = vk::create_shader_module(vk::shaders::kPicFs, sizeof(vk::shaders::kPicFs));
+        VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo sci{};
+        sci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        sci.bindingCount = 1;
+        sci.pBindings = &b;
+        vkCreateDescriptorSetLayout(vk::device(), &sci, nullptr, &p.set);
+        VkPushConstantRange pcr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 8};
+        VkPipelineLayoutCreateInfo lci{};
+        lci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        lci.setLayoutCount = 1;
+        lci.pSetLayouts = &p.set;
+        lci.pushConstantRangeCount = 1;
+        lci.pPushConstantRanges = &pcr;
+        vkCreatePipelineLayout(vk::device(), &lci, nullptr, &p.layout);
+    }
+    if (img.w <= 0 || img.h <= 0) return;
+    if (p.img.image == VK_NULL_HANDLE || p.img.width != static_cast<uint32_t>(img.w) || p.img.height != static_cast<uint32_t>(img.h)) {
+        vk::destroy_image(p.img);
+        vk::create_image(static_cast<uint32_t>(img.w), static_cast<uint32_t>(img.h), VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                         VK_IMAGE_ASPECT_COLOR_BIT, p.img);
+    }
+    vk::upload_image_2d(p.img, img.px.data(), img.px.size() * 4);
+    gs::vk_unbind();
+    if (p.pipe == VK_NULL_HANDLE) {
+        vk::GraphicsPipelineDesc d{};
+        d.layout = p.layout;
+        d.vs = p.vs;
+        d.fs = p.fs;
+        d.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+        d.depth_test = false;
+        d.depth_write = false;
+        d.blend_enable = false;
+        p.pipe = vk::create_graphics_pipeline(d);
+    }
+    vk::set_viewport(vp.x, vp.y, vp.w, vp.h);
+    vk::set_scissor(false);
+    gs::vk_ready();
+    const VkCommandBuffer cb = vk::cmd();
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p.pipe);
+    const VkDescriptorSet set = vk::alloc_descriptor_set(p.set);
+    VkDescriptorImageInfo ii{vk::get_sampler(VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE), p.img.view,
+                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w{};
+    w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    w.dstSet = set;
+    w.descriptorCount = 1;
+    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w.pImageInfo = &ii;
+    vkUpdateDescriptorSets(vk::device(), 1, &w, 0, nullptr);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 0, 1, &set, 0, nullptr);
+    const float s2[2] = {sx, sy};
+    vkCmdPushConstants(cb, p.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 8, s2);
+    vkCmdDraw(cb, 4, 1, 0, 0);
+}
 void picture_scaled(const gs::TexImage& img, const gs::Viewport& vp, float sx, float sy) {
+    if (vk::is_active()) {
+        picture_scaled_vk(img, vp, sx, sy);
+        return;
+    }
     if (g_pic_prog == 0) {
         const char* vs = "#version 330 core\nout vec2 uv;\nvoid main(){vec2 p=vec2((gl_VertexID&1)*2-1,(gl_VertexID>>1)*2-1);"
                          "uv=vec2(p.x*0.5+0.5,0.5-p.y*0.5);gl_Position=vec4(p,0,1);}";

@@ -114,6 +114,8 @@
 #include <runtime/kernel/disc.h>
 #include <runtime/gs/gs_draw.h>
 #include <runtime/kernel/ee_memory.h>
+#include <runtime/vk/vk_context.h>
+#include <host/vk_safety.h>
 #include <runtime/vu/vu0.h>
 #include <runtime/vu/vu1.h>
 #ifdef RAC3_DEVTOOLS
@@ -263,6 +265,7 @@ void window_on_monitor(GLFWwindow* w, int win_w, int win_h) {
 // 3 ...); any other refresh (75, 144, 165 Hz ...), RAC3_VSYNC=0, or a refresh not known: each picture presented at the next
 // 1/60 s step of a clock (the swap then waits for the display's next refresh unless RAC3_VSYNC=0). A headless run is not paced.
 struct Pacer {
+    bool vulkan = false;  // (M23) the Vulkan renderer's presents: V-Sync its present mode, FIFO a picture per refresh (no swap interval)
     bool timed = false;   // the clock's steps (else the swap interval paces)
     double next = 0.0;    // the next step (glfwGetTime)
     static constexpr double kStep = 1.0 / 60.0;
@@ -273,7 +276,7 @@ struct Pacer {
 
     void init(bool headless) {
         if (headless) {
-            glfwSwapInterval(0);
+            if (!vulkan) glfwSwapInterval(0);
             timed = std::getenv("RAC3_PACE") != nullptr;  // (testing: the clock's pacing in a headless run)
             next = glfwGetTime();
             return;
@@ -290,10 +293,12 @@ struct Pacer {
             if (const GLFWvidmode* mode = glfwGetVideoMode(m)) hz = mode->refreshRate;
         const int mult = hz >= 59 ? (hz + 1) / 60 : 0;  // (59 / 60 / 61 Hz: 1, 119..121: 2 ...)
         const bool divides = mult >= 1 && std::abs(hz - 60 * mult) <= mult;
-        timed = !vsync || !divides;
+        // (M23: Vulkan presents at each refresh at most: a picture held for several refreshes is the clock's)
+        timed = !vsync || !divides || (vulkan && mult * steps != 1);
         watch = !timed;
         watch_n = 0;
-        glfwSwapInterval(!vsync ? 0 : divides ? mult * steps : 1);
+        if (vulkan) vk::set_vsync(vsync);
+        else glfwSwapInterval(!vsync ? 0 : divides ? mult * steps : 1);
         std::printf("[host] display %d Hz, V-Sync %s, %d pictures a second at most: %s\n", hz, vsync ? "on" : "off", 60 / steps,
                     timed ? (vsync ? "the game paced to 60 Hz by the clock, the swap on the display's refresh" : "the game paced to 60 Hz by the clock, no vsync")
                           : mult * steps == 1 ? "a frame per refresh" : "a picture every few refreshes");
@@ -532,7 +537,32 @@ void testing_ram_hook(uint64_t frame) {
     }
 }
 
+// orig: (none) (M23) the frame's start: the window's picture and depth cleared (OpenGL: the window's framebuffer; Vulkan: a frame begun,
+// its main images cleared) - and the frame shown: OpenGL's swap, Vulkan's present (a frame shown counted by the safety net)
+GLFWwindow* g_window = nullptr;
+void frame_begin(int fb_w, int fb_h) {
+    if (vk::is_active()) {
+        vk::begin_frame(fb_w, fb_h, 0.0f, 0.0f, 0.0f, 1.0f);
+        return;
+    }
+    glViewport(0, 0, fb_w, fb_h);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+}
+void frame_present() {
+    if (vk::is_active()) {
+        vk::end_frame();
+        vk_safety::frame_shown();
+        return;
+    }
+    glfwSwapBuffers(g_window);
+}
+
 void save_ppm(const char* path, int w, int h) {
+    if (vk::is_active()) {  // (M23: the frame's main image read back, as OpenGL's window)
+        vk::save_ppm(path, w, h);
+        return;
+    }
     std::vector<unsigned char> px(static_cast<size_t>(w) * h * 3);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, px.data());
@@ -608,12 +638,74 @@ int main(int /*argc*/, char** /*argv*/) {
     const enhance::Graphics g0 = enhance::graphics();
     GLFWmonitor* fs_monitor = g0.fullscreen && !headless ? display_monitor() : nullptr;
     const GLFWvidmode* fs_mode = fs_monitor != nullptr ? glfwGetVideoMode(fs_monitor) : nullptr;
-    GLFWwindow* window = glfwCreateWindow(fs_mode != nullptr ? fs_mode->width : g0.win_w, fs_mode != nullptr ? fs_mode->height : g0.win_h,
-                                          "Ratchet & Clank: Up Your Arsenal", fs_mode != nullptr ? fs_monitor : nullptr, nullptr);
-    if (window == nullptr) { std::fprintf(stderr, "rac3-native: no OpenGL 4.6 window\n"); return 1; }
-    glfwMakeContextCurrent(window);
+    // (M23) Options > Graphics > Renderer (docs/vulkan.md, rac1's): the Vulkan renderer, read once, here; OpenGL when Vulkan cannot
+    // start (no driver, no Vulkan 1.3, no device with what it needs, the build without its shaders) or when the last Vulkan run crashed
+    // in its start or lost its GPU (vk_safety.h: the row's choice or auto only). The row never chosen (`renderer auto`, the default):
+    // Vulkan in a window, OpenGL headless (the tests' renderer). RAC3_RENDERER=vulkan|opengl|auto for one run (auto: the auto path
+    // headless too, the safety net included); its other words (batch, mrp1) choose the MRP, not the renderer
+    bool env_vk = false, env_gl = false, env_auto = false;
+    if (const char* e = std::getenv("RAC3_RENDERER")) {
+        const std::string r = e;
+        for (size_t p = 0; p <= r.size();) {
+            const size_t q = std::min(r.find(',', p), r.size());
+            const std::string w = r.substr(p, q - p);
+            env_vk = env_vk || w == "vulkan" || w == "vk";
+            env_gl = env_gl || w == "opengl" || w == "gl";
+            env_auto = env_auto || w == "auto";
+            p = q + 1;
+        }
+    }
+    const bool vk_auto = env_auto || (!env_vk && !env_gl && g0.renderer_auto);
+    bool want_vk = env_vk || (!env_gl && (g0.vulkan || (vk_auto && (!headless || env_auto))));
+    const bool vk_by_row = want_vk && !env_vk;
+    enhance::RendererWhy renderer_why = enhance::RendererWhy::kNone;
+    std::string renderer_text;
+    vk_safety::start(headless);
+    enhance::graphics_set_renderer_chosen_hook(vk_safety::cleared);
+    if (vk_by_row) {
+        const vk_safety::Marker m = vk_safety::found(&renderer_text);
+        if (m != vk_safety::Marker::kNone) {
+            want_vk = false;
+            renderer_why = m == vk_safety::Marker::kDeviceLost ? enhance::RendererWhy::kDeviceLost : enhance::RendererWhy::kStartFailed;
+            renderer_text += ". Options > Graphics > Renderer: choose Vulkan again to try it";
+        }
+    }
+    GLFWwindow* window = nullptr;
+    if (want_vk) {
+        glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+        window = glfwCreateWindow(fs_mode != nullptr ? fs_mode->width : g0.win_w, fs_mode != nullptr ? fs_mode->height : g0.win_h,
+                                  "Ratchet & Clank: Up Your Arsenal", fs_mode != nullptr ? fs_monitor : nullptr, nullptr);
+        if (vk_by_row) vk_safety::starting();
+        if (window != nullptr && vk::init(window, !headless && g0.vsync, headless)) {
+            if (vk_by_row) vk::set_device_lost_hook(vk_safety::device_lost);
+            if (vk_auto) std::printf("[renderer] auto: Vulkan (Options > Graphics > Renderer to choose)\n");
+        } else {
+            vk_safety::start_over();  // (vk::init's own checks: they fall back at every start)
+            static_assert(static_cast<int>(vk::InitFailure::kNoShaders) == static_cast<int>(enhance::RendererWhy::kNoShaders) &&
+                              static_cast<int>(vk::InitFailure::kOther) == static_cast<int>(enhance::RendererWhy::kOther),
+                          "RendererWhy follows vk::InitFailure");
+            renderer_why = window == nullptr ? enhance::RendererWhy::kOther : static_cast<enhance::RendererWhy>(static_cast<int>(vk::init_failure()));
+            renderer_text = window == nullptr ? std::string("no window for Vulkan") : vk::init_failure_text();
+            if (renderer_why == enhance::RendererWhy::kNone) renderer_why = enhance::RendererWhy::kOther;
+            if (window != nullptr) glfwDestroyWindow(window);
+            window = nullptr;
+            glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_API);
+        }
+    }
+    if (renderer_why != enhance::RendererWhy::kNone)
+        std::fprintf(stderr, "[renderer] OpenGL instead of Vulkan: %s\n", renderer_text.empty() ? "Vulkan could not start" : renderer_text.c_str());
+    const bool vulkan = window != nullptr;
+    enhance::graphics_set_renderer_running(vulkan, renderer_why == enhance::RendererWhy::kNone && !vulkan && (g0.vulkan || env_vk) ? enhance::RendererWhy::kEnv : renderer_why);
+    if (!vulkan) {
+        window = glfwCreateWindow(fs_mode != nullptr ? fs_mode->width : g0.win_w, fs_mode != nullptr ? fs_mode->height : g0.win_h,
+                                  "Ratchet & Clank: Up Your Arsenal", fs_mode != nullptr ? fs_monitor : nullptr, nullptr);
+        if (window == nullptr) { std::fprintf(stderr, "rac3-native: no OpenGL 4.6 window\n"); return 1; }
+        glfwMakeContextCurrent(window);
+    }
     if (!headless && fs_mode == nullptr && !g0.monitor.empty()) window_on_monitor(window, g0.win_w, g0.win_h);  // (M17: the Monitor row's)
+    g_window = window;
     Pacer pacer;
+    pacer.vulkan = vulkan;
     pacer.init(headless);
     // the Graphics settings' window rows applied when they change (the debug menu), the preferences written
     uint32_t gfx_serial = enhance::graphics_serial();
@@ -641,7 +733,7 @@ int main(int /*argc*/, char** /*argv*/) {
         if (!headless && (g.vsync != gfx_last.vsync || g.fps_cap != gfx_last.fps_cap || g.fullscreen != gfx_last.fullscreen || g.monitor != gfx_last.monitor)) pacer.apply();
         gfx_last = g;
     };
-    if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) { std::fprintf(stderr, "rac3-native: GL load failed\n"); return 1; }
+    if (!vulkan && !gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) { std::fprintf(stderr, "rac3-native: GL load failed\n"); return 1; }
 
     host::gs_display_init(sink_thread_wanted());  // the GS replica fed by the game's DMA, drawn each frame
     mrps::shrub_mrp_install();  // (the MRP's shrubs: RAC3_MRP_SHRUB, after the other start hooks, with the GL context)
@@ -794,9 +886,7 @@ int main(int /*argc*/, char** /*argv*/) {
         auto present = [&](Job& j, bool last) {  // (on this thread)
             int fb_w = 0, fb_h = 0;
             glfwGetFramebufferSize(window, &fb_w, &fb_h);
-            glViewport(0, 0, fb_w, fb_h);
-            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            frame_begin(fb_w, fb_h);
             const double tw = glfwGetTime();
             {
                 RAC3_PROF_ZONE(kSinkTakeWait);
@@ -848,6 +938,7 @@ int main(int /*argc*/, char** /*argv*/) {
             }
             if (last) {
                 if (headless) save_ppm("screenshot.ppm", fb_w, fb_h);
+                if (vulkan) vk::end_frame();
                 host::gs_display_release(j.df);
                 return;
             }
@@ -857,7 +948,7 @@ int main(int /*argc*/, char** /*argv*/) {
             }
             {
                 RAC3_PROF_ZONE(kPresent);
-                glfwSwapBuffers(window);
+                frame_present();
             }
             host::gs_display_release(j.df);
         };
@@ -981,9 +1072,7 @@ int main(int /*argc*/, char** /*argv*/) {
         const double update_ms = (glfwGetTime() - t0) * 1000.0;
         int fb_w = 0, fb_h = 0;
         glfwGetFramebufferSize(window, &fb_w, &fb_h);
-        glViewport(0, 0, fb_w, fb_h);
-        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        frame_begin(fb_w, fb_h);
         const double t1 = glfwGetTime();
         {
             RAC3_PROF_ZONE(kDraw);
@@ -1031,6 +1120,7 @@ int main(int /*argc*/, char** /*argv*/) {
         }
         if (max_frames != 0 && frame >= max_frames) {
             if (headless) save_ppm("screenshot.ppm", fb_w, fb_h);
+            if (vulkan) vk::end_frame();
             break;
         }
         {
@@ -1039,7 +1129,7 @@ int main(int /*argc*/, char** /*argv*/) {
         }
         {
             RAC3_PROF_ZONE(kPresent);
-            glfwSwapBuffers(window);
+            frame_present();
         }
         RAC3_PROF_ZONE(kEvents);
         glfwPollEvents();
@@ -1069,6 +1159,8 @@ int main(int /*argc*/, char** /*argv*/) {
     host::audio_out_stop();
     host::host_pad_shutdown();  // (M21: the gamepad's motors stilled)
     movie_hw_close();  // (a movie still playing: its file's loader stopped)
+    if (vulkan) vk::shutdown();
+    vk_safety::start_over();  // (M23: closed normally, not a crash of the start)
     glfwDestroyWindow(window);
     glfwTerminate();
     shutdown_memory();

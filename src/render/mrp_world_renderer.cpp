@@ -16,6 +16,7 @@
 #include <render/mrp_tfrag_gpu.h>
 #include <render/mrp_world_scene.h>
 #include <runtime/gs/gs_draw.h>
+#include <runtime/vk/vk_context.h>
 #include <runtime/gs/gs_emu.h>
 #include <runtime/vu/vu_native.h>
 
@@ -1412,6 +1413,7 @@ void mrp_world_set_frame(std::shared_ptr<WorldFrame> wf) {
 }
 
 void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
+    if (vk::is_active()) return;  // (M23: the Vulkan form not ported yet)
     ++g_st.marks;
     const auto* wm = dynamic_cast<const gs::WorldMark*>(p.batch.get());
     if (wm == nullptr || !g_wf) {

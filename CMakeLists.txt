@@ -52,6 +52,48 @@ add_library(rac3_io INTERFACE)
 target_include_directories(rac3_io INTERFACE src)
 target_link_libraries(rac3_io INTERFACE rac3_platform)
 
+# ---- (M23) the Vulkan renderer (docs/vulkan.md): its context (runtime/vk, rac1-native-game's) and its shaders, GLSL in
+# tools/gen_vk_shaders.py compiled to SPIR-V here, at build time, by glslc (shaderc, the Vulkan SDK) or glslangValidator, with
+# Python. RAC3_VULKAN: AUTO (a bare cmake: without a compiler the shaders are left out and the renderer never starts, OpenGL only)
+# or REQUIRED (no compiler: an error). Nothing generated is kept in the repository. A library of its own, linked PRIVATE by
+# runtime/ and the program: its definitions (VK_NO_PROTOTYPES, the include paths) never reach the game's units ----
+set(RAC3_VULKAN AUTO CACHE STRING "the Vulkan renderer's shaders: AUTO (left out without glslc) or REQUIRED (no glslc: an error)")
+set_property(CACHE RAC3_VULKAN PROPERTY STRINGS AUTO REQUIRED)
+find_program(RAC3_GLSLC NAMES glslc glslangValidator DOC "the GLSL to SPIR-V compiler for the Vulkan renderer")
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(RAC3_VK_SHADERS_DIR ${CMAKE_BINARY_DIR}/generated_vk)
+set(RAC3_VK_SHADERS_CPP ${RAC3_VK_SHADERS_DIR}/vk_shaders.cpp)
+set(_rac3_vk_compiler "")
+if(RAC3_GLSLC)
+    set(_rac3_vk_compiler ${RAC3_GLSLC})
+endif()
+# (the compiler chosen, in a stamp the shaders depend on: a build configured without glslc, then configured again once it is
+# installed, makes the shaders again)
+set(RAC3_VK_COMPILER_STAMP ${RAC3_VK_SHADERS_DIR}/compiler.txt)
+# (the modules' shader files beside it: tools/gen_vk_shaders_<module>.py)
+file(GLOB _rac3_vk_shader_parts CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders_*.py)
+file(MAKE_DIRECTORY ${RAC3_VK_SHADERS_DIR})
+file(CONFIGURE OUTPUT ${RAC3_VK_COMPILER_STAMP} CONTENT "${_rac3_vk_compiler}\n")
+add_custom_command(
+    OUTPUT ${RAC3_VK_SHADERS_CPP} ${RAC3_VK_SHADERS_DIR}/runtime/vk/vk_shaders.h
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders.py ${RAC3_VK_SHADERS_DIR} "${_rac3_vk_compiler}"
+    DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders.py ${_rac3_vk_shader_parts} ${RAC3_VK_COMPILER_STAMP}
+    COMMENT "Vulkan shaders (tools/gen_vk_shaders.py)"
+    VERBATIM)
+if(NOT RAC3_GLSLC)
+    if(RAC3_VULKAN STREQUAL "REQUIRED")
+        message(FATAL_ERROR "The Vulkan renderer's shaders need glslc (or glslangValidator), not found. Install it: "
+            "Debian / Ubuntu: glslc (older releases: glslang-tools); Fedora: glslc; Arch: shaderc. Then configure again "
+            "(or -DRAC3_VULKAN=AUTO to build without them: OpenGL only).")
+    endif()
+    message(STATUS "Vulkan renderer: no glslc / glslangValidator found - built without its shaders (OpenGL only)")
+endif()
+add_custom_target(rac3_vk_shaders DEPENDS ${RAC3_VK_SHADERS_CPP})
+add_library(rac3_vk STATIC runtime/vk/vk_context.cpp ${RAC3_VK_SHADERS_CPP})
+target_include_directories(rac3_vk PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src ${RAC3_VK_SHADERS_DIR})
+target_link_libraries(rac3_vk PUBLIC volk glfw imgui rac3_platform rac3_profiler)
+add_dependencies(rac3_vk rac3_vk_shaders)
+
 # ---- runtime/ : the PS2 hardware layer only (EE / VU / GS), no game logic ----
 add_library(rac3_runtime STATIC
     runtime/kernel/ee_memory.cpp
@@ -80,6 +122,8 @@ add_library(rac3_runtime STATIC
 )
 target_include_directories(rac3_runtime PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(rac3_runtime PUBLIC rac3_platform rac3_io glad glfw glm_headers OpenGL::GL opengoal_989snd)
+# (M23: the GS replica's drawing with Vulkan, gs_draw.cpp; PRIVATE: nothing of it reaches the game's units' flags)
+target_link_libraries(rac3_runtime PRIVATE rac3_vk)
 
 # The movies' MPEG-2 pictures (runtime/ipu/movie_hw.cpp, standing in for the game's movie player): FFmpeg's libavcodec
 # when pkg-config finds it (optional). Without it the game's player finds a movie that cannot be opened.
@@ -196,12 +240,13 @@ set(RAC3_HOST_SOURCES
     src/enhance/page_text.cpp  # (M20: our pages' texts in the five languages; docs/settings.md)
     src/enhance/controls.cpp  # (M21: the PC's next / previous weapon; docs/input.md)
     src/host/audio_out.cpp
+    src/host/vk_safety.cpp  # (M23: the Vulkan renderer's safety net, rac1's; docs/vulkan.md)
 )
 if(WIN32)
     list(APPEND RAC3_HOST_SOURCES src/platform/win32/rac3-native.rc)
 endif()
 add_executable(rac3-native ${RAC3_HOST_SOURCES})
-target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_profiler rac3_jobs rac3_formats miniaudio_headers ${CMAKE_DL_LIBS})
+target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_profiler rac3_jobs rac3_formats rac3_vk miniaudio_headers ${CMAKE_DL_LIBS})
 target_link_libraries(rac3-native PRIVATE ${RAC3_LEVEL_UNITS})  # (the levels after level 1: src/game/CMakeLists.txt)
 if(RAC3_DEVTOOLS)
     target_link_libraries(rac3-native PRIVATE rac3_devtools)

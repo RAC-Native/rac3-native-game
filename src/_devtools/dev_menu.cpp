@@ -27,6 +27,8 @@
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
+#include <imgui_impl_vulkan.h>
+#include <runtime/vk/vk_context.h>
 
 #include <algorithm>
 #include <array>
@@ -89,6 +91,7 @@ uint32_t FN_MOBY_RETIRE() { return LV(0x00436220); } // moby_retire(moby): state
 DevSettings g_settings;
 GLFWwindow* g_window = nullptr;
 bool g_menu = false;  // the menu and the debug tools: only with --debug-tools / RAC3_DEBUG_TOOLS=1
+bool g_imgui_vk = false;  // (M23) ImGui drawn with Vulkan
 bool g_prev_toggle = false;
 float g_speed_acc = 0.0f;
 
@@ -967,6 +970,29 @@ void dev_menu_init(GLFWwindow* window, bool with_menu) {
     ImGui::StyleColorsDark();
     ImGui::GetStyle().ScaleAllSizes(1.2f);
     io.FontGlobalScale = 1.2f;
+    g_imgui_vk = vk::is_active();  // (M23: the debug menu drawn with the renderer's API, rac1's)
+    if (g_imgui_vk) {
+        ImGui_ImplGlfw_InitForVulkan(window, true);
+        ImGui_ImplVulkan_LoadFunctions([](const char* name, void* inst) { return vkGetInstanceProcAddr(static_cast<VkInstance>(inst), name); }, vk::instance());
+        ImGui_ImplVulkan_InitInfo info{};
+        info.Instance = vk::instance();
+        info.PhysicalDevice = vk::physical_device();
+        info.Device = vk::device();
+        info.QueueFamily = vk::graphics_queue_family();
+        info.Queue = vk::graphics_queue();
+        info.DescriptorPool = vk::imgui_descriptor_pool();
+        info.MinImageCount = 2;
+        info.ImageCount = 2;
+        info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+        info.UseDynamicRendering = true;
+        VkFormat col_fmt = vk::color_format();
+        info.PipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+        info.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
+        info.PipelineRenderingCreateInfo.pColorAttachmentFormats = &col_fmt;
+        ImGui_ImplVulkan_Init(&info);
+        ImGui_ImplVulkan_CreateFontsTexture();
+        return;
+    }
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 330");
 }
@@ -974,7 +1000,12 @@ void dev_menu_init(GLFWwindow* window, bool with_menu) {
 void dev_menu_shutdown() {
     g_move.on = false;
     if (!g_menu) return;
-    ImGui_ImplOpenGL3_Shutdown();
+    if (g_imgui_vk) {
+        vk::wait_idle();
+        ImGui_ImplVulkan_Shutdown();
+    } else {
+        ImGui_ImplOpenGL3_Shutdown();
+    }
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
     g_menu = false;
@@ -1124,7 +1155,8 @@ void dev_menu_game_frame() {
 
 void dev_menu_draw(double update_ms, double frame_ms) {
     if (!g_menu || (!g_settings.open && !g_settings.show_stats && !profiler_overlay_wanted())) return;
-    ImGui_ImplOpenGL3_NewFrame();
+    if (g_imgui_vk) ImGui_ImplVulkan_NewFrame();
+    else ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
     if (g_settings.show_stats) {
@@ -1167,7 +1199,8 @@ void dev_menu_draw(double update_ms, double frame_ms) {
         ImGui::End();
     }
     ImGui::Render();
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    if (g_imgui_vk) vk::render_imgui(ImGui::GetDrawData());
+    else ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
 
 }  // namespace rac3::devtools

@@ -2826,7 +2826,12 @@ bool scene_install() {
                                   check_var("RAC3_MRP_SHRUB") || check_var("RAC3_MRP_MOBY");
         g_world_renderer.store(assets && !batch_checks ? 1 : 0);
     }
-    if (const char* e = std::getenv("RAC3_RENDERER")) g_world_renderer.store(std::strcmp(e, "mrp1") == 0 ? 1 : 0);
+    // (M23: RAC3_RENDERER's words vulkan / opengl / auto choose the graphics API, main.cpp; batch / mrp1 this renderer, comma-separated)
+    if (const char* e = std::getenv("RAC3_RENDERER")) {
+        const std::string r = std::string(",") + e + ",";
+        if (r.find(",mrp1,") != std::string::npos) g_world_renderer.store(1);
+        else if (r.find(",batch,") != std::string::npos) g_world_renderer.store(0);
+    }
     if (const char* e = std::getenv("RAC3_MRPM")) g_moby_renderer.store(std::atoi(e) != 0 ? 1 : 0);
     g_vif1_stream_observer = &scene_vif1_stream;
     mrpm::mrp_scene_install();
