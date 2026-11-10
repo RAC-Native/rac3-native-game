@@ -1,6 +1,7 @@
 // Testing (RAC3_SAMPLE_PROF=<file>): see sample_prof.h.
 #include <_devtools/sample_prof.h>
 
+#include <algorithm>
 #include <atomic>
 #include <csignal>
 #include <cstdint>
@@ -11,6 +12,7 @@
 #include <string>
 
 #include <dlfcn.h>
+#include <execinfo.h>
 #include <pthread.h>
 #include <sys/time.h>
 #include <ucontext.h>
@@ -27,8 +29,35 @@ std::atomic<uint64_t> g_threads{0};
 std::atomic<uint64_t> g_by_thread[64];
 char g_names[64][16];  // (the threads' names, at their first sample)
 
+// (RAC3_SAMPLE_STACKS=<thread name>: that thread's samples' call stacks too, <file>.stacks, a line each: the offsets in the
+// executable, the innermost first; for the inclusive times of tools. backtrace() unwinds by the unwind tables)
+constexpr size_t kStackDepth = 40;
+constexpr size_t kStackSlots = 1u << 17;
+const char* g_stack_thread = nullptr;
+void* (*g_stacks)[kStackDepth] = nullptr;
+uint8_t* g_stack_n = nullptr;
+std::atomic<size_t> g_stack_at{0};
+
 void on_prof(int, siginfo_t*, void* ctx) {
     const auto* uc = static_cast<const ucontext_t*>(ctx);
+    thread_local int t_stacks = -1;  // (this thread's samples' stacks: 1 when its name is RAC3_SAMPLE_STACKS)
+    if (g_stack_thread != nullptr) {
+        if (t_stacks < 0) {
+            char nm[16] = {};
+            pthread_getname_np(pthread_self(), nm, sizeof nm);
+            t_stacks = std::strcmp(nm, g_stack_thread) == 0 ? 1 : 0;
+        }
+        if (t_stacks == 1) {
+            const size_t k = g_stack_at.fetch_add(1, std::memory_order_relaxed);
+            if (k < kStackSlots) {
+                const int n = backtrace(g_stacks[k], static_cast<int>(kStackDepth));
+#if defined(__x86_64__)
+                g_stacks[k][0] = reinterpret_cast<void*>(uc->uc_mcontext.gregs[REG_RIP]);  // (frame 0: the handler's; the sampled pc instead, below)
+#endif
+                g_stack_n[k] = static_cast<uint8_t>(n);
+            }
+        }
+    }
 #if defined(__x86_64__)
     uint64_t pc = static_cast<uint64_t>(uc->uc_mcontext.gregs[REG_RIP]);
 #elif defined(__aarch64__)
@@ -60,6 +89,13 @@ void on_prof(int, siginfo_t*, void* ctx) {
 void sample_prof_start() {
     g_file = std::getenv("RAC3_SAMPLE_PROF");
     if (g_file == nullptr) return;
+    g_stack_thread = std::getenv("RAC3_SAMPLE_STACKS");
+    if (g_stack_thread != nullptr) {
+        g_stacks = new void* [kStackSlots][kStackDepth];
+        g_stack_n = new uint8_t[kStackSlots];
+        void* warm[4];
+        backtrace(warm, 4);  // (the unwinder's library loaded before the first signal)
+    }
     struct sigaction sa {};
     sa.sa_sigaction = on_prof;
     sa.sa_flags = SA_SIGINFO | SA_RESTART;
@@ -111,6 +147,21 @@ void sample_prof_stop() {
     for (FILE* p : per)
         if (p != nullptr) std::fclose(p);
     std::fclose(f);
+    if (g_stack_thread != nullptr) {  // (the stacks: the signal handler's own frames dropped, the sampled pc first)
+        if (FILE* sf = std::fopen((std::string(g_file) + ".stacks").c_str(), "w")) {
+            const size_t n = std::min(g_stack_at.load(), kStackSlots);
+            for (size_t k = 0; k < n; ++k) {
+                const int d = g_stack_n[k];
+                // frames: [0] = the pc, [1] = the handler's caller (the kernel's trampoline), the interrupted frame's callers after
+                int first = 1;
+                while (first < d && (reinterpret_cast<uint64_t>(g_stacks[k][first]) - base) >= (1ull << 32)) ++first;  // (libc's restorer)
+                std::fprintf(sf, "%llx", static_cast<unsigned long long>(reinterpret_cast<uint64_t>(g_stacks[k][0]) - base));
+                for (int j = first; j < d; ++j) std::fprintf(sf, " %llx", static_cast<unsigned long long>(reinterpret_cast<uint64_t>(g_stacks[k][j]) - base));
+                std::fputc('\n', sf);
+            }
+            std::fclose(sf);
+        }
+    }
 }
 
 }  // namespace rac3::devtools

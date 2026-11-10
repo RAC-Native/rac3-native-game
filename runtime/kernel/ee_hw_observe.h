@@ -29,8 +29,10 @@ extern void (*g_gs_priv_sync)();
 // The VIF1 / GIF transfers handed to the DMA sink and the GS reads into EE memory so far (testing: the hand ports' check,
 // src/host/port_check.h, asserts that the code it runs twice sends none).
 extern uint64_t g_dma_sink_transfers;
-// A hash of what they carried (FNV-1a over each one's channel and bytes, in order): the same transfers on both sides.
+// A hash of what they carried (FNV-1a over each one's channel and bytes, in order): the same transfers on both sides. Made only
+// while g_dma_sink_hash_on (M24: the port check sets it; hashing every byte the sink is handed cost 5 ms a frame on level 1).
 extern uint64_t g_dma_sink_hash;
+extern bool g_dma_sink_hash_on;
 
 
 // The host's runs of the game's code whose drawing is not shown (the widened view's second draw frame, src/render/view_widen.h).

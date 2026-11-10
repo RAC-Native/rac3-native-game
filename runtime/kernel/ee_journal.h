@@ -21,6 +21,11 @@ size_t ee_journal_commit(std::vector<EeByteRun>& out);
 // frame packet: src/render/view_widen.cpp).
 // `fn` (when set) is handed each such page the journal touched, at its end (commit), with its bytes before (nullptr when not saved),
 // memory then as the journaled code left it (before `undo` puts it back).
+// (host, M24) Ends the journal keeping what was written, without its runs: the RAM pages it saved handed over (`pages` their
+// numbers in the order saved, `saved` their bytes as they were at begin, 4 KB each; `spr_saved` the scratchpad as it was), the
+// vectors' old contents dropped. Memory stays as the journaled code left it; putting `saved` back is ee_journal_restore's work.
+// Not with ee_journal_skip (false: the journal not ended, nothing handed over).
+bool ee_journal_end_pages(std::vector<u32>& pages, std::vector<u8>& saved, std::vector<u8>& spr_saved);
 using EeJournalSkipFn = void (*)(u32 page_addr, const u8* before, void* ctx);
 void ee_journal_skip(u32 lo, u32 hi, bool undo, EeJournalSkipFn fn = nullptr, void* ctx = nullptr);
 

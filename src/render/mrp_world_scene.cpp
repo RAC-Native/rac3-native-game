@@ -233,6 +233,13 @@ bool decide_mobys(int level) {
     return true;
 }
 
+// (M24) bytes appended to a vector by resize and memcpy: vector<uint8_t>::insert of a pointer range compiles to a byte loop here
+// (GCC 15, -O2), a tenth of the game thread's time on level 1 in the stream captures and the journal
+[[maybe_unused]] inline void append_bytes(std::vector<uint8_t>& v, const uint8_t* b, const uint8_t* e) {
+    const size_t at = v.size(), n = static_cast<size_t>(e - b);
+    v.resize(at + n);
+    if (n != 0) std::memcpy(v.data() + at, b, n);
+}
 uint64_t g_stream_serial = 0;  // (the check: the streams seen, for the report)
 uint64_t g_level_change_skips = 0;  // (the level-change frames left to the replica)
 // (testing, RAC3_MRPW_TFBDBG=<serial>) the captures whose tfrag B starts' VU1 states are kept and compared (15 from that serial)
@@ -269,7 +276,7 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
         ++g_fx_pieces[cr.pass - kPassSkyRange];
         cr.src.emplace_back(static_cast<uint32_t>(cr.bytes.size()), 0u);
         (void)tag;
-        cr.bytes.insert(cr.bytes.end(), bytes + o0, bytes + o1);
+        append_bytes(cr.bytes, bytes + o0, bytes + o1);
         if (!first && !spans.empty() && spans.back().end == o0 && spans.back().gif && span_cap.back() == &c) spans.back().end = o1;
         else {
             spans.push_back(gs::Gs::DrySpan{o0, o1, first ? cr.mark : 0u, false, true});
@@ -349,7 +356,7 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
             const bool ref = (id == 3 || id == 4) && 16u + 16u * qwc == o1 - o0;
             cr.src.emplace_back(static_cast<uint32_t>(cr.bytes.size()), ref ? static_cast<uint32_t>(t >> 32) & 0x01fffff0u : 0u);
         }
-        cr.bytes.insert(cr.bytes.end(), bytes + o0, bytes + o1);
+        append_bytes(cr.bytes, bytes + o0, bytes + o1);
         if (cr.pass != kPassMobyRange) {
             if (!first && !spans.empty() && spans.back().end == o0 && !spans.back().gif && span_cap.back() == g_cap.get()) spans.back().end = o1;
             else {

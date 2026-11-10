@@ -21,6 +21,13 @@
 namespace rac3::gs {
 
 namespace {
+// (M24) bytes appended to a vector by resize and memcpy: vector<uint8_t>::insert of a pointer range compiles to a byte loop here
+// (GCC 15, -O2), a tenth of the game thread's time on level 1 in the stream captures and the journal
+[[maybe_unused]] inline void append_bytes(std::vector<uint8_t>& v, const uint8_t* b, const uint8_t* e) {
+    const size_t at = v.size(), n = static_cast<size_t>(e - b);
+    v.resize(at + n);
+    if (n != 0) std::memcpy(v.data() + at, b, n);
+}
 constexpr uint32_t VRAM = 4 * 1024 * 1024;
 
 const uint8_t BLOCK32[4][8] = {{0, 1, 4, 5, 16, 17, 20, 21}, {2, 3, 6, 7, 18, 19, 22, 23}, {8, 9, 12, 13, 24, 25, 28, 29}, {10, 11, 14, 15, 26, 27, 30, 31}};
@@ -1000,7 +1007,7 @@ void Gs::image_data_pixels(const uint8_t* p, uint32_t n) {
     else if (dpsm == T8 || dpsm == T8H) { for (uint32_t i = 0; i < n; ++i) put(p[i]); }
     else if (dpsm == T4 || dpsm == T4HL || dpsm == T4HH) { for (uint32_t i = 0; i < n; ++i) { put(p[i] & 0xf); put(p[i] >> 4); } }
     else if (dpsm == CT24) {
-        xpend_.insert(xpend_.end(), p, p + n);
+        append_bytes(xpend_, p, p + n);
         size_t i = 0;
         for (; i + 3 <= xpend_.size(); i += 3) put(xpend_[i] | (xpend_[i + 1] << 8) | (xpend_[i + 2] << 16));
         xpend_.erase(xpend_.begin(), xpend_.begin() + static_cast<long>(i));
@@ -1113,7 +1120,7 @@ void Gs::vif1_stream(const uint8_t* p, uint32_t bytes) {
         return;
     }
     vif1_base_ = static_cast<int64_t>(vif1_pending_.size());
-    vif1_pending_.insert(vif1_pending_.end(), p, p + bytes);
+    append_bytes(vif1_pending_, p, p + bytes);
     const uint32_t n = static_cast<uint32_t>(vif1_pending_.size());
     const uint32_t stop = vif_stream(vif1_pending_.data(), n, false, vif1_from_);
     if (stop >= n) {
@@ -1453,7 +1460,7 @@ void Gs::chain_walk(uint32_t tag, uint32_t end, Mem&& mem) {
         std::memcpy(buf.data() + 8, t + 8, 8);
         if (qwc != 0 && !dry_) {  // (a skipped tag's data is not read: vif_stream stops at its first code)
             const uint8_t* d = mem(sub_addr(data), qwc * 16);
-            if (d != nullptr) buf.insert(buf.end(), d, d + qwc * 16);
+            if (d != nullptr) append_bytes(buf, d, d + qwc * 16);
         }
         vif1_base_ = INT64_MAX;  // (vif1_code_at: not a sink's stream)
         vif_stream(buf.data(), static_cast<uint32_t>(buf.size()), true);

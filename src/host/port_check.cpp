@@ -250,6 +250,7 @@ bool port_check_install() {
     }
     g_n = n < kMax ? n : kMax;
     g_on = true;
+    g_dma_sink_hash_on = true;  // (M24: the sink's hash made for the check only)
     std::fprintf(stderr, "[port check] on: frames %llu..%llu\n", static_cast<unsigned long long>(g_from), static_cast<unsigned long long>(g_to));
     return true;
 }

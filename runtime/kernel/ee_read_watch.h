@@ -10,5 +10,7 @@ void ee_read_watch_phase(int phase);
 void ee_read_watch_report();
 // nothing noted from now on (RAC3_ACCESS_MAP_TO=<frame>: the host)
 void ee_read_watch_stop();
+// (M24) any of the watches or the access map on: the host's readers of memory then go through ee_read, so the watches see them
+bool ee_read_watch_any();
 
 }  // namespace rac3

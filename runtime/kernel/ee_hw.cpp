@@ -3,6 +3,7 @@
 
 #include <runtime/kernel/ee_kernel.h>
 #include <runtime/kernel/ee_memory.h>
+#include <runtime/kernel/ee_read_watch.h>
 #include <runtime/vu/vu0.h>
 
 #include <algorithm>
@@ -22,9 +23,11 @@ void (*g_gs_priv_sync)() = nullptr;
 Vif1StreamObserver g_vif1_stream_observer = nullptr;
 uint64_t g_dma_sink_transfers = 0;
 uint64_t g_dma_sink_hash = 0xcbf29ce484222325ull;
+bool g_dma_sink_hash_on = false;
 namespace {
 void sink_note(int ch, const uint8_t* p, size_t n) {
     ++g_dma_sink_transfers;
+    if (!g_dma_sink_hash_on) return;
     uint64_t h = (g_dma_sink_hash ^ static_cast<uint64_t>(ch)) * 0x100000001b3ull;
     for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 0x100000001b3ull;
     g_dma_sink_hash = h;
@@ -76,9 +79,12 @@ void dma_chain(int ch, uint32_t base) {
         if (sink == nullptr || ch == 0) return;
         const size_t at = stream.size();
         stream.resize(at + bytes);
-        // (main memory without its wrap or the null page: its bytes at once, as word_at's words; not while the journal is on)
+        // (main memory without its wrap or the null page: its bytes at once, as word_at's words; M24: also while the journal is on -
+        // a read saves nothing - but not while a read watch or the access map notes the reads, ee_read_watch.h)
         const uint32_t ram = addr & 0x01fffffcu;
-        if ((addr & 0x80000000u) == 0 && ram != 0 && (addr & 3u) == 0 && static_cast<uint64_t>(ram) + bytes <= 0x02000000u && !ee_journal_active()) {
+        static const bool fast_journal = std::getenv("RAC3_PERF_DMA_COPY") == nullptr || std::atoi(std::getenv("RAC3_PERF_DMA_COPY")) != 0;
+        if ((addr & 0x80000000u) == 0 && ram != 0 && (addr & 3u) == 0 && static_cast<uint64_t>(ram) + bytes <= 0x02000000u &&
+            (!ee_journal_active() || (fast_journal && !ee_read_watch_any()))) {
             std::memcpy(stream.data() + at, ee_get_ram_base() + ram, bytes);
             return;
         }
