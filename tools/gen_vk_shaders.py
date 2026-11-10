@@ -221,12 +221,14 @@ SHADERS = [
 # The other modules' shaders (the world renderer, the terrain's compute program, the lighting, the ambient particles) add
 # themselves here: tools/gen_vk_shaders_*.py beside this file, each with a SHADERS list of its own, read in name order
 _here = os.path.dirname(os.path.abspath(__file__))
+HEADER_EXTRA = []  # (a part's HEADER: declarations for vk_shaders.h's namespace ubo - its uniform blocks' std140 offsets)
 for _f in sorted(os.listdir(_here)):
     if _f.startswith("gen_vk_shaders_") and _f.endswith(".py"):
         _ns = {"__file__": os.path.join(_here, _f), "GS_DRAW_PUSH": GS_DRAW_PUSH, "GS_DRAW_FS_BODY": GS_DRAW_FS_BODY}
         with open(os.path.join(_here, _f), encoding="utf-8") as _fh:
             exec(compile(_fh.read(), _f, "exec"), _ns)
         SHADERS += _ns.get("SHADERS", [])
+        HEADER_EXTRA += _ns.get("HEADER", [])
 
 
 def compile_shader(compiler: str, name: str, stage: str, src: str) -> bytes:
@@ -303,6 +305,8 @@ def main():
         for i in range(0, len(words), 8):
             body.append("    " + ", ".join(f"0x{w:08x}u" for w in words[i:i + 8]) + ",")
         body.append("};")
+    if HEADER_EXTRA:
+        header += ["", "namespace ubo {"] + HEADER_EXTRA + ["}  // namespace ubo"]
     header += ["", "}  // namespace rac3::vk::shaders", ""]
     body += ["", "}  // namespace rac3::vk::shaders", ""]
     write_if_changed(os.path.join(out_dir, "runtime", "vk", "vk_shaders.h"), "\n".join(header))

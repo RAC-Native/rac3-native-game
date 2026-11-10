@@ -72,12 +72,16 @@ endif()
 set(RAC3_VK_COMPILER_STAMP ${RAC3_VK_SHADERS_DIR}/compiler.txt)
 # (the modules' shader files beside it: tools/gen_vk_shaders_<module>.py)
 file(GLOB _rac3_vk_shader_parts CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders_*.py)
+# (and the C++ files whose OpenGL GLSL those parts read and put in Vulkan's form: tools/gen_vk_shaders_world.py)
+set(_rac3_vk_glsl_sources src/render/mrp_world_renderer.cpp src/render/mrp_tfrag_gpu.cpp src/render/mrp_moby_renderer.cpp
+    src/render/mrp_lighting.cpp src/render/mrp_particles.cpp src/mrp/mrp_batch.cpp)
+list(TRANSFORM _rac3_vk_glsl_sources PREPEND ${CMAKE_SOURCE_DIR}/)
 file(MAKE_DIRECTORY ${RAC3_VK_SHADERS_DIR})
 file(CONFIGURE OUTPUT ${RAC3_VK_COMPILER_STAMP} CONTENT "${_rac3_vk_compiler}\n")
 add_custom_command(
     OUTPUT ${RAC3_VK_SHADERS_CPP} ${RAC3_VK_SHADERS_DIR}/runtime/vk/vk_shaders.h
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders.py ${RAC3_VK_SHADERS_DIR} "${_rac3_vk_compiler}"
-    DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders.py ${_rac3_vk_shader_parts} ${RAC3_VK_COMPILER_STAMP}
+    DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders.py ${_rac3_vk_shader_parts} ${_rac3_vk_glsl_sources} ${RAC3_VK_COMPILER_STAMP}
     COMMENT "Vulkan shaders (tools/gen_vk_shaders.py)"
     VERBATIM)
 if(NOT RAC3_GLSLC)

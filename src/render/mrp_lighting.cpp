@@ -3,6 +3,9 @@
 
 #include <enhance/graphics.h>
 #include <render/render_view.h>
+#include <runtime/gs/gs_draw_vk.h>
+#include <runtime/vk/vk_context.h>
+#include <runtime/vk/vk_shaders.h>
 
 #include <glad/glad.h>
 
@@ -11,7 +14,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
+#include <tuple>
 
 namespace rac3::mrpw {
 
@@ -132,6 +137,53 @@ struct State {
     bool logged = false;
 };
 State g;
+
+// (M23) the Vulkan form's maps: the cascades' D32 array and the cubes' D32 cube array, a 2D view per layer (the casters' targets);
+// views of maps made again (a Lighting change) freed once the frames that used them are done
+struct VkMaps {
+    vk::GpuImage map, cube;
+    std::vector<VkImageView> map_layers, cube_layers;
+    std::vector<std::pair<uint64_t, VkImageView>> dead;
+    bool pushed = false;  // a caster target of ours on vk_context's stack
+} g_vk;
+VkImageView vk_layer_view(const vk::GpuImage& img, uint32_t layer) {
+    VkImageViewCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    ci.image = img.image;
+    ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    ci.format = img.format;
+    ci.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, layer, 1};
+    VkImageView v = VK_NULL_HANDLE;
+    vkCreateImageView(vk::device(), &ci, nullptr, &v);
+    return v;
+}
+void vk_drop_views(std::vector<VkImageView>& views) {
+    for (VkImageView v : views) g_vk.dead.emplace_back(vk::frame_number(), v);
+    views.clear();
+}
+void vk_reap_views(bool all) {
+    for (auto it = g_vk.dead.begin(); it != g_vk.dead.end();)
+        if (all || it->first + vk::kFramesInFlight + 1 < vk::frame_number()) {
+            vkDestroyImageView(vk::device(), it->second, nullptr);
+            it = g_vk.dead.erase(it);
+        } else {
+            ++it;
+        }
+}
+void vk_post_shutdown();
+void vk_lighting_shutdown() {
+    vk_drop_views(g_vk.map_layers);
+    vk_drop_views(g_vk.cube_layers);
+    vk_reap_views(true);
+    vk::destroy_image_now(g_vk.map);
+    vk::destroy_image_now(g_vk.cube);
+    g_vk = VkMaps{};
+    vk_post_shutdown();
+}
+void vk_lighting_hook() {
+    static bool done = false;
+    if (!done) done = true, vk::register_shutdown_callback(vk_lighting_shutdown);
+}
 
 // ---- the sun (rac1's set_sun / game_sun) -----------------------------------------------------------------------------------------
 struct SetSun {
@@ -263,6 +315,18 @@ V3 view_to_world(const RenderView& v, V3 p) {
 int cascade_res(int k) { return g.set.lighting >= 3 && k > 0 ? g.res / 2 : g.res; }
 
 bool ensure_maps(int res) {
+    if (vk::is_active()) {  // (M23)
+        vk_lighting_hook();
+        vk_reap_views(false);
+        if (g_vk.map.image != VK_NULL_HANDLE && g.res == res) return true;
+        vk_drop_views(g_vk.map_layers);
+        vk::destroy_image(g_vk.map);
+        vk::create_image(static_cast<uint32_t>(res), static_cast<uint32_t>(res), VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                         VK_IMAGE_ASPECT_DEPTH_BIT, g_vk.map, kCascades, 0, VK_IMAGE_VIEW_TYPE_2D_ARRAY, 1);
+        for (int k = 0; k < kCascades; ++k) g_vk.map_layers.push_back(vk_layer_view(g_vk.map, static_cast<uint32_t>(k)));
+        g.res = res;
+        return true;
+    }
     if (g.map != 0 && g.res == res) return true;
     if (g.map != 0) glDeleteTextures(1, &g.map);
     if (g.fbo == 0) glGenFramebuffers(1, &g.fbo);
@@ -282,6 +346,13 @@ bool ensure_maps(int res) {
 }
 
 bool ensure_cubes() {
+    if (vk::is_active()) {  // (M23)
+        if (g_vk.cube.image != VK_NULL_HANDLE) return true;
+        vk::create_image(kPtRes, kPtRes, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, g_vk.cube,
+                         6 * kPtShadows, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, 1);
+        for (int k = 0; k < 6 * kPtShadows; ++k) g_vk.cube_layers.push_back(vk_layer_view(g_vk.cube, static_cast<uint32_t>(k)));
+        return true;
+    }
     if (g.cube != 0) return true;
     glGenFramebuffers(1, &g.cube_fbo);
     glGenTextures(1, &g.cube);
@@ -533,7 +604,31 @@ float lighting_moby_distance() {
     return d[std::clamp(g.set.distance, 0, 3)];
 }
 
+namespace {
+// orig: (none) (M23) a caster target of the Vulkan form: the map's layer, cleared to the far end, the viewport `vp` x `vp`, no scissor
+// (the casters' state - LESS, the offset, the clamp - is their pipelines', mrp_world_renderer.cpp)
+void vk_caster_target(vk::GpuImage& img, VkImageView layer, int size, int vp) {
+    if (g_vk.pushed) vk::pop_target();
+    g_vk.pushed = false;
+    gs::vk_unbind();
+    if (img.layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) vk::transition_image(vk::cmd(), img, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    vk::RenderTarget t{};
+    t.depth_view = layer;
+    t.depth_format = img.format;
+    t.width = t.height = static_cast<uint32_t>(size);
+    vk::set_scissor(false);
+    vk::set_viewport(0, 0, vp, vp);
+    vk::push_target(t, false, nullptr, true, 1.0f);
+    g_vk.pushed = true;
+}
+}  // namespace
+
 void lighting_cascade_begin(int k, float light_vp[16]) {
+    if (vk::is_active()) {  // (M23)
+        vk_caster_target(g_vk.map, g_vk.map_layers[static_cast<size_t>(k)], g.res, g.casc[k].res);
+        std::memcpy(light_vp, g.casc[k].vp.m, sizeof g.casc[k].vp.m);
+        return;
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, g.fbo);
     glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, g.map, 0, k);
     glDrawBuffer(GL_NONE);
@@ -556,6 +651,9 @@ void lighting_cascade_begin(int k, float light_vp[16]) {
 }
 
 bool lighting_cube_begin(int i, int face, float light_vp[16], float sphere[4]) {
+    if (vk::is_active()) {  // (M23)
+        vk_caster_target(g_vk.cube, g_vk.cube_layers[static_cast<size_t>(6 * i + face)], kPtRes, kPtRes);
+    } else {
     glBindFramebuffer(GL_FRAMEBUFFER, g.cube_fbo);
     glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, g.cube, 0, 6 * i + face);
     glDrawBuffer(GL_NONE);
@@ -572,6 +670,7 @@ bool lighting_cube_begin(int i, int face, float light_vp[16], float sphere[4]) {
     glDisable(GL_DEPTH_CLAMP);
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(1.5f, 2.0f);
+    }
     // GL's cube faces (+x -x +y -y +z -z): the view's forward and up
     static const V3 fwd[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
     static const V3 upv[6] = {{0, -1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}, {0, -1, 0}};
@@ -584,6 +683,14 @@ bool lighting_cube_begin(int i, int face, float light_vp[16], float sphere[4]) {
 }
 
 void lighting_casters_end() {
+    if (vk::is_active()) {  // (M23) our target popped, the maps in the shaders' layout for the receivers
+        if (g_vk.pushed) vk::pop_target();
+        g_vk.pushed = false;
+        for (vk::GpuImage* m : {&g_vk.map, &g_vk.cube})
+            if (m->image != VK_NULL_HANDLE && m->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                vk::transition_image(vk::cmd(), *m, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        return;
+    }
     glDisable(GL_DEPTH_CLAMP);
     glDisable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(0.0f, 0.0f);
@@ -668,6 +775,60 @@ void lighting_bind_caster(const LitLocs& l, const RenderView& v, const float* li
     glUniformMatrix4fv(l.light, 1, GL_FALSE, light_vp);
     glUniform1f(l.moby_dist, cube != nullptr ? 0.0f : lighting_moby_distance());
     if (cube != nullptr) glUniform4f(l.cube, cube[0], cube[1], cube[2], cube[3]);
+}
+
+// orig: (none) (M23) lighting_bind_receiver / lighting_bind_caster's values in the lit programs' block (vk_shaders.h ubo::kLit_*):
+// the receivers' (`light_vp` null) or a caster pass's
+void lighting_vk_block(uint8_t* b, const RenderView& v, const float* light_vp, const float* cube) {
+    namespace U = vk::shaders::ubo;
+    auto f = [b](uint32_t o, float x) { std::memcpy(b + o, &x, 4); };
+    auto i = [b](uint32_t o, int32_t x) { std::memcpy(b + o, &x, 4); };
+    auto fv = [b](uint32_t o, const float* x, int n) { std::memcpy(b + o, x, static_cast<size_t>(n) * 4); };
+    // bind_view's
+    f(U::kLit_uShZAB, g_zab[0]), f(U::kLit_uShZAB + 4, g_zab[1]);
+    for (int r = 0; r < 3; ++r)  // (mat3: three columns of a vec4's stride; column r the view's axis r in the world)
+        for (int k = 0; k < 3; ++k) f(U::kLit_uShRot + 16 * r + 4 * k, v.rot[k][r]);
+    f(U::kLit_uShCamPos, v.cam[0]), f(U::kLit_uShCamPos + 4, v.cam[1]), f(U::kLit_uShCamPos + 8, v.cam[2]);
+    const float fx = g_focal[0] > 0.0f ? g_focal[0] : 256.0f / v.tx, fy = g_focal[1] > 0.0f ? g_focal[1] : 208.0f / v.ty;
+    f(U::kLit_uShScr, v.offx), f(U::kLit_uShScr + 4, v.offy), f(U::kLit_uShScr + 8, fx), f(U::kLit_uShScr + 12, fy);
+    if (light_vp != nullptr) {  // (lighting_bind_caster's)
+        i(U::kLit_uShPass, cube != nullptr ? 2 : 1);
+        i(U::kLit_uShOn, 0);
+        fv(U::kLit_uShLight, light_vp, 16);
+        f(U::kLit_uShMobyDist, cube != nullptr ? 0.0f : lighting_moby_distance());
+        if (cube != nullptr) fv(U::kLit_uShCube, cube, 4);
+        return;
+    }
+    i(U::kLit_uShPass, 0);  // (lighting_bind_receiver's)
+    i(U::kLit_uShOn, g.active ? 1 : 0);
+    if (!g.active) return;
+    for (int k = 0; k < kCascades; ++k) fv(U::kLit_uShCasc + 64 * k, g.casc[k].tex.m, 16);
+    f(U::kLit_uShCam, g.cam.x), f(U::kLit_uShCam + 4, g.cam.y), f(U::kLit_uShCam + 8, g.cam.z);
+    f(U::kLit_uShSun, g.sun.x), f(U::kLit_uShSun + 4, g.sun.y), f(U::kLit_uShSun + 8, g.sun.z);
+    f(U::kLit_uShParam, 1.0f), f(U::kLit_uShParam + 4, static_cast<float>(g.ncasc)), f(U::kLit_uShParam + 8, 0.08f), f(U::kLit_uShParam + 12, 1.0f);
+    for (int k = 0; k < 3; ++k) f(U::kLit_uShTexel + 4 * k, g.casc[k].texel), f(U::kLit_uShPart + 4 * k, g.casc[k].part);
+    f(U::kLit_uShSunK, g.sun_k);
+    f(U::kLit_uShStrength, static_cast<float>(g.set.strength) / 100.0f);
+    f(U::kLit_uShKeyDir, g.key_dir.x), f(U::kLit_uShKeyDir + 4, g.key_dir.y), f(U::kLit_uShKeyDir + 8, g.key_dir.z);
+    const float* k = g.key;
+    if (!(k[0] + k[1] + k[2] > 0.0f)) {
+        const float kk[4] = {0.0f, 0.0f, 0.0f, -1.0f};
+        fv(U::kLit_uShKey, kk, 4);
+    } else {
+        const float kk[4] = {k[0] * (128.0f / 255.0f), k[1] * (128.0f / 255.0f), k[2] * (128.0f / 255.0f), k[3]};
+        fv(U::kLit_uShKey, kk, 4);
+    }
+    static const int dbg = env_int("RAC3_SHADOW_DEBUG", 0);
+    i(U::kLit_uShDebug, dbg);
+    i(U::kLit_uPtN, g.npts);
+    i(U::kLit_uPtGame, g.ngame);
+    f(U::kLit_uPtNear, kPtNear);
+    for (int p = 0; p < g.npts; ++p) fv(U::kLit_uPtPos + 16 * p, g.pt_pos[p], 4), fv(U::kLit_uPtCol + 16 * p, g.pt_col[p], 4);
+}
+// orig: (none) (M23) the maps' views for the lit programs' set (VkImageView handles; a dummy's where none was made)
+void lighting_vk_maps(uint64_t* map, uint64_t* cube) {
+    *map = reinterpret_cast<uint64_t>(g_vk.map.image != VK_NULL_HANDLE ? g_vk.map.view : vk::dummy_depth_array().view);
+    *cube = reinterpret_cast<uint64_t>(g_vk.cube.image != VK_NULL_HANDLE ? g_vk.cube.view : vk::dummy_depth_cube_array().view);
 }
 
 void lighting_set_depth(const float* f) {
@@ -1240,7 +1401,340 @@ void post_uniforms(GLuint p, const PostTarget& t, const RenderView& v, int w, in
 
 bool lighting_post_wanted() { return g.active && (g.set.ao != 0 || (g.set.rays != 0 && g.sun_k > 0.01f)); }
 
+namespace {
+// ---- (M23) the post pass with Vulkan: the same passes (tools/gen_vk_shaders_world.py: the programs above in Vulkan's form, one
+// layout - set 0 the block of their uniforms, vk_shaders.h ubo::kPost_*, and their six samplers by name), the same images (Vulkan
+// ones), each pass drawn into its image as a target of ours pushed on vk_context's stack; the GL's texture units' bindings as the
+// passes' descriptors
+enum VkPostProg { kVpAo, kVpAoModes, kVpMxPyr, kVpMxAo, kVpBlurSep, kVpRaysMask, kVpRaysBlur, kVpComp, kVpProgs };
+struct VkPost {
+    bool tried = false, ok = false;
+    VkShaderModule vs = VK_NULL_HANDLE, fs[kVpProgs] = {};
+    VkDescriptorSetLayout set = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    std::map<std::tuple<int, int, int>, VkPipeline> pipes;  // (program, the target's format, the colour mask)
+    vk::GpuImage color, depth, mask, rays, ao, b, c, pyr;
+    VkImageView pyr0 = VK_NULL_HANDLE;  // (the pyramid's level 0 alone: its target)
+    int w = 0, h = 0, aw = 0, ah = 0, rw = 0, rh = 0, bw = 0, bh = 0, pw = 0, ph = 0, plevels = 0;
+} g_vp;
+void vk_post_shutdown() {
+    const VkDevice d = vk::device();
+    for (auto& [k, p] : g_vp.pipes) vkDestroyPipeline(d, p, nullptr);
+    if (g_vp.vs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vp.vs, nullptr);
+    for (VkShaderModule m : g_vp.fs)
+        if (m != VK_NULL_HANDLE) vkDestroyShaderModule(d, m, nullptr);
+    if (g_vp.layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, g_vp.layout, nullptr);
+    if (g_vp.set != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(d, g_vp.set, nullptr);
+    if (g_vp.pyr0 != VK_NULL_HANDLE) vkDestroyImageView(d, g_vp.pyr0, nullptr);
+    for (vk::GpuImage* i : {&g_vp.color, &g_vp.depth, &g_vp.mask, &g_vp.rays, &g_vp.ao, &g_vp.b, &g_vp.c, &g_vp.pyr}) vk::destroy_image_now(*i);
+    g_vp = VkPost{};
+}
+bool vk_post_init() {
+    if (g_vp.tried) return g_vp.ok;
+    g_vp.tried = true;
+    vk_lighting_hook();
+    namespace sh = vk::shaders;
+    auto mod = [](const uint32_t* c, size_t n) { return vk::create_shader_module(c, n); };
+    g_vp.vs = mod(sh::kLitPostVs, sizeof sh::kLitPostVs);
+    g_vp.fs[kVpAo] = mod(sh::kLitPostAoFs, sizeof sh::kLitPostAoFs);
+    g_vp.fs[kVpAoModes] = mod(sh::kLitPostAoModesFs, sizeof sh::kLitPostAoModesFs);
+    g_vp.fs[kVpMxPyr] = mod(sh::kLitPostMxPyrFs, sizeof sh::kLitPostMxPyrFs);
+    g_vp.fs[kVpMxAo] = mod(sh::kLitPostMxAoFs, sizeof sh::kLitPostMxAoFs);
+    g_vp.fs[kVpBlurSep] = mod(sh::kLitPostBlurSepFs, sizeof sh::kLitPostBlurSepFs);
+    g_vp.fs[kVpRaysMask] = mod(sh::kLitPostRaysMaskFs, sizeof sh::kLitPostRaysMaskFs);
+    g_vp.fs[kVpRaysBlur] = mod(sh::kLitPostRaysBlurFs, sizeof sh::kLitPostRaysBlurFs);
+    g_vp.fs[kVpComp] = mod(sh::kLitPostCompFs, sizeof sh::kLitPostCompFs);
+    VkDescriptorSetLayoutBinding b[7]{};
+    b[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    for (uint32_t i = 1; i < 7; ++i) b[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo sci{};
+    sci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    sci.bindingCount = 7;
+    sci.pBindings = b;
+    vkCreateDescriptorSetLayout(vk::device(), &sci, nullptr, &g_vp.set);
+    VkPipelineLayoutCreateInfo pci{};
+    pci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pci.setLayoutCount = 1;
+    pci.pSetLayouts = &g_vp.set;
+    vkCreatePipelineLayout(vk::device(), &pci, nullptr, &g_vp.layout);
+    g_vp.ok = g_vp.vs != VK_NULL_HANDLE && g_vp.layout != VK_NULL_HANDLE;
+    for (VkShaderModule m : g_vp.fs) g_vp.ok = g_vp.ok && m != VK_NULL_HANDLE;
+    return g_vp.ok;
+}
+// an image the passes draw into and sample (tex2d's), made again at another size
+void vk_post_image(vk::GpuImage& img, VkFormat fmt, int w, int h, uint32_t mips = 1, VkImageUsageFlags extra = 0) {
+    vk::destroy_image(img);
+    vk::create_image(static_cast<uint32_t>(w), static_cast<uint32_t>(h), fmt, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | extra,
+                     VK_IMAGE_ASPECT_COLOR_BIT, img, 1, 0, VK_IMAGE_VIEW_TYPE_2D, mips);
+}
+// the samplers of the GL's textures: the depth NEAREST, the colours LINEAR, the pyramid LINEAR_MIPMAP_NEAREST
+VkSampler vk_post_sampler(bool linear, bool mips = false) {
+    const VkFilter f = linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    return vk::get_sampler(f, f, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, false, VK_COMPARE_OP_LESS_OR_EQUAL, 1.0f,
+                           VK_SAMPLER_MIPMAP_MODE_NEAREST, mips ? 16.0f : 0.0f);
+}
+struct VkPostIn {  // what the pass samples (the GL's units: uDepth, uColor, uAo, uRays, uMask, uPyr)
+    vk::GpuImage* img[6] = {};
+};
+// one pass: `prog` drawn over `w` x `h` of `target` (its view `view`, else the image's), its block filled by `fill`
+template <typename F>
+void vk_post_draw(int prog, vk::GpuImage& target, VkImageView view, int w, int h, uint32_t mask, const VkPostIn& in, F&& fill) {
+    for (vk::GpuImage* i : in.img)
+        if (i != nullptr && i->image != VK_NULL_HANDLE && i->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            vk::transition_image(vk::cmd(), *i, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (target.layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) vk::transition_image(vk::cmd(), target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    vk::RenderTarget t{};
+    t.color_view = view != VK_NULL_HANDLE ? view : target.view;
+    t.color_format = target.format;
+    t.width = static_cast<uint32_t>(std::max(1, w));
+    t.height = static_cast<uint32_t>(std::max(1, h));
+    vk::push_target(t);
+    vk::set_viewport(0, 0, w, h);
+    vk::set_scissor(false);
+    const auto key = std::make_tuple(prog, static_cast<int>(target.format), static_cast<int>(mask));
+    VkPipeline& pipe = g_vp.pipes[key];
+    if (pipe == VK_NULL_HANDLE) {
+        vk::GraphicsPipelineDesc d{};
+        d.layout = g_vp.layout;
+        d.vs = g_vp.vs;
+        d.fs = g_vp.fs[prog];
+        d.depth_test = false;
+        d.depth_write = false;
+        d.has_depth_attachment = false;
+        d.has_stencil_attachment = false;
+        d.blend_enable = false;
+        d.color_write_mask = mask;
+        pipe = vk::create_graphics_pipeline(d);
+    }
+    const vk::RingAlloc ra = vk::alloc_ring(vk::shaders::ubo::kPost_size, 256);
+    std::memset(ra.ptr, 0, vk::shaders::ubo::kPost_size);
+    fill(static_cast<uint8_t*>(ra.ptr));
+    const VkDescriptorSet set = vk::alloc_descriptor_set(g_vp.set);
+    const VkDescriptorBufferInfo bi{ra.buffer, ra.offset, vk::shaders::ubo::kPost_size};
+    VkDescriptorImageInfo ii[6]{};
+    for (int i = 0; i < 6; ++i) {
+        vk::GpuImage* im = in.img[i];
+        const bool ok = im != nullptr && im->image != VK_NULL_HANDLE;
+        ii[i].imageView = ok ? im->view : vk::white_texture().view;
+        ii[i].sampler = vk_post_sampler(i != 0, i == 5 && ok && im->mip_levels > 1);
+        ii[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    VkWriteDescriptorSet wr[7]{};
+    for (uint32_t i = 0; i < 7; ++i) {
+        wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        wr[i].dstSet = set;
+        wr[i].dstBinding = i;
+        wr[i].descriptorCount = 1;
+        wr[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        if (i == 0) wr[i].pBufferInfo = &bi;
+        else wr[i].pImageInfo = &ii[i - 1];
+    }
+    vkUpdateDescriptorSets(vk::device(), 7, wr, 0, nullptr);
+    vk::ensure_rendering();
+    const VkCommandBuffer cb = vk::cmd();
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vp.layout, 0, 1, &set, 0, nullptr);
+    vkCmdDraw(cb, 3, 1, 0, 0);
+    vk::pop_target();
+}
+// the pyramid's levels 1.. from level 0 (glGenerateMipmap's: each level the one above it halved, a linear filter)
+void vk_post_mips(vk::GpuImage& img) {
+    vk::end_rendering();
+    vk::transition_image(vk::cmd(), img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    const VkCommandBuffer cb = vk::cmd();
+    auto barrier = [&](uint32_t level, VkImageLayout from, VkImageLayout to) {
+        VkImageMemoryBarrier b{};
+        b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.oldLayout = from;
+        b.newLayout = to;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = img.image;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, 1};
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    };
+    // (from the layout level 0 was drawn in: its texels kept)
+    for (uint32_t l = 1; l < img.mip_levels; ++l) {
+        barrier(l - 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkImageBlit r{};
+        r.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l - 1, 0, 1};
+        r.srcOffsets[1] = {std::max(1, static_cast<int>(img.width >> (l - 1))), std::max(1, static_cast<int>(img.height >> (l - 1))), 1};
+        r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1};
+        r.dstOffsets[1] = {std::max(1, static_cast<int>(img.width >> l)), std::max(1, static_cast<int>(img.height >> l)), 1};
+        vkCmdBlitImage(cb, img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r, VK_FILTER_LINEAR);
+        barrier(l - 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    }
+    vk::transition_image(cb, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+// orig: (none) (M23) lighting_post_pass's Vulkan form: the same decisions, sizes and uniforms
+void vk_post_pass(const PostTarget& t, const RenderView& v) {
+    if (t.vk_page < 0 || !vk_post_init()) return;
+    vk::GpuImage* tc = gs::vk_rt_color(static_cast<uint32_t>(t.vk_page));
+    vk::GpuImage* td = gs::vk_rt_depth(static_cast<uint32_t>(t.vk_page));
+    if (tc == nullptr || td == nullptr) return;
+    const int w = static_cast<int>(tc->width), h = static_cast<int>(tc->height);
+    if (w <= 0 || h <= 0) return;
+    ++g_post.frames;
+    VkPost& P = g_vp;
+    bool half = false;
+    const int mode = g.set.ao != 0 ? ao_mode(g.set.ao, &half) : 0;
+    const bool other = mode >= 2;
+    if (P.w != w || P.h != h) {
+        P.w = w, P.h = h;
+        vk::destroy_image(P.color);
+        vk::create_image(static_cast<uint32_t>(w), static_cast<uint32_t>(h), VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                         VK_IMAGE_ASPECT_COLOR_BIT, P.color);
+        vk::destroy_image(P.depth);
+        vk::create_image(static_cast<uint32_t>(w), static_cast<uint32_t>(h), VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                         VK_IMAGE_ASPECT_DEPTH_BIT, P.depth);
+        P.aw = 0;
+        P.rw = std::max(1, w / 4), P.rh = std::max(1, h / 4);
+        vk_post_image(P.mask, VK_FORMAT_R16G16B16A16_SFLOAT, P.rw, P.rh);
+        vk_post_image(P.rays, VK_FORMAT_R16G16B16A16_SFLOAT, P.rw, P.rh);
+    }
+    const int aw = half ? std::max(1, w / 2) : w, ah = half ? std::max(1, h / 2) : h;
+    if (P.aw != aw || P.ah != ah) {
+        P.aw = aw, P.ah = ah;
+        vk_post_image(P.ao, VK_FORMAT_R8_UNORM, aw, ah);
+    }
+    // the colour and the depth copied (the GL's blit)
+    int sc[4];
+    const bool sc_on = vk::get_scissor(sc);
+    int vp[4];
+    vk::get_viewport(vp);
+    gs::vk_unbind();
+    vk::copy_image(*tc, 0, 0, P.color, 0, 0, w, h, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    vk::copy_image(*td, 0, 0, P.depth, 0, 0, w, h, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    namespace U = vk::shaders::ubo;
+    const float fx = g_focal[0] > 0.0f ? g_focal[0] : 256.0f / v.tx, fy = g_focal[1] > 0.0f ? g_focal[1] : 208.0f / v.ty;
+    auto common = [&](uint8_t* b) {  // (post_uniforms')
+        const float gs4[4] = {t.lw, t.lh, t.xyoff[0], t.xyoff[1]}, scr[4] = {v.offx, v.offy, fx, fy}, z[3] = {t.zscale, g_zab[0], g_zab[1]};
+        std::memcpy(b + U::kPost_uGs, gs4, 16);
+        std::memcpy(b + U::kPost_uScr, scr, 16);
+        std::memcpy(b + U::kPost_uZ, z, 12);
+    };
+    auto f4 = [](uint8_t* b, uint32_t o, float x, float y, float z, float w4) {
+        const float a[4] = {x, y, z, w4};
+        std::memcpy(b + o, a, 16);
+    };
+    VkPostIn in;
+    in.img[0] = &P.depth;
+    in.img[1] = &P.color;
+    in.img[2] = &P.ao;
+    in.img[3] = &P.rays;
+    vk::GpuImage* ao_final = &P.ao;  // (unit + 2 as the picture takes it)
+    if (mode == 1) {
+        vk_post_draw(kVpAo, P.ao, VK_NULL_HANDLE, aw, ah, 0xf, in, common);
+    } else if (other) {
+        static const float kRadius[6] = {0.0f, 1.5f, 1.5f, 3.0f, 3.0f, 2.5f}, kStrength[6] = {0.0f, 1.0f, 1.2f, 2.0f, 2.5f, 2.8f};
+        const float strength = kStrength[mode] * static_cast<float>(g.set.ao_intensity) / 100.0f;
+        if (mode == 5) {
+            const int levels = mxao_levels(aw, ah), pw = std::max(1, aw / 2), ph = std::max(1, ah / 2), plevels = std::max(1, levels - 1);
+            if (P.pw != pw || P.ph != ph || P.pyr.image == VK_NULL_HANDLE) {
+                P.pw = pw, P.ph = ph, P.plevels = plevels;
+                if (P.pyr0 != VK_NULL_HANDLE) {  // (its view freed with the image: the frames using it done first)
+                    vk::wait_idle();
+                    vkDestroyImageView(vk::device(), P.pyr0, nullptr);
+                    P.pyr0 = VK_NULL_HANDLE;
+                }
+                vk_post_image(P.pyr, VK_FORMAT_R16G16B16A16_SFLOAT, pw, ph, static_cast<uint32_t>(plevels), VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                VkImageViewCreateInfo ci{};
+                ci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+                ci.image = P.pyr.image;
+                ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                ci.format = P.pyr.format;
+                ci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                vkCreateImageView(vk::device(), &ci, nullptr, &P.pyr0);
+            }
+            auto mx = [&](uint8_t* b) {
+                common(b);
+                f4(b, U::kPost_uParam, kRadius[5], strength, 0.3f, 5.0f);
+                f4(b, U::kPost_uParam2, 0.0f, static_cast<float>(levels - 1), 1.0f / static_cast<float>(aw), 1.0f / static_cast<float>(ah));
+                f4(b, U::kPost_uLin, 0.0f, 0.0f, static_cast<float>(aw), static_cast<float>(ah));
+            };
+            in.img[5] = nullptr;  // (the pyramid's pass: not sampling itself)
+            vk_post_draw(kVpMxPyr, P.pyr, P.pyr0, pw, ph, 0xf, in, mx);
+            if (plevels > 1) vk_post_mips(P.pyr);
+            in.img[5] = &P.pyr;
+            vk_post_draw(kVpMxAo, P.ao, VK_NULL_HANDLE, aw, ah, 0xf, in, mx);
+        } else {
+            vk_post_draw(kVpAoModes, P.ao, VK_NULL_HANDLE, aw, ah, 0xf, in, [&](uint8_t* b) {
+                common(b);
+                f4(b, U::kPost_uParam, kRadius[mode], strength, 0.02f, static_cast<float>(mode));
+            });
+        }
+        if (P.bw != w || P.bh != h) {
+            P.bw = w, P.bh = h;
+            vk_post_image(P.b, VK_FORMAT_R8_UNORM, w, h);
+            vk_post_image(P.c, VK_FORMAT_R8_UNORM, w, h);
+        }
+        in.img[2] = &P.ao;
+        vk_post_draw(kVpBlurSep, P.b, VK_NULL_HANDLE, w, h, 0xf, in, [&](uint8_t* b) {
+            common(b);
+            const float tx[2] = {1.0f / static_cast<float>(aw), 0.0f};
+            std::memcpy(b + U::kPost_uTexel, tx, 8);
+        });
+        in.img[2] = &P.b;
+        vk_post_draw(kVpBlurSep, P.c, VK_NULL_HANDLE, w, h, 0xf, in, [&](uint8_t* b) {
+            common(b);
+            const float tx[2] = {0.0f, 1.0f / static_cast<float>(h)};
+            std::memcpy(b + U::kPost_uTexel, tx, 8);
+        });
+        ao_final = &P.c;
+    }
+    in.img[2] = ao_final;
+    bool rays = g.set.rays != 0 && g.sun_k > 0.01f;
+    float sun_uv[2] = {0, 0};
+    if (rays) {
+        float vv[3];
+        for (int r = 0; r < 3; ++r) vv[r] = v.rot[0][r] * g.sun.x + v.rot[1][r] * g.sun.y + v.rot[2][r] * g.sun.z;
+        rays = vv[2] > 0.05f;
+        if (rays) {
+            sun_uv[0] = (v.offx + fx * vv[0] / vv[2] - t.xyoff[0]) / t.lw;
+            sun_uv[1] = (v.offy + fy * vv[1] / vv[2] - t.xyoff[1]) / t.lh;
+        }
+    }
+    static const int kTaps[4] = {0, 24, 32, 48};
+    static const float kGain[4] = {0, 3.5f, 5.0f, 7.0f}, kMax[4] = {0, 0.28f, 0.36f, 0.45f};
+    const int rs = std::clamp(g.set.rays, 0, 3);
+    if (rays) {
+        in.img[3] = nullptr;
+        vk_post_draw(kVpRaysMask, P.mask, VK_NULL_HANDLE, P.rw, P.rh, 0xf, in, [&](uint8_t* b) {
+            common(b);
+            f4(b, U::kPost_uSun, sun_uv[0], sun_uv[1], 0.6f, 1.0f);
+            const float tint[3] = {std::min(1.0f, g.key[0]), std::min(1.0f, g.key[1]), std::min(1.0f, g.key[2])};
+            std::memcpy(b + U::kPost_uTint, tint, 12);
+        });
+        in.img[4] = &P.mask;
+        vk_post_draw(kVpRaysBlur, P.rays, VK_NULL_HANDLE, P.rw, P.rh, 0xf, in, [&](uint8_t* b) {
+            common(b);
+            f4(b, U::kPost_uSun, sun_uv[0], sun_uv[1], 0.6f, 1.0f);
+            const int32_t taps = kTaps[rs];
+            std::memcpy(b + U::kPost_uTaps, &taps, 4);
+        });
+        in.img[4] = nullptr;
+    }
+    in.img[3] = &P.rays;
+    // the picture over the target's colour (its alpha kept)
+    in.img[5] = nullptr;
+    vk_post_draw(kVpComp, *tc, VK_NULL_HANDLE, w, h, VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT, in, [&](uint8_t* b) {
+        common(b);
+        f4(b, U::kPost_uMode, mode == 1 ? 1.0f : other ? 2.0f : 0.0f, other ? 1.0f : static_cast<float>(g.set.ao_intensity) / 100.0f, rays ? 1.0f : 0.0f, kGain[rs] * g.sun_k);
+        const float mx = kMax[rs];
+        std::memcpy(b + U::kPost_uRaysMax, &mx, 4);
+    });
+    vk::set_viewport(vp[0], vp[1], vp[2], vp[3]);
+    vk::set_scissor(sc_on, sc[0], sc[1], sc[2], sc[3]);
+}
+}  // namespace
+
 void lighting_post_pass(const PostTarget& t, const RenderView& v) {
+    if (vk::is_active()) {  // (M23)
+        if (lighting_post_wanted() && t.fbo != 0) vk_post_pass(t, v);
+        return;
+    }
     if (!lighting_post_wanted() || t.fbo == 0 || !post_init()) return;
     // the target's colour texture and size
     GLint type = 0, name = 0;

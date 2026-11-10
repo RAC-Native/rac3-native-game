@@ -167,6 +167,9 @@ bool tfrag_gpu_ready();  // (the program compiled: no GL call, any thread)
 void tfrag_gpu_level(const TfragLevel& L);
 uint32_t tfrag_gpu_vbo();
 uint32_t tfrag_gpu_ibo();
+// (M23) the same buffers with Vulkan: the VkBuffers' handles (the vertices: a storage buffer; the triangles: an index buffer)
+uint64_t tfrag_gpu_vk_vbo();
+uint64_t tfrag_gpu_vk_ibo();
 void tfrag_gpu_dispatch(const TfragGpuFrame& f, uint32_t vertex_bytes);
 // orig: (none) testing: the vertices / indices the last dispatch wrote, read back
 void tfrag_gpu_readback(const TfragGpuFrame& f, uint32_t vertex_bytes, std::vector<uint8_t>& verts, std::vector<uint32_t>& idx);

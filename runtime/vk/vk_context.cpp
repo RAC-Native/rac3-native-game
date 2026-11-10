@@ -1996,6 +1996,11 @@ void get_viewport(int out_vp[4]) {
     for (int i = 0; i < 4; ++i) out_vp[i] = g_ctx.vp[i];
 }
 
+bool get_scissor(int out_rect[4]) {
+    for (int i = 0; i < 4; ++i) out_rect[i] = g_ctx.scissor_rect[i];
+    return g_ctx.scissor_enabled;
+}
+
 void set_scissor(bool enable, int x, int y, int w, int h) {
     g_ctx.scissor_enabled = enable;
     if (enable) {

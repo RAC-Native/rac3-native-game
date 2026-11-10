@@ -182,6 +182,8 @@ void end_rendering();
 void set_viewport(int x, int y, int w, int h, float min_depth = 0.0f, float max_depth = 1.0f);
 void get_viewport(int out_vp[4]);
 void set_scissor(bool enable, int x = 0, int y = 0, int w = 0, int h = 0);
+// (M23) the scissor as set_scissor left it (whether on, its box in GL's coordinates): a drawer that turns it off puts it back
+bool get_scissor(int out_rect[4]);
 void clear_attachments(bool color, const float rgba[4], bool depth, float depth_val = 1.0f,
                        bool stencil = false, uint32_t stencil_val = 0);
 

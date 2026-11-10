@@ -1,6 +1,8 @@
 // See mrp_batch.h.
 #include <mrp/mrp_batch.h>
 
+#include <runtime/vk/vk_context.h>
+
 #include <glad/glad.h>
 #ifndef GL_SHADER_STORAGE_BUFFER
 #define GL_SHADER_STORAGE_BUFFER 0x90D2  // (GL 4.3; the loader here is 3.3's)
@@ -98,6 +100,8 @@ uint32_t GpuWords::append(const uint32_t* w, size_t n) {
         std::copy(w, w + n, words_.begin() + at);
         if (len > n) free_.emplace(len - static_cast<uint32_t>(n), at + static_cast<uint32_t>(n));
         if (at < uploaded_) dirty_.emplace_back(at, static_cast<uint32_t>(n));
+        for (int k = 0; k < 2; ++k)  // (M23)
+            if (at < vk_uploaded_[k]) vk_dirty_[k].emplace_back(at, static_cast<uint32_t>(n));
         return at;
     }
     const uint32_t at = static_cast<uint32_t>(words_.size());
@@ -133,6 +137,32 @@ unsigned GpuWords::buffer() {
     uploaded_ = words_.size();
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     return buf_;
+}
+
+// orig: (none) (M23) the Vulkan form of buffer(): a host-visible storage buffer per frame slot, written while that slot's frame is
+// not on the GPU (vk_context: the slot's fence waited for at its frame's start)
+uint64_t GpuWords::vk_buffer(uint32_t slot) {
+    const std::lock_guard<std::mutex> hold(lock_);
+    const uint32_t k = slot & 1u;
+    if (vk_buf_[k] == nullptr) vk_buf_[k] = new vk::GpuBuffer();
+    vk::GpuBuffer& b = *static_cast<vk::GpuBuffer*>(vk_buf_[k]);
+    if (b.buffer == VK_NULL_HANDLE || words_.size() * 4 > b.size) {  // (grown: all of it again)
+        const size_t cap = std::max<size_t>(words_.size() * 2, 1u << 16) * 4;
+        vk::destroy_buffer(b);
+        const VkMemoryPropertyFlags hv = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        if (!vk::create_buffer(cap, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hv | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, b, true) || b.mapped == nullptr)
+            vk::create_buffer(cap, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, hv, b, true);
+        vk_uploaded_[k] = 0;
+        vk_dirty_[k].clear();
+        if (b.mapped == nullptr) return 0;
+    }
+    uint32_t* dst = static_cast<uint32_t*>(b.mapped);
+    for (const auto& [at, n] : vk_dirty_[k])
+        if (at < vk_uploaded_[k]) std::memcpy(dst + at, words_.data() + at, std::min<size_t>(n, vk_uploaded_[k] - at) * 4);
+    vk_dirty_[k].clear();
+    if (words_.size() > vk_uploaded_[k]) std::memcpy(dst + vk_uploaded_[k], words_.data() + vk_uploaded_[k], (words_.size() - vk_uploaded_[k]) * 4);
+    vk_uploaded_[k] = words_.size();
+    return reinterpret_cast<uint64_t>(b.buffer);
 }
 
 namespace {

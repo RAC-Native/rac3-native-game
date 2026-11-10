@@ -7,6 +7,9 @@
 #include <mrp/world_assets.h>
 #include <mrp/world_mrp.h>
 
+#include <runtime/vk/vk_context.h>
+#include <runtime/vk/vk_shaders.h>
+
 #include <glad/glad.h>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -835,6 +838,73 @@ struct Gpu {
     uint64_t refused = 0;
 } g_gpu;
 
+// (M23) the Vulkan form (vk::is_active): the same program (tools/gen_vk_shaders_world.py: kCs in Vulkan's form), its ten storage
+// buffers - the level's images and plans in buffers of their own, the frame's inputs in the frame's ring, the vertices and the
+// triangles in device buffers the world renderer draws from (kept at the largest size seen)
+struct GpuVk {
+    VkShaderModule cs = VK_NULL_HANDLE;
+    VkDescriptorSetLayout set = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    vk::GpuBuffer images, plans, verts, idx;
+} g_vk;
+void vk_tfrag_shutdown() {
+    const VkDevice d = vk::device();
+    if (g_vk.pipe != VK_NULL_HANDLE) vkDestroyPipeline(d, g_vk.pipe, nullptr);
+    if (g_vk.layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, g_vk.layout, nullptr);
+    if (g_vk.set != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(d, g_vk.set, nullptr);
+    if (g_vk.cs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vk.cs, nullptr);
+    for (vk::GpuBuffer* b : {&g_vk.images, &g_vk.plans, &g_vk.verts, &g_vk.idx}) vk::destroy_buffer_now(*b);
+    g_vk = GpuVk{};
+    g_gpu = Gpu{};
+}
+bool vk_tfrag_init() {
+    if (!vk::has_float64()) {
+        std::fprintf(stderr, "[mrpw tfrag] the device has no shaderFloat64: no compute program (Vulkan)\n");
+        return false;
+    }
+    const VkDevice d = vk::device();
+    g_vk.cs = vk::create_shader_module(vk::shaders::kMrpwTfragCs, sizeof(vk::shaders::kMrpwTfragCs));
+    VkDescriptorSetLayoutBinding b[10]{};
+    for (uint32_t i = 0; i < 10; ++i) b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo sci{};
+    sci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    sci.bindingCount = 10;
+    sci.pBindings = b;
+    vkCreateDescriptorSetLayout(d, &sci, nullptr, &g_vk.set);
+    VkPipelineLayoutCreateInfo pci{};
+    pci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pci.setLayoutCount = 1;
+    pci.pSetLayouts = &g_vk.set;
+    vkCreatePipelineLayout(d, &pci, nullptr, &g_vk.layout);
+    g_vk.pipe = vk::create_compute_pipeline(g_vk.layout, g_vk.cs);
+    if (g_vk.cs == VK_NULL_HANDLE || g_vk.pipe == VK_NULL_HANDLE) {
+        std::fprintf(stderr, "[mrpw tfrag] compute pipeline (Vulkan) not made\n");
+        return false;
+    }
+    vk::register_shutdown_callback(vk_tfrag_shutdown);
+    return true;
+}
+// a device buffer of `bytes` at least (grown: made again, the old one freed once the frames using it are done)
+void vk_grow(vk::GpuBuffer& b, size_t bytes, VkBufferUsageFlags usage) {
+    bytes = std::max<size_t>(bytes, 256);
+    if (b.buffer != VK_NULL_HANDLE && b.size >= bytes) return;
+    vk::destroy_buffer(b);
+    vk::create_buffer(std::max<size_t>(bytes, static_cast<size_t>(b.size) * 3 / 2), usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, b);
+}
+void vk_static(vk::GpuBuffer& b, const void* data, size_t bytes) {
+    static const uint32_t zero[4] = {};
+    if (bytes == 0) data = zero, bytes = sizeof zero;
+    vk::upload_buffer(b, data, bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+}
+void vk_global_barrier(VkPipelineStageFlags src, VkAccessFlags sa, VkPipelineStageFlags dst, VkAccessFlags da) {
+    VkMemoryBarrier mb{};
+    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    mb.srcAccessMask = sa;
+    mb.dstAccessMask = da;
+    vkCmdPipelineBarrier(vk::cmd(), src, dst, 0, 1, &mb, 0, nullptr, 0, nullptr);
+}
+
 // the bounds the program's loops run to (a plan holds at most 3 steps, kMaxPlanVerts vertices; a step's count is one of the image's)
 constexpr uint32_t kMaxSteps = 4, kMaxStepN = 4 * 0x148, kImageQ = 0x148;
 
@@ -876,6 +946,10 @@ void upload(int i, const void* data, size_t bytes, GLenum usage) {
 bool tfrag_gpu_init() {
     if (g_gpu.tried) return g_gpu.ok;
     g_gpu.tried = true;
+    if (vk::is_active()) {  // (M23)
+        g_gpu.ok = vk_tfrag_init();
+        return g_gpu.ok;
+    }
     p_dispatch = reinterpret_cast<PfnDispatchCompute>(glfwGetProcAddress("glDispatchCompute"));
     p_barrier = reinterpret_cast<PfnMemoryBarrier>(glfwGetProcAddress("glMemoryBarrier"));
     if (p_dispatch == nullptr || p_barrier == nullptr) return false;
@@ -915,9 +989,14 @@ void tfrag_gpu_level(const TfragLevel& L) {
     // (by the build's generation, not the object's address - the renderer rebuilds the same object at a level change)
     if (!g_gpu.ok || g_gpu.level_gen == L.generation) return;
     g_gpu.level_gen = L.generation;
-    upload(1, L.images.data(), L.images.size() * 16, GL_STATIC_DRAW);
-    upload(2, L.plan_words.data(), L.plan_words.size() * 4, GL_STATIC_DRAW);
-    glBindBuffer(kSsbo, 0);
+    if (vk::is_active()) {  // (M23)
+        vk_static(g_vk.images, L.images.data(), L.images.size() * 16);
+        vk_static(g_vk.plans, L.plan_words.data(), L.plan_words.size() * 4);
+    } else {
+        upload(1, L.images.data(), L.images.size() * 16, GL_STATIC_DRAW);
+        upload(2, L.plan_words.data(), L.plan_words.size() * 4, GL_STATIC_DRAW);
+        glBindBuffer(kSsbo, 0);
+    }
     g_gpu.image_q = L.images.size();
     g_gpu.plan_words = L.plan_words;
     g_gpu.plan_runs.clear();
@@ -930,6 +1009,10 @@ void tfrag_gpu_level(const TfragLevel& L) {
 uint32_t tfrag_gpu_vbo() { return g_gpu.buf[8]; }
 // orig: (none) see mrp_tfrag_gpu.h
 uint32_t tfrag_gpu_ibo() { return g_gpu.buf[9]; }
+// orig: (none) see mrp_tfrag_gpu.h
+uint64_t tfrag_gpu_vk_vbo() { return reinterpret_cast<uint64_t>(g_vk.verts.buffer); }
+// orig: (none) see mrp_tfrag_gpu.h
+uint64_t tfrag_gpu_vk_ibo() { return reinterpret_cast<uint64_t>(g_vk.idx.buffer); }
 
 // orig: (none) see mrp_tfrag_gpu.h
 void tfrag_gpu_dispatch(const TfragGpuFrame& f, uint32_t vertex_bytes) {
@@ -949,6 +1032,58 @@ void tfrag_gpu_dispatch(const TfragGpuFrame& f, uint32_t vertex_bytes) {
         kept.push_back(d);
     }
     static const double zero_view[16] = {};
+    if (vk::is_active()) {  // (M23) the same inputs, the frame's ring; the outputs' buffers (the triangles zeroed when draws were refused)
+        vk_grow(g_vk.verts, static_cast<size_t>(f.nverts) * vertex_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        vk_grow(g_vk.idx, static_cast<size_t>(f.nidx) * 4,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        if (g_vk.verts.buffer == VK_NULL_HANDLE || g_vk.idx.buffer == VK_NULL_HANDLE) return;
+        vk::end_rendering();
+        // (the frames before: their draws read these buffers - done before the program writes them)
+        vk_global_barrier(VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                          VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        if (refused != 0 && f.nidx != 0) {
+            vkCmdFillBuffer(vk::cmd(), g_vk.idx.buffer, 0, static_cast<VkDeviceSize>(f.nidx) * 4, 0u);
+            vk_global_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                              VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDEX_READ_BIT);
+        }
+        if (kept.empty()) return;
+        VkDescriptorBufferInfo bi[10]{};
+        auto ring = [&](int i, const void* data, size_t bytes) {
+            const vk::RingAlloc ra = vk::alloc_ring(std::max<size_t>(bytes, 16), 16);
+            if (bytes != 0) std::memcpy(ra.ptr, data, bytes);
+            bi[i] = {ra.buffer, ra.offset, std::max<size_t>(bytes, 16)};
+        };
+        ring(0, kept.data(), kept.size() * sizeof(TfragGpuDraw));
+        bi[1] = {g_vk.images.buffer, 0, VK_WHOLE_SIZE};
+        bi[2] = {g_vk.plans.buffer, 0, VK_WHOLE_SIZE};
+        ring(3, f.colours.data(), f.colours.size() * 4);
+        ring(4, zero_view, sizeof zero_view);
+        ring(5, f.vu_views.data(), f.vu_views.size() * 4);
+        ring(6, f.consts.data(), f.consts.size() * 4);
+        ring(7, f.runs.data(), f.runs.size() * 4);
+        bi[8] = {g_vk.verts.buffer, 0, VK_WHOLE_SIZE};
+        bi[9] = {g_vk.idx.buffer, 0, VK_WHOLE_SIZE};
+        const VkDescriptorSet set = vk::alloc_descriptor_set(g_vk.set);
+        VkWriteDescriptorSet w[10]{};
+        for (uint32_t i = 0; i < 10; ++i) {
+            w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[i].dstSet = set;
+            w[i].dstBinding = i;
+            w[i].descriptorCount = 1;
+            w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            w[i].pBufferInfo = &bi[i];
+        }
+        vkUpdateDescriptorSets(vk::device(), 10, w, 0, nullptr);
+        const VkCommandBuffer cb = vk::cmd();
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vk.pipe);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vk.layout, 0, 1, &set, 0, nullptr);
+        vkCmdDispatch(cb, static_cast<uint32_t>(kept.size()), 1, 1);
+        vk_global_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                          VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+        return;
+    }
     upload(0, kept.data(), kept.size() * sizeof(TfragGpuDraw), GL_STREAM_DRAW);
     upload(3, f.colours.data(), f.colours.size() * 4, GL_STREAM_DRAW);
     upload(4, zero_view, sizeof zero_view, GL_STREAM_DRAW);
@@ -977,6 +1112,28 @@ void tfrag_gpu_readback(const TfragGpuFrame& f, uint32_t vertex_bytes, std::vect
     verts.assign(static_cast<size_t>(f.nverts) * vertex_bytes, 0);
     idx.assign(f.nidx, 0);
     if (!g_gpu.ok) return;
+    if (vk::is_active()) {  // (M23) through a staging buffer, waited for
+        const size_t vb = verts.size(), ib = idx.size() * 4;
+        if (g_vk.verts.buffer == VK_NULL_HANDLE || g_vk.idx.buffer == VK_NULL_HANDLE || vb + ib == 0) return;
+        vk::GpuBuffer st;
+        if (!vk::create_buffer(vb + ib + 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::readback_memory_flags(), st, true)) return;
+        vk::submit_immediate([&](VkCommandBuffer cb) {
+            if (vb != 0) {
+                const VkBufferCopy c{0, 0, vb};
+                vkCmdCopyBuffer(cb, g_vk.verts.buffer, st.buffer, 1, &c);
+            }
+            if (ib != 0) {
+                const VkBufferCopy c{0, vb, ib};
+                vkCmdCopyBuffer(cb, g_vk.idx.buffer, st.buffer, 1, &c);
+            }
+        });
+        const VkMappedMemoryRange mr{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, st.memory, 0, VK_WHOLE_SIZE};
+        vkInvalidateMappedMemoryRanges(vk::device(), 1, &mr);
+        if (vb != 0) std::memcpy(verts.data(), st.mapped, vb);
+        if (ib != 0) std::memcpy(idx.data(), static_cast<const uint8_t*>(st.mapped) + vb, ib);
+        vk::destroy_buffer_now(st);
+        return;
+    }
     glBindBuffer(kSsbo, g_gpu.buf[8]);
     if (!verts.empty()) glGetBufferSubData(kSsbo, 0, static_cast<GLsizeiptr>(verts.size()), verts.data());
     glBindBuffer(kSsbo, g_gpu.buf[9]);
