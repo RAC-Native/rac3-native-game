@@ -15,8 +15,8 @@
 //   hero_mode       P + 0x25e4 (byte)
 //   cam_type        -1 (not found yet: rac1's active camera's type has no checked RAC3 counterpart)
 //   cam_pos / rot   LV(0x1e2a40) +0 / +0x10 (rac1 0x166dc0 / 0x166dd0)   cam_fov  LV(0x1e76b0) (rac1 0x16caf0)
-//   ui_menu_state / page   in the pause menu (mode 3) the GUI list widget's cursor and first row shown (LV(0x236868) +8 / +4),
-//                   else -1
+//   ui_menu_state   in the pause menu (mode 3) its cursor LV(0x1d8318) (level 2's 0x1d81d8: 0, 1, 2 after two downs), else -1
+//   ui_menu_page    -1 (not found yet)
 //   mobys           the moby list LV(0x1e009c) to the state 0xff, the live ones (state >= 0), sorted as rac1's: class +0xaa, uid
 //                   +0xb2, mode bits +0x34, state +0x20, group +0x21, animation +0x42 / +0x43 / +0x40 / +0x44, drawn +0x31,
 //                   position +0x10, angles +0xf0, scale +0x2c (RAC3's record: rac1's +0x50..+0x7c moved down 0x10, the angles
@@ -205,8 +205,7 @@ void behav_trace_frame(uint64_t frame) {
     const uint32_t hero = rd<uint32_t>(HERO_MOBY);
     const bool has_hero = valid(hero, 0x100);
     const uint32_t cam = LV(0x001e2a40), fov = LV(0x001e76b0);
-    const uint32_t list = game_mode == 3 ? LV(0x00236868) : 0;  // (looked up in the pause menu only, as the GUI pages do)
-    const bool in_menu = list != 0;
+    const uint32_t cursor = game_mode == 3 ? LV(0x001d8318) : 0;  // (looked up in the pause menu only)
 
     g_mobys.clear();
     const uint32_t start = LV(0x001e009c) != 0 ? rd<uint32_t>(LV(0x001e009c)) : 0;
@@ -271,8 +270,8 @@ void behav_trace_frame(uint64_t frame) {
     put_i32(-1);  // cam_type
     for (uint32_t o : {0x0u, 0x4u, 0x8u, 0x10u, 0x14u, 0x18u}) put_f32(cam != 0 ? rf(cam + o) : 0.0f);
     put_f32(fov != 0 ? rf(fov) : 0.0f);
-    put_i32(in_menu ? r32(list + 8) : -1);
-    put_i32(in_menu ? r32(list + 4) : -1);
+    put_i32(cursor != 0 ? r32(cursor) : -1);
+    put_i32(-1);  // ui_menu_page: not found yet
     put_u32(static_cast<uint32_t>(g_mobys.size()));
     put_u32(static_cast<uint32_t>(audio.size()));
     put_u32(0);
