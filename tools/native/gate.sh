@@ -8,7 +8,8 @@
 # Steps, each a row of the table it prints at the end (PASS / FAIL / INFO):
 #   1. preflight   memory (16 GB available, else it waits up to 30 minutes), other compilers, disk (15 GB), no game running
 #   2. codegen     the generators' fingerprint equals the generated code's (no regeneration hides in the change)
-#   3. build       the level units at -j1, then the game and the oracle at -j2 (14 GB cap); both binaries newer than the sources
+#   3. build       the level units a build would compile at -j1, then the game and the oracle at -j2 (14 GB cap); both binaries
+#                  up to date (make's dry run has nothing left)
 #   4. oracle      build/tests/ovl_oracle, all batches: PASS
 #   5. tours       tools/behav_trace/run_tours.py against the golden directory: per tour the behaviour trace's digest, the RAM
 #                  hash of every frame and the screenshots' hashes
@@ -90,11 +91,11 @@ if [ $BUILD = 1 ]; then
     errs=$(cat "$OUT/build_levels.log" "$OUT/build.log" | grep -c "error:\|\*\*\*")
     warns=$(cat "$OUT/build_levels.log" "$OUT/build.log" | grep -c "warning:")
     compiled=$(cat "$OUT/build_levels.log" "$OUT/build.log" | grep -c "Building")
-    newest=$(git ls-files -z src runtime tests CMakeLists.txt | xargs -0 stat -c %Y | sort -n | tail -1)
-    fresh=1
-    for b in build/rac3-native build/tests/ovl_oracle; do [ -e "$b" ] && [ "$(stat -c %Y "$b")" -ge "$newest" ] || fresh=0; done
+    # (both binaries up to date: make's dry run has nothing left to compile or link)
+    left=$(make -C build -n rac3-native ovl_oracle 2>/dev/null | grep -cE "Building|Linking")
+    fresh=0; [ "$left" = 0 ] && [ -e build/rac3-native ] && [ -e build/tests/ovl_oracle ] && fresh=1
     if [ $b1 = 0 ] && [ $b2 = 0 ] && [ "$errs" = 0 ] && [ $fresh = 1 ]; then
-        row build PASS "$compiled objects compiled, $warns warnings, binaries newer than the sources ($(secs $t0))"
+        row build PASS "$compiled objects compiled, $warns warnings, both binaries up to date ($(secs $t0))"
     else
         row build FAIL "exit $b1/$b2, $errs errors, fresh $fresh ($OUT/build*.log)"
         printf '%s\n' "${ROWS[@]}"; exit 1

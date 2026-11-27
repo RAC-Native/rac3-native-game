@@ -171,8 +171,8 @@ This is rac3's equivalent of rac1's `orch/w0/gate_w<n>.sh`. It runs `tools/nativ
    counts other projects' compilers.
 2. **codegen**: the generators' fingerprint (`generate_all.py --code-inputs`) must equal the generated code's. A change that would
    need a regeneration (a header with an `orig: 0x` line, anything under `tools/codegen/`) shows up here, before the build.
-3. **build**: the level units at `-j1`, then the game and the oracle at `-j2`, under a 14 GB cap. Both binaries must be newer than
-   every tracked source.
+3. **build**: the level units a build would compile (found with make's dry run) are built first at `-j1`, then the game and the
+   oracle at `-j2`, under a 14 GB cap. Afterwards make's dry run must have nothing left for either binary.
 4. **oracle**: `build/tests/ovl_oracle` with all batches must print PASS.
 5. **tours**: `run_tours.py --compare-dir <golden>`. Each tour's trace digest, its RAM hash at every frame and its screenshots
    must match the golden's.
