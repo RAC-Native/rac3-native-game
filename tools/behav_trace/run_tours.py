@@ -18,6 +18,7 @@ Usage:
   run_tours.py --out-dir <dir> [--binary build/rac3-native] [--preset gate|quick|levels|all] [--only t1,t2] [--list]
                [--compare-dir <golden>] [--keep-traces] [--no-trace] [--no-ramhash] [--set VAR=value ...]
   run_tours.py --compare-only --out-dir <dir> --compare-dir <golden> [--preset ..] [--no-trace]   two directories compared, no run
+  run_tours.py --compact --out-dir <golden> --preset all     a golden's RAM hash files made small (the MBs every 100 frames)
 """
 
 from __future__ import annotations
@@ -184,13 +185,14 @@ def run_one(t: Tour, out_dir: str, binary: str, trace: bool, ramhash: bool, extr
     return ok, dt, note
 
 
-def read_hash(path: str) -> Dict[int, str]:
-    d: Dict[int, str] = {}
+def read_hash(path: str) -> Dict[int, List[str]]:
+    """frame -> [the whole RAM's hash, then the MBs' (absent in a golden's compacted lines)]"""
+    d: Dict[int, List[str]] = {}
     with open(path, errors="replace") as f:
         for line in f:
             p = line.split()
             if len(p) >= 3 and p[0] == "[ramhash]" and p[1].isdigit():
-                d[int(p[1])] = " ".join(p[2:])
+                d[int(p[1])] = p[2:]
     return d
 
 
@@ -198,15 +200,28 @@ def compare_hash(a_path: str, b_path: str) -> Tuple[bool, str]:
     a, b = read_hash(a_path), read_hash(b_path)
     if not a or not b:
         return False, f"missing ({len(a)}/{len(b)} lines)"
-    diff = [f for f in sorted(set(a) | set(b)) if a.get(f) != b.get(f)]
+    diff = [f for f in sorted(set(a) | set(b)) if f not in a or f not in b or a[f][0] != b[f][0]]
     if not diff:
         return True, f"same ({len(a)} frames)"
-    f0 = diff[0]
     mbs = ""
-    if f0 in a and f0 in b:
-        pa, pb = a[f0].split(), b[f0].split()
-        mbs = " MBs " + ",".join(str(i - 1) for i in range(1, min(len(pa), len(pb))) if pa[i] != pb[i])
-    return False, f"DIFFER ({len(diff)} of {len(a)}/{len(b)} frames, first {f0}{mbs})"
+    for f in diff:  # (the first differing frame both sides have the MBs of)
+        if f in a and f in b and len(a[f]) > 1 and len(b[f]) > 1:
+            mbs = f", MBs " + ",".join(str(i - 1) for i in range(1, min(len(a[f]), len(b[f]))) if a[f][i] != b[f][i]) + f" at {f}"
+            break
+    return False, f"DIFFER ({len(diff)} of {len(a)}/{len(b)} frames, first {diff[0]}{mbs})"
+
+
+def compact_hash(path: str, every: int = 100) -> None:
+    """a golden's RAM hash file made small: the whole RAM's hash every frame, the MBs' every `every` frames"""
+    out = []
+    with open(path, errors="replace") as f:
+        for line in f:
+            p = line.split()
+            if len(p) >= 3 and p[0] == "[ramhash]" and p[1].isdigit():
+                out.append(" ".join(p if int(p[1]) % every == 0 else p[:3]))
+    with open(path + ".tmp", "w") as f:
+        f.write("".join(l + "\n" for l in out))
+    os.replace(path + ".tmp", path)
 
 
 def compare_shots(a_path: str, b_path: str) -> Tuple[bool, str]:
@@ -255,6 +270,7 @@ def main() -> int:
     ap.add_argument("--set", action="append", default=[], help="VAR=value added to every run (repeatable)")
     ap.add_argument("--timeout", type=int, default=0, help="Seconds per run (default: 300 + frames / 15)")
     ap.add_argument("--compare-only", action="store_true", help="No runs: --out-dir's files compared with --compare-dir's")
+    ap.add_argument("--compact", action="store_true", help="No runs: --out-dir's RAM hash files compacted for a golden (the MBs every 100 frames)")
     args = ap.parse_args()
 
     tours = build_tours()
@@ -278,6 +294,12 @@ def main() -> int:
     failed = 0
     table: List[str] = []
     t_all = time.monotonic()
+    if args.compact:
+        for t in sel:
+            if os.path.exists(os.path.join(args.out_dir, t.name + ".hash")):
+                compact_hash(os.path.join(args.out_dir, t.name + ".hash"))
+        print(f"compacted {len(sel)} tours' RAM hash files")
+        return 0
     if args.compare_only:
         if not args.compare_dir:
             ap.error("--compare-only needs --compare-dir")
