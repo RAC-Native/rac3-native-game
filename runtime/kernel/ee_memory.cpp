@@ -1,4 +1,5 @@
 #include <runtime/kernel/ee_memory.h>
+#include <runtime/kernel/ee_guard.h>
 #include <runtime/kernel/ee_journal.h>
 #include <runtime/kernel/ee_read_watch.h>
 #include <runtime/kernel/disc.h>
@@ -104,16 +105,24 @@ void watch_note(u32 vaddr) {
     }
     ++g_watch_hits[k];
 }
+// (M26) the bridge guard (runtime/kernel/ee_guard.h): every access on the slow path, handed to it
+EeGuardFn g_guard = nullptr;
 // the inline path's view of the buffers, after each change of them
 void fast_path_update(bool journal_on) {
     if (!g_watch_read) watch_read();
     ee_detail::g_ram = g_ram_buffer.empty() ? nullptr : g_ram_buffer.data();
-    ee_detail::g_spr = g_scratchpad_buffer.empty() ? nullptr : g_scratchpad_buffer.data();
-    const bool all = !g_access.empty();
+    ee_detail::g_spr = g_scratchpad_buffer.empty() || g_guard != nullptr ? nullptr : g_scratchpad_buffer.data();
+    const bool all = !g_access.empty() || g_guard != nullptr;
     ee_detail::g_fast_last = g_ram_buffer.empty() || journal_on || all ? 0u : (g_watch.empty() ? RAM_SIZE - 1u : g_watch_floor);
     ee_detail::g_read_last = g_ram_buffer.empty() || all ? 0u : (g_watch.empty() || g_watch_writes ? RAM_SIZE - 1u : g_watch_floor);
 }
 }  // namespace
+
+void ee_guard_install(EeGuardFn fn) {
+    g_guard = fn;
+    fast_path_update(ee_journal_active());
+}
+bool ee_guard_installed() { return g_guard != nullptr; }
 
 bool g_watch_stopped = false;
 void ee_read_watch_phase(int phase) { g_watch_phase = g_watch_stopped ? -1 : phase; }
@@ -343,6 +352,14 @@ bool ee_journal_end_pages(std::vector<u32>& pages, std::vector<u8>& saved, std::
 
 bool ee_journal_active() { return g_journal_on; }
 
+// (M26) an access the slow path resolved, to the bridge guard: `journal` false a read (ee_ram_ptr_read), a size a write
+// (ee_ram_ptr_write), else a pointer (ee_ram_ptr)
+namespace {
+inline void guard_hand(u32 addr, bool journal, u32 size, const void* caller, const void* cfa) {
+    g_guard(addr, size, !journal ? EeAccess::Read : size != 0 ? EeAccess::Write : EeAccess::Pointer, caller, cfa);
+}
+}  // namespace
+
 void* ee_ram_ptr_slow(u32 vaddr, bool journal, u32 size) {
     if (vaddr == 0 && !g_ee_null_is_ram) {
         return nullptr;
@@ -359,6 +376,7 @@ void* ee_ram_ptr_slow(u32 vaddr, bool journal, u32 size) {
             throw std::runtime_error("Virtual memory not initialized. Call init_memory() first.");
         }
         if (g_journal_on && journal) journal_touch(vaddr, size);
+        if (__builtin_expect(g_guard != nullptr, 0)) guard_hand(vaddr, journal, size, __builtin_return_address(0), __builtin_dwarf_cfa());
         return g_ram_buffer.data() + vaddr;
     }
     
@@ -367,6 +385,7 @@ void* ee_ram_ptr_slow(u32 vaddr, bool journal, u32 size) {
         if (g_scratchpad_buffer.empty()) {
             throw std::runtime_error("Virtual memory not initialized. Call init_memory() first.");
         }
+        if (__builtin_expect(g_guard != nullptr, 0)) guard_hand(vaddr, journal, size, __builtin_return_address(0), __builtin_dwarf_cfa());
         return g_scratchpad_buffer.data() + (vaddr - SCRATCHPAD_START);
     }
 
@@ -376,6 +395,8 @@ void* ee_ram_ptr_slow(u32 vaddr, bool journal, u32 size) {
         const u32 phys = vaddr & 0x1FFFFFFFu;
         if (phys < 0x10000000u && !g_ram_buffer.empty()) {
             if (g_journal_on && journal) journal_touch(phys & 0x01FFFFFFu, size);
+            if (__builtin_expect(g_guard != nullptr, 0))
+                guard_hand(phys & 0x01FFFFFFu, journal, size, __builtin_return_address(0), __builtin_dwarf_cfa());
             return g_ram_buffer.data() + (phys & 0x01FFFFFFu);
         }
     }

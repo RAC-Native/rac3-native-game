@@ -227,6 +227,16 @@ the boot ELF's loader, which unpacks the game.
     sink's queue not zero-filled. RAM every frame and the pictures the same as main's (reference run, tour, levels 2, 3, 8, 20, 31,
     defaults and widened Enhanced); the check modes 0 differing. Game code on level 1 widened Enhanced 23.6-25.3 to 22.7-23.9 ms; the
     defaults and the other levels within the noise. Vulkan's whole frame there: the GPU busy 20.7 ms (1920 x 1080, the 890M), a limit too.
+  - **M26: RAC3 Native's verification base (2026-11-27)**, [native.md](native.md) (the plan: [native-plan.md](native-plan.md)): rac1
+    native/1.0's method on RAC3. The behaviour trace (`RAC3_BEHAV_TRACE`, rac1's R1BT format) records each frame: the player, the hero,
+    the live mobys, the camera, rand's state, the pause menu's list, and the sound driver's events, read at RAC3's addresses, each one
+    checked in a run. The tours (`tools/behav_trace/run_tours.py`: the reference run, the tour to 20,000, the level warps 2, 3, 8, 20
+    and 31; also every story level; defaults and widened) record the trace, the RAM hash and the screenshots. rac1's bridge guard
+    (`RAC3_BRIDGE_GUARD`, census and trap) costs nothing when off. The gate (`tools/native/gate.sh`) runs the codegen fingerprint,
+    the build, the oracle, the tours against goldens kept as text (`scratch/native/golden`) and the guard, and prints a PASS / FAIL
+    table. The recorder leaves RAM as main's binary has it at every frame. Two runs give the same traces, and so does a build
+    configuration with the same RAM hash. Each level's trace at the defaults equals the widened view's. No regeneration; the level
+    units were not rebuilt.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the
@@ -264,3 +274,10 @@ RAC3_PAD_SCRIPT="1350:start,1356:-,1550:down,1556:-,1650:cross,1656:-,1750:trian
 With `RAC3_AUDIO_WAV=<file>` it also writes the sound ([Audio](audio.md#checked) has what it should hold).
 It must not crash; frame 300 is the splash text, 1649 the main menu with NEW GAME selected, 2950 level 1 (NEW GAME,
 "No" to the save file, "Continue anyway", START through the cinematics). The oracle: `build/tests/ovl_oracle` (all batches) must print `PASS`.
+
+## The gate
+
+Every change from M26 on is proved by `tools/native/gate.sh` ([native.md](native.md#the-gate-toolsnativegatesh)). It checks the
+codegen fingerprint, runs the build and the oracle, then runs the 14 tours (behaviour trace, RAM hash every frame and screenshots,
+all against the goldens) and the bridge guard. It prints a PASS / FAIL table. Capturing new goldens and proving a wave are
+covered there too.

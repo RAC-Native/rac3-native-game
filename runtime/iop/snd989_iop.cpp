@@ -54,6 +54,9 @@ namespace rac3 {
 
 float g_snd989_gain = 1.0f;
 bool g_snd989_trace = std::getenv("RAC3_SND_TRACE") != nullptr;
+// (M26) the behaviour trace's view of the game's commands (snd989_set_command_hook)
+Snd989CommandHook g_command_hook = nullptr;
+void snd989_set_command_hook(Snd989CommandHook hook) { g_command_hook = hook; }
 
 namespace {
 constexpr int kArgWords = 16;  // (the longest command, 0x2c, has 7)
@@ -362,6 +365,7 @@ void cmd_server(uint32_t fno, uint32_t send, uint32_t, uint32_t recv, uint32_t) 
         for (uint32_t i = 0; i < kArgWords; ++i) op.w[i] = ee_read<uint32_t>(at + i * 4);
         op.reply = command(io, id, op.w);
         const int32_t r = op.reply;
+        if (g_command_hook != nullptr) g_command_hook(id, op.w, r);
         if (rec) record(std::move(op));
         return r;
     };
