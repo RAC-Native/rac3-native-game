@@ -1,0 +1,289 @@
+# rac1 native/1.0 -> Ratchet & Clank 3 Native: survey (2026-11-27, read-only)
+
+Sources read: rac1 `native/1.0` worktree `/home/daino/progetti/rac1-native-game-native` (tip 9fa51610, 203 commits over
+main 4b03be95), its docs (roadmap, status, architecture, game-logic, oracle, performance, open-engine, decisions, history
+diff vs main), the native track's design and plans in `/home/daino/progetti/rac1-scratch/native/` (DESIGN.md, SUMMARY.md,
+orch/plan5/STAGE5_PLAN.md, HANDOFF.md), rac1 memory notes (milestone-1-0-native, native-1-0-orchestration,
+perf-after-native); rac3 main 90e0986 docs (status, performance, port-inventory, renderer-port, architecture,
+reversing/overlay_layout.md, reversing/xmatch.md) and rac3 memory notes (perf-goal, m15, m16, m23, m24, m25).
+"Guess" marks anything not verified in code or docs.
+
+---
+
+## 0. Two corrections to the brief's premises
+
+1. **Two separate stage numberings.** `docs/open-engine.md`'s stages 1-10 (sessions, contexts, class imports, twin run,
+   sections + streaming, rails/set pieces, game worlds as sections, hero contexts, bosses) are the **custom-level track**,
+   and they are **already on main** (main's open-engine.md is 1678 lines; native/1.0 changes ~12 lines of it). The
+   **native track's** stages 1-10 are defined in `rac1-scratch/native/DESIGN.md` section 9 (summary in SUMMARY.md) and
+   tracked on GitHub #145..#157. Commit messages "stage 2/3/4/5" are the native track's.
+2. **rac3 is not "where rac1 main was".** rac1 main at the fork had ~1,600 hand-written functions and ~2,150 generated
+   (DESIGN.md section 0; src/game ~324k lines now). rac3's hand-written `src/game` is 58 files / ~9k lines (render_frame,
+   moby_pass, moby_draw_loop, moby_skin_shadow tail, GUI/options pages, libs, loader, crt0); everything else runs as
+   generated code: 41 mkall units (core_init, core_lib, front_init, front_main, libc_string, 34 levels) + VU units +
+   the level map = 66 files, **1.5 GB of generated C++** in `assets/generated/src`. rac3 is earlier than rac1 main, and
+   its "stage 4" (retire generated class code) is much larger than rac1's was.
+
+---
+
+## 1. What native/1.0 is
+
+Goal (#145, memory milestone-1-0-native, DESIGN.md section 0): version 1.0 = no translated code generated from the disc,
+no emulated PS2 memory, typed SDK; "Original" preset reproduces 0.x frame for frame on behaviour.
+
+### The native track's stages (DESIGN.md section 9) and their real state
+
+| Stage | Plan | State on native/1.0 (9fa51610) |
+|---|---|---|
+| 1 | Behaviour trace harness + golden baselines | **done**: `src/host/behav_trace.{h,cpp}` (R1BT v1, `RAC1_BEHAV_TRACE`), `tools/behav_trace/{run_tours.py,verify_trace.py}`, `RAC1_SECTION_SYNC` deterministic streaming (c63732b1, 59833581) |
+| 2 | Unify per-level variants: hero, cameras, UI, sky/water | **done** (2a..2d, 7ac8478e): hero controllers unified across builds, novalis/kerwan cameras, credits/end menu/galmap/HUD bits, sky/ocean/water hand-ported |
+| 3 | Hand-port weapons, gadgets, vendor (asm units) | **done** (3a..3e, f9dfb088); asm2fn translator removed |
+| 4 | Hand-port all planet class code; delete codegen | **done for class code** (3cac6be3 "no level has generated class code left"; 29843c7e codegen tooling of level units removed). Method: "families" (shared ports serving every level that carries the same code: 276 `src/game/ovl/shared_*` files), then per-level R tasks (generated copies of hand-written functions removed) and P tasks (each planet's own code). **Slip:** 22 generated *drawing* files remain (`moby_skin`, `moby_shadows_asm`, `world_cull`, `world_lighting` via asm2cpp; 18 VU micro translations `moby_vu0/1*`, `world_vu1_*`, `world_light_vu0*`), so `tools/codegen/` still exists; they move to stage 8 (docs/architecture.md "The generated code", docs/game-logic.md) |
+| 5 | Native level cache, collision, paths/volumes | **mid-way** (STAGE5_PLAN.md, plan5/l3/PLAN.md): done = G0 bridge guard (`src/game/bridge/guard.*`, `RAC1_BRIDGE_GUARD=census|trap|spr`), C1 collision module (`src/game/collision/`), C2a-c collision off the scratchpad, C3 native collision scene (`collision_scene.*`, `RAC1_COLL_SCENE=native` default), C4 typed hit facade everywhere, C6 collision results native only (`collision_state.*`, `RAC1_COLL_STATE=native`), K1 one asset root (`RAC1_ASSETS`, `--setup --output-dir`), K2 level cache container R1LC (`src/formats/level_cache.*`), K3 static overlay tables in the cache, L1 `lvd::` facade (`src/game/level/level_data.h`), L2 native `LevelRegistry` (`level_registry.*`, `RAC1_LD_VERIFY`), L4 levels' readers on `lvd::`, LD1..LD3 (records know EE addresses, run-time writers write the native record, zone / camera-volume grids from host copies `RAC1_LD_GRIDS=native`). Open: LD4..LD10 (typed readers, the flip), Z2, K1b, K5, F. **Decision 10 (2026-11-26):** for level data stage 5 ends at "no game code reads the records' EE words"; the EE image stays as a mirror until stages 7 / 10 |
+| 6 | Native saves (.r1s + PCSX2 converter), sound, cameras, hero, weapons state | plan only |
+| 7 | Native MobyPool / ClassRegistry / Pvars, real fn pointers, open engine without CTX_TAG / session heap | plan only |
+| 8 | Native renderer inputs (RenderSnapshot: moby/world/fx draw lists), delete ee_journal, ee_copy, asm2cpp, vu:* | plan only |
+| 9 | Native 2D (UiDrawList), delete runtime/gs, runtime/vu | plan only |
+| 10 | SDK 1.0 (typed, ABI >= 20 per decision 6), IEEE-754 floats + safe_div, delete ee_memory / ovl_reloc / ps2_fpu | plan only |
+
+### What "native" means today on native/1.0
+
+- **Native:** all game logic is hand-written C++ (no MIPS transliteration of game logic); collision geometry, collision
+  results and grids are host structures; the level registry is native (EE image kept as a projection/mirror).
+- **Still generated (22 files):** skinning, drop shadows, world cull, world lighting, VU1/VU0 microprograms (drawing only).
+- **Still EE-shaped:** the hand ports keep *game state in EE memory at its original addresses*, read with `lw/lwu/sw/
+  lwc1...` (`src/game/ovl/ovl_common.h`) through `OV()`/`OVF()` relocation (`src/game/ovl/ovl_reloc.h`, per-level maps in
+  `assets/generated/overlay_map/`, region tables `data/regions/`): mobys are 0x100-byte EE records, pvars, the player block
+  0x13f350, cameras, HUD, sound pools, saves. The scratchpad is still used by posing. The renderer still harvests from EE
+  DMA chains (`mrp_scene.cpp`, `mrp_chain.cpp`), uses the EE journal / `ee_copy` for the widened view and LOD, and the GS
+  memory model for the 2D (`mrp_2d.cpp`). `ps2_fpu` rounding (toward zero) is kept until stage 10.
+- Counts (evidence): `lvd::` accessors are `lw(OV(0x1600e8))`-style on Veldin's addresses; `level_registry.cpp` 21 `OV(`,
+  62 EE accessors; `collision_scene.cpp` and `level_grids.cpp` 0 (host builders); `mrp_scene.cpp` 12 `OV(`, 30 accessors.
+- **No measured performance gain** from the native track: rac1 memory perf-after-native says no perf work until 1.0 is
+  native; the gain is expected after (generated code + helpers were 30-43 % of main-thread CPU, rac1 docs/performance.md).
+
+### Testing method (the gate per wave, orch/COMMON.md, orch/w0/gate_w<n>.sh)
+
+1. **Oracle** (`tests/oracle/`, docs/oracle.md): the original function runs in the R5900 interpreter
+   (`runtime/ee/ee_interpreter.cpp`) and the port on the same memory; all 32 MB RAM + scratchpad + return value must match
+   word for word; states from the disc's laid-out level, from RAM dumps (`RAC1_RAMDUMP`, kept in `~/progetti/rac1-dumps`),
+   or VU captures. Batches numbered up to ~540. Mutation checks (break the port, see the batch fail), coverage switches
+   (`ORACLE_COVER_EE`, `ORACLE_WATCH`), scoped scratch ignores for collision.
+2. **9 golden behaviour tours** (`run_tours.py` / `verify_trace.py`): boot, the 19 planets, two mods; byte-identical traces
+   (layout-independent: hero, mobys, camera, RNG, UI, audio events).
+3. **Reference screenshots** (shots.sh; md5s depend on the GPU), clean build, full regeneration identical, a
+   no-stale-hook check (`check_hooks.py`).
+4. **Switch check modes** for each native structure (`RAC1_COLL_SCENE_CHECK`, `RAC1_LD_VERIFY=1`, `RAC1_CACHE_VERIFY=1`,
+   guard census/trap), each keeping the EE path selectable (`=ee`) until the stage's clean-up.
+5. **PAL play test**: before/after memory comparisons on both PAL discs per wave (found what the oracle missed).
+6. Open-engine equivalence tests: the **twin run** (`RAC1_SESSION_TWIN`, `tools/twin_compare.py`: an imported class on
+   Veldin vs itself on its own level), `section_spawn_placements` equivalence test, arena switch tests (`RAC1_MOD_TEST`).
+Orchestration: integration worktree + w1..w8 workers, Opus agents never commit, waves gated then pushed
+(memory native-1-0-orchestration).
+
+---
+
+## 2. Engine layering in native/1.0 (by evidence)
+
+### Game-independent now (no RAC1 address; reusable as-is or nearly)
+
+| Piece | Files | Note |
+|---|---|---|
+| Platform | `src/platform/` (posix, win32) | |
+| IO | `src/io/` (mapped files, byte readers) | rac3's copy: 4 lines differ |
+| Jobs | `src/jobs/job_pool.*` | rac3: ~8 lines differ |
+| Profiler | `src/profiler/host_profiler.*` | rac3 diverged ~130 lines |
+| Vulkan device | `runtime/vk/vk_context.*` | rac3: ~51 lines differ (RT off, read_image_region) |
+| Coroutine, timer, VU native helpers, SIF | `runtime/ee/ee_thread`, `ee_timer`, `runtime/vu/vu_native*.h`, `runtime/sif/` | near-identical in rac3 |
+| R5900 + VU interpreters | `runtime/ee/ee_interpreter.*`, `runtime/vu/vu_interpreter.*` | the oracle's engine; rac1's VU interpreter 3x larger now |
+| Host devices | `src/host/{dualsense,rumble,vk_safety,host_input,audio_limiter}` | rac3 copies 0-48 lines differ |
+| Bridge guard | `src/game/bridge/guard.*`, `tools/bridge/` | 1 `OV(` |
+| Behaviour-trace *format and verifier* | R1BT format, `tools/behav_trace/verify_trace.py`, `run_tours.py` | the recorder `behav_trace.cpp` reads RAC1 records (8 `OV(`, 42 accessors): per game |
+| Level cache container | `src/formats/level_cache.*` (R1LC), `src/game/level/level_cache_load.*` | chunk names per game |
+| Native structure builders | `collision_scene.cpp`, `level_grids.cpp` | no addresses, but they parse RC1's collision / grid layouts (per game format) |
+| Renderer backends and shader plumbing | `shader_manager`, `mrp_tfrag_gpu`, GL/VK/Metal backends, MRP world/moby renderers' GPU side | the GPU side is generic; the *inputs* (mrp_scene, mrp_world_static, mrp_moby_renderer harvest) read RAC1 EE addresses |
+| Third party | 989snd (OpenGOAL), glad, gamecontrollerdb | |
+
+### RAC1-specific (address- or layout-bound)
+
+- `src/game/ovl/` (1,035 files, ~242k lines): engine ports and class ports at Veldin's addresses through `OV()`;
+  `shared_*` (276), planet-prefixed files, `variants.h` (`on_kalebo()` ...), hero, camera, HUD, menus, weapons.
+- `src/game/boot/`, `src/game/lib/` (RC1's SDK libs as linked), `src/game/math/`.
+- `src/game/level/level_data.h` (`lvd::`: interface reusable, Veldin addresses inside), `level_registry.*`
+  (RC1 gameplay file layout + EE addresses), `src/game/collision/collide_*.cpp` (RC1 routines; collision_state's 9 `OV(`).
+- `src/game/enhance/` (24k lines): PC options plus the open engine (session, sections, section_world, context, pool,
+  twin, class_profiles, setpieces, leveldata.cpp) built on the EE layout (session heap 0x04000000, `CTX_TAG`).
+- `src/game/render/` inputs: `mrp_scene` (DMA-chain harvest), `mrp_world_static` (32 `OV(`), `mrp_moby_renderer`,
+  `mrp_pose_memo`, `mrp_lod`, `mrp_2d` (GS memory), `mrp_fx`.
+- `src/formats/`: RC1 formats (level_core, level_gameplay, level_collision, tie/shrub/sky/moby models, scene_wad,
+  overlay_tables, ratchet_executable). RAC3's containers/core/moby/tie are **Going Commando-shaped**: rac3 already took
+  rac2-native-game's decoders (`docs/renderer-port.md` "Assets"). A shared formats layer = RC1-shaped + GC/UYA-shaped.
+- `runtime/kernel/ee_memory`, `ee_journal`, `ee_copy`, `runtime/gs`, `runtime/vu` programs registry: game-neutral in
+  principle (PS2 hardware) but bound to how each port drives them; rac3's copies diverged a lot (ee_memory 356 changed lines,
+  gs_emu 1391, vu_interpreter 1192, snd989_iop 417, normalised for rac1/rac3 renames). rac3 also has its own kernel layer
+  (`runtime/kernel/ee_kernel`, `ee_hw`, `ee_callback`, `runtime/iop/iop_modules`): RAC3 runs its real boot loader, crt0,
+  `_InitSys` and the IOP module sends; rac1 stands in for them (`bootstrap.cpp`).
+- `tools/overlay_match/`, `tools/codegen/` (rac1's retired mips2cpp path; rac3 has its own diverged generator with
+  level_image / level_unit / level_map).
+
+---
+
+## 3. RAC3 against each layer
+
+Facts that set the frame (rac3 docs/reversing): RAC3 is built as RC1 is: **each level is the whole engine relinked with
+its own code** (boot module 96 % a subset of level 1's engine; level 1 -> level 2 83 % of functions shared), so rac1's
+decision 8 (each level on its own code, ports relocated by per-level address maps) applies as is; rac3's `LV()` +
+`tools/codegen/level_map.py` is rac1's `OV()` + `overlay_match`. Cross-game map (`tools/xmatch/xmatch.py`, xmatch.md):
+1,571 pairs; **1,036 / 1,953 rac1 hand-ported functions (53 %) have a RAC3 counterpart, 772 high confidence**; strong for
+libs (65/71), world passes (20/22), camera (102/126), level setup/change (43/56), particles, moby pass/skin/shadows;
+weak for the hero (23/61, rewritten), menus (25/148, new), weapons (RAC3's arsenal is another: ~0), levels' own code (no
+counterpart expected). Moby record: +0x50..+0x7c moved down 0x10 (update fn +0x74 -> +0x64), +0xa4/+0xa6 -> +0xa8/+0xaa,
++0x94 -> +0x98. Player block 0x13f350 -> 0x1a4be0; hero state 0x1413d4 -> 0x1a71a4.
+
+| Layer | Verdict for rac3 |
+|---|---|
+| Platform, IO, jobs, vk_context, coroutine, SIF, host devices | **reuse as-is** (already copied; differences are renames and small additions) |
+| Profiler, sampler, dev menu frame | reuse; menus' state addresses per game (rac3's dev menu already on RAC3 addresses) |
+| R5900/VU interpreters, oracle harness | **reuse**, take rac1's newer interpreter; batches are per game (rac3 has 4 batches + the in-place `RAC3_PORT_CHECK`). rac1 had in-process hand-vs-transliteration checks per routine (`RAC1_WORLD_CULL_FAST=2`, `RAC1_PERF_MOBY_DRAW=2`, `RAC1_DROP_SHADOWS_FAST=2`, `RAC1_PERF_POSE_MEMO=2`) and loses them as code is retired; rac3 still has the generated original in-process for *every* function, so the in-place check scales to all of its stage 4 |
+| Behaviour trace + tours + verify | **adapt**: format + verifier reusable; recorder fields at RAC3 addresses (player 0x1a4be0, moby list, camera 0x1e2a40 ...); rac3's tours = reference run + tour + level warps |
+| Bridge guard | **reuse** (ee_memory hook points must be re-applied to rac3's diverged ee_memory) |
+| Level cache container (R1LC), asset root | **reuse** the container; chunks per game |
+| Renderer GPU side (MRP world/tfrag/moby renderers, lighting, Vulkan) | already ported from rac1 main (M4-M7, M12-M14, M23) but a **subset**: rac3 `mrp_moby_renderer.cpp` 346 lines vs rac1 4,316 (no GPU skinning), `mrp_world_renderer` 2,354 vs 6,399, `mrp_lighting` 2,139 vs 6,301. **Adapt by porting rac1 main's missing parts** |
+| Renderer inputs (direct world, pose observers, mrp_scene) | **adapt**: RAC3's tie format is its own (tie pass 0x4af6d0, cull 0x4afa28), shrub A differs, mobys GC vertex layout |
+| Collision module, collision scene, results facade | **adapt** the design and API (`collision.h` facade, `collision_state`, `collision_scene` builder); routines via xmatch; RAC3's collision format: *guess* GC-shaped, needs reversing |
+| Level data (`lvd::`, LevelRegistry, grids) | **adapt**: keep the typed API, RAC3 tables behind it (RAC3 addresses, GC/UYA gameplay file) |
+| Engine game code (moby pass, update loop, camera, world culls, pose, particles, level setup/change) | **adapt** rac1's hand ports per xmatch pair (field offsets table above), install as shared ports on every level through `LV()`, prove with `RAC3_PORT_CHECK` + oracle |
+| Hero, weapons, menus, HUD, vendor | mostly **RAC3 builds its own** (rac1's give structure and methods: unify variants first, stage 2 style) |
+| Class code of 34 levels (+ multiplayer program I5BOOTN.ELF, its own core) | **RAC3 builds its own**, rac1's stage-4 method (families first, then per level); far larger than rac1's (level 1 alone 4,790 functions) |
+| Open engine (sessions, sections, worlds, twin) | **later**: concept reusable; implementation bound to rac1's EE layout; wait for rac1 stage 7 (native MobyPool / ClassRegistry) |
+| Formats | **RAC3 builds its own**, from rac2-native-game's GC decoders (already the base) plus RAC3 deltas |
+
+How far rac3 diverged from rac1: leaf libs barely; runtime noticeably (own kernel/IOP layer, GS replica still in the
+frame on the DMA sink thread, VU interpreter older); renderer heavily (a subset adapted to RAC3 inputs, chain-driven
+world and CPU-skinned mobys); game code not comparable (rac3 almost entirely generated). rac3 has its own widened-view
+machinery (`src/render/view_widen.cpp`: the *double run* of the whole draw frame, journals as pages, picture merges).
+
+---
+
+## 4. Architecture: one shared engine vs copying native/1.0
+
+- **Copy native/1.0 into rac3 wholesale: no.** about two thirds of its lines (`src/game/ovl` alone ~242k of ~380k in src/ + runtime/) are RAC1 game code bound to Veldin's addresses and
+  RC1 classes; rac3 would carry a second copy of everything and every rac1 fix would need a manual port.
+- **Submodule native/1.0 (or a shared repo) for the engine now: no.** native/1.0 is not layered yet (the engine and the game
+  are the same `src/game/ovl` tree, both `lw(OV(...))`), it moves daily under an 8-worktree orchestration, and its
+  "engine" proper (moby system, renderer inputs, open engine) only becomes game-independent at native stages 7-8.
+- **Recommended: staged convergence.**
+  1. **Now, a neutral leaf library pinned by commit.** Create a small shared tree (e.g. a `rac-engine` repo, consumed with
+     git subtree or CMake FetchContent pinned to a commit; a submodule works too) holding only what is already
+     game-independent: platform, io, jobs, profiler, vk_context, host devices, coroutine/timer, the interpreters, the bridge
+     guard, the R1LC container (renamed neutral), the behaviour-trace format + verify/tours tools. Per-game configuration
+     by a tiny header (namespace alias, env-var prefix `RAC1_`/`RAC3_`, game id). **rac3 consumes it first**; rac1 stays
+     untouched and adopts it only at a quiet point (after a native/1.0 wave is pushed, or after 1.0 merges to main), as one
+     gated change (oracle + 9 tours byte-identical + shots) that Daino approves.
+  2. **The seam for forward/backward compatibility = the typed facades.** Build rac3's facades with the *same API* as
+     rac1's (`lvd::` paths/volumes/cameras/rails/grids, the collision hit facade and `CollisionScene`, `MobyView`/`HeroView`
+     when rac1 stage 7 defines them), per-game tables behind them (RAC3 addresses, GC/UYA layouts). Code above the facades
+     can then move into the shared engine later without rewrites.
+  3. **Game code by copy-and-adapt**, file by file from a pinned native/1.0 commit, via xmatch pairs (record the rac1
+     commit and function in each `// orig:` neighbourhood or a port table), keeping native/1.0's file names and module split
+     (`src/game/collision/`, `src/game/level/`, `shared_*`) so a later merge into the shared engine is mechanical.
+  4. **Later (after rac1 stages 7-8)**: the engine proper (MobyPool, ClassRegistry, RenderSnapshot renderer, open engine)
+     moves into the shared repo, with a **game-description layer** per game: record layouts, class tables, format decoders,
+     per-level address maps for code still EE-shaped. rac2-native-game (another codebase, a recompiler; its decoders
+     already feed rac3) and Deadlocked join through that layer.
+- What to do first so RAC1 isn't destabilized: no writes to any rac1 checkout or branch from rac3 work; consume rac1 code
+  read-only from pinned commits; the shared repo is populated *from* rac1, never pushed *into* rac1 until the gated
+  adoption; keep env-var prefixes and namespaces per game so nothing collides.
+
+---
+
+## 5. A first plan for rac3 (performance first, on the native/1.0 method)
+
+Where rac3's time goes (docs/performance.md M25; level 1 widened Enhanced 1920x1080, ~23 ms game thread): moby pass both
+runs ~38 % (skinning 16 %, moby/drop shadows 12 %, pose 7.5 %, draw loop 3 %), packet kick ~19 %, world passes ~12 %,
+game update 0x4b5368 7 %, IOP sound ~2 %. Per draw frame: moby 3.9 + 3.9 ms, tie 0.9 + 0.9, shrub 0.6 + 0.6, sky/tfrag
+0.3 each; whole double run 17.5 ms. Defaults (4:3) level 1 ~7 ms already fit. GPU: 20.7 ms busy at 1080p Enhanced on the
+Radeon 890M (Vulkan) = a floor independent of the CPU work.
+
+**Key point:** the items that give rac3 performance soonest are **rac1 main's 0.x renderer work** (verified on main:
+`src/game/render/mrp_world_static.cpp`, `RAC1_PERF_DIRECT_WORLD` in mrp_world_scene/renderer/lod, `mrp_pose_memo.cpp`,
+`g_moby_mrp_skip` in `moby_pass.h`, GPU skinning in rendering.md), not native/1.0's stages. native/1.0 gives rac3 the
+**method** (behaviour trace + tours, bridge guard, facades, shared family ports, retiring generated code) and, later, the
+large win of removing generated-code overhead (rac1: 30-43 % of main-thread CPU was generated code + helpers).
+
+**Single source:** native/1.0 branched from main and merges dev (7f2cc50a, c080bd22), so it *contains* main's renderer
+work (direct world, pose memo, `g_moby_mrp_skip`, GPU skinning). M27-M29 can be taken from the same pinned native/1.0
+commit as everything else.
+
+**Order is a decision for Daino.** This plan is performance-first, which inverts his rac1 rule (perf-after-native: no
+perf work until the code is native). Defensible here because rac3 is unplayable and M27-M29 are host renderer code that
+survives the native work (it is not tuning of generated code). The alternative: native-track milestones first (stage-2/4
+style shared ports retiring generated code), accepting an unplayable widened view for longer; M26 is first either way.
+
+**Dependency (M25's own finding):** rac1's second-run approach saves nothing in rac3 until *both* the host-decided world
+(M27) and skinning off the game thread (M28) exist; M27 and M28 are partly enablers whose widened-view savings appear in
+M29. Effects below are **estimates** from M25's numbers, not measurements.
+
+### M26: verification base (behaviour trace, tours, guard)
+- Port `behav_trace` (recorder on RAC3 addresses: player 0x1a4be0, hero state 0x1a71a4, moby list, camera, RNG, GUI state,
+  sound events), `verify_trace.py`, `run_tours.py` (reference run, tour to 20,000, level warps 2..36), the bridge guard on
+  rac3's ee_memory; capture golden traces from main's binary.
+- Why first: rac3 gates on RAMHASH every frame + 4 oracle batches + `RAC3_PORT_CHECK`; RAMHASH breaks as soon as packets
+  or state leave EE (GPU skinning already changes the packet ring, as rac1 saw).
+- Perf: none. Proof: two runs of the same binary give identical traces on every tour; traces agree with RAMHASH-identical
+  builds; guard census on the tours.
+
+### M27: the host decides the world (rac1 main's direct world)
+- Port `mrp_world_static` / `tfrag_decide` / the direct world to RAC3's tie/shrub/tfrag records (tie cull 0x4afa28 and
+  instance records to reverse/port; shrub A's one-instruction difference), so the picture's world needs no world passes.
+- Perf (estimate): on its own little (the double run still runs both world passes for the game's state); it lets M29's
+  wide picture skip its world passes, ~1.8 ms per widened frame (tie 0.9 + shrub 0.6 + tfrag 0.3) plus part of the packet
+  kick's world capture: counted under M29.
+- Proof: RAMHASH identical (game state unchanged); pictures identical to the widened passes' (shots md5 + per-draw
+  comparison mode `=2`, as rac1's `RAC1_PERF_DIRECT_WORLD=2`).
+
+### M28: moby skinning off the game thread (GPU skinning from the poses)
+- Port rac1 main's GPU skinning (moby vertex shader = VU0 skinning + VU1 program; `g_moby_mrp_skip` to skip the VU0
+  skinning), or as a first step the CPU reference on the moby scene's worker; bit for bit the reference's output.
+- Perf (estimate): real on its own at 4:3 and widened: skinning ~16 % of ~23 ms = ~3.5 ms widened (both runs), its 4:3
+  share at the defaults; less DMA sink work. Also what makes M29's moby shadow run cheap.
+- Proof: behaviour traces identical (RAMHASH differs only in the packet ring / scratch pages, listed); skinned vertices
+  GPU readback vs CPU reference (`=2` check mode); pictures within the M23-style threshold.
+
+### M29: one draw frame + a moby-only shadow run (rac1's widened view)
+- Replace the double run of the whole draw frame (`view_widen.cpp`) by rac1's: the game's own draw frame once, the moby
+  pass / effects / lists / sky re-run as journaled shadows for the wide picture, pose memo (`mrp_pose_memo`) and records
+  memo for the second pass.
+- Perf (estimate): with M27 + M28 the wide picture's run is the moby pass without skinning, effects, lists and sky, no
+  world passes; the widened game thread from ~23 ms toward ~12-15 ms (guess), plus less journal / picture / merge work.
+- **Risk to beat: M15.** rac3's own single run (`RAC3_VIEW_RUNS=1`, M15) was exact except packet-buffer bytes and *slower*
+  (tour 337 s single vs 316 s double), because it re-ran every step of the draw frame twice. This attempt differs: rac1's
+  shape re-runs only the moby pass / effects / lists / sky, and only after M27 (no world passes in the re-run) and M28 (no
+  skinning in it). If those two are not in, M29 should not start.
+- Proof: RAMHASH identical every frame vs the double run **outside the packet buffers** (M15's "packets" mask: MB7 /
+  the level packet buffers' far end differed there); behaviour traces identical; pictures identical (single == double).
+
+### M30: engine hot routines by hand, as shared ports on every level
+- rac1's hand ports via xmatch, stage-4 "families" method: pose 0x439e00 (rac1 `moby_joints` with SIMD), moby shadows
+  0x437b48 / drop shadows 0x4a0830 / clipping, world culls, the moby update loop 0x45b2b8, mobys_in_sphere; installed under
+  level 1's address and mapped through `LV()` to all 34 levels (no regeneration).
+- Perf (estimate): the remaining generated-code form of those routines (the VU0 copies already took cop2_fmac); a few ms
+  widened; helps every level, not only level 1 (M25's copies are level 1 only).
+- Proof: `RAC3_PORT_CHECK` (hand vs generated in place, every call or one in n) on all levels, oracle batches, RAMHASH
+  identical, traces identical.
+
+### Parallel tracks
+- **GPU profiling** (rac1's "GPU rounds"): 20.7 ms busy at 1080p Enhanced blocks 60 FPS whatever the CPU does.
+- **Packet kick off the game thread**: the stream copies into the sink's queue and the world capture made by the sink's
+  thread from the packet pages (~19 % of the game thread today; partly removed by M27/M28).
+
+### Then, in outline (the native/1.0 track applied to RAC3)
+1. Stage-2 equivalent: unify per-level variants of engine code that differ across RAC3 levels (hero, cameras, GUI pages,
+   sky/water) into shared ports; then retire their generated copies per level (rac1 R tasks).
+2. Stage-3 equivalent: RAC3's weapons and gadgets (its own arsenal; no rac1 counterpart).
+3. Stage-4 equivalent: class code by families across the 34 levels, then each level's own code; retire level units one by
+   one (build time drops: 34 units at -j1 today). Multiplayer program (I5BOOTN.ELF, own core) as its own track.
+4. Stage-5 equivalent: collision module + scene + results facade, `lvd::`-API level registry on RAC3's layouts, level
+   cache, asset root.
+5. Follow rac1's stages 6-10 as they land there (native moby pool, RenderSnapshot, UiDrawList, SDK, IEEE floats), sharing
+   code through the engine repo from then on.
