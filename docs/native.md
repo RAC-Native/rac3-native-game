@@ -142,8 +142,9 @@ Each run writes these files:
 ## The goldens
 
 The goldens live in `scratch/native/golden/` (the gate's default; scratch is never committed). They are kept small and in text:
-the trace digests, the RAM hash files and the screenshots' sha1s, about 40 MB for the 14 gate tours (mostly the RAM hash lines),
-plus the `levels` preset's digests. `MANIFEST` in that directory names the commit, the binary's sha1 and the date. They were
+the trace digests, the RAM hash files and the screenshots' sha1s, 29 MB for the 14 gate tours and the 28 other levels of the
+`levels` preset. The RAM hash files are compacted (`run_tours.py --compact`): the whole RAM's hash every frame, the MBs' every 100
+frames. `MANIFEST` in that directory names the commit, the binary's sha1 and the date. They were
 captured on 2026-11-27 from main's binary with the recorder built in (main 331b856 plus M26). Before capturing, that binary's RAM
 hash at every frame and its screenshots were compared with main's own binary (the build of 90e0986), on all 14 tours: all
 identical. So the recorder leaves the game as it was.
@@ -155,7 +156,8 @@ python3 tools/behav_trace/run_tours.py --out-dir scratch/native/golden          
 python3 tools/behav_trace/run_tours.py --out-dir scratch/native/golden --preset levels  # every story level, defaults (~28 min)
 ```
 
-Then write `MANIFEST`: `git rev-parse HEAD`, `sha1sum build/rac3-native`, and the date.
+Then compact them (`run_tours.py --compact --out-dir scratch/native/golden --preset all`) and write `MANIFEST`: `git rev-parse
+HEAD`, `sha1sum build/rac3-native`, and the date.
 
 The screenshots depend on the GPU and its driver (the Radeon 890M, Mesa, OpenGL headless). A driver update changes them without
 any change to the game: after one, check that the traces and RAM hashes still match, then capture the shots again.
@@ -246,6 +248,4 @@ All runs were headless on the 890M, between 2026-11-27 19:00 and 22:00, with the
   instance records and the world passes' outputs as ranges, census them on the tours, then trap on them once the host decides.
 - **RAMHASH masks**: from M28 (GPU skinning) the packet ring differs by design. The gate's RAM hash comparison will need the
   `packets` mask as an option (`RAC3_RAMHASH_MASK=packets`), with the traces and shots still exact.
-- **Golden size**: the RAM hash files are about 90 % of the 40 MB. If more tours are added, the golden could keep the whole-RAM
-  hash every frame and the per-MB hashes every 100 frames.
 - **The oracle**: still 4 batches. Each hand port of M27 and later needs its batch (and `RAC3_PORT_CHECK` in place).
