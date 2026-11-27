@@ -39,7 +39,7 @@ keeps RAMHASH has to keep the trace too: the trace reads EE memory at the same p
 `RAC3_BEHAV_TRACE=<file>` (`src/host/behav_trace.{h,cpp}`) writes one record per host frame. It records at the end of the frame,
 where `RAC3_RAMHASH` hashes the RAM: on the game's thread, right after it. The format is rac1's **R1BT v1**, byte for byte. The
 file header's last word names the game: rac1's recorder writes 0 there, rac3's writes 3. rac1's own `verify_trace.py` reads rac3's
-traces, and rac3's reads rac1's.
+traces, and rac3's reads rac1's (both checked: rac1's tool on `ref_d`, rac3's on rac1's baseline `01_veldin_play`).
 
 Each frame has a 144-byte header, the live mobys at 48 bytes each, and the sound events at 16 bytes each. The recorder reads the
 RAM block directly (`ee_get_ram_base()`, bounds checked). It never throws in the boot module, where the levels' globals have no
@@ -147,7 +147,8 @@ the trace digests, the RAM hash files and the screenshots' sha1s, 29 MB for the 
 frames. `MANIFEST` in that directory names the commit, the binary's sha1 and the date. They were
 captured on 2026-11-27 from main's binary with the recorder built in (main 331b856 plus M26). Before capturing, that binary's RAM
 hash at every frame and its screenshots were compared with main's own binary (the build of 90e0986), on all 14 tours: all
-identical. So the recorder leaves the game as it was.
+identical. So the recorder leaves the game as it was. That comparison used M26's first binary. The final one, which only moved
+the UI field to the pause menu's cursor, gives the first one's RAM hash and shots on all 47 runs.
 
 To capture new goldens (only from main, at a merge):
 
@@ -172,7 +173,8 @@ This is rac3's equivalent of rac1's `orch/w0/gate_w<n>.sh`. It runs `tools/nativ
 2. **codegen**: the generators' fingerprint (`generate_all.py --code-inputs`) must equal the generated code's. A change that would
    need a regeneration (a header with an `orig: 0x` line, anything under `tools/codegen/`) shows up here, before the build.
 3. **build**: the level units a build would compile (found with make's dry run) are built first at `-j1`, then the game and the
-   oracle at `-j2`, under a 14 GB cap. Afterwards make's dry run must have nothing left for either binary.
+   oracle at `-j2`, under a 14 GB cap. Afterwards make's dry run must have nothing left for either binary. The dry run works on
+   the makefiles as they are: after a change to a `CMakeLists.txt`, run `cmake build` before the gate.
 4. **oracle**: `build/tests/ovl_oracle` with all batches must print PASS.
 5. **tours**: `run_tours.py --compare-dir <golden>`. Each tour's trace digest, its RAM hash at every frame and its screenshots
    must match the golden's.
@@ -182,7 +184,7 @@ This is rac3's equivalent of rac1's `orch/w0/gate_w<n>.sh`. It runs `tools/nativ
      not be empty.
    - In trap mode on the player block, the run must trap.
 
-Run on 2026-11-27 (wip/m26 c74d413, the code main's after the merge):
+Run on 2026-11-27 on wip/m26 c74d413. On main after the merge (47ad817) it passed again in 1606 s, with the same rows:
 
 ```
 preflight  PASS  memory 43 GB, disk 63 GB, other compilers 0, waited 0s
@@ -246,12 +248,12 @@ All runs were headless on the 890M on 2026-11-27, with the machine shared.
 | proof | runs | result |
 |---|---|---|
 | the recorder leaves the game as it was | main's own binary (90e0986's build, no recorder) against M26's binary with the trace on: the 14 gate tours | RAM hash identical at every frame, screenshots identical, on all 14 |
-| two runs of the same binary give the same trace | the goldens against the gate's run (and `l2_d` a third time) | identical: the gate tours' digests, RAM hashes and shots against the goldens, 14 of 14. The same held for a third run of every tour (the first golden capture against the second): every group except `ui`, which the second capture changed on purpose when it took the pause menu's cursor (`l8`, which has no pause frame, fully identical) |
+| two runs of the same binary give the same trace | the goldens against the gate's runs on wip/m26 and on main (the 14 gate tours), and a second run of every story level (`--preset levels`, 33 runs) | identical in all: the digests, the RAM hashes at every frame and the shots, 14 of 14 twice and 33 of 33 |
 | the trace is the same with a RAMHASH-identical build | `ref_d`, `tour_d`, `l2_d` with `RAC3_HAND_PORTS=0 RAC3_PERF_VU0L=0 RAC3_PIPELINE=0 RAC3_SINK_THREAD=0` (the generated originals instead of the hand ports and the VU0 copies, the frames in a row, the DMA sink on the game's thread: other code, the same state) | RAM hash identical at every frame, so the traces are identical (digest), shots identical (tour_d 444 s against 288 s) |
 | the trace does not depend on the picture | each tour at the defaults against the widened view (another draw frame, run twice, the journals) | the 7 pairs' traces identical. Their RAM hashes are not: the tour differs at 3 frames from 10,426 (the lens flare's read-back, MBs 1 and 6), and levels 2, 3, 20 and 31 differ from the pause menu on (MBs 6 and 7: the stored picture under the menu, widened). That is RAMHASH seeing layout where the trace sees behaviour |
 | the trace sees a change | `ref_d` with a jump (cross at 3300); with one moby's height poked at 3300 | the jump: 700 frames differ from 3301 (rng, hero, mobys, audio, camera); the poke: 701 frames from 3300, the mobys group only, the pictures the same (RAMHASH: MB 29 only) |
 | the guard costs nothing off | `ref_d`, `tour_d` without the trace, M26's binary against main's | 38.3 s against 37.0 s, 265.8 s against 261.5 s (within the machine's noise); RAM hash identical |
-| the gate passes on main | `tools/native/gate.sh` on main after the merge | GATE_MAIN_RESULT |
+| the gate passes on main | `tools/native/gate.sh` on main after the merge | PASS on main 47ad817 (1606 s): every row as on wip/m26. The binary rebuilt after the checkout came out byte-identical (sha1 4c8208a7), and the census counted the same 5,635,886 accesses |
 
 ## Open items for M27
 
