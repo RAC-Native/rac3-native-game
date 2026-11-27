@@ -13,6 +13,8 @@
 //   RAC3_RAMDUMPS=<f1>,<f2>..:<prefix>  the same at each of those frames, to <prefix>_<f>.bin; RAC3_RAMHASH=1 EE RAM hashed after every
 //                     frame, a line [ramhash] (the whole, then each MB; testing_ram_hook): a setting's runs compared with the original's;
 //                     RAC3_RAMHASH_FILE=<file> those lines to that file (M15: never cut by the other threads' output)
+//   RAC3_BEHAV_TRACE=<file>  (M26) the behaviour trace, a record a frame (src/host/behav_trace.h; tools/behav_trace, docs/native.md);
+//                     RAC3_BRIDGE_GUARD=census[:<file>]|trap with RAC3_BRIDGE_RANGES=<file>|<sets> the bridge guard (src/game/bridge/guard.h)
 //   RAC3_STATE_LOG=N  every N frames a line [state]: the mode (0x1d6694), Ratchet's position (0x1a4c60), the hero's state (0x1a71c4),
 //                     the bolts (0x142660), the level (0x1d545c), and the words RAC3_WATCH=<hexaddr>[:f|b|h],.. names (testing_state_hook)
 //   RAC3_POKE=<from>[-<to>]:<hexaddr>=<value>[;..],..  EE RAM written at those frames' end (a value with '.' a float, else a word);
@@ -88,6 +90,8 @@
 #include <game/vu/vu_programs.h>
 #include <mrp/frame_hooks.h>
 #include <host/port_check.h>
+#include <host/behav_trace.h>
+#include <game/bridge/guard.h>
 #include <game/render/render_frame_port.h>
 #include <game/front/fe_pages.h>
 #include <game/ovl/gui_pages.h>
@@ -612,6 +616,8 @@ int main(int /*argc*/, char** /*argv*/) {
         setenv("RAC3_MRP_MOBY", "0", 1);  // (the moby program's starts run, their kicks the real ones: the mobys' scene, or the replica's fallback, against them)
     init_memory();
     g_ee_null_is_ram = true;
+    bridge_guard_init();  // (M26, testing: RAC3_BRIDGE_GUARD, src/game/bridge/guard.h; before the host's other threads)
+    behav_trace_init();   // (M26, testing: RAC3_BEHAV_TRACE, src/host/behav_trace.h)
     vu1_programs_register();  // (the 3D's VU1 programs as C++: src/game/vu/vu_programs.h)
     mrpw::world_check_install();  // (testing, RAC3_WORLD_MRP_CHECK=1: the world's CPU reference against the programs' kicks)
     mrpm::moby_check_install();   // (testing, RAC3_MRP_MOBY=2: the moby skinning's CPU reference against the game's)
@@ -878,6 +884,7 @@ int main(int /*argc*/, char** /*argv*/) {
             ++j.frame;
             testing_state_hook(j.frame);
             testing_ram_hook(j.frame);
+            behav_trace_frame(j.frame);
             if (j.frame == dump_frame && !dump_file.empty()) {
                 std::ofstream out(dump_file, std::ios::binary);
                 out.write(reinterpret_cast<const char*>(ee_get_ram_base()), 32 * 1024 * 1024);
@@ -1109,6 +1116,7 @@ int main(int /*argc*/, char** /*argv*/) {
         const int gf_zone = prof::begin(prof::kGameFrames);
         testing_state_hook(frame);
         testing_ram_hook(frame);
+        behav_trace_frame(frame);
         if (frame == dump_frame && !dump_file.empty()) {
             std::ofstream out(dump_file, std::ios::binary);
             out.write(reinterpret_cast<const char*>(ee_get_ram_base()), 32 * 1024 * 1024);
@@ -1154,6 +1162,7 @@ int main(int /*argc*/, char** /*argv*/) {
     rac3::ee_read_watch_report();
     rac3::mrpw::mrp_world_report();
     rac3::host::port_check_report();
+    behav_trace_shutdown();
     prof::shutdown();  // (a pending trace written, the CSV closed)
 #ifdef RAC3_DEVTOOLS
     devtools::sample_prof_stop();

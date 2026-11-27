@@ -200,6 +200,8 @@ set(RAC3_HOST_SOURCES
     src/host/dualsense.cpp
     src/host/ee_run_state.cpp  # (what a stretch of code changes beside EE memory, saved and put back: port_check, the widened view)
     src/host/port_check.cpp  # (testing: the hand ports checked in place against the originals, RAC3_PORT_CHECK)
+    src/host/behav_trace.cpp  # (M26, testing: the behaviour trace, RAC3_BEHAV_TRACE; docs/native.md)
+    src/game/bridge/guard.cpp  # (M26, testing: the bridge guard, RAC3_BRIDGE_GUARD; docs/native.md)
     # src/mrp/ : the Modern Rendering Pipeline's host code (docs/mrp.md; decision 10: the world's and the mobys' skinning's
     # CPU references and their in-game checks, RAC3_WORLD_MRP_CHECK=1, RAC3_MRP_MOBY=2; the batches the GPU draws inside the GS
     # replica's order, mrp_batch.h: the shrubs, the mobys, the ties, the terrain; mrp_prof.h the VU1 starts timed). Outside

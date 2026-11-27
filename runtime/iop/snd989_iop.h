@@ -73,4 +73,9 @@ void snd989_mirror_report();
 // (testing) the game's IOP's live streams, or the mirror's, as text (snd989_stream_describe)
 std::string snd989_streams_describe(bool of_mirror);
 
+// (M26) each command the game's IOP is given (the cmd server's, on the game's thread; never the host's mirror's): its id, its
+// argument words (16) and its reply, after it ran; for the behaviour trace (src/host/behav_trace.h). nullptr: none.
+using Snd989CommandHook = void (*)(uint32_t id, const uint32_t* args, int32_t reply);
+void snd989_set_command_hook(Snd989CommandHook hook);
+
 }  // namespace rac3
