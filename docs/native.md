@@ -84,7 +84,7 @@ No events are kept while a journal is on (the widened view's picture run), as in
 
 ### Digests
 
-A full trace is large: level 1 has about 400 live mobys, roughly 20 KiB per frame, so about 400 MiB for the 20,000-frame tour.
+A full trace is large: level 1 has about 655 live mobys, roughly 28 KiB per frame, so 539 MiB for the 20,000-frame tour.
 Goldens are therefore kept as **digests** (`R1BD v1`). A digest is a text file with one line per frame:
 
 ```
@@ -182,7 +182,23 @@ This is rac3's equivalent of rac1's `orch/w0/gate_w<n>.sh`. It runs `tools/nativ
      not be empty.
    - In trap mode on the player block, the run must trap.
 
-GATE_RESULT
+Run on 2026-11-27 (wip/m26 c74d413, the code main's after the merge):
+
+```
+preflight  PASS  memory 43 GB, disk 63 GB, other compilers 0, waited 0s
+codegen    PASS  fingerprint 38603b01f036 (the generated code's)
+build      PASS  0 objects compiled, 0 warnings, both binaries up to date (23s)
+oracle     PASS  all batches, 15 checks ok (13s)
+tours      PASS  14 tours: trace, RAM hash and shots as the goldens (1468s)
+views      INFO  defaults vs widened: 7 traces the same, 0 differ
+guard      PASS  census on ref_d: trace, RAM hash and shots as the goldens; 5635886 accesses, 425 (range, function) rows (61s)
+guard      PASS  trap on the player block: trapped (TRAP: write of 8 bytes at 001a4be0, range player ...)
+GATE: PASS   (1569 s)
+```
+
+A full gate takes about 26 minutes when nothing needs compiling. The tours are 24 minutes of that: `tour_w` alone takes 8 to 9
+minutes, `tour_d` 4 to 5, and each level 40 to 90 s. The oracle takes 13 s, the guard about 1.5 minutes. A level unit to compile
+adds 4 to 5 minutes per unit, and the `levels` preset adds about 25 minutes.
 
 ## The bridge guard (`RAC3_BRIDGE_GUARD`)
 
@@ -206,7 +222,11 @@ The guard does not see:
 - accesses through a host pointer taken once (`ee_get_ram_base() + a`: the renderer's readers, the trace, the RAM hash);
 - the EE interpreter (the oracle's original, VU programs run on it).
 
-GUARD_RESULT
+On the reference run, the census of the `all` sets counted 5.6 million accesses and 425 (range, function) rows. The callers named
+were the generated functions (`lv1_<addr>_tr`), level 1's VU0 copies (`vu0l_lv1::`), and the hand ports and host readers
+(`moby_draw_loop`, `render_view_setup`, `mrpw::render_view_snapshot`, `mem_copy128` ...). The RAM hash, the trace and the shots
+stayed the golden's, and the run took 61 s against 40 s off. The trap on the player block fires at the first write: the loader's
+`stub_unpack` putting the boot ELF in place (`guard_report.py trap` names it).
 
 ## Proving a wave
 
@@ -221,24 +241,25 @@ GUARD_RESULT
 
 ## M26's proof
 
-All runs were headless on the 890M, between 2026-11-27 19:00 and 22:00, with the machine shared.
+All runs were headless on the 890M on 2026-11-27, with the machine shared.
 
 | proof | runs | result |
 |---|---|---|
 | the recorder leaves the game as it was | main's own binary (90e0986's build, no recorder) against M26's binary with the trace on: the 14 gate tours | RAM hash identical at every frame, screenshots identical, on all 14 |
-| two runs of the same binary give the same trace | the goldens against the gate's run (and `l2_d` a third time) | GATE_REPEAT |
+| two runs of the same binary give the same trace | the goldens against the gate's run (and `l2_d` a third time) | identical: the gate tours' digests, RAM hashes and shots against the goldens, 14 of 14. The same held for a third run of every tour (the first golden capture against the second): every group except `ui`, which the second capture changed on purpose when it took the pause menu's cursor (`l8`, which has no pause frame, fully identical) |
 | the trace is the same with a RAMHASH-identical build | `ref_d`, `tour_d`, `l2_d` with `RAC3_HAND_PORTS=0 RAC3_PERF_VU0L=0 RAC3_PIPELINE=0 RAC3_SINK_THREAD=0` (the generated originals instead of the hand ports and the VU0 copies, the frames in a row, the DMA sink on the game's thread: other code, the same state) | RAM hash identical at every frame, so the traces are identical (digest), shots identical (tour_d 444 s against 288 s) |
 | the trace does not depend on the picture | each tour at the defaults against the widened view (another draw frame, run twice, the journals) | the 7 pairs' traces identical. Their RAM hashes are not: the tour differs at 3 frames from 10,426 (the lens flare's read-back, MBs 1 and 6), and levels 2, 3, 20 and 31 differ from the pause menu on (MBs 6 and 7: the stored picture under the menu, widened). That is RAMHASH seeing layout where the trace sees behaviour |
 | the trace sees a change | `ref_d` with a jump (cross at 3300); with one moby's height poked at 3300 | the jump: 700 frames differ from 3301 (rng, hero, mobys, audio, camera); the poke: 701 frames from 3300, the mobys group only, the pictures the same (RAMHASH: MB 29 only) |
 | the guard costs nothing off | `ref_d`, `tour_d` without the trace, M26's binary against main's | 38.3 s against 37.0 s, 265.8 s against 261.5 s (within the machine's noise); RAM hash identical |
-| the gate passes on main | `tools/native/gate.sh` on main after the merge | GATE_MAIN |
+| the gate passes on main | `tools/native/gate.sh` on main after the merge | GATE_MAIN_RESULT |
 
 ## Open items for M27
 
 - **cam_type**: rac1 records the active camera's type. RAC3's counterpart (rac1 0x166e00 maps to 0x1df884 on one vote) has not been
   checked, so the field is written as -1.
-- **The UI fields**: only the pause menu's list widget is recorded (cursor and first row; the tours do not move the cursor). The
-  main menu, the vendor, the map and the GUI's current screen (`*(0x1d67c8)`) are not in the trace yet.
+- **The UI fields**: only the pause menu's cursor is recorded. The tours never move it, so the gate sees it at 0. The pause menu's
+  page, the main menu, the vendor, the map and the GUI's current screen (`*(0x1d67c8)`) are not in the trace yet. A tour that
+  navigates the menus would exercise them.
 - **Tours that reach more code**: the trace sees only what the tours play. They walk, teleport, press circle and open the pause
   menu. rac1's tours also jump, swing, fire and use gadgets. Weapon tours (the Shock Blaster after its vendor scene) and a
   level-2-onward play script are next, ahead of the hand ports of the moby update and the weapons.
