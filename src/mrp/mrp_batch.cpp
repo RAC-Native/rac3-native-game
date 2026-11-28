@@ -110,6 +110,15 @@ uint32_t GpuWords::append(const uint32_t* w, size_t n) {
 }
 
 // orig: (none)
+uint64_t GpuWords::debug_hash(uint32_t upto) {
+    const std::lock_guard<std::mutex> hold(lock_);
+    uint64_t h = 0xcbf29ce484222325ull;
+    const auto* b = reinterpret_cast<const uint8_t*>(words_.data());
+    for (size_t i = 0, n = std::min<size_t>(upto, words_.size()) * 4; i < n; ++i) h = (h ^ b[i]) * 0x100000001b3ull;
+    return h;
+}
+
+// orig: (none)
 void GpuWords::release(uint32_t at, size_t n) {
     if (n == 0) return;
     const std::lock_guard<std::mutex> hold(lock_);

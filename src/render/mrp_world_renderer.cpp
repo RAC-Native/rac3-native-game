@@ -1014,6 +1014,22 @@ namespace {
 
 // orig: (none) the frame's GPU data, at its first world place: the scene waited for, the level's textures (re)loaded, the
 // templates' new words, the records, the stream vertices, the tfrag draws dispatched (their vertices before any pass draws)
+// (testing, M28b: RAC3_MRPW_INHASH=1) the frame's inputs to the GPU hashed, a line a frame: what prepare uploads, the batches' states
+uint64_t inh_mix(uint64_t h, const void* p, size_t n) {
+    const auto* b = static_cast<const uint8_t*>(p);
+    for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 0x100000001b3ull;
+    return h;
+}
+bool inhash_on() {
+    static const bool on = std::getenv("RAC3_MRPW_INHASH") != nullptr;
+    return on;
+}
+uint64_t g_inh_batches = 0xcbf29ce484222325ull, g_inh_tex = 0xcbf29ce484222325ull;
+uint64_t g_inh_nb = 0;
+std::vector<uint32_t>& desc_dbg() {
+    static std::vector<uint32_t> d;
+    return d;
+}
 bool prepare(WorldFrame& wf) {
     if (g_prepared == wf.scene.serial && wf.scene.serial != 0) return wf.scene.ok;
     const auto t0 = std::chrono::steady_clock::now();
@@ -1069,7 +1085,8 @@ bool prepare(WorldFrame& wf) {
     }
     // per run its draw command (arrays: stream / shrub / tie; elements: tfrag) and words, the run's index its baseInstance
     {
-        static std::vector<uint32_t> cmda, cmde, desc;
+        std::vector<uint32_t>& desc = desc_dbg();
+        static std::vector<uint32_t> cmda, cmde;
         const size_t n = S.runs.size();
         cmda.assign(4 * n, 0);
         cmde.assign(5 * n, 0);
@@ -1139,6 +1156,25 @@ bool prepare(WorldFrame& wf) {
     } else {
     upload(g_rec_buf, g_rec_cap, S.recs.data(), S.recs.size() * 4);
     upload(g_sv_buf, g_sv_cap, S.sverts.data(), S.sverts.size() * sizeof(StreamVertex));
+    }
+    if (inhash_on()) {
+        static uint64_t n = 0;
+        uint64_t hr = 0xcbf29ce484222325ull, hs = hr, hw = hr, ht = hr, hd = hr;
+        hr = inh_mix(hr, S.recs.data(), S.recs.size() * 4);
+        hs = inh_mix(hs, S.sverts.data(), S.sverts.size() * sizeof(StreamVertex));
+        for (const SceneWrite& w : S.writes) hw = inh_mix(inh_mix(inh_mix(hw, &w.reg, 1), &w.v, 8), &w.tex, 4), hw = inh_mix(hw, &w.table, 1);
+        for (const SceneRun& r : S.runs) ht = inh_mix(inh_mix(inh_mix(inh_mix(inh_mix(ht, &r.kind, 1), &r.wend, 4), &r.a, 4), &r.b, 4), &r.c, 4);
+        for (const TfragGpuDraw& d : g_tf.draws) hd = inh_mix(hd, &d, sizeof d);
+        hd = inh_mix(hd, g_tf.vu_views.data(), g_tf.vu_views.size() * 4);
+        hd = inh_mix(hd, g_tf.consts.data(), g_tf.consts.size() * 4);
+        hd = inh_mix(hd, g_tf.colours.data(), g_tf.colours.size() * 4);
+        uint64_t hc = inh_mix(0xcbf29ce484222325ull, desc_dbg().data(), desc_dbg().size() * 4);
+        std::fprintf(stderr, "[inhash] %llu prep recs %016llx sv %016llx wr %016llx runs %016llx tf %016llx desc %016llx tw %u %016llx | prev batches %016llx tex %016llx n %llu\n",
+                     static_cast<unsigned long long>(++n), static_cast<unsigned long long>(hr), static_cast<unsigned long long>(hs), static_cast<unsigned long long>(hw),
+                     static_cast<unsigned long long>(ht), static_cast<unsigned long long>(hd), static_cast<unsigned long long>(hc), tpl_words().size(), static_cast<unsigned long long>(tpl_words().debug_hash(0xffffffffu)),
+                     static_cast<unsigned long long>(g_inh_batches), static_cast<unsigned long long>(g_inh_tex), static_cast<unsigned long long>(g_inh_nb));
+        g_inh_batches = g_inh_tex = 0xcbf29ce484222325ull;
+        g_inh_nb = 0;
     }
     g_st.ms_prep += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return true;
@@ -1426,6 +1462,28 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     float layer = 0;
     int mip_n = 0;
     bind_run_texture(k, tme, white, layer, mip_n, static_cast<int>(S.runs[runs[0]].kind));
+    if (inhash_on()) {
+        uint64_t h = g_inh_batches;
+        h = inh_mix(h, &k.st, sizeof k.st);
+        h = inh_mix(inh_mix(h, &k.tex, sizeof k.tex), &k.table, sizeof k.table);
+        h = inh_mix(inh_mix(inh_mix(h, &white, 4), &layer, 4), &mip_n, 4);
+        h = inh_mix(h, &hs.depth_mode, sizeof hs.depth_mode);
+        h = inh_mix(h, hs.dab, sizeof hs.dab);
+        h = inh_mix(inh_mix(inh_mix(h, &hs.fbw, sizeof hs.fbw), &hs.fbh, sizeof hs.fbh), &hs.sx, sizeof hs.sx);
+        h = inh_mix(h, runs.data(), runs.size() * 4);
+        h = inh_mix(h, early.data(), early.size());
+        h = inh_mix(h, &g_lit_now, 1);
+        g_inh_batches = h;
+        ++g_inh_nb;
+        if (tme && k.tex == mrpm::kSpecialTexture) {
+            if (const gs::TexImage* gi = gs_texture(k.st.tex0)) {
+                g_inh_tex = inh_mix(g_inh_tex, gi->px.data(), gi->px.size() * 4);
+                g_inh_tex = inh_mix(inh_mix(g_inh_tex, &gi->w, 4), &gi->h, 4);
+            } else {
+                g_inh_tex = inh_mix(g_inh_tex, "none", 4);
+            }
+        }
+    }
     const float offx = static_cast<float>(fld(st.xyoffset, 0, 16)), offy = static_cast<float>(fld(st.xyoffset, 32, 16));
     const bool fog_on = g_mrp_world_fog == 2 ? hs.fog : g_mrp_world_fog != 0;
     const int fge = fog_on && fld(st.prim, 5, 1) != 0 ? 1 : 0;
@@ -1859,6 +1917,7 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
     }
     ++g_cst.frames;
     scene_depth(S);
+    if (inhash_on()) std::fprintf(stderr, "[inhash] lit %016llx\n", static_cast<unsigned long long>(lighting_debug_hash()));
     if (std::getenv("RAC3_LIT_PROBE") != nullptr && (g_cst.frames == 600)) {  // (testing: the streams' Z and Q, a moby's record)
         const RenderView& vv = v;
         std::printf("[litprobe] cam %.2f %.2f %.2f tan %.4f %.4f off %.1f %.1f\n", vv.cam[0], vv.cam[1], vv.cam[2], vv.tx, vv.ty, vv.offx, vv.offy);
