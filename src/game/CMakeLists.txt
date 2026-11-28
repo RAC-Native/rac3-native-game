@@ -82,6 +82,18 @@ else()
         DEPENDS "${RAC3_GENERATED_SRC}/game/level/level1.cpp" "${CMAKE_SOURCE_DIR}/tools/vu0local/gen_vu0l.py"
         COMMENT "Level 1's VU0 routines copied onto a copy of VU0's registers (tools/vu0local/gen_vu0l.py)" VERBATIM)
     target_sources(rac3_game PRIVATE "${_rac3_vu0l_out}" "${CMAKE_SOURCE_DIR}/src/perf/vu0l.cpp")
+    # (M28a) the VU1 programs that had no port, ported at build time from the game image by tools/codegen's own translators
+    # (tools/vu1local/gen_vu1l.py; outside tools/codegen/, so the generated code's fingerprint stays; never kept), registered
+    # by vu/vu_programs.cpp
+    set(_rac3_vu1l_dir "${CMAKE_BINARY_DIR}/generated_vu1l")
+    set(_rac3_vu1l_out "${_rac3_vu1l_dir}/vu1l_programs.cpp" "${_rac3_vu1l_dir}/vu1l_core_116078.cpp" "${_rac3_vu1l_dir}/vu1l_core_116078_fast.cpp")
+    add_custom_command(OUTPUT ${_rac3_vu1l_out}
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/vu1local/gen_vu1l.py" "${_rac3_vu1l_dir}"
+        DEPENDS "${CMAKE_SOURCE_DIR}/tools/vu1local/gen_vu1l.py" "${CMAKE_SOURCE_DIR}/assets/dumps/rac3_main.bin"
+                "${CMAKE_SOURCE_DIR}/tools/codegen/vu2cpp.py" "${CMAKE_SOURCE_DIR}/tools/codegen/vu2cpp_fast.py"
+                "${CMAKE_SOURCE_DIR}/tools/codegen/vu_micro.py" "${CMAKE_SOURCE_DIR}/tools/codegen/image.py"
+        COMMENT "The VU1 programs with no port, ported at build time (tools/vu1local/gen_vu1l.py)" VERBATIM)
+    target_sources(rac3_game PRIVATE ${_rac3_vu1l_out})
     # The generated code must match the generators and the headers it is built against: a `git pull` that changes them
     # reconfigures the build (CMAKE_CONFIGURE_DEPENDS), and this check then asks for ./setup.sh, which generates it again.
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
