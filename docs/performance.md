@@ -584,7 +584,7 @@ the frame's first world place. The profiler now times both as workers (`worker W
   starts (the replica's, `WorldMark::regs`: known only once the sink reaches the place). The workers plan each place after its walk
   (the mobys' on their own thread) from the registers the same place (its pass, its order) had when last drawn; the drawing takes
   the plan where the place's own state registers (the 30 `state_of` reads) are those, else makes the batches as before (on the
-  levels measured 97-99 % of the places take their plan; the other registers - XYZ2, BITBLTBUF, TRXREG - change every frame and do
+  40 timed runs below 98.6-99.7 % of the places take their plan; the other registers - XYZ2, BITBLTBUF, TRXREG - change every frame and do
   not enter a batch). The draw commands, the words and the tfrag GPU frame of the world's and the mobys' runs are made there too (the
   effects', merged at the drawing, are added there). `alpha_state` (it reads the level's textures, the drawing's) stays on the main
   thread; the runs' vertex colours (`run_vert_opaque`) are planned, with a cache of the place's own (the function's own keeps its
@@ -596,6 +596,10 @@ the frame's first world place. The profiler now times both as workers (`worker W
 - **The replica's loop** (`RAC3_PERF_REPLICA`, `runtime/gs/gs_draw.cpp` `draw_list`): the frame's sampled pages as a bit per TBP
   beside the set (the two lookups a primitive makes), and the primitives eight ahead (their 320 bytes) and the vertices four ahead
   prefetched: some 20,000 primitives a frame on levels 2, 4, 14 and 17, each in five cache lines and a vertex block of its own.
+  **Off by default** (`=1` to try): measured on its own (two interleaved rounds, `RAC3_PERF_REPLICA=0` / `=1`), level 14 Original
+  4:3 70.4 / 68.8 against 69.6 / 68.7 fps, the main thread's CPU the same; level 4 Original 4:3 68.3 / 67.9 against 64.8 / 65.1 -
+  no gain, a loss on level 4 (the prefetches' memory traffic beside the sink, a guess). The rounds below ran with it on; the gate
+  was run again with it off.
 
 ### Proofs (M28c)
 
@@ -687,8 +691,10 @@ comparison. What it shows:
   range has it (M5: the scene check, 0 differences); a port of rac1's chained world / scan in the end.
 - **The main thread's Vulkan recording**: a quarter of its CPU on level 1 is the driver's own (3,153 draw calls, pipelines bound per
   subrange); fewer, larger draws (the batches' subranges merged where the pipeline is the same) is the next main-thread item.
-- **The replica's loop** on levels 2, 4, 14, 17 is still a fifth to a quarter of the main thread: the per-primitive work itself (its
-  key, its vertices); merging primitives the sink already knows share a state, or making fewer of them, is the larger step.
+- **The replica's loop** on levels 2, 4, 14, 17 is still a fifth to a quarter of the main thread (task 3: no exact saving found that
+  measures; the bits and prefetches are off): the per-primitive work itself (its key, its vertices, the touching of ~20,000
+  primitives of five cache lines each); merging primitives the sink already knows share a state, or making fewer of them, is the
+  larger step.
 - **The shadow maps' GPU time** (above).
 - **Level 4 widened Enhanced's OpenGL race** (M28b): not looked at again.
 
@@ -750,5 +756,5 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_TIE_MATCH=0` | (M28c) tie A's match works its per-draw facts out at every candidate (`=2`: both, compared) |
 | `RAC3_PERF_PLAN_THREAD=0` | (M28c) the places' batches, the draw commands and the tfrag frame made on the main thread (`=2`: both, compared) |
 | `RAC3_PERF_CASTER_MEMO=0` | (M28c) the casters' batches made again for every cascade and cube |
-| `RAC3_PERF_REPLICA=0` | (M28c) the replica's loop without the sampled pages' bits and the prefetches |
+| `RAC3_PERF_REPLICA=1` | (M28c, off by default) the replica's loop with the sampled pages' bits and the prefetches |
 | `RAC3_PLAN_DEBUG=1` | (M28c, testing) the places whose state registers are not their plan's: which differ |

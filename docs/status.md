@@ -266,8 +266,8 @@ the boot ELF's loader, which unpacks the game.
     the miss memo's two lookups overwrite each other) - now through an exact index of each class's packets, 7 ms; on level 1 the
     world's walk (11-13 ms, tie A's matching: its per-draw facts now made at the asset's load). rac1's structure ported: the places'
     batches, the draw commands and the tfrag frame made on the scene's workers (a place's plan from the registers its place had the
-    frame before, taken where its state registers are the same: 97-99 % of places). The casters' batches made once a frame for every
-    cascade, the replica's loop lighter (bits for the sampled pages, prefetches). Each behind a switch with `=0` and a `=2` check (0
+    frame before, taken where its state registers are the same: 98.6-99.7 % of places). The casters' batches made once a frame for every
+    cascade; the replica's loop: bits for the sampled pages and prefetches tried, no gain (off by default). Each behind a switch with `=0` and a `=2` check (0
     differences). Exact: RAM every frame, the shots, the scene's counters and the renderer's inputs on twelve level / setting pairs
     (Vulkan); the gate PASS. Level 4 +9 to +17 frames a second in every setting (Original 4:3 68, Enhanced widened 42-45); levels 2,
     14, 17 within the noise to +4; level 1 even to +11 (widened: the game thread, noisy). M28b's set-cache slowdown gone (the cache

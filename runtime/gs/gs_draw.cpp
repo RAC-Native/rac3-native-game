@@ -1545,10 +1545,11 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     // 8 bits a channel: the GS's 5:5:5:1 of a CT16 page and TEXA's alpha on sampling it are not modelled.)
     auto frame_format = [](uint32_t psm) { return psm == 0x00 || psm == 0x01 || psm == 0x02 || psm == 0x0a; };
     std::set<uint32_t> sampled;
-    // (M28c, RAC3_PERF_REPLICA) the same pages as a bit per TBP (14 bits): the loop's lookups a bit each, the set made from them
+    // (M28c, RAC3_PERF_REPLICA=1, off by default: no gain measured, level 4 Original 4:3 3 frames a second slower with it) the same
+    // pages as a bit per TBP (14 bits): the loop's lookups a bit each, the set made from them; the primitives ahead prefetched
     static const bool s_fast = [] {
         const char* e = std::getenv("RAC3_PERF_REPLICA");
-        return e == nullptr || std::atoi(e) != 0;
+        return e != nullptr && std::atoi(e) != 0;
     }();
     std::vector<uint8_t> sampled_bit(s_fast ? 1u << 14 : 0u, 0);
     if (s_fast) {
