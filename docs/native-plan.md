@@ -294,6 +294,20 @@ Proposed order instead (for Daino):
    exact host world (point 3: hand ports of the passes, with their `=2` check against the generated passes) plus M29, or other
    game-thread work (the packet kick off the thread, M30's hand ports).
 
+#### M28a status (2026-11-28): points 1 and 2 done
+
+- **Point 1**: the census of every story level found one program, not two: the core's set at 0x116078 (0x1d6 instructions,
+  `543aeb367bbe1acd`; both micro images are it), on levels 2, 4, 5, 9, 12, 14, 17, 18, 19, 20, 22 and 29. Ported at build time by
+  `tools/vu1local/gen_vu1l.py` (tools/codegen's translators imported as they are; no regeneration, the fingerprint unchanged, no
+  level unit rebuilt). Proved by its own check (`RAC3_VU1L_CHECK`: 6,798 starts, 0 differ; a mutated port caught), RAMHASH and the
+  trace identical on the 24 runs of the 12 levels (defaults and widened), shots identical on 23 of 24 (level 4 widened: a 1-level
+  difference at one pixel in some runs, performance.md "M28a"), and the gate. Levels 2, 4, 14 and 17 go from 21-31 to 38-72
+  frames a second (Original 4:3 58-72). The VU interpreter has no EFU (P register): this program's ESADD / ESUM / MFP do nothing on
+  main and in the port alike; the PS2's results would change its picture (a decision of its own).
+- **Point 2**: six GPU stages in the profiler (shadow maps, world, mobys, effects, lighting post, ambient particles). Enhanced's
+  GPU on level 1 at 4:3 is mostly the shadow maps' casters (7.9 ms) and the world (7.3 ms) of 20.6.
+- The next limit on those levels after the port: the main thread's drawing (CPU 11-21 ms a frame), then the GPU with Enhanced.
+
 ### M28: moby skinning off the game thread (GPU skinning from the poses)
 - Port rac1 main's GPU skinning (moby vertex shader = VU0 skinning + VU1 program; `g_moby_mrp_skip` to skip the VU0
   skinning), or as a first step the CPU reference on the moby scene's worker; bit for bit the reference's output.

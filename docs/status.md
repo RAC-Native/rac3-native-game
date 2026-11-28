@@ -244,6 +244,14 @@ the boot ELF's loader, which unpacks the game.
     sink's thread (30-51 ms a frame; the same line in 12 levels' logs, 8 not measured yet). M27 as planned cannot give pictures identical to the passes (rac1's host
     decisions are its own floats, within 1e-4; RAC3's tie cull runs VU0 micro programs and has no rac1 counterpart): an exact host
     world is a hand port of ~8,800 generated lines, and gains nothing before M29. No code changed.
+  - **M28a: the VU1 program with no port, ported at build time; the GPU's time by pass (2026-11-28)**, [performance.md](performance.md)
+    "M28a". The census of every story level found one program on the VU interpreter (the core's set at 0x116078, both of M27's micro
+    images), on levels 2, 4, 5, 9, 12, 14, 17, 18, 19, 20, 22 and 29. `tools/vu1local/gen_vu1l.py` ports it at build time with
+    tools/codegen's own translators (no regeneration: the fingerprint and the level units unchanged). Its check (`RAC3_VU1L_CHECK`)
+    finds 0 differences in 6,798 starts; RAM and the trace are main's on the 12 levels at the defaults and widened, the pictures too
+    but level 4 widened (one pixel off by one in some runs: a renderer timing race the faster sink exposes, open). Levels 2, 4, 14
+    and 17 went from 21-31 to 38-72 frames a second (Original 4:3 58-72); the main thread's drawing is their limit now. The
+    profiler splits the GPU's time into six stages (shadow maps, world, mobys, effects, lighting post, particles).
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the
