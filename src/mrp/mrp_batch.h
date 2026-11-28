@@ -42,6 +42,7 @@ public:
     uint32_t append(const uint32_t* w, size_t n);
     void release(uint32_t at, size_t n);
     uint32_t size() const { return static_cast<uint32_t>(words_.size()); }
+    uint64_t debug_hash(uint32_t upto);  // (testing, M28b) the first `upto` words' FNV-1a, under the lock
     const uint32_t* data() const { return words_.data(); }
     // the buffer, its words up to date (GL: called while drawing)
     unsigned buffer();

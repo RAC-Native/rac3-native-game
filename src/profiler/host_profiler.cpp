@@ -31,6 +31,7 @@ const StageInfo kStages[kStageCount] = {
     {"Wait: game thread", true, false, rgb(120, 170, 230)},
     {"Game thread: wait for a GL call", true, false, rgb(100, 100, 160)},
     {"Wait: DMA sink (the frame's end)", true, false, rgb(230, 210, 60)},
+    {"Wait: the world's scene (workers)", true, false, rgb(200, 170, 40)},
     {"Draw: GS replica (2D, HUD, MRP's GPU)", false, true, rgb(80, 120, 250)},
     {"MRP: terrain batches", false, false, rgb(80, 190, 80)},
     {"MRP: tie batches", false, false, rgb(40, 150, 160)},

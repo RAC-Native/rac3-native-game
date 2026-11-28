@@ -941,6 +941,15 @@ int main(int /*argc*/, char** /*argv*/) {
 #endif
             wall_acc += (now - last_present) * 1000.0;
             last_present = now;
+            static const uint64_t fbhash_from = std::getenv("RAC3_FBHASH_FROM") ? std::strtoull(std::getenv("RAC3_FBHASH_FROM"), nullptr, 10) : 0;
+            if (fbhash_from != 0 && j.frame >= fbhash_from && !vk::is_active()) {  // (testing, M28b: the picture's hash every frame from there)
+                std::vector<unsigned char> px(static_cast<size_t>(fb_w) * fb_h * 3);
+                glPixelStorei(GL_PACK_ALIGNMENT, 1);
+                glReadPixels(0, 0, fb_w, fb_h, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+                uint64_t hsh = 0xcbf29ce484222325ull;
+                for (unsigned char c : px) hsh = (hsh ^ c) * 0x100000001b3ull;
+                std::fprintf(stderr, "[fbhash] %llu %016llx\n", static_cast<unsigned long long>(j.frame), static_cast<unsigned long long>(hsh));
+            }
             if (shots.count(j.frame) != 0) {
                 RAC3_PROF_ZONE(kScreenshots);
                 save_ppm(("shot_" + std::to_string(j.frame) + ".ppm").c_str(), fb_w, fb_h);
@@ -1016,6 +1025,7 @@ int main(int /*argc*/, char** /*argv*/) {
             glfwPollEvents();
         }
         host::game_thread_stop();
+        host::gs_display_release_sync();
     }
     while (!pipeline && !glfwWindowShouldClose(window)) {
         prof::frame_mark();  // (the profiler: the frame before ends here)

@@ -47,6 +47,7 @@ LightingSettings lighting_settings();
 // cascades fitted to the view, the point lights; true when this frame is lit (Lighting not Original, projection 0, the view and the
 // lights known). The shadow maps are drawn after it (lighting_cascades / lighting_cascade_begin / lighting_casters_end)
 bool lighting_frame_begin(const RenderView& v);
+uint64_t lighting_debug_hash();  // (testing, M28b)
 // orig: (none) the frame being drawn not lit (projection 1, no view)
 void lighting_frame_off();
 // orig: (none) whether the frame being drawn is lit (lighting_frame_begin's answer)

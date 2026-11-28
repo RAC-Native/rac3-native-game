@@ -17,6 +17,7 @@
 #include <map>
 #include <string>
 #include <tuple>
+#include <vector>
 
 namespace rac3::mrpw {
 
@@ -737,6 +738,19 @@ void bind_view(const LitLocs& l, const RenderView& v) {
     glUniform4f(l.tan, v.offx, v.offy, fx, fy);
 }
 }  // namespace
+// (testing, M28b) the frame's lighting inputs hashed (the cascades, the sun, the lights, the depth mapping)
+uint64_t lighting_debug_hash() {
+    uint64_t h = 0xcbf29ce484222325ull;
+    auto mix = [&h](const void* p, size_t n) {
+        const auto* b = static_cast<const uint8_t*>(p);
+        for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 0x100000001b3ull;
+    };
+    for (const Cascade& c : g.casc) mix(&c.vp, sizeof c.vp), mix(&c.tex, sizeof c.tex), mix(&c.texel, 4), mix(&c.part, 4), mix(&c.res, 4);
+    mix(&g.sun, sizeof g.sun), mix(&g.key_dir, sizeof g.key_dir), mix(g.key, sizeof g.key), mix(&g.sun_k, 4), mix(&g.cam, sizeof g.cam), mix(&g.ncasc, 4);
+    mix(&g.npts, 4), mix(&g.ngame, 4), mix(g.pt_pos, sizeof g.pt_pos), mix(g.pt_col, sizeof g.pt_col), mix(&g.ncubes, 4), mix(g.cube_sphere, sizeof g.cube_sphere);
+    mix(g_zab, sizeof g_zab), mix(g_focal, sizeof g_focal);
+    return h;
+}
 
 void lighting_bind_receiver(const LitLocs& l, const RenderView& v) {
     glUniform1i(l.pass, 0);
@@ -1917,6 +1931,26 @@ void lighting_post_pass(const PostTarget& t, const RenderView& v) {
     glUniform1f(glGetUniformLocation(P.comp, "uRaysMax"), kMax[rs]);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    static const bool s_hash = std::getenv("RAC3_POST_HASH") != nullptr;  // (testing, M28b: the post pass's textures hashed, a line a frame)
+    if (s_hash) {
+        auto th = [](GLuint tex, GLenum fmt, GLenum type, int bpp, int lw, int lh, int level) -> unsigned long long {
+            if (tex == 0 || lw <= 0 || lh <= 0) return 0;
+            std::vector<uint8_t> b(static_cast<size_t>(lw) * lh * bpp);
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glGetTexImage(GL_TEXTURE_2D, level, fmt, type, b.data());
+            uint64_t h = 0xcbf29ce484222325ull;
+            for (uint8_t c : b) h = (h ^ c) * 0x100000001b3ull;
+            return static_cast<unsigned long long>(h);
+        };
+        glActiveTexture(GL_TEXTURE0 + kPostUnit + 5);
+        std::fprintf(stderr, "[posthash] %llu %dx%d a %dx%d color %016llx depth %016llx pyr %016llx ao %016llx b %016llx c %016llx mask %016llx rays %016llx\n",
+                     static_cast<unsigned long long>(P.frames), w, h, aw, ah, th(P.color, GL_RGBA, GL_UNSIGNED_BYTE, 4, w, h, 0),
+                     th(P.depth, GL_DEPTH_COMPONENT, GL_FLOAT, 4, w, h, 0), th(P.p_tex, GL_RGBA, GL_HALF_FLOAT, 8, P.pw, P.ph, 0),
+                     th(P.ao_tex, GL_RED, GL_UNSIGNED_BYTE, 1, aw, ah, 0), th(P.b_tex, GL_RED, GL_UNSIGNED_BYTE, 1, w, h, 0), th(P.c_tex, GL_RED, GL_UNSIGNED_BYTE, 1, w, h, 0),
+                     th(P.mask_tex, GL_RGBA, GL_FLOAT, 16, P.rw, P.rh, 0), th(P.rays_tex, GL_RGBA, GL_FLOAT, 16, P.rw, P.rh, 0));
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
     glBindVertexArray(0);
     glUseProgram(0);
     glActiveTexture(GL_TEXTURE0);

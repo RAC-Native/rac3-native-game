@@ -822,7 +822,7 @@ using PfnMemoryBarrier = void(APIENTRYP)(GLbitfield);
 PfnDispatchCompute p_dispatch = nullptr;
 PfnMemoryBarrier p_barrier = nullptr;
 constexpr GLenum kSsbo = 0x90D2, kComputeShader = 0x91B9;
-constexpr GLbitfield kVertexAttribBarrier = 0x1, kElementBarrier = 0x2, kBufferUpdateBarrier = 0x200;
+constexpr GLbitfield kVertexAttribBarrier = 0x1, kElementBarrier = 0x2, kBufferUpdateBarrier = 0x200, kShaderStorageBarrier = 0x2000;
 
 struct Gpu {
     bool tried = false, ok = false;
@@ -1102,7 +1102,14 @@ void tfrag_gpu_dispatch(const TfragGpuFrame& f, uint32_t vertex_bytes) {
     for (GLuint i = 0; i < 10; ++i) glBindBufferBase(kSsbo, i, g_gpu.buf[i]);
     glUseProgram(g_gpu.prog);
     p_dispatch(static_cast<GLuint>(kept.size()), 1, 1);
-    p_barrier(kVertexAttribBarrier | kElementBarrier | kBufferUpdateBarrier);
+    // (M28b) the world's vertex shaders read these vertices as a storage buffer (mrp_world_renderer.cpp's Tfv, binding 3), not as
+    // vertex attributes: SHADER_STORAGE too, or a draw may read what the dispatch had not yet made visible (radeonsi: a stale line
+    // now and then, a timing-dependent picture). RAC3_TFRAG_SSBO_BARRIER=0: the bits as before
+    static const bool ssbo = [] {
+        const char* e = std::getenv("RAC3_TFRAG_SSBO_BARRIER");
+        return e == nullptr || std::atoi(e) != 0;
+    }();
+    p_barrier(kVertexAttribBarrier | kElementBarrier | kBufferUpdateBarrier | (ssbo ? kShaderStorageBarrier : 0));
     glUseProgram(0);
     for (GLuint i = 0; i < 10; ++i) glBindBufferBase(kSsbo, i, 0);
 }

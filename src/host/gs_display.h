@@ -60,6 +60,8 @@ void gs_display_wait(DisplayFrame& f);
 // swap: freeing the frame's primitives and batches is off the way to the screen).
 void gs_display_draw(DisplayFrame& f, int win_w, int win_h);
 void gs_display_release(DisplayFrame& f);
+// (M28b) the frames handed to the release thread freed (RAC3_PERF_RELEASE_THREAD): before the end, on the GL's thread
+void gs_display_release_sync();
 
 // (the debug menu's Rendering tab, src/_devtools) The pipelined frame's primitives left out of its drawing by kind, a debug view:
 // the VU1 programs' own kicks (the projected 3D no MRP drawer makes), the MRP's batches, the rest (the EE's GS packets: the 2D,
