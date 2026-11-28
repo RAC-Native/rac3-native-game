@@ -320,8 +320,8 @@ reference (PCSX2), not part of this port.
   main's own `_w` runs) against M28a's, the tours (`run_tours.py`) of the 12 levels at the defaults and widened Enhanced: 24 runs,
   **the behaviour trace and EE RAM the same at every frame in all 24, the screenshots the same in 23**. Level 4 widened (Enhanced
   1920 x 1080) gives, in some runs, another picture at both its shots: one pixel (631, 541), its green one level lower, the same pair of
-  hashes each time (`88393f31...`, `e863dc16...`). Counted: M28a's binary 4 runs of 11 (with or without the GPU stages' commit), main's
-  0 of 9 (four of them on 3 to 6 cores), M28a's with the port off (`RAC3_VU1L=0`) 0 of 6. The program's output is the interpreter's
+  hashes each time (`88393f31...`, `e863dc16...`). Counted: M28a's binaries 4 runs of 13 (2 of 6 with the GPU stages' commit, 2 of 7 without), main's
+  0 of 10 (four of them on 3 to 6 cores), M28a's with the port off (`RAC3_VU1L=0`) 0 of 6. The program's output is the interpreter's
   (its check) and the game's state is main's, so the picture's choice is the renderer's: a timing race between its threads that the
   sink's new speed exposes (at 3900 and 4400 alike, 500 frames apart: something made once for the level, its assets read ahead or
   the mobys' textures taken from GS memory are the leads; M23 saw one such race in about six tour runs). Original is not affected:
@@ -363,6 +363,8 @@ From 21-31 frames a second to 38-72: about twice as fast in every setting, and O
 32-48 ms a frame to 9-15 ms. What holds them now is **the main thread's drawing** (the profiler: "CPU-bound on the main thread",
 11 to 21 ms of CPU a frame, about 15 ms of work at Original 4:3), then the GPU with Enhanced (12 to 21 ms) and the game thread widened
 (11 to 21 ms). (The main thread's time includes the GPU stages' timestamps of M28a's binary: a few microseconds.)
+The other eight levels with the program (5, 9, 12, 18, 19, 20, 22, 29) were not timed: the census gives what the program cost them
+on the interpreter (above), and their check and their tours ran with the port.
 
 ### The GPU's time by pass
 
