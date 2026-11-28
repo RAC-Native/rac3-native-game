@@ -41,6 +41,14 @@ enum Stage : int {
     kMrpTie,            // the MRP's tie batches (tie_mrp.cpp)
     kMrpShrub,          // the MRP's shrub batches (shrub_mrp.cpp)
     kMrpMoby,           // the MRP's moby batches (moby_draw_mrp.cpp)
+    // (M28a) the world renderer's GPU passes inside kDraw (src/render/mrp_world_renderer.cpp, both APIs): each a GPU stage of its
+    // own, so the GPU's time of a frame is split by pass (what is left in kDraw: the GS replica's own primitives, the 2D, the HUD)
+    kGpuShadows,        // the frame's lighting set-up at its first place: the shadow maps' casters (cascades, point cubes)
+    kGpuWorld,          // the world's places (tfrag, tie, shrub runs)
+    kGpuMobys,          // the mobys' places
+    kGpuEffects,        // the effects' places (the sky, the particles' program, set 8)
+    kGpuPost,           // the lighting's post pass after the last moby place (AO, its blurs, the rays, the composite)
+    kGpuParticles,      // the ambient particles after it
     kDebugMenu,         // the debug menu (ImGui) and this profiler's own view
     kProfiler,          // the profiler's own work: the GPU's results read back, the threads and memory sampled
     kScreenshots,       // testing: screenshots

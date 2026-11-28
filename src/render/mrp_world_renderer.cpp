@@ -10,6 +10,7 @@
 #include <mrp/frame_hooks.h>
 #include <mrp/mrp_batch.h>
 #include <mrp/world_assets.h>
+#include <profiler/host_profiler.h>
 #include <render/mrp_lighting.h>
 #include <render/mrp_moby_renderer.h>
 #include <render/mrp_particles.h>
@@ -1960,9 +1961,12 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         return;
     }
     const auto t0 = std::chrono::steady_clock::now();
+    // (M28a) the place's GPU time by pass for the profiler (a timestamp at each boundary; nothing drawn differently)
+    const prof::Zone gpu_zone(sp->pass < kPassMobyRange ? prof::kGpuWorld : sp->pass == kPassMobyRange ? prof::kGpuMobys : prof::kGpuEffects);
     if (S.serial != g_lit_serial) {  // (M12) the frame's first place: its lighting (nothing drawn yet)
         g_lit_serial = S.serial;
         g_post_target = PostTarget{};
+        const prof::Zone shadows_zone(prof::kGpuShadows);
         lit_frame(c, wf, wm->regs);
         // (M14) the ambient particles: the frame's depth mapping (the lit frame's already) and its target kept
         // (none in a frame without the level's terrain: a flight through space, a scene of mobys alone)
@@ -2092,7 +2096,10 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
     if (g_lit_now && sp->pass == kPassMobyRange && lighting_post_wanted()) {  // (M12) after the frame's last moby place: the post pass
         bool last = true;
         for (const ScenePass& x : S.passes) last = last && !(x.pass == kPassMobyRange && &x > sp);
-        if (last && g_post_target.fbo != 0) lighting_post_pass(g_post_target, wf.cap->view);
+        if (last && g_post_target.fbo != 0) {
+            const prof::Zone post_zone(prof::kGpuPost);
+            lighting_post_pass(g_post_target, wf.cap->view);
+        }
     }
     if (g_part_now && sp->pass == kPassMobyRange) {  // (M14) after the frame's last moby place (and the post pass): the particles
         bool last = true;
@@ -2100,6 +2107,7 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         if (last && g_post_target.fbo != 0) {
             float zab[2], focal[2];
             lighting_depth_map(zab, focal);
+            const prof::Zone particles_zone(prof::kGpuParticles);
             particles_draw(g_post_target, wf.cap->view, zab, focal, g_ndc);
         }
     }
