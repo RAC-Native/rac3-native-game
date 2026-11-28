@@ -611,8 +611,8 @@ starts left to their programs, the packet lookups by kind, the batches) the same
 (`RAC3_MRPW_INHASH`: the records, stream vertices, writes, runs, tfrag frame, every batch's state, texture, runs and early flags, the
 lighting's inputs) the same but the commands' words (`desc`: they hold the templates' word offsets, laid out in the order the
 workers make the templates - different from one run of main's binary to the next too, as M28b found for the templates). The check
-modes above: 0 differences. The gate (`tools/native/gate.sh`, OpenGL, the 14 tours against the goldens) PASSes on 2d246c1 (1801 s),
-as on main's 4abf00b before the change (1940 s).
+modes above: 0 differences. The gate (`tools/native/gate.sh`, OpenGL, the 14 tours against the goldens) PASSes on 2d246c1 (1801 s)
+and on ed66a94 (the replica's change off, 1297 s), as on main's 4abf00b before the change (1940 s).
 
 ### rac1's static shadow cache: not exact, not ported
 
