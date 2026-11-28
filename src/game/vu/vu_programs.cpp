@@ -1,7 +1,7 @@
 // The VU1 micro programs of the 3D, their registration with the VU1 backend: a started program runs as the generated
 // C++ (the fast form by default; RAC3_VU_EXACT=1 the exact step-by-step port; RAC3_VU_SELFCHECK=1 each start run on the
 // VU interpreter as well, on a copy, its end state and XGKICK packets compared with the port's), as rac1-native-game's
-// world_vu1.cpp.
+// world_vu1.cpp. (M28a) The programs that had no port are ported at build time (tools/vu1local/gen_vu1l.py) and registered here too.
 #include <game/vu/vu_programs.h>
 
 #include <runtime/vu/vu0.h>
@@ -9,16 +9,24 @@
 #include <runtime/vu/vu_native.h>
 #include <runtime/vu/vu_prof.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace rac3 {
+
+// (M28a, generated at build time: tools/vu1local/gen_vu1l.py) the VU1 programs that had no port: their table
+const Vu1Program* vu1l_programs(int& count);
+const uint64_t* vu1l_program_words(int k);  // (program k's instructions, as the build read them from the game image)
 
 namespace {
 
@@ -48,7 +56,10 @@ uint64_t vu1_run(VUState& vu, uint32_t start, VuNativeStep step) {
 
 // orig: (none) testing (RAC3_VU_SELFCHECK=1): the start run on the VU interpreter too, on a copy of the state, from the
 // uploaded micro memory; the end states and the XGKICK packets compared with the port's (what differs goes to stderr)
-void vu1_run_checked(const Vu1Program& prog, VUState& vu, uint32_t start, VuNativeStep step, const std::function<void(uint32_t)>& kick) {
+// (M28a) ref_micro: the micro memory the interpreter runs (2048 words); null: VU1's (the replica's; a start on the scene walker's
+// private VU1 then runs another thread's micro memory, so this check is the replica's only)
+void vu1_run_checked(const Vu1Program& prog, VUState& vu, uint32_t start, VuNativeStep step, const std::function<void(uint32_t)>& kick,
+                     const uint64_t* ref_micro = nullptr) {
     using Packets = std::vector<std::vector<uint8_t>>;
     auto tap = [](VUState& st, Packets& out, uint32_t addr) {
         const uint32_t qwc = vu1::gif_packet_qwc(st, addr);
@@ -63,7 +74,7 @@ void vu1_run_checked(const Vu1Program& prog, VUState& vu, uint32_t start, VuNati
     {
         const auto& micro = vu1::vu1_global().micro;
         VuMicroRun run;
-        run.start(*ref, micro.data(), micro.size(), start);
+        run.start(*ref, ref_micro != nullptr ? ref_micro : micro.data(), micro.size(), start);
         run.set_pc_mask(0x7ff);
         for (uint64_t executed = 0; ++executed <= 2000000 && run.step();) {
         }
@@ -73,7 +84,7 @@ void vu1_run_checked(const Vu1Program& prog, VUState& vu, uint32_t start, VuNati
         tap(vu, pf, addr);
         kick(addr);
     };
-    vu1_run(vu, start, step);
+    const uint64_t insns = vu1_run(vu, start, step);
     static int shown = 0;
     std::string d;
     if (std::memcmp(ref->vf.data(), vu.vf.data(), sizeof(ref->vf)) != 0) d += "vf ";
@@ -90,14 +101,33 @@ void vu1_run_checked(const Vu1Program& prog, VUState& vu, uint32_t start, VuNati
         if (shown++ < 20) std::fprintf(stderr, "[vu1 selfcheck] %s start %03x: the port differs from the interpreter: %s\n", prog.name, start, d.c_str());
     }
     if (checked % 20000 == 0) std::fprintf(stderr, "[vu1 selfcheck] %d starts checked, %d differ\n", checked, differ);
+    // (M28a) per program at exit: the starts checked, how many differed, the most instructions a start issued (the run's budget
+    // is 2,000,000: a start near it would be cut short on both sides alike)
+    struct Tally {
+        uint64_t checked = 0, differ = 0, max_insns = 0;
+    };
+    struct Summary {
+        std::mutex m;
+        std::map<std::string, Tally> by;
+        ~Summary() {
+            for (const auto& kv : by)
+                std::fprintf(stderr, "[vu1 selfcheck] %s: %llu starts checked, %llu differ, at most %llu instructions a start\n", kv.first.c_str(),
+                             static_cast<unsigned long long>(kv.second.checked), static_cast<unsigned long long>(kv.second.differ),
+                             static_cast<unsigned long long>(kv.second.max_insns));
+        }
+    };
+    static Summary sum;
+    std::lock_guard<std::mutex> lock(sum.m);
+    Tally& t = sum.by[prog.name];
+    ++t.checked;
+    if (!d.empty()) ++t.differ;
+    t.max_insns = std::max<uint64_t>(t.max_insns, insns);
 }
 
 // orig: (none) a started program run to its end (E bit) on the port, its XGKICKs to the backend
-template <int K>
-void vu1_start(VUState& vu, uint32_t start, const std::function<void(uint32_t)>& kick) {
+void vu1_start_prog(const Vu1Program& prog, VUState& vu, uint32_t start, const std::function<void(uint32_t)>& kick) {
     static const bool exact = std::getenv("RAC3_VU_EXACT") != nullptr;  // testing: the exact step-by-step port
     static const bool check = std::getenv("RAC3_VU_SELFCHECK") != nullptr;
-    const Vu1Program& prog = k_programs[K];
     const VuNativeStep step = exact ? prog.exact : prog.fast;
     vuprof::Scope prof(1);
     if (check) {
@@ -109,9 +139,52 @@ void vu1_start(VUState& vu, uint32_t start, const std::function<void(uint32_t)>&
     vu.xgkick_hook = nullptr;
 }
 
+template <int K>
+void vu1_start(VUState& vu, uint32_t start, const std::function<void(uint32_t)>& kick) {
+    vu1_start_prog(k_programs[K], vu, start, kick);
+}
+
+// (M28a) the programs ported at build time (tools/vu1local/gen_vu1l.py: build/generated_vu1l/, never in the repository)
+template <int K>
+void vu1l_start(VUState& vu, uint32_t start, const std::function<void(uint32_t)>& kick) {
+    static const bool skip = std::getenv("RAC3_VU1L_SKIP") != nullptr;  // testing: these programs run nothing (what they draw, by its absence)
+    if (skip) return;
+    int n = 0;
+    const Vu1Program& prog = vu1l_programs(n)[K];
+    // testing (RAC3_VU1L_CHECK=n): one start in n also run on the VU interpreter from the same state, its micro memory the program's
+    // own instructions (the build's copy from the game image, zeros after them: a run leaving them differs), the end states and the
+    // kicks compared (vu1_run_checked; the summary at exit)
+    static const int every = std::getenv("RAC3_VU1L_CHECK") != nullptr ? std::max(1, std::atoi(std::getenv("RAC3_VU1L_CHECK"))) : 0;
+    if (every != 0) {
+        static const std::vector<uint64_t> image = [&] {
+            std::vector<uint64_t> m(2048, 0);
+            std::memcpy(m.data(), vu1l_program_words(K), static_cast<size_t>(prog.n) * 8);
+            return m;
+        }();
+        static std::atomic<uint64_t> starts{0};
+        if (starts++ % static_cast<uint64_t>(every) == 0) {
+            vuprof::Scope prof(1);
+            vu1_run_checked(prog, vu, start, prog.fast, kick, image.data());
+            vu.xgkick_hook = nullptr;
+            return;
+        }
+    }
+    vu1_start_prog(prog, vu, start, kick);
+}
+
 template <int... K>
 void register_all(std::integer_sequence<int, K...>) {
     (vu1::register_program(0x000, k_programs[K].n, k_programs[K].hash, &vu1_start<K>, k_programs[K].name), ...);
+}
+
+constexpr int k_vu1l_max = 8;  // (the slots for gen_vu1l.py's SETS)
+
+template <int... K>
+void register_vu1l(std::integer_sequence<int, K...>) {
+    int n = 0;
+    const Vu1Program* p = vu1l_programs(n);
+    if (n > k_vu1l_max) std::fprintf(stderr, "[vu1l] %d programs, %d registered: raise k_vu1l_max\n", n, k_vu1l_max);
+    ((K < n ? vu1::register_program(0x000, p[K].n, p[K].hash, &vu1l_start<K>, p[K].name) : void()), ...);
 }
 
 }  // namespace
@@ -125,6 +198,9 @@ const Vu1Program* vu1_programs(int& count) {
 // orig: (none) the ports' registration with the VU1 backend (fnv1a64 of each program's instructions)
 void vu1_programs_register() {
     register_all(std::make_integer_sequence<int, sizeof k_programs / sizeof k_programs[0]>{});
+    // (M28a) the programs ported at build time; RAC3_VU1L=0: left to the VU interpreter, as before
+    const char* const l_env = std::getenv("RAC3_VU1L");
+    if (l_env == nullptr || std::atoi(l_env) != 0) register_vu1l(std::make_integer_sequence<int, k_vu1l_max>{});
     // VU0: the sets' ranges and hashes, tools/codegen/gen_world_vu.py VU0_SETS (the exact ports with RAC3_VU_EXACT=1)
     const bool exact = std::getenv("RAC3_VU_EXACT") != nullptr;
     vu0::register_program(0x000, 0x148, 0x007ee420f0ef0448ull, exact ? &vu0_skin_step : &vu0_skin_fast, "moby skinning");

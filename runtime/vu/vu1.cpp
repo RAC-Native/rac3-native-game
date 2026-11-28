@@ -440,6 +440,17 @@ void start_program(Vu1& vu, uint32_t start, const KickSink& kick) {
         const auto ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         std::lock_guard<std::mutex> lock(g_fb_mutex);
         auto& e = vu1_fallbacks()[key];
+        // testing (RAC3_VU1_DUMP_FALLBACK=<dir>, with RAC3_VU_FALLBACK): the micro memory of each (start, micro image) the first time
+        // it runs on the interpreter, <dir>/micro_<start>_<hash>.bin (the census of the programs with no port)
+        static const char* const fb_dir = std::getenv("RAC3_VU1_DUMP_FALLBACK");
+        if (fb_dir != nullptr && e.first == 0) {
+            char path[512];
+            std::snprintf(path, sizeof path, "%s/micro_%03x_%016llx.bin", fb_dir, start, static_cast<unsigned long long>(key.second));
+            if (FILE* f = std::fopen(path, "wb")) {
+                std::fwrite(vu.micro.data(), 8, vu.micro.size(), f);
+                std::fclose(f);
+            }
+        }
         ++e.first;
         e.second += ns;
     }

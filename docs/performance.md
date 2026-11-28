@@ -255,6 +255,140 @@ What it says:
   a port made at build time outside `tools/codegen/`, as M25's VU0 copies are (`tools/vu0local/`, into `build/`), may avoid that:
   to verify.
 
+## M28a: the VU1 program with no port, ported at build time; the GPU's time by pass (2026-11-28)
+
+### The census
+
+Every story level once (the tours' `l<n>_d`: the reference pads, the warp at 3100, the pause menu opened at 3600 and 4000, to
+5400; level 1 the reference run to 4000), main's binary with `RAC3_VU_FALLBACK=1` and `RAC3_VU1_DUMP_FALLBACK=<dir>` (new, testing:
+the micro memory written the first time a (start, micro image) runs on the interpreter). Twelve levels start a program no port
+stands for, always at 0x000, and every dump holds the same program: **the core's set at 0x116078**, two MPGs (0x100 instructions
+at 0x000, 0xd6 at 0x100; its DMA cnt tag at 0x116060), 0x1d6 instructions, fnv1a64 `543aeb367bbe1acd`, the code reachable from
+0x000 ending at 0x1d5. M27's two micro images are both this program: `9af450868eac942e` and `b4806dac8d192647` differ only in the
+words left after it by earlier sets. The longest start of each level: 220,000 to 281,000 instructions.
+
+| Level | starts in the run | on the interpreter (s) | ms a start | DMA sink, ms a frame (frames 3001-3600 / 3601-4200 / 4201-4800) |
+|---|---|---|---|---|
+| 14 | 1654 | 70.0 | 42.3 | 7 / 27 / **52** |
+| 4 | 1654 | 53.6 | 32.4 | 6 / 23 / **36** |
+| 22 | 477 | 18.4 | 38.6 | 7 / 29 / 3 |
+| 17 | 477 | 17.9 | 37.4 | 7 / 28 / 2 |
+| 12 | 551 | 17.6 | 31.9 | 2 / 26 / 8 |
+| 5 | 477 | 16.4 | 34.3 | 7 / 27 / 2 |
+| 2 | 477 | 15.6 | 32.7 | 5 / 25 / 3 |
+| 19 | 477 | 14.0 | 29.4 | 6 / 23 / 2 |
+| 9 | 458 | 13.7 | 29.9 | 1 / 25 / 3 |
+| 29 | 32 | 1.7 | 52.4 | 7 / 4 / 4 |
+| 18 | 32 | 1.2 | 37.3 | 5 / 2 / 2 |
+| 20 | 32 | 1.2 | 37.4 | 6 / 2 / 2 |
+
+The other 21 levels (1, 3, 6 to 8, 10, 11, 13, 16, 21, 23, 24, 26 to 28, 30 to 36): every program ran as a port. On levels 4 and
+14 the program runs every frame of their opening scenes and on (M27's free play at 7200 on level 4 too); on the others it runs
+in the 3601-4200 window of these runs (the pause menu opened twice; M27's level 2 run, without the pause, had it there too).
+**What it draws**: little that shows in the frames looked at. With the program run for nothing (`RAC3_VU1L_SKIP=1`) level 4's
+opening at 3700 loses a few pixels of one distant object (19 x 7) and its 4400 is the same; level 17 at 3700 loses small pale pieces
+near the ground (5,236 pixels, the pink-white foliage and around Ratchet). It uses the EFU (ESADD, ESUM, then MFP: sums of squares,
+lengths), which the VU interpreter does not have (below).
+
+### The port, without a regeneration
+
+`tools/vu1local/gen_vu1l.py` ports it at build time, as M25's VU0 copies are made: outside `tools/codegen/`, it imports
+tools/codegen's own translators as they are (`vu2cpp.py`, `vu2cpp_fast.py`, `vu_micro.py`, `image.py`), reads the set from the
+game image (`assets/dumps/rac3_main.bin`, its hash checked) and writes the exact step function, the fast form and their table into
+`build/generated_vu1l/` (never kept); `src/game/vu/vu_programs.cpp` registers the table with the VU1 backend beside the generated
+sets. The codegen fingerprint is the same before and after (`38603b01f036`), no level unit was rebuilt (`make -n`: none), and the
+build's own output is byte for byte the same build after build. The program has eleven EFU instructions (ESADD, ESUM, MFP) that
+`vu2cpp.py` has no case for (an `#error`): the VU interpreter, which every port is proved against, runs them as no operation
+(`execute_cop2_instruction`'s switch, `vu_cop2.h`, has no EFU), so the tool translates them so (`INTERP_NOOP`), and stops on any
+other instruction the translators do not know.
+
+**The P register is never written on the interpreter**, so this program's lengths are not what the PS2 computes: MFP leaves its
+target register as it was. That is main's picture too (the proofs below are against it). Giving the interpreter and the port the EFU
+(with its latencies) would change what the program draws, toward the PS2's: a change of the picture, to decide and prove against a
+reference (PCSX2), not part of this port.
+
+### Proofs (M28a)
+
+- **The program against the interpreter** (`RAC3_VU1L_CHECK=n`, new: one start in n also run on the VU interpreter from the same
+  state, with the program's own instructions as its micro memory and zeros after them, so a run leaving them differs; the end state's
+  registers, flags, data memory and every kick compared; a summary per program at exit): every story level, every start: **6,798
+  starts on the 12 levels, 0 differ**; at most 281,035 instructions a start (the budget is 2,000,000); `RAC3_VU_FALLBACK=1` on the
+  33 levels: "every program ran as a port". Negative control: a port built with one integer add's immediate off by one
+  (`RAC3_VU1L_MUTATE=insn`) differs at 456 of 456 starts (vu2cpp_fast's own `latency` and `qready` mutations change nothing this
+  program can see: 0 differ).
+- **RAM and pictures against main**: main's binary (66f6bf6's build, 4c8208a7; the goldens' `_d` runs,
+  main's own `_w` runs) against M28a's, the tours (`run_tours.py`) of the 12 levels at the defaults and widened Enhanced: 24 runs,
+  **the behaviour trace and EE RAM the same at every frame in all 24, the screenshots the same in 23**. Level 4 widened (Enhanced
+  1920 x 1080) gives, in some runs, another picture at both its shots: one pixel (631, 541), its green one level lower, the same pair of
+  hashes each time (`88393f31...`, `e863dc16...`). Counted: M28a's binaries 4 runs of 13 (2 of 6 with the GPU stages' commit, 2 of 7 without), main's
+  0 of 10 (four of them on 3 to 6 cores), M28a's with the port off (`RAC3_VU1L=0`) 0 of 6. The program's output is the interpreter's
+  (its check) and the game's state is main's, so the picture's choice is the renderer's: a timing race between its threads that the
+  sink's new speed exposes (at 3900 and 4400 alike, 500 frames apart: something made once for the level, its assets read ahead or
+  the mobys' textures taken from GS memory are the leads; M23 saw one such race in about six tour runs). Original is not affected:
+  levels 4 and 14 at the defaults 3 more runs each, every shot the golden's. Open.
+- **The gate**: `tools/native/gate.sh` on wip/m28a 0c1d185 (binary ac72cdcd): **PASS** in 1263 s. The fingerprint
+  38603b01f036 (the generated code's), 0 objects compiled, the oracle's 15 checks, the 14 tours' traces, RAM hashes and shots as the
+  goldens (1176 s), defaults against widened 7 traces the same, the guard's census and trap.
+
+`RAC3_VU_SELFCHECK=1` (the old check of every program) is not usable now: on level 4 it reports nearly every start of the generated
+sets as differing (19,230 of 20,000), most likely because its interpreter runs VU1's micro memory (the replica's) while the start may
+be the scene walker's on its private VU1 on another thread (M6). `RAC3_VU1L_CHECK` gives the interpreter the program's own code.
+
+### Results
+
+M27's method (`scratch/m28a/tm.sh`, as `scratch/m27/tm.sh`: headless, Vulkan, 1920 x 1080, Render Resolution x1.00, pinned to
+the 890M, frames 3601..4200 after the warp at 3100, no pause presses), main's binary against M28a's, interleaved, two rounds (the
+machine shared: load 6 to 11). Frames a second (round 1 / round 2), and M28a's threads in round 2 (ms a frame):
+
+| | main | M28a | M28a: game thread | main thread CPU | GPU busy | DMA sink |
+|---|---|---|---|---|---|---|
+| Level 2, Original 4:3 | 28 / 27 | **62 / 64** | 8.8 | 12.2 | 10.2 | 9.8 |
+| Level 2, Original widened | 26 / 25 | **49 / 52** | 14.6 | 15.7 | 12.8 | 11.8 |
+| Level 2, Enhanced 4:3 | 25 / 25 | **47 / 46** | 10.1 | 18.2 | 17.9 | 14.5 |
+| Level 2, Enhanced widened | 22 / 22 | **43 / 39** | 20.6 | 20.2 | 20.6 | 13.5 |
+| Level 4, Original 4:3 | 31 / 30 | **63 / 58** | 6.0 | 11.6 | 9.1 | 9.2 |
+| Level 4, Original widened | 27 / 27 | **57 / 52** | 13.1 | 13.2 | 11.1 | 11.2 |
+| Level 4, Enhanced 4:3 | 27 / 27 | **44 / 45** | 8.9 | 18.2 | 17.8 | 10.9 |
+| Level 4, Enhanced widened | 24 / 25 | **40 / 40** | 16.5 | 18.7 | 19.3 | 13.2 |
+| Level 14, Original 4:3 | 26 / 27 | **70 / 72** | 5.2 | 11.7 | 6.9 | 9.9 |
+| Level 14, Original widened | 26 / 25 | **61 / 64** | 10.8 | 11.4 | 9.1 | 9.2 |
+| Level 14, Enhanced 4:3 | 25 / 26 | **53 / 63** | 6.0 | 13.1 | 12.3 | 10.3 |
+| Level 14, Enhanced widened | 24 / 24 | **48 / 52** | 13.8 | 15.2 | 14.7 | 12.2 |
+| Level 17, Original 4:3 | 24 / 25 | **62 / 70** | 5.4 | 12.2 | 8.9 | 10.3 |
+| Level 17, Original widened | 23 / 24 | **50 / 60** | 10.5 | 13.4 | 10.9 | 11.3 |
+| Level 17, Enhanced 4:3 | 22 / 24 | **44 / 52** | 7.7 | 17.2 | 16.7 | 12.0 |
+| Level 17, Enhanced widened | 21 / 22 | **38 / 44** | 16.3 | 20.8 | 19.8 | 14.7 |
+
+From 21-31 frames a second to 38-72: about twice as fast in every setting, and Original 4:3 at 58 to 72. The DMA sink went from
+32-48 ms a frame to 9-15 ms. What holds them now is **the main thread's drawing** (the profiler: "CPU-bound on the main thread",
+11 to 21 ms of CPU a frame, about 15 ms of work at Original 4:3), then the GPU with Enhanced (12 to 21 ms) and the game thread widened
+(11 to 21 ms). (The main thread's time includes the GPU stages' timestamps of M28a's binary: a few microseconds.)
+The other eight levels with the program (5, 9, 12, 18, 19, 20, 22, 29) were not timed: the census gives what the program cost them
+on the interpreter (above), and their check and their tours ran with the port.
+
+### The GPU's time by pass
+
+The profiler had one GPU stage for the whole drawing. Six GPU-timed stages now split it (a zone around each in
+`mrp_world_renderer.cpp`, a timestamp at each boundary, nothing drawn differently): `GPU: shadow maps (casters)` (the frame's
+lighting at its first place), `GPU: world (tfrag, tie, shrub)`, `GPU: mobys`, `GPU: effects (sky, particles, set 8)`, `GPU: lighting
+post (AO, blur, rays)`, `GPU: ambient particles`; what stays in `Draw: GS replica` is the replica's own primitives (the 2D, the HUD,
+what no MRP drawer draws).
+
+`GPU busy` split by stage, ms a frame (M28a's binary, the same windows; level 1: frames 3001..3600 of the reference run):
+
+| | GPU busy | shadow maps | world | mobys | effects | lighting post | particles | the replica's own |
+|---|---|---|---|---|---|---|---|---|
+| Level 1, Original 4:3 | 9.6 | - | 6.6 | 0.9 | 0.6 | - | - | 1.5 |
+| Level 1, Original widened | 12.8 | - | 9.0 | 1.0 | 0.8 | - | - | 2.0 |
+| Level 1, Enhanced 4:3 | 20.6 | 7.9 | 7.3 | 0.8 | 0.6 | 2.2 | 0.2 | 1.6 |
+| Level 1, Enhanced widened | 22.7 | 7.8 | 8.5 | 0.8 | 0.6 | 2.8 | 0.3 | 1.9 |
+| Level 2, Enhanced 4:3 | 17.8 | 6.8 | 4.6 | 0.8 | 0.4 | 2.5 | 0.2 | 2.3 |
+| Level 17, Enhanced widened | 22.7 | 9.2 | 6.3 | 0.7 | 0.5 | 2.9 | 0.3 | 2.7 |
+
+Enhanced's GPU is the shadow maps' casters (a third: the cascades and the point lights' cubes drawing the world and the mobys again)
+and the world's places (a third); the post pass about 2 to 3 ms. Original's is the world (two thirds). Level 2 and 17's rows are
+round 1's.
+
 ## What is left toward 60 frames a second
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
@@ -272,7 +406,12 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   removes.
 - **The copies on every level** (the level map's addresses for each level's unit): not needed for levels 2, 3, 31 (under 10 ms).
 - **VU0 ops without flags** (`vu0_nf`, one regeneration): for the code not copied; at most a few %.
-- **The GPU** (above): 20.7 ms busy at 1920 x 1080 Enhanced on the 890M with Vulkan: its stages to profile (rac1's "GPU" rounds).
+- **The GPU** (above): 20.6 ms busy at 1920 x 1080 Enhanced on the 890M with Vulkan, now split by stage (M28a): the shadow maps'
+  casters and the world are three quarters of it.
+- **The main thread's drawing** (M28a): on the levels the VU1 port freed it is the limit (CPU 11 to 23 ms a frame: the world
+  renderer's preparing and drawing, the GS replica's own primitives).
+- **The EFU on the VU interpreter and in the ports** (M28a): the P register's ops do nothing today; the PS2's results would change
+  the core's set at 0x116078's picture (to decide and prove against PCSX2).
 
 ## Switches
 
@@ -287,5 +426,9 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_SKIN_MEMO=1` | (off by default) the parts' skinning memo (`=2`: every hit checked) |
 | `RAC3_PERF_VU0L=0` | (M25) level 1's VU0 routines as generated (`=2`: the unit's function and the copy compared at each call; `RAC3_PERF_VU0L_EVERY=n` one in n) |
 | `RAC3_PERF_SKIN_RECMEMO=0` | (M25) every record skinned by the reference (`=2`: every hit skinned again and compared) |
+| `RAC3_VU1L=0` | (M28a) the build-time VU1 ports left out: their programs on the VU interpreter, as before |
+| `RAC3_VU1L_CHECK=n` | (M28a, testing) one start in n of those ports also run on the interpreter, compared (a summary at exit) |
+| `RAC3_VU1L_SKIP=1` | (M28a, testing) those programs run nothing (what they draw, by its absence) |
+| `RAC3_VU1_DUMP_FALLBACK=<dir>` | (M28a, testing, with `RAC3_VU_FALLBACK=1`) the micro memory of each (start, micro image) the interpreter runs |
 | `RAC3_GL_ZFX_SCISSOR=1` | (testing) OpenGL's Z buffer views copied under the scissor test, as before M24 (rendering.md "M24") |
 | `RAC3_SAMPLE_STACKS=<thread>` | (testing) the sampler's call stacks of that thread |
