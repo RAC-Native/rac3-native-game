@@ -247,6 +247,7 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
 
 // orig: (none) the frame's scene, built on the scene's worker: taken with the frame (gs_display_take, the game's thread),
 // waited for by the drawing (the GL's thread) when it meets the frame's first WorldMark
+struct WorldPlan;  // (M28c: mrp_world_renderer.cpp's)
 struct WorldFrame {
     std::shared_ptr<Capture> cap;
     SceneFrame scene;
@@ -256,6 +257,8 @@ struct WorldFrame {
     std::atomic<bool> fx_done{true};
     bool fx_started = false;  // (the game's thread: its build started)
     std::atomic<bool> merged{false};
+    // (M28c, RAC3_PERF_PLAN_THREAD) its batches and draw commands made by the scene's workers (mrp_world_renderer.h)
+    std::shared_ptr<WorldPlan> plan;
     void wait() const;
     // orig: (none) both scenes built and the effects' merged into `scene` (the drawing's thread, or the check's: one at a time)
     void ready();

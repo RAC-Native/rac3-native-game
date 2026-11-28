@@ -39,6 +39,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <array>
+#include <atomic>
+#include <mutex>
 #include <map>
 #include <set>
 #include <unordered_map>
@@ -1083,158 +1086,6 @@ std::vector<uint32_t>& desc_dbg() {
     static std::vector<uint32_t> d;
     return d;
 }
-bool prepare(WorldFrame& wf) {
-    if (g_prepared == wf.scene.serial && wf.scene.serial != 0) return wf.scene.ok;
-    const auto t0 = std::chrono::steady_clock::now();
-    {
-        const prof::Zone wait_zone(prof::kSceneWait);  // (M28b: the wait for the scene's workers, apart from the drawing's own work)
-        wf.ready();
-    }
-    g_prepared = wf.scene.serial;
-    SceneFrame& S = wf.scene;
-    if (!S.ok || !init_gl()) return false;
-    const int level = wf.cap->level;
-    const WorldAssets* A = world_assets_for(level);
-    if (A == nullptr) return false;
-    if (!g_level.loaded || g_level.id != level) {
-        free_level(g_level);
-        g_level.id = level;
-        load_textures(g_level);
-        g_level.loaded = true;
-    }
-    ++g_st.frames;
-    // the tfrag draws: their slots (vertices, triangles), the plan's runs
-    g_tf = TfragGpuFrame{};
-    g_tf_ntri.clear();
-    const TfragFrame& T = S.tfrag;
-    const TfragLevel& tl = world_assets_tfrag(A);
-    for (const TfragDraw& d : T.draws) {
-        const TfragEntryGpu& e = tl.entries[d.entry];
-        const TfragPlan* pl = e.plan(d.lod, d.code, d.b);
-        TfragGpuDraw gd{};
-        gd.image = e.gpu_image[d.lod];
-        gd.nq = static_cast<uint32_t>(e.image[d.lod].size() / 16);
-        gd.plan = pl != nullptr ? pl->gpu_first : 0;
-        gd.colour = d.colour;
-        gd.col_addr = e.colour_addr[d.lod];
-        gd.col_count = e.colour_count[d.lod];
-        gd.view = d.view;
-        gd.consts = d.consts;
-        gd.vbase = g_tf.nverts;
-        gd.ibase = g_tf.nidx;
-        gd.rbase = static_cast<uint32_t>(g_tf.runs.size() / 4);
-        const uint32_t nv = pl != nullptr ? static_cast<uint32_t>(pl->verts.size()) : 0, nt = pl != nullptr ? pl->ntris : 0;
-        g_tf.nverts += nv;
-        g_tf.nidx += 3 * nt;
-        if (pl != nullptr) g_tf.runs.resize(g_tf.runs.size() + 4 * pl->runs.size(), 0);
-        g_tf.draws.push_back(gd);
-        g_tf_ntri.push_back(nt);
-    }
-    for (const auto& v : T.views) g_tf.vu_views.insert(g_tf.vu_views.end(), v.begin(), v.end());
-    for (const auto& c : T.consts) g_tf.consts.insert(g_tf.consts.end(), c.begin(), c.end());
-    g_tf.colours = T.colours;
-    if (!T.draws.empty() && tfrag_gpu_ready()) {
-        tfrag_gpu_level(tl);
-        tfrag_gpu_dispatch(g_tf, sizeof(TfragGpuVertex));
-        static const bool verify = std::getenv("RAC3_MRPW_TFRAG_VERIFY") != nullptr;
-        if (verify) tfrag_verify(S);
-    }
-    // per run its draw command (arrays: stream / shrub / tie; elements: tfrag) and words, the run's index its baseInstance
-    {
-        std::vector<uint32_t>& desc = desc_dbg();
-        static std::vector<uint32_t> cmda, cmde;
-        const size_t n = S.runs.size();
-        cmda.assign(4 * n, 0);
-        cmde.assign(5 * n, 0);
-        desc.assign(8 * n, 0);
-        for (size_t i = 0; i < n; ++i) {
-            const SceneRun& r = S.runs[i];
-            uint32_t* a = &cmda[4 * i];
-            uint32_t* e = &cmde[5 * i];
-            uint32_t* d = &desc[8 * i];
-            a[1] = e[1] = 1;
-            a[3] = e[4] = static_cast<uint32_t>(i);
-            switch (r.kind) {
-            case RunKind::Stream: a[0] = r.b; a[2] = r.a; break;
-            case RunKind::Tfrag: e[0] = 3 * r.c; e[2] = g_tf.draws[r.a].ibase + 3 * r.b; break;
-            case RunKind::Moby: {
-                const GpuDraw& g = S.gdraws[r.a];
-                const GpuTpl& t = *g.tpl;
-                const GpuTpl::Run& tr = t.runs[r.b];
-                a[0] = tr.n;
-                a[2] = tr.first;
-                d[0] = t.kv;
-                d[2] = t.uv;
-                d[3] = g.rec;
-                d[4] = tr.first;
-                break;
-            }
-            case RunKind::Shrub:
-            case RunKind::Tie: {
-                const GpuDraw& g = S.gdraws[r.a];
-                const GpuTpl& t = *g.tpl;
-                const GpuTpl::Run& tr = t.runs[r.b];
-                const bool tie = r.kind == RunKind::Tie;
-                if (!tie && S.recs[g.rec + 41] != 0) break;  // (an instance whose F has ADC: none of its vertices drawn)
-                a[0] = tr.n;
-                a[2] = tr.first;
-                d[0] = t.kv;
-                d[1] = tie ? t.lw : t.pos;
-                d[2] = t.uv;
-                d[3] = g.rec;
-                d[4] = tr.first;
-                d[5] = g.dyn ? 1 : 0;
-                d[6] = tie ? kTieRecHead + g.tie->ncol : 0;
-                break;
-            }
-            }
-        }
-        if (vk::is_active()) {  // (M23: kept for the frame's ring, vk_frame_words)
-            g_vkw.cmda = cmda;
-            g_vkw.cmde = cmde;
-            g_vkw.desc = desc;
-        } else {
-        upload(g_desc_buf, g_desc_cap, desc.data(), desc.size() * 4);
-        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmda_buf);
-        if (cmda.size() * 4 > g_cmda_cap) g_cmda_cap = std::max(cmda.size() * 4, g_cmda_cap * 3 / 2);
-        glBufferData(GL_DRAW_INDIRECT_BUFFER, static_cast<GLsizeiptr>(std::max<size_t>(g_cmda_cap, 16)), nullptr, GL_STREAM_DRAW);
-        if (!cmda.empty()) glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, static_cast<GLsizeiptr>(cmda.size() * 4), cmda.data());
-        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmde_buf);
-        if (cmde.size() * 4 > g_cmde_cap) g_cmde_cap = std::max(cmde.size() * 4, g_cmde_cap * 3 / 2);
-        glBufferData(GL_DRAW_INDIRECT_BUFFER, static_cast<GLsizeiptr>(std::max<size_t>(g_cmde_cap, 16)), nullptr, GL_STREAM_DRAW);
-        if (!cmde.empty()) glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, static_cast<GLsizeiptr>(cmde.size() * 4), cmde.data());
-        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
-        }
-    }
-    static_assert(sizeof(StreamVertex) == 32);
-    if (vk::is_active()) {  // (M23)
-        vk_frame_words(S);
-    } else {
-    upload(g_rec_buf, g_rec_cap, S.recs.data(), S.recs.size() * 4);
-    upload(g_sv_buf, g_sv_cap, S.sverts.data(), S.sverts.size() * sizeof(StreamVertex));
-    }
-    if (inhash_on()) {
-        static uint64_t n = 0;
-        uint64_t hr = 0xcbf29ce484222325ull, hs = hr, hw = hr, ht = hr, hd = hr;
-        hr = inh_mix(hr, S.recs.data(), S.recs.size() * 4);
-        hs = inh_mix(hs, S.sverts.data(), S.sverts.size() * sizeof(StreamVertex));
-        for (const SceneWrite& w : S.writes) hw = inh_mix(inh_mix(inh_mix(hw, &w.reg, 1), &w.v, 8), &w.tex, 4), hw = inh_mix(hw, &w.table, 1);
-        for (const SceneRun& r : S.runs) ht = inh_mix(inh_mix(inh_mix(inh_mix(inh_mix(ht, &r.kind, 1), &r.wend, 4), &r.a, 4), &r.b, 4), &r.c, 4);
-        for (const TfragGpuDraw& d : g_tf.draws) hd = inh_mix(hd, &d, sizeof d);
-        hd = inh_mix(hd, g_tf.vu_views.data(), g_tf.vu_views.size() * 4);
-        hd = inh_mix(hd, g_tf.consts.data(), g_tf.consts.size() * 4);
-        hd = inh_mix(hd, g_tf.colours.data(), g_tf.colours.size() * 4);
-        uint64_t hc = inh_mix(0xcbf29ce484222325ull, desc_dbg().data(), desc_dbg().size() * 4);
-        std::fprintf(stderr, "[inhash] %llu prep recs %016llx sv %016llx wr %016llx runs %016llx tf %016llx desc %016llx tw %u %016llx | prev batches %016llx tex %016llx n %llu\n",
-                     static_cast<unsigned long long>(++n), static_cast<unsigned long long>(hr), static_cast<unsigned long long>(hs), static_cast<unsigned long long>(hw),
-                     static_cast<unsigned long long>(ht), static_cast<unsigned long long>(hd), static_cast<unsigned long long>(hc), tpl_words().size(), static_cast<unsigned long long>(tpl_words().debug_hash(0xffffffffu)),
-                     static_cast<unsigned long long>(g_inh_batches), static_cast<unsigned long long>(g_inh_tex), static_cast<unsigned long long>(g_inh_nb));
-        g_inh_batches = g_inh_tex = 0xcbf29ce484222325ull;
-        g_inh_nb = 0;
-    }
-    g_st.ms_prep += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    return true;
-}
 
 // The GS state a run is drawn with (the replica's DrawState of its kick: gs_emu.cpp vertex_kick / host_group) and its level texture
 struct RunKey {
@@ -1426,6 +1277,504 @@ bool writes_same(const SceneFrame& S, uint32_t a, uint32_t b, uint32_t n) {
     }
     return true;
 }
+
+// ---- (M28c) the frame's batches and draw commands made on the scene's workers (rac1's build_triangles there, RAC1_MRPW_BUILD_THREAD) --
+// A place's batches are a function of the scene and of the GS's registers as its range starts (the replica's, WorldMark::regs): the
+// workers plan each place from the registers the same place had the frame before (its pass, its order among them), and the drawing
+// takes the plan only where the place's own registers are those (a 1 KB compare), else it makes the batches as before. The draw
+// commands (per run: its arrays / elements command and its words) and the tfrag GPU frame are the scene's and the asset's alone.
+// The run's alpha state (alpha_state: the level's textures, the drawing's) stays the drawing's; the vertex colours' part
+// (run_vert_opaque: the scene's) is planned. 1 on (default), 0 off (the batches and commands made on the main thread, as before),
+// 2 a check: the plans made and the batches and commands made as before too, compared (the report: 0 differ), the old ones drawn.
+// orig: (none)
+int plan_mode() {
+    static const int m = std::getenv("RAC3_PERF_PLAN_THREAD") != nullptr ? std::atoi(std::getenv("RAC3_PERF_PLAN_THREAD")) : 1;
+    return m;
+}
+// the places' registers last drawn with (the drawing's, the plans' guess for the next frame), by (pass, order among the scene's
+// passes of that pass)
+std::mutex g_pred_mu;
+std::map<std::pair<int, int>, std::array<uint64_t, 0x80>> g_pred;
+// the registers state_of reads (both contexts'): a place's batches depend on these of its registers alone (the instances' memo
+// compares them all, but takes the same states either way: only its hit count may differ)
+constexpr uint8_t kStateRegs[] = {0x00, 0x1a, 0x1b, 0x06, 0x07, 0x08, 0x09, 0x14, 0x15, 0x34, 0x35, 0x42, 0x43, 0x47, 0x48,
+                                  0x40, 0x41, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f, 0x3b, 0x46, 0x49, 0x3d, 0x45, 0x18, 0x19};
+bool state_regs_same(const uint64_t* a, const uint64_t* b) {
+    for (const uint8_t r : kStateRegs)
+        if (a[r] != b[r]) return false;
+    return true;
+}
+int pass_order(const SceneFrame& S, size_t idx) {
+    int ord = 0;
+    for (size_t i = 0; i < idx; ++i) ord += S.passes[i].pass == S.passes[idx].pass ? 1 : 0;
+    return ord;
+}
+}  // namespace
+
+struct WorldPlan {
+    struct Batch {
+        RunKey key;
+        uint32_t first = 0, n = 0;  // its runs in `runs`
+    };
+    struct Pass {
+        bool ok = false;
+        uint64_t regs[0x80] = {};  // the registers it was planned from
+        std::vector<Batch> batches;
+        std::vector<uint32_t> runs;  // the batches' runs (the scene's indices), in order
+        std::vector<uint8_t> vopq;   // per run: its vertex colours' alpha all >= 0x80 (run_vert_opaque; where alpha_state reads it)
+        uint64_t triangles = 0, memo_gdraws = 0, memo_hits = 0, memo_checked = 0, memo_bad = 0;
+    };
+    std::vector<Pass> passes;  // by the scene's pass index (the world's and the mobys'; the effects' not planned)
+    // the draw commands of the runs [0, cmd_runs) (the effects' runs, merged at the drawing, after them: made there)
+    bool cmds = false;
+    size_t cmd_runs = 0;
+    TfragGpuFrame tf;
+    std::vector<uint32_t> tf_ntri, cmda, cmde, desc;
+};
+
+namespace {
+// orig: (none) a place's batches from the registers `regs0`: mrp_world_draw_mark's loop without the drawing (the same states, the
+// same instances' memo, the same batches)
+void plan_pass(const SceneFrame& S, const ScenePass& sp, const uint64_t* regs0, WorldPlan::Pass& P) {
+    std::memcpy(P.regs, regs0, sizeof P.regs);
+    uint64_t regs[0x80];
+    std::memcpy(regs, regs0, sizeof regs);
+    int32_t tex[2] = {-1, -1};
+    uint8_t table[2] = {0, 0};
+    uint32_t w = sp.wfirst;
+    RunKey cur;
+    bool have = false;
+    uint32_t bfirst = 0;
+    const int opq = perf_opaque(), memo = pkt_memo_mode();
+    static thread_local DrawMemo M;
+    M.valid = false;
+    bool blk = false, blk_hit = false;
+    uint32_t blk_a = 0, blk_n = 0;
+    int32_t blk_last = -1;
+    RunKey made;
+    // run_vert_opaque, its tie instance's answer kept for this place only (its own keeps it by the scene's address, which a later
+    // frame's scene may have)
+    uint32_t lc_a = ~0u;
+    bool lc_v = false;
+    auto vopq_of = [&](const SceneRun& r) {
+        if (r.kind != RunKind::Tie) return run_vert_opaque(S, r);
+        if (r.a == lc_a) return lc_v;
+        const GpuDraw& g = S.gdraws[r.a];
+        const uint32_t ncol = g.tie != nullptr ? g.tie->ncol : 0;
+        bool v = ncol != 0;
+        for (uint32_t c = 0; c < ncol && v; ++c) v = (S.recs[g.rec + kTieRecHead + c] >> 24) >= 0x80u;
+        lc_a = r.a, lc_v = v;
+        return v;
+    };
+    auto flush = [&] {
+        const uint32_t n = static_cast<uint32_t>(P.runs.size()) - bfirst;
+        if (n != 0) P.batches.push_back({cur, bfirst, n});
+        bfirst = static_cast<uint32_t>(P.runs.size());
+    };
+    for (uint32_t ri = sp.run_first; ri < sp.run_first + sp.run_count; ++ri) {
+        const SceneRun& r = S.runs[ri];
+        if (memo != 0 && (r.kind == RunKind::Tie || r.kind == RunKind::Shrub) && r.b == 0) {
+            const GpuDraw& gd = S.gdraws[r.a];
+            const uint32_t n = static_cast<uint32_t>(gd.tpl->runs.size()), end = sp.run_first + sp.run_count;
+            blk = n != 0 && ri + n <= end && S.runs[ri + n - 1].a == r.a && S.runs[ri + n - 1].kind == r.kind && S.runs[ri + n - 1].b == n - 1;
+            blk_hit = false;
+            if (blk) {
+                ++P.memo_gdraws;
+                const uint32_t w1 = std::min<uint32_t>(S.runs[ri + n - 1].wend, static_cast<uint32_t>(S.writes.size()));
+                const uint32_t w0 = std::min(w, w1);
+                blk_hit = M.valid && M.tpl == gd.tpl && M.kind == r.kind && M.n == n && M.w1 - M.w0 == w1 - w0 && tex[0] == M.tex[0] && tex[1] == M.tex[1] &&
+                          table[0] == M.table[0] && table[1] == M.table[1] && std::memcmp(regs, M.regs, sizeof regs) == 0 && writes_same(S, M.w0, w0, w1 - w0);
+                if (blk_hit) {
+                    ++P.memo_hits;
+                } else {
+                    M.valid = false;
+                    M.tpl = gd.tpl, M.kind = r.kind, M.n = n, M.w0 = w0, M.w1 = w1;
+                    std::memcpy(M.regs, regs, sizeof regs);
+                    M.tex[0] = tex[0], M.tex[1] = tex[1], M.table[0] = table[0], M.table[1] = table[1];
+                    M.keys.resize(n);
+                    M.eqprev.resize(n);
+                }
+                blk_a = r.a, blk_n = n, blk_last = -1;
+            }
+        }
+        for (; w < r.wend && w < S.writes.size(); ++w) {
+            const SceneWrite& sw = S.writes[w];
+            regs[sw.reg & 0x7f] = sw.v;
+            if (sw.reg == 0x06 || sw.reg == 0x07) {
+                tex[sw.reg - 0x06] = sw.tex;
+                table[sw.reg - 0x06] = sw.table;
+            }
+        }
+        const bool in_blk = blk && r.a == blk_a && (r.kind == RunKind::Tie || r.kind == RunKind::Shrub);
+        const RunKey* kp = nullptr;
+        if (in_blk) {
+            if (!blk_hit) {
+                RunKey& k = M.keys[r.b];
+                k.st = state_of(regs);
+                const int ctx = static_cast<int>(fld(k.st.prim, 9, 1));
+                k.tex = tex[ctx];
+                k.table = table[ctx];
+                M.eqprev[r.b] = r.b > 0 && k == M.keys[r.b - 1] ? 1 : 0;
+                if (r.b + 1 == blk_n) M.valid = true;
+            }
+            kp = &M.keys[r.b];
+            if (r.b + 1 == blk_n) blk = false;
+        }
+        if ((r.kind == RunKind::Stream && r.b == 0) || (r.kind == RunKind::Tfrag && r.c == 0)) continue;
+        if (r.kind == RunKind::Shrub && S.recs[S.gdraws[r.a].rec + 41] != 0) continue;
+        if (r.kind == RunKind::Tfrag) P.triangles += r.c;
+        else if (r.kind == RunKind::Stream) P.triangles += r.b / 3;
+        else P.triangles += S.gdraws[r.a].tpl->runs[r.b].n / 3;
+        if (kp == nullptr || (blk_hit && in_blk && memo == 2)) {
+            made.st = state_of(regs);
+            const int ctx = static_cast<int>(fld(made.st.prim, 9, 1));
+            made.tex = tex[ctx];
+            made.table = table[ctx];
+            if (kp != nullptr) {
+                ++P.memo_checked;
+                if (!(made == *kp)) ++P.memo_bad;
+            }
+            kp = &made;
+        }
+        const bool same = in_blk && blk_last >= 0 && static_cast<uint32_t>(blk_last) + 1 == r.b ? M.eqprev[r.b] != 0 : have && *kp == cur;
+        if (in_blk) blk_last = static_cast<int32_t>(r.b);
+        if (!same) {
+            flush();
+            cur = *kp;
+            have = true;
+        }
+        P.runs.push_back(ri);
+        P.vopq.push_back(opq != 0 && alpha_state_needs_vert(cur) && vopq_of(r) ? 1 : 0);
+    }
+    flush();
+    P.ok = true;
+}
+
+// orig: (none) the tfrag GPU frame of the scene's tfrag draws (their slots, the plans' runs: prepare's, before M28c there)
+void make_tfrag_frame(const SceneFrame& S, const TfragLevel& tl, TfragGpuFrame& tf, std::vector<uint32_t>& ntri) {
+    tf = TfragGpuFrame{};
+    ntri.clear();
+    const TfragFrame& T = S.tfrag;
+    for (const TfragDraw& d : T.draws) {
+        const TfragEntryGpu& e = tl.entries[d.entry];
+        const TfragPlan* pl = e.plan(d.lod, d.code, d.b);
+        TfragGpuDraw gd{};
+        gd.image = e.gpu_image[d.lod];
+        gd.nq = static_cast<uint32_t>(e.image[d.lod].size() / 16);
+        gd.plan = pl != nullptr ? pl->gpu_first : 0;
+        gd.colour = d.colour;
+        gd.col_addr = e.colour_addr[d.lod];
+        gd.col_count = e.colour_count[d.lod];
+        gd.view = d.view;
+        gd.consts = d.consts;
+        gd.vbase = tf.nverts;
+        gd.ibase = tf.nidx;
+        gd.rbase = static_cast<uint32_t>(tf.runs.size() / 4);
+        const uint32_t nv = pl != nullptr ? static_cast<uint32_t>(pl->verts.size()) : 0, nt = pl != nullptr ? pl->ntris : 0;
+        tf.nverts += nv;
+        tf.nidx += 3 * nt;
+        if (pl != nullptr) tf.runs.resize(tf.runs.size() + 4 * pl->runs.size(), 0);
+        tf.draws.push_back(gd);
+        ntri.push_back(nt);
+    }
+    for (const auto& v : T.views) tf.vu_views.insert(tf.vu_views.end(), v.begin(), v.end());
+    for (const auto& c : T.consts) tf.consts.insert(tf.consts.end(), c.begin(), c.end());
+    tf.colours = T.colours;
+}
+// orig: (none) the draw commands and words of the runs [from, to) (arrays: stream / shrub / tie / moby; elements: tfrag; the run's
+// index its baseInstance), the vectors at their sizes for `to` runs (prepare's, before M28c there)
+void make_commands(const SceneFrame& S, const TfragGpuFrame& tf, size_t from, size_t to, std::vector<uint32_t>& cmda, std::vector<uint32_t>& cmde,
+                   std::vector<uint32_t>& desc) {
+    cmda.resize(4 * to, 0);
+    cmde.resize(5 * to, 0);
+    desc.resize(8 * to, 0);
+    std::fill(cmda.begin() + static_cast<std::ptrdiff_t>(4 * from), cmda.end(), 0u);
+    std::fill(cmde.begin() + static_cast<std::ptrdiff_t>(5 * from), cmde.end(), 0u);
+    std::fill(desc.begin() + static_cast<std::ptrdiff_t>(8 * from), desc.end(), 0u);
+    for (size_t i = from; i < to; ++i) {
+        const SceneRun& r = S.runs[i];
+        uint32_t* a = &cmda[4 * i];
+        uint32_t* e = &cmde[5 * i];
+        uint32_t* d = &desc[8 * i];
+        a[1] = e[1] = 1;
+        a[3] = e[4] = static_cast<uint32_t>(i);
+        switch (r.kind) {
+        case RunKind::Stream: a[0] = r.b; a[2] = r.a; break;
+        case RunKind::Tfrag: e[0] = 3 * r.c; e[2] = tf.draws[r.a].ibase + 3 * r.b; break;
+        case RunKind::Moby: {
+            const GpuDraw& g = S.gdraws[r.a];
+            const GpuTpl& t = *g.tpl;
+            const GpuTpl::Run& tr = t.runs[r.b];
+            a[0] = tr.n;
+            a[2] = tr.first;
+            d[0] = t.kv;
+            d[2] = t.uv;
+            d[3] = g.rec;
+            d[4] = tr.first;
+            break;
+        }
+        case RunKind::Shrub:
+        case RunKind::Tie: {
+            const GpuDraw& g = S.gdraws[r.a];
+            const GpuTpl& t = *g.tpl;
+            const GpuTpl::Run& tr = t.runs[r.b];
+            const bool tie = r.kind == RunKind::Tie;
+            if (!tie && S.recs[g.rec + 41] != 0) break;
+            a[0] = tr.n;
+            a[2] = tr.first;
+            d[0] = t.kv;
+            d[1] = tie ? t.lw : t.pos;
+            d[2] = t.uv;
+            d[3] = g.rec;
+            d[4] = tr.first;
+            d[5] = g.dyn ? 1 : 0;
+            d[6] = tie ? kTieRecHead + g.tie->ncol : 0;
+            break;
+        }
+        }
+    }
+}
+struct PlanStats {
+    std::atomic<uint64_t> planned{0}, used{0}, other_regs{0}, none{0}, cmds_used{0}, chk_places{0}, chk_bad{0}, chk_cmds{0}, chk_cmds_bad{0};
+} g_plan_st;
+}  // namespace
+
+bool mrp_world_plan_on() { return plan_mode() != 0 && std::getenv("RAC3_MRPW_TFRAG_VERIFY") == nullptr; }
+std::shared_ptr<WorldPlan> mrp_world_plan_new() { return std::make_shared<WorldPlan>(); }
+void mrp_world_plan_passes(WorldPlan& P, const SceneFrame& S, size_t lo, size_t hi) {
+    if (P.passes.size() < hi) P.passes.resize(hi);
+    for (size_t i = lo; i < hi; ++i) {
+        const ScenePass& sp = S.passes[i];
+        if (fx_range(sp.pass)) continue;
+        std::array<uint64_t, 0x80> regs;
+        {
+            const std::lock_guard<std::mutex> lk(g_pred_mu);
+            const auto it = g_pred.find({sp.pass, pass_order(S, i)});
+            if (it == g_pred.end()) continue;  // (no place of it drawn yet: the drawing makes it)
+            regs = it->second;
+        }
+        plan_pass(S, sp, regs.data(), P.passes[i]);
+        ++g_plan_st.planned;
+    }
+}
+void mrp_world_plan_append(WorldPlan& P, WorldPlan&& from, size_t at, uint32_t run_shift) {
+    P.passes.resize(at);
+    for (WorldPlan::Pass& x : from.passes) {
+        for (uint32_t& r : x.runs) r += run_shift;
+        P.passes.push_back(std::move(x));
+    }
+}
+void mrp_world_plan_commands(WorldPlan& P, const SceneFrame& S, int level) {
+    const WorldAssets* A = world_assets_for(level);
+    if (A == nullptr) return;
+    make_tfrag_frame(S, world_assets_tfrag(A), P.tf, P.tf_ntri);
+    make_commands(S, P.tf, 0, S.runs.size(), P.cmda, P.cmde, P.desc);
+    P.cmd_runs = S.runs.size();
+    P.cmds = true;
+}
+
+namespace {
+
+// orig: (none) the frame's GPU data (once a scene): the tfrag frame dispatched, the commands and words uploaded (M28c: the workers' when planned)
+bool prepare(WorldFrame& wf) {
+    if (g_prepared == wf.scene.serial && wf.scene.serial != 0) return wf.scene.ok;
+    const auto t0 = std::chrono::steady_clock::now();
+    {
+        const prof::Zone wait_zone(prof::kSceneWait);  // (M28b: the wait for the scene's workers, apart from the drawing's own work)
+        wf.ready();
+    }
+    g_prepared = wf.scene.serial;
+    SceneFrame& S = wf.scene;
+    if (!S.ok || !init_gl()) return false;
+    const int level = wf.cap->level;
+    const WorldAssets* A = world_assets_for(level);
+    if (A == nullptr) return false;
+    if (!g_level.loaded || g_level.id != level) {
+        free_level(g_level);
+        g_level.id = level;
+        load_textures(g_level);
+        g_level.loaded = true;
+    }
+    ++g_st.frames;
+    WorldPlan* const P = plan_mode() != 0 && wf.plan && wf.plan->cmds && wf.plan->cmd_runs <= S.runs.size() ? wf.plan.get() : nullptr;
+    const TfragLevel& tl = world_assets_tfrag(A);
+    if (P != nullptr && plan_mode() == 1) {  // (M28c) the tfrag frame and the commands the scene's workers made; the effects' runs' here
+        ++g_plan_st.cmds_used;
+        g_tf = std::move(P->tf);
+        g_tf_ntri = std::move(P->tf_ntri);
+        const TfragFrame& T = S.tfrag;
+        if (!T.draws.empty() && tfrag_gpu_ready()) {
+            tfrag_gpu_level(tl);
+            tfrag_gpu_dispatch(g_tf, sizeof(TfragGpuVertex));
+        }
+        std::vector<uint32_t>& desc = desc_dbg();
+        desc = std::move(P->desc);
+        static std::vector<uint32_t> cmda, cmde;
+        cmda = std::move(P->cmda);
+        cmde = std::move(P->cmde);
+        make_commands(S, g_tf, P->cmd_runs, S.runs.size(), cmda, cmde, desc);
+        if (vk::is_active()) {
+            g_vkw.cmda = cmda;
+            g_vkw.cmde = cmde;
+            g_vkw.desc = desc;
+        } else {
+            upload(g_desc_buf, g_desc_cap, desc.data(), desc.size() * 4);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmda_buf);
+            if (cmda.size() * 4 > g_cmda_cap) g_cmda_cap = std::max(cmda.size() * 4, g_cmda_cap * 3 / 2);
+            glBufferData(GL_DRAW_INDIRECT_BUFFER, static_cast<GLsizeiptr>(std::max<size_t>(g_cmda_cap, 16)), nullptr, GL_STREAM_DRAW);
+            if (!cmda.empty()) glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, static_cast<GLsizeiptr>(cmda.size() * 4), cmda.data());
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmde_buf);
+            if (cmde.size() * 4 > g_cmde_cap) g_cmde_cap = std::max(cmde.size() * 4, g_cmde_cap * 3 / 2);
+            glBufferData(GL_DRAW_INDIRECT_BUFFER, static_cast<GLsizeiptr>(std::max<size_t>(g_cmde_cap, 16)), nullptr, GL_STREAM_DRAW);
+            if (!cmde.empty()) glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, static_cast<GLsizeiptr>(cmde.size() * 4), cmde.data());
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+        }
+    } else {
+    // the tfrag draws: their slots (vertices, triangles), the plan's runs
+    g_tf = TfragGpuFrame{};
+    g_tf_ntri.clear();
+    const TfragFrame& T = S.tfrag;
+    const TfragLevel& tl = world_assets_tfrag(A);
+    for (const TfragDraw& d : T.draws) {
+        const TfragEntryGpu& e = tl.entries[d.entry];
+        const TfragPlan* pl = e.plan(d.lod, d.code, d.b);
+        TfragGpuDraw gd{};
+        gd.image = e.gpu_image[d.lod];
+        gd.nq = static_cast<uint32_t>(e.image[d.lod].size() / 16);
+        gd.plan = pl != nullptr ? pl->gpu_first : 0;
+        gd.colour = d.colour;
+        gd.col_addr = e.colour_addr[d.lod];
+        gd.col_count = e.colour_count[d.lod];
+        gd.view = d.view;
+        gd.consts = d.consts;
+        gd.vbase = g_tf.nverts;
+        gd.ibase = g_tf.nidx;
+        gd.rbase = static_cast<uint32_t>(g_tf.runs.size() / 4);
+        const uint32_t nv = pl != nullptr ? static_cast<uint32_t>(pl->verts.size()) : 0, nt = pl != nullptr ? pl->ntris : 0;
+        g_tf.nverts += nv;
+        g_tf.nidx += 3 * nt;
+        if (pl != nullptr) g_tf.runs.resize(g_tf.runs.size() + 4 * pl->runs.size(), 0);
+        g_tf.draws.push_back(gd);
+        g_tf_ntri.push_back(nt);
+    }
+    for (const auto& v : T.views) g_tf.vu_views.insert(g_tf.vu_views.end(), v.begin(), v.end());
+    for (const auto& c : T.consts) g_tf.consts.insert(g_tf.consts.end(), c.begin(), c.end());
+    g_tf.colours = T.colours;
+    if (!T.draws.empty() && tfrag_gpu_ready()) {
+        tfrag_gpu_level(tl);
+        tfrag_gpu_dispatch(g_tf, sizeof(TfragGpuVertex));
+        static const bool verify = std::getenv("RAC3_MRPW_TFRAG_VERIFY") != nullptr;
+        if (verify) tfrag_verify(S);
+    }
+    // per run its draw command (arrays: stream / shrub / tie; elements: tfrag) and words, the run's index its baseInstance
+    {
+        std::vector<uint32_t>& desc = desc_dbg();
+        static std::vector<uint32_t> cmda, cmde;
+        const size_t n = S.runs.size();
+        cmda.assign(4 * n, 0);
+        cmde.assign(5 * n, 0);
+        desc.assign(8 * n, 0);
+        for (size_t i = 0; i < n; ++i) {
+            const SceneRun& r = S.runs[i];
+            uint32_t* a = &cmda[4 * i];
+            uint32_t* e = &cmde[5 * i];
+            uint32_t* d = &desc[8 * i];
+            a[1] = e[1] = 1;
+            a[3] = e[4] = static_cast<uint32_t>(i);
+            switch (r.kind) {
+            case RunKind::Stream: a[0] = r.b; a[2] = r.a; break;
+            case RunKind::Tfrag: e[0] = 3 * r.c; e[2] = g_tf.draws[r.a].ibase + 3 * r.b; break;
+            case RunKind::Moby: {
+                const GpuDraw& g = S.gdraws[r.a];
+                const GpuTpl& t = *g.tpl;
+                const GpuTpl::Run& tr = t.runs[r.b];
+                a[0] = tr.n;
+                a[2] = tr.first;
+                d[0] = t.kv;
+                d[2] = t.uv;
+                d[3] = g.rec;
+                d[4] = tr.first;
+                break;
+            }
+            case RunKind::Shrub:
+            case RunKind::Tie: {
+                const GpuDraw& g = S.gdraws[r.a];
+                const GpuTpl& t = *g.tpl;
+                const GpuTpl::Run& tr = t.runs[r.b];
+                const bool tie = r.kind == RunKind::Tie;
+                if (!tie && S.recs[g.rec + 41] != 0) break;  // (an instance whose F has ADC: none of its vertices drawn)
+                a[0] = tr.n;
+                a[2] = tr.first;
+                d[0] = t.kv;
+                d[1] = tie ? t.lw : t.pos;
+                d[2] = t.uv;
+                d[3] = g.rec;
+                d[4] = tr.first;
+                d[5] = g.dyn ? 1 : 0;
+                d[6] = tie ? kTieRecHead + g.tie->ncol : 0;
+                break;
+            }
+            }
+        }
+        if (vk::is_active()) {  // (M23: kept for the frame's ring, vk_frame_words)
+            g_vkw.cmda = cmda;
+            g_vkw.cmde = cmde;
+            g_vkw.desc = desc;
+        } else {
+        upload(g_desc_buf, g_desc_cap, desc.data(), desc.size() * 4);
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmda_buf);
+        if (cmda.size() * 4 > g_cmda_cap) g_cmda_cap = std::max(cmda.size() * 4, g_cmda_cap * 3 / 2);
+        glBufferData(GL_DRAW_INDIRECT_BUFFER, static_cast<GLsizeiptr>(std::max<size_t>(g_cmda_cap, 16)), nullptr, GL_STREAM_DRAW);
+        if (!cmda.empty()) glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, static_cast<GLsizeiptr>(cmda.size() * 4), cmda.data());
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmde_buf);
+        if (cmde.size() * 4 > g_cmde_cap) g_cmde_cap = std::max(cmde.size() * 4, g_cmde_cap * 3 / 2);
+        glBufferData(GL_DRAW_INDIRECT_BUFFER, static_cast<GLsizeiptr>(std::max<size_t>(g_cmde_cap, 16)), nullptr, GL_STREAM_DRAW);
+        if (!cmde.empty()) glBufferSubData(GL_DRAW_INDIRECT_BUFFER, 0, static_cast<GLsizeiptr>(cmde.size() * 4), cmde.data());
+        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+        }
+        if (P != nullptr && plan_mode() == 2) {  // (M28c, the check: the workers' commands and tfrag frame those made here)
+            ++g_plan_st.chk_cmds;
+            const size_t m = P->cmd_runs;
+            bool same = P->cmda.size() == 4 * m && P->cmde.size() == 5 * m && P->desc.size() == 8 * m && m <= n;
+            same = same && std::equal(P->cmda.begin(), P->cmda.end(), cmda.begin()) && std::equal(P->cmde.begin(), P->cmde.end(), cmde.begin()) &&
+                   std::equal(P->desc.begin(), P->desc.end(), desc.begin());
+            same = same && P->tf_ntri == g_tf_ntri && P->tf.draws.size() == g_tf.draws.size() && P->tf.nverts == g_tf.nverts && P->tf.nidx == g_tf.nidx &&
+                   P->tf.vu_views.size() == g_tf.vu_views.size() && std::memcmp(P->tf.vu_views.data(), g_tf.vu_views.data(), 4 * g_tf.vu_views.size()) == 0 && P->tf.consts == g_tf.consts && P->tf.colours == g_tf.colours && P->tf.runs == g_tf.runs;
+            for (size_t k = 0; same && k < g_tf.draws.size(); ++k) same = std::memcmp(&P->tf.draws[k], &g_tf.draws[k], sizeof g_tf.draws[k]) == 0;
+            if (!same) ++g_plan_st.chk_cmds_bad;
+        }
+    }
+    }  // (M28c: the commands made here)
+    static_assert(sizeof(StreamVertex) == 32);
+    if (vk::is_active()) {  // (M23)
+        vk_frame_words(S);
+    } else {
+    upload(g_rec_buf, g_rec_cap, S.recs.data(), S.recs.size() * 4);
+    upload(g_sv_buf, g_sv_cap, S.sverts.data(), S.sverts.size() * sizeof(StreamVertex));
+    }
+    if (inhash_on()) {
+        static uint64_t n = 0;
+        uint64_t hr = 0xcbf29ce484222325ull, hs = hr, hw = hr, ht = hr, hd = hr;
+        hr = inh_mix(hr, S.recs.data(), S.recs.size() * 4);
+        hs = inh_mix(hs, S.sverts.data(), S.sverts.size() * sizeof(StreamVertex));
+        for (const SceneWrite& w : S.writes) hw = inh_mix(inh_mix(inh_mix(hw, &w.reg, 1), &w.v, 8), &w.tex, 4), hw = inh_mix(hw, &w.table, 1);
+        for (const SceneRun& r : S.runs) ht = inh_mix(inh_mix(inh_mix(inh_mix(inh_mix(ht, &r.kind, 1), &r.wend, 4), &r.a, 4), &r.b, 4), &r.c, 4);
+        for (const TfragGpuDraw& d : g_tf.draws) hd = inh_mix(hd, &d, sizeof d);
+        hd = inh_mix(hd, g_tf.vu_views.data(), g_tf.vu_views.size() * 4);
+        hd = inh_mix(hd, g_tf.consts.data(), g_tf.consts.size() * 4);
+        hd = inh_mix(hd, g_tf.colours.data(), g_tf.colours.size() * 4);
+        uint64_t hc = inh_mix(0xcbf29ce484222325ull, desc_dbg().data(), desc_dbg().size() * 4);
+        std::fprintf(stderr, "[inhash] %llu prep recs %016llx sv %016llx wr %016llx runs %016llx tf %016llx desc %016llx tw %u %016llx | prev batches %016llx tex %016llx n %llu\n",
+                     static_cast<unsigned long long>(++n), static_cast<unsigned long long>(hr), static_cast<unsigned long long>(hs), static_cast<unsigned long long>(hw),
+                     static_cast<unsigned long long>(ht), static_cast<unsigned long long>(hd), static_cast<unsigned long long>(hc), tpl_words().size(), static_cast<unsigned long long>(tpl_words().debug_hash(0xffffffffu)),
+                     static_cast<unsigned long long>(g_inh_batches), static_cast<unsigned long long>(g_inh_tex), static_cast<unsigned long long>(g_inh_nb));
+        g_inh_batches = g_inh_tex = 0xcbf29ce484222325ull;
+        g_inh_nb = 0;
+    }
+    g_st.ms_prep += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return true;
+}
+
 
 // orig: (none) a batch: the runs of one GS state, drawn as the replica draws a run of its triangles (gs_draw.cpp issue: the AFAIL
 // split's Z pass for all of them, then the colour)
@@ -1897,6 +2246,45 @@ void draw_casters(const SceneFrame& S, const uint64_t* regs0, const gs::HostStat
         const VkDescriptorSet ls = vk_lit_set(v, vp, cube);
         vkCmdBindDescriptorSets(vk::cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkw.layout, 2, 1, &ls, 0, nullptr);
     }
+    // (M28c, RAC3_PERF_CASTER_MEMO) the batches depend on the scene and the registers alone, not on the cascade or cube drawn into:
+    // made once a frame (each of the two lists: every pass's, the mobys'), drawn into every target from the list - the same
+    // caster_batch calls in the same order. 1 on (default), 0 off (made for every target, as before)
+    static const bool memo_on = std::getenv("RAC3_PERF_CASTER_MEMO") == nullptr || std::atoi(std::getenv("RAC3_PERF_CASTER_MEMO")) != 0;
+    struct CasterList {
+        bool valid = false;
+        uint64_t serial = 0;
+        const SceneFrame* scene = nullptr;
+        uint64_t regs[0x80] = {};
+        struct B {
+            RunKey key;
+            bool solid;
+            uint32_t first, n;
+        };
+        std::vector<B> batches;
+        std::vector<uint32_t> runs;
+        uint64_t skipped = 0;
+    };
+    static CasterList lists[2];
+    CasterList& L = lists[mobys_only ? 1 : 0];
+    if (memo_on && L.valid && L.serial == S.serial && L.scene == &S && std::memcmp(L.regs, regs0, sizeof L.regs) == 0) {
+        static thread_local std::vector<uint32_t> b;
+        for (const CasterList::B& x : L.batches) {
+            b.assign(L.runs.begin() + x.first, L.runs.begin() + x.first + x.n);
+            caster_batch(x.key, x.solid, b, S, hs, v, vp, cube);
+        }
+        g_cst.skipped += L.skipped;
+        return;
+    }
+    if (memo_on) {
+        L.valid = false;
+        L.serial = S.serial;
+        L.scene = &S;
+        std::memcpy(L.regs, regs0, sizeof L.regs);
+        L.batches.clear();
+        L.runs.clear();
+        L.skipped = 0;
+    }
+    const uint64_t skipped0 = g_cst.skipped;
     uint64_t regs[0x80];
     std::memcpy(regs, regs0, sizeof regs);
     int32_t tex[2] = {-1, -1};
@@ -1905,6 +2293,10 @@ void draw_casters(const SceneFrame& S, const uint64_t* regs0, const gs::HostStat
     RunKey cur;
     bool cur_solid = false;
     auto flush = [&] {
+        if (memo_on && !batch.empty()) {
+            L.batches.push_back({cur, cur_solid, static_cast<uint32_t>(L.runs.size()), static_cast<uint32_t>(batch.size())});
+            L.runs.insert(L.runs.end(), batch.begin(), batch.end());
+        }
         caster_batch(cur, cur_solid, batch, S, hs, v, vp, cube);
         batch.clear();
     };
@@ -1949,6 +2341,10 @@ void draw_casters(const SceneFrame& S, const uint64_t* regs0, const gs::HostStat
         }
     }
     flush();
+    if (memo_on) {
+        L.skipped = g_cst.skipped - skipped0;
+        L.valid = true;
+    }
 }
 
 // orig: (none) the projection's depth and screen scales: the frame's first moby record's (mrp_lighting.h lighting_set_depth)
@@ -2075,6 +2471,35 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         ++g_st.marks_missed;
         return;
     }
+    // (M28c) the place's plan (the scene's workers': its registers guessed from the frame before's same place, taken where they are
+    // the place's own), and its registers kept for the next frame's plans
+    const size_t sp_idx = static_cast<size_t>(sp - S.passes.data());
+    const int pmode = plan_mode();
+    const WorldPlan::Pass* pp = nullptr;
+    if (pmode != 0 && !fx_range(sp->pass)) {
+        if (wf.plan && sp_idx < wf.plan->passes.size() && wf.plan->passes[sp_idx].ok) {
+            if (state_regs_same(wf.plan->passes[sp_idx].regs, wm->regs)) pp = &wf.plan->passes[sp_idx];
+            else {
+                ++g_plan_st.other_regs;
+                static int shown = std::getenv("RAC3_PLAN_DEBUG") != nullptr ? 0 : 1000;
+                if (shown < 40) {
+                    ++shown;
+                    std::fprintf(stderr, "[plan dbg] pass %d place %zu: registers differ:", sp->pass, sp_idx);
+                    for (const uint8_t r : kStateRegs)
+                        if (wf.plan->passes[sp_idx].regs[r] != wm->regs[r])
+                            std::fprintf(stderr, " %02x %llx->%llx", r, static_cast<unsigned long long>(wf.plan->passes[sp_idx].regs[r]), static_cast<unsigned long long>(wm->regs[r]));
+                    std::fprintf(stderr, "\n");
+                }
+            }
+        } else {
+            ++g_plan_st.none;
+        }
+        std::array<uint64_t, 0x80> r;
+        std::memcpy(r.data(), wm->regs, sizeof wm->regs);
+        const int ord = pass_order(S, sp_idx);
+        const std::lock_guard<std::mutex> lk(g_pred_mu);
+        g_pred[{sp->pass, ord}] = r;
+    }
     const auto t0 = std::chrono::steady_clock::now();
     // (M28a) the place's GPU time by pass for the profiler (a timestamp at each boundary; nothing drawn differently)
     const prof::Zone gpu_zone(sp->pass < kPassMobyRange ? prof::kGpuWorld : sp->pass == kPassMobyRange ? prof::kGpuMobys : prof::kGpuEffects);
@@ -2108,6 +2533,35 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
     glBindVertexArray(g_tfrag_vao);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tfrag_gpu_ibo());
     }
+    static thread_local std::vector<uint32_t> batch;
+    static thread_local std::vector<uint8_t> early;  // (RAC3_PERF_OPAQUE) per run of the batch: drawn with the early fragment tests
+    // (M28c) the plan's early flags: per run its alpha state from the batch's two (its vertex colours' part planned)
+    auto plan_early = [](const WorldPlan::Pass& P, const WorldPlan::Batch& B, std::vector<uint8_t>& out, bool count) {
+        const int opq = perf_opaque();
+        const bool needs = alpha_state_needs_vert(B.key);
+        const uint8_t a0 = opq != 0 ? alpha_state(B.key, false) : 2, a1 = opq != 0 ? alpha_state(B.key, needs) : 2;
+        out.resize(B.n);
+        for (uint32_t i = 0; i < B.n; ++i) {
+            const uint8_t as = P.vopq[B.first + i] != 0 ? a1 : a0;
+            if (count) ++g_st.opq_runs[as];
+            out[i] = as <= 1 ? 1 : 0;
+        }
+    };
+    if (pp != nullptr && pmode == 1) {  // (M28c) the plan's batches drawn
+        ++g_plan_st.used;
+        for (const WorldPlan::Batch& B : pp->batches) {
+            batch.assign(pp->runs.begin() + B.first, pp->runs.begin() + B.first + B.n);
+            plan_early(*pp, B, early, true);
+            draw_batch(c, B.key, batch, early, S);
+        }
+        g_st.triangles += pp->triangles;
+        g_st.memo_gdraws += pp->memo_gdraws, g_st.memo_hits += pp->memo_hits, g_st.memo_checked += pp->memo_checked, g_st.memo_bad += pp->memo_bad;
+    } else {
+    const bool chk = pp != nullptr && pmode == 2;  // (the check: the batches made here against the plan's)
+    static thread_local std::vector<WorldPlan::Batch> chk_b;
+    static thread_local std::vector<uint32_t> chk_runs;
+    static thread_local std::vector<uint8_t> chk_early;
+    chk_b.clear(), chk_runs.clear(), chk_early.clear();
     // the GS's registers as the range starts (the replica's), the range's writes applied in order up to each run
     uint64_t regs[0x80];
     std::memcpy(regs, wm->regs, sizeof regs);
@@ -2116,8 +2570,6 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
     uint32_t w = sp->wfirst;
     RunKey cur;
     bool have = false;
-    static thread_local std::vector<uint32_t> batch;
-    static thread_local std::vector<uint8_t> early;  // (RAC3_PERF_OPAQUE) per run of the batch: drawn with the early fragment tests
     batch.clear();
     early.clear();
     const int opq = perf_opaque(), memo = pkt_memo_mode();
@@ -2196,6 +2648,8 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         const bool same = in_blk && blk_last >= 0 && static_cast<uint32_t>(blk_last) + 1 == r.b ? M.eqprev[r.b] != 0 : have && *kp == cur;
         if (in_blk) blk_last = static_cast<int32_t>(r.b);
         if (!same) {
+            if (chk && !batch.empty()) chk_b.push_back({cur, static_cast<uint32_t>(chk_runs.size()), static_cast<uint32_t>(batch.size())}),
+                chk_runs.insert(chk_runs.end(), batch.begin(), batch.end()), chk_early.insert(chk_early.end(), early.begin(), early.end());
             draw_batch(c, cur, batch, early, S);
             batch.clear();
             early.clear();
@@ -2207,7 +2661,22 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         ++g_st.opq_runs[as];
         early.push_back(as <= 1 ? 1 : 0);
     }
+    if (chk && !batch.empty()) chk_b.push_back({cur, static_cast<uint32_t>(chk_runs.size()), static_cast<uint32_t>(batch.size())}),
+        chk_runs.insert(chk_runs.end(), batch.begin(), batch.end()), chk_early.insert(chk_early.end(), early.begin(), early.end());
     draw_batch(c, cur, batch, early, S);
+    if (chk) {
+        ++g_plan_st.chk_places;
+        bool same = chk_b.size() == pp->batches.size() && chk_runs == pp->runs;
+        static thread_local std::vector<uint8_t> pe;
+        for (size_t k = 0; same && k < chk_b.size(); ++k) {
+            const WorldPlan::Batch &x = chk_b[k], &y = pp->batches[k];
+            same = x.key == y.key && x.first == y.first && x.n == y.n;
+            plan_early(*pp, y, pe, false);
+            same = same && std::equal(pe.begin(), pe.end(), chk_early.begin() + x.first);
+        }
+        if (!same) ++g_plan_st.chk_bad;
+    }
+    }  // (M28c: the batches made here)
     if (g_lit_now && sp->pass == kPassMobyRange && lighting_post_wanted()) {  // (M12) after the frame's last moby place: the post pass
         bool last = true;
         for (const ScenePass& x : S.passes) last = last && !(x.pass == kPassMobyRange && &x > sp);
@@ -2464,6 +2933,16 @@ void mrp_world_report() {
                          "against the states made, %llu differ\n",
                  pkt_memo_mode(), static_cast<unsigned long long>(g_st.memo_gdraws), static_cast<unsigned long long>(g_st.memo_hits),
                  static_cast<unsigned long long>(g_st.memo_checked), static_cast<unsigned long long>(g_st.memo_bad));
+    {
+        auto u = [](const std::atomic<uint64_t>& v) { return static_cast<unsigned long long>(v.load()); };
+        const PlanStats& q = g_plan_st;
+        std::fprintf(stderr, "[perf] the places planned on the scene's workers (RAC3_PERF_PLAN_THREAD=%d): %llu planned, %llu drawn from their plan, %llu not (their "
+                             "registers not the frame before's: %llu; none planned: %llu); %llu frames' commands taken from the workers\n",
+                     plan_mode(), u(q.planned), u(q.used), u(q.other_regs) + u(q.none), u(q.other_regs), u(q.none), u(q.cmds_used));
+        if (plan_mode() == 2)
+            std::fprintf(stderr, "[perf] the plans' check: %llu places compared, %llu differ; %llu frames' commands compared, %llu differ\n", u(q.chk_places), u(q.chk_bad),
+                         u(q.chk_cmds), u(q.chk_cmds_bad));
+    }
     if (g_set_cache.hits + g_set_cache.misses != 0)
         std::fprintf(stderr, "[perf] the batches' sets (RAC3_PERF_SET_CACHE, Vulkan): %llu bound again, %llu made\n", static_cast<unsigned long long>(g_set_cache.hits),
                      static_cast<unsigned long long>(g_set_cache.misses));

@@ -8,6 +8,7 @@
 #include <mrp/moby_trace.h>
 #include <render/mrp_moby_renderer.h>
 #include <render/mrp_scene.h>
+#include <render/mrp_world_renderer.h>
 #include <mrp/frame_hooks.h>
 #include <mrp/tie_trace.h>
 #include <mrp/world_assets.h>
@@ -24,6 +25,7 @@
 #include <runtime/vu/vu_native.h>
 #include <game/vu/vu_programs.h>
 #include <platform/platform.h>
+#include <profiler/host_profiler.h>
 
 #include <algorithm>
 #include <chrono>
@@ -37,6 +39,7 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 
 namespace rac3::mrpw {
@@ -452,8 +455,16 @@ struct WorldAssets {
     // the shrub packets by their header, GIF tags, positions and UVs (as unpacked, before the set-up start)
     std::unordered_multimap<uint64_t, const ShrubPacket*> shrub_idx;
     // the tie draws (each one as each of its starts has it, mrpt::tie_draw_as) by their key (tie_key below), their class and packet
-    std::deque<TieDraw> tie_views;
-    std::unordered_multimap<uint64_t, const TieDraw*> tie_idx;
+    // (M28c) each with its class and packet and what tie_matches works out of it alone (the index's entries: no lookup per candidate)
+    struct TieView {
+        TieDraw d;
+        const TieClass* cls = nullptr;
+        const TiePacket* pk = nullptr;
+        std::vector<uint8_t> readq;   // per list qword q (0-based): a kicked vertex reads qword q + 1 (tie_matches' loop past the chain)
+        std::vector<uint8_t> skel_ad; // per skel entry: an A+D texture op kicks it (its first two words may differ)
+    };
+    std::deque<TieView> tie_views;
+    std::unordered_multimap<uint64_t, const TieView*> tie_idx;
     std::unordered_map<const TieDraw*, std::pair<const TieClass*, const TiePacket*>> tie_of;
     // the GPU templates, made at their first draw (by the asset record they are of)
     std::unordered_map<const void*, std::unique_ptr<GpuTpl>> tpl;
@@ -523,9 +534,29 @@ const WorldAssets* world_assets_for(int level) {
                 if (!d.kick_ok) continue;
                 for (uint32_t start : {0x000u, 0x002u}) {
                     if ((d.starts & (start == 0 ? 1 : 2)) == 0) continue;
-                    A.tie_views.push_back(mrpt::tie_draw_as(d, start));
-                    const TieDraw* v = &A.tie_views.back();
-                    A.tie_idx.insert({tie_key(v->regs, v->l0, v->list.data(), static_cast<uint32_t>(v->list.size() / 16)), v});
+                    WorldAssets::TieView& tv = A.tie_views.emplace_back();
+                    tv.d = mrpt::tie_draw_as(d, start);
+                    tv.cls = &c;
+                    tv.pk = &p;
+                    const TieDraw* v = &tv.d;
+                    {  // (M28c) tie_matches' per-draw facts: the qwords some kicked vertex reads (s = q + 1), the skel entries an A+D op kicks
+                        const size_t nq = v->list.size() / 16;
+                        tv.readq.assign(nq, 0);
+                        auto mark = [&](uint32_t s) {
+                            if (s >= 1 && s - 1 < nq) tv.readq[s - 1] = 1;
+                        };
+                        for (const TieKickVertex& kv : v->verts) {
+                            mark(kv.pos), mark(kv.q), mark(kv.q1), mark(kv.uv);
+                            if ((kv.morph & 1) != 0 && kv.pos >= 1) mark(kv.pos - 1u);
+                            if ((kv.morph & 2) != 0 && kv.q >= 1) mark(kv.q - 1u);
+                            if ((kv.morph & 4) != 0 && kv.q1 >= 1) mark(kv.q1 - 1u);
+                        }
+                        tv.skel_ad.assign(v->skel.size(), 0);
+                        for (size_t k = 0; k < v->skel.size(); ++k)
+                            for (const Op& o : v->ops)
+                                if (o.kind == OpKind::Texture && (o.index & 0x3ffu) == v->skel[k].off) tv.skel_ad[k] = 1;
+                    }
+                    A.tie_idx.insert({tie_key(v->regs, v->l0, v->list.data(), static_cast<uint32_t>(v->list.size() / 16)), &tv});
                     A.tie_of[v] = {&c, &p};
                 }
             }
@@ -925,6 +956,13 @@ Program program_of(uint64_t hash) {
 }
 
 const bool g_check_on = std::getenv("RAC3_MRPW_SCENE_CHECK") != nullptr;
+// orig: (none) (M28c) tie A's draws matched by tie_matches_view (1, the default: the draw's facts worked out at the asset's load),
+// tie_matches (0, as before), or both, compared (2: the report counts the candidates whose answers differ - it must be 0)
+int tie_fast_mode() {
+    static const int m = std::getenv("RAC3_PERF_TIE_MATCH") != nullptr ? std::atoi(std::getenv("RAC3_PERF_TIE_MATCH")) : 1;
+    return m;
+}
+std::atomic<uint64_t> g_tie_fast_checked{0}, g_tie_fast_bad{0};
 // (testing, RAC3_MRPW_RUN=1: every world draw start run on its program, its kicks the scene's: the walker's own reference)
 const bool g_run_all = std::getenv("RAC3_MRPW_RUN") != nullptr && std::atoi(std::getenv("RAC3_MRPW_RUN")) != 0;
 
@@ -1468,6 +1506,39 @@ struct Build {
             }
         return true;
     }
+    // orig: (none) (M28c) tie_matches with what it works out of the draw alone taken from the asset's view (TieView): the same answer
+    bool tie_matches_view(const WorldAssets::TieView& tv, const uint8_t* m, const mrpt::Layout& L, bool& dyn) const {
+        const TieDraw& d = tv.d;
+        dyn = false;
+        if (d.l0 != L.l0 || d.n != L.n) return false;
+        const size_t nq = d.list.size() / 16;
+        for (uint32_t q = 0; q < nq; ++q) {
+            const uint8_t* a = d.list.data() + 16 * q;
+            const uint8_t* b = m + (((L.l0 + q) & 0x3ff) << 4);
+            uint64_t a0, a1, b0, b1;
+            std::memcpy(&a0, a, 8), std::memcpy(&a1, a + 8, 8), std::memcpy(&b0, b, 8), std::memcpy(&b1, b + 8, 8);
+            if (a0 == b0 && a1 == b1) continue;
+            if (q >= d.chain) {
+                if (tv.readq[q] != 0) return false;
+                continue;
+            }
+            if ((a1 >> 32) != (b1 >> 32)) return false;
+            if (q + 1 < d.wonly.size() && d.wonly[q + 1] != 0) continue;
+            dyn = true;
+        }
+        for (size_t i = 0; i < d.skel.size(); ++i) {
+            const TieSkel& k = d.skel[i];
+            const Q4 v = q4(m, L.buf + k.off);
+            if (v[2] != k.w[2] || v[3] != k.w[3]) return false;
+            if ((v[0] != k.w[0] || v[1] != k.w[1]) && (tv.skel_ad[i] == 0 || (k.w[2] & 0xff) == 0x00)) return false;
+        }
+        for (size_t k = 0; k < d.cullq.size(); ++k)
+            for (int l = 0; l < 4; ++l) {
+                if ((k == 0 && l != 0) || (k + 1 == d.cullq.size() && k != 0) || l == 1) continue;
+                if (((w32(m, 30 + static_cast<uint32_t>(k), l) ^ d.cullq[k][static_cast<size_t>(l)]) & 0xffff) != 0) return false;
+            }
+        return true;
+    }
     bool draw_tie(uint32_t start) {
         VUState& st = W.vu.st;
         const uint8_t* m = st.mem.data();
@@ -1484,20 +1555,37 @@ struct Build {
         auto [a, b] = A->tie_idx.equal_range(tie_key(regs, L.l0, l4, 4));
         // (the same draw in two classes, their textures apart: the class whose data the list's UNPACK read)
         const int want = cap != nullptr ? class_at(cap->tie_class_ee, W.unpack_src[L.l0 & 0x3ff]) : -1;
+        const int fast = tie_fast_mode();
+        const TieClass* cls = nullptr;
+        const TiePacket* pk = nullptr;
         for (auto it = a; it != b; ++it) {
-            const TieDraw& d = *it->second;
+            const WorldAssets::TieView& tv = *it->second;
+            const TieDraw& d = tv.d;
             if (d.regs != regs || d.list.size() < 64) continue;
             bool dy = false;
-            if (!tie_matches(d, m, L, dy)) continue;
-            const bool right = want < 0 || static_cast<int>(A->tie_of.at(&d).first->index) == want;
+            if (fast == 0) {
+                if (!tie_matches(d, m, L, dy)) continue;
+            } else {
+                const bool yes = tie_matches_view(tv, m, L, dy);
+                if (fast == 2) {  // (the check: the same answer and the same dyn as tie_matches')
+                    bool dy0 = false;
+                    const bool yes0 = tie_matches(d, m, L, dy0);
+                    ++g_tie_fast_checked;
+                    if (yes0 != yes || (yes && dy0 != dy)) ++g_tie_fast_bad;
+                }
+                if (!yes) continue;
+            }
+            const bool right = want < 0 || static_cast<int>((fast == 0 ? A->tie_of.at(&d).first : tv.cls)->index) == want;
             if (hit == nullptr || right) {
                 hit = &d;
                 dyn = dy;
+                cls = tv.cls;
+                pk = tv.pk;
             }
             if (right) break;
         }
         if (hit == nullptr) return false;
-        const auto& [cls, pk] = A->tie_of.at(hit);
+        if (fast == 0) std::tie(cls, pk) = A->tie_of.at(hit);
         const GpuTpl* t = tpl_for(hit, cls, pk);
         if (t == nullptr || !t->ok) return false;
         mrpt::Consts k;
@@ -2327,9 +2415,18 @@ void build(WorldFrame& wf) {
         }
         moby_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - m0).count();
     };
+    // (M28c, RAC3_PERF_PLAN_THREAD) the batches planned on the workers: each scene's places after its walk (the mobys' on their
+    // thread, beside the world's), the draw commands once merged
+    const bool plan = mrp_world_plan_on();
+    std::shared_ptr<WorldPlan> wplan = plan ? mrp_world_plan_new() : nullptr, mplan;
     if (any_moby && parallel) {
         fresh(g_moby_walker);
-        helper_run([&] { walk_mobys(mf, *g_moby_walker); });
+        if (plan) mplan = mrp_world_plan_new();
+        helper_run([&] {
+            const prof::Job pj(prof::kWorkerMobyScene);
+            walk_mobys(mf, *g_moby_walker);
+            if (mplan) mrp_world_plan_passes(*mplan, mf, 0, mf.passes.size());
+        });
     }
     Build b(f, *g_walker);
     b.A = A;
@@ -2348,9 +2445,18 @@ void build(WorldFrame& wf) {
         sp.run_count = static_cast<uint32_t>(f.runs.size()) - sp.run_first;
         f.passes.push_back(sp);
     }
+    if (plan) mrp_world_plan_passes(*wplan, f, 0, f.passes.size());
     if (any_moby && parallel) helper_wait();
     else if (any_moby) walk_mobys(mf, *g_walker);
+    const size_t npass = f.passes.size();
+    const uint32_t nrun = static_cast<uint32_t>(f.runs.size());
     if (any_moby) merge_scene(f, mf);
+    if (plan) {
+        if (mplan) mrp_world_plan_append(*wplan, std::move(*mplan), npass, nrun);
+        else mrp_world_plan_passes(*wplan, f, npass, f.passes.size());
+        mrp_world_plan_commands(*wplan, f, wf.cap->level);
+        wf.plan = std::move(wplan);
+    }
     f.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     f.ok = true;
     std::lock_guard<std::mutex> lk(g_tot_m);
@@ -2392,6 +2498,7 @@ void worker_loop() {
             w.busy = true;
         }
         try {
+            const prof::Job pj(prof::kWorkerScene);
             build(*wf);
         } catch (...) {
             std::fprintf(stderr, "[mrpw] the scene's build failed\n");
@@ -2856,6 +2963,9 @@ bool scene_installed() { return g_installed; }
 void scene_report() {
     if (!g_installed) return;
     scene_sync();
+    if (tie_fast_mode() == 2)
+        std::fprintf(stderr, "[mrpw] tie match check (RAC3_PERF_TIE_MATCH=2): %llu candidates compared, %llu differ\n",
+                     static_cast<unsigned long long>(g_tie_fast_checked.load()), static_cast<unsigned long long>(g_tie_fast_bad.load()));
     if (g_check_mode) {
         const CheckTotals& c = g_ck;
         std::fprintf(stderr, "[mrpw check] %llu frames (%llu with another count of draw starts, %llu out of step): %llu draw starts compared (%llu drawn from the "

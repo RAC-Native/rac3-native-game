@@ -15,7 +15,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <climits>
 #include <map>
+#include <unordered_set>
 
 namespace rac3::mrpm {
 
@@ -28,8 +30,16 @@ std::mutex g_ready_mu;
 
 struct Stats {
     uint64_t lookups = 0, cached = 0, scanned = 0, scanned_all = 0, missed = 0, verify_failed = 0;
+    uint64_t scans = 0, index_bad = 0;  // (M28c) the lookups that scanned the classes; (RAC3_PERF_MOBY_INDEX=2) the index's finds not the scan's
 } g_st;
 std::mutex g_st_mu;
+
+// orig: (none) (M28c) the classes' packets scanned through their first-word index (1, the default), every packet (0, as before), or
+// both, compared (2: the report counts the lookups whose packet differs - it must be 0)
+int index_mode() {
+    static const int m = std::getenv("RAC3_PERF_MOBY_INDEX") != nullptr ? std::atoi(std::getenv("RAC3_PERF_MOBY_INDEX")) : 1;
+    return m;
+}
 
 // orig: (none) the files of a directory with an extension, sorted by their number (the armors' and the fourth header's names)
 std::vector<std::pair<int, std::filesystem::path>> numbered(const std::filesystem::path& d, const char* ext) {
@@ -132,13 +142,40 @@ const mrp::Packet* moby_find_packet(const MobyAssets& A, const uint8_t* mem, uin
         }
     }
     const mrp::Packet* found = nullptr;
-    auto scan = [&](const MobyClassAsset& ca) {
+    const int ix = index_mode();
+    auto scan_all = [&](const MobyClassAsset& ca) -> const mrp::Packet* {
         for (size_t k = 0; k < ca.c.packets.size(); ++k)
-            if (ca.c.packets[k].kicks_ok && moby_packet_matches(ca.check[k], mem, b)) {
-                found = &ca.c.packets[k];
-                return;
-            }
+            if (ca.c.packets[k].kicks_ok && moby_packet_matches(ca.check[k], mem, b)) return &ca.c.packets[k];
+        return nullptr;
     };
+    // (M28c) the candidates only: the packets whose first word the buffer has, in packet order (the same first packet found)
+    auto scan_idx = [&](const MobyClassAsset& ca) -> const mrp::Packet* {
+        thread_local std::vector<uint32_t> cand;
+        cand.clear();
+        const uint32_t* m = reinterpret_cast<const uint32_t*>(mem);
+        const uint32_t base = (b & 0x3ff) * 4;
+        int lists = 0;
+        for (const uint16_t at : ca.first_ats) {
+            const auto it = ca.first_idx.find(static_cast<uint64_t>(at) << 32 | m[(base + at) & 0xfff]);
+            if (it == ca.first_idx.end()) continue;
+            cand.insert(cand.end(), it->second.begin(), it->second.end());
+            ++lists;
+        }
+        if (!ca.no_check.empty()) cand.insert(cand.end(), ca.no_check.begin(), ca.no_check.end()), ++lists;
+        if (lists > 1) std::sort(cand.begin(), cand.end());
+        for (const uint32_t k : cand)
+            if (ca.c.packets[k].kicks_ok && moby_packet_matches(ca.check[k], mem, b)) return &ca.c.packets[k];
+        return nullptr;
+    };
+    auto scan = [&](const MobyClassAsset& ca) {
+        if (ix == 0) {
+            found = scan_all(ca);
+            return;
+        }
+        found = scan_idx(ca);
+        if (ix == 2 && found != scan_all(ca)) bump(&Stats::index_bad);
+    };
+    bump(&Stats::scans);
     if (known) {
         for (int ci : by->second) {
             scan(*A.classes[static_cast<size_t>(ci)]);
@@ -233,6 +270,34 @@ const MobyAssets* moby_assets_for(int level) {
             for (const mrp::Dep& d : p.deps)
                 for (int l = 0; l < 4; ++l)
                     if (((d.mask >> l) & 1) != 0 && !(pa != 0 && d.qw >= pa && l < 2)) ck.emplace_back(static_cast<uint16_t>(4u * d.qw + static_cast<uint32_t>(l)), d.w[static_cast<size_t>(l)]);
+        }
+        {  // (M28c) the index: by the word most packets of the class compare with the most values among them (the packets that do not
+           // compare it: candidates always)
+            std::unordered_map<uint16_t, std::pair<uint32_t, std::unordered_set<uint32_t>>> by_at;
+            for (const auto& ck : ca.check)
+                for (const auto& [at, val] : ck) {
+                    auto& e = by_at[at];
+                    ++e.first;
+                    e.second.insert(val);
+                }
+            const int64_t n = static_cast<int64_t>(ca.check.size());
+            int64_t best_score = INT64_MIN;
+            int best_at = -1;
+            for (const auto& [at, e] : by_at) {
+                const int64_t score = static_cast<int64_t>(e.second.size()) - (n - static_cast<int64_t>(e.first));
+                if (score > best_score || (score == best_score && at < best_at)) best_score = score, best_at = at;
+            }
+            if (best_at >= 0) ca.first_ats.push_back(static_cast<uint16_t>(best_at));
+            for (uint32_t k = 0; k < ca.check.size(); ++k) {
+                bool has = false;
+                for (const auto& [at, val] : ca.check[k])
+                    if (static_cast<int>(at) == best_at) {
+                        ca.first_idx[static_cast<uint64_t>(at) << 32 | val].push_back(k);
+                        has = true;
+                        break;
+                    }
+                if (!has) ca.no_check.push_back(k);
+            }
         }
         ca.drawable = ca.table >= 0;
         if (!ca.drawable) ca.why = "no texture table";
@@ -341,6 +406,9 @@ void moby_assets_report() {
     auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
     std::fprintf(stderr, "[mrpm] packet lookups: %llu (%llu by the header's EE address, %llu in the scene's class, %llu in every class, %llu not found)\n", u(g_st.lookups),
                  u(g_st.cached), u(g_st.scanned), u(g_st.scanned_all), u(g_st.missed));
+    std::fprintf(stderr, "[mrpm] packet scans: %llu of the lookups scanned the classes (RAC3_PERF_MOBY_INDEX=%d)%s\n", u(g_st.scans), index_mode(),
+                 index_mode() == 2 ? (g_st.index_bad == 0 ? ", the index's finds all the scan's" : ", THE INDEX'S FINDS DIFFER") : "");
+    if (index_mode() == 2) std::fprintf(stderr, "[mrpm] packet index check: %llu differ\n", u(g_st.index_bad));
 }
 
 }  // namespace rac3::mrpm
