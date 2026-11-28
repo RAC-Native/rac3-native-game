@@ -237,6 +237,13 @@ the boot ELF's loader, which unpacks the game.
     table. The recorder leaves RAM as main's binary has it at every frame. Two runs give the same traces, and so does a build
     configuration with the same RAM hash. Each level's trace at the defaults equals the widened view's. No regeneration; the level
     units were not rebuilt.
+  - **M27: the baseline on the 890M; the host-decided world stopped before code (2026-11-28)**, [performance.md](performance.md)
+    "M27's baseline", [native-plan.md](native-plan.md) "M27 status". Vulkan, 1920 x 1080, every run pinned to the Radeon 890M: level 1
+    Original 12-15 ms at 4:3 (fits), 16-21 ms widened (the game thread); Enhanced GPU-bound (20 ms at 4:3, 23-25 widened). Levels 4
+    and 14 at 20-27 frames a second in every setting: one VU1 program with no port runs on the interpreter on the DMA sink's thread
+    (~30 ms a frame; the same line in 12 levels' logs). M27 as planned cannot give pictures identical to the passes (rac1's host
+    decisions are its own floats, within 1e-4; RAC3's tie cull runs VU0 micro programs and has no rac1 counterpart): an exact host
+    world is a hand port of ~8,800 generated lines, and gains nothing before M29. No code changed.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the

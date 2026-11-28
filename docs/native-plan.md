@@ -242,6 +242,56 @@ M29. Effects below are **estimates** from M25's numbers, not measurements.
 - Proof: RAMHASH identical (game state unchanged); pictures identical to the widened passes' (shots md5 + per-draw
   comparison mode `=2`, as rac1's `RAC1_PERF_DIRECT_WORLD=2`).
 
+#### M27 status (2026-11-28): stopped before code, the facts below; Part 0's baseline changed the priorities
+
+Read: rac1 `native/1.0` b5a4274f (read only). `mrp_world_static.{h,cpp}` and `mrp_world_scene.cpp` are the same blobs on rac1's
+main 4b03be95, dev d2bc423e and native/1.0 b5a4274f (`mrp_world_static.cpp` 038eef3b, last changed on the PC side by 043d78ad,
+2026-11-10; only `port/wiiu` has newer, Wii U-specific versions; `mrp_world_renderer.cpp` differs on native/1.0 by its stage-4 clean-ups
+only). No newer MRP world work is committed on any rac1 branch or worktree. So the version to port would be native/1.0 b5a4274f.
+
+Why M27 as planned cannot meet its proof, and what an exact version costs:
+
+1. **rac1's host decisions are not the passes' decisions bit for bit.** `static_frame_build` / `instance_rows` compute the rows,
+   the culls and the fades in the host's IEEE floats (not the VU's rounding toward zero, not the passes' order of operations);
+   `RAC1_MRPW_STATIC_CHECK` compares rows with a relative tolerance of 1e-4, and rac1's performance.md says its decisions at 4:3
+   "name the game's instances, LODs and tfrags every time, but a shrub's fade differs by one in 677 draws of 4.5 million and one
+   far-variant stream of 141,489 on Gaspar: close, not the same". rac1's `RAC1_PERF_DIRECT_WORLD=2` "0 differing frames" compares
+   the direct world with the walker, both already drawing the host's decisions: rac1 never proved the host's widened world pixel for
+   pixel against the passes' shadow runs (it replaced them). Ported as is, M27 fails its proof (shots md5 identical to RAC3's
+   current widened passes); with the tolerance it changes Original's widened picture, which the rules forbid.
+2. **RAC3's tie pass is its own and runs VU0 micro programs per instance.** The tie pass 0x4af6d0 uploads VU0 code (two VIF0
+   sends) and its cull tree calls VU0 micro programs: 0x4b0990 issues VCALLMS 0x2a, 0x0, 0x94, 0x54 (six calls). xmatch: the tie cull
+   0x4afa28 maps to rac1's `world_tie_cull` at medium confidence only (0.55, by order); 0x4b0990, 0x4b1d60, 0x4b2aa0, 0x4b1280 have
+   no rac1 counterpart; the tie draws carry RAC3's own instance qwords (`tie_trace.h`: rows, morph and alpha, fog, colours, the Q
+   found, the culling's bits, lists the game writes anew). The shrub and tfrag culls do map (0x4a2200 -> `world_shrub_cull` 0.95,
+   0x4adc98 -> `world_tfrag_cull` 0.99, high), but rac1's host copies of them are the inexact ones of point 1.
+3. **An exact host world is a hand port of the three passes' decisions.** The functions reachable from the passes in level 1's
+   generated unit: tie 16 functions, ~4,600 generated lines (one per MIPS instruction); shrub 5, ~2,150; tfrag 10, ~2,000: ~8,800
+   lines, with the VU0 programs' calls (on their generated ports, `vu0_set_c9` / `vu0_set_d4`) and the VU0 macro operations in the
+   VU's arithmetic (`vu0l_ops.h`), statement for statement where floats are made, so the rows come out the same bits. That is rac1's
+   exact hand-written culls (`world_cull_{tfrag,tie,shrub}.cpp`, native/1.0, checked by `RAC1_WORLD_CULL_FAST=2`) done for RAC3,
+   i.e. M30's kind of work for the world passes, not a port of `mrp_world_static`.
+4. **It gains nothing until M29**: the double run still runs every world pass twice (the game's run for its state, the picture's
+   run's chain until the renderer takes the host's draws and M29 drops the run). The saving M29 could take is ~1.8 ms a widened
+   frame on level 1 (less the host's own cost).
+
+Part 0 (performance.md "M27's baseline") also showed that the world passes are not what holds "playable" back:
+
+- Level 1 Original reaches 60 at 4:3 (12 to 15 ms) and is at the limit widened (16 to 21 ms, the game thread); its GPU fits (13 ms).
+- Enhanced is GPU-bound (20 ms at 4:3, 23 to 25 widened): the GPU's own stages are the work there, not the CPU's.
+- **Levels 4 and 14 (and, by their logs, 2, 5, 9, 12, 17, 18, 19, 20, 22, 29) are held at 20 to 27 frames a second by one VU1
+  micro program with no port, run on the VU interpreter on the DMA sink's thread (~30 ms a frame on level 4).**
+
+Proposed order instead (for Daino):
+
+1. **Port the unported VU1 program(s)** (start 0x000, level 4's image `b4806dac8d192647`; check each level's image first). Through
+   `gen_world_vu.py` this is a regeneration (the fingerprint); a build-time generator outside `tools/codegen/` as M25's VU0 copies
+   may avoid it (to verify). Proof: `RAC3_VU_SELFCHECK=1` (each start also on the interpreter), RAMHASH, shots, the gate.
+2. **The GPU's stages measured** (per-pass Vulkan timestamps in the world renderer, the lighting, the occlusion): Enhanced's limit.
+3. **Level 1 widened's game thread**: M28 (skinning off the game thread) helps on its own, at 4:3 and widened; then decide between an
+   exact host world (point 3: hand ports of the passes, with their `=2` check against the generated passes) plus M29, or other
+   game-thread work (the packet kick off the thread, M30's hand ports).
+
 ### M28: moby skinning off the game thread (GPU skinning from the poses)
 - Port rac1 main's GPU skinning (moby vertex shader = VU0 skinning + VU1 program; `g_moby_mrp_skip` to skip the VU0
   skinning), or as a first step the CPU reference on the moby scene's worker; bit for bit the reference's output.
