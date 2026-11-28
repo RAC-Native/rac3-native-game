@@ -50,6 +50,13 @@ struct MobyClassAsset {
     // per packet the words its match compares (moby_packet_matches): the buffer-relative word (qword * 4 + lane), its value
     std::vector<std::vector<std::pair<uint16_t, uint32_t>>> check;
     std::vector<uint32_t> prims_at;  // per packet moby_prims_at
+    // (M28c, RAC3_PERF_MOBY_INDEX) the packets by one word of their match lists (the one most of the class's packets compare, with the
+    // most values among them): (word << 32 | value) -> the packets' indices in order; that word; the packets whose list does not
+    // compare it (candidates always). A packet that matches has its value there, so these candidates, in packet order, find the
+    // packet the scan of every packet does
+    std::unordered_map<uint64_t, std::vector<uint32_t>> first_idx;
+    std::vector<uint16_t> first_ats;
+    std::vector<uint32_t> no_check;
 };
 
 // The level's moby assets

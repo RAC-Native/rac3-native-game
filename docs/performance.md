@@ -546,6 +546,159 @@ ms a frame (Enhanced the most: the casters' and the world's batches).
   cascades' mobys every other frame in turn (not exact: a far moby shadow a frame late, at most 0.03 % of the pixels; rac1 kept it).
   Sun cascades 2.1 to 1.3 ms on Rilgar, 2.4 to 0.6 on Kerwan. The static cache is the one to port first (exact, the largest).
 
+## M28c: the scene's workers faster, the batches planned on them, the casters' batches once a frame (2026-11-28)
+
+### The scene's wait, explained
+
+The world's scene of a frame is built from the capture made at the packet's kick (the next game frame's 0x4c1d30), on the scene's
+worker (`rac3-wscene`: the world's ranges) and its helper (`rac3-mscene`: the mobys' range, beside it); the drawing waits for both at
+the frame's first world place. The profiler now times both as workers (`worker World scene`, `worker Mobys' scene`). Sampled
+(`scratch/m28c/prof.sh`, `flat.py`):
+
+- **Level 4: the mobys' walk** was 16-22 ms a frame, 78 % of it in `moby_find_packet`, the world's worker idle in `helper_wait`. A
+  lookup that finds no packet in the moby's class looks again in every class; the miss memo keeps one fingerprint per EE address,
+  and the two lookups (the class's, then every class's) write different fingerprints into it, so it seldom hits (24,025 of 277,810
+  misses on level 4 widened Enhanced): 254,293 scans in 1,328 frames, some 190 a frame, each going deep into the many packets whose
+  first compared word is the same. The memo is left as it is
+  (making it hit would be a new rule, not proved exact); the scan itself is now through an index.
+- **Level 1: the world's walk** (11-13 ms a frame, the mobys' 5-7 beside it) is the wait: tie A's draws (`draw_tie`, its match
+  loops 35 %, the index's hash 6 %), the VIF's unpacking, the templates' runs. The faster match takes it from 35 to 21 %; the walk
+  stays the limit there (below, "Left").
+- **The set cache's slowdown on level 4** (M28b): with the cache the main thread reached the world's first place sooner and waited
+  longer for a scene that was late anyway (the mobys' walk); the frame was the scene's. With the walk fixed the wait is gone (level 4
+  widened Enhanced 10.8 to 0.4 ms) and the cache is measured again below.
+
+### What changed (each behind a switch, `=0` as before; each exact)
+
+- **The moby packets' index** (`RAC3_PERF_MOBY_INDEX`, `src/render/mrp_moby_renderer.cpp`): per class, at the assets' load, the word
+  of the match lists that most of its packets compare with the most values among them; the packets by that word's value, the packets
+  that do not compare it kept as candidates always. A scan takes the candidates of the buffer's value in packet order and checks each
+  fully: a packet that matches has that value, so the first match is the full scan's. `=2`: both scans, compared (0 of 254,293 differ
+  on level 4 widened Enhanced). Level 4's mobys' walk 16 to 7 ms a frame.
+- **Tie A's match** (`RAC3_PERF_TIE_MATCH`, `mrp_world_scene.cpp`): what `tie_matches` worked out of the draw alone for every qword
+  (which list qwords a kicked vertex reads, which skel entries an A+D op kicks: two loops over the draw's vertices and ops inside the
+  qword loop) made once at the asset's load (`WorldAssets::TieView`, which the index now points at: no `tie_of` lookup per candidate),
+  the qwords compared eight bytes at a time; the candidates in the index's order as before. `=2`: both, compared (0 of 1,740,346).
+- **The batches planned on the scene's workers** (`RAC3_PERF_PLAN_THREAD`, rac1's `build_triangles` on its scene worker,
+  `RAC1_MRPW_BUILD_THREAD`): a world or moby place's batches are a function of the scene and of the GS's state registers as its range
+  starts (the replica's, `WorldMark::regs`: known only once the sink reaches the place). The workers plan each place after its walk
+  (the mobys' on their own thread) from the registers the same place (its pass, its order) had when last drawn; the drawing takes
+  the plan where the place's own state registers (the 30 `state_of` reads) are those, else makes the batches as before (on the
+  40 timed runs below 98.6-99.7 % of the places take their plan; the other registers - XYZ2, BITBLTBUF, TRXREG - change every frame and do
+  not enter a batch). The draw commands, the words and the tfrag GPU frame of the world's and the mobys' runs are made there too (the
+  effects', merged at the drawing, are added there). `alpha_state` (it reads the level's textures, the drawing's) stays on the main
+  thread; the runs' vertex colours (`run_vert_opaque`) are planned, with a cache of the place's own (the function's own keeps its
+  answer by the scene's address, which a later frame's scene may reuse). `=2`: both made, compared - places' batches (keys, runs,
+  early flags) and the frames' commands: 0 of 6,162 places and 0 of 1,328 frames differ (level 4 widened Enhanced).
+- **The casters' batches once a frame** (`RAC3_PERF_CASTER_MEMO`, `draw_casters`): they depend on the scene and the registers alone,
+  not on the cascade or cube drawn into; made at the first target, drawn into every target from the list (the same `caster_batch`
+  calls in the same order).
+- **The replica's loop** (`RAC3_PERF_REPLICA`, `runtime/gs/gs_draw.cpp` `draw_list`): the frame's sampled pages as a bit per TBP
+  beside the set (the two lookups a primitive makes), and the primitives eight ahead (their 320 bytes) and the vertices four ahead
+  prefetched: some 20,000 primitives a frame on levels 2, 4, 14 and 17, each in five cache lines and a vertex block of its own.
+  **Off by default** (`=1` to try): measured on its own (two interleaved rounds, `RAC3_PERF_REPLICA=0` / `=1`), level 14 Original
+  4:3 70.4 / 68.8 against 69.6 / 68.7 fps, the main thread's CPU the same; level 4 Original 4:3 68.3 / 67.9 against 64.8 / 65.1 -
+  no gain, a loss on level 4 (the prefetches' memory traffic beside the sink, a guess). The rounds below ran with it on; the gate
+  was run again with it off.
+
+### Proofs (M28c)
+
+Against main's binary (4abf00b, `scratch/m28c/bin_base`), Vulkan, one run of each per pair, 4,400 frames, the tours' pads
+(`scratch/m28c/same.sh`, `proof.sh`), on twelve pairs (level 1 Original 4:3 and widened, Enhanced 4:3 and widened; level 4 Original
+4:3, Enhanced widened; level 14 Original widened, Enhanced 4:3; level 17 Enhanced 4:3, Original widened; level 2 Original 4:3, Enhanced
+widened): EE RAM every frame the same, the shots at 3700, 3900, 4200, 4400 the same, the scene's counters (draws by the assets, the
+starts left to their programs, the packet lookups by kind, the batches) the same, and the world renderer's inputs every frame
+(`RAC3_MRPW_INHASH`: the records, stream vertices, writes, runs, tfrag frame, every batch's state, texture, runs and early flags, the
+lighting's inputs) the same but the commands' words (`desc`: they hold the templates' word offsets, laid out in the order the
+workers make the templates - different from one run of main's binary to the next too, as M28b found for the templates). The check
+modes above: 0 differences. The gate (`tools/native/gate.sh`, OpenGL, the 14 tours against the goldens) PASSes on 2d246c1 (1801 s)
+and on ed66a94 (the replica's change off, 1297 s), as on main's 4abf00b before the change (1940 s).
+
+### rac1's static shadow cache: not exact, not ported
+
+M28b listed rac1's static cache as exact; it is not, against rac1's own cascades without it, and less so in RAC3. Read in rac1
+native/1.0 (`src/game/render/mrp_lighting.cpp` `fit_cascades`, `RAC1_SHADOW_CACHE`, which its env-vars page offers "to compare speed
+and look"):
+
+- **The cascades' boxes change.** With the cache a cascade's box is its slice's sphere times `kCacheGrow` = 1.25, whole units, at the
+  same map size: every texel 1.25 times wider (the near cascade's 2R / 4096 at High), the shadows' edges that much softer and more
+  stepped. The box is kept while the slice moves inside it (its centre and its depth range `back`, which also grows by R), so the
+  depth's precision is lower too. The picture is not the per-frame fit's anywhere a shadow falls: not invisible.
+- **RAC3's casters are the frame's own.** rac1 draws the cache's world from its host world (the off-view casters it builds for the
+  larger box, `mrp_world_casters_built`). RAC3 has no host world (M27 stopped there): its casters are the runs the game's own passes
+  chose for the view, and their records change with the camera (the LODs' morphs, the rows, the colours). A cache drawn from one
+  frame's runs would miss what turns into view and keep what the morphs moved; it would have to be drawn again whenever the casters'
+  inputs change - nearly every frame the camera moves.
+- **An exact cache is only a memo**: a cascade's world depth kept while its matrix (bit for bit: RAC3's box follows the slice every
+  frame, its depth offset unsnapped) and every world caster's inputs are the frame before's, the mobys drawn over the copy. It pays
+  only while the camera is still (then it would flatter the timing windows, where Ratchet stands), not in play: not built.
+
+What M28c did for the shadow maps instead is the CPU side (the casters' batches once a frame, above). Their GPU cost (7.9-10 ms on
+levels 1 and 4 Enhanced) stays; the exact way down is fewer casters per cascade (rac1's `RAC1_SHADOW_PART_CULL` for the mobys: a part
+outside a cascade's square left out), which needs each run's bounds in the light's frame (the templates' boxes, the records' rows):
+next.
+
+### Results
+
+| | fps before / after, round 1 | round 2 | after (round 2): main thread CPU | its wait for the scene | GPU busy | game thread | DMA sink |
+|---|---|---|---|---|---|---|---|
+| Level 1, Original 4:3 | 55 / **66** | 59 / **58** | 8.6 | 6.3 | 13.5 | 14.2 | 9.8 |
+| Level 1, Original widened | 54 / **45** | 51 / **44** | 10.5 | 3.3 | 17.2 | 21.8 | 10.2 |
+| Level 1, Enhanced 4:3 | 44 / **45** | 43 / **45** | 13.8 | 3.4 | 21.2 | 17.2 | 11.7 |
+| Level 1, Enhanced widened | 36 / **36** | 36 / **37** | 15.2 | 1.0 | 25.5 | 25.3 | 12.0 |
+| Level 2, Original 4:3 | 55 / **59** | 59 / **58** | 10.8 | 0.1 | 10.3 | 10.4 | 14.0 |
+| Level 2, Original widened | 48 / **52** | 50 / **48** | 12.5 | 0.4 | 12.5 | 17.4 | 16.8 |
+| Level 2, Enhanced 4:3 | 48 / **48** | 41 / **42** | 15.8 | 0.2 | 19.4 | 13.0 | 18.7 |
+| Level 2, Enhanced widened | 39 / **37** | 35 / **37** | 16.5 | 0.3 | 22.2 | 23.3 | 19.4 |
+| Level 4, Original 4:3 | 59 / **68** | 53 / **68** | 9.8 | 0.1 | 9.2 | 7.7 | 12.7 |
+| Level 4, Original widened | 46 / **58** | 47 / **64** | 10.3 | 0.2 | 10.5 | 12.9 | 13.0 |
+| Level 4, Enhanced 4:3 | 42 / **51** | 38 / **48** | 14.6 | 0.6 | 16.4 | 10.1 | 15.5 |
+| Level 4, Enhanced widened | 34 / **45** | 34 / **42** | 16.1 | 0.2 | 19.6 | 20.4 | 19.3 |
+| Level 14, Original 4:3 | 73 / **71** | 68 / **69** | 8.4 | 0.1 | 6.9 | 6.8 | 12.9 |
+| Level 14, Original widened | 57 / **60** | 62 / **63** | 9.3 | 0.1 | 8.9 | 12.5 | 13.7 |
+| Level 14, Enhanced 4:3 | 51 / **51** | 49 / **50** | 12.5 | 0.1 | 15.5 | 8.9 | 16.8 |
+| Level 14, Enhanced widened | 44 / **46** | 48 / **48** | 13.4 | 0.1 | 16.2 | 16.2 | 16.9 |
+| Level 17, Original 4:3 | 53 / **53** | 53 / **52** | 12.8 | 0.1 | 11.6 | 9.0 | 16.1 |
+| Level 17, Original widened | 45 / **46** | 50 / **48** | 13.3 | 0.2 | 13.5 | 15.4 | 17.6 |
+| Level 17, Enhanced 4:3 | 41 / **43** | 40 / **40** | 17.5 | 0.1 | 20.5 | 11.0 | 20.7 |
+| Level 17, Enhanced widened | 35 / **37** | 36 / **37** | 20.0 | 0.2 | 23.8 | 22.9 | 20.7 |
+
+(`scratch/m28c/rounds.sh`: M27's method, `scratch/m28c/tm.sh`, `tm_all.sh`, `tm_table.py`; before = main's 4abf00b, after = 2d246c1;
+interleaved, two rounds; ms a host frame.) **The machine was loaded throughout**: four of rac1's oracle batches and a Wine process ran
+beside every run (load 6 to 10), so every thread swings by a fifth from run to run, as in M28b; the before / after pairs are the
+comparison. What it shows:
+
+- **Level 4 gains 9 to 17 frames a second in every setting** (Original 4:3 53-59 to 68, widened 46-47 to 58-64, Enhanced 38-42 to
+  48-51, Enhanced widened 34 to 42-45): its scene's wait went from 6-11 ms to 0.1-0.6 ms (the mobys' walk).
+- **Levels 2, 14 and 17** are within the noise to +4 (their scenes were not late; their limits are the main thread's own work, the
+  sink and, with Enhanced, the GPU).
+- **Level 1** Original 4:3 and Enhanced are even to +11; Original widened read 54 / 51 before and 45 / 44 after in these two rounds,
+  but its limit is the game thread (18-23 ms widened) and a third pair of rounds right after (`scratch/m28c/att.sh`, the same binaries
+  with each switch off in turn) read the other way: before 42.5 / 42.6, after 49.4 / 47.9 (game thread 23.3 against 19.3-19.8 ms). The
+  change does not touch the game thread's code; level 1 widened swings with the machine's load.
+- **The set cache on level 4** (M28b's slowdown), after the change, two rounds each: Enhanced 4:3 46.5 / 47.3 fps with
+  `RAC3_PERF_SET_CACHE=0`, 49.7 / 49.4 with it; Enhanced widened 41.5 / 44.4 and 41.7 / 43.4. With the scene on time the cache gains
+  or is even: it stays on.
+- The main thread's CPU after: 8.4-20 ms a frame (level 4 widened Enhanced 21.3 before to 16-17); the scene's wait now matters only on
+  level 1 (3-6 ms, the world's walk).
+
+
+### Left (M28c)
+
+- **Level 1's world walk** (11-13 ms a frame on the scene's worker, the main thread's wait 4-7 ms): tie A's draws, the VIF's unpacking,
+  the templates' runs, all on one walker in the ranges' order. Walking the tie range beside the tfrag and shrub ones needs the VU1
+  state and the GS side (`GsSide`'s registers for the clipping programs' kicks) each range starts from handed over, as the mobys'
+  range has it (M5: the scene check, 0 differences); a port of rac1's chained world / scan in the end.
+- **The main thread's Vulkan recording**: a quarter of its CPU on level 1 is the driver's own (3,153 draw calls, pipelines bound per
+  subrange); fewer, larger draws (the batches' subranges merged where the pipeline is the same) is the next main-thread item.
+- **The replica's loop** on levels 2, 4, 14, 17 is still a fifth to a quarter of the main thread (task 3: no exact saving found that
+  measures; the bits and prefetches are off): the per-primitive work itself (its key, its vertices, the touching of ~20,000
+  primitives of five cache lines each); merging primitives the sink already knows share a state, or making fewer of them, is the
+  larger step.
+- **The shadow maps' GPU time** (above).
+- **Level 4 widened Enhanced's OpenGL race** (M28b): not looked at again.
+
+
 ## What is left toward 60 frames a second
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
@@ -567,8 +720,8 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   casters and the world are three quarters of it.
 - **The main thread's drawing** (M28a): on the levels the VU1 port freed it is the limit (CPU 11 to 23 ms a frame: the world
   renderer's preparing and drawing, the GS replica's own primitives). M28b took the frame's freeing off it and two of Vulkan's
-  per-batch costs; what is left: its wait for the scene's workers, the replica's loop over 20,000+ primitives, the world batches'
-  states (M28b, "Left").
+  per-batch costs; M28c the scene's lateness (level 4), the batches' and commands' making and the casters' batches made three or
+  four times; what is left: level 1's world walk, Vulkan's recording, the replica's loop over 20,000+ primitives (M28c, "Left").
 - **The EFU on the VU interpreter and in the ports** (M28a): the P register's ops do nothing today; the PS2's results would change
   the core's set at 0x116078's picture (to decide and prove against PCSX2).
 
@@ -599,3 +752,9 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_POST_HASH=1` | (M28b, testing, OpenGL) the lighting post pass's textures hashed every frame (`[posthash]`; slow) |
 | `RAC3_GL_ZFX_SCISSOR=1` | (testing) OpenGL's Z buffer views copied under the scissor test, as before M24 (rendering.md "M24") |
 | `RAC3_SAMPLE_STACKS=<thread>` | (testing) the sampler's call stacks of that thread |
+| `RAC3_PERF_MOBY_INDEX=0` | (M28c) the moby packets' lookup scans every packet of a class (`=2`: both, compared) |
+| `RAC3_PERF_TIE_MATCH=0` | (M28c) tie A's match works its per-draw facts out at every candidate (`=2`: both, compared) |
+| `RAC3_PERF_PLAN_THREAD=0` | (M28c) the places' batches, the draw commands and the tfrag frame made on the main thread (`=2`: both, compared) |
+| `RAC3_PERF_CASTER_MEMO=0` | (M28c) the casters' batches made again for every cascade and cube |
+| `RAC3_PERF_REPLICA=1` | (M28c, off by default) the replica's loop with the sampled pages' bits and the prefetches |
+| `RAC3_PLAN_DEBUG=1` | (M28c, testing) the places whose state registers are not their plan's: which differ |

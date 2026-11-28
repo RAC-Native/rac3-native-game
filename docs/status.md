@@ -261,6 +261,18 @@ the boot ELF's loader, which unpacks the game.
     frame are kept now. Exact (RAM every frame and the shots, Vulkan, ten level / setting pairs; the gate). On a loaded machine levels
     2, 14 and 17 gain 1 to 11 frames a second; level 4 Enhanced is slower (27-29 against 30-32 widened; with the set cache off
     30-32: not explained) and waits for the scene's workers. The shadow maps (Part 3) not started.
+  - **M28c: the scene's workers faster, the batches planned on them (2026-11-28)**, [performance.md](performance.md) "M28c". The
+    scene's wait explained: on level 4 the mobys' walk (16-22 ms a frame, its packet lookup scanning every class ~190 times a frame:
+    the miss memo's two lookups overwrite each other) - now through an exact index of each class's packets, 7 ms; on level 1 the
+    world's walk (11-13 ms, tie A's matching: its per-draw facts now made at the asset's load). rac1's structure ported: the places'
+    batches, the draw commands and the tfrag frame made on the scene's workers (a place's plan from the registers its place had the
+    frame before, taken where its state registers are the same: 98.6-99.7 % of places). The casters' batches made once a frame for every
+    cascade; the replica's loop: bits for the sampled pages and prefetches tried, no gain (off by default). Each behind a switch with `=0` and a `=2` check (0
+    differences). Exact: RAM every frame, the shots, the scene's counters and the renderer's inputs on twelve level / setting pairs
+    (Vulkan); the gate PASS. Level 4 +9 to +17 frames a second in every setting (Original 4:3 68, Enhanced widened 42-45); levels 2,
+    14, 17 within the noise to +4; level 1 even to +11 (widened: the game thread, noisy). M28b's set-cache slowdown gone (the cache
+    now gains on level 4). rac1's static shadow cache is not exact (its boxes 1.25 times wider, and RAC3 has no off-view casters):
+    not ported. The OpenGL race not looked at.
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,

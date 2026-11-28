@@ -1545,12 +1545,32 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     // 8 bits a channel: the GS's 5:5:5:1 of a CT16 page and TEXA's alpha on sampling it are not modelled.)
     auto frame_format = [](uint32_t psm) { return psm == 0x00 || psm == 0x01 || psm == 0x02 || psm == 0x0a; };
     std::set<uint32_t> sampled;
+    // (M28c, RAC3_PERF_REPLICA=1, off by default: no gain measured, level 4 Original 4:3 3 frames a second slower with it) the same
+    // pages as a bit per TBP (14 bits): the loop's lookups a bit each, the set made from them; the primitives ahead prefetched
+    static const bool s_fast = [] {
+        const char* e = std::getenv("RAC3_PERF_REPLICA");
+        return e != nullptr && std::atoi(e) != 0;
+    }();
+    std::vector<uint8_t> sampled_bit(s_fast ? 1u << 14 : 0u, 0);
+    if (s_fast) {
+        auto note = [&](uint32_t tbp) {
+            if (sampled_bit[tbp] == 0) sampled_bit[tbp] = 1, sampled.insert(tbp);
+        };
+        for (const Primitive& p : prims) {
+            if (field(p.st.prim, 4, 1) != 0 && frame_format(field(p.st.tex0, 20, 6))) note(field(p.st.tex0, 0, 14));
+            if (p.type == 9 && p.batch)
+                for (const HostBatch::Group& g : p.batch->groups)
+                    if (field(g.st.prim, 4, 1) != 0 && frame_format(field(g.st.tex0, 20, 6))) note(field(g.st.tex0, 0, 14));
+        }
+    } else {
     for (const Primitive& p : prims) {
         if (field(p.st.prim, 4, 1) != 0 && frame_format(field(p.st.tex0, 20, 6))) sampled.insert(field(p.st.tex0, 0, 14));
         if (p.type == 9 && p.batch)  // (a batch: its groups' textures, as its triangles' would be)
             for (const HostBatch::Group& g : p.batch->groups)
                 if (field(g.st.prim, 4, 1) != 0 && frame_format(field(g.st.tex0, 20, 6))) sampled.insert(field(g.st.tex0, 0, 14));
     }
+    }
+    auto is_sampled = [&](uint32_t tbp) { return s_fast ? sampled_bit[tbp & 0x3fff] != 0 && tbp < (1u << 14) : sampled.count(tbp) != 0; };
     int cur_rt = -1;  // the target bound: -1 the screen (-2: not known, set again)
     std::vector<V> verts;
     // Consecutive primitives with the same GL state are one buffer upload and one draw: `key` holds
@@ -2128,6 +2148,13 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         return j - i;
     };
     for (size_t pi = from; pi < prim_end; ++pi) {
+        if (s_fast) {  // (M28c) the primitives ahead and their vertices read in early: some 20,000 a frame on levels 2, 4, 14, 17
+            if (pi + 8 < prim_end) {
+                const char* q = reinterpret_cast<const char*>(&prims[pi + 8]);
+                for (size_t o = 0; o < sizeof(Primitive); o += 64) __builtin_prefetch(q + o);
+            }
+            if (pi + 4 < prim_end && !prims[pi + 4].v.empty()) __builtin_prefetch(prims[pi + 4].v.data());
+        }
         if (!s_skip.empty() && std::find(s_skip.begin(), s_skip.end(), pi) != s_skip.end()) continue;
         const Primitive& pr = prims[pi];
         if (pr.type == 11) continue;  // (the sections' marker: nothing to draw)
@@ -2341,7 +2368,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             // top left
             auto psm16 = [](uint32_t psm) { return psm == 0x02 || psm == 0x0a; };
             const bool to_rt = static_cast<int>(fbp) != v.screen_fbp &&
-                               (sampled.count(fbp * 32) != 0 || (v.rt_min_fbp >= 0 && static_cast<int>(fbp) >= v.rt_min_fbp) ||
+                               (is_sampled(fbp * 32) || (v.rt_min_fbp >= 0 && static_cast<int>(fbp) >= v.rt_min_fbp) ||
                                 (v.screen_psm >= 0 && psm16(field(st.frame, 24, 6)) && !psm16(static_cast<uint32_t>(v.screen_psm))) ||
                                 (v.screen_fbw > 0 && static_cast<int>(field(st.frame, 16, 6)) != v.screen_fbw));
             const bool scr_tex = tme && !to_rt && v.screen_fbp >= 0 && field(st.tex0, 0, 14) == static_cast<uint32_t>(v.screen_fbp) * 32 && field(st.tex0, 20, 6) == 0;
@@ -2354,7 +2381,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             const float tw = static_cast<float>(1 << std::min(10u, field(st.tex0, 26, 4))), th = static_cast<float>(1 << std::min(10u, field(st.tex0, 30, 4)));
             // (M28b) the targets' map looked up only for a primitive that may sample one (a page's base, a page this frame samples):
             // `src_rt` is read only where `from_rt` holds; the same answer without a map lookup a textured primitive
-            const bool may_rt = tme && !scr_tex && field(st.tex0, 0, 14) % 32 == 0 && sampled.count(field(st.tex0, 0, 14)) != 0;
+            const bool may_rt = tme && !scr_tex && field(st.tex0, 0, 14) % 32 == 0 && is_sampled(field(st.tex0, 0, 14));
             const auto src_rt = may_rt ? g_rt.find(field(st.tex0, 0, 14) / 32) : g_rt.end();
             const bool from_rt = may_rt && src_rt != g_rt.end();
             // sampling the target it draws into: GL leaves the result undefined (a texel the draw itself wrote may or may not be

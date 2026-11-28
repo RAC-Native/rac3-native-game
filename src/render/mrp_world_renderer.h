@@ -24,6 +24,8 @@
 #ifndef RAC3_RENDER_MRP_WORLD_RENDERER_H
 #define RAC3_RENDER_MRP_WORLD_RENDERER_H
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -35,6 +37,8 @@ struct HostDrawCtx;
 namespace rac3::mrpw {
 
 struct WorldFrame;
+struct SceneFrame;
+struct WorldPlan;
 
 // orig: (none) the projection (0 the world renderers' GL projection: later; 1 the VU's onto the game's frame), the texture level
 // rule (0 the GS's from Q), the GS's fog (1 as the packets enable it, RAC3_MRPW_FOG; 2 as the replica: RAC3_GS_FOG)
@@ -49,6 +53,17 @@ void mrp_world_set_frame(std::shared_ptr<WorldFrame> wf);
 void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c);
 // orig: (none) testing (RAC3_MRPW_TEXCHECK): the replica's world triangles' textures against the scene's level textures
 void mrp_world_texcheck(const std::vector<gs::Primitive>& prims, const std::shared_ptr<WorldFrame>& wf);
+// (M28c, RAC3_PERF_PLAN_THREAD) the frame's batches and draw commands made on the scene's workers (rac1's build_triangles there):
+// orig: (none) whether they are (the scene's worker, a frame at a time)
+bool mrp_world_plan_on();
+// orig: (none) a new plan (its type the renderer's)
+std::shared_ptr<WorldPlan> mrp_world_plan_new();
+// orig: (none) the passes [lo, hi) of `S` planned into `P` (by S's pass index), each from the registers the frame before's same place had
+void mrp_world_plan_passes(WorldPlan& P, const SceneFrame& S, size_t lo, size_t hi);
+// orig: (none) the passes planned on the mobys' own scene (`from`) put after P's first `at`, their runs moved by `run_shift` (merge_scene's)
+void mrp_world_plan_append(WorldPlan& P, WorldPlan&& from, size_t at, uint32_t run_shift);
+// orig: (none) the draw commands of every run of `S` (the world's and the mobys'; the effects', merged at the drawing, made there)
+void mrp_world_plan_commands(WorldPlan& P, const SceneFrame& S, int level);
 // orig: (none) the totals at the run's end (the host, after the sink and the scene's worker are done)
 void mrp_world_report();
 
