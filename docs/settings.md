@@ -385,6 +385,7 @@ rest are listed with estimates in [port-inventory.md](port-inventory.md).
 | Intro Movies (`skip_intro`) | Original, Skip | Original | Skip: the movies the front end plays on its own are ended at their first picture by the movie player's own skip (the return value START gives): the logos at the start (sector 0x63444, the front end's mode 0x80: START cannot skip them in the original) - the game then goes to the main menu without the intro (0x9d5), as when START skips the intro - and the attract loop's movies when the main menu waits. "On its own": no button pressed in the front end since the start or since its movie before; NEW GAME's movie (0x47d0) and the multiplayer tutorial follow a press and play, the levels' movies always play |
 | **Voice** (`voice_language`: `same`, `en`, `fr`, `de`, `es`, `it`; M19) | Same as Text, English, French, German, Spanish, Italian | Same as Text | the spoken language apart from the text's (below, "Voice and Fades (M19)") |
 | **Fades** (`fades`: 1 Original, 0 Fast; M19) | Original, Fast | Original | Fast: the screen fade's frames run inside one host frame, the screen cuts (below) |
+| **Corrected Texts** (`corrected_texts`: 0, 1; rac1's key) | Off, On | Off | the main menu's page only, shown only when the PAL disc is a data disc: the North American texts as the PAL disc corrects them (below, "Corrected Texts") |
 
 Proofs (`RAC3_RAMHASH`, every frame, headless, one run at a time; scratch/m17):
 
@@ -524,6 +525,64 @@ Proofs (`RAC3_RAMHASH` every frame, headless, one run at a time; scratch/m20; th
 | Speakers 5.1, 7.1, High Precision with 7.1: the reference run; 7.1: the tour | the defaults | the same at every frame, the same pictures; the sound: audio.md |
 | the null device's mirror (`RAC3_AUDIO_DEVICE=null`), Stereo and High Precision 7.1 | the defaults | the same at every frame, the same pictures |
 | the pages (`scratch/m20/fe_pads.txt`, `pause_pads.txt`; `RAC3_LANGUAGE` en, fr, de, es, it) | - | every page in each language (the pictures `scratch/m20/ffe_<lang>_grid.png`, `fpause_<lang>_grid.png`); the Sound page's Mix Original -> High Precision, Speakers Stereo -> 5.1 -> 7.1 stepped |
+
+### Corrected Texts
+
+rac1's row, the same way (`src/enhance/corrected_texts.{h,cpp}`, `// orig: (none)`): main menu > Options > Advanced > **Corrected
+Texts: Off / On**, off by default, a global setting kept in the preferences only (`corrected_texts 0|1` in `advanced_options.txt`,
+never with a save), shown only when the PAL disc (SCES-52456) is a data disc (`assets/iso/data-discs.txt`, decision 14) and the
+game's disc is the North American one. With it on, the strings the PAL disc corrects are shown as the PAL disc has them, in every
+language the game shows (English, French, German, Spanish, Italian). `RAC3_CORRECTED_TEXTS=1` / `0` overrides the row for testing.
+
+**Which strings.** Only real corrections, never the PAL release's own wording. The census and the review (scratch/ct/PLAN.md:
+every bank the game relocates, NTSC against PAL by id; 1,749 distinct differing strings; the ids the same on both discs, PAL only
+adds new ones) classed each difference as a correction, regional, broken in PAL or unclear. Taken: the corrections the
+single-player game shows, 324 of them: English 9, French 99, German 121, Spanish 43, Italian 52 (about 307 strings, 28 KB). For
+example: the vid-comic challenges' "?:??" target times, "(optional)" missing from optional missions, untranslated placeholders
+("DO NOT TRANSLATE", raw string ids, "[left analog stick]" where the glyph belongs), names made the ones the rest of the language's
+game uses (German's Liquid Nitrogen Gun family, the front end's older names), the ellipsis the level banks store as "&" (which the
+font draws as an ampersand), French "œ" stored as "S", wrong accents (French "RÈGLER L'ÈCRAN" on the Options screen), the Spanish
+quotation marks the North American text stores as 0x1c / 0x1d (which the font draws as nothing). Not taken: the PAL wording of the
+buttons ("START button"), its network and customer-service messages, its memory card terms, its titles, strings it blanked, its
+credits (a bank of its own build: no id in common), new texts (its costumes); the Italian "Ratchet e Clank 3" (the PAL title); 74
+corrections of multiplayer and online texts (the port never shows them: kept in the list for when multiplayer is ported); one German
+mission name whose "(optional)" takes three lines of the Missions page's title box. The list (`corrected_texts_list.cpp`, generated
+by `scratch/ct/gen_list.py`) holds numbers only: the language, the id, the FNV-1a 32 hash of the North American string (the front
+end's bank has older versions of some ids than the levels'; only the reviewed version is taken) and a group. Nothing of the discs
+is in the repository: the strings are read at run time from the PAL disc's front end banks (global header 1's file, its five WAD
+banks, which hold every id of every level's bank with the same strings). The PAL disc's level 30 keeps the North American text
+unchanged; matching by the string corrects it as the others.
+
+**How.** The strings are written to an EE block the game never uses, **0xf2000..0xfc000** (the PS2 kernel's first megabyte, as
+our pages' strings at 0xf0000..0xf0f10; checked zero before the first write), and the records of the relocated text tables point
+at them. The game relocates its tables in generated code: the front end's in `boot_main` 0x381280 and `text_bank_load` 0x3b6560
+(`*(0x1d9a20)`, count `*(0x31cd2c)`), a level's in its setup 0x4252f0 (`*(0x1dfd40)`, `*(0x2e5f9c)`), and the help log (pause >
+Help > Help Log) swaps in the global bank (global header 7: every level's text) with 0x49f628 and puts the level's back with
+0x49eb00. No hook point of its own (no regeneration): the table in use is checked at each text lookup (the hook point 0x4181a0
+`+main`, chained before the Options pages' hook) and after each game frame (the help messages 0x4182c8 and the help log 0x49f068 read
+the records without the lookup). Before anything is written the table is checked (a sane count, inside EE RAM, every record's
+string after it): a level's load leaves the old pointer on memory being written over, and that is left alone (logged). A record
+of the first patched kept as a sentinel tells a table relocated again. Only the records' string pointers (+0) change; their +8,
++0xc (an alternate id) and +0xe (a speaker icon) stay the North American ones. A change of the row on the main menu acts at once
+(the main menu's records patched, or put back and the block cleared). Headless runs keep the row off.
+
+The main menu's Advanced page has six rows with it; our main menu pages now show 5 rows and scroll (the list's sixth row was drawn
+under the frame's edge, as the pause menu's: Graphics' rows too).
+
+Testing: `RAC3_CT_LOG=1` logs each corrected id the lookup answers and each corrected help message shown; `RAC3_CT_SHOW=<shown>=
+<source>,..` points the record of text id `<shown>` at the string of `<source>` (a string drawn on a screen easy to reach: its
+glyphs and its layout).
+
+Proofs (headless, the integrated GPU, one run at a time; scratch/ct):
+
+| Run | Against | Result |
+|---|---|---|
+| the gate (`tools/native/gate.sh`, the row off: the defaults) | the goldens | RAM hash of every frame, the traces and the shots identical on the 14 tours (see status.md) |
+| German, row on (`RAC3_CORRECTED_TEXTS=1`): the reference run, RAM dumps at 1000 (front end), 2600 (level 1 loaded), 3500 | the same, row off | only the block (6,937 words) and the patched records' pointers differ: 117 in the front end's table, 65 in level 1's; nothing else |
+| German, the help log opened (pause > Help > Help Log at 4300): dumps 4302, 4304, 4400 | row off | the block, level 1's 65 and the global bank's 71 pointers (patched at 4303); no other word, no copy of a pointer elsewhere |
+| Italian, level 1 -> level 2 (the debug menu's level exit at 3100): dumps 3200, 3700, 4400, 5400 | row off | during the load only the block differs (the old pointer left alone, 20 checks logged); level 2's 34 pointers from 3503 |
+| the main menu's row in French and Spanish: Off -> On -> Off | - | the Options screen's R1 label "RÈGLER L'ÈCRAN" -> "RÉGLER L'ÉCRAN" (Spanish "AJUSTAR" -> "AJUST.") at once, back at Off (90 / 41 records put back) |
+| the Missions page (`RAC3_CT_SHOW`): Spanish 0x1c quotes, row off and on; the longest "(optional)" names in German, French, Italian, Spanish | - | the North American 0x1c / 0x1d draw as nothing, PAL's quotes draw; the names fit their two lines but German 4551's (three: left out) |
 
 ## Debug tools
 
