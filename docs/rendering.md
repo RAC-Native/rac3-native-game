@@ -728,6 +728,14 @@ the scene is the widened world passes' chain, decoded) and the mobys skinned fro
 chain). M25 made the runs' routines cheaper instead (level 1's VU0 routines on a copy of VU0's registers, the skinning's records
 taken from the picture's run's); the pictures and RAM are main's.
 
+## M27: the host-decided world weighed (2026-11-28)
+
+rac1's host-decided world (`mrp_world_static`, `tfrag_decide`, the direct world; rac1 native/1.0 b5a4274f) was not ported: its
+decisions are close to the passes' but not the same bits (rows within 1e-4, a fade in 677 draws), so the widened picture would
+change, and RAC3's tie pass runs VU0 micro programs per instance with no rac1 counterpart. The facts and the order proposed instead:
+[native-plan.md](native-plan.md) "M27 status"; the frame on the 890M: [performance.md](performance.md) "M27's baseline". The
+renderer is unchanged.
+
 ## Switches
 
 - M25's: performance.md "Switches" (`RAC3_PERF_VU0L`, `_VU0L_EVERY`, `RAC3_PERF_SKIN_RECMEMO`).
