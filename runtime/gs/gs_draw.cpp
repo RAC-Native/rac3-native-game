@@ -192,6 +192,50 @@ void clear_whole(GLbitfield what) {
 }
 std::map<uint32_t, RenderTarget>& g_rt_all();
 // the target's depth buffer, its size the target's (attached to its framebuffer; the framebuffer left bound)
+// (M28b, RAC3_PERF_RT_POOL, Vulkan) a render target made again at another size (a page drawn at two sizes in a frame: level 4's and
+// 14's openings, every frame) destroyed its image and made a new one each time: a tenth of the main thread's time there (the
+// allocation, the view, the deferred destruction at the frame's start). Its images are kept instead, and one of the same size and
+// format taken again once the frames that may have used it are done (kFramesInFlight + 2 frames later: the frame's own commands and
+// the uploads' batch submitted at the next frame's start). A target made again is cleared whole as before (vk_clear_new), so the
+// image's old texels are never seen: the same picture. At most 24 kept; the oldest destroyed past that.
+struct PooledImage {
+    vk::GpuImage img;
+    uint64_t freed = 0;
+};
+std::vector<PooledImage> g_rt_pool;
+bool rt_pool_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_PERF_RT_POOL");
+        return e == nullptr || std::atoi(e) != 0;
+    }();
+    return on;
+}
+void rt_image_release(vk::GpuImage& img) {
+    if (!rt_pool_on() || img.image == VK_NULL_HANDLE) {
+        vk::destroy_image(img);
+        return;
+    }
+    g_rt_pool.push_back({img, vk::frame_number()});
+    img = vk::GpuImage{};
+    if (g_rt_pool.size() > 24) {
+        vk::destroy_image(g_rt_pool.front().img);
+        g_rt_pool.erase(g_rt_pool.begin());
+    }
+}
+// an image of the pool of that size and format no frame in flight may still use, or none
+bool rt_image_take(uint32_t w, uint32_t h, VkFormat fmt, vk::GpuImage& out) {
+    if (!rt_pool_on()) return false;
+    const uint64_t now = vk::frame_number();
+    for (size_t i = 0; i < g_rt_pool.size(); ++i) {
+        const PooledImage& p = g_rt_pool[i];
+        if (p.img.width == w && p.img.height == h && p.img.format == fmt && now >= p.freed + vk::kFramesInFlight + 2) {
+            out = p.img;
+            g_rt_pool.erase(g_rt_pool.begin() + static_cast<std::ptrdiff_t>(i));
+            return true;
+        }
+    }
+    return false;
+}
 void render_target_depth(RenderTarget& r) {
     if (vk::is_active()) {  // (M23) a D32 image, cleared to the far end; a target bound gets it at once
         r.depth = 1;
@@ -200,10 +244,11 @@ void render_target_depth(RenderTarget& r) {
         for (const auto& [pg, t] : g_rt_all()) if (&t == &r) page = static_cast<int>(pg);
         const bool bound = page >= 0 && g_vk_bound == page;
         if (bound) vk_bind(-1);
-        vk::destroy_image(r.vd);
-        vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT,
-                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                         VK_IMAGE_ASPECT_DEPTH_BIT, r.vd);
+        rt_image_release(r.vd);  // (M28b: kept for a later target of its size, RAC3_PERF_RT_POOL)
+        if (!rt_image_take(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT, r.vd))
+            vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT,
+                             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                             VK_IMAGE_ASPECT_DEPTH_BIT, r.vd);
         vk_clear_new(r.vd, true, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         r.depth_w = r.w;
         r.depth_h = r.h;
@@ -252,10 +297,11 @@ RenderTarget& render_target(uint32_t fbp, int w, int h) {
         r.lh = h;
         r.w = r.kx == 1.0f ? w : static_cast<int>(std::lround(static_cast<float>(w) * r.kx));
         r.h = r.ky == 1.0f ? h : static_cast<int>(std::lround(static_cast<float>(h) * r.ky));
-        vk::destroy_image(r.vc);
-        vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_R8G8B8A8_UNORM,
-                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                         VK_IMAGE_ASPECT_COLOR_BIT, r.vc);
+        rt_image_release(r.vc);  // (M28b: kept for a later target of its size, RAC3_PERF_RT_POOL)
+        if (!rt_image_take(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_R8G8B8A8_UNORM, r.vc))
+            vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_R8G8B8A8_UNORM,
+                             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                             VK_IMAGE_ASPECT_COLOR_BIT, r.vc);
         vk_clear_new(r.vc, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if (r.depth != 0) render_target_depth(r);
         return r;
@@ -947,6 +993,8 @@ void vk_draw_shutdown() {
         vk::destroy_image_now(r.vd);
     }
     g_rt.clear();
+    for (PooledImage& pi : g_rt_pool) vk::destroy_image_now(pi.img);  // (M28b)
+    g_rt_pool.clear();
     for (auto& [p, c] : g_rt_read) vk::destroy_image_now(c.img);
     g_rt_read.clear();
     for (auto& [k, e] : g_tex) vk::destroy_image_now(e.img);
@@ -2304,8 +2352,11 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             const double rt_zs = field(st.zbuf, 24, 4) == 0 ? 1.0 / 4294967296.0 : field(st.zbuf, 24, 4) == 1 ? 1.0 / 16777216.0 : 1.0 / 65536.0;
             const bool ztest = rt_z || (depth != nullptr && !to_rt && field(st.test, 16, 1) != 0 && ztst != 1);
             const float tw = static_cast<float>(1 << std::min(10u, field(st.tex0, 26, 4))), th = static_cast<float>(1 << std::min(10u, field(st.tex0, 30, 4)));
-            const auto src_rt = tme ? g_rt.find(field(st.tex0, 0, 14) / 32) : g_rt.end();
-            const bool from_rt = tme && !scr_tex && field(st.tex0, 0, 14) % 32 == 0 && src_rt != g_rt.end() && sampled.count(field(st.tex0, 0, 14)) != 0;
+            // (M28b) the targets' map looked up only for a primitive that may sample one (a page's base, a page this frame samples):
+            // `src_rt` is read only where `from_rt` holds; the same answer without a map lookup a textured primitive
+            const bool may_rt = tme && !scr_tex && field(st.tex0, 0, 14) % 32 == 0 && sampled.count(field(st.tex0, 0, 14)) != 0;
+            const auto src_rt = may_rt ? g_rt.find(field(st.tex0, 0, 14) / 32) : g_rt.end();
+            const bool from_rt = may_rt && src_rt != g_rt.end();
             // sampling the target it draws into: GL leaves the result undefined (a texel the draw itself wrote may or may not be
             // seen, as the GPU's caches go: it changed with the draws before it). The GS reads its memory as it is; here a run of
             // such primitives reads a copy of the target made when the run begins (rt_read_copy, below), the same each time

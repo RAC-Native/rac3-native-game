@@ -861,16 +861,69 @@ void vk_bind_words() {
 
 // orig: (none) (M23) a batch's set 1: its uniforms' block (filled by `fill`, ubo::kWorld_* offsets) and its texture (bind_run_texture's;
 // none: a white one), bound
+// (M28b, RAC3_PERF_SET_CACHE) a frame's sets 1 kept by what they hold (the block's bytes, the texture's view and sampler): a batch
+// whose block and texture another batch of the frame already had binds that set again, without a new block in the ring, a new set
+// and its writes (the casters' batches, the same states pass after pass). The same descriptors, so the same draws. Per Vulkan frame
+// (its pools are reset at its start); `=0` a set a batch as before.
+struct SetKey {
+    uint8_t b[vk::shaders::ubo::kWorld_size];
+    VkImageView view;
+    VkSampler smp;
+    bool operator==(const SetKey& o) const { return view == o.view && smp == o.smp && std::memcmp(b, o.b, sizeof b) == 0; }
+};
+struct SetKeyHash {
+    size_t operator()(const SetKey& k) const {
+        uint64_t h = 0xcbf29ce484222325ull ^ reinterpret_cast<uintptr_t>(k.view) ^ (reinterpret_cast<uintptr_t>(k.smp) << 1);
+        for (uint8_t c : k.b) h = (h ^ c) * 0x100000001b3ull;
+        return static_cast<size_t>(h);
+    }
+};
+struct SetCache {
+    uint64_t frame = ~0ull;
+    std::unordered_map<SetKey, VkDescriptorSet, SetKeyHash> sets;
+    uint64_t hits = 0, misses = 0;
+} g_set_cache;
+bool set_cache_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_PERF_SET_CACHE");
+        return e == nullptr || std::atoi(e) != 0;
+    }();
+    return on;
+}
 template <typename F>
 void vk_bind_batch(F&& fill) {
+    SetKey key;
+    VkSampler def_smp = VK_NULL_HANDLE;
+    if (set_cache_on()) {
+        std::memset(key.b, 0, sizeof key.b);
+        fill(key.b);
+        key.view = g_vkw.tex != VK_NULL_HANDLE ? g_vkw.tex : vk::white_texture_array().view;
+        key.smp = g_vkw.smp != VK_NULL_HANDLE ? g_vkw.smp
+                                              : (def_smp = vk::get_sampler(VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                                                                           VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE));
+        if (g_set_cache.frame != vk::frame_number()) {
+            g_set_cache.frame = vk::frame_number();
+            g_set_cache.sets.clear();
+        }
+        const auto it = g_set_cache.sets.find(key);
+        if (it != g_set_cache.sets.end()) {
+            ++g_set_cache.hits;
+            vkCmdBindDescriptorSets(vk::cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkw.layout, 1, 1, &it->second, 0, nullptr);
+            return;
+        }
+        ++g_set_cache.misses;
+    }
     const vk::RingAlloc ra = vk::alloc_ring(vk::shaders::ubo::kWorld_size, 256);
     std::memset(ra.ptr, 0, vk::shaders::ubo::kWorld_size);
-    fill(static_cast<uint8_t*>(ra.ptr));
+    if (set_cache_on()) std::memcpy(ra.ptr, key.b, sizeof key.b);
+    else fill(static_cast<uint8_t*>(ra.ptr));
     const VkDescriptorSet set = vk::alloc_descriptor_set(g_vkw.set1);
+    if (set_cache_on()) g_set_cache.sets.emplace(key, set);
     const VkDescriptorBufferInfo bi{ra.buffer, ra.offset, vk::shaders::ubo::kWorld_size};
     VkDescriptorImageInfo ii{};
     ii.imageView = g_vkw.tex != VK_NULL_HANDLE ? g_vkw.tex : vk::white_texture_array().view;
     ii.sampler = g_vkw.smp != VK_NULL_HANDLE ? g_vkw.smp
+                 : def_smp != VK_NULL_HANDLE ? def_smp
                                               : vk::get_sampler(VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
     ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     VkWriteDescriptorSet w[2]{};
@@ -1033,7 +1086,10 @@ std::vector<uint32_t>& desc_dbg() {
 bool prepare(WorldFrame& wf) {
     if (g_prepared == wf.scene.serial && wf.scene.serial != 0) return wf.scene.ok;
     const auto t0 = std::chrono::steady_clock::now();
-    wf.ready();
+    {
+        const prof::Zone wait_zone(prof::kSceneWait);  // (M28b: the wait for the scene's workers, apart from the drawing's own work)
+        wf.ready();
+    }
     g_prepared = wf.scene.serial;
     SceneFrame& S = wf.scene;
     if (!S.ok || !init_gl()) return false;
@@ -2408,6 +2464,9 @@ void mrp_world_report() {
                          "against the states made, %llu differ\n",
                  pkt_memo_mode(), static_cast<unsigned long long>(g_st.memo_gdraws), static_cast<unsigned long long>(g_st.memo_hits),
                  static_cast<unsigned long long>(g_st.memo_checked), static_cast<unsigned long long>(g_st.memo_bad));
+    if (g_set_cache.hits + g_set_cache.misses != 0)
+        std::fprintf(stderr, "[perf] the batches' sets (RAC3_PERF_SET_CACHE, Vulkan): %llu bound again, %llu made\n", static_cast<unsigned long long>(g_set_cache.hits),
+                     static_cast<unsigned long long>(g_set_cache.misses));
     std::fprintf(stderr, "[mrpw] the mobys' textures the assets do not name: %llu batches drawn with the GS replica's picture (%llu of them mipmapped: level 0 "
                          "drawn), %llu pictures uploaded; %llu places with such pictures\n",
                  static_cast<unsigned long long>(g_st.gs_tex_batches), static_cast<unsigned long long>(g_st.gs_tex_mipmapped),

@@ -911,10 +911,77 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     }
 }
 
+namespace {
+// (M28b, RAC3_PERF_RELEASE_THREAD) a drawn frame's primitives (some 20,000 a frame on the levels the VU1 port freed, each with its
+// vertices, its textures' and batch's shared pointers) and its world scene freed on a thread of their own: on the main thread their
+// destructors were a third of its time (level 14's opening, Original 4:3). Nothing in them is the GPU's or the drawing's state (the
+// vertices, the TexImages' texels, the scene's vectors), so where they are freed changes nothing drawn. At most two frames wait:
+// a third waits for the thread (the memory stays bounded).
+struct Reaper {
+    std::mutex m;
+    std::condition_variable cv;
+    std::vector<std::pair<std::vector<gs::Primitive>, std::shared_ptr<mrpw::WorldFrame>>> q;
+    bool busy = false;
+    std::thread th;
+};
+Reaper* g_reaper = nullptr;
+bool release_thread_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_PERF_RELEASE_THREAD");
+        return e == nullptr || std::atoi(e) != 0;
+    }();
+    return on;
+}
+void reaper_loop() {
+    platform::set_thread_name("rac3-release");
+    for (;;) {
+        std::pair<std::vector<gs::Primitive>, std::shared_ptr<mrpw::WorldFrame>> job;
+        {
+            std::unique_lock<std::mutex> lk(g_reaper->m);
+            g_reaper->cv.wait(lk, [] { return !g_reaper->q.empty(); });
+            job = std::move(g_reaper->q.front());
+            g_reaper->q.erase(g_reaper->q.begin());
+            g_reaper->busy = true;
+        }
+        job.first.clear();
+        job.first.shrink_to_fit();
+        job.second.reset();
+        {
+            const std::lock_guard<std::mutex> lk(g_reaper->m);
+            g_reaper->busy = false;
+        }
+        g_reaper->cv.notify_all();
+    }
+}
+}  // namespace
+
 // orig: (none)
 void gs_display_release(DisplayFrame& f) {
-    f.prims.clear();
+    if (!release_thread_on() || f.prims.empty()) {
+        f.prims.clear();
+        f.world.reset();
+        return;
+    }
+    if (g_reaper == nullptr) {  // (never freed: the thread lives to the process's end; gs_display_release_sync empties it first)
+        g_reaper = new Reaper();
+        g_reaper->th = std::thread(reaper_loop);
+        g_reaper->th.detach();
+    }
+    {
+        std::unique_lock<std::mutex> lk(g_reaper->m);
+        g_reaper->cv.wait(lk, [] { return g_reaper->q.size() < 2; });
+        g_reaper->q.emplace_back(std::move(f.prims), std::move(f.world));
+    }
+    g_reaper->cv.notify_all();
+    f.prims = std::vector<gs::Primitive>();
     f.world.reset();
+}
+
+// orig: (none)
+void gs_display_release_sync() {
+    if (g_reaper == nullptr) return;
+    std::unique_lock<std::mutex> lk(g_reaper->m);
+    g_reaper->cv.wait(lk, [] { return g_reaper->q.empty() && !g_reaper->busy; });
 }
 
 }  // namespace rac3::host

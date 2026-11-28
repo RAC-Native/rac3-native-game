@@ -35,6 +35,7 @@ enum Stage : int {
     kGameThreadWait,    // the main thread waiting for the game thread's update (src/host/frame_pipe.h)
     kGameDrawWait,      // the game thread waiting for the main thread (a GL call it asked, gl_call)
     kSinkTakeWait,      // the main thread waiting for the sink's thread to reach the frame's end (gs_display_wait)
+    kSceneWait,         // (M28b) the drawing waiting for the world's scene (its workers' build: mrp_world_renderer.cpp prepare)
     kDraw,              // the frame's drawing: the GS replica's primitives (the 2D, the HUD, what no MRP drawer draws) and the
                         // GPU's time of the MRP's batches (their CPU side in the stages below)
     kMrpTfrag,          // the MRP's terrain batches (src/mrp/tfrag_mrp.cpp): their draws' CPU side

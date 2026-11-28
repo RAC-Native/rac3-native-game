@@ -1025,6 +1025,7 @@ int main(int /*argc*/, char** /*argv*/) {
             glfwPollEvents();
         }
         host::game_thread_stop();
+        host::gs_display_release_sync();
     }
     while (!pipeline && !glfwWindowShouldClose(window)) {
         prof::frame_mark();  // (the profiler: the frame before ends here)
