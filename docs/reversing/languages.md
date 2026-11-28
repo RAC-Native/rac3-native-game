@@ -104,7 +104,7 @@ then refreshes a few on-screen labels (0x3e7ee8 with text ids 0x107, 0xff, 0xcd5
 |---|---|
 | 0x0 + 16·k | `u32` string offset from the bank's start (a pointer once loaded) |
 | 0x4 + 16·k | `u32` text id |
-| 0x8 + 16·k | 8 bytes not read by the functions below |
+| 0x8 + 16·k | `u32` an index the PAL build renumbers (*hypothesis*: the help messages'); `+0xc` `s16` an alternate id (0x382430 / level 0x4181e0 return it when `*(*(0x1d52fc) + 0x550)` is set); `+0xe` `s16` a speaker icon (0x49eb98; 0xffff none) |
 | after the table | the strings, NUL-terminated (the first entry's offset is the table's size) |
 
 `text_find` 0x382380(id): linear search of the ids, -1 if absent. `text_get` 0x3823f0(id): the
@@ -195,7 +195,9 @@ Other readers of the language: 0x38a8a0 maps it to an index for a table at `*(0x
   (*hypothesis* from the call's arguments). Bank format: `{u32 count, u32 strings size, u32
   table size, 0}`, then the table (not decoded further).
 - **Global header 7** (TOC +0x4950): `+0x1838 + lang·8` = `{sector, count}` of a text bank per
-  value 0..7 (0x49f628 reads it with `lang`): the game's global text (control names, menus...).
+  value 0..7: every level's text (the level bank's ids and 630 more). The help log (pause > Help > Help Log; a GUI screen
+  0x49e9e0 registers, its update 0x49ea68) reads it with 0x49f628, saves the level's table (0x1d96fc, 0x1d9700), sets 0x1dfd40 /
+  0x2e5f9c to it and relocates it; its exit 0x49eb00 puts the level's back (settings.md "Corrected Texts").
 - **Global header 2** (TOC +0x690): `+0x5c0 + lang·8` = the credits per value (0x3fc8c0 reads it
   with `lang`; value 1 has none).
 

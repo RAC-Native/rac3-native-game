@@ -61,6 +61,8 @@
 //                     fades 0, voice_language de; src/enhance/advanced.h); RAC3_ADVANCED_HOOKS=0 Voice's, Fades' and (M22) the Direct mouse's hooks not installed;
 //                     RAC3_TEST_UNFOCUSED=<frame>,<turns> the window seen without the focus for that many
 //                     turns of the host's loop at that frame
+//   RAC3_CORRECTED_TEXTS=1|0  Corrected Texts over the Advanced row (src/enhance/corrected_texts.h); RAC3_CT_LOG=1 each corrected id
+//                     the text lookup answers, with the game frame
 //   RAC3_LANGUAGE=en|fr|de|es|it  the text language of a test run (src/enhance/language.h; a headless run's is English);
 //                     RAC3_TEXT_LANGUAGES=5 the main menu's Language row with the five languages (a window's), 3 the game's own
 //   RAC3_FRAME_PROF=1  each 120 frames' mean update (of which the DMA sink), display and (pipelined) wall time per frame; each
@@ -81,6 +83,7 @@
 #include <enhance/voice.h>
 #include <enhance/page_text.h>
 #include <enhance/controls.h>
+#include <enhance/corrected_texts.h>
 #include <game/lib/movie_skip.h>
 #include <host/audio_out.h>
 #include <host/frame_pipe.h>
@@ -779,6 +782,7 @@ int main(int /*argc*/, char** /*argv*/) {
         }
         gui_pages_install();
         fe_pages_install();  // (M10: the main menu's Options shows them too, src/game/front/fe_pages.h)
+        enhance::corrected_texts_install();  // (Corrected Texts: the text lookup's hook chained over gui_pages.cpp's; src/enhance/corrected_texts.h)
     }
     host::port_check_install();     // (testing, RAC3_PORT_CHECK: each call of a hand port checked against the original, src/host/port_check.h)
     // the world renderer (src/render/mrp_world_renderer.h: rac1's, RAC3_RENDERER=mrp1 or the debug menu): the frame hooks' pass
@@ -854,6 +858,7 @@ int main(int /*argc*/, char** /*argv*/) {
                     RAC3_PROF_ZONE(kGameCode);
                     game_returned = ee_thread_run(game_entry);
                 }
+                enhance::corrected_texts_game_frame();  // (the text table in use checked between game frames)
 #ifdef RAC3_DEVTOOLS
                 RAC3_PROF_ZONE(kGameFrames);
                 devtools::dev_menu_game_frame();  // (the debug menu's cheats and its requests, between game frames)
@@ -1071,6 +1076,7 @@ int main(int /*argc*/, char** /*argv*/) {
                 RAC3_PROF_ZONE(kGameCode);
                 game_returned = ee_thread_run(game_entry);
             }
+            enhance::corrected_texts_game_frame();  // (the text table in use checked between game frames)
 #ifdef RAC3_DEVTOOLS
             RAC3_PROF_ZONE(kGameFrames);
             devtools::dev_menu_game_frame();  // (the debug menu's cheats and its requests, between game frames)

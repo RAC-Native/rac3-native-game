@@ -115,6 +115,7 @@ constexpr Text kTexts[] = {
     {{"Pause on Focus Loss", "Pause si inactif", "Pause ohne Fokus", "Pausa sin foco", "Pausa senza focus"}},
     {{"Intro Movies", "Vidéos d'intro", "Intro-Filme", "Vídeos de intro", "Filmati iniziali"}},
     {{"Fades", "Fondus", "Blenden", "Fundidos", "Dissolvenze"}},  // (rac1)
+    {{"Corrected Texts", "Textes corrigés", "Korrigierte Texte", "Textos corregidos", "Testi corretti"}},
     {{"Skip", "Passer", "Überspringen", "Saltar", "Salta"}},
     {{"Fast", "Rapides", "Schnell", "Rápidos", "Rapide"}},  // (rac1)
     {{"Same as Text", "Comme le texte", "Wie der Text", "Como el texto", "Come il testo"}},  // (rac1)

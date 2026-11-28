@@ -107,7 +107,9 @@ void list_make(int32_t count) {
     sw(sp + 0, 0x9000);
     const uint32_t buf = static_cast<uint32_t>(game(0x003b5250, 4).v0);
     const float f21 = bits(0x3f00182f), f6 = lwf(gp - 0x3ea8), f4 = lwf(gp - 0x3ea4), f5 = lwf(gp - 0x3ea0);
-    const int32_t shown = count < 7 ? count : 6;
+    // (the original shows up to 6 rows for its own 5; the frame has 5 bars and a sixth row is drawn under its edge, as on the pause
+    // menu's page (gui_pages.cpp): a page of ours with 6 rows or more shows 5, the list scrolling over the others)
+    const int32_t shown = count < 6 ? count : 5;
     const float f2 = (f4 - f6) - f5;
     sw(sp + 0x08, 0x14);
     sw(sp + 0x14, 2);

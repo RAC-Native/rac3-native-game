@@ -13,6 +13,8 @@
 //    levels' movies are played.
 //  - Voice (`voice_language`, rac1's key and names: same, en, fr, de, es, it; M19): the spoken language apart from the text's.
 //    Same as Text (the default) is the original. src/enhance/voice.h.
+//  - Corrected Texts (`corrected_texts`, rac1's key: 0 Off, 1 On): the North American texts as the PAL disc corrects them; the
+//    main menu's page only, shown only when the PAL disc is a data disc. src/enhance/corrected_texts.h.
 //  - Fades (`fades`, rac1's key: 1 Original, 0 Fast; M19): Original (RAC3's default) shows the screen fade's frames as on the PS2,
 //    Fast runs them inside one host frame (rac1's default; a removed compromise). src/enhance/fades.h.
 //  - (M20) The Sound page (rac1's Options > Sound rows the host keeps, in advanced_options.txt as rac1's): Mix (`audio_mix`: 0
@@ -40,6 +42,7 @@ struct Advanced {
     int voice = -1;           // (-1 the same as the text, else the game's language code: src/enhance/voice.h)
     bool audio_hp = false;    // (M20) the Sound page's Mix: High Precision (`audio_mix 1`)
     int audio_channels = 2;   // (M20) the Sound page's Speakers: 2 Stereo, 6 (5.1), 8 (7.1) (`audio_channels`)
+    bool corrected_texts = false;  // Corrected Texts (`corrected_texts`, rac1's key; src/enhance/corrected_texts.h)
     bool operator==(const Advanced&) const = default;
 };
 
@@ -68,6 +71,8 @@ void advanced_game_frame();
 bool advanced_fast_fades();
 // Voice: -1 the same as the text, else the game's language code (read by src/enhance/voice.cpp)
 int advanced_voice();
+// Corrected Texts: the row (read by src/enhance/corrected_texts.cpp, which applies RAC3_CORRECTED_TEXTS and the data disc)
+bool advanced_corrected_texts();
 
 // The pages: the pause menu's (the global rows) and the main menu's (the game's Subtitles row first)
 const GuiPage& advanced_page();

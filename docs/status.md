@@ -261,6 +261,14 @@ the boot ELF's loader, which unpacks the game.
     frame are kept now. Exact (RAM every frame and the shots, Vulkan, ten level / setting pairs; the gate). On a loaded machine levels
     2, 14 and 17 gain 1 to 11 frames a second; level 4 Enhanced is slower (27-29 against 30-32 widened; with the set cache off
     30-32: not explained) and waits for the scene's workers. The shadow maps (Part 3) not started.
+- **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
+  default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
+  every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,
+  German 121, Spanish 43, Italian 52), the PAL release's wording, titles and new texts left out, the 74 multiplayer / online ones kept
+  for later. The strings read from the PAL disc at run time (the repository: numbers only), written to the EE block 0xf2000..0xfc000,
+  the relocated tables' records pointed at them; checked at the text lookup's hook point and after each game frame (no regeneration).
+  Row off: the gate (RAM every frame, traces, shots). Row on: RAM dumps differ only in the block and the patched pointers (the front end,
+  level 1, the help log's global bank, a level load); shots in four languages.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the

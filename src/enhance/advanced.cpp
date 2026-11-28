@@ -2,6 +2,7 @@
 // per line) and the pages' rows. Host code.
 #include <enhance/advanced.h>
 
+#include <enhance/corrected_texts.h>
 #include <enhance/voice.h>
 
 #include <game/dispatch.h>
@@ -27,6 +28,7 @@ bool g_dirty = false;
 std::atomic<bool> g_skip_intro{false};
 std::atomic<bool> g_fast_fades{false};
 std::atomic<int> g_voice{-1};
+std::atomic<bool> g_corrected_texts{false};
 std::atomic<bool> g_pressed_since_movie{false};  // (Intro Movies: a button pressed in the front end since its last movie)
 
 // orig: (none) one key's value applied; false: not a key of ours
@@ -44,6 +46,7 @@ bool apply_key(Advanced& a, const char* key, const char* val) {
     else if (std::strcmp(key, "fades") == 0) a.fast_fades = v == 0;
     else if (std::strcmp(key, "audio_mix") == 0) a.audio_hp = v == 1;  // (M20, rac1's keys)
     else if (std::strcmp(key, "audio_channels") == 0) a.audio_channels = v == 6 || v == 8 ? v : 2;
+    else if (std::strcmp(key, "corrected_texts") == 0) a.corrected_texts = v != 0;  // (rac1's key)
     else return false;
     return true;
 }
@@ -72,14 +75,16 @@ void prefs_write(const Advanced& a) {
         std::fprintf(stderr, "[advanced] could not write %s\n", path.string().c_str());
         return;
     }
-    std::fprintf(f, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\n", a.focus_pause ? 1 : 0,
-                 a.skip_intro ? 1 : 0, a.fast_fades ? 0 : 1, voice_choice_name(a.voice), a.audio_hp ? 1 : 0, a.audio_channels);
+    std::fprintf(f, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\ncorrected_texts %d\n",
+                 a.focus_pause ? 1 : 0, a.skip_intro ? 1 : 0, a.fast_fades ? 0 : 1, voice_choice_name(a.voice), a.audio_hp ? 1 : 0,
+                 a.audio_channels, a.corrected_texts ? 1 : 0);
     std::fclose(f);
 }
 
 // ---- the pages ----
-enum Row : int { kSubtitles, kVoice, kFocusPause, kSkipIntro, kFades, kRows };
-constexpr const char* kNames[kRows] = {"Subtitles", "Voice", "Pause on Focus Loss", "Intro Movies", "Fades"};
+// (Corrected Texts: the main menu's page only, and only when a data disc gives them, src/enhance/corrected_texts.h)
+enum Row : int { kSubtitles, kVoice, kFocusPause, kSkipIntro, kFades, kCorrectedRow, kRows };
+constexpr const char* kNames[kRows] = {"Subtitles", "Voice", "Pause on Focus Loss", "Intro Movies", "Fades", "Corrected Texts"};
 constexpr int kVoices = static_cast<int>(sizeof kVoiceChoices / sizeof kVoiceChoices[0]);
 
 // orig: (none) the Voice row's place of a choice
@@ -101,6 +106,7 @@ void row_value(int r, std::string& name, std::string& value) {
     case kSkipIntro: value = a.skip_intro ? "Skip" : "Original"; break;
     case kVoice: value = voice_choice_text(a.voice); break;
     case kFades: value = a.fast_fades ? "Fast" : "Original"; break;
+    case kCorrectedRow: value = a.corrected_texts ? "On" : "Off"; break;
     default: break;
     }
 }
@@ -119,6 +125,14 @@ void row_step(int r, int dir) {
     case kFocusPause: a.focus_pause = dir == 0 ? !a.focus_pause : dir > 0; break;
     case kSkipIntro: a.skip_intro = dir == 0 ? !a.skip_intro : dir > 0; break;
     case kFades: a.fast_fades = dir == 0 ? !a.fast_fades : dir > 0; break;
+    case kCorrectedRow: {
+        const bool on = dir == 0 ? !a.corrected_texts : dir > 0;
+        if (on == a.corrected_texts) return;
+        a.corrected_texts = on;
+        advanced_set(a);
+        corrected_texts_row_changed();  // (the main menu's texts at once: patched, or put back)
+        return;
+    }
     case kVoice: {
         int i = voice_index(a.voice);
         if (dir == 0) i = (i + 1) % kVoices;
@@ -136,8 +150,7 @@ void row_step(int r, int dir) {
 void pause_row(int i, std::string& name, std::string& value) { row_value(i + 1, name, value); }
 void pause_step(int i, int dir) { row_step(i + 1, dir); }
 
-const GuiPage kPage{"ADVANCED", kRows - 1, &pause_row, &pause_step, 1};
-const GuiPage kMainPage{"ADVANCED", kRows, &row_value, &row_step, 1};
+const GuiPage kPage{"ADVANCED", kFades, &pause_row, &pause_step, 1};  // (Voice .. Fades)
 
 // ---- (M20) the Sound pages ----
 enum SoundRow : int { kSoundMode, kMix, kSpeakers, kSoundRows };
@@ -247,6 +260,7 @@ void advanced_load(bool enhancements) {
     g_skip_intro.store(g_a.skip_intro, std::memory_order_release);
     g_fast_fades.store(g_a.fast_fades, std::memory_order_release);
     g_voice.store(g_a.voice, std::memory_order_release);
+    g_corrected_texts.store(g_a.corrected_texts, std::memory_order_release);
 }
 
 void advanced_set(const Advanced& a) {
@@ -257,6 +271,7 @@ void advanced_set(const Advanced& a) {
     g_skip_intro.store(g_a.skip_intro, std::memory_order_release);
     g_fast_fades.store(g_a.fast_fades, std::memory_order_release);
     g_voice.store(g_a.voice, std::memory_order_release);
+    g_corrected_texts.store(g_a.corrected_texts, std::memory_order_release);
 }
 
 void advanced_frame() {
@@ -285,6 +300,8 @@ bool advanced_fast_fades() { return g_fast_fades.load(std::memory_order_acquire)
 
 int advanced_voice() { return g_voice.load(std::memory_order_acquire); }
 
+bool advanced_corrected_texts() { return g_corrected_texts.load(std::memory_order_acquire); }
+
 bool advanced_skip_intro() { return g_skip_intro.load(std::memory_order_acquire); }
 
 // orig: (none) the front end's movies it plays on its own: no button pressed since the start or since its movie before (the logos
@@ -303,7 +320,11 @@ void advanced_game_frame() {
 }
 
 const GuiPage& advanced_page() { return kPage; }
-const GuiPage& advanced_main_page() { return kMainPage; }
+const GuiPage& advanced_main_page() {
+    // (the Corrected Texts row only when a data disc gives the corrections)
+    static const GuiPage page{"ADVANCED", corrected_texts_available() ? kRows : kCorrectedRow, &row_value, &row_step, 1};
+    return page;
+}
 const GuiPage& sound_page() { return kSoundPage; }
 const GuiPage& sound_main_page() { return kSoundMainPage; }
 
