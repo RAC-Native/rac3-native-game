@@ -207,22 +207,23 @@ Resolution x1.00, `RAC3_FRAME_PROF=1 RAC3_PROFILER_DUMP=600`, `RAC3_CLOCK` fixed
 High), 4 = Aspect 4:3 Original, W = Fill Screen (16:9, the widened view's double run). Level 1: frames 3001..3600 of the reference
 run's pad script (Ratchet standing in the level). Levels 4 and 14 (the two slowest of the `levels` preset's runs): the reference run,
 the debug menu's warp at 3100, frames 3601..4200, no pause presses. Main's binary (66f6bf6). ms a host frame (the frame's period;
-the game thread's `Game code (EE update)`; `GPU busy`; the DMA sink thread's busy time), two rounds where given:
+the game thread's `Game code (EE update)`; the main thread's CPU time (the drawing's CPU side); `GPU busy`; the DMA sink thread's
+busy time), two rounds where given:
 
-| | frame | game thread | GPU busy | DMA sink | limit |
-|---|---|---|---|---|---|
-| Level 1, Original 4:3 | 12.2 / 15.4 | 9.2 / 10.9 | 10.6 / 10.6 | 6.3 / 8.4 | fits |
-| Level 1, Original widened | 16.0 / 20.8 | 15.5 / 20.0 | 13.2 / 13.6 | 5.9 / 7.7 | the game thread (borderline) |
-| Level 1, Enhanced 4:3 | 21.0 / 23.5 | 15.2 / 15.6 | 20.3 / 20.3 | 9.0 / 10.4 | the GPU |
-| Level 1, Enhanced widened | 25.6 / 30.5 | 20.9 / 27.7 | 23.3 / 25.5 | 8.9 / 11.1 | both (game thread and GPU) |
-| Level 4, Original 4:3 | 39.7 / 39.1 | 5.6 / 8.3 | 18.1 / 14.1 | 37.7 / 38.7 | the DMA sink |
-| Level 4, Original widened | 46.7 / 38.9 | 11.8 / 16.9 | 21.3 / 15.5 | 46.6 / 38.4 | the DMA sink |
-| Level 4, Enhanced 4:3 | 55.7 | 7.9 | 38.2 | 52.4 | the DMA sink |
-| Level 4, Enhanced widened | 38.5 | 11.7 | 25.9 | 38.5 | the DMA sink |
-| Level 14, Original 4:3 | 50.7 / 39.3 | 5.1 / 6.1 | 14.9 / 6.9 | 50.5 / 39.0 | the DMA sink |
-| Level 14, Original widened | 37.6 / 38.8 | 8.8 / 8.5 | 11.4 / 7.5 | 37.5 / 38.6 | the DMA sink |
-| Level 14, Enhanced 4:3 | 37.1 | 4.9 | 19.8 | 36.9 | the DMA sink |
-| Level 14, Enhanced widened | 37.8 | 9.5 | 21.3 | 37.6 | the DMA sink |
+| | frame | game thread | main thread CPU | GPU busy | DMA sink | limit |
+|---|---|---|---|---|---|---|
+| Level 1, Original 4:3 | 12.2 / 15.4 | 9.2 / 10.9 | 7.5 / 9.3 | 10.6 / 10.6 | 6.3 / 8.4 | fits |
+| Level 1, Original widened | 16.0 / 20.8 | 15.5 / 20.0 | 7.1 / 10.2 | 13.2 / 13.6 | 5.9 / 7.7 | the game thread (borderline) |
+| Level 1, Enhanced 4:3 | 21.0 / 23.5 | 15.2 / 15.6 | 14.5 / 15.5 | 20.3 / 20.3 | 9.0 / 10.4 | the GPU |
+| Level 1, Enhanced widened | 25.6 / 30.5 | 20.9 / 27.7 | 14.2 / 17.0 | 23.3 / 25.5 | 8.9 / 11.1 | both (game thread and GPU) |
+| Level 4, Original 4:3 | 39.7 / 39.1 | 5.6 / 8.3 | 9.9 / 11.9 | 18.1 / 14.1 | 37.7 / 38.7 | the DMA sink |
+| Level 4, Original widened | 46.7 / 38.9 | 11.8 / 16.9 | 9.0 / 13.4 | 21.3 / 15.5 | 46.6 / 38.4 | the DMA sink |
+| Level 4, Enhanced 4:3 | 55.7 | 7.9 | 16.6 | 38.2 | 52.4 | the DMA sink |
+| Level 4, Enhanced widened | 38.5 | 11.7 | 10.4 | 25.9 | 38.5 | the DMA sink |
+| Level 14, Original 4:3 | 50.7 / 39.3 | 5.1 / 6.1 | 8.6 / 9.4 | 14.9 / 6.9 | 50.5 / 39.0 | the DMA sink |
+| Level 14, Original widened | 37.6 / 38.8 | 8.8 / 8.5 | 7.4 / 7.8 | 11.4 / 7.5 | 37.5 / 38.6 | the DMA sink |
+| Level 14, Enhanced 4:3 | 37.1 | 4.9 | 8.2 | 19.8 | 36.9 | the DMA sink |
+| Level 14, Enhanced widened | 37.8 | 9.5 | 9.1 | 21.3 | 37.6 | the DMA sink |
 
 Caveats. The machine was shared (rac1's worktree builds ran throughout, load 7 to 12; the 890M shares the memory's bandwidth with the
 CPU): the game thread moved by up to a third between rounds; every cell is one or two runs. Levels 4 and 14's windows are their
@@ -235,16 +236,21 @@ MRP's GPU)`): which of the renderer's passes costs the GPU most is not visible y
 What it says:
 
 - **Level 1 Original reaches 60 at 4:3 and is at the limit widened** (16 to 21 ms, the game thread's double run; the GPU 13 ms
-  fits). Original's GPU is not the limit on level 1.
-- **Enhanced is GPU-bound on level 1**: 20.3 ms at 4:3, 23 to 25 widened, on the 890M (M25's 20.7 ms was the 890M's too, or close
-  to it). Widened, the game thread is over budget as well.
-- **Levels 4 and 14 run at 20 to 27 frames a second in every setting, bound by the DMA sink**: one VU1 micro program with no port
-  runs on the VU interpreter (`[VU1] no port for the microprogram started at 000`). `RAC3_VU_FALLBACK=1` on level 4: micro image
-  `b4806dac8d192647`, 766 starts in 4300 frames, 23.1 s on the interpreter (30 ms a start, about one start a frame); a second image
-  (`9af450868eac942e`) once, 28 ms. The same line is in 16 of the goldens' logs: levels 2, 4, 5, 9, 12, 14, 17, 18, 19, 20, 22 and 29
-  (and the tour, on level 2). **This is the first thing "playable" needs**, before any of the game thread's work: most levels after
-  the first are held at about 25 frames a second by it, whatever the settings. Whether it is one program on all of them is still to
-  check (the image's hash per level, `RAC3_VU_FALLBACK=1`). A port is a VU1 set added to the generated programs
+  fits). Original's GPU is not the limit on level 1. On level 4's free play Original 4:3 measured 14 to 22 ms of GPU, unsteady at
+  22 to 25 frames a second: Original may be GPU-bound there; to judge once the sink is fixed.
+- **Enhanced is GPU-bound on level 1**: 20.3 ms at 4:3, 23 to 25 widened, on the 890M. M25's 20.7 ms agrees: its logs are not
+  kept, but M24's one kept Vulkan log, unpinned with two devices seen, names the 890M (`scratch/m24/g_l8_vk.log`), so the device
+  choice took the 890M then. Next behind the GPU is the main thread's drawing (14 to 17 ms of CPU with Enhanced); widened, the
+  game thread is over budget as well.
+- **Levels 4 and 14 run at 20 to 27 frames a second in every setting, bound by the DMA sink**: a VU1 micro program with no port
+  runs on the VU interpreter (`[VU1] no port for the microprogram started at 000`). `RAC3_VU_FALLBACK=1`, Original 4:3, the same
+  window: level 4, micro image `b4806dac8d192647`, 766 starts in 4300 frames, 23.1 s on the interpreter (30 ms a start, about one a
+  frame); level 17 the same image, 776 starts, 39.4 s (51 ms a start: the frame 57 ms, the sink 57 ms); level 2 the other image,
+  `9af450868eac942e`, 777 starts, 30.8 s (40 ms a start: the frame 40 ms, the sink 40 ms; M24 / M25 timed only level 2's game
+  thread, 3.6 ms); level 20's window is the pause menu (31 starts). The line is in 16 of the goldens' logs: levels 2, 4, 5, 9, 12, 14,
+  17, 18, 19, 20, 22 and 29 (and the tour, on level 2); the cost is measured on 2, 4, 14 and 17, the others' still to measure.
+  **This is the first thing "playable" needs**, before any of the game thread's work: those levels are held at 17 to 27 frames a
+  second by it, whatever the settings. Two programs (two micro images at start 0x000) so far. A port is a VU1 set added to the generated programs
   (`tools/codegen/gen_world_vu.py`'s `SETS`), which changes the code generator's fingerprint (a regeneration: a decision for Daino);
   a port made at build time outside `tools/codegen/`, as M25's VU0 copies are (`tools/vu0local/`, into `build/`), may avoid that:
   to verify.

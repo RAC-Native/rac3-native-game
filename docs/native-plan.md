@@ -279,12 +279,14 @@ Part 0 (performance.md "M27's baseline") also showed that the world passes are n
 
 - Level 1 Original reaches 60 at 4:3 (12 to 15 ms) and is at the limit widened (16 to 21 ms, the game thread); its GPU fits (13 ms).
 - Enhanced is GPU-bound (20 ms at 4:3, 23 to 25 widened): the GPU's own stages are the work there, not the CPU's.
-- **Levels 4 and 14 (and, by their logs, 2, 5, 9, 12, 17, 18, 19, 20, 22, 29) are held at 20 to 27 frames a second by one VU1
-  micro program with no port, run on the VU interpreter on the DMA sink's thread (~30 ms a frame on level 4).**
+- **Levels 2, 4, 14 and 17 are held at 17 to 27 frames a second, in every setting, by VU1 micro programs with no port, run on the
+  VU interpreter on the DMA sink's thread (30 to 51 ms a frame; two micro images at start 0x000). The same log line is in levels 5,
+  9, 12, 18, 19, 20, 22 and 29's logs: their cost still to measure.**
 
 Proposed order instead (for Daino):
 
-1. **Port the unported VU1 program(s)** (start 0x000, level 4's image `b4806dac8d192647`; check each level's image first). Through
+1. **Port the unported VU1 programs** (start 0x000: `b4806dac8d192647` on levels 4 and 17, `9af450868eac942e` on level 2; check
+   each level's images first). Through
    `gen_world_vu.py` this is a regeneration (the fingerprint); a build-time generator outside `tools/codegen/` as M25's VU0 copies
    may avoid it (to verify). Proof: `RAC3_VU_SELFCHECK=1` (each start also on the interpreter), RAMHASH, shots, the gate.
 2. **The GPU's stages measured** (per-pass Vulkan timestamps in the world renderer, the lighting, the occlusion): Enhanced's limit.
