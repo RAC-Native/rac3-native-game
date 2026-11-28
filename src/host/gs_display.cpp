@@ -35,6 +35,7 @@
 #include <exception>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -891,6 +892,53 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
                 if (p.type == 7 || p.type == 8) return false;  // (the frame's picture, the host's 3D place)
                 return p.vu ? g_filter.hide_vu : g_filter.hide_2d;
             });
+    }
+    static const bool s_gshash = std::getenv("RAC3_GS_INHASH") != nullptr;  // (testing, M28b: the replica's primitives hashed, a line a frame)
+    if (s_gshash) {
+        static uint64_t n = 0;
+        std::unordered_map<const gs::TexImage*, uint64_t> th;
+        auto mix = [](uint64_t h, const void* p, size_t k) {
+            const auto* b = static_cast<const uint8_t*>(p);
+            for (size_t i = 0; i < k; ++i) h = (h ^ b[i]) * 0x100000001b3ull;
+            return h;
+        };
+        auto tex_hash = [&](const gs::TexImage* t) -> uint64_t {
+            if (t == nullptr) return 0;
+            const auto it = th.find(t);
+            if (it != th.end()) return it->second;
+            uint64_t h = mix(mix(0xcbf29ce484222325ull, &t->w, 4), &t->h, 4);
+            h = mix(h, t->px.data(), t->px.size() * 4);
+            th.emplace(t, h);
+            return h;
+        };
+        uint64_t hp = 0xcbf29ce484222325ull, ht = hp, hm = hp;
+        for (const gs::Primitive& p : f.prims) {
+            hp = mix(hp, &p.type, sizeof p.type);
+            hp = mix(hp, &p.st, sizeof p.st);
+            for (const gs::Vertex& v : p.v) {
+                hp = mix(hp, &v.x, 4), hp = mix(hp, &v.y, 4), hp = mix(hp, &v.z, 4), hp = mix(hp, &v.r, 4), hp = mix(hp, &v.q, 4);
+                hp = mix(hp, &v.s, 4), hp = mix(hp, &v.t, 4), hp = mix(hp, &v.u, 4), hp = mix(hp, &v.v, 4), hp = mix(hp, &v.fog, 1);
+            }
+            const uint8_t fl[6] = {static_cast<uint8_t>(p.vu), static_cast<uint8_t>(p.moby), static_cast<uint8_t>(p.wide), p.sub, p.fx, p.twin};
+            hp = mix(mix(mix(mix(hp, fl, 6), &p.fx_id, 4), &p.hud, 1), &p.hud_id, 4);
+            hp = mix(mix(hp, &p.mip_lo, 4), &p.mip_n, 4);
+            const uint64_t t0 = tex_hash(p.tex.get());
+            ht = mix(ht, &t0, 8);
+            for (int m = 0; m < 3; ++m) {
+                const uint64_t tm = tex_hash(p.mip_tex[m].get());
+                ht = mix(mix(ht, &tm, 8), &p.mip_tex0[m], 8);
+            }
+            if (p.type == 10)
+                if (const auto* wm = dynamic_cast<const gs::WorldMark*>(p.batch.get())) {
+                    hm = mix(mix(hm, wm->regs, sizeof wm->regs), &wm->pass, 4);
+                    for (const auto& [k, t] : wm->textures) {
+                        const uint64_t x = tex_hash(t.get());
+                        hm = mix(mix(hm, &k, 8), &x, 8);
+                    }
+                }
+        }
+        std::fprintf(stderr, "[gshash] %llu %zu prims %016llx tex %016llx marks %016llx\n", static_cast<unsigned long long>(++n), f.prims.size(),
+                     static_cast<unsigned long long>(hp), static_cast<unsigned long long>(ht), static_cast<unsigned long long>(hm));
     }
     Display d;
     d.fbp = f.fbp;

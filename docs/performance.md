@@ -414,14 +414,17 @@ What it is not (each tried on `l4_w`, the per-frame hashes compared):
 - **The tfrag compute's barrier.** The world's vertex shaders read the compute's vertices as a storage buffer, and OpenGL's barrier
   lacked `GL_SHADER_STORAGE_BARRIER_BIT`: added (`RAC3_TFRAG_SSBO_BARRIER=0` as before), a real fault, but the race stays (1 of 15).
 
-What it is: **OpenGL only, GPU-side, in the Enhanced post pass or near it.** The same run on Vulkan (`RAC3_RENDERER=vulkan`, the
-renderer a window uses) gave the same picture 12 times of 12. With the ambient occlusion and the sun's rays off, 10 of 10 the same at
-every frame (suggestive, not proof: at one in seven, ten clean runs happen one time in five); with the post pass's textures read back
-every frame (`RAC3_POST_HASH=1`, new, testing) 6 of 6, those readbacks serialising the GPU. The colour and depth copies, the MXAO
-pyramid, the occlusion, its blurs, the rays' mask and blur hash the same in the good runs. Original is not affected (the gate's
-goldens; `l4_d`, `l14_d`), nor the gate (level 4 is not among its tours). Next step, if it matters: the same per-frame hashes of the
-post pass's textures in a bad run, with the readbacks made at the end of the frame only (they hid it), or the post pass drawn
-without its feedback-prone bindings (the target's own colour left bound on unit 0 by its size query).
+What is known: **OpenGL only, not localized.** The same run on Vulkan (`RAC3_RENDERER=vulkan`, the renderer a window uses) gave the
+same picture 12 times of 12. With the ambient occlusion and the sun's rays off, 10 of 10 the same at every frame (suggestive, not
+proof: at one in seven, ten clean runs happen one time in five); with the post pass's textures read back every frame
+(`RAC3_POST_HASH=1`, new, testing) 6 of 6, those readbacks serialising the GPU (the colour and depth copies, the MXAO pyramid, the
+occlusion, its blurs, the rays' mask and blur hash the same in those good runs). `RAC3_MRPW_INHASH` covers the world renderer's
+inputs only; the GS replica's own primitives (21,000-28,000 a frame on level 4, where the core set 0x116078's kicks end up - the
+port that exposed the race) are hashed by `RAC3_GS_INHASH=1` (new, testing: each primitive's type, state, vertices, flags, its
+textures' texels, the world marks' registers and moby pictures, a line a frame): in a bad run (frames 3713 on different) every frame's replica list hashed the same as a good run's, all 4,400 frames. **So every input the CPU hands the GPU is the same in good and bad runs and the picture still differs: the race is on the GPU side of the OpenGL path** (the driver's or the GPU's ordering of work this code leaves unsynchronised); where, is not localized. Original is not affected (the gate's
+goldens; `l4_d`, `l14_d`), nor the gate (level 4 is not among its tours). Next steps, in order: the replica's list in a bad run if
+not yet seen; the post pass's textures hashed at the frame's end only (the per-pass readbacks hid it); the post pass without its
+feedback-prone binding (the target's own colour left bound on unit 0 by its size query).
 
 **M23's lost moby pictures** (one Vulkan tour in about six) are not this race: there the scene's counts differed ("fewer moby draws
 in the assets"); here every count and every input is the same.
@@ -454,6 +457,8 @@ of its own in 19 draws; levels 2, 4, 14 and 17 draw 900-1,600 world batches (1,8
   set of sampled pages, a map lookup per textured primitive).
 - **Level 1's main thread is the world renderer's batches** (64 % at Original 4:3; 48 % and the casters 22 % with Enhanced), as M23
   found: 1,593 batches a frame, each a GS state, a block, a descriptor set, the pipelines' lookups.
+- **The Vulkan driver's own share** (`libvulkan_radeon`, command recording and descriptor writes; the sampler's library lines of the
+  main thread): 39 % on level 1, 11-26 % on levels 4, 14, 17; libc (most of it the freeing) 19-38 %.
 - **Vulkan's own costs**: a descriptor set allocated and written for every batch (6-11 % with its calls), a render target made again
   and destroyed every frame on levels 4 and 14 (a page drawn at two sizes: 3-4 %, with the deferred destructions at the frame's start).
 - rac1's main thread is 1.3-3 ms a frame (its docs/performance.md, "Smaller ones"): its world batches are built on the scene worker
@@ -513,8 +518,14 @@ four at a time, and its game ran beside: load 10 to 11): every thread is slower 
 thread 14-16 ms against 9-11, the DMA sink 10-24 ms against 9-15), so the frame rates are lower than M28a's for both binaries; the
 before / after pairs are the comparison. What it shows: **levels 2, 14 and 17 gain 1 to 11 frames a second** in nearly every setting (level 2 Original 4:3's second round the same) (level
 14 Original widened 39-41 to 47-50, Enhanced 4:3 38 to 43-47; level 2 Enhanced 30-32 to 36-38), where the frame's freeing was a third
-of the main thread; **level 4** gains at 4:3 Original and is within the noise elsewhere: its main thread now waits 6 to 11 ms a frame
-for the world's scene (the workers, on a loaded machine), the next limit there; **level 1** is within the noise (its frame has 2,000
+of the main thread; **level 4** gains at Original but **is slower with Enhanced** (widened 30-32 to 27-29, 4:3 35 to 33 in round
+2): its main thread now waits 6 to 11 ms a frame for the world's scene (the workers, on a loaded machine). Attributed with the final
+binary, each switch off in turn, level 4 Enhanced widened, two interleaved rounds: all on 27.5 / 28.3 fps, `RAC3_PERF_SET_CACHE=0`
+30.2 / 31.7, `RAC3_PERF_RELEASE_THREAD=0` 28.6 / 29.2, `RAC3_PERF_RT_POOL=0` 28.4 / 27.6. The set cache saves the main thread's CPU
+(here 1.5-3 ms) but with it the wait for the scene's workers doubles (6-7 to 12-14 ms): not explained (the cache's per-frame map
+allocates and frees some 3,000 nodes a frame beside the workers' own allocations: a lead, not checked). Elsewhere it gains or is
+even (level 1 Enhanced 4:3 37.4 to 38.6, level 14 Enhanced 4:3 44.8 to 46.7, level 17 Enhanced widened 32.0 to 31.2, one run each),
+so it stays on, `=0` for level 4 Enhanced to compare; **level 1** is within the noise (its frame has 2,000
 primitives to free, not 20,000; its limits are the game thread widened and the GPU with Enhanced). The main thread's CPU after: 10-23
 ms a frame (Enhanced the most: the casters' and the world's batches).
 
@@ -584,6 +595,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_TFRAG_SSBO_BARRIER=0` | (M28b, OpenGL) the tfrag compute's barrier without the storage buffers' bit, as before |
 | `RAC3_FBHASH_FROM=<frame>` | (M28b, testing, OpenGL) the picture's hash every frame from there (`[fbhash]`) |
 | `RAC3_MRPW_INHASH=1` | (M28b, testing) the world renderer's inputs hashed a frame at a time (`[inhash]`) |
+| `RAC3_GS_INHASH=1` | (M28b, testing) the GS replica's primitives hashed a frame at a time (`[gshash]`; slow) |
 | `RAC3_POST_HASH=1` | (M28b, testing, OpenGL) the lighting post pass's textures hashed every frame (`[posthash]`; slow) |
 | `RAC3_GL_ZFX_SCISSOR=1` | (testing) OpenGL's Z buffer views copied under the scissor test, as before M24 (rendering.md "M24") |
 | `RAC3_SAMPLE_STACKS=<thread>` | (testing) the sampler's call stacks of that thread |
