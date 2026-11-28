@@ -252,6 +252,14 @@ the boot ELF's loader, which unpacks the game.
     but level 4 widened (one pixel off by one in 4 of 13 runs, main 0 of 10: a renderer timing race the faster sink exposes, open).
     Levels 2, 4, 14 and 17 went from 21-31 to 38-72 frames a second (Original 4:3 58-72); the main thread's drawing is their limit now.
     The profiler splits the GPU's time into six stages (shadow maps, world, mobys, effects, lighting post, particles).
+  - **M28b: level 4's picture race narrowed; the main thread's drawing lighter (2026-11-28)**, [performance.md](performance.md) "M28b".
+    Level 4 widened Enhanced's one-pixel race is OpenGL-only and GPU-side (Vulkan 12 of 12 the same; every input the renderer hands
+    the GPU hashed the same in good and bad runs, `RAC3_MRPW_INHASH`), most likely in the lighting's post pass; not fixed, Original and
+    the gate unaffected. Found on the way: the tfrag compute's OpenGL barrier lacked the storage buffers' bit (fixed). The main thread,
+    sampled on levels 1, 2, 4, 14 and 17: on the levels after M28a a third of it was freeing the drawn frame's ~20,000 primitives
+    (now on a thread of its own), then the replica's own loop; Vulkan's per-batch descriptor sets and render targets made again every
+    frame are kept now. Exact (RAM every frame and the shots, Vulkan, ten level / setting pairs; the gate). On a loaded machine levels
+    2, 14 and 17 gain 1 to 11 frames a second; level 4 now waits for the scene's workers. The shadow maps (Part 3) not started.
 - The hardware the game reaches is host code: the kernel's calls (`runtime/kernel/ee_kernel.cpp`; `_GetGsDxDyOffset`,
   syscall 128, as the BIOS's: sceGsSetDefDispEnv asks it in the 480p mode, `0x1d5520` set; every call level 1 makes
   modelled as the BIOS's or shown to need nothing, the BIOS's handlers read in a PCSX2 save state's kernel), the SIF and the
