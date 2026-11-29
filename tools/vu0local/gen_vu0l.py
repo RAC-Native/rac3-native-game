@@ -47,22 +47,24 @@ def map_copies(map_path, level):
     return {int(a, 16): int(b, 16) for a, b in re.findall(r'\{0x([0-9a-f]+)u, 0x([0-9a-f]+)u, 0x[0-9a-f]+u\}', m.group(1))}
 
 
-# (M30b) The copied functions whose VU0 registers go on locals (src/perf/vu0r.h): the leaves (no call to another copy, nothing
-# wrapped by VU0L_OUT) with a loop and at least 10 VU0 operations. Their statements as they are, their operations, LQC2 / SQC2 and
-# memory accesses on the locals (vu0r::), the locals written back into the copy before each return; the function as copied runs
-# instead when the copy is not live at its entry (a micro program running: the copy's operations then go to VU0 itself).
+# (M30b) The copied functions whose VU0 registers go on locals (src/perf/vu0r.h): the moby shadows' clipping 0x43c028 and its
+# callee 0x43cf90, the drop shadows' leaves 0x4a1340 and 0x4a12a8 (level 1's addresses; the level's own functions through its
+# map). Their statements as they are, their operations, LQC2 / SQC2 and memory accesses on the locals (vu0r::), the locals written
+# back into the copy before each return and each call to another copy, and taken again after it; the function as copied runs
+# instead when the copy is not live at its entry (a micro program running: the copy's operations then go to VU0 itself). (Measured:
+# the large world-pass leaves, 0x4a2200 / 0x4adc98 / 0x4aea08, ran slower so: left as copied.)
+ON_LOCALS = {'43c028', '43cf90', '4a1340', '4a12a8'}
 OP_RX = re.compile(r'::rac3::vu0l::op<(0x[0-9a-f]+)u>\(vl_S, ')
 VF_RX = re.compile(r'::rac3::vu0l::(?:lqc2\(vl_S, (\d+),|sqc2\(vl_S, [^;]*, (\d+)\);)')
+CALL_RX = r'(const TrRet r = %s_[0-9a-f]+_tr\([^;]*\);)'
 
 
 def promotable(prefix, b):
     txt = '\n'.join(b[1:])
-    if re.search(r'\b%s_[0-9a-f]+_tr\(' % prefix, txt) or 'VU0L_OUT' in txt:
+    if 'VU0L_OUT' in txt:
         return False
-    if len(OP_RX.findall(txt)) < 10:
-        return False
-    labels = {ln[:-1]: k for k, ln in enumerate(b) if re.match(r'^L_[0-9a-f]+:$', ln)}
-    return any(labels.get(g, len(b)) < k for k, ln in enumerate(b) for g in re.findall(r'goto (L_[0-9a-f]+);', ln))
+    # (a call to another copy only in the form the generated code makes: the locals written back around it)
+    return len(re.findall(r'\b%s_[0-9a-f]+_tr\(' % prefix, txt)) == len(re.findall(CALL_RX % prefix, txt))
 
 
 def promote(prefix, f, b):
@@ -85,7 +87,8 @@ def promote(prefix, f, b):
           (re.compile(r'::rac3::vu0l::sqc2\(vl_S, '), '::rac3::vu0r::sqc2(vl_R, vl_S, '),
           (re.compile(r'(?<![\w:])(lw_|lbu_|lhu_|ld_|sw_|sh_|sb_|sd_|lq)\('), r'::rac3::vu0r::\1(vl_R, vl_S, '),
           (re.compile(r'(?<![\w:])vl_sq\('), '::rac3::vu0r::sq(vl_R, vl_S, '),
-          (re.compile(r'\breturn (TrRet\{[^;]*\});'), r'return (::rac3::vu0r::put(vl_R, vl_S), \1);')]
+          (re.compile(r'\breturn (TrRet\{[^;]*\});'), r'return (::rac3::vu0r::put(vl_R, vl_S), \1);'),
+          (re.compile(CALL_RX % prefix), r'::rac3::vu0r::put(vl_R, vl_S); \1 ::rac3::vu0r::get(vl_R, vl_S);')]
     for ln in b[1:]:
         for r_, rep in rx:
             ln = r_.sub(rep, ln)
@@ -221,7 +224,11 @@ def main():
                 sys.exit('gen_vu0l.py: %s_%s_tr: %s not handled: %s' % (prefix, f, m.group(1), ln.strip()))
             b.append(ln)
         body[f] = b
-    promoted = [f for f in seen if promotable(prefix, body[f])]
+    l1_of = {v: k for k, v in names.items()} if level == 1 else {'%x' % an: '%x' % a1 for a1, an in map_copies(sys.argv[5], level).items()}
+    promoted = [f for f in seen if l1_of.get(f, f if level == 1 else None) in ON_LOCALS]
+    for f in promoted:
+        if not promotable(prefix, body[f]):
+            sys.exit('gen_vu0l.py: level %d: %s_%s_tr cannot go on locals (a call out of the copies)' % (level, prefix, f))
     for f in seen:
         decl = funcs[f][0].replace('uint64_t a0_in', 'uint64_t a0').rstrip(' {')
         decl = re.sub(r'(\w+)_in\b', r'\1', decl)
