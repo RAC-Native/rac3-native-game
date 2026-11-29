@@ -292,9 +292,9 @@ the boot ELF's loader, which unpacks the game.
     them. It reads no level address and is the same code on all 34 levels (compared per level; hashed at run time): one port
     everywhere, where before only level 1 had M25's copy and the others the generated function. `RAC3_PERF_POSE_HAND=2` (the
     generated function and the port compared in place) 0 differences on every level; RAM every frame and the shots as main's
-    on twelve level / setting pairs; the gate PASS. The pose's share of the game thread: level 1 widened 6.1 -> 4.1-5.5 %, levels 2, 4, 17 by
-    a third to a half; frame times within the noise of the loaded machine but level 1 Original widened (19.4 / 15.5 -> 17.9 / 15.4
-    ms).
+    on twelve level / setting pairs; the gate PASS. The pose's share of the game thread (the sampler, widened Original): level 1 6.1 -> 4.1-5.5 %,
+    level 4 3.1 -> 1.8 %, level 2 3.5 -> 2.6 %, level 17 3.4 -> 2.7 %, level 14 even; the frame times within the noise of the
+    loaded machine, in both directions.
     The moby / drop shadows (27 functions under two hook points) and rac1's pose memo (which RAC3's CPU skinning cannot use as
     it is) were sized and left for M30b / M29; the skin workers stay the default.
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by

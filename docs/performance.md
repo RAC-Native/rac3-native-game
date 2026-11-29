@@ -1000,10 +1000,12 @@ frame), B's other threads in round 2:
 | l17 EW | 45 / **44** | 44 / **45** | 16.6 / **16.6** | 17.1 / **16.3** | 17.3 | 19.8 | 15.3 |
 
 The machine was loaded again (load 7 to 14 through the rounds: rac1's gates, a Wine process), and the pairs move by more than the
-port takes: within the noise on every row but level 1 Original widened (19.4 / 15.5 -> 17.9 / 15.4 ms) and the levels' widened
-rows where the pose ran as generated code (level 14 Enhanced widened 14.2 / 13.4 -> 13.8 / 11.8, level 17 Original widened
-13.6 / 13.4 -> 13.4 / 11.7). Earlier quick pairs (load 5 to 12): level 1 Original widened 20.4 / 18.6 -> 16.4 / 14.7 ms, level 14
-10.2 / 11.8 -> 9.5 / 10.3, level 4 even.
+port takes, in both directions: B ahead on level 1 Original widened (19.4 / 15.5 -> 17.9 / 15.4 ms), level 14 Enhanced widened and
+level 17 Original widened in round 2, behind on level 1 Original and Enhanced 4:3 in both rounds, level 4 Original widened and
+level 2 Enhanced widened in one. Every row is within the noise; the sampler's shares below are the measure. (Level 1 Original 4:3,
+sampled once more back to back at load 7: the pose 4.4 % -> 3.9 %, the game thread 16.2 -> 13.4 ms with the sampler on: the 4:3
+rows' slower B is the load. A first quick pair at load 5 to 12, level 1 Original widened 20.4 / 18.6 -> 16.4 / 14.7 ms, did not
+reproduce in the rounds.)
 
 **The sampler's shares** (widened Original, the game thread's stacks, inclusive; main / M30a, each a single run on the loaded
 machine, so ±1 point; the moby shadows, unchanged, show the spread):
@@ -1018,7 +1020,8 @@ machine, so ±1 point; the moby shadows, unchanged, show the spread):
 
 Inside the port (level 1, load 5): the joints' matrices 1.8 %, the bind 0.8 %, the blends of the keys under 0.1 % (most records
 have one key), the rest of the routine (the scale lists, the blend channels on the copy) 1.5 %. So the pose on level 1 went from
-about 1.3 ms a widened frame to about 0.9 ms, and on the other levels by about half. What is left in it is the operations' own
+about 1.3 ms a widened frame to about 0.9 ms (a third less), level 4's by about 40 %, level 2's by about a quarter, level 17's by a
+fifth, level 14's not measurably (its pose was 1.4 %). What is left in it is the operations' own
 work (each operand clamped, each result's flags), which the exact rules keep; the next steps are elsewhere (below).
 
 ### Left (M30a)
