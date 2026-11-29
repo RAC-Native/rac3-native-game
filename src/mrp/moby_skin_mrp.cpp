@@ -1239,7 +1239,9 @@ std::shared_ptr<const Result> jmemo_find(const Job& j) {
         if (!e || e->pk.size() != j.pk.size() || e->normals != j.normals) continue;
         bool same = e->w0 == j.w0;
         for (size_t k = 0; k < j.pk.size() && same; ++k) same = e->pk[k] == j.pk[k];  // (the same decoded data: the same bytes, decoded())
-        same = same && e->light == j.light && e->joints == j.joints && e->rows0 == j.rows0 && e->cache0 == j.cache0;
+        // (bit for bit: the floats' == would take -0 for +0 and, under DAZ, any denormal for 0)
+        same = same && e->light == j.light && e->cache0 == j.cache0 && e->joints.size() == j.joints.size() && e->rows0.size() == j.rows0.size() &&
+               std::memcmp(e->joints.data(), j.joints.data(), 4 * j.joints.size()) == 0 && std::memcmp(e->rows0.data(), j.rows0.data(), 16 * j.rows0.size()) == 0;
         if (!same) continue;
         e->used = ++g_jmemo_clock;
         return e->res;
