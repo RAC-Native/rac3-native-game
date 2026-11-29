@@ -50,9 +50,12 @@ struct Pass {
     Level lv[40];
 };
 constexpr uint32_t kShrubCallees[] = {0x0040bde0u, 0x004a1f88u};
+constexpr uint32_t kTfragCallees[] = {0x0040c5d0u, 0x0040be90u, 0x0040c9b0u, 0x004c1ef0u, 0x004ada10u, 0x0040bde0u, 0x004adc98u};
 Pass g_passes[] = {
     {"shrub", 0x004a2198u, 0x004a2200u, (0x004a3ad8u - 0x004a2200u) / 4, 0x238b8c44a4ef57d1ull, world_hand::kShrubAddrs, &world_hand::kShrubAddrCount,
      kShrubCallees, 2, world_hand::g_shrub_callee, &world_hand::shrub_pass},
+    {"tfrag", 0x004adbc0u, 0x004adc98u, (0x004ae8a0u - 0x004adc98u) / 4, 0x505564b4985979ebull, world_hand::kTfragAddrs, &world_hand::kTfragAddrCount,
+     kTfragCallees, 7, world_hand::g_tfrag_callee, &world_hand::tfrag_pass},
 };
 constexpr int kPasses = sizeof g_passes / sizeof g_passes[0];
 
@@ -212,6 +215,9 @@ void report() {
                      p.name, static_cast<unsigned long long>(p.calls), static_cast<unsigned long long>(p.hand), static_cast<unsigned long long>(p.fallback),
                      static_cast<unsigned long long>(p.old), static_cast<unsigned long long>(p.checked), static_cast<unsigned long long>(p.differ),
                      per.empty() ? " -" : per.c_str());
+        if (p.port == &world_hand::tfrag_pass)
+            std::fprintf(stderr, "[wcull]   tfrag: %llu calls with the generated cull (VU0 busy after the pass's callees)\n",
+                         static_cast<unsigned long long>(world_hand::g_tfrag_cull_generated));
         for (int l = 0; l < 40; ++l)
             if (p.lv[l].hash != 0) std::fprintf(stderr, "[wcull]   %s level %d: hash %016llx\n", p.name, l, static_cast<unsigned long long>(p.lv[l].hash));
     }

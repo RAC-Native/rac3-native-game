@@ -117,7 +117,8 @@ else()
     # (M30a) the pose 0x439e00 by hand on every level (src/perf/pose.h)
     target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/pose.cpp" "${CMAKE_SOURCE_DIR}/src/perf/pose_hand.cpp")
     # (M29a) the world passes' culls by hand on every level (src/perf/world_cull.h)
-    target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/world_cull.cpp" "${CMAKE_SOURCE_DIR}/src/perf/world_shrub_hand.cpp")
+    target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/world_cull.cpp" "${CMAKE_SOURCE_DIR}/src/perf/world_shrub_hand.cpp"
+                                     "${CMAKE_SOURCE_DIR}/src/perf/world_tfrag_hand.cpp")
     # (M28a) the VU1 programs that had no port, ported at build time from the game image by tools/codegen's own translators
     # (tools/vu1local/gen_vu1l.py; outside tools/codegen/, so the generated code's fingerprint stays; never kept), registered
     # by vu/vu_programs.cpp
