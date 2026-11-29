@@ -70,18 +70,50 @@ else()
     endforeach()
     set(RAC3_LEVEL_UNITS "${RAC3_LEVEL_UNITS}" CACHE INTERNAL "the levels' object libraries (src/game/CMakeLists.txt)")
     target_sources(rac3_game PRIVATE ${_rac3_core_gen})
-    # (M25) level 1's hottest VU0 routines copied from its unit, their macro ops on a copy of VU0's registers (tools/vu0local/
-    # gen_vu0l.py, made here at build time from the generated unit, never kept: src/perf/vu0l.h), and the host's side of them
+    # (M25, every level since M30b) each level's hottest VU0 routines copied from its own unit, their macro ops on a copy of VU0's
+    # registers (tools/vu0local/gen_vu0l.py, made here at build time from the generated units, never kept: src/perf/vu0l.h; the
+    # level's roots found through its map), and the host's side of them. Level 1's copy is a source of rac3_game (as since M25); the
+    # others and their index are an object library of their own (rac3_vu0l, linked into the game's executable whole, without debug
+    # information as the units): neither is a source of a level's object library, nor changes rac3_game's flags, so a copy made
+    # again rebuilds that copy alone, never a level unit. The pose (0x439e00) on level 1 only (the hand port's, M30a, everywhere).
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    set(_rac3_vu0l_dir "${CMAKE_BINARY_DIR}/generated_vu0l")
     set(_rac3_vu0l_roots 439e00,437b48,4a0830,4af6d0,4a2198,4adbc0,405768,45e810,402830)
-    set(_rac3_vu0l_out "${CMAKE_BINARY_DIR}/generated_vu0l/vu0l_level1.cpp")
-    add_custom_command(OUTPUT "${_rac3_vu0l_out}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/generated_vu0l"
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/vu0local/gen_vu0l.py" "${RAC3_GENERATED_SRC}/game/level/level1.cpp" lv1
-                "${_rac3_vu0l_out}" ${_rac3_vu0l_roots}
-        DEPENDS "${RAC3_GENERATED_SRC}/game/level/level1.cpp" "${CMAKE_SOURCE_DIR}/tools/vu0local/gen_vu0l.py"
-        COMMENT "Level 1's VU0 routines copied onto a copy of VU0's registers (tools/vu0local/gen_vu0l.py)" VERBATIM)
-    target_sources(rac3_game PRIVATE "${_rac3_vu0l_out}" "${CMAKE_SOURCE_DIR}/src/perf/vu0l.cpp")
+    set(_rac3_vu0l_roots_n 437b48,4a0830,4af6d0,4a2198,4adbc0,405768,45e810,402830)
+    set(_rac3_vu0l_map "${RAC3_GENERATED_SRC}/game/level/level_map_data.cpp")
+    set(_rac3_vu0l_levels "")
+    set(_rac3_vu0l_srcs "")
+    foreach(_f IN LISTS _rac3_gen_files)
+        if(NOT _f MATCHES "/game/level/level([0-9]+)\\.cpp$")
+            continue()
+        endif()
+        set(_n ${CMAKE_MATCH_1})
+        set(_o "${_rac3_vu0l_dir}/vu0l_lv${_n}.cpp")  # (not "level<n>.cpp": tools/native/gate.sh reads such objects as level units)
+        if(_n STREQUAL "1")
+            set(_args "${_f}" lv1 "${_o}" ${_rac3_vu0l_roots})
+            set(_deps "${_f}")
+        else()
+            set(_args "${_f}" lv${_n} "${_o}" ${_rac3_vu0l_roots_n} "${_rac3_vu0l_map}" ${_n})
+            set(_deps "${_f}" "${_rac3_vu0l_map}")
+            list(APPEND _rac3_vu0l_srcs "${_o}")
+        endif()
+        add_custom_command(OUTPUT "${_o}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_rac3_vu0l_dir}"
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/vu0local/gen_vu0l.py" ${_args}
+            DEPENDS ${_deps} "${CMAKE_SOURCE_DIR}/tools/vu0local/gen_vu0l.py"
+            COMMENT "Level ${_n}'s VU0 routines copied onto a copy of VU0's registers (tools/vu0local/gen_vu0l.py)" VERBATIM)
+        list(APPEND _rac3_vu0l_levels ${_n})
+    endforeach()
+    set(_rac3_vu0l_index "${_rac3_vu0l_dir}/vu0l_index.cpp")
+    add_custom_command(OUTPUT "${_rac3_vu0l_index}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_rac3_vu0l_dir}"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/vu0local/gen_vu0l.py" --index "${_rac3_vu0l_index}" ${_rac3_vu0l_levels}
+        DEPENDS "${CMAKE_SOURCE_DIR}/tools/vu0local/gen_vu0l.py" "${_rac3_gen_list}"
+        COMMENT "The index of the levels' VU0 copies (tools/vu0local/gen_vu0l.py)" VERBATIM)
+    target_sources(rac3_game PRIVATE "${_rac3_vu0l_dir}/vu0l_lv1.cpp" "${CMAKE_SOURCE_DIR}/src/perf/vu0l.cpp")
+    add_library(rac3_vu0l OBJECT ${_rac3_vu0l_srcs} "${_rac3_vu0l_index}")
+    target_link_libraries(rac3_vu0l PRIVATE rac3_game)
+    target_compile_options(rac3_vu0l PRIVATE -g0)
     # (M30a) the pose 0x439e00 by hand on every level (src/perf/pose.h)
     target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/pose.cpp" "${CMAKE_SOURCE_DIR}/src/perf/pose_hand.cpp")
     # (M28a) the VU1 programs that had no port, ported at build time from the game image by tools/codegen's own translators

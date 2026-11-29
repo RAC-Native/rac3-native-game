@@ -20,45 +20,30 @@
 
 namespace rac3 {
 
-// the copies' entries (the build's vu0l_level1.cpp, tools/vu0local/gen_vu0l.py)
-#define VU0L_ENTRY(a)                                                                                                                       \
-    eer::TrRet vu0l_lv1_##a(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3, float f0, \
-                            float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19); \
-    TrFn vu0l_lv1_raw_##a();
-VU0L_ENTRY(439e00)
-VU0L_ENTRY(437b48)
-VU0L_ENTRY(4a0830)
-VU0L_ENTRY(4af6d0)
-VU0L_ENTRY(4a2198)
-VU0L_ENTRY(4adbc0)
-VU0L_ENTRY(405768)
-VU0L_ENTRY(45e810)
-VU0L_ENTRY(402830)
-#undef VU0L_ENTRY
-
 namespace vu0l {
 namespace {
 
-int g_mode = 1;        // RAC3_PERF_VU0L
-uint64_t g_every = 1;  // RAC3_PERF_VU0L_EVERY
+int g_mode = 1;           // RAC3_PERF_VU0L
+uint64_t g_every = 1;     // RAC3_PERF_VU0L_EVERY
+int g_check_level = -1;   // RAC3_PERF_VU0L_LEVEL
 // (the check: 1 inside the generated function's run, 2 inside the copy's: a hook met there runs that one, unchecked)
 thread_local int t_in = 0;
 
-struct Root {
-    uint32_t addr;
-    TrFn copy;
-    HookFn prev;
-    uint64_t calls, checked, differ;
-    TrFn raw = nullptr;  // (the copy's own function, as a copy calling the hook point hands it on)
-    TrFn gen = nullptr;  // (the unit's, as its callers hand it on: the check's original)
+// the roots, by level 1's address (the pose, [0], is called by moby_pass.cpp; the others are hook points)
+constexpr uint32_t kAddrs[] = {0x00439e00, 0x00437b48, 0x004a0830, 0x004af6d0, 0x004a2198, 0x004adbc0, 0x00405768, 0x0045e810, 0x00402830};
+constexpr size_t kN = sizeof kAddrs / sizeof kAddrs[0];
+constexpr int kLevels = 40;  // (the overlays' numbers: 1..36)
+
+struct Root {  // a root on a level
+    uint32_t addr = 0;
+    int level = 0;
+    TrFn copy = nullptr;  // (nullptr: the level has no copy of it: the generated function)
+    TrFn raw = nullptr;   // (the copy's own function, as a copy calling the hook point hands it on)
+    TrFn gen = nullptr;   // (the unit's, as its callers hand it on: the check's original)
+    uint64_t calls = 0, checked = 0, differ = 0;
 };
-Root g_roots[] = {
-    {0x00439e00, &vu0l_lv1_439e00, nullptr, 0, 0, 0}, {0x00437b48, &vu0l_lv1_437b48, nullptr, 0, 0, 0},
-    {0x004a0830, &vu0l_lv1_4a0830, nullptr, 0, 0, 0}, {0x004af6d0, &vu0l_lv1_4af6d0, nullptr, 0, 0, 0},
-    {0x004a2198, &vu0l_lv1_4a2198, nullptr, 0, 0, 0}, {0x004adbc0, &vu0l_lv1_4adbc0, nullptr, 0, 0, 0},
-    {0x00405768, &vu0l_lv1_405768, nullptr, 0, 0, 0}, {0x0045e810, &vu0l_lv1_45e810, nullptr, 0, 0, 0},
-    {0x00402830, &vu0l_lv1_402830, nullptr, 0, 0, 0},
-};
+Root g_roots[kLevels][kN];
+HookFn g_prev[kN] = {};
 int g_notes = 0;
 
 struct Snap {
@@ -118,7 +103,7 @@ template <typename Orig, typename Copy>
 eer::TrRet run(Root& rt, Orig orig, Copy copy) {
     ++rt.calls;
     if (t_in == 1) return orig();
-    if (t_in == 2 || g_mode != 2 || rt.calls % g_every != 0) return copy();
+    if (t_in == 2 || g_mode != 2 || rt.calls % g_every != 0 || (g_check_level >= 0 && rt.level != g_check_level)) return copy();
     // the check: both from the same state
     static const std::array<uint32_t, 15> regs = {0x1000d000, 0x1000d010, 0x1000d020, 0x1000d030, 0x1000d080, 0x1000d400, 0x1000d410, 0x1000d420,
                                                   0x1000d430, 0x1000d480, 0x10009000, 0x10009010, 0x10009020, 0x10009030, 0x1000e010};
@@ -151,7 +136,8 @@ eer::TrRet run(Root& rt, Orig orig, Copy copy) {
         }
     if (!d.empty()) {
         ++rt.differ;
-        if (g_notes++ < 40) std::fprintf(stderr, "[vu0l] %06x call %llu differs:%s\n", rt.addr, static_cast<unsigned long long>(rt.calls), d.c_str());
+        if (g_notes++ < 40) std::fprintf(stderr, "[vu0l] level %d: %06x call %llu differs:%s\n", rt.level, rt.addr, static_cast<unsigned long long>(rt.calls),
+                         d.c_str());
     }
     return rb;
 }
@@ -159,17 +145,20 @@ eer::TrRet run(Root& rt, Orig orig, Copy copy) {
 template <size_t I>
 eer::TrRet hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3, float f0, float f12,
                 float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
-    Root& rt = g_roots[I];
+    const HookFn prev = g_prev[I];
+    const int ov = dispatch_overlay();
+    Root* rp = ov > 0 && ov < kLevels ? &g_roots[ov][I] : nullptr;
+    if (rp == nullptr || rp->copy == nullptr)  // (a level with no copy: its own function, as the generated caller hands it)
+        return prev != nullptr ? prev(orig, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19)
+                               : orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
+    Root& rt = *rp;
     // (the generated function: called from a copy, `orig` is the copy's own; then the unit's as its callers hand it on)
     if (orig != rt.raw) rt.gen = orig;
     const TrFn g = orig == rt.raw && rt.gen != nullptr ? rt.gen : orig;
     auto o = [&]() {
-        return rt.prev != nullptr ? rt.prev(g, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19)
-                                  : g(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
+        return prev != nullptr ? prev(g, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19)
+                               : g(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
     };
-    if (dispatch_overlay() != 1)  // (another level's code: its own function, as the generated caller hands it)
-        return rt.prev != nullptr ? rt.prev(orig, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19)
-                                  : orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
     auto c = [&]() { return rt.copy(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19); };
     if (g == rt.raw && t_in == 0) {  // (no generated function seen yet to check against: the copy)
         ++rt.calls;
@@ -179,7 +168,7 @@ eer::TrRet hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, u
 }
 template <size_t... I>
 void install_hooks(std::index_sequence<I...>) {
-    ((I == 0 ? void() : (g_roots[I].prev = dispatch_hook_of(g_roots[I].addr), dispatch_set_hook(g_roots[I].addr, &hook<I>))), ...);
+    ((I == 0 ? void() : (g_prev[I] = dispatch_hook_of(kAddrs[I]), dispatch_set_hook(kAddrs[I], &hook<I>))), ...);
 }
 
 }  // namespace
@@ -187,36 +176,73 @@ void install_hooks(std::index_sequence<I...>) {
 void install() {
     if (const char* e = std::getenv("RAC3_PERF_VU0L")) g_mode = std::atoi(e);
     if (const char* e = std::getenv("RAC3_PERF_VU0L_EVERY")) g_every = std::max<uint64_t>(1, std::strtoull(e, nullptr, 10));
+    if (const char* e = std::getenv("RAC3_PERF_VU0L_LEVEL")) g_check_level = std::atoi(e);
     if (g_mode == 0) return;
-    const TrFn raws[] = {vu0l_lv1_raw_439e00(), vu0l_lv1_raw_437b48(), vu0l_lv1_raw_4a0830(), vu0l_lv1_raw_4af6d0(), vu0l_lv1_raw_4a2198(),
-                         vu0l_lv1_raw_4adbc0(), vu0l_lv1_raw_405768(), vu0l_lv1_raw_45e810(), vu0l_lv1_raw_402830()};
-    static_assert(sizeof raws / sizeof raws[0] == sizeof g_roots / sizeof g_roots[0]);
-    for (size_t i = 0; i < sizeof raws / sizeof raws[0]; ++i) g_roots[i].raw = raws[i];
-    install_hooks(std::make_index_sequence<sizeof g_roots / sizeof g_roots[0]>{});  // (the pose, [0], is called by moby_pass.cpp)
-    std::printf("[vu0l] level 1's VU0 routines on a copy of VU0's registers (%s)\n", g_mode == 2 ? "checked against the generated ones" : "on");
+    int levels = 0, roots = 0;
+    for (int k = 0; k < kLevelCopyCount; ++k) {
+        const LevelCopies& lc = *kLevelCopies[k];
+        if (lc.level <= 0 || lc.level >= kLevels) continue;
+        ++levels;
+        for (int j = 0; j < lc.n; ++j)
+            for (size_t i = 0; i < kN; ++i)
+                if (kAddrs[i] == lc.roots[j].addr) {
+                    Root& rt = g_roots[lc.level][i];
+                    rt.copy = lc.roots[j].entry;
+                    rt.raw = lc.roots[j].raw;
+                    ++roots;
+                }
+    }
+    for (int l = 0; l < kLevels; ++l)
+        for (size_t i = 0; i < kN; ++i) {
+            g_roots[l][i].addr = kAddrs[i];
+            g_roots[l][i].level = l;
+        }
+    install_hooks(std::make_index_sequence<kN>{});
+    std::printf("[vu0l] the VU0 routines on a copy of VU0's registers: %d levels, %d roots (%s)\n", levels, roots,
+                g_mode == 2 ? "checked against the generated ones" : "on");
 }
 
-bool pose_on() { return g_mode != 0 && dispatch_overlay() == 1; }
+bool pose_on() {
+    const int ov = dispatch_overlay();
+    return g_mode != 0 && ov > 0 && ov < kLevels && g_roots[ov][0].copy != nullptr;
+}
 
 eer::TrRet pose(OrigRegs& r, uint32_t ra, uint32_t readback) {
+    Root& rt = g_roots[dispatch_overlay()][0];
+    const uint32_t a = rt.level > 1 ? lv_addr(kAddrs[0]) : kAddrs[0];
     return r.call(ra, readback, [&] {
         auto o = [&]() {
-            return dispatch_tr(0x00439e00, r.r[R_A0].lo, r.r[R_A1].lo, r.r[R_A2].lo, r.r[R_A3].lo, r.r[R_T0].lo, r.r[R_T1].lo, r.r[R_T2].lo,
-                               r.r[R_T3].lo, r.f0, r.fa[0], r.fa[1], r.fa[2], r.fa[3], r.fa[4], r.fa[5], r.fa[6], r.fa[7]);
+            return dispatch_tr(a, r.r[R_A0].lo, r.r[R_A1].lo, r.r[R_A2].lo, r.r[R_A3].lo, r.r[R_T0].lo, r.r[R_T1].lo, r.r[R_T2].lo, r.r[R_T3].lo, r.f0,
+                               r.fa[0], r.fa[1], r.fa[2], r.fa[3], r.fa[4], r.fa[5], r.fa[6], r.fa[7]);
         };
         auto c = [&]() {
-            return vu0l_lv1_439e00(r.r[R_A0].lo, r.r[R_A1].lo, r.r[R_A2].lo, r.r[R_A3].lo, r.r[R_T0].lo, r.r[R_T1].lo, r.r[R_T2].lo, r.r[R_T3].lo,
-                                   r.f0, r.fa[0], r.fa[1], r.fa[2], r.fa[3], r.fa[4], r.fa[5], r.fa[6], r.fa[7]);
+            return rt.copy(r.r[R_A0].lo, r.r[R_A1].lo, r.r[R_A2].lo, r.r[R_A3].lo, r.r[R_T0].lo, r.r[R_T1].lo, r.r[R_T2].lo, r.r[R_T3].lo, r.f0, r.fa[0],
+                           r.fa[1], r.fa[2], r.fa[3], r.fa[4], r.fa[5], r.fa[6], r.fa[7]);
         };
-        return run(g_roots[0], o, c);
+        return run(rt, o, c);
     });
 }
 
 void report() {
     if (g_mode == 0) return;
-    for (const Root& rt : g_roots)
-        std::fprintf(stderr, "[vu0l] %06x: %llu calls, %llu checked, %llu differ\n", rt.addr, static_cast<unsigned long long>(rt.calls),
-                     static_cast<unsigned long long>(rt.checked), static_cast<unsigned long long>(rt.differ));
+    for (size_t i = 0; i < kN; ++i) {
+        uint64_t c = 0, k = 0, d = 0;
+        std::string per;
+        for (int l = 0; l < kLevels; ++l) {
+            const Root& rt = g_roots[l][i];
+            c += rt.calls;
+            k += rt.checked;
+            d += rt.differ;
+            if (rt.calls != 0) {
+                char t[96];
+                std::snprintf(t, sizeof t, " l%d %llu/%llu/%llu", l, static_cast<unsigned long long>(rt.calls), static_cast<unsigned long long>(rt.checked),
+                              static_cast<unsigned long long>(rt.differ));
+                per += t;
+            }
+        }
+        std::fprintf(stderr, "[vu0l] %06x: %llu calls, %llu checked, %llu differ (per level calls/checked/differ:%s)\n", kAddrs[i],
+                     static_cast<unsigned long long>(c), static_cast<unsigned long long>(k), static_cast<unsigned long long>(d), per.empty() ? " -" : per.c_str());
+    }
 }
 
 }  // namespace vu0l

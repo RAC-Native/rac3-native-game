@@ -1035,6 +1035,161 @@ work (each operand clamped, each result's flags), which the exact rules keep; th
   decisions by hand, `=2` against the generated passes) before its re-run can skip the world passes, the shadow-mesh records off the
   game's thread for its moby run, and then a pose memo for that run (RAC3's full-state replay, above).
 
+## M30b: M25's VU0 copies on every level; the copies' leaf loops on local registers (2026-11-29)
+
+### Measured first
+
+The sampler on main's b9097d5 (widened Original, the game thread's stacks, inclusive, from the window's first frame; load 7 to
+16): the generated code's out-of-line VU0 operations (`cop2_fmac` and the other `cop2_*` helpers, self time) were 3.0 % of level 1's
+game thread (M25's copies), 17.6 % of level 2's, 19.8 % of level 4's, 25.3 % of level 14's and 21.3 % of level 17's. Under M25's
+eight hook-point roots (the moby / drop shadows, the tie / shrub / tfrag passes, the sky, the particles, the decals) were 14.3 of
+level 2's 17.6 points, 15.8 of level 4's 19.8, 20.1 of level 14's 25.3, 15.4 of level 17's 21.3; the rest is elsewhere: on every
+level about 1 to 2 points in the draw frame's own function (level 1's 0x4017f8), the moby update 0x45b2b8's callees, the camera
+code, none of it under a hook point a cheap copy could start at (the draw frame 0x4010d0 would copy all of it). M25's roots are the
+roots on every level.
+
+### What changed (behind the switches, `=0` as before; exact)
+
+- **M25's copies on every level** (`RAC3_PERF_VU0L`, `tools/vu0local/gen_vu0l.py`, `src/perf/vu0l.{h,cpp}`). At build time the tool now
+  makes a copy for each level from that level's own unit (`build/generated_vu0l/vu0l_lv<n>.cpp`, never kept: 34 files, 82 or 83
+  functions each): the roots are named by level 1's addresses and found in the level's unit through its map (the copy of the table
+  `level_map_data.cpp` that starts at the root), each checked against the unit's own hook call site (`dispatch_hook(<level 1's
+  address>, &lv<n>_<address>_tr`: the build stops when they disagree); the level's own helpers its unit declares (`packet_ad_l4`,
+  `mem_copy128_l4`, `vif0_send_l4`: level 1's relinked) declared again, a helper wrapped (the copy written back around it) where its
+  own body touches VU0, VIF0, the dispatcher, the kernel or calls further (`vif0_send_l<n>`), as level 1's of the same name is. The
+  pose 0x439e00 stays level 1's root only (M30a's hand port serves every level). The host side (`vu0l.cpp`) holds the roots per
+  level and takes the overlay in memory's copy at each hook; a level without one runs its own function. A copy is generated from the
+  same unit the level's object is compiled from, so the copy is that level's code by construction; the check (`=2`, below) runs on
+  every level (`RAC3_PERF_VU0L_LEVEL=n`: the check on level n only).
+- **The build.** Levels 2 to 36's copies and their index are an object library of their own (`rac3_vu0l`, `-g0`, linked into the
+  game's executable whole), level 1's stays in `rac3_game` as since M25: neither is a source of a level unit's object library, nor
+  changes `rac3_game`'s flags (a per-source option there rewrote `flags.make` and asked for level 1's unit again: avoided), so a copy
+  made again compiles that copy alone and no level unit is rebuilt. The outputs are named `vu0l_lv<n>.cpp`, not `level<n>.cpp`,
+  which `tools/native/gate.sh` reads as level units.
+- **The shadows' four leaves on local registers** (`src/perf/vu0r.h`; the same tool). In the copies VU0's registers are a global
+  (`vl_S`) that every store into the game's memory may alias, so each operation loads and stores them. For the moby shadows'
+  clipping 0x43c028 and its callee 0x43cf90 and the drop shadows' leaves 0x4a1340 and 0x4a12a8 (level 1's addresses; on each level
+  its own functions through the map) the tool rewrites the copied statements onto a local register file (`vu0r::R<mask>`, the VF
+  registers the function names, ACC, Q, I) whose address never escapes, so the compiler keeps them in its registers: each operation
+  `vu0r::op<W>` decoded from the generated word as `vu0l_ops.h`'s (the FMAC operations as its fmac, their flags kept as `vu0s.h`'s
+  and merged into the copy before anything reads them; DIV / SQRT / RSQRT, CLIP, CFC2 and any other on the copy with the registers
+  they name put there first), the memory accesses as the copy's (their hardware path with the locals written back and taken again),
+  the locals written into the copy before each return and around 0x43c028's call of 0x43cf90. The function as copied runs instead
+  when the copy is not live at its entry. The same statements in the same order on the same values: exact by construction, and
+  the roots' check compares them on every level. A first rule that took every leaf with a loop (13 functions, the world passes'
+  0x4a2200, 0x4adc98, 0x4aea08 among them) made those slower (below) and the copies' build twice as long: replaced by this list.
+
+### The first build's measure: the copies alone, then every leaf on locals
+
+The sampler, widened Original (the window to the run's end, 700 frames), main's binary (A), the copies on every level (B), the copies
+with every leaf on locals (C, the first rule). Out-of-line VU0 operations' self share, and each pass's inclusive samples divided by
+the game's update 0x4b5368's (an unchanged routine of the same run: the load cancels; levels 4 and 14's update is not in their map,
+so only shares there):
+
+| | `cop2_*` A / B / C | moby shadows / update A / B / C | drop shadows | tie | shrub | tfrag |
+|---|---|---|---|---|---|---|
+| level 1 | 3.0 / 3.4 / 2.6 % | 0.78 / 0.72 / **0.62** | 0.48 / 0.46 / **0.38** | 0.67 / 0.64 / 0.70 | 0.35 / 0.33 / 0.41 | 0.18 / 0.18 / 0.21 |
+| level 2 | 17.6 / 3.7 / 4.7 % | 0.34 / 0.43 / 0.37 | 0.24 / 0.25 / 0.24 | 1.16 / 1.19 / 1.34 | 1.16 / 1.10 / 1.26 | 0.33 / 0.38 / 0.47 |
+| level 4 | 19.8 / 4.3 / 5.2 % | | | | | |
+| level 14 | 25.3 / 3.9 / 4.9 % | | | | | |
+| level 17 | 21.3 / 4.2 / 4.4 % | 0.50 / 0.45 / 0.43 | 0.35 / 0.30 / 0.30 | 1.40 / 1.15 / 1.12 | 0.44 / 0.39 / 0.49 | 0.27 / 0.26 / 0.36 |
+
+**The copies take the out-of-line operations away (18 to 25 % of levels 2 to 17's game thread down to about 4 %), but the passes are
+barely faster**: the copies' inline operations cost about what the calls did there (the copy's registers in memory, each operation
+loading and storing them; the passes' own statements, the accessors and the 128-bit GPRs, are most of their time). The per-pass host
+times (`RAC3_VIEW_PASS_PROF=1`, two interleaved rounds on levels 2 and 14 at load 9 to 13) were the same within the rounds' spread for
+the tie, shrub, tfrag and sky passes, the moby pass 0 to 8 % less. **The leaves on locals pay where they are hot** (level 1's moby /
+drop shadows about a fifth less) and cost where their functions are large and their loops thin (the shrub 0x4a2200, 1,700 lines,
+the tfrag 0x4adc98: 10 to 30 % slower, the accessors' cold paths, each writing the locals back, inlined at every one of their
+hundreds of accesses).
+
+### Proofs (M30b)
+
+- **The check** (`RAC3_PERF_VU0L=2`, widened Original, OpenGL, `scratch/m30b/sweep.sh`: the level's generated function and its copy
+  from the same state, one call in ten, `RAC3_PERF_VU0L_LEVEL=n`; level 1 the reference run to 4300, the others after the warp at
+  3100 to 4300, level 8 to 5400): **0 differences on every level**; 2,389 to 3,349 checks per root over the 34 levels (the moby
+  shadows 3,334, the drop shadows 2,389, the tie / shrub / tfrag / particles / decals 3,349 each, the sky 2,751). A root a check
+  calls inside another's check is checked as part of it (the drop shadows run inside the moby shadows). Where a root had no check
+  of its own: level 12's drop shadows (20 calls, all inside the moby shadows' checks: a run checking every call, 1,084 checks each
+  root, 0 differences); the drop shadows on levels 18, 26 and 29 and the sky on levels 23, 27, 28, 30, 35 and 36 are not called in
+  these runs (to 5400: the tours' pads meet no drop-shadow caster there, and those levels draw no sky through the hook), so there
+  is nothing there for them to differ in. The four leaves on locals run inside the moby / drop shadows' checks on every level.
+- **Against main's binary** (b9097d5's build, `scratch/m30b/same.sh`, `proof.sh`: Vulkan, 4,400 frames, the tours' pads, one run of
+  each), M30a's twelve level / setting pairs (level 1 Original 4:3, widened, Enhanced 4:3, widened; level 4 Original 4:3, Enhanced
+  widened; level 14 Original widened, Enhanced 4:3; level 17 Enhanced 4:3, Original widened; level 2 Enhanced widened, Original
+  4:3): **EE RAM the same at every frame without a mask**, the shots at 3700, 3900, 4200 and 4400 the same, the scene's counters the
+  same, the world renderer's inputs the same but the commands' words (`desc`, as between two runs of main's binary).
+- **The gate** (`tools/native/gate.sh`, OpenGL, unmasked, the M26 goldens): **PASS** on wip/m30b ea316b4 (binary e6b69cef, the
+  build proved above, 1750 s): the oracle's 15 checks, 14 tours' traces, RAM every frame and shots, the guard's census and trap.
+
+### Results
+
+**Build and size.** The copies' build: 1,625 s at -j2 on the loaded machine (load about 10: the 34 copies made and compiled, then
+the link; the first, level 1's, compiles alone before `rac3_vu0l` starts, about 7 minutes), against M25's one copy; no level unit
+rebuilt. A copy made again (its unit or the tool changed) compiles that copy alone. The game's binary 1,098.2 -> 1,156.5 MB (+58 MB;
+its code +54.5 MB). (The first rule, every leaf on locals: 3,041 s and +86 MB.)
+
+**The sampler's shares** (widened Original, the game thread's stacks, inclusive unless said; main / M30b, one run each, load 7 to
+16; the moby and drop shadows, which hold the four leaves, also per the update's samples as above):
+
+| | `cop2_*` (self) | moby shadows | drop shadows | moby shadows / update | drop shadows / update | tie | shrub |
+|---|---|---|---|---|---|---|---|
+| level 1 | 3.0 -> 2.9 % | 8.0 -> 7.5 % | 5.0 -> 4.8 % | 0.78 -> 0.73 | 0.48 -> 0.46 | 6.9 -> 6.9 % | 3.6 -> 4.0 % |
+| level 2 | 17.6 -> 3.8 % | 2.8 -> 3.2 % | 2.0 -> 2.1 % | 0.34 -> 0.38 | 0.24 -> 0.25 | 9.5 -> 9.8 % | 9.5 -> 9.1 % |
+| level 4 | 19.8 -> 4.7 % | 7.2 -> 6.1 % | 5.4 -> 4.8 % | | | 8.0 -> 7.8 % | 8.4 -> 7.6 % |
+| level 14 | 25.3 -> 3.4 % | 5.6 -> 4.5 % | 4.5 -> 3.4 % | | | 9.5 -> 7.7 % | 10.6 -> 6.9 % |
+| level 17 | 21.3 -> 4.0 % | 4.2 -> 3.2 % | 2.9 -> 2.2 % | 0.50 -> 0.43 | 0.35 -> 0.29 | 11.6 -> 8.8 % | 3.6 -> 3.3 % |
+
+Each single run moves by a point or more (the first build's runs above put level 1's moby shadows at 0.62 to 0.78 of the update for
+the same leaves' code): the out-of-line operations' fall is the one large, steady change; the passes' and the shadows' own shares
+fall on levels 4, 14 and 17 by about a tenth to a third, rise a little on level 2, and level 1 moves within its spread.
+
+**Frames a second and the game thread** (M27's method, `scratch/m30b/tm.sh`, `rounds.sh`, `tm_table.py`: headless, Vulkan, 1920 x
+1080, Render Resolution x1.00, the 890M; level 1 frames 3001..3600 of the reference run, the other levels 3601..4200 after the warp),
+main's b9097d5 (A) against M30b (B), interleaved, two rounds at load 6.8 to 18 (round 1 from 6.8, round 2 from 15):
+
+| | fps A / B (r1) | fps A / B (r2) | game thread A / B (r1) | game thread A / B (r2) | B: main CPU | B: GPU | B: sink |
+|---|---|---|---|---|---|---|---|
+| l1 O4 | 82 / **82** | 56 / **56** | 9.4 / **9.1** | 14.8 / **14.5** | 9.9 | 14.4 | 9.5 |
+| l1 OW | 66 / **46** | 46 / **45** | 14.8 / **21.1** | 21.1 / **21.1** | 9.8 | 16.9 | 9.3 |
+| l1 E4 | 45 / **45** | 43 / **47** | 15.7 / **15.9** | 17.0 / **15.2** | 12.8 | 20.6 | 11.0 |
+| l1 EW | 33 / **31** | 36 / **35** | 28.7 / **32.1** | 26.5 / **28.4** | 15.0 | 26.5 | 10.6 |
+| l2 O4 | 59 / **51** | 65 / **57** | 9.4 / **10.3** | 8.4 / **10.4** | 11.2 | 12.1 | 13.2 |
+| l2 OW | 41 / **44** | 46 / **48** | 23.2 / **21.3** | 19.6 / **18.6** | 12.9 | 15.4 | 16.4 |
+| l2 E4 | 43 / **35** | 43 / **44** | 13.1 / **15.7** | 13.2 / **12.3** | 16.3 | 19.4 | 17.7 |
+| l2 EW | 30 / **33** | 38 / **38** | 30.4 / **28.9** | 23.1 / **23.8** | 17.6 | 23.1 | 20.1 |
+| l4 O4 | 60 / **52** | 63 / **72** | 9.1 / **10.3** | 8.1 / **7.4** | 9.5 | 8.4 | 10.5 |
+| l4 OW | 50 / **54** | 55 / **56** | 18.0 / **16.5** | 14.9 / **15.4** | 11.8 | 13.0 | 14.4 |
+| l4 E4 | 47 / **46** | 50 / **50** | 10.9 / **10.9** | 10.0 / **10.2** | 15.1 | 17.3 | 15.2 |
+| l4 EW | 42 / **41** | 49 / **42** | 19.4 / **20.0** | 16.4 / **18.7** | 17.9 | 20.3 | 17.6 |
+| l14 O4 | 58 / **60** | 65 / **106** | 7.3 / **8.1** | 6.3 / **4.2** | 5.7 | 5.6 | 8.2 |
+| l14 OW | 55 / **57** | 89 / **64** | 14.0 / **13.3** | 8.5 / **12.4** | 10.3 | 10.9 | 13.3 |
+| l14 E4 | 45 / **44** | 58 / **61** | 8.9 / **9.4** | 7.1 / **7.5** | 11.3 | 13.5 | 12.2 |
+| l14 EW | 47 / **45** | 55 / **61** | 14.1 / **17.1** | 13.3 / **11.0** | 10.8 | 14.0 | 12.6 |
+| l17 O4 | 46 / **48** | 70 / **68** | 9.8 / **10.2** | 6.8 / **6.8** | 9.6 | 9.9 | 13.3 |
+| l17 OW | 42 / **43** | 52 / **64** | 18.9 / **17.6** | 16.1 / **11.5** | 10.1 | 11.1 | 14.2 |
+| l17 E4 | 40 / **42** | 52 / **56** | 11.3 / **10.5** | 8.3 / **7.6** | 14.3 | 15.2 | 13.1 |
+| l17 EW | 37 / **36** | 49 / **46** | 22.2 / **23.0** | 14.9 / **15.2** | 15.5 | 18.3 | 13.8 |
+
+The pairs move by more than any change here, in both directions (level 1 Original widened 66 / 46 fps in round 1 and 46 / 45 in round
+2; level 14 Original 4:3 65 / 106 in round 2): **no frame-time change can be told from the load**. The shares are the measure: the
+out-of-line VU0 operations gone from levels 2 to 36, the passes they were in only a little faster.
+
+### Left (M30b)
+
+- **The world passes' culls by hand** (tie 0x4afa28, shrub 0x4a2200, tfrag 0x4adc98: 7 to 12 % each of levels 2 to 17's game thread,
+  each the same code on every level but for the map's addresses): what is left in them is the generated code's own form (the
+  accessors, the 128-bit GPRs, the copy's registers in memory), which only a port organised by what they do removes (rac1's
+  `world_cull_hand`), with the `=2` check against the generated function. They are also M27 point 3's exact host world, which M29
+  needs.
+- **The shadows' other 23 functions** (0x437b48, 0x4a0830 and their callees) still as copied: the four leaves on locals were the hot
+  part (M30a: 6 % of level 1); the rest is 1.6 % together.
+- **The locals' rewrite for large functions**: their accessors' cold paths (each writing the locals back) inlined at every access
+  made 0x4a2200 / 0x4adc98 slower; out-of-line cold paths (the locals passed by value, or the copy made current once per
+  function on a slow path) would let it serve them.
+- **The build**: `rac3_vu0l` links `rac3_game` for its include paths, so it waits for `rac3_game` (level 1's copy, ~7 minutes
+  alone); its include paths given directly would let the copies start at once.
+
 ## What is left toward 60 frames a second
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
@@ -1050,7 +1205,8 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 - **rac1's hand ports**: the copies above took the VU0 operations' share; what is left in those routines is the generated code's own
   form (the GPRs, the accessors), which a hand port organised by what the routine does (rac1's culls, drop shadows, `moby_joints`)
   removes.
-- **The copies on every level** (the level map's addresses for each level's unit): not needed for levels 2, 3, 31 (under 10 ms).
+- **The copies on every level**: done in M30b; they took the out-of-line VU0 operations but not much of the passes' time: the
+  passes' culls by hand (tie 0x4afa28, shrub 0x4a2200, tfrag 0x4adc98, the same code on every level) are the next step there.
 - **VU0 ops without flags** (`vu0_nf`, one regeneration): for the code not copied; at most a few %.
 - **The GPU** (above): 20.6 ms busy at 1920 x 1080 Enhanced on the 890M with Vulkan, now split by stage (M28a): the shadow maps'
   casters and the world are three quarters of it.
@@ -1072,7 +1228,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_MRP_SKIN_SHADOW=0` | the shadow-mesh records skinned by the routine (`=2`: both, compared) |
 | `RAC3_PERF_SKIN_SIMD=0` | the reference's scalar skin_packet (`=2`: both, compared) |
 | `RAC3_PERF_SKIN_MEMO=1` | (off by default) the parts' skinning memo (`=2`: every hit checked) |
-| `RAC3_PERF_VU0L=0` | (M25) level 1's VU0 routines as generated (`=2`: the unit's function and the copy compared at each call; `RAC3_PERF_VU0L_EVERY=n` one in n) |
+| `RAC3_PERF_VU0L=0` | (M25; every level since M30b) the levels' VU0 routines as generated (`=2`: the unit's function and the copy compared at each call; `RAC3_PERF_VU0L_EVERY=n` one in n, `RAC3_PERF_VU0L_LEVEL=n` on level n only) |
 | `RAC3_PERF_SKIN_RECMEMO=0` | (M25) every record skinned by the reference (`=2`: every hit skinned again and compared) |
 | `RAC3_VU1L=0` | (M28a) the build-time VU1 ports left out: their programs on the VU interpreter, as before |
 | `RAC3_VU1L_CHECK=n` | (M28a, testing) one start in n of those ports also run on the interpreter, compared (a summary at exit) |
