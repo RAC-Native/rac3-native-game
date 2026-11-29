@@ -3,7 +3,11 @@
 # anywhere; it works in the repository's root. One heavy step at a time (never a build and a run together).
 #
 #   tools/native/gate.sh [--golden <dir>] [--out <dir>] [--preset gate|quick|levels|all] [--only t1,t2] [--no-build]
-#                        [--no-oracle] [--no-guard] [--binary <path>]
+#                        [--no-oracle] [--no-guard] [--binary <path>] [--ramhash-mask <spec>]
+#
+# --ramhash-mask <spec>: the tours' and the guard's RAM hashes with RAC3_RAMHASH_MASK=<spec> (src/host/main.cpp: "packets" the two
+# frame packet buffers; M28d: the skinning's vertex cache, which the records' skinning on worker threads leaves otherwise, is
+# there), against a golden directory made with the same mask (default then scratch/native/golden_<spec>, docs/native.md)
 #
 # Steps, each a row of the table it prints at the end (PASS / FAIL / INFO):
 #   1. preflight   memory (16 GB available, else it waits up to 30 minutes), other compilers, disk (15 GB), no game running
@@ -28,9 +32,12 @@ BUILD=1
 ORACLE=1
 GUARD=1
 BIN=build/rac3-native
+MASK=""
+GOLDEN_SET=0
 while [ $# -gt 0 ]; do
     case "$1" in
-        --golden) GOLDEN=$2; shift 2 ;;
+        --golden) GOLDEN=$2; GOLDEN_SET=1; shift 2 ;;
+        --ramhash-mask) MASK=$2; shift 2 ;;
         --out) OUT=$2; shift 2 ;;
         --preset) PRESET=$2; shift 2 ;;
         --only) ONLY=$2; shift 2 ;;
@@ -41,6 +48,11 @@ while [ $# -gt 0 ]; do
         *) echo "gate.sh: unknown argument $1"; exit 2 ;;
     esac
 done
+MASKSET=()
+if [ -n "$MASK" ]; then
+    MASKSET=(--set "RAC3_RAMHASH_MASK=$MASK")
+    [ $GOLDEN_SET = 0 ] && GOLDEN=scratch/native/golden_$MASK
+fi
 export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json
 export __GLX_VENDOR_LIBRARY_NAME=mesa
 export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
@@ -120,11 +132,11 @@ fi
 t0=$(date +%s)
 if [ ! -d "$GOLDEN" ]; then row tours FAIL "no golden directory $GOLDEN (docs/native.md: capturing the goldens)"; else
     sel=(--preset "$PRESET"); [ -n "$ONLY" ] && sel=(--only "$ONLY")
-    python3 tools/behav_trace/run_tours.py --binary "$BIN" --out-dir "$OUT/tours" --compare-dir "$GOLDEN" "${sel[@]}" > "$OUT/tours.log" 2>&1
+    python3 tools/behav_trace/run_tours.py --binary "$BIN" --out-dir "$OUT/tours" --compare-dir "$GOLDEN" "${sel[@]}" "${MASKSET[@]}" > "$OUT/tours.log" 2>&1
     te=$?
     sed -n '/^tour .*result/,$p' "$OUT/tours.log" | tee -a "$LOG"
     np=$(grep -c "^[a-z0-9_]* *PASS" "$OUT/tours.log"); nf=$(grep -c "^[a-z0-9_]* *FAIL" "$OUT/tours.log")
-    if [ $te = 0 ]; then row tours PASS "$np tours: trace, RAM hash and shots as the goldens ($(secs $t0))"
+    if [ $te = 0 ]; then row tours PASS "$np tours: trace, RAM hash${MASK:+ (mask $MASK)} and shots as the goldens ($(secs $t0))"
     else row tours FAIL "$nf of $((np + nf)) tours differ or failed ($OUT/tours.log)"; fi
     # 6. defaults against the widened view (informative: the widened picture read back can change the game's state)
     same=0; diff=0; dl=""
@@ -140,7 +152,7 @@ fi
 if [ $GUARD = 1 ] && [ -d "$GOLDEN" ] && [ -e "$GOLDEN/ref_d.hash" ]; then
     t0=$(date +%s)
     python3 tools/behav_trace/run_tours.py --binary "$BIN" --out-dir "$OUT/guard" --compare-dir "$GOLDEN" --only ref_d --timeout 3600 \
-        --set RAC3_BRIDGE_GUARD=census:"$ROOT/$OUT/guard/census.bin" --set RAC3_BRIDGE_RANGES=all > "$OUT/guard_census.log" 2>&1
+        --set RAC3_BRIDGE_GUARD=census:"$ROOT/$OUT/guard/census.bin" --set RAC3_BRIDGE_RANGES=all "${MASKSET[@]}" > "$OUT/guard_census.log" 2>&1
     ge=$?
     counted=$(python3 -c "import struct,sys; d=open(sys.argv[1],'rb').read(0x400); print(struct.unpack_from('<Q',d,0x3f8)[0])" "$OUT/guard/census.bin" 2>/dev/null || echo 0)
     python3 tools/bridge/guard_report.py census "$OUT/guard/census.bin" --binary "$BIN" > "$OUT/guard_report.txt" 2>/dev/null
