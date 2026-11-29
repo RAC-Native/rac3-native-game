@@ -31,6 +31,10 @@ extern const uint32_t kTfragAddrs[];
 extern const int kTfragAddrCount;
 extern uint64_t g_tfrag_cull_generated;  // (the calls whose cull ran as generated: VU0 busy after the pass's callees)
 extern TrFn g_tfrag_callee[7];  // the level's generated 0x40c5d0, 0x40be90, 0x40c9b0, 0x4c1ef0, 0x4ada10, 0x40bde0, 0x4adc98 (the cull)
+extern const uint32_t kTieAddrs[];
+extern const int kTieAddrCount;
+extern uint64_t g_tie_cull_generated;  // (the calls whose cull ran as generated: VU0 busy at the cull)
+extern TrFn g_tie_callee[5];  // the level's generated 0x4af5e0, 0x4b2aa0, 0x4b0990, 0x4b1d60, 0x4afa28 (the cull)
 // (host) the shrub pass 0x4a2198 by hand with the cull 0x4a2200 ported (world_shrub_hand.cpp): the pass's arguments, its other
 // registers in the exchange as the generated pass has them. false when VU0's registers cannot be copied (a micro program
 // running): nothing done
@@ -40,6 +44,9 @@ bool shrub_pass(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0,
 // in its place when VU0 is busy after the pass's callees
 bool tfrag_pass(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3, float f0, float f12, float f13,
                 float f14, float f15, float f16, float f17, float f18, float f19, eer::TrRet& out);
+// (host) the tie pass 0x4af6d0 by hand with the cull 0x4afa28 ported (world_tie_hand.cpp, M29b), as tfrag_pass
+bool tie_pass(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3, float f0, float f12, float f13,
+              float f14, float f15, float f16, float f17, float f18, float f19, eer::TrRet& out);
 }  // namespace world_hand
 
 namespace perf::world_cull {
