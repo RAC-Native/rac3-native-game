@@ -958,7 +958,7 @@ worth it with M29 (one draw frame, the moby pass re-run as the only shadow) or w
 
 - **The check** (`RAC3_PERF_POSE_HAND=2`, widened Original, the level's generated function against the port at every call or one
   in n, `scratch/m30a/sweep.sh`): level 1 one call in 7 (12,410 of 86,875 calls), then each of the 33 other levels after the warp
-  at 3100 (`RAC3_PERF_POSE_HAND_LEVEL`, one in 25; one in 1 on the levels that saw few: EXTRA_CHECKS): **0 differences** on every
+  at 3100 (`RAC3_PERF_POSE_HAND_LEVEL`, one in 25; then one in 5 to frame 4000 on levels 18, 20, 26, 29, 32, which saw few calls in that window: 115, 77, 77, 77, 116 checked; level 8, which reaches its play only after 4000, one in 25 to 5400: 5,350 of 133,760): **0 differences** on every
   level; the routine's hash level 1's on every level, the port taking every call (none fell back). Earlier runs on the first build:
   levels 1 (one in 97), 4 (one in 31), 2 and 14 (one in 17): 0 differences.
 - **Against main's binary** (5c4555d's build, `scratch/m30a/same.sh`, `proof.sh`: Vulkan, 4,400 frames, the tours' pads, one run
