@@ -1190,6 +1190,56 @@ out-of-line VU0 operations gone from levels 2 to 36, the passes they were in onl
 - **The build**: `rac3_vu0l` links `rac3_game` for its include paths, so it waits for `rac3_game` (level 1's copy, ~7 minutes
   alone); its include paths given directly would let the copies start at once.
 
+## M29a: the world passes' culls by hand (2026-11-29)
+
+M27 point 3's exact host world, which M29 (one draw frame and a moby-only re-run) needs: the world passes' culls ported by hand from
+RAC3's own listings and proved against the generated functions in place, on every level. rac1's exact hand-written culls (native/1.0
+`world_cull_{tfrag,tie,shrub}.cpp`, `RAC1_WORLD_CULL_FAST=2`, read only) give the organisation; RAC3's routines are their own (the
+shrub cull, for one, skips an instance by a bit of its bounds' +0x16 after its first VU0 operations, lists its instances as the
+matrix's offset from a base kept in t9's upper half | the index << 19, and rounds a faded instance's fade up).
+
+### What changed (behind a switch, `=0` as before; exact)
+
+- **The shrub cull 0x4a2200 by hand** (`RAC3_PERF_WORLD_CULL_HAND`, `src/perf/world_cull.{h,cpp}`, `world_shrub_hand.cpp`,
+  `world_hand.h`). The cull is called directly by its pass 0x4a2198 (a hook point), so the port sits at the pass's hook, over M25's
+  copy's: the pass's few statements by hand (the packet cursor noted, the relight word, the data cache flushed), then the cull, then
+  the pass's callees 0x40bde0 (the relight list back from the scratchpad) and 0x4a1f88 (the relight packets, no VU0) as the level's
+  generated functions (taken from the dispatcher at each level change, called directly as the generated pass calls them: the
+  exchange as it leaves it). The cull keeps the routine's control flow and leaves the EE's registers as it does, all 128 bits (the
+  pass hands a3, t0..t9 on; the s registers' upper halves carry what the routine put there), its memory accesses in its order (the
+  RAM's inline path, the scratchpad's, then the journal's and the DMA registers': the scratchpad transfers run at their kick), and
+  every VU0 operation in its order, those on instances dropped later and those writing vf0 too (the MAC flag's last operation and the
+  status flag's sticky bits are VU0's state). Organised by what it does: the setup, the classes (128 bounds at a time), the bounds'
+  test, the sway, the chains (opaque, faded, clipped), the billboards, the clipped instances, the end. The bounds' test and the
+  billboards run VU0's registers on SIMD locals (`vu0s.h`, M30a's: each FMAC operation as `vu0l_ops.h`'s fmac, the flags merged
+  into the copy before anything reads them; DIV / RSQRT and the sway on the copy); the registers the loop does not write are clamped
+  once (the same operand bits), the other operations by their instruction words on M25's copy of VU0's registers.
+- **On every level**: the cull is the same code on all 34 levels but for the map's addresses (`scratch/m29a/tools/same2.py`, the
+  generated bodies compared with the lui / addiu halves folded); every level address the port reads or writes (86, the code
+  addresses the routine stores as its sway's return words and the pass's return addresses among them) is taken through `LV()`, each
+  as the level's own code builds it. At each level change the cull's 1,590 words in EE memory are hashed (FNV-1a) with the jumps'
+  targets made offsets and the immediates of lui and of the instructions whose base is a lui-built register or gp masked (the
+  relink's changes: the level's data moves under the core's gp): all 34 levels give level 1's hash (`238b8c44a4ef57d1`); a level
+  whose hash differs, or that lacks one of the addresses or callees, runs the pass as before.
+- `=2`: at every call of the pass (`RAC3_PERF_WORLD_CULL_HAND_EVERY=n`: one in n; `RAC3_PERF_WORLD_CULL_HAND_LEVEL=n`: level n
+  only) the level's generated pass (its generated cull, VU0 by `cop2_k`) and the port from the same state, compared by M30a's
+  `port_cmp.h` (EE RAM, the scratchpad, VU0's registers, flags and memory, the exchange registers, sp, the result, the DMAC's
+  scratchpad and VIF1 registers); the port's results kept. A mutated port (one count off by one) is caught at its first check.
+
+### Proofs (M29a, the shrub)
+
+- **The check** (`=2`, widened Original, OpenGL, one call in three, `scratch/m29a/sweep.sh`; level 1 the reference run to 4300, the
+  others after the warp at 3100 to 4300, level 8 to 5400): **0 differences on every level**, the cull's hash level 1's on all 34, no
+  call fell back. Checks per level: level 1 1,174, level 8 916, levels 2 to 36 250 to 441, levels 18, 20, 26 and 29 21 (their play
+  reaches the shrub pass late in the window: 64 calls). Before the billboards and the bounds' test went to locals, the same sweep's
+  first levels with every operation on the copy: 0 differences too.
+- **Against main's binary** (6fdca70's build, `scratch/m29a/same.sh`, `proof.sh`: Vulkan, 4,400 frames, the tours' pads), the twelve
+  level / setting pairs of M30a / M30b: **EE RAM the same at every frame without a mask**, the shots at 3700, 3900, 4200 and 4400 the
+  same, the scene's counters the same, the world renderer's inputs the same but the commands' words (`desc`, as between two runs of
+  main's binary).
+- **The gate** (`tools/native/gate.sh`, OpenGL, unmasked, the M26 goldens): **PASS** on wip/m29a 5a8ee93 (binary 59f4787e, 1833 s):
+  the oracle's 15 checks, 14 tours' traces, RAM every frame and shots, the guard's census and trap.
+
 ## What is left toward 60 frames a second
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows

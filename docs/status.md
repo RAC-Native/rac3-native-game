@@ -309,6 +309,11 @@ the boot ELF's loader, which unpacks the game.
     the passes they were in barely sped up (the inline operations cost about what the calls did); the shadows' and passes' shares a
     tenth to a third lower on levels 4, 14 and 17, levels 1 and 2 within a run's spread. Frame times within the noise of the
     loaded machine (load 7 to 18).
+  - **M29a: the world passes' culls by hand (2026-11-29)**, [performance.md](performance.md) "M29a". The shrub cull 0x4a2200 ported by
+    hand from RAC3's listing on all 34 levels (`src/perf/world_shrub_hand.cpp`, at the shrub pass's hook; the per-instance test and the
+    billboards on SIMD locals; every level address through the map, the routine's words hashed per level). `RAC3_PERF_WORLD_CULL_HAND=2`
+    (the generated pass and the port compared in place) 0 differences on every level; RAM every frame and the shots as main's; the
+    gate PASS. It is M27 point 3's exact host world, which M29 needs.
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,
