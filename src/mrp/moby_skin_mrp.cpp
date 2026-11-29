@@ -4,6 +4,7 @@
 #include <mrp/mrp_asset_check.h>
 
 #include <mrp/moby_mrp.h>
+#include <perf/skin_batch.h>
 #include <game/dispatch.h>
 #include <game/ovl/moby_skin_shadow.h>
 #include <host/ee_run_state.h>
@@ -15,6 +16,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cfenv>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +31,9 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#include <pthread.h>
+#include <immintrin.h>
 
 namespace rac3::mrpm {
 
@@ -541,7 +550,8 @@ void skin_record(Record& r, const SkinInput& in, SkinState& st) {
         return;
     }
     ++g_rec_misses;
-    auto st0 = std::make_unique<SkinState>(st);
+    static SkinState* const st0 = new SkinState;  // (M28d: kept, not allocated a record)
+    *st0 = st;
     for (Part& pt : r.parts) skin_part(pt, in, st);
     rec_keep(r, in, *st0, st);
 }
@@ -557,7 +567,10 @@ void replace(Record& r, const eer::Q128& ra) {
     in.normal_table = reinterpret_cast<const float(*)[2]>(s + 0x3800);
     std::memcpy(in.flat, ram(r.rec + 0xac), 4);
     // the state: VU0's matrices, the vertex cache
-    auto st = std::make_unique<SkinState>();
+    // (M28d: one state kept and reused, its marks cleared: the same contents as a new one's once loaded below)
+    static SkinState* const st = new SkinState;
+    st->written.fill(false);
+    st->cache_written.fill(false);
     VUState& v0 = vu0::global().st;
     std::memcpy(st->vu0.data(), v0.mem.data(), sizeof st->vu0);
     const uint8_t* cache = ram(r.work);
@@ -855,6 +868,737 @@ eer::TrRet shadow_check(Record& r, const std::function<eer::TrRet()>& run_orig) 
     return eer::TrRet{b.next, 0.0f};
 }
 
+// ---- (M28d) the records' skinning on worker threads (RAC3_PERF_SKIN_THREAD) ----
+//
+// Inside one loop of 0x43e998 (perf/skin_batch.h: the hand port marks it) the game's thread runs, between the records' skinning,
+// only the poses 0x439e00. A pose writes the joints (the scratchpad from 0), its toSPR chain's tags in the work area's last
+// quadwords (work + 0x1fc0..: vertex cache entries 508..511) and its toSPR transfer's data (the scratchpad from 0x2000 to the
+// transfer's end, D9 SADR afterwards; up to 0x37c0 measured); it reads no VU0 data memory, no output buffer and no part of the
+// chain (its code: no VCALLMS, no VIF0, the toSPR chain only). So a record's skinning (the CPU reference: a function of its
+// parts' vertex data, the joints it names, VU0's rows and the cache entries it reads before writing them, the light rows, the
+// flat colour, the normal table) is worked out on a worker while the next records are posed, and what it writes is written at
+// the loop's end, in the records' order: VU0's 0xfb..0xff then the rows it wrote, the parts' chain data and the output buffers
+// 0x3000 / 0x3400 (the scratchpad's bytes the poses' transfers wrote after a record's output keep the transfer's: each pose's
+// transfer is replayed as a mask over them). The scratchpad and VU0 are then what the records skinned in place leave, and memory
+// but the vertex cache (the check `=2` compares it): its entries are read only by the record that writes them (no record reads an
+// entry it does not write, measured), and the poses use the same 8 KB as their scratch (their own rows, their toSPR tags
+// at + 0x1fc0) after a record's writes, so the entries are not written back: the RAM hash differs there only (the packet
+// buffers' far end: RAC3_RAMHASH_MASK=packets). What the game's thread still does at a record: its plan (decoded
+// parts), the record's copy, the input buffers and the variables on the scratchpad, VU0's 0xfb..0xff (as the routine leaves
+// them at once), and the inputs copied for the worker. A record runs in place (the loop's pending records written first) when it
+// has a shadow mesh (the routine's tail reads what the parts leave), when it reads a row or a cache entry a pending record writes,
+// when a part's output would reach the normal table (0x3800), or outside a loop. RAC3_PERF_SKIN_THREAD=0: every record in place as
+// before (replace); =1 (the default) the workers; =2 the check: every record also skinned in place (its results kept), the workers'
+// results and the writes they would make compared with memory at the loop's end. RAC3_PERF_SKIN_THREADS=n workers (2; 0: the jobs
+// run at once on the game's thread, each written at once: the lighter path alone).
+
+struct RecInfo {  // (by the parts' decoded data alone)
+    std::vector<uint8_t> joint_ids, row_ids, rows_w;  // the joints named, VU0's rows read before written, the rows written
+    std::vector<uint16_t> cache_ids, cache_w;         // the cache entries read before written, those written
+    std::array<uint64_t, 4> rows_w_bits{}, row_ids_bits{};
+    std::array<uint64_t, 8> cache_w_bits{}, cache_ids_bits{};
+    std::vector<uint32_t> out_size;  // per part: its output's bytes (colours, then positions, each padded to a quadword)
+    bool overflow = false;           // (a part's output past 0x3800 in its buffer, or a cache entry from 508 on written: the pose's tags)
+};
+using Normals = std::array<uint8_t, 0x800>;
+
+struct Result {
+    std::vector<std::vector<uint8_t>> out;  // per part
+    std::vector<int32_t> wext_at;           // per part: the scratchpad address of the last slot's w past its block (-1 none)
+    std::vector<std::array<uint8_t, 2>> wext;
+    std::vector<std::array<float, 4>> rows;      // RecInfo::rows_w's order
+};
+
+struct JMemo {  // a record's result kept by its inputs
+    std::vector<std::shared_ptr<const SkinPacket>> pk;
+    std::vector<uint32_t> w0;
+    std::vector<float> joints;
+    std::vector<std::array<float, 4>> rows0;
+    std::vector<std::array<uint8_t, 12>> cache0;
+    std::shared_ptr<const Normals> normals;
+    std::array<uint8_t, 132> light{};
+    std::shared_ptr<const Result> res;
+    uint64_t used = 0;
+};
+
+struct Job {
+    std::vector<std::shared_ptr<const SkinPacket>> pk;
+    std::vector<uint32_t> w0, w1;
+    std::shared_ptr<const RecInfo> info;
+    std::vector<float> joints;  // 16 a joint, RecInfo::joint_ids' order
+    std::array<uint8_t, 132> light{};  // the 8 light rows (+0x40), the flat colour (+0xac)
+    std::shared_ptr<const Normals> normals;
+    std::vector<std::array<float, 4>> rows0;
+    std::vector<std::array<uint8_t, 12>> cache0;
+    std::array<uint8_t, 0x50> fbff{};  // VU0's 0xfb..0xff as the record's call leaves them (0xff: its low 8 bytes)
+    uint32_t work = 0;
+    std::shared_ptr<const Result> res;
+    bool hit = false;
+    std::atomic<int> state{0};  // 0 waiting, 1 taken, 2 done
+    // (the check: the in-place results, to compare)
+    std::vector<std::vector<uint8_t>> ref_out;
+};
+
+struct Event {
+    int job = -1;     // a record's results (its index), or
+    uint32_t hi = 0;  // a pose's transfer: the scratchpad [0x2000, hi) written
+};
+
+int g_jmode = -1, g_jthreads = 2;
+bool g_batch = false;
+uint32_t g_batch_work = 0;
+std::vector<std::unique_ptr<Job>> g_jobs;  // (reused)
+size_t g_njobs = 0;
+std::vector<Event> g_events;
+std::array<uint64_t, 4> g_pend_rows{};
+std::array<uint64_t, 8> g_pend_cache{};
+std::shared_ptr<const Normals> g_normals;
+std::unordered_map<uint64_t, std::vector<std::pair<std::vector<std::shared_ptr<const SkinPacket>>, std::shared_ptr<const RecInfo>>>> g_infos;
+std::vector<std::array<std::unique_ptr<JMemo>, 4>> g_jmemo;
+uint64_t g_jmemo_clock = 0;
+struct JStats {
+    uint64_t jobs = 0, hits = 0, inline_shadow = 0, inline_dep = 0, inline_overflow = 0, inline_foreign = 0, syncs = 0, helped = 0, by_workers = 0;
+    double wait_ns = 0, sync_ns = 0;
+    uint64_t with_cache_ids = 0, with_row_ids = 0;
+    uint64_t chk_loops = 0, chk_jobs = 0, chk_out_differ = 0, chk_vu0_differ = 0, chk_chain_differ = 0, chk_spr_differ = 0, chk_pose_outside = 0;
+} g_js;
+
+// orig: (none)
+template <size_t N>
+bool bits_meet(const std::array<uint64_t, N>& a, const std::array<uint64_t, N>& b) {
+    for (size_t i = 0; i < N; ++i)
+        if ((a[i] & b[i]) != 0) return true;
+    return false;
+}
+
+// orig: (none) the parts' analysis (rec_reads' walk, the cache's reads and writes too), kept by the decoded parts
+std::shared_ptr<const RecInfo> rec_info(const Record& r) {
+    uint64_t h = 0x9e3779b97f4a7c15ull ^ r.parts.size();
+    for (const Part& pt : r.parts) h = (h ^ reinterpret_cast<uintptr_t>(pt.pk.get())) * 0xff51afd7ed558ccdull, h ^= h >> 31;
+    auto& b = g_infos[h];
+    for (const auto& [k, v] : b) {
+        if (k.size() != r.parts.size()) continue;
+        bool same = true;
+        for (size_t i = 0; i < k.size() && same; ++i) same = k[i] == r.parts[i].pk;
+        if (same) return v;
+    }
+    auto ri = std::make_shared<RecInfo>();
+    std::array<bool, 256> wrote{}, taken{}, jt{};
+    std::array<bool, 512> cw{}, ct{};
+    auto joint = [&](uint8_t j) {
+        if (!jt[j]) jt[j] = true, ri->joint_ids.push_back(j);
+    };
+    auto store = [&](uint8_t at) {
+        for (int k = 0; k < 4; ++k) wrote[static_cast<uint8_t>(at + k)] = true;
+    };
+    auto read = [&](uint8_t at) {
+        for (int k = 0; k < 4; ++k) {
+            const uint8_t row = static_cast<uint8_t>(at + k);
+            if (wrote[row] || taken[row]) continue;
+            taken[row] = true;
+            ri->row_ids.push_back(row);
+        }
+    };
+    for (size_t k = 0; k < r.parts.size(); ++k) {
+        const SkinPacket& p = *r.parts[k].pk;
+        for (const auto& mt : p.matrix_transfers) joint(mt[0]), store(mt[1]);
+        for (const SkinVertex& sv : p.vertices) {
+            if (sv.kind == SkinKind::Single) {
+                joint(sv.joint);
+                store(sv.store);
+                read(sv.src[0]);
+            } else {
+                if (sv.kind == SkinKind::TwoWay) joint(sv.joint), store(sv.store);
+                read(sv.src[0]);
+                read(sv.src[1]);
+                if (sv.kind == SkinKind::ThreeWay) read(sv.src[2]);
+                store(sv.blend_store);
+            }
+            cw[sv.cache_index] = true;
+            if (sv.cache_index >= 508) ri->overflow = true;
+        }
+        for (const uint16_t d : p.duplicates) {
+            const uint16_t e = d & 0x1ff;
+            if (!cw[e] && !ct[e]) ct[e] = true, ri->cache_ids.push_back(e);
+        }
+        const uint32_t n = p.n_slots, sz = static_cast<uint32_t>((n * 4 + 15) / 16 * 16 + (n * 6 + 15) / 16 * 16);
+        ri->out_size.push_back(sz);
+        if ((0x3000u ^ (0x400u * (k & 1))) + sz > 0x3800u) ri->overflow = true;
+    }
+    for (int q = 0; q < 256; ++q)
+        if (wrote[static_cast<size_t>(q)]) ri->rows_w.push_back(static_cast<uint8_t>(q)), ri->rows_w_bits[q >> 6] |= 1ull << (q & 63);
+    for (const uint8_t q : ri->row_ids) ri->row_ids_bits[q >> 6] |= 1ull << (q & 63);
+    for (int e = 0; e < 512; ++e)
+        if (cw[static_cast<size_t>(e)]) ri->cache_w.push_back(static_cast<uint16_t>(e)), ri->cache_w_bits[e >> 6] |= 1ull << (e & 63);
+    for (const uint16_t e : ri->cache_ids) ri->cache_ids_bits[e >> 6] |= 1ull << (e & 63);
+    if (g_infos.size() > 65536) g_infos.clear();  // (a bound; the analysis is made again)
+    std::vector<std::shared_ptr<const SkinPacket>> key;
+    for (const Part& pt : r.parts) key.push_back(pt.pk);
+    std::shared_ptr<const RecInfo> out = ri;
+    g_infos[h].emplace_back(std::move(key), out);
+    return out;
+}
+
+// orig: (none) a job's skinning (any thread: the game thread's float environment, the reference's code as replace runs it)
+void run_job(Job& j) {
+    struct Local {
+        SkinState st;
+        float joints[128][16];
+        std::vector<std::array<int16_t, 4>> pos;
+        std::vector<std::array<uint8_t, 4>> rgba;
+    };
+    thread_local std::unique_ptr<Local> lp;
+    if (!lp) lp = std::make_unique<Local>();
+    Local& L = *lp;
+    const RecInfo& ri = *j.info;
+    SkinInput in;
+    for (size_t k = 0; k < ri.joint_ids.size(); ++k)
+        if (ri.joint_ids[k] < 128) std::memcpy(L.joints[ri.joint_ids[k]], &j.joints[16 * k], 64);  // (from 128 on: the reference's zeros)
+    in.joints = L.joints;
+    in.joint_count = 0x2000 / 0x40;
+    std::memcpy(in.light, j.light.data(), 128);
+    std::memcpy(in.flat, j.light.data() + 128, 4);
+    in.normal_table = reinterpret_cast<const float(*)[2]>(j.normals->data());
+    SkinState& st = L.st;
+    st.written.fill(false);
+    st.cache_written.fill(false);
+    for (size_t k = 0; k < ri.row_ids.size(); ++k) st.vu0[ri.row_ids[k]] = j.rows0[k];
+    for (size_t k = 0; k < ri.cache_ids.size(); ++k) {
+        std::memcpy(st.cache_pos[ri.cache_ids[k]].data(), j.cache0[k].data(), 8);
+        std::memcpy(st.cache_rgba[ri.cache_ids[k]].data(), j.cache0[k].data() + 8, 4);
+    }
+    auto res = std::make_shared<Result>();
+    res->out.resize(j.pk.size());
+    res->wext_at.assign(j.pk.size(), -1);
+    res->wext.resize(j.pk.size());
+    for (size_t k = 0; k < j.pk.size(); ++k) {
+        const SkinPacket& p = *j.pk[k];
+        skin_ref(p, in, st, L.pos, L.rgba);
+        pack_output(L.pos, L.rgba, p.vertices.size(), res->out[k]);
+        // (replace's store of the last slot's w past the block)
+        const size_t n = L.pos.size(), cb = (n * 4 + 15) & ~size_t{15}, at = cb + 6 * (n - 1);
+        const bool wide = n - 1 >= p.vertices.size() || ((6 * (n - 1) + 6) & 7) != 0;
+        const uint32_t ob = 0x3000u ^ (0x400u * (k & 1));
+        if (n > 0 && wide && at + 8 > res->out[k].size() && ob + at + 8 <= 0x3800u) {
+            res->wext_at[k] = static_cast<int32_t>(ob + at + 6);
+            std::memcpy(res->wext[k].data(), &L.pos[n - 1][3], 2);
+        }
+    }
+    res->rows.resize(ri.rows_w.size());
+    for (size_t k = 0; k < ri.rows_w.size(); ++k) res->rows[k] = st.vu0[ri.rows_w[k]];
+    j.res = std::move(res);
+}
+
+// ---- the workers ----
+struct FEnv {
+    std::fenv_t env{};
+    unsigned csr = 0;
+};
+struct SkinPool {
+    std::vector<std::thread> th;
+    std::mutex m;
+    std::condition_variable cv;
+    std::atomic<uint64_t> ticket{0}, published{0};  // (epoch << 32) | the next job to take / the jobs published
+    std::atomic<bool> open{false};
+    std::atomic<int> sleepers{0};
+    bool quit = false;
+    FEnv env;
+    std::atomic<uint32_t> env_epoch{0};
+    std::vector<Job*> q;
+};
+SkinPool& g_pool = *new SkinPool;  // (never destroyed: its threads wait on it until the process ends)
+
+// orig: (none) takes and runs a published job; false when none is waiting
+bool pool_take_one(uint64_t& done_by_me) {
+    uint64_t t = g_pool.ticket.load(std::memory_order_acquire);
+    const uint64_t p = g_pool.published.load(std::memory_order_acquire);
+    if ((t >> 32) != (p >> 32) || (t & 0xffffffffu) >= (p & 0xffffffffu)) return false;
+    if (!g_pool.ticket.compare_exchange_strong(t, t + 1, std::memory_order_acq_rel)) return true;  // (another took it: look again)
+    Job* j = g_pool.q[t & 0xffffffffu];
+    j->state.store(1, std::memory_order_relaxed);
+    run_job(*j);
+    j->state.store(2, std::memory_order_release);
+    ++done_by_me;
+    return true;
+}
+void pool_worker() {
+    uint32_t env_seen = 0;
+    uint64_t mine = 0;
+    for (;;) {
+        if (!g_pool.open.load(std::memory_order_acquire)) {
+            std::unique_lock<std::mutex> lk(g_pool.m);
+            ++g_pool.sleepers;
+            g_pool.cv.wait(lk, [] { return g_pool.quit || g_pool.open.load(std::memory_order_acquire); });
+            --g_pool.sleepers;
+            if (g_pool.quit) return;
+        }
+        const uint32_t e = g_pool.env_epoch.load(std::memory_order_acquire);
+        if (e != env_seen) {
+            std::lock_guard<std::mutex> lk(g_pool.m);
+            std::fesetenv(&g_pool.env.env);
+            _mm_setcsr(g_pool.env.csr);
+            env_seen = g_pool.env_epoch.load(std::memory_order_relaxed);
+        }
+        if (pool_take_one(mine)) continue;
+        _mm_pause();
+    }
+}
+void pool_start() {
+    if (!g_pool.q.empty() || g_jthreads <= 0) return;
+    g_pool.q.resize(4096);
+    for (int i = 0; i < g_jthreads; ++i) {
+        g_pool.th.emplace_back(pool_worker);
+        char nm[16];
+        std::snprintf(nm, sizeof nm, "rac3-skin%d", i);
+        pthread_setname_np(g_pool.th.back().native_handle(), nm);
+        g_pool.th.back().detach();
+    }
+}
+
+// orig: (none) the queue emptied (no job left to take: every one taken is done)
+void pool_new_epoch() {
+    const uint64_t ep = (g_pool.published.load() >> 32) + 1;
+    g_pool.published.store(ep << 32, std::memory_order_release);
+    g_pool.ticket.store(ep << 32, std::memory_order_release);
+}
+
+// orig: (none) the loop opens: the workers take the game's thread's float environment and wake
+void jobs_open(uint32_t work) {
+    g_batch = true;
+    g_batch_work = work;
+    g_njobs = 0;
+    g_events.clear();
+    g_pend_rows.fill(0);
+    g_pend_cache.fill(0);
+    if (g_jthreads <= 0 || g_jmode == 0) return;
+    pool_start();
+    FEnv e;
+    std::fegetenv(&e.env);
+    e.csr = _mm_getcsr();
+    {
+        std::lock_guard<std::mutex> lk(g_pool.m);
+        if (std::memcmp(&e, &g_pool.env, sizeof e) != 0) {
+            g_pool.env = e;
+            g_pool.env_epoch.fetch_add(1, std::memory_order_release);
+        }
+        pool_new_epoch();
+        g_pool.open.store(true, std::memory_order_release);
+    }
+    g_pool.cv.notify_all();
+}
+
+// orig: (none) the game's thread waits for the loop's jobs (running those not taken yet)
+void jobs_wait() {
+    const auto t0 = std::chrono::steady_clock::now();
+    uint64_t mine = 0;
+    if (g_jthreads > 0) {
+        while (pool_take_one(mine)) {
+        }
+        for (size_t i = 0; i < g_njobs; ++i)
+            while (g_jobs[i]->state.load(std::memory_order_acquire) != 2) _mm_pause();
+    }
+    g_js.helped += mine;
+    g_js.wait_ns += static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+}
+
+// orig: (none) the memo's bucket of a record's parts
+std::array<std::unique_ptr<JMemo>, 4>& jmemo_bucket(const Job& j) {
+    if (g_jmemo.empty()) g_jmemo.resize(1024);
+    uint64_t h = 0x9e3779b97f4a7c15ull ^ j.w0.size();
+    for (const uint32_t w : j.w0) h = (h ^ w) * 0xff51afd7ed558ccdull, h ^= h >> 31;
+    return g_jmemo[h & 1023];
+}
+// orig: (none) the result of a record with these inputs, kept (nullptr: none)
+std::shared_ptr<const Result> jmemo_find(const Job& j) {
+    for (auto& e : jmemo_bucket(j)) {
+        if (!e || e->pk.size() != j.pk.size() || e->normals != j.normals) continue;
+        bool same = e->w0 == j.w0;
+        for (size_t k = 0; k < j.pk.size() && same; ++k) same = e->pk[k] == j.pk[k];  // (the same decoded data: the same bytes, decoded())
+        same = same && e->light == j.light && e->joints == j.joints && e->rows0 == j.rows0 && e->cache0 == j.cache0;
+        if (!same) continue;
+        e->used = ++g_jmemo_clock;
+        return e->res;
+    }
+    return nullptr;
+}
+// orig: (none) a job's result kept (its inputs moved into the memo)
+void jmemo_keep(Job& j) {
+    auto& b = jmemo_bucket(j);
+    std::unique_ptr<JMemo>* slot = &b[0];
+    for (auto& e : b) {
+        if (!e) {
+            slot = &e;
+            break;
+        }
+        if (e->used < (*slot)->used) slot = &e;
+    }
+    auto e = std::make_unique<JMemo>();
+    e->pk = j.pk;
+    e->w0 = j.w0;
+    e->joints = j.joints;
+    e->rows0 = j.rows0;
+    e->cache0 = j.cache0;
+    e->normals = j.normals;
+    e->light = j.light;
+    e->res = j.res;
+    e->used = ++g_jmemo_clock;
+    *slot = std::move(e);
+}
+
+// orig: (none) the loop's pending records written (or, the check, compared with what memory holds), in their order
+void jobs_sync() {
+    if (g_events.empty()) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    jobs_wait();
+    if (g_jthreads > 0 && !g_pool.q.empty()) pool_new_epoch();
+    ++g_js.syncs;
+    const bool check = g_jmode == 2;
+    VUState& v0 = vu0::global().st;
+    uint8_t* s = spr();
+    // the output buffers' bytes: the records' outputs over the poses' transfers, in order (a mask of the bytes a record wrote last)
+    static std::array<uint8_t, 0x1000> img;
+    static std::array<uint8_t, 0x1000> mask;
+    mask.fill(0);
+    bool any_spr = false;
+    // (the check: the writes made on copies, compared with memory)
+    static std::vector<uint8_t> vcopy;
+    if (check) vcopy.assign(v0.mem.begin(), v0.mem.begin() + 4096);
+    uint8_t* vm = check ? vcopy.data() : v0.mem.data();
+    for (const Event& ev : g_events) {
+        if (ev.job < 0) {
+            const uint32_t lo = 0x3000, hi = std::min<uint32_t>(ev.hi, 0x4000);
+            if (hi > lo) std::memset(mask.data(), 0, hi - lo);
+            continue;
+        }
+        Job& j = *g_jobs[static_cast<size_t>(ev.job)];
+        const RecInfo& ri = *j.info;
+        const Result& res = *j.res;
+        std::memcpy(vm + 16 * 0xfb, j.fbff.data(), 0x48);
+        for (size_t k = 0; k < ri.rows_w.size(); ++k) std::memcpy(vm + 16 * static_cast<size_t>(ri.rows_w[k]), res.rows[k].data(), 16);
+        for (size_t k = 0; k < j.pk.size(); ++k) {
+            const uint32_t a = j.w1[k] & 0x1ffffff0u;
+            const std::vector<uint8_t>& o = res.out[k];
+            if (check) {
+                ++g_js.chk_jobs;
+                if (std::memcmp(ram(a), o.data(), o.size()) != 0) {
+                    if (g_js.chk_chain_differ++ < 5) note("skin jobs: a part's chain data differs from the in-place skinning's");
+                }
+                if (j.ref_out.size() > k && j.ref_out[k] != o) ++g_js.chk_out_differ;
+            } else {
+                std::memcpy(ram_w(a, o.size()), o.data(), o.size());
+            }
+            const uint32_t ob = 0x3000u ^ (0x400u * (k & 1));
+            const size_t n = std::min<size_t>(o.size(), 0x4000 - ob);
+            std::memcpy(img.data() + (ob - 0x3000), o.data(), n);
+            std::memset(mask.data() + (ob - 0x3000), 1, n);
+            if (res.wext_at[k] >= 0) {
+                std::memcpy(img.data() + (res.wext_at[k] - 0x3000), res.wext[k].data(), 2);
+                mask[static_cast<size_t>(res.wext_at[k] - 0x3000)] = mask[static_cast<size_t>(res.wext_at[k] - 0x3000 + 1)] = 1;
+            }
+            any_spr = true;
+        }
+        if (!j.hit && g_rec_mode != 0) jmemo_keep(j);
+    }
+    if (check) {
+        ++g_js.chk_loops;
+        if (std::memcmp(vcopy.data(), v0.mem.data(), 4096) != 0 && g_js.chk_vu0_differ++ < 5) note("skin jobs: VU0's data memory differs");
+        for (size_t i = 0; i < 0x1000; ++i)
+            if (mask[i] != 0 && img[i] != s[0x3000 + i]) {
+                if (g_js.chk_spr_differ++ < 5) {
+                    char t[96];
+                    std::snprintf(t, sizeof t, "skin jobs: the scratchpad's %04zx differs", 0x3000 + i);
+                    note(t);
+                }
+                break;
+            }
+    } else if (any_spr) {
+        for (size_t i = 0; i < 0x1000; ++i)
+            if (mask[i] != 0) s[0x3000 + i] = img[i];
+    }
+    g_events.clear();
+    g_njobs = 0;
+    g_pend_rows.fill(0);
+    g_pend_cache.fill(0);
+    g_js.sync_ns += static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+}
+
+// orig: (none) the loop closes: its pending records written; the workers rest
+void jobs_close() {
+    jobs_sync();
+    g_batch = false;
+    g_pool.open.store(false, std::memory_order_release);
+}
+
+// orig: (none) the pose before the record at `rec` (its toSPR transfer, when the record's +0x10 is not 0: the scratchpad from 0x2000
+// to D9 SADR) noted; in the check, what changed in the output buffers since the last record outside that span counted
+std::array<uint8_t, 0x1000> g_spr_snap{};
+bool g_snap_ok = false;
+void jobs_snap() {
+    std::memcpy(g_spr_snap.data(), spr() + 0x3000, 0x1000);
+    g_snap_ok = true;
+}
+void jobs_pose(uint32_t rec) {
+    const bool dma = static_cast<int16_t>(rd<uint16_t>(ram(rec), 0x10)) != 0;
+    const uint32_t hi = dma ? hw_read32(0x1000d480) & 0x3ff0u : 0;
+    if (g_jmode == 2 && g_snap_ok) {
+        const uint8_t* s = spr() + 0x3000;
+        for (uint32_t i = 0; i < 0x1000; ++i)
+            if (s[i] != g_spr_snap[i] && 0x3000 + i >= hi) {
+                ++g_js.chk_pose_outside;
+                break;
+            }
+    }
+    if (hi <= 0x3000) return;
+    Event ev;
+    ev.hi = hi;
+    g_events.push_back(ev);
+}
+
+// orig: (none) a decoded record without a shadow mesh, in a loop: its job made (false: it runs in place - g_events then written)
+bool jobs_record(Record& r, const eer::Q128& ra) {
+    std::shared_ptr<const RecInfo> ri = rec_info(r);
+    if (ri->overflow) {
+        ++g_js.inline_overflow;
+        return false;
+    }
+    if (!ri->cache_ids.empty()) {  // (a duplicate of an entry the record does not write: none measured; the loop's cache is not written back)
+        ++g_js.inline_foreign;
+        return false;
+    }
+    if (bits_meet(ri->row_ids_bits, g_pend_rows) || bits_meet(ri->cache_ids_bits, g_pend_cache) || r.work != g_batch_work) {
+        ++g_js.inline_dep;
+        return false;
+    }
+    if (g_jthreads > 0 && (g_pool.published.load() & 0xffffffffu) + 1 >= g_pool.q.size()) jobs_sync();
+    if (g_njobs == g_jobs.size()) g_jobs.push_back(std::make_unique<Job>());
+    Job& j = *g_jobs[g_njobs];
+    uint8_t* s = spr();
+    // the inputs (before the record's own writes: VU0's rows as the record finds them)
+    j.pk.clear();
+    j.w0.clear();
+    j.w1.clear();
+    for (const Part& pt : r.parts) j.pk.push_back(pt.pk), j.w0.push_back(pt.w0), j.w1.push_back(pt.w1);
+    j.info = ri;
+    j.joints.resize(16 * ri->joint_ids.size());
+    for (size_t k = 0; k < ri->joint_ids.size(); ++k) std::memcpy(&j.joints[16 * k], s + 0x40 * static_cast<size_t>(ri->joint_ids[k]), 64);
+    std::memcpy(j.light.data(), ram(r.rec + 0x40), 128);
+    std::memcpy(j.light.data() + 128, ram(r.rec + 0xac), 4);
+    if (!g_normals || std::memcmp(g_normals->data(), s + 0x3800, 0x800) != 0) {
+        auto n = std::make_shared<Normals>();
+        std::memcpy(n->data(), s + 0x3800, 0x800);
+        g_normals = std::move(n);
+    }
+    j.normals = g_normals;
+    VUState& v0 = vu0::global().st;
+    j.rows0.resize(ri->row_ids.size());
+    for (size_t k = 0; k < ri->row_ids.size(); ++k) std::memcpy(j.rows0[k].data(), &v0.mem[16 * static_cast<size_t>(ri->row_ids[k])], 16);
+    j.cache0.resize(ri->cache_ids.size());
+    const uint8_t* cache = ram(r.work);
+    for (size_t k = 0; k < ri->cache_ids.size(); ++k) std::memcpy(j.cache0[k].data(), cache + 16 * static_cast<size_t>(ri->cache_ids[k]), 12);
+    j.work = r.work;
+    // VU0's 0xfb..0xff as replace leaves them before the rows the skinning wrote
+    {
+        uint32_t row6[4];
+        std::memcpy(row6, ram(r.rec + 0xa0), 16);
+        uint32_t q[4];
+        for (int l = 0; l < 3; ++l) q[l] = vun::fmin_u(row6[l], 0);
+        q[3] = mul_zero(row6[3]);
+        std::memcpy(j.fbff.data(), q, 16);
+        std::memcpy(j.fbff.data() + 16, ram(r.rec + 0x40), 48);
+        std::memset(j.fbff.data() + 64, 0xff, 8);
+    }
+    const bool check = g_jmode == 2;
+    j.hit = false;
+    j.res.reset();
+    j.ref_out.clear();
+    if (g_rec_mode != 0)
+        if (auto res = jmemo_find(j)) j.res = std::move(res), j.hit = true;
+    if (check) {  // (the record skinned in place as before; its parts' outputs kept to compare)
+        replace(r, ra);
+        for (const Part& pt : r.parts) j.ref_out.push_back(pt.out);
+    } else {
+        // the record's writes the routine makes at once: its copy, the input buffers, the variables, VU0's 0xfb..0xff
+        std::memcpy(s + 0x1c00, ram(r.rec + 0x40), 16 * ((r.count >> 1) + 9));
+        for (size_t k = 0; k < r.parts.size(); ++k) std::memcpy(s + (0x2000 ^ (0x800 * (k & 1))), ram(r.parts[k].vd), 16 * static_cast<size_t>(r.parts[k].qwc));
+        const size_t n = r.parts.size();
+        wr<uint32_t>(s, 0x1fc0, 0x70001c80u + 8 * static_cast<uint32_t>(n));
+        wr<uint32_t>(s, 0x1fc4, r.work);
+        wr<uint32_t>(s, 0x1fc8, 0x70002000u ^ (0x800u * (n & 1)));
+        wr<uint32_t>(s, 0x1fcc, 0x70003000u ^ (0x400u * (n & 1)));
+        wr<uint32_t>(s, 0x1fd0, ri->out_size.back() / 16);
+        wr<uint32_t>(s, 0x1fd4, r.next);
+        wr<uint32_t>(s, 0x1fd8, r.shadow);
+        wr<uint64_t>(s, 0x1ff0, ra.lo);
+        wr<uint64_t>(s, 0x1ff8, ra.hi);
+        std::memcpy(&v0.mem[16 * 0xfb], j.fbff.data(), 0x48);
+    }
+    for (int i = 0; i < 4; ++i) g_pend_rows[static_cast<size_t>(i)] |= ri->rows_w_bits[static_cast<size_t>(i)];
+    for (int i = 0; i < 8; ++i) g_pend_cache[static_cast<size_t>(i)] |= ri->cache_w_bits[static_cast<size_t>(i)];
+    ++g_js.jobs;
+    if (!ri->cache_ids.empty()) ++g_js.with_cache_ids;
+    if (!ri->row_ids.empty()) ++g_js.with_row_ids;
+    Event ev;
+    ev.job = static_cast<int>(g_njobs);
+    g_events.push_back(ev);
+    ++g_njobs;
+    if (j.hit) {
+        ++g_js.hits;
+        j.state.store(2, std::memory_order_relaxed);
+    } else if (g_jthreads <= 0) {
+        run_job(j);
+        j.state.store(2, std::memory_order_relaxed);
+    } else {
+        j.state.store(0, std::memory_order_relaxed);
+        const uint64_t p = g_pool.published.load(std::memory_order_relaxed);
+        g_pool.q[p & 0xffffffffu] = &j;
+        g_pool.published.store(p + 1, std::memory_order_release);
+        ++g_js.by_workers;
+    }
+    if (g_jthreads <= 0 && !check) jobs_sync();  // (no workers: written at once)
+    return true;
+}
+
+// ---- (M28d, testing: RAC3_SKIN_CENSUS=1) what a loop's records read that earlier records of the same loop wrote ----
+
+// orig: (none) per loop of 0x43e998 (perf/skin_batch.h): the VU0 rows and vertex cache entries each replaced record reads before it
+// writes them, against those the loop's earlier records wrote; the cache entries 508..511 (the pose's toSPR tags at work + 0x1fc0);
+// the pose's toSPR extent (D9 SADR at the record); the normal table changed in the loop; the shadow records' places
+struct Census {
+    bool on = false, open = false;
+    uint32_t work = 0;
+    int rec_i = 0;
+    std::array<int32_t, 256> row_w{};
+    std::array<int32_t, 512> cache_w{};
+    std::vector<uint8_t> normals0;
+    uint64_t loops = 0, recs = 0, recs_row_dep = 0, recs_cache_dep = 0, rows_dep = 0, cache_dep = 0, recs_hi_w = 0, recs_hi_r = 0, recs_hi_dep = 0;
+    uint64_t shadow = 0, shadow_first = 0, other = 0, outside = 0, normals_changed = 0, work_changed = 0, chain_in_work = 0, sadr_over_3000 = 0, sadr_over_3800 = 0;
+    uint32_t sadr_max = 0, recs_max = 0;
+};
+Census g_cen;
+
+// orig: (none)
+void census_begin(uint32_t work) {
+    if (!g_cen.on) return;
+    g_cen.open = true;
+    g_cen.work = work;
+    g_cen.rec_i = 0;
+    g_cen.row_w.fill(-1);
+    g_cen.cache_w.fill(-1);
+    g_cen.normals0.assign(spr() + 0x3800, spr() + 0x4000);
+    ++g_cen.loops;
+}
+// orig: (none)
+void census_end() {
+    if (!g_cen.open) return;
+    g_cen.open = false;
+    if (std::memcmp(g_cen.normals0.data(), spr() + 0x3800, 0x800) != 0) ++g_cen.normals_changed;
+    g_cen.recs_max = std::max<uint32_t>(g_cen.recs_max, static_cast<uint32_t>(g_cen.rec_i));
+}
+// orig: (none) at a record's call (before its skinning): `r` decoded and replaced (`replaced`), or run by the routine
+void census_record(const Record* r, uint32_t work, bool replaced) {
+    if (!g_cen.on) return;
+    if (!g_cen.open) {
+        ++g_cen.outside;
+        return;
+    }
+    const uint32_t sadr = hw_read32(0x1000d480) & 0x3fff;
+    g_cen.sadr_max = std::max(g_cen.sadr_max, sadr);
+    if (sadr > 0x3000) ++g_cen.sadr_over_3000;
+    if (sadr > 0x3800) ++g_cen.sadr_over_3800;
+    if (work != g_cen.work) ++g_cen.work_changed;
+    const int me = g_cen.rec_i++;
+    if (r == nullptr || !replaced) {
+        ++g_cen.other;
+        return;
+    }
+    if (r->shadow != 0) {
+        ++g_cen.shadow;
+        if (me == 0) ++g_cen.shadow_first;
+    }
+    ++g_cen.recs;
+    std::array<bool, 256> wrote{};
+    std::array<bool, 512> cw{};
+    int rdep = 0, cdep = 0;
+    bool hi_w = false, hi_r = false, hi_dep = false;
+    auto store = [&](uint8_t at) {
+        for (int k = 0; k < 4; ++k) wrote[static_cast<uint8_t>(at + k)] = true;
+    };
+    auto read = [&](uint8_t at) {
+        for (int k = 0; k < 4; ++k) {
+            const uint8_t row = static_cast<uint8_t>(at + k);
+            if (!wrote[row] && g_cen.row_w[row] >= 0) ++rdep;
+        }
+    };
+    for (const Part& pt : r->parts) {
+        for (const auto& mt : pt.pk->matrix_transfers) store(mt[1]);
+        for (const SkinVertex& sv : pt.pk->vertices) {
+            if (sv.kind == SkinKind::Single) {
+                store(sv.store);
+                read(sv.src[0]);
+            } else {
+                if (sv.kind == SkinKind::TwoWay) store(sv.store);
+                read(sv.src[0]);
+                read(sv.src[1]);
+                if (sv.kind == SkinKind::ThreeWay) read(sv.src[2]);
+                store(sv.blend_store);
+            }
+            cw[sv.cache_index] = true;
+            if (sv.cache_index >= 508) hi_w = true;
+        }
+        for (const uint16_t d : pt.pk->duplicates) {
+            const uint16_t e = d & 0x1ff;
+            if (cw[e]) continue;
+            if (e >= 508) hi_r = true;
+            if (g_cen.cache_w[e] >= 0) {
+                ++cdep;
+                if (e >= 508) hi_dep = true;
+            }
+        }
+        const uint32_t c0 = pt.w1 & 0x1ffffff0u, c1 = c0 + 16 * ((pt.pk->n_slots * 4 + 15) / 16 + (pt.pk->n_slots * 6 + 15) / 16);
+        if (c0 < work + 0x2000 && c1 > work) ++g_cen.chain_in_work;
+    }
+    if (rdep != 0) ++g_cen.recs_row_dep;
+    if (cdep != 0) ++g_cen.recs_cache_dep;
+    g_cen.rows_dep += static_cast<uint64_t>(rdep);
+    g_cen.cache_dep += static_cast<uint64_t>(cdep);
+    if (hi_w) ++g_cen.recs_hi_w;
+    if (hi_r) ++g_cen.recs_hi_r;
+    if (hi_dep) ++g_cen.recs_hi_dep;
+    for (int q = 0; q < 256; ++q)
+        if (wrote[static_cast<size_t>(q)]) g_cen.row_w[static_cast<size_t>(q)] = me;
+    for (int e = 0; e < 512; ++e)
+        if (cw[static_cast<size_t>(e)]) g_cen.cache_w[static_cast<size_t>(e)] = me;
+}
+// orig: (none) the loop's marks (perf/skin_batch.h)
+bool jobs_on() { return g_jmode != 0 && g_on && (g_mode == 1 || g_mode == 3 || g_mode == 4 || g_mode == 5) && g_shadow != 2; }
+void batch_begin(uint32_t work) {
+    census_begin(work);
+    if (jobs_on()) {
+        jobs_open(work);
+        if (g_jmode == 2) jobs_snap();
+    }
+}
+void batch_end() {
+    census_end();
+    if (g_batch) jobs_close();
+    g_snap_ok = false;
+}
+
+// orig: (none)
+void census_report() {
+    if (!g_cen.on) return;
+    const Census& c = g_cen;
+    auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
+    std::fprintf(stderr,
+                 "[skin census] %llu loops (at most %u records), %llu records replaced, %llu others in loops, %llu outside loops; reading rows an earlier record "
+                 "wrote: %llu records (%llu rows); reading cache entries an earlier record wrote: %llu records (%llu entries); entries >= 508 written by %llu, "
+                 "read by %llu, read from an earlier record by %llu; shadow records %llu (%llu first in their loop); normal table changed in %llu loops; "
+                 "work changed %llu; chain parts in the work area %llu; toSPR SADR max %04x, > 0x3000 at %llu, > 0x3800 at %llu\n",
+                 u(c.loops), c.recs_max, u(c.recs), u(c.other), u(c.outside), u(c.recs_row_dep), u(c.rows_dep), u(c.recs_cache_dep), u(c.cache_dep), u(c.recs_hi_w),
+                 u(c.recs_hi_r), u(c.recs_hi_dep), u(c.shadow), u(c.shadow_first), u(c.normals_changed), u(c.work_changed), u(c.chain_in_work), c.sadr_max,
+                 u(c.sadr_over_3000), u(c.sadr_over_3800));
+}
+
 // ---- the hook ----
 
 // orig: (none) the hook at 0x3f6ff0 (dispatch.h HookFn): one ring record skinned; v0 the next record
@@ -862,16 +1606,38 @@ eer::TrRet skin_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t 
                      float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
     ++g_st.calls;
     auto run_orig = [&]() { return orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19); };
+    // (M28d: in a loop with the workers on, the pose's transfer noted; a record run in place has the loop's pending records
+    // written first)
+    static const bool poison_ = std::getenv("RAC3_MRP_SKIN_POISON") != nullptr, timing_ = std::getenv("RAC3_MRP_SKIN_TIME") != nullptr;
+    const bool batch = g_batch && !poison_ && !timing_;
+    if (batch) jobs_pose(static_cast<uint32_t>(a0));
+    struct Snap2 {
+        bool on;
+        ~Snap2() {
+            if (on) jobs_snap();
+        }
+    } snap2{batch && g_jmode == 2};
+    auto sync = [&]() {
+        if (batch) jobs_sync();
+    };
     if (!lv_here()) {  // (level 1, or a level with a map: src/game/level_map.h)
         ++g_st.other_overlay;
+        sync();
         return run_orig();
     }
     if (vu0::running()) {
         ++g_st.vu0_running;
+        census_record(nullptr, static_cast<uint32_t>(a1), false);
+        sync();
         return run_orig();
     }
     Record r;
-    if (!plan(static_cast<uint32_t>(a0), static_cast<uint32_t>(a1), r)) return run_orig();
+    if (!plan(static_cast<uint32_t>(a0), static_cast<uint32_t>(a1), r)) {
+        census_record(nullptr, static_cast<uint32_t>(a1), false);
+        sync();
+        return run_orig();
+    }
+    census_record(&r, static_cast<uint32_t>(a1), g_on && g_mode != 6 && g_mode != 7);
     if ((g_mode == 6 || g_mode == 7) && r.shadow != 0) return run_orig();  // (M24: the shadow records' check is RAC3_MRP_SKIN_SHADOW=2)
     if (g_mode == 6 || g_mode == 7) {
         Snap s0, so, sr;
@@ -893,6 +1659,10 @@ eer::TrRet skin_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t 
         return eer::TrRet{r.next, f0};
     }
     if (!g_on) return run_orig();
+    if (r.shadow != 0 && batch) {
+        ++g_js.inline_shadow;
+        sync();
+    }
     if (r.shadow != 0) {  // (M24)
         if (g_shadow == 2) {
             const eer::TrRet t = shadow_check(r, run_orig);
@@ -903,8 +1673,15 @@ eer::TrRet skin_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t 
         ++g_st.shadow_replaced;
         return eer::TrRet{next, f0};
     }
-    static const bool poison = std::getenv("RAC3_MRP_SKIN_POISON") != nullptr;
-    static const bool timing = std::getenv("RAC3_MRP_SKIN_TIME") != nullptr;
+    if (batch) {
+        if (jobs_record(r, eer::g_xr[31])) {
+            ++g_st.replaced;
+            return eer::TrRet{r.next, f0};
+        }
+        sync();
+    }
+    static const bool poison = poison_;
+    static const bool timing = timing_;
     const auto t_0 = timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     replace(r, eer::g_xr[31]);
     if (timing) g_st.ns_replaced += static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t_0).count());
@@ -922,6 +1699,17 @@ void moby_skin_install() {
     const bool want = e == nullptr || std::atoi(e) != 0;
     if (const char* sh = std::getenv("RAC3_MRP_SKIN_SHADOW")) g_shadow = std::atoi(sh);
     g_on = want && (g_mode == 1 || g_mode == 3 || g_mode == 4 || g_mode == 5 || g_mode == 7);
+    g_cen.on = std::getenv("RAC3_SKIN_CENSUS") != nullptr;  // (M28d, testing)
+    perf::g_skin_batch_begin = &batch_begin;
+    perf::g_skin_batch_end = &batch_end;
+    {  // (M28d)
+        const char* jm = std::getenv("RAC3_PERF_SKIN_THREAD");
+        g_jmode = jm == nullptr ? 1 : std::atoi(jm);
+        if (const char* jt = std::getenv("RAC3_PERF_SKIN_THREADS")) g_jthreads = std::atoi(jt);
+        const char* rm = std::getenv("RAC3_PERF_SKIN_RECMEMO");
+        g_rec_mode = rm == nullptr ? 1 : std::atoi(rm);
+        if (g_rec_mode != 0) g_rec.resize(kRecBuckets);
+    }
     if (!g_on && g_mode != 6) return;
     dispatch_set_hook(kSkin, &skin_hook);
     std::fprintf(stderr, "[mrp skin] on (mode %d): the moby skinning (0x3f6ff0) %s\n", g_mode,
@@ -930,6 +1718,23 @@ void moby_skin_install() {
 
 // orig: (none)
 void moby_skin_report() {
+    census_report();
+    if (g_js.jobs + g_js.inline_shadow + g_js.inline_dep + g_js.inline_overflow + g_js.inline_foreign != 0) {
+        const JStats& j = g_js;
+        auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
+        std::fprintf(stderr,
+                     "[mrp skin] (M28d) jobs %llu (memo hits %llu, on the workers %llu, run by the game's thread at a wait %llu; %d workers, mode %d); in place: shadow "
+                     "%llu, reading a pending record's writes %llu, past the buffers %llu, reading a cache entry it does not write %llu; %llu writes, %.3f ms waiting, %.3f ms writing (the waits included)\n",
+                     u(j.jobs), u(j.hits), u(j.by_workers), u(j.helped), g_jthreads, g_jmode, u(j.inline_shadow), u(j.inline_dep), u(j.inline_overflow), u(j.inline_foreign), u(j.syncs),
+                     j.wait_ns / 1e6, j.sync_ns / 1e6);
+        if (g_jmode == 2)
+            std::fprintf(stderr,
+                         "[mrp skin] (M28d) check: %llu loops' writes, %llu parts: chain differ %llu, outputs differ %llu, VU0 differ %llu, "
+                         "scratchpad differ %llu, a pose writing outside its transfer %llu\n",
+                         u(j.chk_loops), u(j.chk_jobs), u(j.chk_chain_differ), u(j.chk_out_differ), u(j.chk_vu0_differ), u(j.chk_spr_differ),
+                         u(j.chk_pose_outside));
+        std::fprintf(stderr, "[mrp skin] (M28d) jobs reading cache entries they do not write %llu, reading VU0 rows before writing them %llu\n", u(j.with_cache_ids), u(j.with_row_ids));
+    }
     if (!g_on && g_mode != 6) return;
     const Stats& s = g_st;
     auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };

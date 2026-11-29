@@ -18,6 +18,12 @@
 // both results compared (VU0's registers and data memory, the scratchpad, the vertex cache, the parts' chain data, the
 // registers the call hands back), then the routine's results kept; 7 the same with the replacement's kept (it is active: the
 // later records still compared). A summary at exit.
+// (M28d) Inside the skinning's loop 0x43e998 (src/perf/skin_batch.h) the records without a shadow mesh are skinned by the same
+// reference on worker threads while the game's thread poses the next ones, their writes made at the loop's end in the records'
+// order (VU0's rows, the chain, the output buffers; moby_skin_mrp.cpp "the records' skinning on worker threads"): memory, the
+// scratchpad and VU0 as before but the vertex cache, which only the record writing an entry reads (the loop's cache is the
+// poses' scratch too). RAC3_PERF_SKIN_THREAD=0: every record in place as before; =2: both, compared. RAC3_PERF_SKIN_THREADS=n
+// workers (2). RAC3_SKIN_CENSUS=1 (testing): what a loop's records read that its earlier records wrote.
 // Host code (`// orig: (none)`).
 #ifndef RAC3_MRP_MOBY_SKIN_MRP_H
 #define RAC3_MRP_MOBY_SKIN_MRP_H

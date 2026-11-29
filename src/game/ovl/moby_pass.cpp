@@ -23,6 +23,7 @@
 #include <game/ovl/moby_pass.h>
 #include <game/render/packet.h>
 #include <game/render/render_frame.h>
+#include <perf/skin_batch.h>
 #include <perf/vu0l.h>
 
 namespace rac3 {
@@ -413,6 +414,11 @@ void moby_joints(OrigRegs& r) {
     r.r[R_RA] = ra;
 }
 
+namespace perf {
+void (*g_skin_batch_begin)(uint32_t) = nullptr;  // (host, M28d: perf/skin_batch.h)
+void (*g_skin_batch_end)() = nullptr;
+}  // namespace perf
+
 // orig: 0x0043e998
 void moby_skin_all(OrigRegs& r) {
     // (hand-written: the caller's s0..s7, gp, sp, s8 and ra kept at 0x201d80 while it runs, a0 / a1 in f0 / f1)
@@ -425,6 +431,7 @@ void moby_skin_all(OrigRegs& r) {
     uint32_t rec = r.w(R_A0);
     r.f0 = eer::u2f(rec);
     r.set(R_AT, lw(rec));
+    if (perf::g_skin_batch_begin != nullptr) perf::g_skin_batch_begin(work);  // (host, M28d: perf/skin_batch.h)
     while (r.w(R_AT) != 0) {
         r.set(R_A0, rec);
         r.set(R_A1, work);
@@ -438,6 +445,7 @@ void moby_skin_all(OrigRegs& r) {
         r.set(R_A0, rec);
         r.f0 = eer::u2f(rec);
     }
+    if (perf::g_skin_batch_end != nullptr) perf::g_skin_batch_end();  // (host, M28d)
     r.set(R_AT, 0x1000d000);
     do r.set(R_V0, eer::lw_(0x1000d000) & 0x100); while (r.w(R_V0) != 0);  // the scratchpad's DMA from it done
     r.set(R_AT, kSave);
