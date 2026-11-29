@@ -408,6 +408,17 @@ Proposed order instead (for Daino):
   which a pass-level port runs as the level's generated functions (losing M25's copies there, a small loss by M30b's measure). Next
   for M29: the tie cull the shrub's and tfrag's way, then the picture's world from the host's culls.
 
+#### M29b status (2026-11-29): the tie cull by hand on every level
+
+- **Done**: the tie cull 0x4afa28 by hand on all 34 levels (performance.md "M29b"), at its pass's hook 0x4af6d0 as the shrub's and
+  tfrag's; the pass's statements by hand (its per-level helpers as the level's entries), its other callees (0x4af5e0, 0x4b2aa0, the
+  VU0 micro-program routine 0x4b0990, 0x4b1d60) as the level's generated functions; the cull's callee 0x4b0964 inline. With M29a the
+  three world passes' culls are exact host code on every level: M27 point 3's host world. `RAC3_PERF_WORLD_CULL_HAND=2`: 0
+  differences on every level for all three passes; a mutated port caught; RAM every frame and the shots as main's on the twelve
+  pairs; the gate PASS. Merged.
+- **Next for M29**: the picture's world from the host's culls (the widened run without its world passes), the shadow-mesh records off
+  the game's thread and the pose memo for the moby-only re-run.
+
 ### Parallel tracks
 - **GPU profiling** (rac1's "GPU rounds"): 20.7 ms busy at 1080p Enhanced blocks 60 FPS whatever the CPU does.
 - **Packet kick off the game thread**: the stream copies into the sink's queue and the world capture made by the sink's

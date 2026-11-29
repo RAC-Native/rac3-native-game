@@ -315,6 +315,11 @@ the boot ELF's loader, which unpacks the game.
     routines' words hashed per level). `RAC3_PERF_WORLD_CULL_HAND=2` (the generated pass and the port compared in place) 0 differences
     on every level; RAM every frame and the shots as main's; the gate PASS. The shrub pass a third lower on level 2, a tenth to a fifth elsewhere;
     the tfrag within the noise; frame times within the loaded machine's noise. The tie cull sized, not ported in this wave. M27 point 3's exact host world, two of three.
+  - **M29b: the tie cull by hand (2026-11-29)**, [performance.md](performance.md) "M29b". The tie cull 0x4afa28 ported by hand from
+    RAC3's listing on all 34 levels (`src/perf/world_tie_hand.cpp`, at the tie pass's hook; the per-instance test on SIMD locals; the
+    pass's VU0 micro-program routine 0x4b0990 and other callees as the level's generated functions). `RAC3_PERF_WORLD_CULL_HAND=2` 0
+    differences on every level for all three culls; a mutated port caught; RAM every frame and the shots as main's; the gate PASS. The
+    three world passes' culls are now exact host code (M27 point 3).
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,
