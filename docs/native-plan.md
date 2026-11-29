@@ -419,6 +419,102 @@ Proposed order instead (for Daino):
 - **Next for M29**: the picture's world from the host's culls (the widened run without its world passes), the shadow-mesh records off
   the game's thread and the pose memo for the moby-only re-run.
 
+#### M29c design (2026-11-29): no exact single draw frame is faster than the double run; stopped at the design
+
+The question: run the game's own draw frame once and, for the wide picture, re-run only what the widening changes (rac1's shape: the
+moby pass, the effects, the lists and the sky as journaled shadows, the world from the hand-ported culls called with the wide view),
+proved against the double run (RAM outside the packet buffers, the traces, the shots). Studied on main 6eec925 (its binary), level 1
+widened Original (1920 x 1080 Fill Screen, Vulkan headless, the reference run), one run at a time on the loaded machine (load 5 to 7:
+rac1's oracle batches beside). The runs and tools: `scratch/m29c` (`run.sh`, the logs).
+
+**What the game thread does widened now** (the sampler, frames 3001..3700, the game thread's stacks, inclusive shares; one run):
+
+| Part | Share | What it is |
+|---|---|---|
+| the draw frame 0x4010d0, both runs | 74.0 % | the hand-ported frame (render_frame.cpp), its steps below; 20.0 % of it is the previous frame's packet parts sent from its DMA waits |
+| the previous frame's packet sent (`on_kick`) | 24.8 % | the DMAC's walk of the widened parts (`hw_dma_walk_copy`), the world scene's capture (`scene_vif1_stream` 9.4 %), the sink's queue; once a frame, not per run |
+| the double run's own host work | ~13 % | the picture from the runs' pages (`picture_make_pages` 4.1 %), the journals' page saves (`journal_touch` 3.5 %), the parts' pages put in and back (`part_send` 3.4 %), the frame hook's page copies (2.1 %) |
+| the game's update 0x4b5368 | 9.8 % | |
+
+(The shares are inclusive and overlap: most of the packet's sending runs inside the draw frame's DMA waits.)
+
+The draw frame's steps (render_frame.cpp's `frame_step`, both runs together), and whether the widened projection changes what each
+makes:
+
+| Step | Share | Depends on the projection |
+|---|---|---|
+| 16 the mobys (0x438120: the draw loop, poses, skinning, moby and drop shadows) | 29.0 % | yes: the cull and LOD, more mobys posed and skinned, the shadows |
+| 14 the ties (0x4af6d0, the cull by hand) | 7.4 % | yes: the cull, the clip test, the transforms |
+| 13 the sky and tfrag (0x405768, 0x4adbc0) | 3.7 % | yes |
+| 15 the shrubs (0x4a2198) | 3.1 % | yes |
+| 9 the effects' block (lists 0x1e8500 / 0x1e8700 / 0x1dfa18, the flare, decals, particles, the screen effects) | 2.9 % | yes: the callbacks' clip tests, the particles' cull, the flare's occlusion |
+| 2 the ties' lighting and end (0x4b3368, 0x4af610) | 2.8 % | yes: they read the cull's lists |
+| 10 the HUD block (the GUI's draw 0x433370, the HUD, the screens) | 2.1 % | its 2D no; but the GUI's draw sets the projection block up again from the x tangent +0xb0 (the world's own), and its packet lands at the cursor |
+| 5 the frame's start (render_view_setup 0x3fe8f8: the view's and clip matrices) | 0.2 % | yes |
+| 4 the mobys' textures' slots, 12 the fog, 1 / 3 the tfrag / shrub ends, 6 / 7 / 8 the markers and the lists between the world passes (empty on level 1), 11 the tints | 0.5 % together | the ends and the slots yes (the culls' lists, the mobys drawn); the fog, tints and markers no |
+| the VU0 programs sent, the frame's time | 0.4 % | no |
+
+`RAC3_VIEW_PASS_PROF=1` agrees (ms a draw frame, the widened run / the game's own): the mobys 2.39 / 1.85, tie 0.58 / 0.56, shrub
+0.27 / 0.28, sky 0.23 / 0.23, tfrag 0.16 / 0.18, the effect lists 0.15 / 0.17, the GUI's draw 0.07 / 0.08, flare + decals + particles +
+screen effects 0.04 / 0.05; the whole frame hook 11.5 ms (the parts sent inside it). **What does not depend on the projection is the HUD
+block, the tints, the fog, the markers and the VU0 send: about 2.7 % of the game thread over both runs, so at most ~1.35 % (about 0.24 ms
+a frame) is what any design that runs them once can take off.** Everything else must be made again in the wide view.
+
+**The exactness constraint that rac1's shape breaks.** rac1's shadows each start from the game's own state at that point: cheap, but its
+picture is not the widened frame's (rac1 also decides its world on the host within a tolerance and skins its mobys on the GPU within
+one: M27 status, M28 status). Here the proof is the double run's picture, whose passes each start from the widened passes before them.
+They differ there: `RAC3_VIEW_ORACLE=1` (the double run, its first run the widened frame alone; the reference run to 4000, 1,461 draw
+frames) finds the widened frame's memory outside the packet buffers different from the game's own **on every draw frame**: the passes'
+counters and cursors (0x1df9f0.., 0x1e0090.., 0x1e0e30.., 0x1e0f30.., the ties' counts 0x1e0f6c..), the shrub classes' records
+(0x23a090..0x23a470, read by the shrub end 0x4a3d80 from 0x23a070), the tie lists (0x240880.., 0x241880.., 0x242080..0x2427b0,
+0x242880..), 0x23e880..0x23f4f0, 0x820080..0x867650 (1,230 frames), the mobys' records (0x1a7aef0.., 0x1a80e90.., 0x1ae3ef0..,
+1,190 frames), and VU0 on every frame. (M7 met the same: the tie pass's values depend on the earlier passes' widened state.) So a wide
+shadow must start from the wide state the shadows before it left: memory, the scratchpad, VU0, the registers, the DMA channels' registers
+carried from shadow to shadow. That is M15's single run's carry, and it was measured again on this build: `RAC3_VIEW_RUNS=1` (all 16 steps
+in both worlds with the carry) 32.45 ms of game code a frame against the double run's 16.42 (the profiler, frames 3001..3600); its own
+timers: the carry's save, apply, commits, undo, restore, marks and the frame's close about 7.7 ms a draw frame.
+
+**Can the hand culls run a second time with the wide camera into host buffers only?** No. Each writes game state that the level's
+generated code reads after it, beside the packet:
+- the tie cull 0x4afa28: the frame packet (through the scratchpad's 0x0000 and fromSPR to *(0x1e10e8)), the LOD lists (scratchpad
+  0x1000..), the relight list (0x3400), the LOD changes (0x1800), the class records of the lists (0x800.., 0x2000..), the classes'
+  counts in their records (+0xf: the clipped instances), the counts 0x1e0f6c.., the lists sent to RAM (0x242080, 0x240880, 0x242880,
+  0x242c80, 0x241880), VU0's registers and flags, the scratchpad channels' registers, the packet's cursor; read after it by the pass's
+  0x4b0990 (VU0 micro programs), 0x4b1d60, 0x4b2aa0 and by the ties' end 0x4b3368 / 0x4af610 (step 2);
+- the shrub cull 0x4a2200: the packet, the lists (0x2000 billboards, 0x2c00 opaque, 0x3700 faded, 0x3d00 clipped), the relight list
+  (0x3200), the classes' counts, tags and depths (0x3600.., 0x3000, 0x3100), VU0; read by 0x40bde0, 0x4a1f88 and the shrub end
+  0x4a3d80 / 0x4a2090 (step 3, from 0x23a070);
+- the tfrag cull 0x4adc98: the packet, the relight list (0x3000), the morph lists (0x3400 / 0x3780, sent to 0x23bd80), the clip list
+  (0x3d00), VU0; read by the lighting 0x4ada10, 0x40bde0 and the tfrag end 0x4aec50 / 0x4adb20 (step 1, from 0x23c180).
+A wide call writing only host buffers would need those consumers ported to read them (the tie's VU0 micro-program routine among them).
+Called on game memory it must be journaled and its writes carried to its consumers: the widened run's journal, which the double run
+already pays; and the culls are the passes' work itself (the passes are the culls by hand since M29a / M29b), so "the world from the
+culls" costs the widened world passes' time, not less.
+
+**The most compact exact arrangement and its cost.** The steps that can run once (HUD, tints, fog) sit between widened steps: the
+effects before them, the world ends and the mobys' slots after them, which read the widened lists. So the widened frame becomes two
+groups (steps 5..9, then 1..4), the wide world handed from the first to the second (its pages put in before the second and back after,
+a second journal), the HUD's packet bytes moved to the wide packet's cursor between the two (and checked for tags that point into
+themselves), and the picture made from both. That hand-off is another page pass of the size of the picture's or the journal's (4.1 %,
+3.5 % each), against a ceiling of ~1.35 %. **No exact arrangement of the single draw frame is faster than the double run on level 1**,
+and the other levels' shares are of the same shape (the world and moby passes most of the draw frame: M29a / M29b). Nothing was built.
+
+**The memos do not change this.** rac1's pose memo (`mrp_pose_memo`) and the records' skinning memo (M25) serve whichever run comes
+second: in the double run they cut the game's own run's moby work as they would a single frame's wide shadow (the records' memo already
+does: the moby pass 2.39 ms in the widened run, 1.85 in the game's own). The pose memo, sized at about 0.4 ms at best on level 1 widened
+(M30a status: the CPU skinning reads the pose's whole state), is a candidate for the double run's second run, not a reason for one frame.
+
+**What would make the widened view faster instead** (proposals, not started; each needs its own proof):
+- **The packet's sending** (24.8 %, the largest part not doubled): the world scene's capture and the sink's queue copies made by the
+  sink's thread from the packet's pages ("Parallel tracks"); `part_send`'s page saves (3.4 %) by walking the widened run's pages in place.
+- **The double run's own host work** (~13 %): the picture's packet pages compared and copied (`picture_make_pages`) although
+  `part_send` sends the packet's span whole; the frame hook's copies of the widened run's pages (2.1 %) handed over instead.
+- **A lean second run**: the game's own run's work whose only output is the packet buffers (the moby skinning's records: the skinning
+  loop is 18 % of the game thread over both runs, the second run's the smaller part through the records' memo) left out of that run,
+  proved by M15's "packets" mask (`golden_packets`). Open before it can be tried: VU0's and the scratchpad's state at the frame's end (not
+  in RAMHASH), and the skin ring / work area in the packet buffers' far end (0x1dfbf0 / 0x1dfbf8), which the next frame's widened run
+  reads: the pictures must show it changes nothing.
+
 ### Parallel tracks
 - **GPU profiling** (rac1's "GPU rounds"): 20.7 ms busy at 1080p Enhanced blocks 60 FPS whatever the CPU does.
 - **Packet kick off the game thread**: the stream copies into the sink's queue and the world capture made by the sink's
