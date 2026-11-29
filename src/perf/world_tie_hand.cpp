@@ -135,7 +135,7 @@ L_4afb08:
     SQ(ra.w() + 0x3e10, v1);
     set32(v0, 0x44800000u);
     set32(at, LV(0x001e2900u));
-    V(0x48a20800u, v0);
+    V(0x48a20800u, v0);  // QMTC2 vf1, v0
     LQC(24, LV(0x001e2a40u));
     LQC(25, LV(0x001e2900u));
     LQC(26, LV(0x001e2910u));
@@ -148,7 +148,7 @@ L_4afb08:
     LQC(13, LV(0x001e2a10u));
     LQC(14, LV(0x001e2a20u));
     LQC(15, LV(0x001e2a30u));
-    V(0x4a210618u, at);
+    V(0x4a210618u, at);  // VMULx.w vf24, vf0, vf1x
     LQC(1, LV(0x001e29c0u));
     LQC(2, LV(0x001e29d0u));
     LQC(3, LV(0x001e29e0u));
@@ -164,9 +164,9 @@ L_4afb08:
     LQC(22, LV(0x001e77f0u));
     LQC(23, LV(0x001e7800u));
     set32(at, 0x3a800000u);
-    V(0x48a10800u, at);
-    V(0x4b819cd8u, at);
-    V(0x4b81bdd8u, at);
+    V(0x48a10800u, at);  // QMTC2 vf1, at
+    V(0x4b819cd8u, at);  // VMULx.xy vf19, vf19, vf1x
+    V(0x4b81bdd8u, at);  // VMULx.xy vf23, vf23, vf1x
     LQC(21, LV(0x001dab00u));
     SQ(sp.w() + 0x0, zero);
     set32(v0, 0x108f20u);
@@ -205,6 +205,45 @@ L_4afb08:
 void Cull::classes() {
     Q128 at = this->at, v0 = this->v0, v1 = this->v1, a0 = this->a0, a1 = this->a1, a2 = this->a2, a3 = this->a3, t0 = this->t0, t1 = this->t1, t2 = this->t2, t3 = this->t3, t4 = this->t4, t5 = this->t5, t6 = this->t6, t7 = this->t7, s0 = this->s0, s1 = this->s1, s2 = this->s2, s3 = this->s3, s4 = this->s4, s5 = this->s5, s6 = this->s6, s7 = this->s7, t8 = this->t8, t9 = this->t9, sp = this->sp, s8 = this->s8, ra = this->ra;
     Q128 zero{};
+    // VU0's registers the per-instance test uses, on locals (vu0s.h) while `vl`; the registers it does not write clamped once
+    using v::X;
+    using v::XY;
+    using v::XYZ;
+    using v::Y;
+    using v::Z;
+    v::Fl f;
+    bool vl = false;
+    const I4 k0 = v::ld(S, 0), r20 = v::ld(S, 20), r22 = v::ld(S, 22), r23 = v::ld(S, 23), r24 = v::ld(S, 24), r25 = v::ld(S, 25),
+             r26 = v::ld(S, 26), r27 = v::ld(S, 27);
+    const I4 C20 = v::C(r20), C22 = v::C(r22), C23 = v::C(r23), C24 = v::C(r24), C25 = v::C(r25), C26 = v::C(r26), C27 = v::C(r27);
+    I4 r1{}, r2{}, r3{}, r4{}, r5{}, r6{}, r7{}, r8{}, r19{}, acc{};
+    auto vu_in = [&]() __attribute__((always_inline)) {
+        r1 = v::ld(S, 1);
+        r2 = v::ld(S, 2);
+        r3 = v::ld(S, 3);
+        r4 = v::ld(S, 4);
+        r5 = v::ld(S, 5);
+        r6 = v::ld(S, 6);
+        r7 = v::ld(S, 7);
+        r8 = v::ld(S, 8);
+        r19 = v::ld(S, 19);
+        acc = vun::ld4(S.acc);
+        vl = true;
+    };
+    auto vu_out = [&]() __attribute__((always_inline)) {
+        v::st(S, 1, r1);
+        v::st(S, 2, r2);
+        v::st(S, 3, r3);
+        v::st(S, 4, r4);
+        v::st(S, 5, r5);
+        v::st(S, 6, r6);
+        v::st(S, 7, r7);
+        v::st(S, 8, r8);
+        v::st(S, 19, r19);
+        vun::st4(S.acc, acc);
+        f.into(S);
+        vl = false;
+    };
     // the cull's callee 0x4b0964: the fromSPR channel's end waited for (its registers through the exchange: at, v0, ra in; at and ra
     // out, ra the scratchpad's base; the caller takes ra back unless `back` is false)
     auto wait_d8_call = [&](bool back) {
@@ -235,7 +274,7 @@ L_4afc68:
     SW(ra.w() + 0x3f84, v0.w());
     at.lo = LHU(s0.w() + 0x3c);
     set32(v0, 0x50000000u);
-    V(0x48a28800u, v0);
+    V(0x48a28800u, v0);  // QMTC2 vf17, v0
     set32(t3, zero.w() + 0x0);
     set32(s6, LW(s0.w() + 0x20));
     v0.lo = at.lo & 0x9;
@@ -261,79 +300,83 @@ L_4afc68:
         s4.lo = zero.lo + zero.lo;
         if (c) goto L_4b067c;
     }
-L_4afce0:;
+L_4afce0:;  // (an instance: its bounding sphere's test on the locals)
+    if (!vl) vu_in();
     {
         const bool c = s6.lo == s7.lo;
         v0.lo = LBU(s6.w() + 0x3c);
-        if (c) goto L_4b067c;
+        if (c) {
+            vu_out();
+            goto L_4b067c;
+        }
     }
-    LQC(1, s6.w() + 0x20);
+    r1 = lqv(s6.w() + 0x20);  // LQC2 vf1
     set32(s6, s6.w() + 0x20);
     v0 = eer::pminw(v0, s1);
     at.lo = LBU(s6.w() + 0x11);
-    V(0x4bd808acu, t8);
+    subK<XYZ>(f, r2, v::C(r1), C24);  // VSUB.xyz vf2, vf1, vf24
     v0.lo = v0.lo << 36;
-    V(0x4b0100c3u, at);
+    addK<X>(f, r3, k0, BC<v::w>(r1));  // VADDw.x vf3, vf0, vf1w
     v1.lo = LBU(s6.w() + 0x10);
-    V(0x48a22000u, v0);
+    r4 = v::from_gpr(v0);  // QMTC2 vf4, v0
     set32(at, at.w() + ra.w());
-    V(0x4a8100c7u, at);
+    subK<Y>(f, r3, k0, BC<v::w>(r1));  // VSUBw.y vf3, vf0, vf1w
     at.lo = LBU(at.w() + 0x3c00);
-    V(0x4a84213cu, a0);
+    r4 = v::put<Y>(r4, _mm_castps_si128(_mm_cvtepi32_ps(r4)));  // VITOF0.y vf4, vf4
     t9.lo = LHU(s6.w() + 0x12);
-    V(0x4bc2c9bcu, v0);
-    V(0x4bc2d0bdu, v0);
+    mulK<XYZ>(f, acc, C25, BC<v::x>(r2));        // VMULAx.xyz ACC, vf25, vf2x
+    maddK<XYZ>(f, acc, acc, C26, BC<v::y>(r2));  // VMADDAy.xyz ACC, vf26, vf2y
     at.lo = at.lo & v1.lo;
     {
         const bool c = at.lo == zero.lo;
-        V(0x4bc2d88au, v0);
-        if (c) goto L_4afce0;
+        maddK<XYZ>(f, r2, acc, C27, BC<v::z>(r2));  // VMADDz.xyz vf2, vf27, vf2z
+        if (c) goto L_4afce0;                       // not in a visible group
     }
-    V(0x4b81b21bu, at);
+    mulK<XY>(f, r8, C22, BC<v::w>(r1));  // VMULw.xy vf8, vf22, vf1w
     set32(at, LW(ra.w() + 0x3f8c));
-    V(0x4a8124c7u, at);
+    subK<Y>(f, r19, v::C(r4), BC<v::w>(r1));  // VSUBw.y vf19, vf4, vf1w
     set32(t7, t9.w() << 6);
     set32(t7, t7.w() + at.w());
     set32(t6, zero.w() + 0x1);
-    V(0x4b821842u, v0);
+    addK<XY>(f, r1, v::C(r3), BC<v::z>(r2));  // VADDz.xy vf1, vf3, vf2z
     set32(at, ra.w() + 0x1800);
     {
         const bool c = at.lo == s5.lo;
-        V(0x4b82a15au, v0);
-        if (c) goto L_4afce0;
+        mulK<XY>(f, r5, C20, BC<v::z>(r2));  // VMULz.xy vf5, vf20, vf2z
+        if (c) goto L_4afce0;                // the lists full
     }
-    V(0x4b8211fdu, v0);
+    r2 = v::put<XY>(r2, vabs(r2));  // VABS.xy vf2, vf2
     at.lo = LBU(s6.w() + 0x1e);
     if (static_cast<int64_t>(t4.lo) <= 0) goto L_4afce0;
-    V(0x4b8198ecu, at);
+    v::sub<XY>(f, r3, r19, r1);  // VSUB.xy vf3, vf19, vf1
     at.lo = at.lo & 0x4;
     {
         const bool c = at.lo != zero.lo;
-        V(0x4b97092cu, s7);
+        subK<XY>(f, r4, v::C(r1), C23);  // VSUB.xy vf4, vf1, vf23
         if (c) goto L_4afce0;
     }
-    V(0x4b8811acu, t0);
-    V(0x4b881228u, t0);
-    V(0x4a42006bu, v0);
-    V(0x48211800u, at);
-    V(0x4b8629ecu, a2);
+    v::sub<XY>(f, r6, r2, r8);                       // VSUB.xy vf6, vf2, vf8
+    v::add<XY>(f, r8, r2, r8);                       // VADD.xy vf8, vf2, vf8
+    r1 = v::put<Z>(r1, vu0l::maxmin<true>(k0, r2));  // VMAX.z vf1, vf0, vf2
+    at = v::to_gpr(r3);                              // QMFC2 at, vf3
+    v::sub<XY>(f, r7, r5, r6);                       // VSUB.xy vf7, vf5, vf6
     set32(a1, 0x40000000u);
-    V(0x4b882a2cu, t0);
+    v::sub<XY>(f, r8, r5, r8);  // VSUB.xy vf8, vf5, vf8
     v0.lo = at.lo << 32;
     {
         const bool c = neg(at);
-        V(0x48242000u, a0);
+        a0 = v::to_gpr(r4);  // QMFC2 a0, vf4
         if (c) goto L_4afce0;
     }
     {
         const bool c = !neg(v0);
-        V(0x4b810b3du, at);
+        r1 = v::put<XY>(r1, mr32(r1));  // VMR32.xy vf1, vf1
         if (c) goto L_4afce0;
     }
-    V(0x4a93197du, s3);
-    V(0x48223800u, v0);
+    r19 = v::put<Y>(r19, ftoi<4>(r3));  // VFTOI4.y vf19, vf3
+    v0 = v::to_gpr(r7);                  // QMFC2 v0, vf7
     a1.lo = a1.lo + a1.lo;
-    V(0x48234000u, v1);
+    v1 = v::to_gpr(r8);  // QMFC2 v1, vf8
     a0.lo = a0.lo ^ a1.lo;
     {
         const bool c = neg(v0);
@@ -345,6 +388,7 @@ L_4afce0:;
         v1.lo = v1.lo | a0.lo;
         if (c) goto L_4afce0;
     }
+    vu_out();  // (drawn or clipped: on the copy from here)
     {
         const bool c = neg(v1);
         v1.lo = v1.lo << 32;
@@ -352,18 +396,18 @@ L_4afce0:;
     }
     if (neg(v1)) goto L_4b039c;
 L_4afdf8:;
-    V(0x4a8b097cu, t3);
+    V(0x4a8b097cu, t3);  // VFTOI0.y vf11, vf1
     v1.lo = zero.lo | 0xffff;
-    V(0x4bc18085u, at);
-    V(0x4b1808dbu, t8);
+    V(0x4bc18085u, at);  // VSUBy.xyz vf2, vf16, vf1y
+    V(0x4b1808dbu, t8);  // VMULw.x vf3, vf1, vf24w
     at.lo = LBU(s6.w() + 0x1e);
-    V(0x4a9202bcu, s2);
+    V(0x4a9202bcu, s2);  // VADDA.y ACC, vf0, vf18
     v0.lo = LHU(s6.w() + 0x1a);
-    V(0x4a920908u, s2);
+    V(0x4a920908u, s2);  // VMADDx.y vf4, vf1, vf18x
     at.lo = at.lo & 0x1;
     {
         const bool c = at.lo != zero.lo;
-        V(0x48295800u, t1);
+        V(0x48295800u, t1);  // QMFC2 t1, vf11
         if (c) goto L_4afe30;
     }
     if (v0.lo == v1.lo) goto L_4afe50;
@@ -378,11 +422,11 @@ L_4afe30:;
     SH(at.w() + 0x0, t9.w());
     SW(ra.w() + 0x3f98, v0.w());
 L_4afe50:;
-    V(0x48221000u, v0);
+    V(0x48221000u, v0);  // QMFC2 v0, vf2
     set32(t4, t4.w() + -0x1);
     a1.lo = LBU(s6.w() + 0x1f);
-    V(0x4b111c6fu, s1);
-    V(0x482a9800u, t2);
+    V(0x4b111c6fu, s1);  // VMINI.x vf17, vf3, vf17
+    V(0x482a9800u, t2);  // QMFC2 t2, vf19
     at.lo = v0.lo << 32;
     {
         const bool c = !neg(at);
@@ -391,21 +435,21 @@ L_4afe50:;
     }
     if (neg(v1)) goto L_4aff80;
     if (!neg(v0)) goto L_4afee0;
-    V(0x4a5080c5u, s0);
+    V(0x4a5080c5u, s0);  // VSUBy.z vf3, vf16, vf16y
     t0.lo = s5.lo + zero.lo;
-    V(0x4a8200ecu, v0);
-    V(0x4a922116u, s2);
+    V(0x4a8200ecu, v0);  // VSUB.y vf3, vf0, vf2
+    V(0x4a922116u, s2);  // VMINIz.y vf4, vf4, vf18z
     SW(s5.w() + 0x4, s3.w());
     s3.lo = s5.lo + zero.lo;
     set32(s5, s5.w() + 0x8);
-    V(0x4b231bbcu, v1);
+    V(0x4b231bbcu, v1);  // VDIV Q, vf3y, vf3z
     a1.lo = a1.lo ^ 0x1;
-    V(0x4a249111u, a0);
+    V(0x4a249111u, a0);  // VMAXy.w vf4, vf18, vf4y
     set32(a2, zero.w() + 0x1);
-    V(0x4ae000d8u, zero);
-    V(0x4bc00128u, zero);
-    V(0x4a0003bfu, zero);
-    V(0x4b0000e0u, zero);
+    V(0x4ae000d8u, zero);  // VMULx.yzw vf3, vf0, vf0x
+    V(0x4bc00128u, zero);  // VADD.xyz vf4, vf0, vf0
+    V(0x4a0003bfu, zero);  // VWAITQ
+    V(0x4b0000e0u, zero);  // VADDq.x vf3, vf0
     {
         const bool c = t6.lo == zero.lo;
         SQC(sp.w() + 0x50, 4);
@@ -414,21 +458,21 @@ L_4afe50:;
     SQC(sp.w() + 0x40, 3);
     goto L_4affc0;
 L_4afee0:;
-    V(0x4a9080c4u, s0);
+    V(0x4a9080c4u, s0);  // VSUBx.y vf3, vf16, vf16x
     t0.lo = s5.lo + zero.lo;
-    V(0x4b0200ecu, v0);
-    V(0x4a922116u, s2);
+    V(0x4b0200ecu, v0);  // VSUB.x vf3, vf0, vf2
+    V(0x4a922116u, s2);  // VMINIz.y vf4, vf4, vf18z
     SW(s5.w() + 0x4, s2.w());
     s2.lo = s5.lo + zero.lo;
     set32(s5, s5.w() + 0x8);
-    V(0x4a831bbcu, v1);
+    V(0x4a831bbcu, v1);  // VDIV Q, vf3x, vf3y
     a1.lo = a1.lo ^ 0x0;
-    V(0x4a249111u, a0);
+    V(0x4a249111u, a0);  // VMAXy.w vf4, vf18, vf4y
     set32(a2, zero.w() + 0x0);
-    V(0x4ae000d8u, zero);
-    V(0x4bc00128u, zero);
-    V(0x4a0003bfu, zero);
-    V(0x4b0000e0u, zero);
+    V(0x4ae000d8u, zero);  // VMULx.yzw vf3, vf0, vf0x
+    V(0x4bc00128u, zero);  // VADD.xyz vf4, vf0, vf0
+    V(0x4a0003bfu, zero);  // VWAITQ
+    V(0x4b0000e0u, zero);  // VADDq.x vf3, vf0
     {
         const bool c = t6.lo == zero.lo;
         SQC(sp.w() + 0x50, 4);
@@ -438,12 +482,12 @@ L_4afee0:;
     goto L_4affc0;
 L_4aff40:;
     at = eer::por(zero, zero);
-    V(0x48a00000u, zero);
-    V(0x4a922116u, s2);
+    V(0x48a00000u, zero);  // QMTC2 vf0, zero
+    V(0x4a922116u, s2);  // VMINIz.y vf4, vf4, vf18z
     t0.lo = s5.lo + zero.lo;
-    V(0x4bc000e8u, zero);
+    V(0x4bc000e8u, zero);  // VADD.xyz vf3, vf0, vf0
     SW(s5.w() + 0x4, s2.w());
-    V(0x4a2490d1u, a0);
+    V(0x4a2490d1u, a0);  // VMAXy.w vf3, vf18, vf4y
     a1.lo = a1.lo ^ 0x0;
     set32(a2, zero.w() + 0x0);
     s2.lo = s5.lo + zero.lo;
@@ -457,12 +501,12 @@ L_4aff40:;
     goto L_4affc0;
 L_4aff80:;
     at = eer::por(zero, zero);
-    V(0x48a00000u, zero);
-    V(0x4a922116u, s2);
+    V(0x48a00000u, zero);  // QMTC2 vf0, zero
+    V(0x4a922116u, s2);  // VMINIz.y vf4, vf4, vf18z
     t0.lo = s5.lo + zero.lo;
-    V(0x4bc000e8u, zero);
+    V(0x4bc000e8u, zero);  // VADD.xyz vf3, vf0, vf0
     SW(s5.w() + 0x4, s4.w());
-    V(0x4a2490d1u, a0);
+    V(0x4a2490d1u, a0);  // VMAXy.w vf3, vf18, vf4y
     a1.lo = a1.lo ^ 0x2;
     set32(a2, zero.w() + 0x2);
     s4.lo = s5.lo + zero.lo;
@@ -477,9 +521,9 @@ L_4affc0:;
     set32(at, t8.w() << 12);
     set32(v0, zero.w() + 0x7f);
     t1.lo = t1.lo >> 32;
-    V(0x48a00000u, zero);
+    V(0x48a00000u, zero);  // QMTC2 vf0, zero
     t1 = eer::pminw(t1, v0);
-    V(0x48a00000u, zero);
+    V(0x48a00000u, zero);  // QMTC2 vf0, zero
     at.lo = at.lo | t9.lo;
     set32(t1, t1.w() << 25);
     at.lo = at.lo | t1.lo;
@@ -500,13 +544,13 @@ L_4b0000:;
     t2.lo = sra(t2.lo, 32);
     LQC(11, t7.w() + 0x20);
     t2 = eer::pminw(t2, at);
-    V(0x4bc4485bu, a0);
+    V(0x4bc4485bu, a0);  // VMULw.xyz vf1, vf9, vf4w
     SW(sp.w() + 0x44, t2.w());
-    V(0x4bc4509bu, a0);
-    V(0x4bc458dbu, a0);
+    V(0x4bc4509bu, a0);  // VMULw.xyz vf2, vf10, vf4w
+    V(0x4bc458dbu, a0);  // VMULw.xyz vf3, vf11, vf4w
     {
         const bool c = t5.lo != zero.lo;
-        V(0x4bd8212cu, t8);
+        V(0x4bd8212cu, t8);  // VSUB.xyz vf4, vf4, vf24
         if (c) goto L_4b01d4;
     }
 L_4b0030:;
@@ -515,20 +559,20 @@ L_4b0030:;
         set32(s8, s8.w() + 0x60);
         if (c) goto L_4b0624;
     }
-    V(0x4be1e1bcu, at);
-    V(0x4be1e8bdu, at);
-    V(0x4be1f04au, at);
-    V(0x4bd8211bu, t8);
-    V(0x4be2e1bcu, v0);
-    V(0x4be2e8bdu, v0);
-    V(0x4be2f08au, v0);
-    V(0x4be3e1bcu, v1);
-    V(0x4be3e8bdu, v1);
-    V(0x4be3f0cau, v1);
-    V(0x4be4e1bcu, a0);
-    V(0x4be4e8bdu, a0);
-    V(0x4be4f0beu, a0);
-    V(0x4be0f90bu, zero);
+    V(0x4be1e1bcu, at);  // VMULAx.xyzw ACC, vf28, vf1x
+    V(0x4be1e8bdu, at);  // VMADDAy.xyzw ACC, vf29, vf1y
+    V(0x4be1f04au, at);  // VMADDz.xyzw vf1, vf30, vf1z
+    V(0x4bd8211bu, t8);  // VMULw.xyz vf4, vf4, vf24w
+    V(0x4be2e1bcu, v0);  // VMULAx.xyzw ACC, vf28, vf2x
+    V(0x4be2e8bdu, v0);  // VMADDAy.xyzw ACC, vf29, vf2y
+    V(0x4be2f08au, v0);  // VMADDz.xyzw vf2, vf30, vf2z
+    V(0x4be3e1bcu, v1);  // VMULAx.xyzw ACC, vf28, vf3x
+    V(0x4be3e8bdu, v1);  // VMADDAy.xyzw ACC, vf29, vf3y
+    V(0x4be3f0cau, v1);  // VMADDz.xyzw vf3, vf30, vf3z
+    V(0x4be4e1bcu, a0);  // VMULAx.xyzw ACC, vf28, vf4x
+    V(0x4be4e8bdu, a0);  // VMADDAy.xyzw ACC, vf29, vf4y
+    V(0x4be4f0beu, a0);  // VMADDAz.xyzw ACC, vf30, vf4z
+    V(0x4be0f90bu, zero);  // VMADDw.xyzw vf4, vf31, vf0w
 L_4b0078:;
     v1.lo = LHU(s0.w() + 0x3c);
     set32(t8, t8.w() + 0x6);
@@ -550,58 +594,58 @@ L_4b0078:;
         LQC(4, t7.w() + 0x30);
         if (c) goto L_4b0138;
     }
-    V(0x4bc94a5bu, t1);
-    V(0x4bca529bu, t2);
-    V(0x4bcb5adbu, t3);
-    V(0x4bc9c9bcu, t1);
-    V(0x4bc9d0bdu, t1);
-    V(0x4bc9d84au, t1);
-    V(0x4bcac9bcu, t2);
-    V(0x4bcad0bdu, t2);
-    V(0x4bcad88au, t2);
-    V(0x4bcbc9bcu, t3);
-    V(0x4bcbd0bdu, t3);
-    V(0x4bcbd8cau, t3);
-    V(0x4be4c12cu, a0);
-    V(0x4be00153u, zero);
-    V(0x4bc4c9bcu, a0);
-    V(0x4bc4d0bdu, a0);
-    V(0x4bc4d90au, a0);
-    V(0x4be4012cu, a0);
-    V(0x4be421aau, a0);
-    V(0x4a46303du, a2);
-    V(0x4a462988u, a2);
-    V(0x4b6603beu, a2);
+    V(0x4bc94a5bu, t1);  // VMULw.xyz vf9, vf9, vf9w
+    V(0x4bca529bu, t2);  // VMULw.xyz vf10, vf10, vf10w
+    V(0x4bcb5adbu, t3);  // VMULw.xyz vf11, vf11, vf11w
+    V(0x4bc9c9bcu, t1);  // VMULAx.xyz ACC, vf25, vf9x
+    V(0x4bc9d0bdu, t1);  // VMADDAy.xyz ACC, vf26, vf9y
+    V(0x4bc9d84au, t1);  // VMADDz.xyz vf1, vf27, vf9z
+    V(0x4bcac9bcu, t2);  // VMULAx.xyz ACC, vf25, vf10x
+    V(0x4bcad0bdu, t2);  // VMADDAy.xyz ACC, vf26, vf10y
+    V(0x4bcad88au, t2);  // VMADDz.xyz vf2, vf27, vf10z
+    V(0x4bcbc9bcu, t3);  // VMULAx.xyz ACC, vf25, vf11x
+    V(0x4bcbd0bdu, t3);  // VMADDAy.xyz ACC, vf26, vf11y
+    V(0x4bcbd8cau, t3);  // VMADDz.xyz vf3, vf27, vf11z
+    V(0x4be4c12cu, a0);  // VSUB.xyzw vf4, vf24, vf4
+    V(0x4be00153u, zero);  // VMAXw.xyzw vf5, vf0, vf0w
+    V(0x4bc4c9bcu, a0);  // VMULAx.xyz ACC, vf25, vf4x
+    V(0x4bc4d0bdu, a0);  // VMADDAy.xyz ACC, vf26, vf4y
+    V(0x4bc4d90au, a0);  // VMADDz.xyz vf4, vf27, vf4z
+    V(0x4be4012cu, a0);  // VSUB.xyzw vf4, vf0, vf4
+    V(0x4be421aau, a0);  // VMUL.xyzw vf6, vf4, vf4
+    V(0x4a46303du, a2);  // VADDAy.z ACC, vf6, vf6y
+    V(0x4a462988u, a2);  // VMADDx.z vf6, vf5, vf6x
+    V(0x4b6603beu, a2);  // VRSQRT Q, vf0w, vf6z
     SQC(sp.w() + 0x60, 1);
     set32(t8, t8.w() + 0x4);
     SQC(sp.w() + 0x70, 2);
     set32(s8, s8.w() + 0x40);
     SQC(sp.w() + 0x80, 3);
-    V(0x4a0003bfu, zero);
-    V(0x4be0211cu, zero);
+    V(0x4a0003bfu, zero);  // VWAITQ
+    V(0x4be0211cu, zero);  // VMULq.xyzw vf4, vf4
     SQC(sp.w() + 0x90, 4);
     set32(sp, sp.w() + 0x40);
     goto L_4b0194;
 L_4b0138:;
-    V(0x4bc94a5bu, t1);
-    V(0x4bca529bu, t2);
-    V(0x4bcb5adbu, t3);
-    V(0x4bc4c12cu, a0);
-    V(0x4b090140u, t1);
-    V(0x4a8a0181u, t2);
-    V(0x4a4b01c2u, t3);
-    V(0x4a8a0140u, t2);
-    V(0x4b090181u, t1);
-    V(0x4b0901c2u, t1);
-    V(0x4a4b0140u, t3);
-    V(0x4a4b0181u, t3);
-    V(0x4a8a01c2u, t2);
-    V(0x4bc429bcu, a0);
-    V(0x4bc430bdu, a0);
-    V(0x4bc4390au, a0);
-    V(0x4b09211bu, t1);
-    V(0x4a8a211bu, t2);
-    V(0x4a4b211bu, t3);
+    V(0x4bc94a5bu, t1);  // VMULw.xyz vf9, vf9, vf9w
+    V(0x4bca529bu, t2);  // VMULw.xyz vf10, vf10, vf10w
+    V(0x4bcb5adbu, t3);  // VMULw.xyz vf11, vf11, vf11w
+    V(0x4bc4c12cu, a0);  // VSUB.xyz vf4, vf24, vf4
+    V(0x4b090140u, t1);  // VADDx.x vf5, vf0, vf9x
+    V(0x4a8a0181u, t2);  // VADDy.y vf6, vf0, vf10y
+    V(0x4a4b01c2u, t3);  // VADDz.z vf7, vf0, vf11z
+    V(0x4a8a0140u, t2);  // VADDx.y vf5, vf0, vf10x
+    V(0x4b090181u, t1);  // VADDy.x vf6, vf0, vf9y
+    V(0x4b0901c2u, t1);  // VADDz.x vf7, vf0, vf9z
+    V(0x4a4b0140u, t3);  // VADDx.z vf5, vf0, vf11x
+    V(0x4a4b0181u, t3);  // VADDy.z vf6, vf0, vf11y
+    V(0x4a8a01c2u, t2);  // VADDz.y vf7, vf0, vf10z
+    V(0x4bc429bcu, a0);  // VMULAx.xyz ACC, vf5, vf4x
+    V(0x4bc430bdu, a0);  // VMADDAy.xyz ACC, vf6, vf4y
+    V(0x4bc4390au, a0);  // VMADDz.xyz vf4, vf7, vf4z
+    V(0x4b09211bu, t1);  // VMULw.x vf4, vf4, vf9w
+    V(0x4a8a211bu, t2);  // VMULw.y vf4, vf4, vf10w
+    V(0x4a4b211bu, t3);  // VMULw.z vf4, vf4, vf11w
     SQC(sp.w() + 0x60, 4);
     set32(t8, t8.w() + 0x1);
     set32(s8, s8.w() + 0x10);
@@ -630,35 +674,35 @@ L_4b01d4:;
     LQC(9, ra.w() + 0x3e10);
     LQC(8, ra.w() + 0x3e00);
     SQC(ra.w() + 0x3e30, 12);
-    V(0x4b0002c3u, zero);
+    V(0x4b0002c3u, zero);  // VADDw.x vf11, vf0, vf0w
     set32(a1, LW(ra.w() + 0x3e20));
     set32(at, t5.w() >> 1);
-    V(0x4bc4232au, a0);
+    V(0x4bc4232au, a0);  // VMUL.xyz vf12, vf4, vf4
     a2.lo = ra.lo | 0x3d00;
-    V(0x4b0c603du, t4);
-    V(0x4b0c5b0au, t4);
-    V(0x4a8c4804u, t4);
-    V(0x4a0002ffu, zero);
-    V(0x4a0002ffu, zero);
-    V(0x4a0002ffu, zero);
-    V(0x4a0002ffu, zero);
-    V(0x48448800u, a0);
-    V(0x4b09631au, t1);
+    V(0x4b0c603du, t4);  // VADDAy.x ACC, vf12, vf12y
+    V(0x4b0c5b0au, t4);  // VMADDz.x vf12, vf11, vf12z
+    V(0x4a8c4804u, t4);  // VSUBx.y vf0, vf9, vf12x
+    V(0x4a0002ffu, zero);  // VVNOP
+    V(0x4a0002ffu, zero);  // VVNOP
+    V(0x4a0002ffu, zero);  // VVNOP
+    V(0x4a0002ffu, zero);  // VVNOP
+    V(0x48448800u, a0);  // CFC2 a0, vi17
+    V(0x4b09631au, t1);  // VMULz.x vf12, vf12, vf9z
     a0.lo = a0.lo & 0x40;
     {
         const bool c = a0.lo != zero.lo;
-        V(0x4a2c0304u, t4);
+        V(0x4a2c0304u, t4);  // VSUBx.w vf12, vf0, vf12x
         if (c) goto L_4b034c;
     }
-    V(0x4be00158u, zero);
+    V(0x4be00158u, zero);  // VMULx.xyzw vf5, vf0, vf0x
     set32(a3, a3.w() >> 9);
-    V(0x4be00198u, zero);
+    V(0x4be00198u, zero);  // VMULx.xyzw vf6, vf0, vf0x
     a3.lo = a3.lo & 0x1ff;
-    V(0x4be7033du, a3);
+    V(0x4be7033du, a3);  // VMR32.xyzw vf7, vf0
     set32(v0, a3.w() << 6);
-    V(0x4b002943u, zero);
+    V(0x4b002943u, zero);  // VADDw.x vf5, vf5, vf0w
     set32(a0, a3.w() << 1);
-    V(0x4a803183u, zero);
+    V(0x4a803183u, zero);  // VADDw.y vf6, vf6, vf0w
     set32(v0, v0.w() + a0.w());
     set32(v0, v0.w() + a3.w());
     set32(v1, a3.w() << 7);
@@ -677,58 +721,58 @@ L_4b0274:;
     set32(a0, a0.w() + a2.w());
     set32(a0, lb(a0.w() + 0x0));
     set32(a0, a0.w() << 5);
-    V(0x48a45000u, a0);
-    V(0x4bea513eu, t2);
+    V(0x48a45000u, a0);  // QMTC2 vf10, a0
+    V(0x4bea513eu, t2);  // VITOF12.xyzw vf10, vf10
     set32(a0, v0.w() >> 1);
     a0.lo = a0.lo & 0xff;
     set32(a0, a0.w() + a2.w());
     set32(a0, lb(a0.w() + 0x0));
     set32(a0, a0.w() << 5);
-    V(0x48a45800u, a0);
-    V(0x4beb593eu, t3);
-    V(0x4b0b51eau, t3);
+    V(0x48a45800u, a0);  // QMTC2 vf11, a0
+    V(0x4beb593eu, t3);  // VITOF12.xyzw vf11, vf11
+    V(0x4b0b51eau, t3);  // VMUL.x vf7, vf10, vf11
     set32(a0, v1.w() + 0x40);
-    V(0x4a2901c4u, t1);
+    V(0x4a2901c4u, t1);  // VSUBx.w vf7, vf0, vf9x
     a0.lo = a0.lo & 0xff;
-    V(0x4b0939d8u, t1);
+    V(0x4b0939d8u, t1);  // VMULx.x vf7, vf7, vf9x
     set32(a0, a0.w() + a2.w());
-    V(0x4b0739c3u, a3);
+    V(0x4b0739c3u, a3);  // VADDw.x vf7, vf7, vf7w
     set32(a0, lb(a0.w() + 0x0));
     set32(a0, a0.w() << 5);
-    V(0x48a45000u, a0);
-    V(0x4bea513eu, t2);
+    V(0x48a45000u, a0);  // QMTC2 vf10, a0
+    V(0x4bea513eu, t2);  // VITOF12.xyzw vf10, vf10
     set32(a0, v1.w() >> 1);
     a0.lo = a0.lo & 0xff;
     set32(a0, a0.w() + a2.w());
     set32(a0, lb(a0.w() + 0x0));
     set32(a0, a0.w() << 5);
-    V(0x48a45800u, a0);
-    V(0x4beb593eu, t3);
-    V(0x4b0839d8u, t0);
-    V(0x4b0851bdu, t0);
-    V(0x4b083a8au, t0);
-    V(0x4b0c529bu, t4);
-    V(0x4b0859bdu, t0);
-    V(0x4b083acbu, t0);
+    V(0x48a45800u, a0);  // QMTC2 vf11, a0
+    V(0x4beb593eu, t3);  // VITOF12.xyzw vf11, vf11
+    V(0x4b0839d8u, t0);  // VMULx.x vf7, vf7, vf8x
+    V(0x4b0851bdu, t0);  // VMULAy.x ACC, vf10, vf8y
+    V(0x4b083a8au, t0);  // VMADDz.x vf10, vf7, vf8z
+    V(0x4b0c529bu, t4);  // VMULw.x vf10, vf10, vf12w
+    V(0x4b0859bdu, t0);  // VMULAy.x ACC, vf11, vf8y
+    V(0x4b083acbu, t0);  // VMADDw.x vf11, vf7, vf8w
     {
         const bool c = at.lo != zero.lo;
-        V(0x4b0c5adbu, t4);
+        V(0x4b0c5adbu, t4);  // VMULw.x vf11, vf11, vf12w
         if (c) goto L_4b031c;
     }
-    V(0x4b09529bu, t1);
-    V(0x4b095adbu, t1);
+    V(0x4b09529bu, t1);  // VMULw.x vf10, vf10, vf9w
+    V(0x4b095adbu, t1);  // VMULw.x vf11, vf11, vf9w
 L_4b031c:;
-    V(0x4b0a01c0u, t2);
-    V(0x4a8b01c0u, t3);
-    V(0x4bc129bcu, at);
-    V(0x4bc130bdu, at);
-    V(0x4bc1384au, at);
-    V(0x4bc229bcu, v0);
-    V(0x4bc230bdu, v0);
-    V(0x4bc2388au, v0);
-    V(0x4bc329bcu, v1);
-    V(0x4bc330bdu, v1);
-    V(0x4bc338cau, v1);
+    V(0x4b0a01c0u, t2);  // VADDx.x vf7, vf0, vf10x
+    V(0x4a8b01c0u, t3);  // VADDx.y vf7, vf0, vf11x
+    V(0x4bc129bcu, at);  // VMULAx.xyz ACC, vf5, vf1x
+    V(0x4bc130bdu, at);  // VMADDAy.xyz ACC, vf6, vf1y
+    V(0x4bc1384au, at);  // VMADDz.xyz vf1, vf7, vf1z
+    V(0x4bc229bcu, v0);  // VMULAx.xyz ACC, vf5, vf2x
+    V(0x4bc230bdu, v0);  // VMADDAy.xyz ACC, vf6, vf2y
+    V(0x4bc2388au, v0);  // VMADDz.xyz vf2, vf7, vf2z
+    V(0x4bc329bcu, v1);  // VMULAx.xyz ACC, vf5, vf3x
+    V(0x4bc330bdu, v1);  // VMADDAy.xyz ACC, vf6, vf3y
+    V(0x4bc338cau, v1);  // VMADDz.xyz vf3, vf7, vf3z
 L_4b034c:;
     LQC(12, ra.w() + 0x3e30);
     goto L_4b0030;
@@ -753,104 +797,104 @@ L_4b035c:;
     SW(ra.w() + 0x3f94, v0.w());
     goto L_4b0000;
 L_4b039c:;
-    V(0x4be00a5bu, zero);
+    V(0x4be00a5bu, zero);  // VMULw.xyzw vf9, vf1, vf0w
     LQC(4, t7.w() + 0x30);
     LQC(1, t7.w() + 0x0);
     LQC(2, t7.w() + 0x10);
     LQC(3, t7.w() + 0x20);
     LQC(5, s0.w() + 0x80);
     LQC(6, s0.w() + 0x90);
-    V(0x4bc4085bu, a0);
-    V(0x4bc4109bu, a0);
-    V(0x4bc418dbu, a0);
-    V(0x4bd8212cu, t8);
-    V(0x4be161bcu, at);
-    V(0x4be168bdu, at);
-    V(0x4be1704au, at);
-    V(0x4bd8211bu, t8);
-    V(0x4be261bcu, v0);
-    V(0x4be268bdu, v0);
-    V(0x4be2708au, v0);
+    V(0x4bc4085bu, a0);  // VMULw.xyz vf1, vf1, vf4w
+    V(0x4bc4109bu, a0);  // VMULw.xyz vf2, vf2, vf4w
+    V(0x4bc418dbu, a0);  // VMULw.xyz vf3, vf3, vf4w
+    V(0x4bd8212cu, t8);  // VSUB.xyz vf4, vf4, vf24
+    V(0x4be161bcu, at);  // VMULAx.xyzw ACC, vf12, vf1x
+    V(0x4be168bdu, at);  // VMADDAy.xyzw ACC, vf13, vf1y
+    V(0x4be1704au, at);  // VMADDz.xyzw vf1, vf14, vf1z
+    V(0x4bd8211bu, t8);  // VMULw.xyz vf4, vf4, vf24w
+    V(0x4be261bcu, v0);  // VMULAx.xyzw ACC, vf12, vf2x
+    V(0x4be268bdu, v0);  // VMADDAy.xyzw ACC, vf13, vf2y
+    V(0x4be2708au, v0);  // VMADDz.xyzw vf2, vf14, vf2z
     LQC(7, s0.w() + 0xa0);
-    V(0x4be361bcu, v1);
-    V(0x4be368bdu, v1);
-    V(0x4be370cau, v1);
+    V(0x4be361bcu, v1);  // VMULAx.xyzw ACC, vf12, vf3x
+    V(0x4be368bdu, v1);  // VMADDAy.xyzw ACC, vf13, vf3y
+    V(0x4be370cau, v1);  // VMADDz.xyzw vf3, vf14, vf3z
     LQC(8, s0.w() + 0xb0);
-    V(0x4be461bcu, a0);
-    V(0x4be468bdu, a0);
-    V(0x4be470beu, a0);
-    V(0x4be0790bu, zero);
-    V(0x4be509bcu, a1);
-    V(0x4be510bdu, a1);
-    V(0x4be518beu, a1);
-    V(0x4be0214bu, zero);
-    V(0x4be609bcu, a2);
-    V(0x4be610bdu, a2);
-    V(0x4be618beu, a2);
-    V(0x4be0218bu, zero);
-    V(0x4bc529ffu, a1);
-    V(0x4be709bcu, a3);
-    V(0x4be710bdu, a3);
-    V(0x4be718beu, a3);
-    V(0x4be021cbu, zero);
-    V(0x4bc631ffu, a2);
-    V(0x4be809bcu, t0);
-    V(0x4be810bdu, t0);
-    V(0x4be818beu, t0);
-    V(0x4be0220bu, zero);
-    V(0x4bc739ffu, a3);
-    V(0x4b95296au, s5);
-    V(0x4b9531aau, s5);
-    V(0x4bc841ffu, t0);
-    V(0x4b9539eau, s5);
-    V(0x4b95422au, s5);
+    V(0x4be461bcu, a0);  // VMULAx.xyzw ACC, vf12, vf4x
+    V(0x4be468bdu, a0);  // VMADDAy.xyzw ACC, vf13, vf4y
+    V(0x4be470beu, a0);  // VMADDAz.xyzw ACC, vf14, vf4z
+    V(0x4be0790bu, zero);  // VMADDw.xyzw vf4, vf15, vf0w
+    V(0x4be509bcu, a1);  // VMULAx.xyzw ACC, vf1, vf5x
+    V(0x4be510bdu, a1);  // VMADDAy.xyzw ACC, vf2, vf5y
+    V(0x4be518beu, a1);  // VMADDAz.xyzw ACC, vf3, vf5z
+    V(0x4be0214bu, zero);  // VMADDw.xyzw vf5, vf4, vf0w
+    V(0x4be609bcu, a2);  // VMULAx.xyzw ACC, vf1, vf6x
+    V(0x4be610bdu, a2);  // VMADDAy.xyzw ACC, vf2, vf6y
+    V(0x4be618beu, a2);  // VMADDAz.xyzw ACC, vf3, vf6z
+    V(0x4be0218bu, zero);  // VMADDw.xyzw vf6, vf4, vf0w
+    V(0x4bc529ffu, a1);  // VCLIP.xyz ACC, vf5, vf5
+    V(0x4be709bcu, a3);  // VMULAx.xyzw ACC, vf1, vf7x
+    V(0x4be710bdu, a3);  // VMADDAy.xyzw ACC, vf2, vf7y
+    V(0x4be718beu, a3);  // VMADDAz.xyzw ACC, vf3, vf7z
+    V(0x4be021cbu, zero);  // VMADDw.xyzw vf7, vf4, vf0w
+    V(0x4bc631ffu, a2);  // VCLIP.xyz ACC, vf6, vf6
+    V(0x4be809bcu, t0);  // VMULAx.xyzw ACC, vf1, vf8x
+    V(0x4be810bdu, t0);  // VMADDAy.xyzw ACC, vf2, vf8y
+    V(0x4be818beu, t0);  // VMADDAz.xyzw ACC, vf3, vf8z
+    V(0x4be0220bu, zero);  // VMADDw.xyzw vf8, vf4, vf0w
+    V(0x4bc739ffu, a3);  // VCLIP.xyz ACC, vf7, vf7
+    V(0x4b95296au, s5);  // VMUL.xy vf5, vf5, vf21
+    V(0x4b9531aau, s5);  // VMUL.xy vf6, vf6, vf21
+    V(0x4bc841ffu, t0);  // VCLIP.xyz ACC, vf8, vf8
+    V(0x4b9539eau, s5);  // VMUL.xy vf7, vf7, vf21
+    V(0x4b95422au, s5);  // VMUL.xy vf8, vf8, vf21
     LQC(10, s0.w() + 0xc0);
     LQC(11, s0.w() + 0xd0);
-    V(0x48419000u, at);
-    V(0x4bc529ffu, a1);
-    V(0x4bc631ffu, a2);
-    V(0x4bc739ffu, a3);
-    V(0x4bc841ffu, t0);
-    V(0x4bea09bcu, t2);
-    V(0x4bea10bdu, t2);
-    V(0x4bea18beu, t2);
-    V(0x4be0214bu, zero);
-    V(0x48439000u, v1);
+    V(0x48419000u, at);  // CFC2 at, vi18
+    V(0x4bc529ffu, a1);  // VCLIP.xyz ACC, vf5, vf5
+    V(0x4bc631ffu, a2);  // VCLIP.xyz ACC, vf6, vf6
+    V(0x4bc739ffu, a3);  // VCLIP.xyz ACC, vf7, vf7
+    V(0x4bc841ffu, t0);  // VCLIP.xyz ACC, vf8, vf8
+    V(0x4bea09bcu, t2);  // VMULAx.xyzw ACC, vf1, vf10x
+    V(0x4bea10bdu, t2);  // VMADDAy.xyzw ACC, vf2, vf10y
+    V(0x4bea18beu, t2);  // VMADDAz.xyzw ACC, vf3, vf10z
+    V(0x4be0214bu, zero);  // VMADDw.xyzw vf5, vf4, vf0w
+    V(0x48439000u, v1);  // CFC2 v1, vi18
     LQC(7, s0.w() + 0xe0);
     LQC(8, s0.w() + 0xf0);
-    V(0x4beb09bcu, t3);
-    V(0x4beb10bdu, t3);
-    V(0x4beb18beu, t3);
-    V(0x4be0218bu, zero);
-    V(0x4bc529ffu, a1);
-    V(0x4be709bcu, a3);
-    V(0x4be710bdu, a3);
-    V(0x4be718beu, a3);
-    V(0x4be021cbu, zero);
-    V(0x4bc631ffu, a2);
-    V(0x4be809bcu, t0);
-    V(0x4be810bdu, t0);
-    V(0x4be818beu, t0);
-    V(0x4be0220bu, zero);
-    V(0x4bc739ffu, a3);
-    V(0x4b95296au, s5);
-    V(0x4b9531aau, s5);
-    V(0x4bc841ffu, t0);
-    V(0x4b9539eau, s5);
+    V(0x4beb09bcu, t3);  // VMULAx.xyzw ACC, vf1, vf11x
+    V(0x4beb10bdu, t3);  // VMADDAy.xyzw ACC, vf2, vf11y
+    V(0x4beb18beu, t3);  // VMADDAz.xyzw ACC, vf3, vf11z
+    V(0x4be0218bu, zero);  // VMADDw.xyzw vf6, vf4, vf0w
+    V(0x4bc529ffu, a1);  // VCLIP.xyz ACC, vf5, vf5
+    V(0x4be709bcu, a3);  // VMULAx.xyzw ACC, vf1, vf7x
+    V(0x4be710bdu, a3);  // VMADDAy.xyzw ACC, vf2, vf7y
+    V(0x4be718beu, a3);  // VMADDAz.xyzw ACC, vf3, vf7z
+    V(0x4be021cbu, zero);  // VMADDw.xyzw vf7, vf4, vf0w
+    V(0x4bc631ffu, a2);  // VCLIP.xyz ACC, vf6, vf6
+    V(0x4be809bcu, t0);  // VMULAx.xyzw ACC, vf1, vf8x
+    V(0x4be810bdu, t0);  // VMADDAy.xyzw ACC, vf2, vf8y
+    V(0x4be818beu, t0);  // VMADDAz.xyzw ACC, vf3, vf8z
+    V(0x4be0220bu, zero);  // VMADDw.xyzw vf8, vf4, vf0w
+    V(0x4bc739ffu, a3);  // VCLIP.xyz ACC, vf7, vf7
+    V(0x4b95296au, s5);  // VMUL.xy vf5, vf5, vf21
+    V(0x4b9531aau, s5);  // VMUL.xy vf6, vf6, vf21
+    V(0x4bc841ffu, t0);  // VCLIP.xyz ACC, vf8, vf8
+    V(0x4b9539eau, s5);  // VMUL.xy vf7, vf7, vf21
     set32(a1, at.w() >> 6);
-    V(0x4b95422au, s5);
+    V(0x4b95422au, s5);  // VMUL.xy vf8, vf8, vf21
     set32(a2, at.w() >> 12);
     set32(a3, at.w() >> 18);
     at.lo = at.lo & a1.lo;
     a2.lo = a2.lo & a3.lo;
-    V(0x48429000u, v0);
+    V(0x48429000u, v0);  // CFC2 v0, vi18
     at.lo = at.lo & a2.lo;
-    V(0x4bc529ffu, a1);
-    V(0x4bc631ffu, a2);
+    V(0x4bc529ffu, a1);  // VCLIP.xyz ACC, vf5, vf5
+    V(0x4bc631ffu, a2);  // VCLIP.xyz ACC, vf6, vf6
     set32(a1, v0.w() >> 6);
-    V(0x4bc739ffu, a3);
+    V(0x4bc739ffu, a3);  // VCLIP.xyz ACC, vf7, vf7
     set32(a2, v0.w() >> 12);
-    V(0x4bc841ffu, t0);
+    V(0x4bc841ffu, t0);  // VCLIP.xyz ACC, vf8, vf8
     set32(a3, v0.w() >> 18);
     v0.lo = v0.lo & a1.lo;
     a2.lo = a2.lo & a3.lo;
@@ -859,10 +903,10 @@ L_4b039c:;
     at.lo = at.lo & 0x3f;
     {
         const bool c = at.lo != zero.lo;
-        V(0x48449000u, a0);
+        V(0x48449000u, a0);  // CFC2 a0, vi18
         if (c) goto L_4afce0;
     }
-    V(0x4be0485bu, zero);
+    V(0x4be0485bu, zero);  // VMULw.xyzw vf1, vf9, vf0w
     v1.lo = v1.lo | a0.lo;
     t6.lo = static_cast<int64_t>(v1.lo) < 1 ? 1 : 0;
     goto L_4afdf8;
@@ -913,23 +957,23 @@ L_4b0624:;
     LQC(6, ra.w() + 0x3f50);
     LQC(7, ra.w() + 0x3f60);
     LQC(8, ra.w() + 0x3f70);
-    V(0x4be129bcu, at);
-    V(0x4be130bdu, at);
-    V(0x4be1384au, at);
-    V(0x4bd8211bu, t8);
-    V(0x4be229bcu, v0);
-    V(0x4be230bdu, v0);
-    V(0x4be2388au, v0);
-    V(0x4be329bcu, v1);
-    V(0x4be330bdu, v1);
-    V(0x4be338cau, v1);
-    V(0x4be429bcu, a0);
-    V(0x4be430bdu, a0);
-    V(0x4be438beu, a0);
-    V(0x4be0410bu, zero);
+    V(0x4be129bcu, at);  // VMULAx.xyzw ACC, vf5, vf1x
+    V(0x4be130bdu, at);  // VMADDAy.xyzw ACC, vf6, vf1y
+    V(0x4be1384au, at);  // VMADDz.xyzw vf1, vf7, vf1z
+    V(0x4bd8211bu, t8);  // VMULw.xyz vf4, vf4, vf24w
+    V(0x4be229bcu, v0);  // VMULAx.xyzw ACC, vf5, vf2x
+    V(0x4be230bdu, v0);  // VMADDAy.xyzw ACC, vf6, vf2y
+    V(0x4be2388au, v0);  // VMADDz.xyzw vf2, vf7, vf2z
+    V(0x4be329bcu, v1);  // VMULAx.xyzw ACC, vf5, vf3x
+    V(0x4be330bdu, v1);  // VMADDAy.xyzw ACC, vf6, vf3y
+    V(0x4be338cau, v1);  // VMADDz.xyzw vf3, vf7, vf3z
+    V(0x4be429bcu, a0);  // VMULAx.xyzw ACC, vf5, vf4x
+    V(0x4be430bdu, a0);  // VMADDAy.xyzw ACC, vf6, vf4y
+    V(0x4be438beu, a0);  // VMADDAz.xyzw ACC, vf7, vf4z
+    V(0x4be0410bu, zero);  // VMADDw.xyzw vf4, vf8, vf0w
     goto L_4b0078;
 L_4b067c:;
-    V(0x4b11897cu, s1);
+    V(0x4b11897cu, s1);  // VFTOI0.x vf17, vf17
     set32(at, LW(ra.w() + 0x3fa0));
     set32(v0, LW(ra.w() + 0x3f90));
     set32(v1, s5.w() + -0x1000);
@@ -938,7 +982,7 @@ L_4b067c:;
     SQ(at.w() + 0x0, zero);
     set32(a1, at.w() + 0x10);
     SW(ra.w() + 0x3fa0, a1.w());
-    V(0x48258800u, a1);
+    V(0x48258800u, a1);  // QMFC2 a1, vf17
     SW(a0.w() + 0x0, a1.w());
     set32(a0, a0.w() + 0x4);
     SW(ra.w() + 0x3fa4, a0.w());
