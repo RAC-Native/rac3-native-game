@@ -306,8 +306,9 @@ the boot ELF's loader, which unpacks the game.
     registers (`src/perf/vu0r.h`: the same statements, the operations decoded from their words). `RAC3_PERF_VU0L=2` (the level's
     generated function and the copy compared in place) 0 differences on every level; RAM every frame and the shots as main's; the
     gate PASS. The generated code's out-of-line VU0 operations fell from 18 to 25 % of levels 2 to 17's game thread to about 4 %, but
-    the passes they were in barely sped up (the inline operations cost about what the calls did); level 1's moby / drop shadows
-    about a tenth less. Frame times within the noise of the loaded machine.
+    the passes they were in barely sped up (the inline operations cost about what the calls did); the shadows' and passes' shares a
+    tenth to a third lower on levels 4, 14 and 17, levels 1 and 2 within a run's spread. Frame times within the noise of the
+    loaded machine (load 7 to 18).
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,

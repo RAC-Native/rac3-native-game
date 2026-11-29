@@ -1119,7 +1119,8 @@ hundreds of accesses).
   widened; level 14 Original widened, Enhanced 4:3; level 17 Enhanced 4:3, Original widened; level 2 Enhanced widened, Original
   4:3): **EE RAM the same at every frame without a mask**, the shots at 3700, 3900, 4200 and 4400 the same, the scene's counters the
   same, the world renderer's inputs the same but the commands' words (`desc`, as between two runs of main's binary).
-- **The gate**: GATE_TBD
+- **The gate** (`tools/native/gate.sh`, OpenGL, unmasked, the M26 goldens): **PASS** on wip/m30b ea316b4 (binary e6b69cef, the
+  build proved above, 1750 s): the oracle's 15 checks, 14 tours' traces, RAM every frame and shots, the guard's census and trap.
 
 ### Results
 
@@ -1174,6 +1175,21 @@ The pairs move by more than any change here, in both directions (level 1 Origina
 2; level 14 Original 4:3 65 / 106 in round 2): **no frame-time change can be told from the load**. The shares are the measure: the
 out-of-line VU0 operations gone from levels 2 to 36, the passes they were in only a little faster.
 
+### Left (M30b)
+
+- **The world passes' culls by hand** (tie 0x4afa28, shrub 0x4a2200, tfrag 0x4adc98: 7 to 12 % each of levels 2 to 17's game thread,
+  each the same code on every level but for the map's addresses): what is left in them is the generated code's own form (the
+  accessors, the 128-bit GPRs, the copy's registers in memory), which only a port organised by what they do removes (rac1's
+  `world_cull_hand`), with the `=2` check against the generated function. They are also M27 point 3's exact host world, which M29
+  needs.
+- **The shadows' other 23 functions** (0x437b48, 0x4a0830 and their callees) still as copied: the four leaves on locals were the hot
+  part (M30a: 6 % of level 1); the rest is 1.6 % together.
+- **The locals' rewrite for large functions**: their accessors' cold paths (each writing the locals back) inlined at every access
+  made 0x4a2200 / 0x4adc98 slower; out-of-line cold paths (the locals passed by value, or the copy made current once per
+  function on a slow path) would let it serve them.
+- **The build**: `rac3_vu0l` links `rac3_game` for its include paths, so it waits for `rac3_game` (level 1's copy, ~7 minutes
+  alone); its include paths given directly would let the copies start at once.
+
 ## What is left toward 60 frames a second
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
@@ -1189,7 +1205,8 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 - **rac1's hand ports**: the copies above took the VU0 operations' share; what is left in those routines is the generated code's own
   form (the GPRs, the accessors), which a hand port organised by what the routine does (rac1's culls, drop shadows, `moby_joints`)
   removes.
-- **The copies on every level** (the level map's addresses for each level's unit): not needed for levels 2, 3, 31 (under 10 ms).
+- **The copies on every level**: done in M30b; they took the out-of-line VU0 operations but not much of the passes' time: the
+  passes' culls by hand (tie 0x4afa28, shrub 0x4a2200, tfrag 0x4adc98, the same code on every level) are the next step there.
 - **VU0 ops without flags** (`vu0_nf`, one regeneration): for the code not copied; at most a few %.
 - **The GPU** (above): 20.6 ms busy at 1920 x 1080 Enhanced on the 890M with Vulkan, now split by stage (M28a): the shadow maps'
   casters and the world are three quarters of it.
