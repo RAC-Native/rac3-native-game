@@ -392,6 +392,14 @@ Proposed order instead (for Daino):
   thread, the same code on every level but for the map's addresses), with the `=2` check against the generated function; they are
   also M27 point 3's exact host world, which M29 needs.
 
+#### M29a status (2026-11-29): the world passes' culls by hand
+
+- **The shrub cull 0x4a2200** by hand on all 34 levels (performance.md "M29a"): installed at its pass's hook 0x4a2198 (the cull is a
+  direct call of the pass), the pass's few statements by hand, its other callees as the level's generated functions; the EE's
+  registers (128 bits), memory and VU0 state as the routine leaves them; every level address through `LV()`, the routine's words
+  hashed per level with the relink's immediates masked (all 34 level 1's). `RAC3_PERF_WORLD_CULL_HAND=2`: 0 differences on every
+  level; RAM every frame and shots as main's on the twelve pairs; the gate PASS. Merged.
+
 ### Parallel tracks
 - **GPU profiling** (rac1's "GPU rounds"): 20.7 ms busy at 1080p Enhanced blocks 60 FPS whatever the CPU does.
 - **Packet kick off the game thread**: the stream copies into the sink's queue and the world capture made by the sink's
