@@ -923,7 +923,7 @@ struct JMemo {  // a record's result kept by its inputs
 
 struct Job {
     std::vector<std::shared_ptr<const SkinPacket>> pk;
-    std::vector<uint32_t> w0, w1;
+    std::vector<uint32_t> w0, w1, qwc;
     std::shared_ptr<const RecInfo> info;
     std::vector<float> joints;  // 16 a joint, RecInfo::joint_ids' order
     std::array<uint8_t, 132> light{};  // the 8 light rows (+0x40), the flat colour (+0xac)
@@ -959,7 +959,7 @@ uint64_t g_jmemo_clock = 0;
 struct JStats {
     uint64_t jobs = 0, hits = 0, inline_shadow = 0, inline_dep = 0, inline_overflow = 0, inline_foreign = 0, syncs = 0, helped = 0, by_workers = 0;
     double wait_ns = 0, sync_ns = 0;
-    uint64_t with_cache_ids = 0, with_row_ids = 0;
+    uint64_t with_cache_ids = 0, with_row_ids = 0, shadow_foreign = 0;
     uint64_t chk_loops = 0, chk_jobs = 0, chk_out_differ = 0, chk_vu0_differ = 0, chk_chain_differ = 0, chk_spr_differ = 0, chk_pose_outside = 0;
 } g_js;
 
@@ -1276,6 +1276,10 @@ void jobs_sync() {
         std::memcpy(vm + 16 * 0xfb, j.fbff.data(), 0x48);
         for (size_t k = 0; k < ri.rows_w.size(); ++k) std::memcpy(vm + 16 * static_cast<size_t>(ri.rows_w[k]), res.rows[k].data(), 16);
         for (size_t k = 0; k < j.pk.size(); ++k) {
+            {  // (the part's input buffer, written at the record: the scratchpad holds it where no later output was written)
+                const uint32_t i0 = 0x2000u ^ (0x800u * (k & 1)), i1 = i0 + 16 * j.qwc[k];
+                if (i1 > 0x3000) std::memset(mask.data() + (std::max<uint32_t>(i0, 0x3000) - 0x3000), 0, std::min<uint32_t>(i1, 0x4000) - std::max<uint32_t>(i0, 0x3000));
+            }
             const uint32_t a = j.w1[k] & 0x1ffffff0u;
             const std::vector<uint8_t>& o = res.out[k];
             if (check) {
@@ -1377,7 +1381,8 @@ bool jobs_record(Record& r, const eer::Q128& ra) {
     j.pk.clear();
     j.w0.clear();
     j.w1.clear();
-    for (const Part& pt : r.parts) j.pk.push_back(pt.pk), j.w0.push_back(pt.w0), j.w1.push_back(pt.w1);
+    j.qwc.clear();
+    for (const Part& pt : r.parts) j.pk.push_back(pt.pk), j.w0.push_back(pt.w0), j.w1.push_back(pt.w1), j.qwc.push_back(pt.qwc);
     j.info = ri;
     j.joints.resize(16 * ri->joint_ids.size());
     for (size_t k = 0; k < ri->joint_ids.size(); ++k) std::memcpy(&j.joints[16 * k], s + 0x40 * static_cast<size_t>(ri->joint_ids[k]), 64);
@@ -1661,6 +1666,7 @@ eer::TrRet skin_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t 
     if (!g_on) return run_orig();
     if (r.shadow != 0 && batch) {
         ++g_js.inline_shadow;
+        if (!rec_info(r)->cache_ids.empty()) ++g_js.shadow_foreign;
         sync();
     }
     if (r.shadow != 0) {  // (M24)
@@ -1733,7 +1739,7 @@ void moby_skin_report() {
                          "scratchpad differ %llu, a pose writing outside its transfer %llu\n",
                          u(j.chk_loops), u(j.chk_jobs), u(j.chk_chain_differ), u(j.chk_out_differ), u(j.chk_vu0_differ), u(j.chk_spr_differ),
                          u(j.chk_pose_outside));
-        std::fprintf(stderr, "[mrp skin] (M28d) jobs reading cache entries they do not write %llu, reading VU0 rows before writing them %llu\n", u(j.with_cache_ids), u(j.with_row_ids));
+        std::fprintf(stderr, "[mrp skin] (M28d) jobs reading cache entries they do not write %llu, reading VU0 rows before writing them %llu; shadow records reading cache entries they do not write %llu\n", u(j.with_cache_ids), u(j.with_row_ids), u(j.shadow_foreign));
     }
     if (!g_on && g_mode != 6) return;
     const Stats& s = g_st;
