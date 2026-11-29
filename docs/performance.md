@@ -1190,7 +1190,7 @@ out-of-line VU0 operations gone from levels 2 to 36, the passes they were in onl
 - **The build**: `rac3_vu0l` links `rac3_game` for its include paths, so it waits for `rac3_game` (level 1's copy, ~7 minutes
   alone); its include paths given directly would let the copies start at once.
 
-## M29a: the world passes' culls by hand (2026-11-29)
+## M29a: the shrub and tfrag culls by hand on every level; the tie's sized (2026-11-29)
 
 M27 point 3's exact host world, which M29 (one draw frame and a moby-only re-run) needs: the world passes' culls ported by hand from
 RAC3's own listings and proved against the generated functions in place, on every level. rac1's exact hand-written culls (native/1.0
@@ -1226,19 +1226,119 @@ matrix's offset from a base kept in t9's upper half | the index << 19, and round
   `port_cmp.h` (EE RAM, the scratchpad, VU0's registers, flags and memory, the exchange registers, sp, the result, the DMAC's
   scratchpad and VIF1 registers); the port's results kept. A mutated port (one count off by one) is caught at its first check.
 
+- **The tfrag cull 0x4adc98 by hand** (`world_tfrag_hand.cpp`, the same switch), installed the same way at its pass's hook 0x4adbc0:
+  the pass's statements by hand (the packet cursor noted, the view's matrices built on the stack by 0x40c5d0 / 0x40be90 / 0x40c9b0,
+  two settings by 0x4c1ef0, the cache flush; f12 and f0 as the generated pass passes them), the cull, then the lighting 0x4ada10 and
+  the relight list's transfer 0x40bde0, the callees as the level's generated functions. The callees run on VU0 itself, so the copy of
+  VU0's registers is taken after them, at the cull; should it not be usable there (a micro program running), the level's generated
+  cull runs in the port's place (counted: 0 times in every run below). The per-tfrag loop (the bounding sphere's test, the visibility
+  groups, the relight and morph lists, the LOD by the three distances, the 4- or 3-quadword packet) runs on SIMD locals; the
+  eight-corner clip test (CLIP, the clip flag's words) on the copy. The cull hashes as level 1's on all 34 levels
+  (`505564b4985979eb`, 770 words); 50 level addresses through the map.
+
 ### Proofs (M29a, the shrub)
 
 - **The check** (`=2`, widened Original, OpenGL, one call in three, `scratch/m29a/sweep.sh`; level 1 the reference run to 4300, the
   others after the warp at 3100 to 4300, level 8 to 5400): **0 differences on every level**, the cull's hash level 1's on all 34, no
   call fell back. Checks per level: level 1 1,174, level 8 916, levels 2 to 36 250 to 441, levels 18, 20, 26 and 29 21 (their play
-  reaches the shrub pass late in the window: 64 calls). Before the billboards and the bounds' test went to locals, the same sweep's
-  first levels with every operation on the copy: 0 differences too.
+  reaches the shrub pass late in the window: 64 calls). Before the billboards and the bounds' test went to locals, level 1 with every
+  operation on the copy: 0 differences too (1,174 checks).
 - **Against main's binary** (6fdca70's build, `scratch/m29a/same.sh`, `proof.sh`: Vulkan, 4,400 frames, the tours' pads), the twelve
   level / setting pairs of M30a / M30b: **EE RAM the same at every frame without a mask**, the shots at 3700, 3900, 4200 and 4400 the
   same, the scene's counters the same, the world renderer's inputs the same but the commands' words (`desc`, as between two runs of
   main's binary).
 - **The gate** (`tools/native/gate.sh`, OpenGL, unmasked, the M26 goldens): **PASS** on wip/m29a 5a8ee93 (binary 59f4787e, 1833 s):
   the oracle's 15 checks, 14 tours' traces, RAM every frame and shots, the guard's census and trap.
+
+### Proofs (M29a, the tfrag)
+
+- **The check** (`=2` on both passes, the same sweep): **0 differences on every level** for the tfrag and the shrub, both culls' hashes
+  level 1's on all 34, no call fell back and no tfrag call ran the generated cull; the same checks per level as the shrub's (the two
+  passes run once a draw frame each). The clip test runs in these runs (a quarter of the cull's samples on level 2 are its lines).
+- **Against main's binary**: the twelve pairs again with the tfrag port in: **EE RAM the same at every frame without a mask**, the
+  shots, the scene's counters the same, the world renderer's inputs the same but `desc`.
+- **The gate**: **PASS** on wip/m29a 34bfa4f (binary f1457da3, 1882 s).
+
+### Results
+
+**The sampler's shares** (widened Original, the game thread's stacks, inclusive, from the window's first frame to the run's end, 700
+frames; A main's 6fdca70, S the shrub port, T both ports; one run each, interleaved, load 10 to 17; the pass per the update 0x4b5368's
+samples where the level's map has it, else the share alone; A on level 4: its run crashed in the sampler, below):
+
+| | shrub pass A / S / T (per update) | tfrag pass A / S / T | tie pass (unchanged) A / S / T |
+|---|---|---|---|
+| level 1 | 3.6 % / 3.2 % / 3.0 % (0.34 / 0.30 / 0.31) | 1.8 % / 2.0 % / 1.6 % (0.17 / 0.19 / 0.16) | 7.6 % / 7.8 % / 7.1 % (0.72 / 0.73 / 0.72) |
+| level 2 | 8.4 % / 6.0 % / 6.1 % (1.17 / 0.76 / 0.74) | 2.6 % / 2.4 % / 2.5 % (0.36 / 0.31 / 0.31) | 9.4 % / 9.6 % / 9.9 % (1.31 / 1.22 / 1.20) |
+| level 4 | 6.1 % / 5.2 % / 4.9 % | 2.1 % / 1.9 % / 2.1 % | 7.8 % / 7.7 % / 7.9 % |
+| level 14 | 6.3 % / 5.4 % / 5.0 % | 2.8 % / 3.0 % / 2.7 % | 7.4 % / 7.8 % / 7.8 % |
+| level 17 | 3.0 % / 2.4 % / 2.5 % (0.41 / 0.31 / 0.33) | 2.0 % / 2.1 % / 2.0 % (0.27 / 0.27 / 0.26) | 9.0 % / 8.6 % / 8.8 % (1.24 / 1.08 / 1.17) |
+
+The shrub pass falls by a third on level 2 (its largest: 8.4 % of the game thread, 1.17 of the update's samples -> 0.74 to 0.76),
+by about a fifth on levels 4, 14 and 17 and a tenth on level 1; the tie pass, unchanged, moves by up to a tenth between the runs (the spread). The tfrag
+pass moves within that spread: the port's per-tfrag loop is faster, but the pass now runs its lighting 0x4ada10 as the level's
+generated function (out-of-line VU0 operations) where M25's copy ran it. The host time of the passes themselves
+(`RAC3_VIEW_PASS_PROF=1`, level 2 widened Original, both runs of the draw frame, interleaved pairs at load 9 to 11): the shrub pass
+2.07 / 1.92 s -> 1.62 / 1.46 s over 1,339 frames (about 1.5 -> 1.15 ms a frame, a quarter less), the tfrag pass 0.85 / 0.82 s ->
+0.79 / 0.73 s (about a tenth less).
+
+What is left in the culls is the operations' own work: each FMAC operation's operands clamped and its result's flags kept, as the
+exact rules require (the same as M30a's pose); the per-instance tests are most of it. The loops' registers that do not change are
+clamped once; the rest stays per operation.
+
+**Frames a second and the game thread** (M27's method, `scratch/m29a/tm.sh`, `rounds.sh`, `tm_table.py`: headless, Vulkan, 1920 x
+1080, Render Resolution x1.00, the 890M; level 1 frames 3001..3600 of the reference run, the other levels 3601..4200 after the warp),
+main's 6fdca70 (A) against M29a's 34bfa4f with both ports (B), interleaved, two rounds at load 9 to 18 (rac1's gates and a Wine
+process on the machine throughout):
+
+| | fps A / B (r1) | fps A / B (r2) | game thread A / B (r1) | game thread A / B (r2) | B: main CPU | B: GPU | B: sink |
+|---|---|---|---|---|---|---|---|
+| l1 O4 | 50 / **55** | 52 / **52** | 15.7 / **14.8** | 14.3 / **15.1** | 10.4 | 13.9 | 11.8 |
+| l1 OW | 35 / **41** | 36 / **38** | 28.5 / **23.6** | 27.2 / **25.4** | 11.7 | 17.8 | 13.1 |
+| l1 E4 | 42 / **40** | 39 / **39** | 18.8 / **17.9** | 18.4 / **17.5** | 15.5 | 20.9 | 15.2 |
+| l1 EW | 29 / **29** | 29 / **33** | 33.4 / **33.4** | 32.9 / **29.0** | 16.9 | 26.8 | 14.5 |
+| l2 O4 | 49 / **46** | 49 / **46** | 12.0 / **12.0** | 11.8 / **12.3** | 12.8 | 10.6 | 18.9 |
+| l2 OW | 36 / **36** | 39 / **41** | 25.3 / **24.2** | 22.0 / **22.2** | 15.2 | 13.7 | 20.3 |
+| l2 E4 | 39 / **38** | 37 / **40** | 14.6 / **14.3** | 14.7 / **12.6** | 18.5 | 19.1 | 19.5 |
+| l2 EW | 35 / **31** | 42 / **43** | 24.7 / **29.7** | 18.8 / **19.6** | 15.6 | 19.4 | 17.4 |
+| l4 O4 | 54 / **55** | 80 / **72** | 9.3 / **9.9** | 6.9 / **6.4** | 8.9 | 8.7 | 10.9 |
+| l4 OW | 44 / **45** | 68 / **63** | 18.6 / **17.9** | 12.4 / **12.3** | 10.5 | 10.1 | 12.5 |
+| l4 E4 | 44 / **44** | 58 / **55** | 10.9 / **10.9** | 8.8 / **8.6** | 13.7 | 14.7 | 14.0 |
+| l4 EW | 39 / **39** | 39 / **39** | 20.1 / **22.1** | 20.7 / **21.0** | 20.1 | 21.2 | 20.1 |
+| l14 O4 | 59 / **56** | 64 / **59** | 7.9 / **8.5** | 7.3 / **7.6** | 10.6 | 7.5 | 14.4 |
+| l14 OW | 51 / **48** | 54 / **53** | 14.6 / **15.6** | 13.6 / **14.3** | 11.2 | 9.8 | 15.8 |
+| l14 E4 | 46 / **46** | 47 / **51** | 8.9 / **9.6** | 9.2 / **8.3** | 13.1 | 14.8 | 16.0 |
+| l14 EW | 41 / **42** | 48 / **48** | 18.4 / **16.9** | 15.0 / **15.3** | 13.8 | 16.1 | 17.0 |
+| l17 O4 | 43 / **42** | 54 / **44** | 10.8 / **10.9** | 8.9 / **9.9** | 14.4 | 11.6 | 21.0 |
+| l17 OW | 39 / **37** | 40 / **40** | 19.7 / **21.1** | 19.7 / **20.1** | 16.8 | 14.8 | 21.4 |
+| l17 E4 | 38 / **37** | 38 / **38** | 12.0 / **12.1** | 11.8 / **11.9** | 20.1 | 20.6 | 20.6 |
+| l17 EW | 31 / **32** | 34 / **34** | 26.4 / **25.2** | 24.1 / **23.0** | 22.0 | 24.4 | 23.3 |
+
+The pairs move by more than the ports take, in both directions (level 4 Original 4:3 54 / 55 in round 1, 80 / 72 in round 2; level 1
+Original widened 35 / 41 and 36 / 38): **no frame-time change can be told from the load**, as in M30a and M30b. The shrub's saving is
+about 0.35 ms a widened frame on level 2 by the pass timer, under a millisecond on every level; the shares above are the measure.
+
+### The tie cull: sized, not ported in this wave
+
+The tie pass 0x4af6d0 calls its cull 0x4afa28 (1,109 generated lines, 347 VU0 operations, no micro program; with its callee 0x4b0964,
+35) and, after it, 0x4b0990 (1,313 lines, 208 VU0 operations, VU0 micro programs by six VCALLMS: 0x2a, 0x0, 0x2a, 0x94, 0x54,
+0x94) and 0x4b1d60 (773), 0x4b2aa0 (562), 0x4af5e0 (45), with 0x4b1280 (111) under both: ~4,600 generated lines, none of
+0x4b0990 / 0x4b1d60 / 0x4b2aa0 / 0x4b1280 with a rac1 counterpart. The cull alone is smaller than the shrub's, but the pass is the only hook
+point: installed there as the shrub's and tfrag's, the port would also run 0x4b0990 and the others as the level's generated functions
+(VU0 by `cop2_k`, out of line), where M25's copies run them now (on level 2 0x4b0990 is 2.9 % of the game thread under the copy, the
+cull 5.7 %, the pass 9.7 %); M30b measured the copies barely faster than the generated passes, so that loss would be small, and the
+tfrag pass here lost its lighting's copy and still came out faster. Not ported in this wave (the session's length): the next step.
+
+### Left (M29a)
+
+- **The tie cull** (above): its own wave, with 0x4b0990 or through the copies' tool.
+- **M29** itself: the shrub and tfrag culls are now exact host code that can run on the host's own state; the picture's world from
+  them (without the widened run's world passes) still needs the tie's, the packets' consumer taking the host's draws, and the
+  shadow-mesh records off the game's thread (M28d) and the pose memo (M30a) for the moby-only re-run.
+- **The tfrag pass's lighting 0x4ada10** runs as generated now (M25's copy had it): a copy entry for it (the tool, a rebuild of the
+  34 copies) or a port would win back its part (~0.4 % of level 2's game thread).
+- **The FMAC operations' cost**: each operation's operand clamps and flag work are most of the culls' time. Every operation's flags
+  reach VU0's end state (the status flag's sticky bits are ORed over all of them, the MAC flag is the last one's), so a form without
+  them would need its own proof that an operation's flags change nothing there.
 
 ## What is left toward 60 frames a second
 
@@ -1256,7 +1356,8 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   form (the GPRs, the accessors), which a hand port organised by what the routine does (rac1's culls, drop shadows, `moby_joints`)
   removes.
 - **The copies on every level**: done in M30b; they took the out-of-line VU0 operations but not much of the passes' time: the
-  passes' culls by hand (tie 0x4afa28, shrub 0x4a2200, tfrag 0x4adc98, the same code on every level) are the next step there.
+  passes' culls by hand: the shrub 0x4a2200 and tfrag 0x4adc98 done in M29a (the shrub pass a fifth to a third lower), the tie 0x4afa28
+  left (its pass's VU0 micro-program routine 0x4b0990 with it, M29a "The tie cull").
 - **VU0 ops without flags** (`vu0_nf`, one regeneration): for the code not copied; at most a few %.
 - **The GPU** (above): 20.6 ms busy at 1920 x 1080 Enhanced on the 890M with Vulkan, now split by stage (M28a): the shadow maps'
   casters and the world are three quarters of it.
@@ -1304,3 +1405,4 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_SKIN_THREADS=n` | (M28d) the skinning's worker threads (2; `0`: the jobs on the game's thread, each written at once) |
 | `RAC3_SKIN_CENSUS=1` | (M28d, testing) per skinning loop: what a record reads that the loop's earlier records wrote, the poses' transfers, the shadow records |
 | `RAC3_PERF_POSE_HAND=0` | (M30a) the pose 0x439e00 as before: M25's VU0 copy on level 1, the generated function elsewhere (`=2`: the generated function and the port from the same state at every call, compared; `RAC3_PERF_POSE_HAND_EVERY=n` one in n, `RAC3_PERF_POSE_HAND_LEVEL=n` on level n only) |
+| `RAC3_PERF_WORLD_CULL_HAND=0` | (M29a) the shrub and tfrag passes as before: M25's VU0 copies (`=2`: the level's generated pass and the hand port from the same state at every call, compared; `RAC3_PERF_WORLD_CULL_HAND_EVERY=n` one in n, `RAC3_PERF_WORLD_CULL_HAND_LEVEL=n` on level n only) |
