@@ -7,6 +7,7 @@
 //                       1   the hand port (the default)
 //                       2   at every call (RAC3_PERF_POSE_HAND_EVERY=n: one in n) the generated function and the port from the
 //                           same state, what each leaves compared (src/perf/port_cmp.h), the port's kept; a summary at exit
+//                           (RAC3_PERF_POSE_HAND_LEVEL=n: the check on level n only)
 // Host code (no address of the game is declared here).
 #ifndef RAC3_PERF_POSE_H
 #define RAC3_PERF_POSE_H

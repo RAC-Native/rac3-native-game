@@ -23,6 +23,7 @@ constexpr uint64_t kHash = 0xd8552ced58005d44ull;
 
 int g_mode = 1;
 uint64_t g_every = 1;
+int g_check_level = -1;  // (RAC3_PERF_POSE_HAND_LEVEL: the check on that level only)
 uint64_t g_calls = 0, g_hand = 0, g_fallback = 0, g_old = 0, g_checked = 0, g_differ = 0;
 uint32_t g_gen = 0;
 bool g_same = false;
@@ -68,6 +69,7 @@ bool here() {
 void install() {
     if (const char* e = std::getenv("RAC3_PERF_POSE_HAND")) g_mode = std::atoi(e);
     if (const char* e = std::getenv("RAC3_PERF_POSE_HAND_EVERY")) g_every = std::max<uint64_t>(1, std::strtoull(e, nullptr, 10));
+    if (const char* e = std::getenv("RAC3_PERF_POSE_HAND_LEVEL")) g_check_level = std::atoi(e);
     if (g_mode != 0) std::printf("[pose] the pose 0x439e00 by hand (%s)\n", g_mode == 2 ? "checked against the generated one" : "on");
 }
 
@@ -94,7 +96,7 @@ eer::TrRet call(OrigRegs& r, uint32_t ra, uint32_t readback) {
             ++g_fallback;
             return gen();
         };
-        if (g_mode != 2 || g_calls % g_every != 0) return hand();
+        if (g_mode != 2 || g_calls % g_every != 0 || (g_check_level >= 0 && ov != g_check_level)) return hand();
         eer::TrRet out;
         const std::string d = port_check(gen, hand, out);
         ++g_checked;
