@@ -392,13 +392,21 @@ Proposed order instead (for Daino):
   thread, the same code on every level but for the map's addresses), with the `=2` check against the generated function; they are
   also M27 point 3's exact host world, which M29 needs.
 
-#### M29a status (2026-11-29): the world passes' culls by hand
+#### M29a status (2026-11-29): the shrub and tfrag culls by hand on every level; the tie's sized
 
-- **The shrub cull 0x4a2200** by hand on all 34 levels (performance.md "M29a"): installed at its pass's hook 0x4a2198 (the cull is a
-  direct call of the pass), the pass's few statements by hand, its other callees as the level's generated functions; the EE's
-  registers (128 bits), memory and VU0 state as the routine leaves them; every level address through `LV()`, the routine's words
-  hashed per level with the relink's immediates masked (all 34 level 1's). `RAC3_PERF_WORLD_CULL_HAND=2`: 0 differences on every
-  level; RAM every frame and shots as main's on the twelve pairs; the gate PASS. Merged.
+- **Done**: the shrub cull 0x4a2200 and the tfrag cull 0x4adc98 by hand on all 34 levels (performance.md "M29a"), each installed at
+  its pass's hook (0x4a2198 / 0x4adbc0: the culls are direct calls of their passes), the pass's own statements by hand and its other
+  callees as the level's generated functions; the EE's registers (128 bits), memory and VU0 state as the routine leaves them; every
+  level address through `LV()`; the routine's words hashed per level with the relink's immediates masked (lui-built and gp-relative
+  bases): all 34 level 1's. `RAC3_PERF_WORLD_CULL_HAND=2`: 0 differences on every level; RAM every frame and the shots as main's on
+  the twelve pairs; the gate PASS (5a8ee93 the shrub, 34bfa4f both). Merged (c9bcf46, 160948a).
+- **Measured**: the shrub pass a third lower on level 2 (8.4 % -> 6.1 % of the game thread), about a fifth on levels 4, 14, 17 and a tenth on level 1;
+  the tfrag pass within the runs' spread (its loop faster, its lighting 0x4ada10 now generated where M25's copy ran it). Frame times
+  within the noise of the loaded machine (load 9 to 18).
+- **The tie cull 0x4afa28: sized, not ported in this wave**: 1,109 generated lines with 347 VU0 operations itself; its pass 0x4af6d0,
+  the only hook point, also calls 0x4b0990 (1,313 lines, six VCALLMS), 0x4b1d60, 0x4b2aa0, 0x4af5e0 and 0x4b1280 (~4,600 lines in all),
+  which a pass-level port runs as the level's generated functions (losing M25's copies there, a small loss by M30b's measure). Next
+  for M29: the tie cull the shrub's and tfrag's way, then the picture's world from the host's culls.
 
 ### Parallel tracks
 - **GPU profiling** (rac1's "GPU rounds"): 20.7 ms busy at 1080p Enhanced blocks 60 FPS whatever the CPU does.
