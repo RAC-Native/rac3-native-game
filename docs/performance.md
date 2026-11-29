@@ -871,6 +871,170 @@ bytes they read: RAC3's double run poses the picture's mobys again in the game's
 - **The vertex cache's bytes**: exact only with the poses' own extent in the work area replayed as the output buffers' are; not
   needed (nothing reads them) but it would drop the `packets` mask.
 
+## M30a: the pose by hand on every level; the shadows and the pose memo sized (2026-11-29)
+
+### Measured first
+
+The sampler on main's 5c4555d (the game thread's stacks, widened Original, frames from the window's first; inclusive shares; on
+levels 2 to 36 the routines are the level's generated functions, their VU0 operations `cop2_fmac` out of line, M25's copies being
+level 1's):
+
+| | the pose 0x439e00 | the moby shadows 0x437b48 | of it: the drop shadows 0x4a0830 | the clipping 0x4a0b88 (+0x43c028) |
+|---|---|---|---|---|
+| level 1 | 6.1 % | 9.4 % | 6.3 % | 3.0 % |
+| level 2 | 3.5 % | 3.1 % | 2.2 % | 0.8 % |
+| level 4 | 3.1 % | 6.5 % | 5.1 % | 1.3 % |
+| level 14 | 1.4 % | 5.6 % | 4.1 % | 1.4 % |
+| level 17 | 3.4 % | 3.9 % | 2.8 % | 1.0 % |
+
+(On level 4 `cop2_fmac` alone is 22 % of the game thread's samples: the generated code's VU0 operations on the levels without the
+copies, of which the pose and the shadows are a part.)
+
+**Is each routine the same on every level?** `scratch/m30a/tools/same_fn.py` compares a function's generated body in each level's
+unit with level 1's, statement for statement, its labels made offsets, its calls named by level 1's addresses and each constant
+either equal or level 1's through the level's map:
+
+- **the pose 0x439e00**: the same on all 33 other levels, and it reads no address of a level at all (the scratchpad, the D9
+  registers, the record's own pointers): one port serves the 34 levels as it is;
+- **the shadows' closure** (0x437b48 and what it reaches: 0x4a0b88, 0x43c028, 0x43cf90, 0x4a0830 and its 22 callees, 27 functions,
+  about 3,500 generated lines, 0x43c028 alone 1,043): 12 of them the same on every level as they are (0x43cf90, 0x4a0660,
+  0x4a0ea0, 0x4a1228, 0x4a1274, 0x4a12a8, 0x4a1340, 0x4a1928, 0x40be48..0x40c0f0); the others differ by the addresses a relink
+  moves (globals, return addresses, the lui halves of the level's addresses, which the script's map does not all resolve) and the
+  per-level glue of the packet helpers (`packet_ad` / `packet_ad_l2`), as far as read (0x4a0830 and 0x4a04b0 on level 2): a full
+  check of the 15 is M30b's first step. Only 0x437b48 and 0x4a0830 are hook points, the others direct calls of the generated code.
+
+### What changed (behind a switch, `=0` as before; exact)
+
+- **The pose by hand** (`RAC3_PERF_POSE_HAND`, `src/perf/pose.h`, `pose_hand.cpp`): rac1's `moby_joints_pose` (native/1.0
+  `moby_joints.cpp`) is the same hand-written VU0 routine; RAC3's version is ported from RAC3's own listing, in its control flow and
+  its register use: the EE's registers as 128-bit values as the routine leaves them (the caller and the next record's skinning
+  read them back), its memory accesses in its order (the RAM's inline path, the scratchpad's, then the journal's), the D9
+  registers' writes through the hardware's path (the toSPR transfers done at their kick: the sentinel waits find their words
+  written). Its hot loops run on SIMD locals (`src/perf/vu0s.h`): the keys' blend (two joints a turn, the shorter arc, the
+  normalisation), each joint's matrix from its quaternion, scale and translation under its parent's, each joint's bind; each
+  operation as M25's copy does it (`vu0l_ops.h` fmac: the operands clamped, the same single-precision operation in the same order,
+  no FMA, the result clamped through the MAC flag rules) with the flags kept as that copy keeps them and merged into it where
+  something reads them (the RSQRTs). The rest of the routine's VU0 operations run on M25's copy of the registers by their
+  instruction words (the same operation by construction). Installed at the skinning loop's call (`moby_pass.cpp moby_skin_all`),
+  on each level whose routine in EE memory hashes as level 1's (FNV-1a of its 829 words, the jumps' targets made offsets: the
+  relink's only change in it), which is all 34. Where VU0's registers cannot be copied (a micro program running) the generated
+  function runs (0 times on the runs below).
+  `=2`: at every call (`RAC3_PERF_POSE_HAND_EVERY=n`: one in n) the level's generated function and the port from the same state,
+  compared (`src/perf/port_cmp.h`: EE RAM, the scratchpad, VU0's registers, flags, memory and run state, the exchange registers, sp,
+  the result, the DMAC's scratchpad and VIF1 registers); the port's results kept.
+- **No oracle batch**: the oracle's interpreter has no DMA (its hardware registers read 0) and no level image; the pose's toSPR
+  transfers and its sentinel waits need both. The in-place check on every level is the proof (as for M25's copies).
+
+### The shadows by hand: sized, not done in this wave
+
+rac1's `moby_shadows_hand.cpp` (its six drop-shadow VU0 routines rewritten, `RAC1_DROP_SHADOWS_FAST=2` checking them against its
+transliteration) is 800 lines over rac1's `world_cull_hand.h` / `vu0_local.h` helpers; RAC3's counterpart is larger and its
+functions only partly match rac1's (xmatch: 0x437b48 0.87, 0x4a0830 0.51 medium, 0x4a12a8 / 0x4a1340 / 0x4a1530 / 0x4a16e8 /
+0x4a16f8 / 0x4a1800 / 0x4a1928 / 0x4a19a0 / 0x4a1b84 / 0x4a1c40 none). Level 1's self time inside the closure (the sampler,
+widened Original, the hand pose): 0x43c028 2.5 %, 0x4a1340 2.0 %, 0x4a12a8 1.4 %, the 24 others 1.6 % together. Only 0x437b48 and
+0x4a0830 are hook points, so a port reaching the other levels has to start at one of them and take every function below it: the
+drop shadows' 23 functions (~2,000 generated lines) or the whole 27 (~3,500), against the pose's one routine of 829 words. That is
+several times this wave's port, and the gain is about 1 to 1.5 ms on level 1 widened, less elsewhere (the table above). Left for
+M30b, with two cheaper first steps found on the way:
+- level 1: the three hot leaves (0x43c028, 0x4a1340, 0x4a12a8: ~1,270 generated lines, 6 % of the game thread) by hand on M25's
+  copy of VU0's registers, called from the build-time copies in place of their copied bodies (`tools/vu0local/gen_vu0l.py`, outside
+  tools/codegen: no regeneration);
+- every level: M25's copies made per level with the level map's addresses (the closure is the same code on every level but for the
+  addresses), which would also take the other levels' `cop2_fmac` (22 % of level 4's game thread).
+
+### The pose memo: not taken
+
+rac1's memo (`mrp_pose_memo`) keeps a pose's joint matrices only, by the bytes the pose reads, and only for a record whose skinning
+rac1's MRP skips (its GPU skins from the matrices; the CPU skinning would read the rest of the pose's state). RAC3 skins every
+record on the CPU from the pose's whole state: a hit would have to replay all of the pose's writes (the joints, the scratchpad from
+0x2000 to the transfer's end over the output buffers, the bind matrices at 0x1c00, the lists in the work area and its tags at +
+0x1fc0, the D9 registers, VU0's registers with the status flag's sticky bits ORed into the entry's, the 128-bit GPRs, some of them
+only partly written), keyed by everything it reads (the record, its three toSPR parts, the blend channels' keys, the additive
+layers, the bind matrices). After the hand port the pose is 4.1 % of level 1 widened's game thread (both draw frames); a memo hitting
+every pose of the second draw frame would save about half, ~0.4 ms, less its key and its replay. Not worth its risk now; it becomes
+worth it with M29 (one draw frame, the moby pass re-run as the only shadow) or with the skinning reading less of the pose's state.
+
+### Proofs (M30a)
+
+- **The check** (`RAC3_PERF_POSE_HAND=2`, widened Original, the level's generated function against the port at every call or one
+  in n, `scratch/m30a/sweep.sh`): level 1 one call in 7 (12,410 of 86,875 calls), then each of the 33 other levels after the warp
+  at 3100 (`RAC3_PERF_POSE_HAND_LEVEL`, one in 25; then one in 5 to frame 4000 on levels 18, 20, 26, 29, 32, which saw few calls in that window: 115, 77, 77, 77, 116 checked; level 8, which reaches its play only after 4000, one in 25 to 5400: 5,350 of 133,760): **0 differences** on every
+  level; the routine's hash level 1's on every level, the port taking every call (none fell back). Earlier runs on the first build:
+  levels 1 (one in 97), 4 (one in 31), 2 and 14 (one in 17): 0 differences.
+- **Against main's binary** (5c4555d's build, `scratch/m30a/same.sh`, `proof.sh`: Vulkan, 4,400 frames, the tours' pads, one run
+  of each), M28d's twelve level / setting pairs (level 1 Original 4:3, widened, Enhanced 4:3, widened; level 4 Original 4:3,
+  Enhanced widened; level 14 Original widened, Enhanced 4:3; level 17 Enhanced 4:3, Original widened; level 2 Enhanced widened,
+  Original 4:3): **EE RAM the same at every frame without a mask**, the shots at 3700, 3900, 4200 and 4400 the same, the scene's
+  counters the same, the world renderer's inputs the same but the commands' words (`desc`, as between two runs of main's binary).
+- **The gate** (`tools/native/gate.sh`, OpenGL, unmasked, the M26 goldens): **PASS** on wip/m30a 14138d1 (binary cfc50926,
+  1828 s): the oracle's 15 checks, 14 tours' traces, RAM every frame and shots, the guard's census and trap.
+
+### Results
+
+M27's method (`scratch/m30a/tm.sh`, `tm_all.sh`, `rounds.sh`, `tm_table.py`: headless, Vulkan, 1920 x 1080, Render Resolution
+x1.00, pinned to the 890M; level 1 frames 3001..3600 of the reference run, the other levels 3601..4200 after the warp), main's
+5c4555d (A) against M30a's 14138d1 (B), interleaved, two rounds; frames a second and the game thread (`Game code (EE update)`, ms a
+frame), B's other threads in round 2:
+
+| | fps A / B (r1) | fps A / B (r2) | game thread A / B (r1) | game thread A / B (r2) | B: main CPU | B: GPU | B: sink |
+|---|---|---|---|---|---|---|---|
+| l1 O4 | 72 / **68** | 82 / **78** | 11.3 / **12.2** | 9.3 / **9.6** | 7.4 | 9.3 | 7.7 |
+| l1 OW | 50 / **55** | 61 / **63** | 19.4 / **17.9** | 15.5 / **15.4** | 7.2 | 11.8 | 8.1 |
+| l1 E4 | 50 / **47** | 50 / **50** | 14.5 / **15.4** | 12.0 / **13.0** | 12.0 | 18.8 | 8.7 |
+| l1 EW | 36 / **36** | 39 / **40** | 27.3 / **26.9** | 22.9 / **24.1** | 14.2 | 22.5 | 9.0 |
+| l2 O4 | 71 / **69** | 73 / **67** | 8.6 / **8.5** | 8.6 / **8.1** | 10.3 | 9.3 | 10.7 |
+| l2 OW | 60 / **57** | 50 / **54** | 14.7 / **14.2** | 17.7 / **16.3** | 12.6 | 11.0 | 12.2 |
+| l2 E4 | 53 / **53** | 55 / **55** | 11.0 / **10.7** | 10.3 / **9.5** | 11.9 | 14.8 | 14.5 |
+| l2 EW | 45 / **43** | 44 / **45** | 19.7 / **21.2** | 20.1 / **19.0** | 13.9 | 18.5 | 14.2 |
+| l4 O4 | 79 / **80** | 87 / **89** | 6.7 / **6.0** | 5.5 / **5.4** | 7.3 | 6.2 | 9.7 |
+| l4 OW | 66 / **65** | 71 / **72** | 12.2 / **12.3** | 10.3 / **12.0** | 8.8 | 8.1 | 10.5 |
+| l4 E4 | 58 / **59** | 57 / **59** | 8.6 / **8.5** | 7.8 / **8.5** | 12.3 | 14.1 | 13.3 |
+| l4 EW | 52 / **51** | 52 / **52** | 16.1 / **16.6** | 16.2 / **15.8** | 15.0 | 16.0 | 13.6 |
+| l14 O4 | 86 / **84** | 83 / **96** | 5.4 / **5.5** | 5.2 / **4.9** | 6.2 | 5.6 | 8.8 |
+| l14 OW | 72 / **70** | 69 / **74** | 10.7 / **11.1** | 9.3 / **10.4** | 8.2 | 7.8 | 10.3 |
+| l14 E4 | 60 / **60** | 63 / **59** | 7.0 / **6.5** | 6.1 / **6.6** | 10.2 | 11.7 | 14.6 |
+| l14 EW | 54 / **56** | 54 / **56** | 14.2 / **13.8** | 13.4 / **11.8** | 11.9 | 14.8 | 13.6 |
+| l17 O4 | 66 / **61** | 77 / **70** | 6.6 / **7.3** | 6.1 / **5.6** | 10.6 | 8.4 | 11.3 |
+| l17 OW | 55 / **56** | 62 / **62** | 13.6 / **13.4** | 13.4 / **11.7** | 11.2 | 10.6 | 12.7 |
+| l17 E4 | 51 / **51** | 51 / **50** | 8.7 / **8.1** | 9.0 / **8.3** | 14.6 | 16.6 | 14.6 |
+| l17 EW | 45 / **44** | 44 / **45** | 16.6 / **16.6** | 17.1 / **16.3** | 17.3 | 19.8 | 15.3 |
+
+The machine was loaded again (load 7 to 14 through the rounds: rac1's gates, a Wine process), and the pairs move by more than the
+port takes, in both directions: B ahead on level 1 Original widened (19.4 / 15.5 -> 17.9 / 15.4 ms), level 14 Enhanced widened and
+level 17 Original widened in round 2, behind on level 1 Original and Enhanced 4:3 in both rounds, level 4 Original widened and
+level 2 Enhanced widened in one. Every row is within the noise; the sampler's shares below are the measure. (Level 1 Original 4:3,
+sampled once more back to back at load 7: the pose 4.4 % -> 3.9 %, the game thread 16.2 -> 13.4 ms with the sampler on: the 4:3
+rows' slower B is the load. A first quick pair at load 5 to 12, level 1 Original widened 20.4 / 18.6 -> 16.4 / 14.7 ms, did not
+reproduce in the rounds.)
+
+**The sampler's shares** (widened Original, the game thread's stacks, inclusive; main / M30a, each a single run on the loaded
+machine, so ±1 point; the moby shadows, unchanged, show the spread):
+
+| | the pose | the moby shadows (unchanged) |
+|---|---|---|
+| level 1 | 6.1 % -> 4.1 % (a run at load 5) / 5.5 % (load 14) | 9.4 % -> 9.7 % / 11.8 % |
+| level 2 | 3.5 % -> 2.6 % | 3.1 % -> 3.8 % |
+| level 4 | 3.1 % -> 1.8 % | 6.5 % -> 8.6 % |
+| level 14 | 1.4 % -> 1.5 % | 5.6 % -> 6.1 % |
+| level 17 | 3.4 % -> 2.7 % | 3.9 % -> 4.0 % |
+
+Inside the port (level 1, load 5): the joints' matrices 1.8 %, the bind 0.8 %, the blends of the keys under 0.1 % (most records
+have one key), the rest of the routine (the scale lists, the blend channels on the copy) 1.5 %. So the pose on level 1 went from
+about 1.3 ms a widened frame to about 0.9 ms (a third less), level 4's by about 40 %, level 2's by about a quarter, level 17's by a
+fifth, level 14's not measurably (its pose was 1.4 %). What is left in it is the operations' own
+work (each operand clamped, each result's flags), which the exact rules keep; the next steps are elsewhere (below).
+
+### Left (M30a)
+
+- **The moby / drop shadows** (above): the largest of the three routines (~2 ms on level 1 widened), M30b.
+- **The skinning's records with a shadow mesh** still run in place mid-loop (M28d); unchanged. The workers stay the default:
+  `RAC3_PERF_SKIN_THREADS=0` against the workers on level 1, interleaved, three pairs at load 8 to 9.5: Original widened 20.6 /
+  21.1 / 22.0 ms against 19.1 / 19.9 / 18.9 (45-47 against 49-52 fps), Enhanced widened 25.0 / 26.1 / 26.6 against 26.0 / 27.8 /
+  26.2 (even).
+- **M29** (one draw frame and a moby-only shadow run) still needs an exact host world (M27's point 3: the tie / shrub / tfrag passes'
+  decisions by hand, `=2` against the generated passes) before its re-run can skip the world passes, the shadow-mesh records off the
+  game's thread for its moby run, and then a pose memo for that run (RAC3's full-state replay, above).
+
 ## What is left toward 60 frames a second
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
@@ -933,3 +1097,4 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_SKIN_THREAD=0` | (M28d) every moby skinning record in place on the game's thread (`=2`: both, the workers' results and writes compared at each loop's end) |
 | `RAC3_PERF_SKIN_THREADS=n` | (M28d) the skinning's worker threads (2; `0`: the jobs on the game's thread, each written at once) |
 | `RAC3_SKIN_CENSUS=1` | (M28d, testing) per skinning loop: what a record reads that the loop's earlier records wrote, the poses' transfers, the shadow records |
+| `RAC3_PERF_POSE_HAND=0` | (M30a) the pose 0x439e00 as before: M25's VU0 copy on level 1, the generated function elsewhere (`=2`: the generated function and the port from the same state at every call, compared; `RAC3_PERF_POSE_HAND_EVERY=n` one in n, `RAC3_PERF_POSE_HAND_LEVEL=n` on level n only) |

@@ -23,8 +23,8 @@
 #include <game/ovl/moby_pass.h>
 #include <game/render/packet.h>
 #include <game/render/render_frame.h>
+#include <perf/pose.h>
 #include <perf/skin_batch.h>
-#include <perf/vu0l.h>
 
 namespace rac3 {
 
@@ -435,8 +435,7 @@ void moby_skin_all(OrigRegs& r) {
     while (r.w(R_AT) != 0) {
         r.set(R_A0, rec);
         r.set(R_A1, work);
-        if (vu0l::pose_on()) vu0l::pose(r, LV(0x0043e9f0), 0x0307ffcau);  // (M25: its copy on a copy of VU0's registers, src/perf/vu0l.h)
-        else r.tr(0x00439e00, LV(0x0043e9f0), 0x0307ffcau);  // the record's joints' pose (rac1 moby_joints_pose)
+        perf::pose::call(r, LV(0x0043e9f0), 0x0307ffcau);  // the record's joints' pose (rac1 moby_joints_pose; M30a: by hand, src/perf/pose.h)
         r.set(R_A0, rec);
         r.set(R_A1, work);
         r.hook(0x003f6ff0, LV(0x0043ea00), 0x63ffffc8u);  // the record skinned (rac1 moby_skin): the next record

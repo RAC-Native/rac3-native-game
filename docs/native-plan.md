@@ -357,6 +357,25 @@ Proposed order instead (for Daino):
 - Proof: `RAC3_PORT_CHECK` (hand vs generated in place, every call or one in n) on all levels, oracle batches, RAMHASH
   identical, traces identical.
 
+#### M30a status (2026-11-29): the pose by hand on all 34 levels; the shadows and the pose memo sized
+
+- **Done**: the pose 0x439e00 (rac1's `moby_joints_pose`) by hand, `src/perf/pose_hand.cpp` (performance.md "M30a"): its hot
+  loops on SIMD locals, the routine's registers and memory as it leaves them. It reads no level address and is the same on every
+  level (the generated bodies compared, `scratch/m30a/tools/same_fn.py`; at run time its words hashed, jumps made offsets): one
+  port on all 34 levels. `RAC3_PERF_POSE_HAND=0` as before, `=2` the generated function and the port compared in place: 0
+  differences on every level. No oracle batch: the oracle's interpreter has no DMA and no level image (the pose's toSPR
+  transfers and sentinel waits).
+- **Sized, left (M30b)**: the moby / drop shadows are 27 functions (~3,500 generated lines) under the two hook points 0x437b48 /
+  0x4a0830, partly matching rac1's (0x4a0830 0.51, ten callees with none); each the same on every level but for the map's
+  addresses. Cheaper first steps: the three hot leaves (0x43c028, 0x4a1340, 0x4a12a8, 6 % of level 1's game thread) by hand
+  inside M25's build-time copies; M25's copies per level with the map's addresses (also the other levels' `cop2_fmac`, 22 % of
+  level 4's game thread).
+- **Not taken**: rac1's pose memo replays only the joint matrices because rac1's MRP skips the CPU skinning; RAC3's skinning reads
+  the pose's whole state, so a hit must replay everything it writes; ~0.4 ms at best on level 1 widened after the port. Worth it
+  with M29.
+- **M28d's open items**: the shadow-mesh records still run in place (not changed); the skin workers stay the default
+  (`RAC3_PERF_SKIN_THREADS=0` measured slower widened Original at load 8-9.5, about even Enhanced widened).
+
 ### Parallel tracks
 - **GPU profiling** (rac1's "GPU rounds"): 20.7 ms busy at 1080p Enhanced blocks 60 FPS whatever the CPU does.
 - **Packet kick off the game thread**: the stream copies into the sink's queue and the world capture made by the sink's
