@@ -273,6 +273,14 @@ the boot ELF's loader, which unpacks the game.
     14, 17 within the noise to +4; level 1 even to +11 (widened: the game thread, noisy). M28b's set-cache slowdown gone (the cache
     now gains on level 4). rac1's static shadow cache is not exact (its boxes 1.25 times wider, and RAC3 has no off-view casters):
     not ported. The OpenGL race not looked at.
+  - **M28d: the moby skinning's records on worker threads (2026-11-29)**, [performance.md](performance.md) "M28d". rac1's GPU
+    skinning is not exact (its own check allows a pixel, 1 / 1024 of depth); the same CPU reference runs on two worker threads
+    instead, inside the skinning loop 0x43e998, while the game's thread poses the next records; the records' writes are made at the
+    loop's end in their order (VU0's rows, the chain, the output buffers with the poses' transfers replayed over them). Measured
+    first: no record reads what an earlier record of its loop wrote. The records with a shadow mesh (Ratchet's) stay in place.
+    Exact but the skinning's vertex cache (8 KB inside the packet buffers, read only by the record writing an entry, and the
+    poses' scratch): traces, shots, the scene's counters and the renderer's inputs as main's; the RAM hash with the `packets` mask
+    (the gate's new `--ramhash-mask packets`, goldens `scratch/native/golden_packets`); the check `=2` 0 differences.
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,
@@ -323,5 +331,6 @@ It must not crash; frame 300 is the splash text, 1649 the main menu with NEW GAM
 
 Every change from M26 on is proved by `tools/native/gate.sh` ([native.md](native.md#the-gate-toolsnativegatesh)). It checks the
 codegen fingerprint, runs the build and the oracle, then runs the 14 tours (behaviour trace, RAM hash every frame and screenshots,
-all against the goldens) and the bridge guard. It prints a PASS / FAIL table. Capturing new goldens and proving a wave are
+all against the goldens) and the bridge guard. It prints a PASS / FAIL table. From M28d on it runs with `--ramhash-mask packets`
+(the moby skinning's vertex cache, inside the packet buffers, is not main's: performance.md "M28d"). Capturing new goldens and proving a wave are
 covered there too.

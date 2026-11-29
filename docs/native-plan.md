@@ -316,6 +316,21 @@ Proposed order instead (for Daino):
 - Proof: behaviour traces identical (RAMHASH differs only in the packet ring / scratch pages, listed); skinned vertices
   GPU readback vs CPU reference (`=2` check mode); pictures within the M23-style threshold.
 
+#### M28 status (M28d, 2026-11-29): the CPU reference on worker threads; GPU skinning not exact
+
+- **Route**: rac1's GPU skinning (its moby vertex shader from the poses, `g_moby_mrp_skip` skipping the VU0 skinning) is checked
+  in rac1 with tolerances (X / Y within 1, Z within 1 / 1024, S / T / Q 1e-5 relative); RAC3's reference rounds toward zero with
+  FTZ / DAZ, takes a correctly rounded square root and division, and the walker reads the chain's CPU vertices: not exact on a
+  GPU without emulating each operation. Taken: the same CPU reference on two worker threads inside the skinning loop 0x43e998
+  (performance.md "M28d"), the writes made at the loop's end in the records' order.
+- **What stays identical**: behaviour traces, the pictures, VU0, the scratchpad and EE RAM but the skinning's vertex cache (8 KB
+  at `*(0x1dfbf8)`, inside the packet buffers: only the record writing an entry reads it; the poses scribble there after a
+  record): the RAM hash with `RAC3_RAMHASH_MASK=packets`; the gate's `--ramhash-mask packets` and its goldens
+  (`scratch/native/golden_packets`). The check `RAC3_PERF_SKIN_THREAD=2`: 0 differences.
+- **Left of M28**: the records with a shadow mesh (Ratchet's: about one a loop, mid-loop) run in place and make the game's thread
+  wait for the loop's pending records; the poses (0x439e00) stay on the game's thread (rac1's hand-ported, SIMD `moby_joints`
+  is the exact next step: M30); M29's moby-only shadow run would now skin off the thread too.
+
 ### M29: one draw frame + a moby-only shadow run (rac1's widened view)
 - Replace the double run of the whole draw frame (`view_widen.cpp`) by rac1's: the game's own draw frame once, the moby
   pass / effects / lists / sky re-run as journaled shadows for the wide picture, pose memo (`mrp_pose_memo`) and records

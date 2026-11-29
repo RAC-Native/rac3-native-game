@@ -699,6 +699,103 @@ comparison. What it shows:
 - **Level 4 widened Enhanced's OpenGL race** (M28b): not looked at again.
 
 
+## M28d: the moby skinning's records on worker threads (2026-11-29)
+
+### The route
+
+M28 in docs/native-plan.md: the moby skinning off the game's thread, rac1's GPU skinning or, as a first step, the CPU reference
+on a worker. Read in rac1 (native/1.0, read only): its moby vertex shader skins from the poses (`matrix_of`: a joint, or the blend
+of two or three joints' matrices by their weights, then the VU1 program's transform and lighting), and with the MRP drawing the
+mobys the game's thread skips the VU0 skinning, the sub-mesh colour fill and the texture slots (`g_moby_mrp_skip`, moby_pass.h:
+their outputs are read by the GS path only); its pose memo (`mrp_pose_memo`) keeps the second moby pass's poses by the bytes they
+read. **The GPU route is not exact**: rac1's own shader check (`shader_check`, transform feedback against `skin_packet`) accepts
+X / Y within 1, Z within 1 / 1024 and S / T / Q within 1e-5 relative; the reference rounds toward zero with denormals flushed (the
+EE's MXCSR), its lighting takes a correctly rounded square root and division, and the blend reads VU0's rows as the earlier
+vertices left them. A shader would have to emulate each of those (as the batch MRP's GLSL does for the VU's products and sums)
+and still give the walker, which reads the chain's CPU vertices (M25), the same bytes. Taken instead: **the CPU reference, the
+same code (`skin_packet_simd`), on worker threads.**
+
+### What the loop's records depend on (measured first)
+
+The skinning runs in one loop, 0x43e998 (the hand port `moby_skin_all`): for each ring record the pose 0x439e00, then the
+skinning 0x3f6ff0. `RAC3_SKIN_CENSUS=1` (testing) counts, per loop, what a record reads that the loop's earlier records wrote, on
+level 1 widened (the reference run, 3,700 frames), levels 4 and 14 widened (to 4,300):
+
+| | level 1 | level 4 | level 14 |
+|---|---|---|---|
+| loops / records replaced | 2,322 / 79,220 | 3,048 / 56,896 | 3,048 / 66,733 |
+| records reading VU0 rows an earlier record wrote | 0 | 0 | 0 |
+| records reading cache entries an earlier record wrote | 0 | 0 | 0 |
+| records writing or reading cache entries 508..511 (the pose's tags) | 0 | 0 | 0 |
+| records with a shadow mesh (first in their loop) | 9,637 (167) | 8,575 (182) | 7,952 (182) |
+| the normal table (0x3800) changed in a loop | 0 | 0 | 0 |
+| the pose's toSPR transfer's end (D9 SADR) | up to 0x37c0; past 0x3000 at 7,374 | up to 0x37c0; past 0x3000 at 5,122 | up to 0x37c0; past 0x3000 at 3,947 |
+
+And on the job path (below): no record reads a VU0 row before writing it, none reads a cache entry it does not write itself. So
+a record's skinning is a function of its own inputs: its parts' vertex data, the joints it names (the scratchpad from 0, which
+the next pose rewrites), the light rows and flat colour, the normal table. What the pose does between two records (its code read:
+no VCALLMS, no VIF0; its one transfer is toSPR): it writes the joints, its transfer's data from the scratchpad's 0x2000 up to D9
+SADR (into the output buffers 0x3000 / 0x3400 when the model is large), its own rows into the vertex cache's 8 KB (the
+work area, from its start) and its toSPR chain's tags at work + 0x1fc0. It reads neither VU0's data memory nor the chain.
+
+### What changed (each behind a switch, `=0` as before)
+
+- **The records on worker threads** (`RAC3_PERF_SKIN_THREAD`, `src/mrp/moby_skin_mrp.cpp` "the records' skinning on worker
+  threads"; `src/perf/skin_batch.h`: the hand-ported loop marks its start and end). At a record without a shadow mesh, inside the
+  loop, the game's thread does what the routine leaves at once (the record's copy at 0x1c00, the parts' input buffers, the
+  variables 0x1fc0.., VU0's 0xfb..0xff), copies the record's inputs (the joints it names, the light rows, the rows and entries it
+  reads before writing: none measured), and hands the record to a worker (`RAC3_PERF_SKIN_THREADS`, 2; they take the game
+  thread's float environment: round toward zero, FTZ / DAZ). At the loop's end (or before a record that runs in place) it waits
+  for the workers, taking any record not yet started itself, and makes the records' writes in their order: VU0's 0xfb..0xff then
+  the rows the record wrote, the parts' chain data (through the journal: the double run's runs as before), and the output
+  buffers: each record's outputs over the scratchpad, each pose's transfer replayed as a mask between them (the bytes a later pose's
+  transfer wrote keep the transfer's). In place, as before: the records with a shadow mesh (the routine's tail reads what the parts
+  leave), any record reading a pending record's rows or entries, a part whose output would reach 0x3800, a record outside a loop.
+- **The vertex cache is not written back.** Only the record writing an entry reads it, and the poses write the same 8 KB after a
+  record (their rows, their tags) - the order of the two cannot be replayed without the pose's exact extent there. So the cache's
+  bytes are the poses' and whatever was there before: **the RAM hash differs from main's in the vertex cache only**, the 8 KB at
+  the work area `*(0x1dfbf8)` of each loop (RAM dumps at level 1's frame 3600: six ranges, all inside the 8 KB blocks at
+  0x61e000, 0x67e000, 0x79e000 and 0x7fe000, the packet buffers' +0x100000 and +0x160000; nothing else in the 32 MB, the
+  scratchpad the same). That is inside the frame packet buffers, which `RAC3_RAMHASH_MASK=packets` (M15) leaves out.
+- **A records' memo on the job path**: a record's results kept by its inputs (its decoded parts - the same decoded data means the
+  same bytes - the joints, the rows and entries it reads, the light rows, the normal table), looked up on the game thread before
+  the record is handed out; `RAC3_PERF_SKIN_RECMEMO=0` off as M25's.
+- **replace's state reused** (always): the in-place path's 12 KB skinning state and the memo's miss copy were allocated per record.
+- **The gate's mask**: `tools/native/gate.sh --ramhash-mask packets` runs the tours and the guard with `RAC3_RAMHASH_MASK=packets`
+  against a golden directory made with the same mask (`scratch/native/golden_packets`, main 86a5efc's binary; its traces and shots
+  the M26 goldens').
+
+`RAC3_PERF_SKIN_THREAD=2`: every record also skinned in place (the game's results kept); at the loop's end the workers' results
+and the writes they would make are compared with memory (the chain data, VU0's data memory after the rows' replay, the output
+buffers after the mask's replay), and before each record what changed in the output buffers outside the pose's transfer counted.
+`RAC3_PERF_SKIN_THREADS=0`: the jobs on the game's thread, each written at once (the lighter path alone).
+
+### Proofs (M28d)
+
+@@PROOFS@@
+
+### Results
+
+@@RESULTS@@
+
+### The moby / drop shadows and the pose now
+
+@@SHADOWS@@
+
+### Left (M28d)
+
+- **The records with a shadow mesh** run in place, about four a loop on level 1 (9,637 of 79,220 records), mid-loop: each makes the
+  game's thread wait for the loop's pending records. Their parts could go to the workers too once the routine's tail
+  (`moby_skin_shadow_tail`, its VU0 programs) is known to read only what its own record's parts leave (VU0's rows, the
+  scratchpad); then its VU0 writes and the later replay need ordering like the output buffers'.
+- **The pose 0x439e00** stays on the game's thread (M25's VU0 copy). rac1's hand port (`moby_joints`, its hot loops in SIMD
+  registers, checked by its oracle) is the exact next step (M30); rac1's pose memo (`mrp_pose_memo`) applies to RAC3's double run
+  too (the game's own run poses the picture's mobys again from the same bytes).
+- **The moby and drop shadows** (0x437b48, 0x4a0830): rac1 has hand ports (`moby_shadows_hand.cpp`, `moby_shadows_fast.cpp`,
+  `shadows.cpp`), xmatch-mapped work for M30.
+- **The vertex cache's bytes**: exact only with the poses' own extent in the work area replayed as the output buffers' are; not
+  needed (nothing reads them) but it would drop the `packets` mask.
+
 ## What is left toward 60 frames a second
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
@@ -707,8 +804,8 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 
 - **The second draw frame** (the largest): the host deciding the world as rac1 (`mrp_world_static`, `tfrag_decide`, the direct world:
   RAC3's tie and shrub records, the pictures the same as the widened passes'), then the moby pass as the only shadow - which pays only
-  once its skinning leaves the game's thread: the renderer skinning from the poses (rac1's GPU skin_packet, or the CPU reference on the
-  moby scene's worker, bit for bit the chain's vertices) for the picture's run, the records' memo for the game's own.
+  once its skinning leaves the game's thread: since M28d the records' skinning runs on worker threads (the CPU reference, bit for bit
+  the chain's vertices; rac1's GPU skinning is not exact), but for the records with a shadow mesh.
 - **The packet's kick off the game's thread**: its DMAC walk must stay (the interrupts, the parts' handler 0x4c2908), but the copies of
   the stream (into the sink's queue, the world capture's ranges) could be made by the sink's thread from the packet's pages.
 - **rac1's hand ports**: the copies above took the VU0 operations' share; what is left in those routines is the generated code's own
@@ -758,3 +855,6 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_CASTER_MEMO=0` | (M28c) the casters' batches made again for every cascade and cube |
 | `RAC3_PERF_REPLICA=1` | (M28c, off by default) the replica's loop with the sampled pages' bits and the prefetches |
 | `RAC3_PLAN_DEBUG=1` | (M28c, testing) the places whose state registers are not their plan's: which differ |
+| `RAC3_PERF_SKIN_THREAD=0` | (M28d) every moby skinning record in place on the game's thread (`=2`: both, the workers' results and writes compared at each loop's end) |
+| `RAC3_PERF_SKIN_THREADS=n` | (M28d) the skinning's worker threads (2; `0`: the jobs on the game's thread, each written at once) |
+| `RAC3_SKIN_CENSUS=1` | (M28d, testing) per skinning loop: what a record reads that the loop's earlier records wrote, the poses' transfers, the shadow records |

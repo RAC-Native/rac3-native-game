@@ -879,12 +879,12 @@ eer::TrRet shadow_check(Record& r, const std::function<eer::TrRet()>& run_orig) 
 // flat colour, the normal table) is worked out on a worker while the next records are posed, and what it writes is written at
 // the loop's end, in the records' order: VU0's 0xfb..0xff then the rows it wrote, the parts' chain data and the output buffers
 // 0x3000 / 0x3400 (the scratchpad's bytes the poses' transfers wrote after a record's output keep the transfer's: each pose's
-// transfer is replayed as a mask over them). The scratchpad and VU0 are then what the records skinned in place leave, and memory
-// but the vertex cache (the check `=2` compares it): its entries are read only by the record that writes them (no record reads an
-// entry it does not write, measured), and the poses use the same 8 KB as their scratch (their own rows, their toSPR tags
-// at + 0x1fc0) after a record's writes, so the entries are not written back: the RAM hash differs there only (the packet
-// buffers' far end: RAC3_RAMHASH_MASK=packets). What the game's thread still does at a record: its plan (decoded
-// parts), the record's copy, the input buffers and the variables on the scratchpad, VU0's 0xfb..0xff (as the routine leaves
+// transfer is replayed as a mask over them) and the vertex cache's entries it wrote. The poses use the cache's 8 KB as their scratch
+// too (their own rows from the work area's start, their lists in the entries' last words, their tags at + 0x1fc0), after a record's
+// writes: so the entries a pending record will write hold sentinel words from its call on, and at the loop's end a word still
+// holding its sentinel takes the last such record's value, one a pose wrote since keeps the pose's. Memory, the scratchpad and VU0
+// are then what the records skinned in place leave (the RAM hash every frame the same; the check `=2` compares the rest).
+// What the game's thread still does at a record: its plan (decoded parts), the record's copy, the input buffers and the variables on the scratchpad, VU0's 0xfb..0xff (as the routine leaves
 // them at once), and the inputs copied for the worker. A record runs in place (the loop's pending records written first) when it
 // has a shadow mesh (the routine's tail reads what the parts leave), when it reads a row or a cache entry a pending record writes,
 // when a part's output would reach the normal table (0x3800), or outside a loop. RAC3_PERF_SKIN_THREAD=0: every record in place as
@@ -907,6 +907,7 @@ struct Result {
     std::vector<int32_t> wext_at;           // per part: the scratchpad address of the last slot's w past its block (-1 none)
     std::vector<std::array<uint8_t, 2>> wext;
     std::vector<std::array<float, 4>> rows;      // RecInfo::rows_w's order
+    std::vector<std::array<uint8_t, 12>> cache;  // RecInfo::cache_w's order: position (8 bytes), colour
 };
 
 struct JMemo {  // a record's result kept by its inputs
@@ -940,11 +941,14 @@ struct Job {
 };
 
 struct Event {
-    int job = -1;     // a record's results (its index), or
-    uint32_t hi = 0;  // a pose's transfer: the scratchpad [0x2000, hi) written
+    int job = -1;      // a record's results (its index), or a pose:
+    uint32_t hi = 0;   // its transfer: the scratchpad [0x2000, hi) written
 };
 
 int g_jmode = -1, g_jthreads = 2;
+// (the vertex cache's entries a pending record will write hold these words until the loop's end: a word still holding its
+// sentinel then was not written by a pose since, and takes the record's value)
+constexpr uint32_t kSentinel[3] = {0x7fa5c3e1u, 0x7fb4d2f0u, 0x7f96e1c3u};
 bool g_batch = false;
 uint32_t g_batch_work = 0;
 std::vector<std::unique_ptr<Job>> g_jobs;  // (reused)
@@ -959,8 +963,8 @@ uint64_t g_jmemo_clock = 0;
 struct JStats {
     uint64_t jobs = 0, hits = 0, inline_shadow = 0, inline_dep = 0, inline_overflow = 0, inline_foreign = 0, syncs = 0, helped = 0, by_workers = 0;
     double wait_ns = 0, sync_ns = 0;
-    uint64_t with_cache_ids = 0, with_row_ids = 0, shadow_foreign = 0;
-    uint64_t chk_loops = 0, chk_jobs = 0, chk_out_differ = 0, chk_vu0_differ = 0, chk_chain_differ = 0, chk_spr_differ = 0, chk_pose_outside = 0;
+    uint64_t with_cache_ids = 0, with_row_ids = 0, shadow_foreign = 0, cache_by_pose = 0;
+    uint64_t chk_loops = 0, chk_jobs = 0, chk_out_differ = 0, chk_vu0_differ = 0, chk_chain_differ = 0, chk_cache_differ = 0, chk_spr_differ = 0, chk_pose_outside = 0;
 } g_js;
 
 // orig: (none)
@@ -1086,6 +1090,11 @@ void run_job(Job& j) {
     }
     res->rows.resize(ri.rows_w.size());
     for (size_t k = 0; k < ri.rows_w.size(); ++k) res->rows[k] = st.vu0[ri.rows_w[k]];
+    res->cache.resize(ri.cache_w.size());
+    for (size_t k = 0; k < ri.cache_w.size(); ++k) {
+        std::memcpy(res->cache[k].data(), st.cache_pos[ri.cache_w[k]].data(), 8);
+        std::memcpy(res->cache[k].data() + 8, st.cache_rgba[ri.cache_w[k]].data(), 4);
+    }
     j.res = std::move(res);
 }
 
@@ -1260,6 +1269,11 @@ void jobs_sync() {
     static std::array<uint8_t, 0x1000> mask;
     mask.fill(0);
     bool any_spr = false;
+    // the vertex cache's bytes likewise: the records' entries over the poses' own rows (the work area from its start)
+    static std::array<uint8_t, 0x2000> cimg;
+    static std::array<uint8_t, 0x2000> cmask;
+    cmask.fill(0);
+    uint32_t cwork = 0;
     // (the check: the writes made on copies, compared with memory)
     static std::vector<uint8_t> vcopy;
     if (check) vcopy.assign(v0.mem.begin(), v0.mem.begin() + 4096);
@@ -1301,7 +1315,25 @@ void jobs_sync() {
             }
             any_spr = true;
         }
+        cwork = j.work;
+        for (size_t k = 0; k < ri.cache_w.size(); ++k) {
+            const size_t at = 16 * static_cast<size_t>(ri.cache_w[k]);
+            std::memcpy(cimg.data() + at, res.cache[k].data(), 12);
+            std::memset(cmask.data() + at, 1, 12);
+        }
         if (!j.hit && g_rec_mode != 0) jmemo_keep(j);
+    }
+    if (cwork != 0 && !check) {  // (the cache: a word still holding its sentinel takes the last record's value; a pose's wins)
+        uint8_t* c = ram(cwork);
+        for (size_t i = 0; i < 0x2000; i += 16) {
+            if (cmask[i] == 0) continue;
+            for (int w = 0; w < 3; ++w) {
+                uint32_t v;
+                std::memcpy(&v, c + i + 4 * w, 4);
+                if (v == kSentinel[w]) std::memcpy(ram_w(cwork + static_cast<uint32_t>(i + 4 * w), 4), cimg.data() + i + 4 * w, 4);
+                else ++g_js.cache_by_pose;
+            }
+        }
     }
     if (check) {
         ++g_js.chk_loops;
@@ -1342,8 +1374,10 @@ void jobs_snap() {
     g_snap_ok = true;
 }
 void jobs_pose(uint32_t rec) {
-    const bool dma = static_cast<int16_t>(rd<uint16_t>(ram(rec), 0x10)) != 0;
+    const int16_t nj = static_cast<int16_t>(rd<uint16_t>(ram(rec), 0x10));  // (the pose's count: 0, nothing posed)
+    const bool dma = nj != 0;
     const uint32_t hi = dma ? hw_read32(0x1000d480) & 0x3ff0u : 0;
+
     if (g_jmode == 2 && g_snap_ok) {
         const uint8_t* s = spr() + 0x3000;
         for (uint32_t i = 0; i < 0x1000; ++i)
@@ -1365,7 +1399,7 @@ bool jobs_record(Record& r, const eer::Q128& ra) {
         ++g_js.inline_overflow;
         return false;
     }
-    if (!ri->cache_ids.empty()) {  // (a duplicate of an entry the record does not write: none measured; the loop's cache is not written back)
+    if (!ri->cache_ids.empty()) {  // (a duplicate of an entry the record does not write: none measured; the pending records' entries hold sentinels)
         ++g_js.inline_foreign;
         return false;
     }
@@ -1436,6 +1470,11 @@ bool jobs_record(Record& r, const eer::Q128& ra) {
         wr<uint64_t>(s, 0x1ff0, ra.lo);
         wr<uint64_t>(s, 0x1ff8, ra.hi);
         std::memcpy(&v0.mem[16 * 0xfb], j.fbff.data(), 0x48);
+        if (!ri->cache_w.empty()) {  // (the entries it will write: their sentinels, as the routine writes them now)
+            const uint32_t c0 = ri->cache_w.front(), c1 = ri->cache_w.back();
+            uint8_t* c = ram_w(r.work + 16 * c0, 16 * (c1 - c0) + 12);
+            for (const uint16_t e : ri->cache_w) std::memcpy(c + 16 * (e - c0), kSentinel, 12);
+        }
     }
     for (int i = 0; i < 4; ++i) g_pend_rows[static_cast<size_t>(i)] |= ri->rows_w_bits[static_cast<size_t>(i)];
     for (int i = 0; i < 8; ++i) g_pend_cache[static_cast<size_t>(i)] |= ri->cache_w_bits[static_cast<size_t>(i)];
@@ -1739,7 +1778,7 @@ void moby_skin_report() {
                          "scratchpad differ %llu, a pose writing outside its transfer %llu\n",
                          u(j.chk_loops), u(j.chk_jobs), u(j.chk_chain_differ), u(j.chk_out_differ), u(j.chk_vu0_differ), u(j.chk_spr_differ),
                          u(j.chk_pose_outside));
-        std::fprintf(stderr, "[mrp skin] (M28d) jobs reading cache entries they do not write %llu, reading VU0 rows before writing them %llu; shadow records reading cache entries they do not write %llu\n", u(j.with_cache_ids), u(j.with_row_ids), u(j.shadow_foreign));
+        std::fprintf(stderr, "[mrp skin] (M28d) jobs reading cache entries they do not write %llu, reading VU0 rows before writing them %llu; shadow records reading cache entries they do not write %llu; cache words a pose wrote after their record %llu\n", u(j.with_cache_ids), u(j.with_row_ids), u(j.shadow_foreign), u(j.cache_by_pose));
     }
     if (!g_on && g_mode != 6) return;
     const Stats& s = g_st;
