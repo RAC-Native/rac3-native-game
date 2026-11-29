@@ -749,30 +749,49 @@ work area, from its start) and its toSPR chain's tags at work + 0x1fc0. It reads
   for the workers, taking any record not yet started itself, and makes the records' writes in their order: VU0's 0xfb..0xff then
   the rows the record wrote, the parts' chain data (through the journal: the double run's runs as before), and the output
   buffers: each record's outputs over the scratchpad, each pose's transfer replayed as a mask between them (the bytes a later pose's
-  transfer wrote keep the transfer's). In place, as before: the records with a shadow mesh (the routine's tail reads what the parts
+  transfer wrote keep the transfer's), and the vertex cache (below). In place, as before: the records with a shadow mesh (the routine's tail reads what the parts
   leave), any record reading a pending record's rows or entries, a part whose output would reach 0x3800, a record outside a loop.
-- **The vertex cache is not written back.** Only the record writing an entry reads it, and the poses write the same 8 KB after a
-  record (their rows, their tags) - the order of the two cannot be replayed without the pose's exact extent there. So the cache's
-  bytes are the poses' and whatever was there before: **the RAM hash differs from main's in the vertex cache only**, the 8 KB at
-  the work area `*(0x1dfbf8)` of each loop (RAM dumps at level 1's frame 3600: six ranges, all inside the 8 KB blocks at
-  0x61e000, 0x67e000, 0x79e000 and 0x7fe000, the packet buffers' +0x100000 and +0x160000; nothing else in the 32 MB, the
-  scratchpad the same). That is inside the frame packet buffers, which `RAC3_RAMHASH_MASK=packets` (M15) leaves out.
+- **The vertex cache, written back around the poses' writes.** Only the record writing an entry reads it, but the poses write the
+  same 8 KB after a record: their own rows from the work area's start (one or two quadwords a joint, as the record's data says),
+  their lists in the entries' last words, their tags at + 0x1fc0. So the entries a pending record will write get sentinel words at
+  its call (as the routine writes them then), and at the loop's end a word that still holds its sentinel takes the last such
+  record's value, a word a pose wrote since keeps the pose's. A first version left the cache unwritten: the RAM then differed in
+  those 8 KB blocks only (RAM dumps at level 1's frame 3600: the blocks at 0x61e000, 0x67e000, 0x79e000, 0x7fe000, inside the
+  packet buffers), and the tour's level 2 still saw level 1's blocks, outside the new buffers (the gate's `tour_d` from frame
+  18,791); a second one replayed the poses' rows by a rule read from their code (`0x10 + 0x20 n` bytes) and missed the path that
+  writes one quadword a joint (139 frames of 4,400 differed). With the sentinels **the RAM hash is main's at every frame, without a
+  mask.**
 - **A records' memo on the job path**: a record's results kept by its inputs (its decoded parts - the same decoded data means the
   same bytes - the joints, the rows and entries it reads, the light rows, the normal table), looked up on the game thread before
   the record is handed out; `RAC3_PERF_SKIN_RECMEMO=0` off as M25's.
 - **replace's state reused** (always): the in-place path's 12 KB skinning state and the memo's miss copy were allocated per record.
-- **The gate's mask**: `tools/native/gate.sh --ramhash-mask packets` runs the tours and the guard with `RAC3_RAMHASH_MASK=packets`
-  against a golden directory made with the same mask (`scratch/native/golden_packets`, main 86a5efc's binary; its traces and shots
-  the M26 goldens').
+- **The gate's mask** (made for the first version, kept as a tool): `tools/native/gate.sh --ramhash-mask packets` runs the tours
+  and the guard with `RAC3_RAMHASH_MASK=packets` against a golden directory made with the same mask (`scratch/native/golden_packets`,
+  main 86a5efc's binary; its traces and shots the M26 goldens'). Not needed now: the gate runs unmasked against the M26 goldens.
 
 `RAC3_PERF_SKIN_THREAD=2`: every record also skinned in place (the game's results kept); at the loop's end the workers' results
 and the writes they would make are compared with memory (the chain data, VU0's data memory after the rows' replay, the output
-buffers after the mask's replay), and before each record what changed in the output buffers outside the pose's transfer counted.
+buffers after the mask's replay), and before each record what changed in the output buffers outside the pose's transfer counted;
+the vertex cache's sentinels are a production path only (proved by the RAM hash).
 `RAC3_PERF_SKIN_THREADS=0`: the jobs on the game's thread, each written at once (the lighter path alone).
 
 ### Proofs (M28d)
 
-@@PROOFS@@
+- **The check** (`RAC3_PERF_SKIN_THREAD=2`, every loop's writes): level 1 widened Original (the reference run, 3,700 frames: 9,843
+  loops' writes, 528,023 parts), level 4 Enhanced widened (7,660 / 416,540), level 14 Enhanced widened (7,066 / 392,070), level 2
+  Original 4:3 (4,324 / 225,055) and level 17 Enhanced 4:3 (3,848 / 235,191; level 14 on the build before the input buffers' mask): the chain data, the outputs, VU0's data memory and
+  the output buffers 0 differ, no pose writing outside its transfer, no record reading a pending record's rows or cache entries,
+  none reading a cache entry it does not write (the shadow records' parts neither).
+- **Against main's binary** (86a5efc's build, `scratch/m28d/same.sh`, `proof.sh`: Vulkan, 4,400 frames, the tours' pads, one run
+  of each), twelve level / setting pairs (level 1 Original 4:3, widened, Enhanced 4:3, widened; level 4 Original 4:3, Enhanced
+  widened; level 14 Original widened, Enhanced 4:3; level 17 Enhanced 4:3, Original widened; level 2 Enhanced widened, Original
+  4:3): **EE RAM the same at every frame without a mask**, the shots at 3700, 3900, 4200 and 4400 the same, the scene's counters
+  the same, the world renderer's inputs (`RAC3_MRPW_INHASH`) the same but the commands' words (`desc`, which differ between two
+  runs of main's binary too: M28c). `RAC3_PERF_SKIN_THREAD=0` (level 1 widened): RAM every frame and the shots as main's.
+- **The gate** (`tools/native/gate.sh`, OpenGL, unmasked, the M26 goldens) on wip/m28d e60753e: **PASS** in 1521 s (14 tours:
+  traces, RAM every frame and shots; the guard's census and trap). An earlier version, which left the vertex cache unwritten,
+  failed it at `tour_d` from frame 18,791 (level 2: level 1's old cache outside the new packet buffers, also with
+  `--ramhash-mask packets`): what made the cache's write-back necessary.
 
 ### Results
 

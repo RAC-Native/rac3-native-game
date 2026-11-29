@@ -1133,6 +1133,8 @@ bool pool_take_one(uint64_t& done_by_me) {
 void pool_worker() {
     uint32_t env_seen = 0;
     uint64_t mine = 0;
+    constexpr int kSpin = 2000;  // (pauses, about 0.1 ms, before sleeping)
+    int idle = 0;
     for (;;) {
         if (!g_pool.open.load(std::memory_order_acquire)) {
             std::unique_lock<std::mutex> lk(g_pool.m);
@@ -1148,8 +1150,22 @@ void pool_worker() {
             _mm_setcsr(g_pool.env.csr);
             env_seen = g_pool.env_epoch.load(std::memory_order_relaxed);
         }
-        if (pool_take_one(mine)) continue;
-        _mm_pause();
+        if (pool_take_one(mine)) {
+            idle = 0;
+            continue;
+        }
+        if (++idle < kSpin) {
+            _mm_pause();
+            continue;
+        }
+        // (nothing to take for a while: asleep until a job is published or the loop closes - not spinning beside the game's thread)
+        idle = 0;
+        const uint64_t seen = g_pool.published.load();
+        std::unique_lock<std::mutex> lk(g_pool.m);
+        ++g_pool.sleepers;
+        g_pool.cv.wait(lk, [&] { return g_pool.quit || !g_pool.open.load() || g_pool.published.load() != seen; });
+        --g_pool.sleepers;
+        if (g_pool.quit) return;
     }
 }
 void pool_start() {
@@ -1495,7 +1511,11 @@ bool jobs_record(Record& r, const eer::Q128& ra) {
         j.state.store(0, std::memory_order_relaxed);
         const uint64_t p = g_pool.published.load(std::memory_order_relaxed);
         g_pool.q[p & 0xffffffffu] = &j;
-        g_pool.published.store(p + 1, std::memory_order_release);
+        g_pool.published.store(p + 1);  // (sequentially consistent with the sleepers' count: no wake-up lost)
+        if (g_pool.sleepers.load() > 0) {
+            std::lock_guard<std::mutex> lk(g_pool.m);
+            g_pool.cv.notify_one();
+        }
         ++g_js.by_workers;
     }
     if (g_jthreads <= 0 && !check) jobs_sync();  // (no workers: written at once)

@@ -323,10 +323,10 @@ Proposed order instead (for Daino):
   FTZ / DAZ, takes a correctly rounded square root and division, and the walker reads the chain's CPU vertices: not exact on a
   GPU without emulating each operation. Taken: the same CPU reference on two worker threads inside the skinning loop 0x43e998
   (performance.md "M28d"), the writes made at the loop's end in the records' order.
-- **What stays identical**: behaviour traces, the pictures, VU0, the scratchpad and EE RAM but the skinning's vertex cache (8 KB
-  at `*(0x1dfbf8)`, inside the packet buffers: only the record writing an entry reads it; the poses scribble there after a
-  record): the RAM hash with `RAC3_RAMHASH_MASK=packets`; the gate's `--ramhash-mask packets` and its goldens
-  (`scratch/native/golden_packets`). The check `RAC3_PERF_SKIN_THREAD=2`: 0 differences.
+- **What stays identical**: everything: behaviour traces, the pictures, VU0, the scratchpad and EE RAM at every frame, unmasked
+  (the vertex cache, the poses' scratch too, written back around the poses' writes by sentinel words). The check
+  `RAC3_PERF_SKIN_THREAD=2`: 0 differences. The gate's `--ramhash-mask packets` (goldens `scratch/native/golden_packets`) was added
+  on the way and is not needed.
 - **Left of M28**: the records with a shadow mesh (Ratchet's: about one a loop, mid-loop) run in place and make the game's thread
   wait for the loop's pending records; the poses (0x439e00) stay on the game's thread (rac1's hand-ported, SIMD `moby_joints`
   is the exact next step: M30); M29's moby-only shadow run would now skin off the thread too.

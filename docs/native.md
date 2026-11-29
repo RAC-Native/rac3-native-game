@@ -163,9 +163,9 @@ HEAD`, `sha1sum build/rac3-native`, and the date.
 **The masked goldens** (M28d): `scratch/native/golden_packets/`, the 14 gate tours run by main 86a5efc's binary with
 `RAC3_RAMHASH_MASK=packets` (the two frame packet buffers, the packet's write pointer and statistics left out of every frame's
 RAM hash; `run_tours.py --set RAC3_RAMHASH_MASK=packets`, then `--compact`). Their traces and shots are the M26 goldens' (checked
-when captured: 14 of 14). From M28d on the moby skinning's vertex cache, inside those buffers, is not main's (performance.md
-"M28d"), so the gate runs `tools/native/gate.sh --ramhash-mask packets`, which takes these goldens. To capture them again, run the
-tours with the same `--set` and compact them.
+when captured: 14 of 14). `tools/native/gate.sh --ramhash-mask packets` takes them: for a change that leaves only the packet
+buffers' bytes different (M28d's first version did; its final one is exact and the gate runs unmasked). To capture them again,
+run the tours with the same `--set` and compact them.
 
 The screenshots depend on the GPU and its driver (the Radeon 890M, Mesa, OpenGL headless). A driver update changes them without
 any change to the game: after one, check that the traces and RAM hashes still match, then capture the shots again.
@@ -175,7 +175,7 @@ any change to the game: after one, check that the traces and RAM hashes still ma
 This is rac3's equivalent of rac1's `orch/w0/gate_w<n>.sh`. It runs `tools/native/gate.sh [--golden <dir>] [--out <dir>] [--preset
 ...] [--only ...] [--no-build] [--no-oracle] [--no-guard] [--ramhash-mask <spec>]` and prints a PASS / FAIL table. With
 `--ramhash-mask <spec>` (M28d) the tours and the guard's census run with `RAC3_RAMHASH_MASK=<spec>` against
-`scratch/native/golden_<spec>` (unless `--golden` names another): from M28d on, `--ramhash-mask packets`.
+`scratch/native/golden_<spec>` (unless `--golden` names another).
 
 1. **preflight**: at least 16 GB of memory available (it waits up to 30 minutes), 15 GB of disk free, no game running. It also
    counts other projects' compilers.
@@ -278,6 +278,6 @@ All runs were headless on the 890M on 2026-11-27, with the machine shared.
   mapping to the play event that started them.
 - **The guard's sets**: only the trace's own ranges are guarded. M27 (the host-decided world) should add the tie / shrub / tfrag
   instance records and the world passes' outputs as ranges, census them on the tours, then trap on them once the host decides.
-- **RAMHASH masks**: done in M28d. The skinning's records on worker threads leave the vertex cache (inside the packet buffers)
-  as the poses left it, so the gate runs with `--ramhash-mask packets` from M28d on (below, "The gate").
+- **RAMHASH masks**: the option is in the gate since M28d (`--ramhash-mask packets`, goldens `scratch/native/golden_packets`);
+  M28d's skinning on worker threads ended exact, so the gate still runs unmasked.
 - **The oracle**: still 4 batches. Each hand port of M27 and later needs its batch (and `RAC3_PORT_CHECK` in place).
