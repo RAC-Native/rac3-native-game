@@ -1326,7 +1326,11 @@ The tie pass 0x4af6d0 calls its cull 0x4afa28 (1,109 generated lines, 347 VU0 op
 point: installed there as the shrub's and tfrag's, the port would also run 0x4b0990 and the others as the level's generated functions
 (VU0 by `cop2_k`, out of line), where M25's copies run them now (on level 2 0x4b0990 is 2.9 % of the game thread under the copy, the
 cull 5.7 %, the pass 9.7 %); M30b measured the copies barely faster than the generated passes, so that loss would be small, and the
-tfrag pass here lost its lighting's copy and still came out faster. Not ported in this wave (the session's length): the next step.
+tfrag pass here lost its lighting's copy and still came out faster. The pass's own statements also call the
+packet helpers the units name per level (`packet_ad` 0x4c1fe8 before the cull, `vif0_send` twice and `mem_copy128` after it: on
+level N `packet_ad_l<N>` and so on, the level's relinked copies), which a port calls as the level's functions (their dispatcher
+entries, checked by `=2` like the rest), and the cull's own callee 0x4b0964 (the fromSPR channel's wait, through the exchange). Not
+ported in this wave (the session's length): the next step.
 
 ### Left (M29a)
 
