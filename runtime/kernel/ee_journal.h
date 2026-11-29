@@ -26,6 +26,12 @@ size_t ee_journal_commit(std::vector<EeByteRun>& out);
 // vectors' old contents dropped. Memory stays as the journaled code left it; putting `saved` back is ee_journal_restore's work.
 // Not with ee_journal_skip (false: the journal not ended, nothing handed over).
 bool ee_journal_end_pages(std::vector<u32>& pages, std::vector<u8>& saved, std::vector<u8>& spr_saved);
+// (host, M31) The next journal's pages among `pages` (page numbers, as ee_journal_end_pages hands them over) are noted but not saved:
+// the caller has their bytes before it already (the widened view's game run: the widened run's journal saved them from the same
+// memory). They come out of ee_journal_end_pages with bit 30 set and no bytes in `saved` (the others' bytes in order). Only with
+// ee_journal_end_pages: ee_journal_restore and ee_journal_commit stop the program on such a journal. The list is read at the journal's
+// begin and dropped at its end.
+void ee_journal_known(const std::vector<u32>& pages);
 using EeJournalSkipFn = void (*)(u32 page_addr, const u8* before, void* ctx);
 void ee_journal_skip(u32 lo, u32 hi, bool undo, EeJournalSkipFn fn = nullptr, void* ctx = nullptr);
 

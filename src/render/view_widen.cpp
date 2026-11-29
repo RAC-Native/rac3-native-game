@@ -457,8 +457,21 @@ std::unique_ptr<Picture> picture_make(const std::vector<EeByteRun>& wide, const 
 void diff_runs(const uint8_t* a, const uint8_t* b, uint32_t b0, uint32_t b1, std::vector<std::pair<uint16_t, uint16_t>>& out) {
     constexpr uint64_t k7f = 0x7f7f7f7f7f7f7f7full;
     auto eq_mask = [](uint64_t d) { return ~(((d & k7f) + k7f) | d | k7f); };  // (0x80 in each byte where d is 0)
+    // (M31, RAC3_PERF_VIEW_DIFF=0: as before) the range alike found at once by the C library's compare (most pages are), and alike
+    // stretches 32 bytes at a time
+    static const bool quick = std::getenv("RAC3_PERF_VIEW_DIFF") == nullptr || std::atoi(std::getenv("RAC3_PERF_VIEW_DIFF")) != 0;
+    if (quick && b1 > b0 && std::memcmp(a + b0, b + b0, b1 - b0) == 0) return;
     uint32_t o = b0;
     while (o < b1) {
+        if (quick && o + 32 <= b1) {
+            uint64_t x[4], y[4];
+            std::memcpy(x, a + o, 32);
+            std::memcpy(y, b + o, 32);
+            if (((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2]) | (x[3] ^ y[3])) == 0) {
+                o += 32;
+                continue;
+            }
+        }
         if (o + 8 <= b1) {
             uint64_t x, y;
             std::memcpy(&x, a + o, 8);
@@ -503,25 +516,43 @@ void diff_runs(const uint8_t* a, const uint8_t* b, uint32_t b0, uint32_t b1, std
 // the game closes its packet in when either run changed a byte of it (picture_make makes a page for a byte changed only)
 std::unique_ptr<Picture> picture_make_pages(const std::vector<uint32_t>& w_pages, const std::vector<uint8_t>& w_saved, const std::vector<uint8_t>& w_after,
                                             const std::vector<uint8_t>& w_spr, const std::vector<uint32_t>& o_pages, const std::vector<uint8_t>& o_saved,
-                                            uint32_t own_end, uint32_t base, uint32_t wide_end) {
+                                            uint32_t own_end, uint32_t base, uint32_t wide_end, bool check_known) {
     auto pic = std::make_unique<Picture>();
     const uint8_t* ram = ee_get_ram_base();
     const uint8_t* spr = ee_get_scratchpad_base();
     constexpr uint32_t kRamPages = 0x02000000u / kPage;  // (the bytes above 32 MB: not the picture's, as picture_make's)
     const uint32_t end_page = own_end / kPage;
     const uint32_t lo = base & 0x01fffff0u, hi = wide_end & 0x01fffff0u;  // (part_send's packet span)
-    static std::vector<int32_t> w_at, o_at;  // (per page: its index in the widened / the game's journal, -1 none)
+    static std::vector<int32_t> w_at, o_at;  // (per page: its index in the widened / the game's journal's bytes, -1 none)
+    constexpr int32_t kKnown = -2;           // (M31: in the game's journal, its bytes before the widened journal's: ee_journal_known)
     if (w_at.empty()) w_at.assign(kRamPages, -1), o_at.assign(kRamPages, -1);
     for (size_t i = 0; i < w_pages.size(); ++i)
         if (w_pages[i] < kRamPages) w_at[w_pages[i]] = static_cast<int32_t>(i);
-    for (size_t i = 0; i < o_pages.size(); ++i)
-        if (o_pages[i] < kRamPages) o_at[o_pages[i]] = static_cast<int32_t>(i);
+    for (size_t i = 0, d = 0; i < o_pages.size(); ++i) {
+        const bool known = (o_pages[i] & 0xc0000000u) == 0x40000000u;
+        const uint32_t pn = known ? o_pages[i] & 0x3fffffffu : o_pages[i];
+        if (pn < kRamPages) o_at[pn] = known ? kKnown : static_cast<int32_t>(d);
+        if (!known) ++d;
+    }
+    static uint64_t known_checked = 0, known_differ = 0;
     auto one = [&](uint32_t pn) {
         const int32_t wi = w_at[pn], oi = o_at[pn];
-        if (wi < 0 && oi < 0) return;  // (done already)
+        if (wi < 0 && oi == -1) return;  // (done already)
         w_at[pn] = o_at[pn] = -1;
         const uint8_t* own = ram + static_cast<size_t>(pn) * kPage;
-        const uint8_t* wide = wi >= 0 ? w_after.data() + static_cast<size_t>(wi) * kPage : o_saved.data() + static_cast<size_t>(oi) * kPage;
+        // (the page's bytes before the game's run: its journal's, or the widened journal's - the same memory - where it noted it only)
+        const uint8_t* o_before = oi >= 0 ? o_saved.data() + static_cast<size_t>(oi) * kPage
+                                : oi == kKnown && wi >= 0 ? w_saved.data() + static_cast<size_t>(wi) * kPage : nullptr;
+        if (oi == kKnown && wi < 0) std::abort();  // (noted only because the widened journal has it: cannot be)
+        if (check_known && oi >= 0 && wi >= 0) {  // (RAC3_PERF_VIEW_KNOWN=2: those bytes are the same)
+            ++known_checked;
+            if (std::memcmp(o_before, w_saved.data() + static_cast<size_t>(wi) * kPage, kPage) != 0 && known_differ++ < 10)
+                std::fprintf(stderr, "[view] known pages: page %05x's bytes before the game's run differ from the widened run's\n", pn * kPage);
+            if (known_checked % 200000 == 0)
+                std::fprintf(stderr, "[view] known pages: %llu pages checked, %llu differ\n", static_cast<unsigned long long>(known_checked),
+                             static_cast<unsigned long long>(known_differ));
+        }
+        const uint8_t* wide = wi >= 0 ? w_after.data() + static_cast<size_t>(wi) * kPage : o_before;
         // the runs where the bytes differ, but inside the widened packet's span [lo, hi), which part_send copies whole and whose runs
         // it skips: there only whether they differ
         std::vector<std::pair<uint16_t, uint16_t>> diffs;
@@ -536,7 +567,7 @@ std::unique_ptr<Picture> picture_make_pages(const std::vector<uint32_t>& w_pages
         }
         bool keep = !diffs.empty() || inside;
         if (!keep && pn == end_page)  // (a byte of it changed by either run)
-            keep = (oi >= 0 && std::memcmp(own, o_saved.data() + static_cast<size_t>(oi) * kPage, kPage) != 0) ||
+            keep = (o_before != nullptr && std::memcmp(own, o_before, kPage) != 0) ||
                    (wi >= 0 && std::memcmp(w_after.data() + static_cast<size_t>(wi) * kPage, w_saved.data() + static_cast<size_t>(wi) * kPage, kPage) != 0);
         if (!keep) return;
         auto img = std::make_unique<PageImg>();
@@ -547,8 +578,10 @@ std::unique_ptr<Picture> picture_make_pages(const std::vector<uint32_t>& w_pages
     };
     for (const uint32_t pn : w_pages)
         if (pn < kRamPages) one(pn);
-    for (const uint32_t pn : o_pages)
+    for (const uint32_t p : o_pages) {
+        const uint32_t pn = (p & 0xc0000000u) == 0x40000000u ? p & 0x3fffffffu : p;
         if (pn < kRamPages) one(pn);
+    }
     if (std::memcmp(w_spr.data(), spr, kSpr) != 0) {
         pic->spr_own.assign(spr, spr + kSpr);
         pic->spr_wide.assign(w_spr.begin(), w_spr.begin() + kSpr);
@@ -608,6 +641,24 @@ void merge_where_own(uint8_t* m, const uint8_t* own, const uint8_t* wide, size_t
         if (m[i] == own[i]) m[i] = wide[i];
 }
 
+// (testing, RAC3_PERF_VIEW_OVERLAY=2) a quick hash of EE memory and the scratchpad (eight bytes at a time)
+uint64_t ram_hash_quick() {
+    uint64_t h = 0x9e3779b97f4a7c15ull;
+    auto mix = [&h](const uint8_t* p, size_t n) {
+        for (size_t i = 0; i + 8 <= n; i += 8) {
+            uint64_t w;
+            std::memcpy(&w, p + i, 8);
+            h = (h ^ w) * 0x100000001b3ull + (h >> 29);
+        }
+    };
+    mix(ee_get_ram_base(), 0x02000000u);
+    mix(ee_get_scratchpad_base(), kSpr);
+    return h;
+}
+
+void part_walk_ram(Picture& pic, size_t k, uint32_t chcr, const std::vector<uint8_t>& tail, int lazy);
+void part_walk_overlay(Picture& pic, size_t k, uint32_t chcr, const std::vector<uint8_t>& tail);
+
 // orig: (none) part `k` of the picture's packet sent (its copy, to the sink and the observers) as the widened run left memory: the
 // packet's bytes the widened run's (its closing tag after its own end), elsewhere the widened run's bytes where memory still holds
 // what the game's run left there (what was written since stays); then memory as it was. (M9) The last part: what the game appended
@@ -619,9 +670,6 @@ void part_send(Picture& pic, size_t k, uint32_t chcr) {
         ++g_segs_missing;
         return;
     }
-    uint8_t* ram = ee_get_ram_base();
-    uint8_t* spr = ee_get_scratchpad_base();
-    const uint32_t lo = pic.base & 0x01fffff0u, hi = pic.wide_end & 0x01fffff0u;
     // (the last part: the game's packet tail, read before the widened bytes go over it)
     std::vector<uint8_t> tail;
     if (k + 1 == pic.own_parts.size()) {
@@ -632,6 +680,55 @@ void part_send(Picture& pic, size_t k, uint32_t chcr) {
     // (M24) the picture's pages put in memory as the part's walk reads them (g_dma_read_hook), not all of them for every part:
     // RAC3_PERF_VIEW_LAZY=0 all first, as before; =2 both ways, the streams handed on compared
     static const int lazy = std::getenv("RAC3_PERF_VIEW_LAZY") == nullptr ? 1 : std::atoi(std::getenv("RAC3_PERF_VIEW_LAZY"));
+    // (M31) RAC3_PERF_VIEW_OVERLAY: 1 (with the lazy pages) the picture's pages read by the walk from images merged beside memory, which
+    // stays as it is (no page saved, put in and put back); 0 put in memory and back, as before; 2 both, the streams handed on compared
+    static const int overlay = lazy != 1 ? 0 : std::getenv("RAC3_PERF_VIEW_OVERLAY") == nullptr ? 1 : std::atoi(std::getenv("RAC3_PERF_VIEW_OVERLAY"));
+    if (overlay == 0 || ee_read_watch_any()) {
+        part_walk_ram(pic, k, chcr, tail, lazy);
+    } else if (overlay == 1) {
+        part_walk_overlay(pic, k, chcr, tail);
+    } else {  // (=2: memory's way first into a stream of its own, nothing shown; then the overlay's, handed on and compared)
+        static std::vector<uint8_t>* s_into = nullptr;
+        std::vector<uint8_t> ram_stream, got;
+        s_into = &ram_stream;
+        const DmaSink real = hw_dma_sink();
+        const auto obs = g_vif1_stream_observer;
+        g_vif1_stream_observer = nullptr;
+        hw_set_dma_sink([](int ch, const uint8_t* b, size_t n) {
+            s_into->push_back(static_cast<uint8_t>(ch));
+            s_into->insert(s_into->end(), b, b + n);
+        });
+        const uint64_t before = ram_hash_quick();
+        part_walk_ram(pic, k, chcr, tail, 1);
+        g_vif1_stream_observer = obs;
+        static std::vector<uint8_t>* s_got = nullptr;
+        static DmaSink s_real = nullptr;
+        s_got = &got;
+        s_real = real;
+        hw_set_dma_sink([](int ch, const uint8_t* b, size_t n) {
+            s_got->push_back(static_cast<uint8_t>(ch));
+            s_got->insert(s_got->end(), b, b + n);
+            s_real(ch, b, n);
+        });
+        part_walk_overlay(pic, k, chcr, tail);
+        hw_set_dma_sink(real);
+        const uint64_t after = ram_hash_quick();
+        static uint64_t parts = 0, differ = 0;
+        ++parts;
+        if ((got != ram_stream || before != after) && differ++ < 10)
+            std::fprintf(stderr, "[view] overlay pages: part %zu of frame %llu: the stream differs (%zu / %zu bytes), memory %s\n", k,
+                         static_cast<unsigned long long>(g_host_frame), got.size(), ram_stream.size(), before == after ? "the same" : "changed");
+        if (parts % 2000 == 0)
+            std::fprintf(stderr, "[view] overlay pages: %llu parts checked, %llu differ\n", static_cast<unsigned long long>(parts), static_cast<unsigned long long>(differ));
+    }
+    ++g_segs;
+}
+
+// orig: (none) part_send's walk with the picture's pages put in memory and back (as before M31; RAC3_PERF_VIEW_OVERLAY=0)
+void part_walk_ram(Picture& pic, size_t k, uint32_t chcr, const std::vector<uint8_t>& tail, int lazy) {
+    uint8_t* ram = ee_get_ram_base();
+    uint8_t* spr = ee_get_scratchpad_base();
+    const uint32_t lo = pic.base & 0x01fffff0u, hi = pic.wide_end & 0x01fffff0u;
     static std::vector<uint8_t> saved;  // the pages changed, as they were
     static std::vector<uint32_t> saved_pn;
     saved.clear();
@@ -780,7 +877,121 @@ void part_send(Picture& pic, size_t k, uint32_t chcr) {
     touched.clear();
     if (!spr_saved.empty()) std::memcpy(spr, spr_saved.data(), kSpr);
     for (size_t i = saved_pn.size(); i-- > 0;) std::memcpy(ram + saved_pn[i] * kPage, saved.data() + i * kPage, kPage);
-    ++g_segs;
+}
+
+// orig: (none) (M31) part_send's walk with the picture's pages read beside memory: each page the walk reads (g_dma_read_hook, at its
+// first read) gets the bytes the RAM way would have put in memory - the packet's span the widened run's, elsewhere the widened run's
+// bytes where memory still holds the game's run's (merge_where_own) - in an image of its own (a packet page whose span covers it all is
+// the picture's widened image itself), or memory's page; the pages the closing tag or the game's tail is written into likewise, with
+// those bytes; the scratchpad merged in an image; the walk reads those (g_dma_page_table, g_dma_spr_view). Memory is not written.
+void part_walk_overlay(Picture& pic, size_t k, uint32_t chcr, const std::vector<uint8_t>& tail) {
+    const uint8_t* ram = ee_get_ram_base();
+    const uint32_t lo = pic.base & 0x01fffff0u, hi = pic.wide_end & 0x01fffff0u;
+    constexpr uint32_t kRamPages = 0x02000000u / kPage;
+    static std::vector<const uint8_t*> view;  // (per page: the bytes the walk reads, nullptr not looked at yet)
+    static std::vector<uint32_t> touched;
+    static std::vector<std::unique_ptr<uint8_t[]>> scratch;  // (the merged images, kPage each, kept from part to part)
+    static size_t used = 0;
+    static std::unique_ptr<uint8_t[]> spr_img;
+    static Picture* s_pic = nullptr;
+    static uint32_t s_lo = 0, s_hi = 0;
+    if (view.empty()) view.assign(kRamPages, nullptr);
+    used = 0;
+    s_pic = &pic;
+    s_lo = lo;
+    s_hi = hi;
+    auto img = []() -> uint8_t* {
+        if (used == scratch.size()) scratch.emplace_back(new uint8_t[kPage]);
+        return scratch[used++].get();
+    };
+    // the page's bytes as part_walk_ram's apply leaves memory (`own_copy`: in an image of its own even where the widened image would do)
+    static auto merged = [](uint32_t pn, const PageImg* p, bool own_copy, uint8_t* (*get)()) -> const uint8_t* {
+        const uint8_t* m0 = ee_get_ram_base() + static_cast<size_t>(pn) * kPage;
+        if (p == nullptr) {
+            if (!own_copy) return m0;
+            uint8_t* m = get();
+            std::memcpy(m, m0, kPage);
+            return m;
+        }
+        const uint32_t a0 = pn * kPage, f0 = std::max(a0, s_lo), f1 = std::min(a0 + kPage, s_hi);
+        g_bytes += p->diffs.size();
+        if (f0 == a0 && f1 == a0 + kPage && !own_copy) {  // (the span the whole page: no byte of memory's left)
+            for (uint32_t o = 0; o < kPage; o += 64) __builtin_prefetch(p->wide + o);  // (read soon, a piece at a time)
+            return p->wide;
+        }
+        uint8_t* m = get();
+        std::memcpy(m, m0, kPage);
+        if (f0 < f1) std::memcpy(m + (f0 - a0), p->wide + (f0 - a0), f1 - f0);
+        static const bool fast = std::getenv("RAC3_PERF_VIEW_MERGE") == nullptr || std::atoi(std::getenv("RAC3_PERF_VIEW_MERGE")) != 0;
+        for (const auto& [o, n] : p->diffs) {
+            if (!fast) {
+                for (uint32_t b = o; b < static_cast<uint32_t>(o) + n; ++b) {
+                    const uint32_t a = a0 + b;
+                    if ((a < f0 || a >= f1) && m[b] == p->own[b]) m[b] = p->wide[b];
+                }
+                continue;
+            }
+            const uint32_t b0 = o, b1 = static_cast<uint32_t>(o) + n;
+            const uint32_t p0 = f0 < f1 ? f0 - a0 : kPage, p1 = f0 < f1 ? f1 - a0 : kPage;
+            if (b0 < std::min(b1, p0)) merge_where_own(m + b0, p->own + b0, p->wide + b0, std::min(b1, p0) - b0);
+            if (std::max(b0, p1) < b1) merge_where_own(m + std::max(b0, p1), p->own + std::max(b0, p1), p->wide + std::max(b0, p1), b1 - std::max(b0, p1));
+        }
+        return m;
+    };
+    static uint8_t* (*s_img)() = nullptr;
+    s_img = +img;
+    auto page_of = [](uint32_t pn) -> const PageImg* {
+        const auto it = s_pic->pages.find(pn);
+        return it == s_pic->pages.end() ? nullptr : it->second.get();
+    };
+    // (the pages the closing tag or the tail is written into: their images first, those bytes written over them, as part_walk_ram)
+    auto write_at = [&](uint32_t a, const uint8_t* b, size_t n) {
+        for (size_t o = 0; o < n;) {
+            const uint32_t pn = (a + static_cast<uint32_t>(o)) / kPage, in = (a + static_cast<uint32_t>(o)) % kPage;
+            const size_t len = std::min<size_t>(kPage - in, n - o);
+            if (view[pn] == nullptr) {
+                view[pn] = merged(pn, page_of(pn), true, s_img);
+                touched.push_back(pn);
+            }
+            std::memcpy(const_cast<uint8_t*>(view[pn]) + in, b + o, len);
+            o += len;
+        }
+    };
+    if (!tail.empty() && hi + tail.size() <= 0x02000000u) {
+        write_at(hi, tail.data(), tail.size());
+    } else if (hi + 16 <= 0x02000000u) {
+        const uint32_t tag[4] = {0x70000000u, 0, 0, 0};
+        write_at(hi, reinterpret_cast<const uint8_t*>(tag), 16);
+    }
+    // (part_walk_ram's eager pages: the picture's in [t0, t1] - those not written above take their merged bytes now, as there)
+    const uint32_t t0 = hi / kPage, t1 = (hi + static_cast<uint32_t>(std::max<size_t>(tail.size(), 16)) - 1) / kPage;
+    for (uint32_t pn = t0; pn <= t1 && pn < kRamPages; ++pn)
+        if (view[pn] == nullptr)
+            if (const PageImg* p = page_of(pn)) {
+                view[pn] = merged(pn, p, false, s_img);
+                touched.push_back(pn);
+            }
+    if (!pic.spr_wide.empty()) {
+        if (!spr_img) spr_img.reset(new uint8_t[kSpr]);
+        std::memcpy(spr_img.get(), ee_get_scratchpad_base(), kSpr);
+        merge_where_own(spr_img.get(), pic.spr_own.data(), pic.spr_wide.data(), kSpr);
+        g_dma_spr_view = spr_img.get();
+    }
+    g_dma_page_fill = [](uint32_t pn) -> const uint8_t* {  // (a page the walk reads first: its bytes decided)
+        const auto it = s_pic->pages.find(pn);
+        const uint8_t* m = merged(pn, it == s_pic->pages.end() ? nullptr : it->second.get(), false, s_img);
+        view[pn] = m;
+        touched.push_back(pn);
+        return m;
+    };
+    g_dma_page_table = view.data();
+    hw_dma_walk_copy(1, pic.wide_parts[k], chcr & ~0x30u);
+    g_dma_page_table = nullptr;
+    g_dma_page_fill = nullptr;
+    g_dma_spr_view = nullptr;
+    for (const uint32_t pn : touched) view[pn] = nullptr;
+    touched.clear();
+    (void)ram;
 }
 
 // orig: (none) the game starts a transfer (ee_hw_observe.h g_dma_kick_observer). A part of a widened frame's packet (0x4c1d30 at the
@@ -1769,6 +1980,10 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     mrp::frame_hooks_quiet(true);
     hw_dma_quiet(true);
     g_run = 2;
+    // (M31) RAC3_PERF_VIEW_KNOWN: 1 the game's run's journal notes the pages the widened run's journal saved without saving them again
+    // (their bytes before it are the same memory's: w_saved); 0 saved again, as before; 2 saved, and compared with the widened journal's
+    static const int known = std::getenv("RAC3_PERF_VIEW_KNOWN") == nullptr ? 1 : std::atoi(std::getenv("RAC3_PERF_VIEW_KNOWN"));
+    if (pages_ok && known == 1) ee_journal_known(w_pages);
     ee_journal_begin();
     const eer::TrRet ret = run();
     const uint32_t own_end = lw(kCursor());
@@ -1780,7 +1995,7 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     g_spr_dma_observer = spr_obs;
     g_moby_draw_observer = moby_obs;
     // the picture the packet is sent as (on_kick)
-    std::unique_ptr<Picture> pic = pages_ok ? picture_make_pages(w_pages, w_saved, w_after, w_spr, o_pages, o_saved, own_end, base, wide_end)
+    std::unique_ptr<Picture> pic = pages_ok ? picture_make_pages(w_pages, w_saved, w_after, w_spr, o_pages, o_saved, own_end, base, wide_end, known == 2)
                                                                  : picture_make(wide, own, own_end);
     pic->base = base;
     pic->own_end = own_end;
@@ -1789,6 +2004,8 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     for (uint32_t& a : pic->own_parts) a &= 0x01fffff0u;
     pic->wide_parts = std::move(wide_parts);
     if (g_oracle) oracle_note(*pic, g_host_frame, vu_wide, vu0::global());
+    if (g_debug && g_frames % 60 == 0)
+        std::fprintf(stderr, "[view] journals: %zu / %zu pages (widened / the game's)\n", w_pages.size(), o_pages.size());
     if (g_debug && g_frames % 60 == 0)
         std::fprintf(stderr, "[view] frame %llu: %zu / %zu runs, %zu pages differ, packet %06x..%06x own (%zu parts) / %06x widened (%zu parts); parts sent %llu, missing %llu, runs swapped %llu; tails after the frame %llu (%llu bytes), not relocatable %llu\n",
                      static_cast<unsigned long long>(g_frames), wide.size(), own.size(), pic->pages.size(), base, own_end, pic->own_parts.size(), wide_end,

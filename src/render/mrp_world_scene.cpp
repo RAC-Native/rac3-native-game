@@ -243,6 +243,61 @@ bool decide_mobys(int level) {
     v.resize(at + n);
     if (n != 0) std::memcpy(v.data() + at, b, n);
 }
+// (M31) RAC3_PERF_CAPTURE_SLICES: 1 (the default) the ranges' pieces kept as slices of the transfers' streams (their buffers held:
+// ee_hw_observe.h's DmaStream) and copied out by the scene's workers before their walks, not on the game's thread at the kick; 0 copied
+// at the kick, as before; 2 both, the workers' copy compared with the kick's. The scene check and the fallback check copy at the kick.
+int slices_mode() {
+    static const int m = std::getenv("RAC3_PERF_CAPTURE_SLICES") == nullptr ? 1 : std::atoi(std::getenv("RAC3_PERF_CAPTURE_SLICES"));
+    return g_check_mode || g_fb_check ? 0 : m;
+}
+inline void append_cap(CaptureBytes& v, const uint8_t* b, const uint8_t* e) {
+    const size_t at = v.size(), n = static_cast<size_t>(e - b);
+    v.resize(at + n);
+    if (n != 0) std::memcpy(v.data() + at, b, n);
+}
+std::atomic<uint64_t> g_late_bytes{0}, g_late_ranges{0}, g_late_checked{0}, g_late_differ{0};
+// orig: (none) (M31) a range's slices copied into its bytes, in order, the streams' buffers let go (`final`: the range complete, at
+// its walk; =2 compared with the bytes copied at the kick)
+void capture_bytes(CaptureRange& cr, bool final) {
+    if (!cr.slices.empty()) {
+        size_t total = cr.bytes.size();
+        for (const CaptureRange::Slice& sl : cr.slices) total += sl.o1 - sl.o0;
+        size_t at = cr.bytes.size();
+        g_late_bytes.fetch_add(total - at, std::memory_order_relaxed);
+        g_late_ranges.fetch_add(1, std::memory_order_relaxed);
+        cr.bytes.resize(total);
+        for (const CaptureRange::Slice& sl : cr.slices) {
+            std::memcpy(cr.bytes.data() + at, sl.s->data() + sl.o0, sl.o1 - sl.o0);
+            at += sl.o1 - sl.o0;
+        }
+        cr.slices.clear();
+    }
+    if (final && slices_mode() == 2) {
+        g_late_checked.fetch_add(1, std::memory_order_relaxed);
+        const bool same = cr.check.size() == cr.bytes.size() && cr.bytes.size() == cr.size &&
+                          (cr.bytes.empty() || std::memcmp(cr.check.data(), cr.bytes.data(), cr.bytes.size()) == 0);
+        if (!same && g_late_differ.fetch_add(1, std::memory_order_relaxed) < 10)
+            std::fprintf(stderr, "[mrpw] capture slices: a range of pass %d differs (%zu bytes copied at the kick, %zu by the slices, %u counted)\n", cr.pass,
+                         cr.check.size(), cr.bytes.size(), cr.size);
+        cr.check.clear();
+        cr.check.shrink_to_fit();
+    }
+}
+// orig: (none) (M31) the stream's bytes [o0, o1) taken into a range: a slice of the stream's buffer (slices_mode), else copied
+void cap_take(CaptureRange& cr, const uint8_t* bytes, uint32_t o0, uint32_t o1) {
+    const int mode = slices_mode();
+    const DmaStreamRef* now = mode != 0 ? hw_dma_stream_now() : nullptr;
+    if (now == nullptr || !*now || (*now)->data() != bytes || (*now)->n < o1) {
+        capture_bytes(cr, false);  // (the slices before it first: the bytes in order)
+        append_cap(cr.bytes, bytes + o0, bytes + o1);
+    } else if (!cr.slices.empty() && cr.slices.back().s == *now && cr.slices.back().o1 == o0) {
+        cr.slices.back().o1 = o1;
+    } else {
+        cr.slices.push_back(CaptureRange::Slice{*now, o0, o1});
+    }
+    if (mode == 2) append_cap(cr.check, bytes + o0, bytes + o1);
+    cr.size += o1 - o0;
+}
 uint64_t g_stream_serial = 0;  // (the check: the streams seen, for the report)
 uint64_t g_level_change_skips = 0;  // (the level-change frames left to the replica)
 // (testing, RAC3_MRPW_TFBDBG=<serial>) the captures whose tfrag B starts' VU1 states are kept and compared (15 from that serial)
@@ -277,9 +332,9 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
         }
         CaptureRange& cr = c.fx[static_cast<size_t>(r.range)];
         ++g_fx_pieces[cr.pass - kPassSkyRange];
-        cr.src.emplace_back(static_cast<uint32_t>(cr.bytes.size()), 0u);
+        cr.src.emplace_back(cr.size, 0u);
         (void)tag;
-        append_bytes(cr.bytes, bytes + o0, bytes + o1);
+        cap_take(cr, bytes, o0, o1);
         if (!first && !spans.empty() && spans.back().end == o0 && spans.back().gif && span_cap.back() == &c) spans.back().end = o1;
         else {
             spans.push_back(gs::Gs::DrySpan{o0, o1, first ? cr.mark : 0u, false, true});
@@ -322,7 +377,7 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
         if (hit == nullptr || o1 <= o0) continue;
         // (the level-change frame: the packet kicked after the next level is in memory - its notes of the level before no longer
         // the chain's layout; the frame left whole to the replica, as the faithful path draws it)
-        if (!g_cap && hit != fx_hit && static_cast<int>(ee_read<uint32_t>(kLevelId)) != g_pending_level.level) {
+        if (!g_cap && hit != fx_hit && static_cast<int>(hw_dma_view_read32(kLevelId)) != g_pending_level.level) {
             if (!level_skip) ++g_level_change_skips;
             level_skip = true;
         }
@@ -354,12 +409,13 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
         }
         CaptureRange& cr = g_cap->ranges[static_cast<size_t>(hit->range)];
         {  // (a REF at the chain's own level: its data's EE address)
-            const uint64_t t = static_cast<uint64_t>(ee_read<uint32_t>(tag)) | static_cast<uint64_t>(ee_read<uint32_t>(tag + 4)) << 32;
+            // (M31: the tag as the walk read it - the widened picture's page where the part's walk reads one beside memory)
+            const uint64_t t = static_cast<uint64_t>(hw_dma_view_read32(tag)) | static_cast<uint64_t>(hw_dma_view_read32(tag + 4)) << 32;
             const uint32_t id = static_cast<uint32_t>(t >> 28) & 7, qwc = static_cast<uint32_t>(t & 0xffff);
             const bool ref = (id == 3 || id == 4) && 16u + 16u * qwc == o1 - o0;
-            cr.src.emplace_back(static_cast<uint32_t>(cr.bytes.size()), ref ? static_cast<uint32_t>(t >> 32) & 0x01fffff0u : 0u);
+            cr.src.emplace_back(cr.size, ref ? static_cast<uint32_t>(t >> 32) & 0x01fffff0u : 0u);
         }
-        append_bytes(cr.bytes, bytes + o0, bytes + o1);
+        cap_take(cr, bytes, o0, o1);
         if (cr.pass != kPassMobyRange) {
             if (!first && !spans.empty() && spans.back().end == o0 && !spans.back().gif && span_cap.back() == g_cap.get()) spans.back().end = o1;
             else {
@@ -2407,8 +2463,9 @@ void build(WorldFrame& wf) {
         mb.A = A;
         mb.cap = wf.cap.get();
         mb.MA = MA;
-        for (const CaptureRange& cr : wf.cap->ranges) {
+        for (CaptureRange& cr : wf.cap->ranges) {
             if (cr.pass != kPassMobyRange) continue;
+            capture_bytes(cr, true);  // (M31: the slices copied out, here)
             mb.pass = cr.pass;  // (its scene passes the walk's: one per dry stretch)
             mb.gs.open = false;
             mb.walk(cr);
@@ -2432,8 +2489,9 @@ void build(WorldFrame& wf) {
     b.A = A;
     b.cap = wf.cap.get();
     b.MA = MA;
-    for (const CaptureRange& cr : wf.cap->ranges) {
+    for (CaptureRange& cr : wf.cap->ranges) {
         if (cr.pass == kPassMobyRange) continue;
+        capture_bytes(cr, true);  // (M31: the slices copied out, here)
         ScenePass sp;
         sp.pass = cr.pass;
         sp.mark = cr.mark;
@@ -2558,7 +2616,8 @@ void fx_build(WorldFrame& wf) {
     Build b(f, *g_fx_walker);
     b.A = world_assets_for(wf.cap->level);
     b.cap = wf.cap.get();
-    for (const CaptureRange& cr : wf.cap->fx) {
+    for (CaptureRange& cr : wf.cap->fx) {
+        capture_bytes(cr, true);  // (M31: the slices copied out, here)
         ScenePass sp;
         sp.pass = cr.pass;
         sp.mark = cr.mark;
@@ -2663,7 +2722,7 @@ int g_pre_level = -1;
 
 void scene_preload_level() {
     if (g_world_renderer.load(std::memory_order_relaxed) == 0) return;
-    const uint32_t level = ee_read<uint32_t>(kLevelId);
+    const uint32_t level = hw_dma_view_read32(kLevelId);  // (M31: as the walk going on reads memory, outside one memory's)
     if (static_cast<int>(level) == g_pre_level || level > 63) return;
     g_pre_level = static_cast<int>(level);
     {  // (a level the setup exported: its world asset's directory)
@@ -3001,6 +3060,10 @@ void scene_report() {
             if (shown++ < 16) std::fprintf(stderr, " %d x%llu", id, static_cast<unsigned long long>(nn));
         std::fprintf(stderr, "); draw loop pieces of no moby the scene has: %llu\n", static_cast<unsigned long long>(g_mcs.pieces_no_moby));
     }
+    if (g_late_ranges.load() != 0 || g_late_checked.load() != 0)
+        std::fprintf(stderr, "[mrpw] capture slices (M31, mode %d): %llu ranges' bytes copied by the scene's workers (%.1f MB); checked %llu, %llu differ\n", slices_mode(),
+                     static_cast<unsigned long long>(g_late_ranges.load()), static_cast<double>(g_late_bytes.load()) / 1048576.0,
+                     static_cast<unsigned long long>(g_late_checked.load()), static_cast<unsigned long long>(g_late_differ.load()));
     std::lock_guard<std::mutex> lk(g_tot_m);
     const Totals& t = g_tot;
     if (t.frames == 0) return;

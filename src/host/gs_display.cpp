@@ -365,6 +365,7 @@ AsyncSink* g_async = nullptr;
 constexpr uint64_t kTakeMark = ~0ull;  // (a header's channel: a frame taken, its DisplayFrame's address in the other word)
 constexpr uint64_t kDryMark = ~1ull;   // (a header's channel: the next VIF1 stream's dry spans follow, the other word their count)
 constexpr uint64_t kHudMark = ~2ull;   // (a header's channel: the next VIF1 stream's HUD spans follow, the other word their count)
+constexpr uint64_t kStreamMark = ~3ull;  // (M31: a stream handed over by its buffer, the other word a new'd DmaStreamRef's address)
 std::mutex g_take_m;                    // (DisplayFrame::ready)
 std::condition_variable g_take_cv;
 void take_rest(DisplayFrame& f);
@@ -375,6 +376,7 @@ void sink_loop() {
     ps2fpu::enter_ee_rounding();  // (the VU1's ports round as the game's thread)
     AsyncSink& a = *g_async;
     SinkBytes work;
+    std::vector<DmaStreamRef> held;  // (M31: the batch's streams handed over, dropped with the batch as its bytes are)
     for (;;) {
         {
             std::unique_lock<std::mutex> lk(a.m);
@@ -390,6 +392,14 @@ void sink_loop() {
             for (size_t at = 0; at < work.size();) {
                 uint64_t head[2];
                 std::memcpy(head, work.data() + at, 16);
+                if (head[0] == kStreamMark) {  // (M31: a stream by its buffer: sink_stream)
+                    DmaStreamRef* r = reinterpret_cast<DmaStreamRef*>(head[1]);
+                    held.push_back(std::move(*r));
+                    delete r;
+                    sink_run(held.back()->ch, held.back()->data(), held.back()->n);
+                    at += 16;
+                    continue;
+                }
                 if (head[0] == kTakeMark) {  // (a frame's end: gs_display_take)
                     take_rest(*reinterpret_cast<DisplayFrame*>(head[1]));
                     at += 16;
@@ -417,6 +427,7 @@ void sink_loop() {
             a.error = std::current_exception();
         }
         work.clear();
+        held.clear();
     }
 }
 
@@ -435,6 +446,27 @@ void sink(int channel, const uint8_t* bytes, size_t n) {
         const uint64_t head[2] = {static_cast<uint64_t>(channel), static_cast<uint64_t>(n)};
         std::memcpy(a.fill.data() + at, head, 16);
         std::memcpy(a.fill.data() + at + 16, bytes, n);
+    }
+    if (wake) a.cv.notify_all();
+}
+
+// orig: (none) (M31, RAC3_PERF_SINK_HANDOFF) a stream handed over by its buffer (ee_hw_observe.h): queued by reference, in the order
+// of the streams copied (sink), run from that buffer on the sink's thread
+void sink_stream(DmaStreamRef st) {
+    if (g_async == nullptr) {
+        sink_run(st->ch, st->data(), st->n);
+        return;
+    }
+    AsyncSink& a = *g_async;
+    auto* r = new DmaStreamRef(std::move(st));
+    bool wake = false;
+    {
+        const std::lock_guard<std::mutex> lk(a.m);
+        const size_t at = a.fill.size();
+        wake = at == 0;
+        a.fill.resize(at + 16);
+        const uint64_t head[2] = {kStreamMark, reinterpret_cast<uint64_t>(r)};
+        std::memcpy(a.fill.data() + at, head, 16);
     }
     if (wake) a.cv.notify_all();
 }
@@ -607,6 +639,7 @@ double gs_display_drain_ms(int* waits) {
 void gs_display_init(bool async_sink) {
     gs::draw_init();
     hw_set_dma_sink(sink);
+    hw_set_dma_stream_sink(sink, sink_stream);  // (M31: the walk's streams by their buffers)
     if (async_sink) {  // (the sink's own thread, AsyncSink)
         g_async = new AsyncSink;
         g_async->th = std::thread(sink_loop);

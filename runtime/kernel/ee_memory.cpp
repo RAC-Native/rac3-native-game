@@ -215,12 +215,28 @@ u32 g_skip_lo = 0, g_skip_hi = 0;  // (ee_journal_skip: pages [lo, hi) of the ne
 bool g_skip_undo = false;
 EeJournalSkipFn g_skip_fn = nullptr;
 void* g_skip_ctx = nullptr;
+// (M31, ee_journal_known) per page: noted, not saved (the caller has its bytes before); the pages so marked
+std::vector<u8> g_known;
+std::vector<u32> g_known_pages;
+bool g_known_pending = false, g_known_on = false;  // (set for the next journal; the journal going on uses them)
+size_t g_known_noted = 0;                           // (the journal going on: its pages noted without bytes)
+void known_clear() {
+    for (const u32 p : g_known_pages) g_known[p] = 0;
+    g_known_pages.clear();
+    g_known_pending = g_known_on = false;
+    g_known_noted = 0;
+}
 // (`size` != 0: the pages of [phys, phys + size) only; 0: the page and the next one)
 void journal_touch(u32 phys, u32 size) {
     const u32 last = size != 0 ? (phys + size - 1) / JPAGE : phys / JPAGE + 1;
     for (u32 p = phys / JPAGE, e = std::min<u32>(last + 1, RAM_SIZE / JPAGE); p < e; ++p) {
         if (g_journal_seen[p] != 0) continue;
         g_journal_seen[p] = 1;
+        if (g_known_on && g_known[p] != 0) {  // (M31: noted, not saved)
+            g_journal_pages.push_back(p | 0x40000000u);
+            ++g_known_noted;
+            continue;
+        }
         if (p >= g_skip_lo && p < g_skip_hi && !g_skip_undo && g_skip_fn == nullptr) {  // (not saved: ee_journal_skip; seen, cleared at the end)
             g_journal_pages.push_back(p | 0x80000000u);
             continue;
@@ -241,6 +257,18 @@ void journal_touch(u32 phys, u32 size) {
 }
 }  // namespace
 
+void ee_journal_known(const std::vector<u32>& pages) {
+    if (g_journal_on) return;  // (for the next journal only)
+    if (g_known.empty()) g_known.assign(RAM_SIZE / JPAGE, 0);
+    known_clear();
+    for (const u32 p : pages)
+        if (p < RAM_SIZE / JPAGE && g_known[p] == 0) {
+            g_known[p] = 1;
+            g_known_pages.push_back(p);
+        }
+    g_known_pending = !g_known_pages.empty();
+}
+
 void ee_journal_skip(u32 lo, u32 hi, bool undo, EeJournalSkipFn fn, void* ctx) {
     g_skip_lo = (lo + JPAGE - 1) / JPAGE;
     g_skip_hi = hi / JPAGE;
@@ -258,6 +286,9 @@ void ee_journal_begin() {
     g_journal_pages.clear();
     g_journal_data.clear();
     g_journal_spr = g_scratchpad_buffer;
+    g_known_on = g_known_pending;  // (M31: ee_journal_known's pages, for this journal)
+    g_known_pending = false;
+    g_known_noted = 0;
     g_journal_on = true;
     fast_path_update(true);
     ee_detail::g_jseen = g_journal_seen.data();
@@ -265,6 +296,11 @@ void ee_journal_begin() {
 
 size_t ee_journal_restore() {
     if (!g_journal_on) return 0;
+    if (g_known_noted != 0) {  // (ee_journal_known: pages not saved, nothing to put back from)
+        std::fprintf(stderr, "[ee_journal] restore of a journal with pages not saved (ee_journal_known)\n");
+        std::abort();
+    }
+    known_clear();
     g_journal_on = false;
     ee_detail::g_jseen = nullptr;
     fast_path_update(false);
@@ -309,6 +345,11 @@ void byte_runs(const u8* a, const u8* b, size_t n, u32 base, std::vector<EeByteR
 
 size_t ee_journal_commit(std::vector<EeByteRun>& out) {
     if (!g_journal_on) return 0;
+    if (g_known_noted != 0) {  // (ee_journal_known: pages not saved, no runs to make)
+        std::fprintf(stderr, "[ee_journal] commit of a journal with pages not saved (ee_journal_known)\n");
+        std::abort();
+    }
+    known_clear();
     g_journal_on = false;
     ee_detail::g_jseen = nullptr;
     fast_path_update(false);
@@ -341,7 +382,8 @@ bool ee_journal_end_pages(std::vector<u32>& pages, std::vector<u8>& saved, std::
     g_journal_on = false;
     ee_detail::g_jseen = nullptr;
     fast_path_update(false);
-    for (const u32 p : g_journal_pages) g_journal_seen[p & 0x7fffffffu] = 0;
+    for (const u32 p : g_journal_pages) g_journal_seen[p & 0x3fffffffu] = 0;
+    known_clear();
     pages.swap(g_journal_pages);
     saved.swap(g_journal_data);
     spr_saved.swap(g_journal_spr);

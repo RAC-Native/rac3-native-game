@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include <cstdio>
@@ -23,6 +24,23 @@ DmaKickObserver g_dma_kick_observer = nullptr;
 void (*g_gs_priv_sync)() = nullptr;
 Vif1StreamObserver g_vif1_stream_observer = nullptr;
 DmaReadHook g_dma_read_hook = nullptr;
+const uint8_t* const* g_dma_page_table = nullptr;
+DmaPageFill g_dma_page_fill = nullptr;
+const uint8_t* g_dma_spr_view = nullptr;
+uint32_t hw_dma_view_read32(uint32_t addr) {
+    const uint32_t a = addr & 0x01fffffcu;
+    if (g_dma_page_table != nullptr)
+        if (const uint8_t* p = g_dma_page_table[a / 4096u]) {
+            uint32_t w;
+            std::memcpy(&w, p + (a & 4095u), 4);
+            return w;
+        }
+    return ee_read<uint32_t>(a);
+}
+namespace {
+// (M31) a copy whose size the compiler cannot bound (the C library's memcpy, not an inline rep movs: the walk's pieces are small)
+[[gnu::noinline]] void copy_out(uint8_t* to, const uint8_t* from, size_t n) { std::memcpy(to, from, n); }
+}  // namespace
 uint64_t g_dma_sink_transfers = 0;
 uint64_t g_dma_sink_hash = 0xcbf29ce484222325ull;
 bool g_dma_sink_hash_on = false;
@@ -60,27 +78,65 @@ std::vector<DmaSource> g_sources;
 
 // (M24) a transfer's stream: bytes appended without zero-filling them first, the storage kept from one transfer to the next
 // (std::vector's resize zero-fills before the copy over it: two passes over every byte a frame's chains carry)
-struct StreamBuf {
-    std::unique_ptr<uint8_t[]> p;
-    size_t n = 0, cap = 0;
-    uint8_t* data() { return p.get(); }
-    size_t size() const { return n; }
-    bool empty() const { return n == 0; }
-    void clear() { n = 0; }
-    uint8_t* grow(size_t k) {  // (k bytes appended, not initialised: the caller writes them)
-        if (n + k > cap) {
-            const size_t c = std::max(n + k, cap * 2 + 4096);
-            std::unique_ptr<uint8_t[]> q(new uint8_t[c]);
-            if (n != 0) std::memcpy(q.get(), p.get(), n);
-            p = std::move(q);
-            cap = c;
+// (M31) the storage a DmaStream from the walk's pool (ee_hw_observe.h): handed to the stream sink whole, or kept by an observer;
+// the walk then takes another from the pool (a buffer whose last holder dropped it), whose capacity is kept
+std::mutex g_pool_m;
+std::vector<DmaStream*> g_pool;
+constexpr size_t kPoolMax = 32;
+DmaStreamRef pool_get() {
+    DmaStream* d = nullptr;
+    {
+        const std::lock_guard<std::mutex> lk(g_pool_m);
+        if (!g_pool.empty()) {
+            d = g_pool.back();
+            g_pool.pop_back();
         }
-        n += k;
-        return p.get() + n - k;
+    }
+    if (d == nullptr) d = new DmaStream;
+    d->n = 0;
+    return DmaStreamRef(d, [](DmaStream* x) {
+        {
+            const std::lock_guard<std::mutex> lk(g_pool_m);
+            if (g_pool.size() < kPoolMax) {
+                g_pool.push_back(x);
+                return;
+            }
+        }
+        delete x;
+    });
+}
+struct StreamBuf {
+    DmaStreamRef s;
+    uint8_t* data() { return s->p.get(); }
+    size_t size() const { return s->n; }
+    bool empty() const { return s->n == 0; }
+    void clear() {
+        if (!s || s.use_count() > 1) s = pool_get();  // (held elsewhere: not written again)
+        s->n = 0;
+    }
+    uint8_t* grow(size_t k) {  // (k bytes appended, not initialised: the caller writes them)
+        DmaStream& d = *s;
+        if (d.n + k > d.cap) {
+            const size_t c = std::max(d.n + k, d.cap * 2 + 4096);
+            std::unique_ptr<uint8_t[]> q(new uint8_t[c]);
+            if (d.n != 0) std::memcpy(q.get(), d.p.get(), d.n);
+            d.p = std::move(q);
+            d.cap = c;
+        }
+        d.n += k;
+        return d.p.get() + d.n - k;
     }
 };
 StreamBuf g_stream_bufs[4];  // (one per nesting depth; a deeper one gets its own)
 int g_stream_depth = 0;
+DmaSink g_stream_plain = nullptr;      // (hw_set_dma_stream_sink)
+DmaStreamSink g_stream_sink = nullptr;
+const DmaStreamRef* g_stream_now = nullptr;  // (hw_dma_stream_now)
+// (M31) RAC3_PERF_SINK_HANDOFF=0: the stream copied into the sink's queue, as before
+bool handoff_on() {
+    static const bool on = std::getenv("RAC3_PERF_SINK_HANDOFF") == nullptr || std::atoi(std::getenv("RAC3_PERF_SINK_HANDOFF")) != 0;
+    return on;
+}
 
 void dma_chain(int ch, uint32_t base) {
     // a silent walk (hw_dma_silence): the DMAC's work as always, nothing handed to the sink or the observers
@@ -99,10 +155,22 @@ void dma_chain(int ch, uint32_t base) {
     stream.clear();
     // an address of the DMAC: bit 31 set, the scratchpad (its 16 KB), else main memory
     const DmaReadHook read_hook = g_dma_read_hook;
-    auto word_at = [read_hook](uint32_t a) -> uint32_t {
+    const uint8_t* const* const page_table = g_dma_page_table;  // (M31: the bytes read in place of memory's)
+    const DmaPageFill page_fill = g_dma_page_fill;
+    const uint8_t* const spr_view = g_dma_spr_view;
+    auto page_at = [page_table, page_fill](uint32_t pn) -> const uint8_t* {
+        const uint8_t* p = page_table[pn];
+        return p != nullptr ? p : page_fill(pn);
+    };
+    auto word_at = [read_hook, page_table, page_at, spr_view](uint32_t a) -> uint32_t {
         if ((a & 0x80000000u) != 0) {
             uint32_t w;
-            std::memcpy(&w, ee_get_scratchpad_base() + (a & 0x3ffcu), 4);
+            std::memcpy(&w, (spr_view != nullptr ? spr_view : ee_get_scratchpad_base()) + (a & 0x3ffcu), 4);
+            return w;
+        }
+        if (page_table != nullptr) {
+            uint32_t w;
+            std::memcpy(&w, page_at((a & 0x01fffffcu) / 4096u) + (a & 0xffcu), 4);
             return w;
         }
         if (read_hook != nullptr) read_hook(a & 0x01fffffcu, 4);
@@ -117,13 +185,22 @@ void dma_chain(int ch, uint32_t base) {
         // a read saves nothing - but not while a read watch or the access map notes the reads, ee_read_watch.h)
         const uint32_t ram = addr & 0x01fffffcu;
         static const bool fast_journal = std::getenv("RAC3_PERF_DMA_COPY") == nullptr || std::atoi(std::getenv("RAC3_PERF_DMA_COPY")) != 0;
-        if (read_hook != nullptr && (addr & 0x80000000u) == 0 && bytes != 0) {  // (the range, wrapped at 32 MB as word_at reads it)
+        if (read_hook != nullptr && page_table == nullptr && (addr & 0x80000000u) == 0 && bytes != 0) {  // (the range, wrapped at 32 MB as word_at reads it)
             if (static_cast<uint64_t>(ram) + bytes <= 0x02000000u) read_hook(ram, bytes);
             else read_hook(ram, 0x02000000u - ram), read_hook(0, bytes - (0x02000000u - ram));
         }
         if ((addr & 0x80000000u) == 0 && ram != 0 && (addr & 3u) == 0 && static_cast<uint64_t>(ram) + bytes <= 0x02000000u &&
             (!ee_journal_active() || (fast_journal && !ee_read_watch_any()))) {
-            std::memcpy(stream.data() + at, ee_get_ram_base() + ram, bytes);
+            if (page_table == nullptr) {
+                std::memcpy(stream.data() + at, ee_get_ram_base() + ram, bytes);
+                return;
+            }
+            // (M31) page by page: the table's bytes (memory's page itself where nothing replaces it)
+            for (uint32_t o = 0; o < bytes;) {
+                const uint32_t a = ram + o, pn = a / 4096u, in = a & 4095u, len = std::min<uint32_t>(4096u - in, bytes - o);
+                copy_out(stream.data() + at + o, page_at(pn) + in, len);
+                o += len;
+            }
             return;
         }
         for (uint32_t k = 0; k < bytes; k += 4) {
@@ -141,7 +218,14 @@ void dma_chain(int ch, uint32_t base) {
         ~Flush() {
             if (to != nullptr && !s.empty()) {
                 sink_note(ch, s.data(), s.size());
-                to(ch, s.data(), s.size());
+                if (g_stream_sink != nullptr && to == g_stream_plain && handoff_on()) {  // (M31: the buffer handed over)
+                    DmaStreamRef out = std::move(s.s);
+                    out->ch = ch;
+                    s.s = pool_get();
+                    g_stream_sink(std::move(out));
+                } else {
+                    to(ch, s.data(), s.size());
+                }
             }
         }
     } flush{stream, ch, sink};
@@ -250,7 +334,12 @@ void dma_chain(int ch, uint32_t base) {
     static const uint32_t skip_seg = std::getenv("RAC3_SKIP_SEG") ? static_cast<uint32_t>(std::strtoul(std::getenv("RAC3_SKIP_SEG"), nullptr, 16)) : 0;
     if (skip_seg != 0 && ch == 1 && ((static_cast<uint32_t>(seg_last_tag) >> 16) & 0x3ff) == skip_seg) stream.clear();
     // (the host's world renderer: the stream's pieces before the sink has them, ee_hw_observe.h)
-    if (keep && g_vif1_stream_observer != nullptr && !stream.empty()) g_vif1_stream_observer(stream.data(), stream.size(), g_sources.data(), g_sources.size());
+    if (keep && g_vif1_stream_observer != nullptr && !stream.empty()) {
+        const DmaStreamRef* was = g_stream_now;
+        g_stream_now = &stream.s;
+        g_vif1_stream_observer(stream.data(), stream.size(), g_sources.data(), g_sources.size());
+        g_stream_now = was;
+    }
     g_regs[base + 0x30] = tadr;
     g_regs[base + 0x40] = asr0;
     g_regs[base + 0x50] = asr1;
@@ -341,6 +430,11 @@ void hw_write64(uint32_t addr, uint64_t value) {
 }
 
 void hw_set_dma_sink(DmaSink sink) { g_sink = sink; }
+void hw_set_dma_stream_sink(DmaSink plain, DmaStreamSink owned) {
+    g_stream_plain = plain;
+    g_stream_sink = owned;
+}
+const DmaStreamRef* hw_dma_stream_now() { return g_stream_now; }
 DmaSink hw_dma_sink() { return g_sink; }
 
 void hw_dma_sources_keep(bool on) { g_keep_sources = on; }
