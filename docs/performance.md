@@ -790,8 +790,10 @@ the vertex cache's sentinels are a production path only (proved by the RAM hash)
   4:3): **EE RAM the same at every frame without a mask**, the shots at 3700, 3900, 4200 and 4400 the same, the scene's counters
   the same, the world renderer's inputs (`RAC3_MRPW_INHASH`) the same but the commands' words (`desc`, which differ between two
   runs of main's binary too: M28c). `RAC3_PERF_SKIN_THREAD=0` (level 1 widened): RAM every frame and the shots as main's.
-- **The gate** (`tools/native/gate.sh`, OpenGL, unmasked, the M26 goldens): **PASS** on wip/m28d e60753e (1521 s) and on the final
-  f5dab5d (the workers' sleep; binary 08c0bc9f, 1769 s): 14 tours' traces, RAM every frame and shots; the guard's census and trap. An earlier version, which left the vertex cache unwritten,
+- **The gate** (`tools/native/gate.sh`, OpenGL, unmasked, the M26 goldens): **PASS** on wip/m28d e60753e (1521 s), f5dab5d (the
+  workers' sleep, 1769 s) and the final 2dc1b17 (the job memo's key compared bit for bit, as M25's memo does - the floats' `==`
+  takes -0 for +0 and, under DAZ, a denormal for 0; binary 3bc78127, 1477 s): 14 tours' traces, RAM every frame and shots; the
+  guard's census and trap. An earlier version, which left the vertex cache unwritten,
   failed it at `tour_d` from frame 18,791 (level 2: level 1's old cache outside the new packet buffers, also with
   `--ramhash-mask packets`): what made the cache's write-back necessary.
 
