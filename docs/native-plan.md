@@ -376,6 +376,22 @@ Proposed order instead (for Daino):
 - **M28d's open items**: the shadow-mesh records still run in place (not changed); the skin workers stay the default
   (`RAC3_PERF_SKIN_THREADS=0` measured slower widened Original at load 8-9.5, about even Enhanced widened).
 
+#### M30b status (2026-11-29): M25's VU0 copies on every level; the shadows' four leaves on local registers
+
+- **Done**: M25's build-time copies made for all 34 levels from each level's own unit (the roots through the level's map, checked
+  against the unit's hook call sites; `rac3_vu0l`, no level unit rebuilt); the moby / drop shadows' leaves 0x43c028, 0x43cf90,
+  0x4a1340, 0x4a12a8 in those copies on a local register file (`src/perf/vu0r.h`, the generated statements as they are). Exact:
+  `RAC3_PERF_VU0L=2` 0 differences on every level where the roots run, RAM every frame and shots as main's, the gate PASS
+  (performance.md "M30b").
+- **Measured**: the out-of-line VU0 operations went from 18-25 % of levels 2-17's game thread to ~4 %, the passes barely faster:
+  in the copies VU0's registers are a global every store may alias, so an inline operation costs about what the call did. What is
+  left in those routines is the generated code's own form (the accessors, the 128-bit GPRs, the copy's registers in memory), which
+  only a port organised by what the routine does removes (rac1's culls, drop shadows: M30's hand ports). The local-register
+  rewrite helps hot thin loops (the shadows' leaves) and hurts large functions (the shrub / tfrag culls: slower, left as copied).
+- **Next**: the world passes' culls by hand (tie 0x4afa28, shrub 0x4a2200, tfrag 0x4adc98: 7-12 % each of levels 2-17's game
+  thread, the same code on every level but for the map's addresses), with the `=2` check against the generated function; they are
+  also M27 point 3's exact host world, which M29 needs.
+
 ### Parallel tracks
 - **GPU profiling** (rac1's "GPU rounds"): 20.7 ms busy at 1080p Enhanced blocks 60 FPS whatever the CPU does.
 - **Packet kick off the game thread**: the stream copies into the sink's queue and the world capture made by the sink's
