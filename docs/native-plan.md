@@ -327,7 +327,11 @@ Proposed order instead (for Daino):
   (the vertex cache, the poses' scratch too, written back around the poses' writes by sentinel words). The check
   `RAC3_PERF_SKIN_THREAD=2`: 0 differences. The gate's `--ramhash-mask packets` (goldens `scratch/native/golden_packets`) was added
   on the way and is not needed.
-- **Left of M28**: the records with a shadow mesh (Ratchet's: about one a loop, mid-loop) run in place and make the game's thread
+- **Gate and timing**: the gate PASS (unmasked, f5dab5d). Level 1 widened, on a loaded machine: Enhanced's game thread 28.5-28.9 -> 24.8-25.1
+  ms; Original's 0.7 to 5.6 ms less in five of seven interleaved pairs, more in two; levels 2, 4, 14, 17 within the noise. The estimate (~3.5 ms widened) is not reached: the
+  shadow-mesh records (about four a loop) stay in place and the loop's writes cost ~0.5 ms; and the jobs on the game's thread
+  (`RAC3_PERF_SKIN_THREADS=0`) measured about as fast on the loaded machine.
+- **Left of M28**: the records with a shadow mesh (about four a loop on level 1, mid-loop) run in place and make the game's thread
   wait for the loop's pending records; the poses (0x439e00) stay on the game's thread (rac1's hand-ported, SIMD `moby_joints`
   is the exact next step: M30); M29's moby-only shadow run would now skin off the thread too.
 

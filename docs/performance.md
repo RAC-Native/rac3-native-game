@@ -745,12 +745,14 @@ work area, from its start) and its toSPR chain's tags at work + 0x1fc0. It reads
   loop, the game's thread does what the routine leaves at once (the record's copy at 0x1c00, the parts' input buffers, the
   variables 0x1fc0.., VU0's 0xfb..0xff), copies the record's inputs (the joints it names, the light rows, the rows and entries it
   reads before writing: none measured), and hands the record to a worker (`RAC3_PERF_SKIN_THREADS`, 2; they take the game
-  thread's float environment: round toward zero, FTZ / DAZ). At the loop's end (or before a record that runs in place) it waits
-  for the workers, taking any record not yet started itself, and makes the records' writes in their order: VU0's 0xfb..0xff then
+  thread's float environment: round toward zero, FTZ / DAZ; a worker with nothing to take spins about 0.1 ms, then sleeps until
+  a record is handed out: a first version spun through the whole loop and, on the loaded machine, took the cores the game's,
+  main and sink threads need - level 1 Enhanced widened came out slower). At the loop's end (or before a record that runs in
+  place) it waits for the workers, taking any record not yet started itself, and makes the records' writes in their order: VU0's 0xfb..0xff then
   the rows the record wrote, the parts' chain data (through the journal: the double run's runs as before), and the output
   buffers: each record's outputs over the scratchpad, each pose's transfer replayed as a mask between them (the bytes a later pose's
-  transfer wrote keep the transfer's), and the vertex cache (below). In place, as before: the records with a shadow mesh (the routine's tail reads what the parts
-  leave), any record reading a pending record's rows or entries, a part whose output would reach 0x3800, a record outside a loop.
+  transfer wrote keep the transfer's), and the vertex cache (below). In place, as before: the records with a shadow mesh (the
+  routine's tail reads what the parts leave), any record reading a pending record's rows or entries, a part whose output would reach 0x3800, a record outside a loop.
 - **The vertex cache, written back around the poses' writes.** Only the record writing an entry reads it, but the poses write the
   same 8 KB after a record: their own rows from the work area's start (one or two quadwords a joint, as the record's data says),
   their lists in the entries' last words, their tags at + 0x1fc0. So the entries a pending record will write get sentinel words at
@@ -779,8 +781,8 @@ the vertex cache's sentinels are a production path only (proved by the RAM hash)
 
 - **The check** (`RAC3_PERF_SKIN_THREAD=2`, every loop's writes): level 1 widened Original (the reference run, 3,700 frames: 9,843
   loops' writes, 528,023 parts), level 4 Enhanced widened (7,660 / 416,540), level 14 Enhanced widened (7,066 / 392,070), level 2
-  Original 4:3 (4,324 / 225,055) and level 17 Enhanced 4:3 (3,848 / 235,191; level 14 on the build before the input buffers' mask): the chain data, the outputs, VU0's data memory and
-  the output buffers 0 differ, no pose writing outside its transfer, no record reading a pending record's rows or cache entries,
+  Original 4:3 (4,324 / 225,055) and level 17 Enhanced 4:3 (3,848 / 235,191; level 14 on the build before the input buffers'
+  mask): the chain data, the outputs, VU0's data memory and the output buffers 0 differ, no pose writing outside its transfer, no record reading a pending record's rows or cache entries,
   none reading a cache entry it does not write (the shadow records' parts neither).
 - **Against main's binary** (86a5efc's build, `scratch/m28d/same.sh`, `proof.sh`: Vulkan, 4,400 frames, the tours' pads, one run
   of each), twelve level / setting pairs (level 1 Original 4:3, widened, Enhanced 4:3, widened; level 4 Original 4:3, Enhanced
@@ -788,18 +790,70 @@ the vertex cache's sentinels are a production path only (proved by the RAM hash)
   4:3): **EE RAM the same at every frame without a mask**, the shots at 3700, 3900, 4200 and 4400 the same, the scene's counters
   the same, the world renderer's inputs (`RAC3_MRPW_INHASH`) the same but the commands' words (`desc`, which differ between two
   runs of main's binary too: M28c). `RAC3_PERF_SKIN_THREAD=0` (level 1 widened): RAM every frame and the shots as main's.
-- **The gate** (`tools/native/gate.sh`, OpenGL, unmasked, the M26 goldens) on wip/m28d e60753e: **PASS** in 1521 s (14 tours:
-  traces, RAM every frame and shots; the guard's census and trap). An earlier version, which left the vertex cache unwritten,
+- **The gate** (`tools/native/gate.sh`, OpenGL, unmasked, the M26 goldens): **PASS** on wip/m28d e60753e (1521 s) and on the final
+  f5dab5d (the workers' sleep; binary 08c0bc9f, 1769 s): 14 tours' traces, RAM every frame and shots; the guard's census and trap. An earlier version, which left the vertex cache unwritten,
   failed it at `tour_d` from frame 18,791 (level 2: level 1's old cache outside the new packet buffers, also with
   `--ramhash-mask packets`): what made the cache's write-back necessary.
 
 ### Results
 
-@@RESULTS@@
+M27's method (`scratch/m28d/tm.sh`, `tm_all.sh`, `rounds.sh`, `tm_table.py`: headless, Vulkan, 1920 x 1080, Render Resolution
+x1.00, pinned to the 890M; level 1 frames 3001..3600 of the reference run, the other levels 3601..4200 after the warp), main's
+86a5efc (A) against M28d's f5dab5d (B), interleaved, two rounds; frames a second and the game thread (`Game code (EE update)`, ms a
+frame), B's other threads in round 2:
+
+| | fps A / B (r1) | fps A / B (r2) | game thread A / B (r1) | game thread A / B (r2) | B: main CPU | B: GPU | B: sink |
+|---|---|---|---|---|---|---|---|
+| l1 O4 | 68 / **70** | 63 / **62** | 11.8 / **12.1** | 12.8 / **13.8** | 7.9 | 11.4 | 9.1 |
+| l1 OW | 51 / **41** | 47 / **44** | 19.0 / **23.8** | 20.0 / **22.0** | 9.7 | 16.2 | 9.5 |
+| l1 E4 | 46 / **46** | 44 / **44** | 15.8 / **15.2** | 16.7 / **15.5** | 13.5 | 20.4 | 10.5 |
+| l1 EW | 34 / **36** | 34 / **39** | 28.5 / **25.1** | 28.9 / **24.8** | 13.4 | 23.9 | 10.3 |
+| l2 O4 | 57 / **61** | 65 / **60** | 8.5 / **10.0** | 8.6 / **9.3** | 11.0 | 9.7 | 13.3 |
+| l2 OW | 48 / **51** | 57 / **55** | 17.4 / **16.6** | 15.2 / **15.5** | 10.6 | 11.3 | 14.1 |
+| l2 E4 | 46 / **50** | 46 / **48** | 11.9 / **11.6** | 12.4 / **12.1** | 14.5 | 16.0 | 16.3 |
+| l2 EW | 39 / **40** | 44 / **44** | 21.5 / **21.5** | 19.1 / **19.0** | 15.8 | 18.4 | 16.6 |
+| l4 O4 | 70 / **68** | 78 / **76** | 7.7 / **7.5** | 6.9 / **6.7** | 8.8 | 7.8 | 11.0 |
+| l4 OW | 57 / **57** | 60 / **59** | 14.1 / **15.4** | 13.3 / **14.1** | 10.9 | 10.0 | 13.7 |
+| l4 E4 | 55 / **53** | 50 / **53** | 8.9 / **9.5** | 10.0 / **9.3** | 13.9 | 15.2 | 14.6 |
+| l4 EW | 46 / **46** | 47 / **47** | 17.7 / **16.9** | 17.8 / **17.5** | 15.2 | 17.3 | 16.4 |
+| l14 O4 | 68 / **76** | 81 / **73** | 6.3 / **5.8** | 5.7 / **5.9** | 8.3 | 7.5 | 11.9 |
+| l14 OW | 63 / **64** | 62 / **62** | 12.0 / **11.2** | 12.3 / **13.1** | 8.8 | 9.3 | 13.2 |
+| l14 E4 | 55 / **55** | 56 / **54** | 7.5 / **7.9** | 7.8 / **8.1** | 13.1 | 12.4 | 14.8 |
+| l14 EW | 50 / **50** | 45 / **51** | 15.1 / **14.5** | 16.8 / **14.4** | 13.3 | 15.0 | 15.5 |
+| l17 O4 | 56 / **53** | 60 / **57** | 7.9 / **7.9** | 7.3 / **8.3** | 12.1 | 8.1 | 15.4 |
+| l17 OW | 50 / **52** | 46 / **56** | 15.8 / **15.9** | 17.6 / **13.8** | 12.1 | 11.5 | 15.2 |
+| l17 E4 | 45 / **45** | 45 / **42** | 9.8 / **9.3** | 9.7 / **10.3** | 17.9 | 17.1 | 18.3 |
+| l17 EW | 39 / **40** | 33 / **38** | 19.3 / **18.9** | 20.7 / **19.9** | 18.5 | 22.9 | 20.4 |
+
+**The machine was loaded throughout** (rac1's oracle batches, a Wine process: load 10 to 14 on 24 threads); the game thread's
+CPU, sampled, was about two thirds of its busy time (preempted the rest), so a run's game thread moves by a fifth to a third from
+one run to the next and the pairs disagree in places (level 1 Original widened: B slower in these two rounds, faster in five other
+interleaved pairs, below). What holds across the runs:
+
+- **Level 1 Enhanced widened**, the mobys' heaviest setting: the game thread 28.5 / 28.9 -> 25.1 / 24.8 ms, 34 -> 36 / 39 fps.
+- **Level 1 Original widened** (the user's normal full screen), three more interleaved triples (`scratch/m28d/u.out`): main
+  23.7 / 22.7 / 22.8 ms (41.8 / 43.6 / 43.1 fps); M28d 23.0 / 20.0 / 20.6 (43.1 / 49.2 / 47.8); M28d with the jobs on the game's
+  thread (`RAC3_PERF_SKIN_THREADS=0`: the lighter path alone) 20.6 / 21.3 / 17.9 (48.0 / 46.5 / 53.6). Two quick pairs earlier: main
+  26.5 / 27.1, M28d 23.5 / 21.5. So 0.7 to 5.6 ms off the game thread in five of seven pairs there (2 to 5 ms more in the two
+  rounds above), and on this loaded machine the lighter path alone gains
+  about as much as the workers: most of the gain is the overhead the job path removed (no state allocated, copied and scanned a
+  record, the memo matched by the decoded data's identity); the workers' own share needs an idle machine to measure.
+- **Levels 2, 4, 14, 17**: within the noise (their mobys are fewer; their limits are the main thread, the sink and the GPU).
+- **The sampler's shares** (level 1 Original widened, frames 3001..3700, the game thread's stacks, ~10,100 samples each, back to
+  back): the skinning hook 15.8 % -> 12.8 % of the game thread (of it, the shadow-mesh records in place 3.0 -> 3.7 %, the loop's
+  writes and waits 3.5 %; the reference's own arithmetic 4.9 % -> on the workers).
 
 ### The moby / drop shadows and the pose now
 
-@@SHADOWS@@
+Sampled as above (level 1 Original widened; shares of the game thread, main / M28d): **the moby shadows 0x437b48 9.7 % / 9.0 %**,
+of which **the drop shadows 0x4a0830 6.2 % / 5.9 %**; **the pose 0x439e00 7.5 % / 5.6 %** (M25's VU0 copy); the game's update
+0x4b5368 10 %, the packet's kick 17-21 %. On a ~22 ms frame: the shadows about 2 ms, the pose about 1.3-1.6 ms.
+
+rac1 has exact equivalents to port next (not trivially exact here: each is a hand port with its oracle batch and an in-place
+check, M30's kind): `moby_joints` (native/1.0 `src/game/ovl/moby_joints.cpp`, the pose's hot loops with VU0's registers held in
+SIMD registers, `RAC1_VU0_SIMD`, no FMA, each multiply and add rounded as one VU0 op), `moby_shadows_hand.cpp` /
+`moby_shadows_fast.cpp` / `shadows.cpp` (the moby and drop shadows), and `mrp_pose_memo` (the second moby pass's poses kept by the
+bytes they read: RAC3's double run poses the picture's mobys again in the game's own run).
 
 ### Left (M28d)
 

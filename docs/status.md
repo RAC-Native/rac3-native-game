@@ -281,6 +281,11 @@ the boot ELF's loader, which unpacks the game.
     vertex cache, which the poses use as scratch between records, is written back around their writes (sentinel words). Exact: RAM
     every frame unmasked, traces, shots, the scene's counters and the renderer's inputs as main's; the check `=2` 0 differences;
     the gate PASS. The gate also gained `--ramhash-mask packets` (goldens `scratch/native/golden_packets`), not needed in the end.
+    Timed on a loaded machine: level 1 Enhanced widened's game thread 28.5-28.9 -> 24.8-25.1 ms (34 -> 36-39 fps), Original widened
+    0.7 to 5.6 ms less in five of seven interleaved pairs, 2 to 5 ms more in the other two (41.8-43.6 -> 43.1-49.2 fps in the last
+    three), the skinning's share of the
+    game thread 15.8 -> 12.8 %; levels 2, 4, 14, 17 within the noise. The jobs run on the game's thread instead
+    (`RAC3_PERF_SKIN_THREADS=0`) measured as good there: most of the gain is the removed overhead.
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,
