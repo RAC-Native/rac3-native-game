@@ -286,6 +286,17 @@ the boot ELF's loader, which unpacks the game.
     three), the skinning's share of the
     game thread 15.8 -> 12.8 %; levels 2, 4, 14, 17 within the noise. The jobs run on the game's thread instead
     (`RAC3_PERF_SKIN_THREADS=0`) measured as good there: most of the gain is the removed overhead.
+  - **M30a: the pose by hand on every level (2026-11-29)**, [performance.md](performance.md) "M30a". The skinning loop's pose
+    0x439e00 (rac1's `moby_joints_pose`) ported by hand from RAC3's own listing: its hot loops (the keys' blend, the joints'
+    matrices, the bind) on SIMD locals with VU0's flags kept exactly, the routine's 128-bit registers and memory as it leaves
+    them. It reads no level address and is the same code on all 34 levels (compared per level; hashed at run time): one port
+    everywhere, where before only level 1 had M25's copy and the others the generated function. `RAC3_PERF_POSE_HAND=2` (the
+    generated function and the port compared in place) 0 differences on every level; RAM every frame and the shots as main's
+    on twelve level / setting pairs; the gate PASS. The pose's share of the game thread: level 1 widened 6.1 -> 4.1-5.5 %, levels 2, 4, 17 by
+    a third to a half; frame times within the noise of the loaded machine but level 1 Original widened (19.4 / 15.5 -> 17.9 / 15.4
+    ms).
+    The moby / drop shadows (27 functions under two hook points) and rac1's pose memo (which RAC3's CPU skinning cannot use as
+    it is) were sized and left for M30b / M29; the skin workers stay the default.
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,
