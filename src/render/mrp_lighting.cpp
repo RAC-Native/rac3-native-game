@@ -690,11 +690,11 @@ bool lighting_cube_begin(int i, int face, float light_vp[16], float sphere[4]) {
 namespace {
 // orig: (none) (M34, testing) RAC3_SHADOW_HASH=n: every n-th frame with casters drawn, the shadow maps read back and hashed - each sun
 // cascade's drawn square (its res x res corner of its layer), each point cube's six faces - a line `[shhash]` a frame (slow: a wait
-// and up to 96 MB read each time). The proof of a caster change: the maps the same, frame by frame
+// and up to 96 MB read each time). The proof of a caster change: the maps the same, frame by frame (sampled by the lighting's frame
+// number, the line written whole)
 void shadow_hash() {
     static const int every = env_int("RAC3_SHADOW_HASH", 0);
-    static uint64_t n = 0;
-    if (every <= 0 || n++ % static_cast<uint64_t>(every) != 0) return;
+    if (every <= 0 || g.frames % static_cast<uint64_t>(every) != 0) return;
     static std::vector<float> buf;
     auto h64 = [](const std::vector<float>& b) {
         uint64_t h = 0xcbf29ce484222325ull;
@@ -702,7 +702,8 @@ void shadow_hash() {
         for (size_t i = 0; i < b.size(); ++i) h = (h ^ w[i]) * 0x100000001b3ull;
         return h;
     };
-    std::fprintf(stderr, "[shhash] frame %llu", static_cast<unsigned long long>(g.frames));
+    std::string line = "[shhash] frame " + std::to_string(g.frames);
+    char hx[40];
     const bool vkon = vk::is_active();
     for (int k = 0; k < g.ncasc; ++k) {
         const int r = g.casc[k].res;
@@ -715,7 +716,8 @@ void shadow_hash() {
             glPixelStorei(GL_PACK_ALIGNMENT, 4);
             glReadPixels(0, 0, r, r, GL_DEPTH_COMPONENT, GL_FLOAT, buf.data());
         }
-        std::fprintf(stderr, " c%d %016llx", k, static_cast<unsigned long long>(h64(buf)));
+        std::snprintf(hx, sizeof hx, " c%d %016llx", k, static_cast<unsigned long long>(h64(buf)));
+        line += hx;
     }
     for (int i = 0; i < g.ncubes; ++i) {
         uint64_t hc = 0;
@@ -731,9 +733,11 @@ void shadow_hash() {
             }
             hc = (hc ^ h64(buf)) * 0x100000001b3ull + static_cast<uint64_t>(f);
         }
-        std::fprintf(stderr, " p%d %016llx", i, static_cast<unsigned long long>(hc));
+        std::snprintf(hx, sizeof hx, " p%d %016llx", i, static_cast<unsigned long long>(hc));
+        line += hx;
     }
-    std::fprintf(stderr, "\n");
+    line += "\n";
+    std::fputs(line.c_str(), stderr);
 }
 }  // namespace
 
