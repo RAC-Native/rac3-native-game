@@ -347,6 +347,15 @@ the boot ELF's loader, which unpacks the game.
     pause menu (where the change is 4+ levels: 5.4 -> 2.7 from PCSX2, its own EFU's change 0.93 correlated with ours), level 17's
     pale pieces (6.7 -> 2.5), level 12's large changes (same place and sign, about 0.6 of our size). The 1-level part of the change
     (all of level 9's, most of level 12's pixels) does not appear in PCSX2: open, the packets to be compared next. No code changed.
+  - **M33c: the two picture questions M33b left open (2026-11-30)**, [performance.md](performance.md) "M33c". Both were the GS
+    replica leaving out a GS feature. PCSX2's gameplay pictures 1.3 x brighter than ours: the replica did not do the destination
+    alpha test (DATE) in a render target, where RAC3 makes its drop shadows (the target's alpha marked, the shadows drawn into it,
+    the cleared pixels darkened to 0.75), so the whole 3D was darkened; fixed (a copy of the target's box read at the fragment;
+    OpenGL and Vulkan): level 2 / 17 in play 17.9 -> 6.1 / 13.8 -> 4.7 from PCSX2. Not PCSX2's settings, not the read circuits.
+    M33's 1-level part on levels 9 / 12: the program's packets differ a lot, but there they draw a sky layer the GS fogs to 80-100 %,
+    and the replica draws no GS fog by default (`RAC3_GS_FOG`): with it the 1-level part goes (level 9: 95 %). The fog stays off by
+    default for now (nearer PCSX2 on levels 2, 17, 12, not on level 9's paused sky: open). Goldens of 14 gate tours and 23 levels
+    updated (traces unchanged; RAM only in the frame read back); the gate PASS (e92f54d, binary 93cf39a034f3, 1,636 s; `scratch/m33c/gate_fix`).
   - **M34: Enhanced's GPU time on the 890M (2026-11-30)**, [performance.md](performance.md) "M34". Measured first on Vulkan and
     OpenGL, five levels, 4:3 and widened, Original and Enhanced's three presets: Enhanced's GPU was the shrub, tie and moby vertices'
     VU arithmetic in the vertex shaders, worked out again by every caster pass (three cascades, up to 24 cube faces) and by both
