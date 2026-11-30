@@ -1680,7 +1680,8 @@ levels that run the one program that uses it.
   its file (packed) and is not run natively (M16).
 - **The ports**: tools/codegen's translators stop on any EFU op (an `#error`), so the 9 generated VU1 sets and the 4 VU0 sets have
   none (they compile); the census agrees.
-- **Macro mode**: the EFU belongs to VU1 only (the VU manual: VU0 has no EFU), and COP2's macro instruction set has no EFU op; the
+- **Macro mode**: the EFU is VU1's (per the VU manual, as recalled, not re-read here: VU0 has none; no VU0 packet uses one either),
+  and COP2's macro instruction set has no EFU op; the
   EE code (the core's and the boot module's 3,981 COP2 macro words, each level's code record) holds no word with an EFU encoding. Two
   matches in level 39's (multiplayer) non-code records are random data (their neighbours are not instructions).
 - **Where it runs** (M28a's dynamic census): levels 2, 4, 5, 9, 12, 14, 17, 18, 19, 20, 22 and 29; on 4 and 14 every frame of their

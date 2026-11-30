@@ -750,8 +750,9 @@ pictures, RAM and the traces are main's.
 [performance.md](performance.md) "M33": the VU interpreter and the build-time VU1 ports run the EFU (ESADD / ESUM / MFP and the
 other P ops, their latencies, the busy unit, WAITP; `runtime/vu/vu_efu.h`). One program uses it, the core's set at 0x116078 (levels
 2, 4, 5, 9, 12, 14, 17, 18, 19, 20, 22, 29), whose MFPs read leftover registers before. What it draws changes, in Original and
-Enhanced alike: the ground layer behind the pause menu (levels 2, 5, 9, 12, 19, 22: up to 287,564 pixels at 960 x 720, mostly a few
-levels of brightness), level 4's distant object at its opening, level 14's strip, level 17's pale pieces near the ground. The rest of
+Enhanced alike: on level 2 a ground layer behind the pause menu (level 5: a band of the same rows), on levels 9 and 12 the whole picture by 1 or 2 levels
+(up to 287,564 pixels at 960 x 720), bands on 19 and 22, level 4's distant object at its opening, level 14's strip, level 17's pale
+pieces near the ground (performance.md "M33", the table). The rest of
 the picture, RAM and the game's course are main's. Not yet compared with PCSX2 (it cannot run headless here).
 
 ## Switches

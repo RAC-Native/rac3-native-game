@@ -337,8 +337,8 @@ the boot ELF's loader, which unpacks the game.
   - **M33: VU1's EFU, the P register (2026-11-30)**, [performance.md](performance.md) "M33". The VU interpreter and the build-time
     VU1 ports run the EFU (`runtime/vu/vu_efu.h`: ESADD / ESUM / MFP and the other P ops, their latencies, the busy unit, WAITP), from
     the VU manual's definitions. The census: one program uses it, the core's set at 0x116078 (4 ESUM, 1 ESADD, 6 MFP), whose MFPs
-    read leftover registers before; what it draws changes (the ground behind the pause menu on six levels, level 4's distant object,
-    level 14's strip, level 17's pale pieces). The ports match the interpreter (6,798 starts, both forms, a mutation caught); 85 unit
+    read leftover registers before; what it draws changes on 9 of its 12 levels (level 2's ground behind the pause menu, level 4's
+    distant object, level 14's strip, level 17's pale pieces, small brightness changes elsewhere). The ports match the interpreter (6,798 starts, both forms, a mutation caught); 85 unit
     checks; the traces the same on every level; RAM differs only in the frame the game reads back
     from the GS; the goldens of those tours updated; the gate PASS. No level unit rebuilt. PCSX2 could not run headless here: not compared with it yet.
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by

@@ -560,7 +560,7 @@ Stability before speed (performance.md "M32"):
 
 performance.md "M33":
 - **Census**: one program in all the game's VU micro code uses the EFU, the core's VU1 set at 0x116078 (11 instructions: 4 ESUM,
-  1 ESADD, 6 MFP); no other MPG packet (core, every level image, VU0 or VU1), no port, no EE macro code (VU0 has no EFU).
+  1 ESADD, 6 MFP); no other MPG packet (core, every level image, VU0 or VU1), no port, no EE macro code.
 - **Implementation**: `runtime/vu/vu_efu.h` (new, not reached by the level units) from the VU manual's definitions: the 13 ops, MFP,
   WAITP, the latencies, the busy unit (an op waits for the one in flight), the last result landing at the run's end; the op in flight
   kept per thread by pipe (VuPipe / VUState unchanged). The interpreter decodes the ops; `gen_vu1l.py` translates them as calls at
