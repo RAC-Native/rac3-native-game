@@ -515,10 +515,31 @@ does: the moby pass 2.39 ms in the widened run, 1.85 in the game's own). The pos
   in RAMHASH), and the skin ring / work area in the packet buffers' far end (0x1dfbf0 / 0x1dfbf8), which the next frame's widened run
   reads: the pictures must show it changes nothing.
 
+#### M31 status (2026-11-29): the packet kick's copies off the game thread, the double run's page work cut
+
+M29c design's first two proposals, measured first and then built (performance.md "M31"); each behind a switch, `=0` as before:
+- **Profile** (main 0c34c49, level 1 widened Original, the sampler): `on_kick` 24.8 % of the game thread = the walk's own copy from
+  memory ~25 %, the world capture's copies ~24 % (vectors made new every frame: regrowth, zero-fill, page faults for ~1.2 MB a frame),
+  the sink's queue copy 9 %, `part_send`'s page saves / patches / restores 15.5 %, the pieces' classification ~10 %. 83 % of it is the
+  parts kicked from the draw frame's DMA waits.
+- **Moved / cut**: the stream handed to the sink's thread by its buffer (`RAC3_PERF_SINK_HANDOFF`); the capture kept as slices of those
+  buffers, copied by the scene's workers (`RAC3_PERF_CAPTURE_SLICES`, `=2` compared); the parts walked from the picture's pages beside
+  memory, memory never written (`RAC3_PERF_VIEW_OVERLAY`, `=2` streams and memory compared); the game run's journal not saving the
+  widened run's pages again (`RAC3_PERF_VIEW_KNOWN`, `=2` compared); the picture's diff by memcmp first (`RAC3_PERF_VIEW_DIFF`). The
+  classification stays on the game's thread (it reads the game's state at the kick); the walk's own copy stays (memory changes after).
+- **Proofs**: the check modes 0 differences on five level / setting pairs; RAM every frame unmasked, the traces, the shots and the
+  scene's counters as main's on 12 Vulkan pairs and 7 OpenGL pairs (level 4 widened Enhanced on OpenGL: M28b's race, main's binary
+  gives the same two pictures); every switch `=0` as main; the gate PASS (883b22a).
+- **Result**: `on_kick` against the update 2.40 -> 1.66 and 1.65 -> 1.26 (two sampler pairs; share 24.8 -> 16.5 % and 17.7 -> 13.9 %);
+  levels 2, 4, 14, 17 0.5 to 2 ms less game thread in nearly every pair, 4:3 included; level 1 within its noise in the rounds.
+- **Open**: one signal 11 in ~170 runs of M31's binary (level 1's first frames, a profiler run), not reproduced in 70 targeted repeats,
+  not attributed (the handoff / slices are the only cross-thread parts). Left: the pieces' classification (an index of the notes),
+  the picture's copies out of the widened pages, `parts_of`.
+
 ### Parallel tracks
 - **GPU profiling** (rac1's "GPU rounds"): 20.7 ms busy at 1080p Enhanced blocks 60 FPS whatever the CPU does.
-- **Packet kick off the game thread**: the stream copies into the sink's queue and the world capture made by the sink's
-  thread from the packet pages (~19 % of the game thread today; partly removed by M27/M28).
+- **Packet kick off the game thread**: done in M31 (above) for the copies; the walk's own copy and the pieces' classification
+  stay on the game's thread.
 
 ### Then, in outline (the native/1.0 track applied to RAC3)
 1. Stage-2 equivalent: unify per-level variants of engine code that differ across RAC3 levels (hero, cameras, GUI pages,

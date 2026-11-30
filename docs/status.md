@@ -320,6 +320,13 @@ the boot ELF's loader, which unpacks the game.
     pass's VU0 micro-program routine 0x4b0990 and other callees as the level's generated functions). `RAC3_PERF_WORLD_CULL_HAND=2` 0
     differences on every level for all three culls; a mutated port caught; RAM every frame and the shots as main's; the gate PASS. The
     three world passes' culls are now exact host code (M27 point 3).
+  - **M31: the packet's kick off the game thread (2026-11-29)**, [performance.md](performance.md) "M31". The previous frame's packet
+    sent at the kick (24.8 % of the game thread on level 1 widened) copied every stream three times there and patched memory around
+    each part: the stream now goes to the DMA sink's thread by its buffer, the world capture keeps slices of it that the scene's workers
+    copy, the widened view's parts are walked from the picture's pages beside memory (memory untouched), the double run's second journal
+    skips the first one's pages. Each behind a switch, exact: RAM every frame, traces and shots as main's on 12 Vulkan and 7 OpenGL pairs,
+    the check modes 0 differences, the gate PASS. The kick a quarter to a third lighter against the update; levels 2, 4, 14 and 17 0.5 to
+    2 ms less game thread. One unexplained signal 11 in ~170 runs (open).
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,

@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <memory>
 
 #include <runtime/kernel/ee_hw.h>
 
@@ -40,6 +41,17 @@ extern bool g_dma_sink_hash_on;
 // memory there first. nullptr: none.
 using DmaReadHook = void (*)(uint32_t addr, uint32_t bytes);
 extern DmaReadHook g_dma_read_hook;
+// (host, M31) The bytes a VIF1 / GIF chain's walk reads for RAM page `pn` (4 KB) in place of memory's (the widened view's packet
+// parts: the picture's pages merged beside memory, RAC3_PERF_VIEW_OVERLAY): g_dma_page_table[pn], or where that is nullptr (not
+// decided yet) g_dma_page_fill(pn)'s, which decides it (memory's page itself where nothing replaces it). The scratchpad's 16 KB
+// likewise (g_dma_spr_view; nullptr: the scratchpad's). nullptr table: memory's, as before (g_dma_read_hook then).
+using DmaPageFill = const uint8_t* (*)(uint32_t pn);
+extern const uint8_t* const* g_dma_page_table;
+extern DmaPageFill g_dma_page_fill;
+extern const uint8_t* g_dma_spr_view;
+// A word of RAM as the walk going on reads it (the table's page where it is decided already, without deciding one; else memory):
+// for the stream observers, which read the chain's tags
+uint32_t hw_dma_view_read32(uint32_t addr);
 
 // The host's runs of the game's code whose drawing is not shown (the widened view's second draw frame, src/render/view_widen.h).
 // While quiet, a FIFO's quadword is not handed on. A silent transfer (hw_dma_silence: those of `channels` started and not run
@@ -59,6 +71,25 @@ void hw_dma_walk_copy(int ch, uint32_t tadr = 0, uint32_t chcr = 0);
 DmaSink hw_dma_sink();
 // A channel's CHCR as last written (no transfer run for it).
 uint32_t hw_dma_chcr(int ch);
+
+// (host, M31) A transfer's stream as the DMAC's walk built it (its bytes, in order), held by a shared reference: handed to the DMA sink
+// whole (RAC3_PERF_SINK_HANDOFF: the sink's thread runs it from this buffer, no copy into its queue) and kept by the world scene's
+// capture as slices (RAC3_PERF_CAPTURE_SLICES, src/render/mrp_world_scene.h: the ranges' bytes copied out by the scene's workers).
+// Nobody writes it once the walk is done; the buffer goes back to the walk's pool when its last holder drops it.
+struct DmaStream {
+    std::unique_ptr<uint8_t[]> p;
+    size_t n = 0, cap = 0;
+    int ch = 0;
+    const uint8_t* data() const { return p.get(); }
+};
+using DmaStreamRef = std::shared_ptr<DmaStream>;
+// The sink that takes a stream by its buffer, used in place of `plain` (the sink set with hw_set_dma_sink) when that one is the
+// walk's sink. nullptr: none (every stream handed to the sink as bytes, as before).
+using DmaStreamSink = void (*)(DmaStreamRef s);
+void hw_set_dma_stream_sink(DmaSink plain, DmaStreamSink owned);
+// During a VIF1 stream observer's call (g_vif1_stream_observer, below): the stream's buffer (the observer may keep a reference:
+// the walk takes another buffer for its next transfer). nullptr outside an observer's call.
+const DmaStreamRef* hw_dma_stream_now();
 
 }  // namespace rac3
 

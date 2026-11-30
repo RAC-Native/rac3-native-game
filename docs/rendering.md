@@ -38,7 +38,7 @@ its kick happen in two different passes of the game's loop.
 Three threads (status.md, `src/host/frame_pipe.h`, `gs_display.h`), and with rac1's renderer a fourth and a fifth:
 
 - **the game's thread** runs the game's code; its DMA kicks are walked there (`runtime/kernel/ee_hw.cpp`, the DMAC's tags) and
-  their streams handed to the sink;
+  their streams handed to the sink (since M31 by their buffers, not copied: `DmaStream`, `ee_hw_observe.h`);
 - **the DMA sink's thread** runs VIF1 / VU1 / the GS replica / the batch MRP on those streams, in their order;
 - **the GL's thread** draws the frame taken at the update's end (pipelined: frame N drawn while N + 1 updates);
 - **the scene's worker** (`rac3-wscene`, rac1's scene worker) builds the world's scene of a frame while the others go on;
@@ -80,8 +80,9 @@ mask, blending, depth test and writes; the AFAIL split's two passes as the repli
 **The capture and the skips are fixed before the kick.** The frame hooks (`src/mrp/frame_hooks.h`) note each world pass's
 range of the packet as the draw frame builds it (`scene_note_pass`). The packet is sent at the next frame's start; the DMAC's
 walk of it (on the game's thread) hands its stream and its pieces (each piece's tag at the chain's own level) to the scene
-(`g_vif1_stream_observer`, `ee_hw_observe.h`) before the sink has it: the pieces of the noted ranges are copied (the
-capture: the bytes the DMA read, at the time it read them), and their spans go into the sink's queue ahead of the stream
+(`g_vif1_stream_observer`, `ee_hw_observe.h`) before the sink has it: the pieces of the noted ranges are taken (the
+capture: the bytes the DMA read, at the time it read them; since M31 as slices of the stream's buffer, which stays unwritten, copied
+out by the scene's workers before their walks: `CaptureRange::slices`, `RAC3_PERF_CAPTURE_SLICES`), and their spans go into the sink's queue ahead of the stream
 (`gs_display_vif1_dry`), so the replica runs them dry (`Gs::set_stream_dry`): their UNPACK, MPG and program starts not run,
 the VIF's registers set, DIRECT (the GS's registers, the texture uploads, the EE's own GIF primitives: the shrubs' far
 billboards) as always. Once the stream goes past the last world range the capture is complete and its build starts on the
@@ -364,7 +365,8 @@ walk 4.5..4.7 ms a frame, the mobys' beside it). Headless, unpaced: at 60 Hz bot
   DMA handler starts each next part) goes to the sink as the widened run built it: at each part's start (`g_dma_kick_observer`) the
   widened run's part is walked from memory as that run left it (`hw_dma_walk_copy`: the DMAC's registers left as they are, no
   interrupt; the packet, the scratchpad and the bytes the game has not written since), memory put back, and the game's own transfer
-  walked silent. The port of 0x3ffac8 is checked against the original at every draw frame (`RAC3_VIEW_PROJ_CHECK=1`: the reference
+  walked silent. (Since M31 the part's walk reads those bytes from images beside memory - a page table the walk reads through,
+  `g_dma_page_table` - and memory is not written at all: `RAC3_PERF_VIEW_OVERLAY`, performance.md "M31".) The port of 0x3ffac8 is checked against the original at every draw frame (`RAC3_VIEW_PROJ_CHECK=1`: the reference
   run to 4000, over 1,000 draw frames, every byte both write the same). Projection 0 takes the widened run's tangents
   (`view_window_tangents`), so its NDC scale stays 1: the VU's screen points are already the widened view's. Testing:
   `RAC3_VIEW_DEBUG=1` (every 60 draw frames: the runs' bytes, the pages that differ, the packet's parts), `RAC3_VIEW_FORCE=1` (the two
@@ -736,8 +738,16 @@ change, and RAC3's tie pass runs VU0 micro programs per instance with no rac1 co
 [native-plan.md](native-plan.md) "M27 status"; the frame on the 890M: [performance.md](performance.md) "M27's baseline". The
 renderer is unchanged.
 
+## M31: the packet's kick off the game thread (2026-11-29)
+
+[performance.md](performance.md) "M31": the streams the DMAC's walk builds go to the sink's thread by their buffers (no copy into its
+queue); the world capture keeps slices of them, copied by the scene's workers; the widened view's packet parts are walked from the
+picture's pages beside memory, which stays untouched; the double run's second journal does not save the first one's pages again. The
+pictures, RAM and the traces are main's.
+
 ## Switches
 
+- M31's: performance.md "Switches" (`RAC3_PERF_SINK_HANDOFF`, `_CAPTURE_SLICES`, `_VIEW_OVERLAY`, `_VIEW_KNOWN`, `_VIEW_DIFF`).
 - M25's: performance.md "Switches" (`RAC3_PERF_VU0L`, `_VU0L_EVERY`, `RAC3_PERF_SKIN_RECMEMO`).
 - M24's: performance.md "Switches" (`RAC3_PERF_VIEW_PAGES`, `_VIEW_MERGE`, `_VIEW_LAZY`, `_DMA_COPY`, `_SKIN_SIMD`, `_SKIN_MEMO`,
   `RAC3_MRP_SKIN_SHADOW`, `RAC3_GL_ZFX_SCISSOR`).

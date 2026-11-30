@@ -34,10 +34,12 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rac3 {
 struct DmaSource;
+struct DmaStream;  // (runtime/kernel/ee_hw_observe.h)
 struct VUState;
 }
 namespace rac3::mrpm {
@@ -62,12 +64,43 @@ inline bool fx_range(int pass) { return pass >= kPassSkyRange && pass <= kPassSe
 
 // ---- the capture (the game's thread) ----
 
+// (M31) a capture's bytes: grown without being zero-filled first (every byte appended is written by the copy that follows)
+template <class T>
+struct CaptureAlloc : std::allocator<T> {
+    template <class U>
+    struct rebind {
+        using other = CaptureAlloc<U>;
+    };
+    CaptureAlloc() = default;
+    template <class U>
+    CaptureAlloc(const CaptureAlloc<U>&) noexcept {}
+    template <class U>
+    void construct(U* p) noexcept {
+        ::new (static_cast<void*>(p)) U;
+    }
+    template <class U, class... A>
+    void construct(U* p, A&&... a) {
+        ::new (static_cast<void*>(p)) U(std::forward<A>(a)...);
+    }
+};
+using CaptureBytes = std::vector<uint8_t, CaptureAlloc<uint8_t>>;
+
 // One world pass's range of the frame's chain as the DMA sent it: its VIF stream (the tags' VIF codes and data, in order)
 struct CaptureRange {
     int pass = 0;               // 0 tfrag, 1 tie, 2 shrub (frame_hooks.h's numbers)
     uint32_t first = 0, end = 0;  // the range's tags [first, end)
     uint32_t mark = 0;          // the WorldMark's id of its place in the replica's primitives
-    std::vector<uint8_t> bytes;
+    CaptureBytes bytes;
+    // (M31, RAC3_PERF_CAPTURE_SLICES) the bytes taken at the kick but not copied yet: slices of the transfers' streams (their buffers
+    // held, ee_hw_observe.h's DmaStream), after `bytes` in order; copied into `bytes` by the scene's worker before its walk
+    // (capture_bytes). `size`: the range's bytes with its slices (the pieces' offsets in `src` count from the range's first byte)
+    struct Slice {
+        std::shared_ptr<DmaStream> s;
+        uint32_t o0 = 0, o1 = 0;
+    };
+    std::vector<Slice> slices;
+    uint32_t size = 0;
+    CaptureBytes check;  // (RAC3_PERF_CAPTURE_SLICES=2: the bytes copied at the kick too, compared with the slices' copy)
     // per piece of it: its first byte in `bytes`, and the EE address its data (from its 17th byte) was read from (a REF's; 0: not known)
     std::vector<std::pair<uint32_t, uint32_t>> src;
     // (the mobys' range, M5) per piece: drawn by this renderer (the replica runs it dry) or left to the replica; the mark of the dry
