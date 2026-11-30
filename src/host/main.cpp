@@ -21,6 +21,8 @@
 //                     e.g. Ratchet moved (a test only, never gameplay): 3000-3004:1a4c60=384.0;1a4c64=137.0;1a4c68=84.0
 //   RAC3_AUTOPILOT=<from>-<to>:x/y;x/y..  port 0's left stick steered toward those points of the level (src/game/lib/libpad.cpp autopilot)
 //   RAC3_ALARM=<seconds>  SIGALRM then (a hang: under gdb, `bt` shows where)
+//   RAC3_CRASH_REPORT=1|gdb  (M32) a crash's signal, registers, call stack and mappings on stderr (gdb: every thread's stack too);
+//                     src/host/crash_report.h
 //   RAC3_DEVMENU_SHOT=<tab>  the debug menu open on that tab (a headless screenshot of it)
 //   RAC3_DEVMENU_DO=<frame>:<action>[:<arg>],..  the debug menu's buttons pressed at those game frames (give:27, equip:27, retire:<class>,
 //                     freeze:<class>, unfreeze, kill, level:<n>, save, load, move:x/y/z, select:<class>, mrpoff:<layer>, hide:<layer>, renderer:mrp1|batch,
@@ -126,6 +128,7 @@
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/vk/vk_context.h>
 #include <host/vk_safety.h>
+#include <host/crash_report.h>
 #include <runtime/vu/vu0.h>
 #include <runtime/vu/vu1.h>
 #ifdef RAC3_DEVTOOLS
@@ -584,6 +587,7 @@ void save_ppm(const char* path, int w, int h) {
 }  // namespace
 
 int main(int /*argc*/, char** /*argv*/) {
+    rac3::host::crash_report_install();  // (M32, testing: RAC3_CRASH_REPORT=1|gdb, src/host/crash_report.h; unset: nothing installed)
     const bool have_disc = std::filesystem::exists(disc_path());
     if (!have_disc || !std::filesystem::exists(disc_boot_elf_path())) {
         std::fprintf(stderr, "\nrac3-native: %s\n"
