@@ -556,6 +556,23 @@ Stability before speed (performance.md "M32"):
 - **Open**: the sanitizers do not see rac3_game and the level units (hand ports, skinning hooks, VU0 copies, generated code); the
   crash-3 fix rests on ThreadSanitizer, not on a reproduction (1 run in about 240 before).
 
+#### M33 status (2026-11-30): VU1's EFU (the P register) on the interpreter and in the ports
+
+performance.md "M33":
+- **Census**: one program in all the game's VU micro code uses the EFU, the core's VU1 set at 0x116078 (11 instructions: 4 ESUM,
+  1 ESADD, 6 MFP); no other MPG packet (core, every level image, VU0 or VU1), no port, no EE macro code (VU0 has no EFU).
+- **Implementation**: `runtime/vu/vu_efu.h` (new, not reached by the level units) from the VU manual's definitions: the 13 ops, MFP,
+  WAITP, the latencies, the busy unit (an op waits for the one in flight), the last result landing at the run's end; the op in flight
+  kept per thread by pipe (VuPipe / VUState unchanged). The interpreter decodes the ops; `gen_vu1l.py` translates them as calls at
+  the instruction's issue index. rac1 has no EFU to port; PCSX2 was read for the edge cases only. No level unit rebuilt.
+- **Proofs**: 85 unit checks; the ports against the interpreter 6,798 starts 0 differ (fast and exact forms, P compared), an
+  ESUM mutation caught at every start; the picture changes only in what the program draws (9 of the 12 levels at the tours' shots);
+  the traces the same on all 33 levels and the 12 widened; RAM differs only in the
+  frame the game reads back from the GS (MBs 6-7); goldens updated for 9 levels' `_d`, `l2_w` and the tour's last shot; the gate PASS
+  (03f32c7).
+- **Open**: no PCSX2 comparison (its AppImage has no headless Qt platform, and no Xvfb here); ESIN / EATAN / EEXP not the
+  hardware's series (unused).
+
 ### Parallel tracks
 - **GPU profiling** (rac1's "GPU rounds"): 20.7 ms busy at 1080p Enhanced blocks 60 FPS whatever the CPU does.
 - **Packet kick off the game thread**: done in M31 (above) for the copies; the walk's own copy and the pieces' classification

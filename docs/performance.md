@@ -302,7 +302,7 @@ build's own output is byte for byte the same build after build. The program has 
 (`execute_cop2_instruction`'s switch, `vu_cop2.h`, has no EFU), so the tool translates them so (`INTERP_NOOP`), and stops on any
 other instruction the translators do not know.
 
-**The P register is never written on the interpreter**, so this program's lengths are not what the PS2 computes: MFP leaves its
+**The P register is never written on the interpreter** (until M33, below: the EFU now runs on both), so this program's lengths are not what the PS2 computes: MFP leaves its
 target register as it was. That is main's picture too (the proofs below are against it). Giving the interpreter and the port the EFU
 (with its latencies) would change what the program draws, toward the PS2's: a change of the picture, to decide and prove against a
 reference (PCSX2), not part of this port.
@@ -1664,6 +1664,122 @@ Against main 7cd45a6's binary, `scratch/m32/proof.sh` (M31's `same.sh`: one run 
   ThreadSanitizer's, the runs only show nothing new. The sampler on level 4 widened at 4 CPUs (its crash's shape, 1 run in about 50
   before): 40 runs clean, 13 of them with samples in the context switch (16 samples: each one an unwind of a broken stack before).
 
+## M33: VU1's EFU, the P register (2026-11-30)
+
+The VU interpreter had no EFU (the elementary function unit, VU1's P register): ESADD, ESUM and MFP did nothing, MFP left its target
+as it was, and M28a's build-time port translated them so. M33 gives both the EFU. A change of the picture toward the PS2's, on the
+levels that run the one program that uses it.
+
+### The census
+
+- **VU micro code, static** (`scratch/m33/census_static.py` + `vudis.py`, own disassembler): every MPG packet in the core
+  (`rac3_main.bin`: 70 packets, 11,834 instructions) and in every level image (75 or 76 packets each: the core's and 5 or 6 of the
+  overlay's), VU0's and VU1's alike: **11 EFU instructions, all in one packet**, the core's second MPG of the set at 0x116078
+  (micro 0x100..0x1d5, `543aeb367bbe1acd`, M28a's program): **4 ESUM, 1 ESADD, 6 MFP**; no WAITP, no other EFU op. Every other
+  packet: none. The boot ELFs (SCUS / SCES) hold 2 / 1 small packets, none; the multiplayer program (I5BOOTN.ELF) shows no MPG in
+  its file (packed) and is not run natively (M16).
+- **The ports**: tools/codegen's translators stop on any EFU op (an `#error`), so the 9 generated VU1 sets and the 4 VU0 sets have
+  none (they compile); the census agrees.
+- **Macro mode**: the EFU belongs to VU1 only (the VU manual: VU0 has no EFU), and COP2's macro instruction set has no EFU op; the
+  EE code (the core's and the boot module's 3,981 COP2 macro words, each level's code record) holds no word with an EFU encoding. Two
+  matches in level 39's (multiplayer) non-code records are random data (their neighbours are not instructions).
+- **Where it runs** (M28a's dynamic census): levels 2, 4, 5, 9, 12, 14, 17, 18, 19, 20, 22 and 29; on 4 and 14 every frame of their
+  opening, on the others from the tours' pause presses on (3601 and after), and on level 2 also after the tour's own level change.
+
+The program's EFU part (the subroutine at 0x11f; the loop 0x160..0x183): ESUM of vf7 (a sum of two 4-lane products) read by MFP into
+vf2.w / vf5.y (and, the next one's, into vf3.y), ESADD of vf4 read into vf1.w and then `SQRT Q, vf1w` (a length). It is scheduled at
+the latencies exactly: each MFP sits ESUM's 12 or ESADD's 11 instructions after its op, and each op 11 or 10 after the previous
+(the unit busy until the instruction before the result). A walk with the VF registers' 4-cycle read-after-write stalls
+(`scratch/m33/stall.py`) finds no stall from the first ESUM on: in this program the instruction count is the cycle count.
+
+### The model (`runtime/vu/vu_efu.h`, from the VU manual's definitions; PCSX2 read for the edge cases, nothing copied)
+
+- An op issued at instruction k is P from instruction k + latency on (Q's convention, 7 / 13): ESADD 11, ERSADD 18, ELENG 18,
+  ERLENG 24, EATANxy / EATANxz 54, ESUM 12, ESQRT 12, ERSQRT 18, ERCPR 12, ESIN 29, EATAN 54, EEXP 44.
+- The unit holds one op: an op (or WAITP) issued while one is in flight waits for it, so the earlier result is P from the next
+  instruction on (the stall itself is not counted, as Q's). This is the rule that decides this program's picture: three of its ops
+  are issued one instruction before the previous result; without it the earlier results would be lost.
+- MFP does not wait (P as it is); the EFU sets no flag; operands and results clamped as the FMAC's; ESADD / ESUM add left to right
+  (x, y, z, w), IEEE single rounding per step (the hardware's own order is not documented; PCSX2's two cores differ here by an ulp).
+  ESQRT / ERSQRT take the operand's magnitude (as SQRT), a reciprocal of zero is the largest float of its sign. ESIN, EATAN,
+  EATANxy / xz and EEXP are the mathematical functions rounded once (the hardware's series are not reproduced bit for bit; the game
+  never runs them).
+- A run's last result lands at its end (`VuMicroRun::finish`, as Q's).
+- **Where its state lives**: `VuPipe` and `VUState` are in headers every level unit includes (`vu_interpreter.h`), so the op in
+  flight is kept in a small per-thread table keyed by the pipe (`VuMicroRun::start` / `finish` open and close it; the interpreter and
+  both port forms reach it through `efu::issue` / `efu::mfp` / `efu::waitp`, at the instruction's own issue index: `p.issued` in
+  the exact step function, `iss + j` in the fast form's block). `vu_efu.h` is new and reached only by `vu_interpreter.cpp`, the
+  build-time ports and `vu_programs.cpp`: **no level unit rebuilt** (`make -n`: none), the codegen fingerprint unchanged
+  (38603b01f036), 5 objects compiled.
+- `tools/vu1local/gen_vu1l.py`: the EFU ops as those calls (tools/codegen's `lower` / `lower_info` / the fast form's `conv`
+  wrapped, not changed); MFP is its bundle's lower destination (an upper op there reads the register as it was; MFP's lanes kept).
+
+### Proofs (M33)
+
+- **Unit** (`tests/vu_efu/efu_test.cpp`, 85 checks, all pass): the 13 ops' arithmetic against the manual's definitions (3-4-12 gives
+  169 / 13 / 1/13, overflow and Inf / denormal operands clamped, reciprocals of zero), each op's latency on the interpreter (MFP at
+  latency - 1 the old P, at latency the result), the busy unit, WAITP, MFP's lanes and vf0, an upper op in MFP's bundle, the landing
+  at the run's end and the next run's MFP.
+- **The ports against the interpreter** (`RAC3_VU1L_CHECK=1`, every start, P now compared too): the fast form **6,798 starts on
+  the 12 levels, 0 differ**; the exact step function (`RAC3_VU_EXACT=1`, new for this check) **6,798, 0 differ**. Negative control:
+  a port whose ESUM leaves out w (`RAC3_VU1L_MUTATE=efu`) differs at **2,131 of 2,131** starts (levels 4 and 17). The pictures with
+  the program on the interpreter (`RAC3_VU1L=0`) are the port's (levels 4 and 17 at 3700, 3900, 4400: 0 pixels).
+- **The pictures** (main's binary against M33's, the tours' runs, shots at 3700 / 3900 / 4400, 960 x 720; `scratch/m33/pix.sh`):
+
+| Level | 3700 | 3900 | 4400 | Where |
+|---|---|---|---|---|
+| 2 | 54,550 | 46,276 | 46,024 | the ground behind the pause menu (y 462-608), up to 23 levels (140 at 3700, the menu's fade) |
+| 4 | 145 | 0 | 0 | the distant object (818-841, 190-198); with the program skipped 97 of them |
+| 5 | 37,790 | 33,517 | 32,809 | the ground behind the pause menu, up to 21 (83 at 3700) |
+| 9 | 41,850 | 66,043 | 287,564 | the whole picture, up to 1 or 2 levels (11 at 4400) |
+| 12 | 34,952 | 148,302 | 60 | the whole picture, up to 2 / 17 / 1 levels |
+| 14 | 0 | 233 | 261 | a strip at (780-957, 412-428), up to 54 |
+| 17 | 5,312 | 4,651 | 4,651 | the pale pieces near the ground (M28a's 5,236 with the program skipped), up to 22 (86 at 3700) |
+| 18 | 118 | 118 | 118 | scattered, 1 level |
+| 19 | 10,760 | 10,352 | 10,854 | a band at the left (0-411, 320-359), up to 15 (57) |
+| 20 | 0 | 0 | 0 | |
+| 22 | 4,035 | 3,275 | 3,148 | a band (y 357-483), up to 13 (42 at 3700) |
+| 29 | 0 | 0 | 0 | |
+
+  What changes is what the program draws (its six MFP targets held whatever the registers had before, now the sums and lengths): on
+  level 2 a ground layer behind the pause menu, which looked washed out evenly and now varies across the ground (the green pool's
+  ring shows); levels 4 and 17 the object and pieces M28a found by skipping the program.
+- **Everything else unchanged** (`run_tours.py`, M33's binary): the 33 levels at the defaults against the goldens: **the behaviour
+  trace the same on all 33**; RAM hash and shots the goldens' on the 24 levels where the program draws nothing at the shots (levels 4,
+  20 and 29 among them); on the 9 others (2, 5, 9, 12, 14, 17, 18, 19, 22) the shots differ, as predicted from the table, and so does
+  the RAM hash, from the first pause action on (frame 3803; 3554 on level 18, 4003 on level 14), only in MBs 6 and 7: **the frame the
+  game copies from the GS into EE memory** (settings.md "Another picture read back"). RAM dumps against main's (levels 2, 9, 14, 18):
+  the differing bytes lie in 0x6ef000..0x78af3b alone (level 2: all inside 0x6ac000..0x748000, M10's read-back buffer; deltas
+  pixel-like, a median of 6, spread over the bytes as CT24 is); with `RAC3_RAMHASH_MASK=packets` (the frame packet buffers left out)
+  level 2's hashes are the goldens'. The 12 levels widened against main's binary's own runs: the same result (traces the same on 12,
+  RAM and shots the same on 4, 20 and 29). Main's binary matched these goldens (l2_w, l20_w checked).
+- **Not predicted, then proved**: the gate's `tour_d` / `tour_w` differ at their last shot (20000), which is on level 2, reached by
+  the tour's own level change at 19,191: the program runs there too (787 starts in tour_d, its port the interpreter's: 0 differ), and
+  that shot changes in level 2's band (y 462-608, 52,966 pixels; with the program skipped main's differs there by 54,319), every
+  other shot, the trace and the RAM hash the goldens'.
+- **The gate**: **PASS** on wip/m33 03f32c7 (binary ef85354e3067, 1,180 s): the fingerprint 38603b01f036, 0 objects
+  compiled, the oracle's 15 checks, the 14 tours, the guard. Goldens updated for the proved change only (scratch/native/golden
+  MANIFEST, old files in scratch/m33): `l2_d l5_d l9_d l12_d l14_d l17_d l18_d l19_d l22_d` (the levels preset) and `l2_w`: shots,
+  RAM hash and log (the traces unchanged); `tour_d`, `tour_w`: shots only; golden_packets: `l2_d`, `l2_w`, `tour_d`, `tour_w` shots
+  only (their masked RAM hashes unchanged). The first gate run (before the tours' goldens) failed only on tour_d / tour_w's shot
+  20000.
+- **PCSX2** (approved as the reference): not run. The AppImage (/home/daino/.local/bin/PCSX2.AppImage) carries only the xcb and
+  Wayland Qt platform plugins (`QT_QPA_PLATFORM=offscreen`: "Could not find the Qt platform plugin offscreen"; available: xcb,
+  wayland-brcm, wayland-egl, wayland), and the machine has no Xvfb or headless compositor: it would have to open a window on the
+  desktop, which the rules exclude. Prepared and not needed then: the warp straight from the front end (0x1d9d84 = the level,
+  0x1d5b74 = 1: `boot_sequence.md` section 3, item 9) through PINE, and the savestate's own screenshot as the picture. The model rests
+  on the manual's definitions, the program's own schedule (above) and the unit checks.
+
+### Left (M33)
+
+- A picture check against PCSX2 or the PS2 (a headless PCSX2 build, or Xvfb, would allow it: the scenes above, level 2's pause menu
+  the largest).
+- The EFU's stall is not counted (as the FDIV's and the VF registers' are not): only timing-relative state could see it (Q, the
+  flags' 4-instruction window); this program has no such case.
+- ESIN / EATAN / EEXP as the hardware's series, if a program ever needs them.
+- Speed not timed: the EFU's calls are out of line (a per-thread table lookup each); single headless runs of levels 4, 14, 17 and 2
+  took within a second of main's over 4,400 frames (noise).
+
 ## What is left toward 60 frames a second
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
@@ -1690,8 +1806,8 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   renderer's preparing and drawing, the GS replica's own primitives). M28b took the frame's freeing off it and two of Vulkan's
   per-batch costs; M28c the scene's lateness (level 4), the batches' and commands' making and the casters' batches made three or
   four times; what is left: level 1's world walk, Vulkan's recording, the replica's loop over 20,000+ primitives (M28c, "Left").
-- **The EFU on the VU interpreter and in the ports** (M28a): the P register's ops do nothing today; the PS2's results would change
-  the core's set at 0x116078's picture (to decide and prove against PCSX2).
+- **The EFU on the VU interpreter and in the ports**: done in M33 (above); the picture of the core's set at 0x116078 changed toward
+  the PS2's, not yet checked against PCSX2.
 
 ## Switches
 
@@ -1707,8 +1823,9 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_VU0L=0` | (M25; every level since M30b) the levels' VU0 routines as generated (`=2`: the unit's function and the copy compared at each call; `RAC3_PERF_VU0L_EVERY=n` one in n, `RAC3_PERF_VU0L_LEVEL=n` on level n only) |
 | `RAC3_PERF_SKIN_RECMEMO=0` | (M25) every record skinned by the reference (`=2`: every hit skinned again and compared) |
 | `RAC3_VU1L=0` | (M28a) the build-time VU1 ports left out: their programs on the VU interpreter, as before |
-| `RAC3_VU1L_CHECK=n` | (M28a, testing) one start in n of those ports also run on the interpreter, compared (a summary at exit) |
+| `RAC3_VU1L_CHECK=n` | (M28a, testing) one start in n of those ports also run on the interpreter, compared (a summary at exit; M33: P compared too, `RAC3_VU_EXACT=1` checks the exact step function) |
 | `RAC3_VU1L_SKIP=1` | (M28a, testing) those programs run nothing (what they draw, by its absence) |
+| `RAC3_VU1L_MUTATE=efu` | (M33, testing, at build time) the fast port's ESUM without its w lane: the check's negative control |
 | `RAC3_VU1_DUMP_FALLBACK=<dir>` | (M28a, testing, with `RAC3_VU_FALLBACK=1`) the micro memory of each (start, micro image) the interpreter runs |
 | `RAC3_PERF_RELEASE_THREAD=0` | (M28b) a drawn frame's primitives and world scene freed on the main thread |
 | `RAC3_PERF_RT_POOL=0` | (M28b, Vulkan) a render target made again destroys its image and makes a new one |
