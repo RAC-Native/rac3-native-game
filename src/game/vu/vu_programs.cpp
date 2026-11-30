@@ -91,6 +91,7 @@ void vu1_run_checked(const Vu1Program& prog, VUState& vu, uint32_t start, VuNati
     if (ref->vi != vu.vi) d += "vi ";
     if (std::memcmp(&ref->acc, &vu.acc, 16) != 0) d += "acc ";
     if (std::memcmp(&ref->q, &vu.q, 4) != 0 || std::memcmp(&ref->i, &vu.i, 4) != 0) d += "q/i ";
+    if (std::memcmp(&ref->p, &vu.p, 4) != 0) d += "p ";  // (M33: the EFU's P, its last op landed at the run's end)
     if (ref->macflag != vu.macflag || ref->statusflag != vu.statusflag || ref->clipflag != vu.clipflag) d += "flags ";
     if (ref->mem != vu.mem) d += "mem ";
     if (pr != pf) d += "kicks ";
@@ -164,7 +165,8 @@ void vu1l_start(VUState& vu, uint32_t start, const std::function<void(uint32_t)>
         static std::atomic<uint64_t> starts{0};
         if (starts++ % static_cast<uint64_t>(every) == 0) {
             vuprof::Scope prof(1);
-            vu1_run_checked(prog, vu, start, prog.fast, kick, image.data());
+            static const bool exact = std::getenv("RAC3_VU_EXACT") != nullptr;  // (M33: the exact step function checked instead)
+            vu1_run_checked(prog, vu, start, exact ? prog.exact : prog.fast, kick, image.data());
             vu.xgkick_hook = nullptr;
             return;
         }
