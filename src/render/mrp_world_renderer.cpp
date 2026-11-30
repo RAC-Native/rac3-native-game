@@ -1577,7 +1577,9 @@ namespace {
 
 // orig: (none) the frame's GPU data (once a scene): the tfrag frame dispatched, the commands and words uploaded (M28c: the workers' when planned)
 bool prepare(WorldFrame& wf) {
-    if (g_prepared == wf.scene.serial && wf.scene.serial != 0) return wf.scene.ok;
+    // (M32: by the capture's serial - the scene's is the worker's to write until ready() below, ThreadSanitizer's data race; the scene
+    // takes the capture's at its build's start, so the same frames are skipped)
+    if (g_prepared == wf.cap->serial && g_prepared != 0) return wf.scene.ok;
     const auto t0 = std::chrono::steady_clock::now();
     {
         const prof::Zone wait_zone(prof::kSceneWait);  // (M28b: the wait for the scene's workers, apart from the drawing's own work)
