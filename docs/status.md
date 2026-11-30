@@ -340,7 +340,13 @@ the boot ELF's loader, which unpacks the game.
     read leftover registers before; what it draws changes on 9 of its 12 levels (level 2's ground behind the pause menu, level 4's
     distant object, level 14's strip, level 17's pale pieces, small brightness changes elsewhere). The ports match the interpreter (6,798 starts, both forms, a mutation caught); 85 unit
     checks; the traces the same on every level; RAM differs only in the frame the game reads back
-    from the GS; the goldens of those tours updated; the gate PASS. No level unit rebuilt. PCSX2 could not run headless here: not compared with it yet.
+    from the GS; the goldens of those tours updated; the gate PASS. No level unit rebuilt.
+  - **M33b: M33's EFU picture checked against PCSX2 (2026-11-30)**, [performance.md](performance.md) "M33b". PCSX2 run headless
+    under Xvfb (the Software renderer, its own config), driven along the tours' route by PINE and XTest, the camera matched; PCSX2's
+    own EFU switched off by writing the program's six MFPs as NOPs. The new picture is the closer one: level 2's ground behind the
+    pause menu (where the change is 4+ levels: 5.4 -> 2.7 from PCSX2, its own EFU's change 0.93 correlated with ours), level 17's
+    pale pieces (6.7 -> 2.5), level 12's large changes (same place and sign, about 0.6 of our size). The 1-level part of the change
+    (all of level 9's, most of level 12's pixels) does not appear in PCSX2: open, the packets to be compared next. No code changed.
   - **M34: Enhanced's GPU time on the 890M (2026-11-30)**, [performance.md](performance.md) "M34". Measured first on Vulkan and
     OpenGL, five levels, 4:3 and widened, Original and Enhanced's three presets: Enhanced's GPU was the shrub, tie and moby vertices'
     VU arithmetic in the vertex shaders, worked out again by every caster pass (three cascades, up to 24 cube faces) and by both
