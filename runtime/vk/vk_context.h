@@ -134,6 +134,7 @@ double timed_submit(const std::function<void(VkCommandBuffer)>& record);
 
 // What the device can do (init's check: GitHub issue #113)
 bool has_float64();             // shaderFloat64: the tfrag compute shader's doubles
+bool has_vertex_stores();       // (M34) vertexPipelineStoresAndAtomics: the casters' kept vertices (mrp_world_renderer.cpp)
 // an Intel GPU of generation 9 (Skylake .. Comet Lake, the UHD 620) or older: its doubles are slow (the tfrags made on the CPU
 // unless RAC3_TFRAG_CPU=0; issue #113)
 bool float64_slow();
@@ -215,7 +216,8 @@ void blit_image(GpuImage& src, int sx0, int sy0, int sx1, int sy1, GpuImage& dst
                 VkImageLayout dst_final_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 void read_image_rgba(GpuImage& src, int w, int h, void* out_rgba);
 // (M23) the w x h texels at (x, y) of one aspect of `src` (colour: RGBA bytes; depth: 32-bit floats), `texel` bytes each, waited for
-void read_image_region(GpuImage& src, VkImageAspectFlags aspect, int x, int y, int w, int h, size_t texel, void* out);
+// (M34: `layer`, the array layer read)
+void read_image_region(GpuImage& src, VkImageAspectFlags aspect, int x, int y, int w, int h, size_t texel, void* out, uint32_t layer = 0);
 // A same-size copy (vkCmdCopyImage: any format, the depth and the stencil too, unlike a blit), each image left in `final`
 void copy_image(GpuImage& src, int sx, int sy, GpuImage& dst, int dx, int dy, int w, int h, VkImageAspectFlags aspect,
                 VkImageLayout src_final, VkImageLayout dst_final);

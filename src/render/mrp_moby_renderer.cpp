@@ -397,6 +397,10 @@ void main() {
     // (M12, a caster: Shadow Distance - the moby's origin's view depth, its rows' T.w, past it no shadow of the sun)
     if (uShPass == 1 && uShMobyDist > 0.0 && abs(uintBitsToFloat(rw[uRec + 15])) > uShMobyDist) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 #endif
+#ifdef MRP_CAST
+    sh_store(0u, rw[uRec + int(rw[uRec + 23]) + int(((d0 >> 16) & 0xffu) - 1u)], rw[uRec + int(rw[uRec + 23]) + int(((tw[uKv + int(tw[c0 + 2]) * 2] >> 16) & 0xffu) - 1u)], s, t, h,
+             X, Y, (Z >> 4) & 0xffffffu, (f >> 4) & 0xffu);  // (M34: kept for the frame's other caster passes and its world passes, mrp_world_renderer.cpp)
+#endif
 }
 )";
 

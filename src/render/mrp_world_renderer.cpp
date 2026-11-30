@@ -32,6 +32,9 @@
 #ifndef GL_DRAW_INDIRECT_BUFFER
 #define GL_DRAW_INDIRECT_BUFFER 0x8F3F
 #endif
+#ifndef GL_SHADER_STORAGE_BARRIER_BIT
+#define GL_SHADER_STORAGE_BARRIER_BIT 0x00002000
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -269,6 +272,13 @@ float gW = 1.0;
 // a draw command's own words (per run: the command's baseInstance names them): the template's words, the record, the run's first corner
 layout(std430, binding = 4) readonly buffer Desc { uvec4 dsc[]; };
 int uKv, uLw, uPos, uUv, uRec, uFirst, uDyn, uDynAt;
+#ifdef MRP_CAST
+// (M34, RAC3_PERF_CASTER_REPLAY) the casters' vertices of the frame (shrub, tie, moby runs): per vertex four words of four (sh_store) -
+// written by the frame's first caster pass, read by the others and by the world's lit passes (kVsReplay, kVsReplayW); the run's first
+// slot its command's word b.w
+layout(std430, binding = 5) buffer Wpc { uvec4 wpc[]; };
+int uSlot;
+#endif
 void load_desc() {
     uvec4 a = dsc[2 * gl_BaseInstance], b = dsc[2 * gl_BaseInstance + 1];
     uKv = int(a.x);
@@ -279,6 +289,9 @@ void load_desc() {
     uFirst = int(b.x);
     uDyn = int(b.y);
     uDynAt = int(b.z);
+#ifdef MRP_CAST
+    uSlot = int(b.w);
+#endif
 }
 noperspective out vec4 vColor;
 noperspective out vec3 vTex;
@@ -321,6 +334,18 @@ void emit(uint X, uint Y, uint z, uint fog, uint c, float s, float t, float q) {
 #endif
     gl_Position = p;
 }
+#if defined(MRP_CAST) && !defined(MRP_REPLAY)
+// (M34) the vertex kept for the frame's other caster passes (kVsReplay) and the world's lit passes (kVsReplayW): its world point,
+// whether its triangle is dropped; its colour word both ways (its own, its triangle's first corner's: uFlat's two choices), S T Q's
+// words; emit's X Y Z F; gW
+void sh_store(uint drop, uint c_own, uint c_flat, uint s, uint t, uint q, uint X, uint Y, uint z, uint f) {
+    int i = 4 * (uSlot + gl_VertexID - uFirst);
+    wpc[i] = uvec4(floatBitsToUint(gShWp), drop);
+    wpc[i + 1] = uvec4(c_own, c_flat, s, t);
+    wpc[i + 2] = uvec4(q, X, Y, z);
+    wpc[i + 3] = uvec4(f, floatBitsToUint(gW), 0u, 0u);
+}
+#endif
 )";
 // a GS stream's vertex (SceneFrame::sverts: X Y Z F, S T Q, RGBA; the flat triangles' colours made by the CPU)
 const char* kVsStream = R"(
@@ -368,6 +393,9 @@ void main() {
     int c0 = uFirst + (gl_VertexID - uFirst) / 3 * 3;  // (the triangle's first corner)
     uint c = rw[rec + 16 + int((uFlat != 0 ? tw[uKv + int(tw[c0 + 2])] : k) >> 24)];
     emit(X, Y, (Z >> 4) & 0xffffffu, rw[rec + 40], c, uintBitsToFloat(s), uintBitsToFloat(t), uintBitsToFloat(h));
+#ifdef MRP_CAST
+    sh_store(0u, rw[rec + 16 + int(k >> 24)], rw[rec + 16 + int(tw[uKv + int(tw[c0 + 2])] >> 24)], s, t, h, X, Y, (Z >> 4) & 0xffffffu, rw[rec + 40]);
+#endif
 }
 )";
 // tie A's instance draw (RAC3's program: tie_mrp.cpp's model, its culling 0x002 in the vertex shader)
@@ -461,6 +489,51 @@ void main() {
     uint c = rw[R + 20 + int(cs - 1u)];
     emit(X, Y, (Z >> 4) & 0xffffffu, (f >> 4) & 0xffu, c, uintBitsToFloat(s), uintBitsToFloat(t), uintBitsToFloat(h));
     if (drop) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);  // (ADC: outside the clip volume, the triangle not drawn)
+#ifdef MRP_CAST
+    sh_store(drop ? 1u : 0u, rw[R + 20 + int(tw[ko + 2] - 1u)], rw[R + 20 + int(tw[uKv + int(tw[c0 + 2]) * 5 + 2] - 1u)], s, t, h, X, Y, (Z >> 4) & 0xffffffu,
+             (f >> 4) & 0xffu);
+#endif
+}
+)";
+
+// (M34, RAC3_PERF_CASTER_REPLAY) a caster pass after the frame's first: a shrub / tie / moby vertex from what the first pass kept
+// (sh_store) - its world point into the light's clip space as sh_vertex puts it (1 a cascade, 2 a cube face: the same product), its
+// triangle dropped as the first pass dropped it, the moby's Shadow Distance as kMobyVsMain tests it; the alpha-tested casters' fragment
+// inputs (the colour, S T Q, the clamp) as emit makes them. No VU arithmetic: the expensive part of the casters' vertices done once
+const char* kVsReplay = R"(
+void main() {
+    load_desc();
+    int i = 4 * (uSlot + gl_VertexID - uFirst);
+    uvec4 a = wpc[i], b = wpc[i + 1], e = wpc[i + 2];
+    vec3 wp = uintBitsToFloat(a.xyz);
+    uint c = uFlat != 0 ? b.y : b.x;
+    float q = uintBitsToFloat(e.x);
+    if (q == 0.0) q = 1.0;
+    vColor = vec4(uByte[c & 0xffu], uByte[(c >> 8) & 0xffu], uByte[(c >> 16) & 0xffu], uByte[c >> 24]);
+    vTex = vec3(uintBitsToFloat(b.z), uintBitsToFloat(b.w), q);
+    vFog = 0.0;
+    vClamp = vec4(1.0, 1.0, float(uLaunder), float(uLaunder));
+    vShW = vec4(wp, 1.0);
+    vShKind = MRP_KIND;
+    vec4 p = uShLight * vec4(wp, 1.0);
+    if (a.w != 0u) p = vec4(2.0, 2.0, 2.0, 1.0);
+#if MRP_KIND == 4
+    if (uShPass == 1 && uShMobyDist > 0.0 && abs(uintBitsToFloat(rw[uRec + 15])) > uShMobyDist) p = vec4(2.0, 2.0, 2.0, 1.0);
+#endif
+    gl_Position = p;
+}
+)";
+// (M34, RAC3_PERF_CASTER_REPLAY) the world's lit passes (Graphics Enhanced) of a shrub / tie / moby run the frame's first caster pass
+// drew: its vertices as that pass kept them (sh_store), through emit as the kind's own main hands them over - the same values, the same
+// emit and sh_vertex - and the tie's culling's drop; no VU arithmetic (each split batch draws its runs twice: the Z, then the colour)
+const char* kVsReplayW = R"(
+void main() {
+    load_desc();
+    int i = 4 * (uSlot + gl_VertexID - uFirst);
+    uvec4 a = wpc[i], b = wpc[i + 1], e = wpc[i + 2], g = wpc[i + 3];
+    gW = uintBitsToFloat(g.y);
+    emit(e.y, e.z, e.w, g.x, uFlat != 0 ? b.y : b.x, uintBitsToFloat(b.z), uintBitsToFloat(b.w), uintBitsToFloat(e.x));
+    if (a.w != 0u) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 }
 )";
 
@@ -566,9 +639,17 @@ PfnMultiDrawElementsIndirect p_mdei = nullptr;
 // shader's alpha test discards: mrp_world_draw_mark)
 // (M12) and [2 kProgs + i] the lit variants of the same (mrp_lighting.h: MRP_LIT defined, the lighting's GLSL spliced in)
 constexpr int kAllProgs = 4 * kProgs;
-GLuint g_prog[kAllProgs] = {};
-Locs g_loc[kAllProgs];
-LitLocs g_lit_loc[kAllProgs];
+// (M34, RAC3_PERF_CASTER_DEPTH) and [kDepthProgs + i] the lit vertex program alone, no fragment program: the casters that cannot discard
+// (their alpha test off), depth only - the rasteriser's depth, the same as the lit program's, which writes none of its own.
+// (M34, RAC3_PERF_CASTER_REPLAY) the shrub, tie and moby casters' passes: the frame's first keeps its vertices ([kStore* + i], MRP_CAST:
+// the lit vertex program and sh_store; D depth only, F with the lit fragment program), the others take them ([kRepl* + i]: kVsReplay)
+// and the world's lit passes of those runs ([kWRepl / kWReplE + i]: kVsReplayW with the lit fragment program, late / early tests)
+constexpr int kDepthProgs = kAllProgs, kStoreD = kAllProgs + kProgs, kStoreF = kAllProgs + 2 * kProgs, kReplD = kAllProgs + 3 * kProgs,
+              kReplF = kAllProgs + 4 * kProgs, kWRepl = kAllProgs + 5 * kProgs, kWReplE = kAllProgs + 6 * kProgs;
+constexpr int kProgSlots = kAllProgs + 7 * kProgs;
+GLuint g_prog[kProgSlots] = {};
+Locs g_loc[kProgSlots];
+LitLocs g_lit_loc[kProgSlots];
 bool g_lit_now = false;  // (M12) the mark being drawn is lit (the world and the mobys of a lit frame): the lit variants bound
 PostTarget g_post_target;  // (M12) the 3D's target as its last lit batch was drawn into it (the post pass's)
 bool g_part_now = false;
@@ -620,14 +701,22 @@ bool init_gl() {
     };
     const GLuint fs_lit = compile(GL_FRAGMENT_SHADER, lit_fs(kFs));
     const GLuint fs_lit_early = compile(GL_FRAGMENT_SHADER, lit_fs(fs_early_src));
-    for (int i = 0; i < kAllProgs; ++i) {
-        const bool lit = i >= 2 * kProgs, early = (i / kProgs) % 2 == 1;
-        std::string vs = std::string(kVsHead) + (lit ? kLitVs : "") + mrp::kVuGlsl + kVsEmit + mains[i % kProgs];
-        if (lit) vs.insert(vs.find('\n') + 1, "#define MRP_LIT 1\n#define MRP_KIND " + std::to_string(i % kProgs) + "\n");
+    for (int i = 0; i < kProgSlots; ++i) {
+        // (M34) the casters' variants past kAllProgs: v 0 depth only, 1 / 2 the first pass's (kept: depth only / with the lit fragment
+        // program), 3 / 4 the others' (kVsReplay), 5 / 6 the world's lit passes from them (kVsReplayW; late / early tests); 1..6 for the
+        // shrub, tie and moby only
+        const int var = i < kAllProgs ? -1 : (i - kAllProgs) / kProgs;
+        if (var >= 1 && i % kProgs < kProgShrub) continue;
+        const bool lit = i >= 2 * kProgs, early = var == 6 || (var < 0 && (i / kProgs) % 2 == 1), depth_only = var == 0 || var == 1 || var == 3;
+        const bool cast = var >= 1, replay = var >= 3;
+        std::string vs = std::string(kVsHead) + (lit ? kLitVs : "") + mrp::kVuGlsl + kVsEmit + (var >= 5 ? kVsReplayW : replay ? kVsReplay : mains[i % kProgs]);
+        if (lit)
+            vs.insert(vs.find('\n') + 1, "#define MRP_LIT 1\n#define MRP_KIND " + std::to_string(i % kProgs) + "\n" + (cast ? "#define MRP_CAST 1\n" : "") +
+                                              (replay ? "#define MRP_REPLAY 1\n" : ""));
         const GLuint v = compile(GL_VERTEX_SHADER, vs);
         const GLuint p = glCreateProgram();
         glAttachShader(p, v);
-        glAttachShader(p, lit ? (early ? fs_lit_early : fs_lit) : (early ? fs_early : fs));
+        if (!depth_only) glAttachShader(p, lit ? (early ? fs_lit_early : fs_lit) : (early ? fs_early : fs));
         glLinkProgram(p);
         GLint ok = 0;
         glGetProgramiv(p, GL_LINK_STATUS, &ok);
@@ -692,6 +781,8 @@ struct VkPipeKey {
 struct VkWorld {
     bool tried = false, ok = false;
     VkShaderModule vs[2][kProgs] = {}, fs[4] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early
+    VkShaderModule cast_vs[kProgs] = {}, repl_vs[kProgs] = {}, wrepl_vs[kProgs] = {};  // (M34) the casters' first pass's / the others' / the world's (shrub, tie, moby)
+    vk::GpuBuffer wpc;  // (M34) the casters' kept vertices (set 0's binding 5)
     VkDescriptorSetLayout set0 = VK_NULL_HANDLE, set1 = VK_NULL_HANDLE, set2 = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     std::unordered_map<uint64_t, VkPipeline> pipes;
@@ -717,6 +808,10 @@ void vk_world_shutdown() {
             if (m != VK_NULL_HANDLE) vkDestroyShaderModule(d, m, nullptr);
     for (VkShaderModule m : g_vkw.fs)
         if (m != VK_NULL_HANDLE) vkDestroyShaderModule(d, m, nullptr);
+    for (const VkShaderModule* v : {g_vkw.cast_vs, g_vkw.repl_vs, g_vkw.wrepl_vs})
+        for (int k = 0; k < kProgs; ++k)
+            if (v[k] != VK_NULL_HANDLE) vkDestroyShaderModule(d, v[k], nullptr);
+    vk::destroy_buffer_now(g_vkw.wpc);
     if (g_vkw.layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, g_vkw.layout, nullptr);
     for (VkDescriptorSetLayout l : {g_vkw.set0, g_vkw.set1, g_vkw.set2})
         if (l != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(d, l, nullptr);
@@ -747,13 +842,20 @@ bool vk_world_init() {
     RAC3_MRPW_VS(kProgTie, Tie);
     RAC3_MRPW_VS(kProgMoby, Moby);
 #undef RAC3_MRPW_VS
+#define RAC3_MRPW_CVS(i, N)                                                                                                                  \
+    g_vkw.cast_vs[i] = mod(sh::kMrpw##N##CastVs, sizeof sh::kMrpw##N##CastVs), g_vkw.repl_vs[i] = mod(sh::kMrpw##N##ReplVs, sizeof sh::kMrpw##N##ReplVs), \
+    g_vkw.wrepl_vs[i] = mod(sh::kMrpw##N##WReplVs, sizeof sh::kMrpw##N##WReplVs)
+    RAC3_MRPW_CVS(kProgShrub, Shrub);  // (M34)
+    RAC3_MRPW_CVS(kProgTie, Tie);
+    RAC3_MRPW_CVS(kProgMoby, Moby);
+#undef RAC3_MRPW_CVS
     g_vkw.fs[0] = mod(sh::kMrpwFs, sizeof sh::kMrpwFs);
     g_vkw.fs[1] = mod(sh::kMrpwEarlyFs, sizeof sh::kMrpwEarlyFs);
     g_vkw.fs[2] = mod(sh::kMrpwLitFs, sizeof sh::kMrpwLitFs);
     g_vkw.fs[3] = mod(sh::kMrpwLitEarlyFs, sizeof sh::kMrpwLitEarlyFs);
     const VkShaderStageFlags vs = VK_SHADER_STAGE_VERTEX_BIT, fs = VK_SHADER_STAGE_FRAGMENT_BIT;
     const VkDescriptorType sb = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, ub = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, ci = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    g_vkw.set0 = vk_set_layout({{sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}});
+    g_vkw.set0 = vk_set_layout({{sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}});  // (M34: 5 the casters' kept vertices)
     g_vkw.set1 = vk_set_layout({{ub, vs | fs}, {ci, fs}});
     g_vkw.set2 = vk_set_layout({{ub, vs | fs}, {ci, fs}, {ci, fs}});
     const VkDescriptorSetLayout sets[3] = {g_vkw.set0, g_vkw.set1, g_vkw.set2};
@@ -806,9 +908,12 @@ VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d) {
     }
     vk::GraphicsPipelineDesc x = d;
     x.layout = g_vkw.layout;
-    const bool lit = pi >= 2 * kProgs, early = (pi / kProgs) % 2 == 1;
-    x.vs = g_vkw.vs[lit ? 1 : 0][pi % kProgs];
-    x.fs = g_vkw.fs[(lit ? 2 : 0) + (early ? 1 : 0)];
+    // (M34) past kAllProgs the casters' variants (init_gl's `var`): depth only (no fragment stage), the first pass's, the others'
+    const int var = pi < kAllProgs ? -1 : (pi - kAllProgs) / kProgs, kind = pi % kProgs;
+    const bool lit = pi >= 2 * kProgs, early = var == 6 || (var < 0 && (pi / kProgs) % 2 == 1);
+    x.vs = var >= 5 ? g_vkw.wrepl_vs[kind] : var >= 3 ? g_vkw.repl_vs[kind] : var >= 1 ? g_vkw.cast_vs[kind] : g_vkw.vs[lit ? 1 : 0][kind];
+    x.fs = var == 0 || var == 1 || var == 3 ? VK_NULL_HANDLE : var >= 5 ? g_vkw.fs[early ? 3 : 2] : var >= 2 ? g_vkw.fs[2] : g_vkw.fs[(lit ? 2 : 0) + (early ? 1 : 0)];
+    if (x.vs == VK_NULL_HANDLE) return VK_NULL_HANDLE;
     x.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     x.cull_mode = VK_CULL_MODE_NONE;
     x.vertex_bindings.clear();
@@ -838,7 +943,7 @@ void vk_frame_words(const SceneFrame& S) {
 
 // orig: (none) (M23) set 0 (the storage buffers: glBindBufferBase 0..4's) and the tfrag triangles' index buffer bound for the draws
 void vk_bind_words() {
-    VkDescriptorBufferInfo bi[5];
+    VkDescriptorBufferInfo bi[6];
     const VkBuffer tw = reinterpret_cast<VkBuffer>(tpl_words().vk_buffer(vk::frame_index()));
     const VkBuffer tv = reinterpret_cast<VkBuffer>(tfrag_gpu_vk_vbo()), ti = reinterpret_cast<VkBuffer>(tfrag_gpu_vk_ibo());
     bi[0] = {tw != VK_NULL_HANDLE ? tw : g_vkw.dummy.buffer, 0, VK_WHOLE_SIZE};
@@ -846,9 +951,10 @@ void vk_bind_words() {
     bi[2] = g_vkw.sv;
     bi[3] = {tv != VK_NULL_HANDLE ? tv : g_vkw.dummy.buffer, 0, VK_WHOLE_SIZE};
     bi[4] = g_vkw.dsc;
+    bi[5] = {g_vkw.wpc.buffer != VK_NULL_HANDLE ? g_vkw.wpc.buffer : g_vkw.dummy.buffer, 0, VK_WHOLE_SIZE};  // (M34)
     const VkDescriptorSet set = vk::alloc_descriptor_set(g_vkw.set0);
-    VkWriteDescriptorSet w[5]{};
-    for (uint32_t i = 0; i < 5; ++i) {
+    VkWriteDescriptorSet w[6]{};
+    for (uint32_t i = 0; i < 6; ++i) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[i].dstSet = set;
         w[i].dstBinding = i;
@@ -856,7 +962,7 @@ void vk_bind_words() {
         w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         w[i].pBufferInfo = &bi[i];
     }
-    vkUpdateDescriptorSets(vk::device(), 5, w, 0, nullptr);
+    vkUpdateDescriptorSets(vk::device(), 6, w, 0, nullptr);
     const VkCommandBuffer cb = vk::cmd();
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkw.layout, 0, 1, &set, 0, nullptr);
     if (ti != VK_NULL_HANDLE) vkCmdBindIndexBuffer(cb, ti, 0, VK_INDEX_TYPE_UINT32);
@@ -1534,6 +1640,20 @@ void make_commands(const SceneFrame& S, const TfragGpuFrame& tf, size_t from, si
         }
     }
 }
+// orig: (none) (M34, RAC3_PERF_CASTER_REPLAY) each shrub / tie / moby run's first slot of the casters' kept vertices (its command's word
+// b.w, desc's 7: a prefix sum of the runs' vertex counts in run order); the frame's count of slots
+uint32_t g_wpc_slots = 0;
+void assign_slots(const SceneFrame& S, const std::vector<uint32_t>& cmda, std::vector<uint32_t>& desc) {
+    uint32_t n = 0;
+    const size_t m = std::min({S.runs.size(), cmda.size() / 4, desc.size() / 8});
+    for (size_t i = 0; i < m; ++i) {
+        const RunKind k = S.runs[i].kind;
+        if (k != RunKind::Shrub && k != RunKind::Tie && k != RunKind::Moby) continue;
+        desc[8 * i + 7] = n;
+        n += cmda[4 * i];
+    }
+    g_wpc_slots = n;
+}
 struct PlanStats {
     std::atomic<uint64_t> planned{0}, used{0}, other_regs{0}, none{0}, cmds_used{0}, chk_places{0}, chk_bad{0}, chk_cmds{0}, chk_cmds_bad{0};
 } g_plan_st;
@@ -1615,6 +1735,7 @@ bool prepare(WorldFrame& wf) {
         cmda = std::move(P->cmda);
         cmde = std::move(P->cmde);
         make_commands(S, g_tf, P->cmd_runs, S.runs.size(), cmda, cmde, desc);
+        assign_slots(S, cmda, desc);  // (M34)
         if (vk::is_active()) {
             g_vkw.cmda = cmda;
             g_vkw.cmde = cmde;
@@ -1718,6 +1839,8 @@ bool prepare(WorldFrame& wf) {
             }
             }
         }
+        if (P != nullptr && plan_mode() == 2) assign_slots(S, P->cmda, P->desc);  // (M34; the check below: the workers' commands with the same slots)
+        assign_slots(S, cmda, desc);  // (M34)
         if (vk::is_active()) {  // (M23: kept for the frame's ring, vk_frame_words)
             g_vkw.cmda = cmda;
             g_vkw.cmde = cmde;
@@ -1835,6 +1958,8 @@ void bind_run_texture(const RunKey& k, bool tme, int& white, float& layer, int& 
     }
 }
 
+bool world_replay(const SceneFrame& S, RunKind kind, uint32_t first, uint32_t last);  // (M34, below)
+GLuint g_wpc_buf_gl();
 void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uint32_t>& runs, const std::vector<uint8_t>& early, const SceneFrame& S) {
     if (runs.empty()) return;
     gs::HostState hs;
@@ -1954,8 +2079,9 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             const uint8_t e = early[i];
             size_t j = i + 1;
             while (j < runs.size() && S.runs[runs[j]].kind == kind && early[j] == e) ++j;
-            const int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
-                           (e != 0 ? kProgs : 0) + (g_lit_now ? 2 * kProgs : 0);
+            int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
+                     (e != 0 ? kProgs : 0) + (g_lit_now ? 2 * kProgs : 0);
+            if (world_replay(S, kind, runs[i], runs[j - 1])) pi = (e != 0 ? kWReplE : kWRepl) + pi % kProgs;  // (M34)
             subs.push_back({i, j, pi, kind == RunKind::Tfrag, hs.split ? vk_world_pipe(pi, zd) : VK_NULL_HANDLE, vk_world_pipe(pi, cd)});
             i = j;
         }
@@ -1980,7 +2106,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
         draw_all_vk(0);
         return;
     }
-    bool set[kAllProgs] = {};
+    bool set[kProgSlots] = {};
     auto use = [&](int pi, int pass) {
         glUseProgram(g_prog[pi]);
         const Locs& L = g_loc[pi];
@@ -2034,8 +2160,12 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             const uint32_t first = runs[i], last = runs[j - 1];
             const GLsizei n = static_cast<GLsizei>(last - first + 1);
             if (!check) g_st.segs += static_cast<uint64_t>(j - i);
-            const int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
-                           (e != 0 && !check ? kProgs : 0) + (g_lit_now ? 2 * kProgs : 0);
+            int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
+                     (e != 0 && !check ? kProgs : 0) + (g_lit_now ? 2 * kProgs : 0);
+            if (!check && world_replay(S, kind, first, last)) {  // (M34: the kept vertices, binding 5 bound again - the tfrag compute's is 5 too)
+                pi = (e != 0 ? kWReplE : kWRepl) + pi % kProgs;
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, g_wpc_buf_gl());
+            }
             const Locs* L = use(pi, pass);
             if (check) glUniform1i(L->check, 1), ++g_st.opq_chk_runs;
             if (kind == RunKind::Tfrag) {
@@ -2099,12 +2229,61 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
 uint64_t g_lit_serial = 0;  // the frame whose lighting was set up last
 struct CasterStats {
     uint64_t frames = 0, batches = 0, skipped = 0, draws = 0;
+    // (M34) the casters' draws by program: depth only, the lit program; shrub / tie / moby subranges kept, replayed, drawn in full in
+    // a later pass; the world's lit subranges of those kinds from the kept vertices, in full
+    uint64_t depth_draws = 0, fs_draws = 0, stored = 0, replayed = 0, full_later = 0, world_repl = 0, world_full = 0, keep_frames = 0;
 } g_cst;
 
 // orig: (none) one batch of a caster pass: the runs (consecutive) drawn into the bound shadow target through the lit programs (uShPass
 // 1 / 2), depth only. `solid`: runs of any states that cast whole (their alpha test off), one batch; else the runs of one GS state with
 // its alpha test, its cut-outs discarded. The programs' uniforms of the pass set once a pass (g_caster_set), a batch's own after
-bool g_caster_set[kAllProgs] = {};
+bool g_caster_set[kProgSlots] = {};
+// (M34) the casters' program: the lit one; RAC3_PERF_CASTER_DEPTH=1 (default) a batch that cannot discard (`alpha` false: its alpha test
+// off, or its texture's alpha whole) with the vertex program alone (no fragment stage: the rasteriser's depth, the same values; LESS
+// keeps the least whatever the order or the test's place); 0 every batch through the lit program, as before
+// (M34, RAC3_PERF_CASTER_REPLAY) `phase` 1: the frame's first caster pass, its shrub / tie / moby vertices kept; 2: a later pass, those
+// taken from it (the depth-only or the lit fragment program after them, as above); 0 neither
+int caster_prog(RunKind kind, bool alpha, int phase) {
+    static const int mode = std::getenv("RAC3_PERF_CASTER_DEPTH") != nullptr ? std::atoi(std::getenv("RAC3_PERF_CASTER_DEPTH")) : 1;
+    const int k = kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby;
+    const bool fs = alpha || mode == 0;
+    if (phase == 1) return (fs ? kStoreF : kStoreD) + k;
+    if (phase == 2) return (fs ? kReplF : kReplD) + k;
+    if (fs) return k + 2 * kProgs;
+    if (mode == 2) return k + 3 * kProgs;  // (testing: the lit program with the early fragment tests)
+    return k + kDepthProgs;
+}
+// (M34, RAC3_PERF_CASTER_REPLAY) the frame's caster passes: 0 every one in full, 1 the first (its vertices kept), 2 the others; per run
+// whether the first pass drew it (kept: its MDI range's runs, the same commands)
+int g_cast_phase = 0;
+std::vector<uint8_t> g_cast_kept;
+uint64_t g_cast_kept_serial = 0;  // (the scene whose runs g_cast_kept names)
+bool keepable(RunKind k) { return k == RunKind::Shrub || k == RunKind::Tie || k == RunKind::Moby; }
+// (M34, RAC3_PERF_WORLD_REPLAY, with RAC3_PERF_CASTER_REPLAY) a lit world subrange (shrub, tie, moby) whose runs the frame's first
+// caster pass drew: drawn from its kept vertices (kVsReplayW); `=0` the kind's own program, as before
+bool world_replay(const SceneFrame& S, RunKind kind, uint32_t first, uint32_t last) {
+    static const bool on = std::getenv("RAC3_PERF_WORLD_REPLAY") == nullptr || std::atoi(std::getenv("RAC3_PERF_WORLD_REPLAY")) != 0;
+    if (!g_lit_now || !keepable(kind)) return false;
+    bool ok = on && g_cast_kept_serial == S.serial && last < g_cast_kept.size();
+    for (uint32_t x = first; ok && x <= last; ++x) ok = g_cast_kept[x] != 0;
+    ++(ok ? g_cst.world_repl : g_cst.world_full);
+    return ok;
+}
+int cast_phase(RunKind kind, uint32_t first, uint32_t last) {
+    if (g_cast_phase == 0 || !keepable(kind) || last >= g_cast_kept.size()) return 0;
+    if (g_cast_phase == 1) {
+        std::fill(g_cast_kept.begin() + first, g_cast_kept.begin() + last + 1, uint8_t{1});
+        ++g_cst.stored;
+        return 1;
+    }
+    for (uint32_t x = first; x <= last; ++x)
+        if (g_cast_kept[x] == 0) {
+            ++g_cst.full_later;
+            return 0;
+        }
+    ++g_cst.replayed;
+    return 2;
+}
 void caster_batch(const RunKey& k, bool solid, const std::vector<uint32_t>& runs, const SceneFrame& S, const gs::HostState& hs, const RenderView& v,
                   const float* vp, const float* cube) {
     if (runs.empty()) return;
@@ -2165,14 +2344,14 @@ void caster_batch(const RunKey& k, bool solid, const std::vector<uint32_t>& runs
             const RunKind kind = S.runs[runs[i]].kind;
             size_t j = i + 1;
             while (j < runs.size() && S.runs[runs[j]].kind == kind) ++j;
-            const int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
-                           2 * kProgs;
+            const uint32_t first = runs[i], last = runs[j - 1];
+            const uint32_t n = last - first + 1;
+            const int pi = caster_prog(kind, alpha, cast_phase(kind, first, last));
+            ++(pi >= kAllProgs && (pi < kStoreF || (pi >= kReplD && pi < kReplF)) ? g_cst.depth_draws : g_cst.fs_draws);
             const VkPipeline pipe = vk_world_pipe(pi, d);
             vk::ensure_rendering();
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
             vkCmdPushConstants(cb, g_vkw.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, push);
-            const uint32_t first = runs[i], last = runs[j - 1];
-            const uint32_t n = last - first + 1;
             if (kind == RunKind::Tfrag) vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(first) * 20, n, 20);
             else vkCmdDrawIndirect(cb, g_vkw.cmda_buf, g_vkw.cmda_off + static_cast<VkDeviceSize>(first) * 16, n, 16);
             ++g_cst.draws;
@@ -2185,8 +2364,8 @@ void caster_batch(const RunKey& k, bool solid, const std::vector<uint32_t>& runs
         const RunKind kind = S.runs[runs[i]].kind;
         size_t j = i + 1;
         while (j < runs.size() && S.runs[runs[j]].kind == kind) ++j;
-        const int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
-                       2 * kProgs;
+        const int pi = caster_prog(kind, alpha, cast_phase(kind, runs[i], runs[j - 1]));
+        ++(pi >= kAllProgs && (pi < kStoreF || (pi >= kReplD && pi < kReplF)) ? g_cst.depth_draws : g_cst.fs_draws);
         glUseProgram(g_prog[pi]);
         const Locs& L = g_loc[pi];
         if (!g_caster_set[pi]) {
@@ -2349,6 +2528,70 @@ void draw_casters(const SceneFrame& S, const uint64_t* regs0, const gs::HostStat
     }
 }
 
+// ---- (M34, RAC3_PERF_CASTER_REPLAY) the casters' kept vertices ----------------------------------------------------------------------
+// The frame's caster passes (three cascades, up to 24 cube faces) draw the same runs: their shrub, tie and moby vertices' VU arithmetic
+// (the transforms, the divisions, the tie's culling - most of the casters' GPU time) is the same in each, only the light's matrix differs.
+// The first pass keeps each such vertex (its world point, its triangle dropped, its fragment inputs: sh_store), the others take it
+// (kVsReplay): the same values into the same product. `=0` every pass in full, as before
+GLuint g_wpc_buf = 0;
+GLuint g_wpc_buf_gl() { return g_wpc_buf; }
+using PfnMemoryBarrierW = void(APIENTRYP)(GLbitfield);
+PfnMemoryBarrierW p_wpc_barrier = nullptr;
+bool replay_on() {
+    static const bool env = std::getenv("RAC3_PERF_CASTER_REPLAY") == nullptr || std::atoi(std::getenv("RAC3_PERF_CASTER_REPLAY")) != 0;
+    if (!env) return false;
+    if (vk::is_active()) return vk::has_vertex_stores();
+    if (p_wpc_barrier == nullptr) p_wpc_barrier = reinterpret_cast<PfnMemoryBarrierW>(glfwGetProcAddress("glMemoryBarrier"));
+    return p_wpc_barrier != nullptr;
+}
+void vk_vs_barrier(VkAccessFlags sa, VkAccessFlags da) {
+    vk::end_rendering();
+    VkMemoryBarrier mb{};
+    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    mb.srcAccessMask = sa;
+    mb.dstAccessMask = da;
+    vkCmdPipelineBarrier(vk::cmd(), VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+}
+// the frame's first caster pass is the next: the buffer at the frame's slots (Vulkan: made larger when needed, the old one freed once its
+// frames are done; after the last frame's reads - the same queue -; OpenGL: specified anew, the last frame's storage orphaned)
+void cast_keep_begin(const SceneFrame& S) {
+    g_cast_phase = 0;
+    g_cast_kept.clear();
+    g_cast_kept_serial = 0;
+    if (g_wpc_slots == 0 || !replay_on()) return;
+    const size_t bytes = static_cast<size_t>(g_wpc_slots) * 64;
+    if (vk::is_active()) {
+        vk::GpuBuffer& b = g_vkw.wpc;
+        if (b.buffer == VK_NULL_HANDLE || b.size < bytes) {
+            vk::destroy_buffer(b);
+            vk::create_buffer(std::max<size_t>(bytes, static_cast<size_t>(b.size) * 3 / 2), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, b);
+        }
+        if (b.buffer == VK_NULL_HANDLE) return;
+        vk_vs_barrier(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+    } else {
+        if (g_wpc_buf == 0) glGenBuffers(1, &g_wpc_buf);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, g_wpc_buf);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(bytes), nullptr, GL_DYNAMIC_COPY);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, g_wpc_buf);
+    }
+    g_cast_kept.assign(S.runs.size(), 0);
+    g_cast_kept_serial = S.serial;
+    g_cast_phase = 1;
+    ++g_cst.keep_frames;
+}
+// a caster pass drawn: after the first, its writes made visible to the others' reads
+void cast_keep_next() {
+    if (g_cast_phase != 1) return;
+    if (vk::is_active()) vk_vs_barrier(VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+    else p_wpc_barrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    g_cast_phase = 2;
+}
+void cast_keep_end() {
+    if (g_cast_phase == 1) g_cast_kept_serial = 0;  // (no pass after the first: nothing kept for the world's passes either - no barrier made)
+    g_cast_phase = 0;
+}
+
 // orig: (none) the projection's depth and screen scales: the frame's first moby record's (mrp_lighting.h lighting_set_depth)
 void scene_depth(const SceneFrame& S) {
     for (const SceneRun& r : S.runs)
@@ -2417,15 +2660,23 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tfrag_gpu_ibo());
         }
         float vp[16], sph[4];
+        cast_keep_begin(S);
         for (int k = 0; k < lighting_cascades(); ++k) {
+            const prof::Zone cz(static_cast<prof::Stage>(prof::kGpuShadowCasc0 + std::min(k, 2)));  // (M34: each cascade's GPU time)
             lighting_cascade_begin(k, vp);
             draw_casters(S, regs0, hs, v, vp, nullptr);
+            cast_keep_next();
         }
-        for (int i = 0; i < lighting_point_cubes(); ++i)
-            for (int f = 0; f < 6; ++f) {
-                const bool mo = lighting_cube_begin(i, f, vp, sph);
-                draw_casters(S, regs0, hs, v, vp, sph, mo);
-            }
+        if (lighting_point_cubes() > 0) {
+            const prof::Zone cz(prof::kGpuShadowCubes);
+            for (int i = 0; i < lighting_point_cubes(); ++i)
+                for (int f = 0; f < 6; ++f) {
+                    const bool mo = lighting_cube_begin(i, f, vp, sph);
+                    draw_casters(S, regs0, hs, v, vp, sph, mo);
+                    cast_keep_next();
+                }
+        }
+        cast_keep_end();
     }
     lighting_casters_end();
     if (vkon) {  // (M23) the receivers' set 2: their block, the maps
@@ -2433,7 +2684,9 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
         g_vkw.lit_frame = vk::frame_number();
         return;
     }
-    for (int i = 2 * kProgs; i < kAllProgs; ++i) {
+    for (int i = 2 * kProgs; i < kProgSlots; ++i) {
+        if (i >= kAllProgs && i < kWRepl) continue;  // (M34: the casters' own; the world's from the kept vertices are receivers)
+        if (g_prog[i] == 0) continue;
         glUseProgram(g_prog[i]);
         lighting_bind_receiver(g_lit_loc[i], v);
     }
@@ -2887,6 +3140,12 @@ void mrp_world_report() {
         std::fprintf(stderr, "[lighting] shadow pass: %llu frames, %llu caster batches drawn (%llu draw calls), %llu not casting (no Z written / tested)\n",
                      static_cast<unsigned long long>(g_cst.frames), static_cast<unsigned long long>(g_cst.batches), static_cast<unsigned long long>(g_cst.draws),
                      static_cast<unsigned long long>(g_cst.skipped));
+    if (g_cst.frames != 0)
+        std::fprintf(stderr, "[lighting] casters (M34): %llu draws depth only, %llu with the fragment program; kept vertices: %llu frames, %llu subranges kept, %llu replayed, "
+                     "%llu in full after the first pass; the world's lit subranges (shrub, tie, moby): %llu from the kept vertices, %llu in full\n",
+                     static_cast<unsigned long long>(g_cst.depth_draws), static_cast<unsigned long long>(g_cst.fs_draws), static_cast<unsigned long long>(g_cst.keep_frames),
+                     static_cast<unsigned long long>(g_cst.stored), static_cast<unsigned long long>(g_cst.replayed), static_cast<unsigned long long>(g_cst.full_later),
+                     static_cast<unsigned long long>(g_cst.world_repl), static_cast<unsigned long long>(g_cst.world_full));
     if (g_tc.prims != 0) {
         std::fprintf(stderr, "[mrpw texcheck] %llu world triangles textured: %llu (draw, TEX0, picture), the level texture the scene names: %llu the same, %llu "
                              "not (%llu of them another level texture's picture; tfrag A %llu, tie A %llu, tie B %llu, shrub A %llu), %llu with no level texture named\n",
