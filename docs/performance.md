@@ -2182,7 +2182,12 @@ the GS fogs to 80-100 % fog colour, and the replica does not fog (`RAC3_GS_FOG`,
 | level 2, 3900 (paused, the frame read back) | 4.06 (54.2 %) | 3.04 (76.2 %) |
 | level 17, 3700 | 13.82 (2.4 %) | 4.65 (69.7 %) |
 | level 17, 3900 | 3.40 (74.7 %) | 2.80 (81.3 %) |
+| level 5, 3700 (after the merge) | 13.19 (12.8 %) | 6.96 (54.5 %) |
+| level 19, 3700 | 11.74 (17.1 %) | 5.96 (62.4 %) |
+| level 22, 3700 | 8.62 (33.2 %) | 7.63 (54.8 %) |
 
+  (Levels 5, 19, 22: PCSX2 started at the native level frame, 77 at 3600; the same camera to the third decimal; the native
+  shots of the fixed binary with and without `RAC3_GS_RT_DATE=0`; level 22's red stays 10.9 off, its fit 0.90 / 0.86 / 0.85.)
   The fitted gain at 3700 is now 0.98 / 0.99 / 0.99 (level 2) and 0.97 / 0.97 / 0.95 (level 17), b about -1: ours is a few levels
   brighter than PCSX2's (signed -2.5 to -3), the GS's truncations (its modulate and blend shift right; ours rounds) a likely part.
   The shadows show where PCSX2 has them (Ratchet's, the objects' on the ground). The pause pictures, made from the frame the game
@@ -2231,15 +2236,29 @@ the GS fogs to 80-100 % fog colour, and the replica does not fog (`RAC3_GS_FOG`,
 
   (level 9's 3900 sky: the fog adds +2.1 / +1.2 / +0.5 there, PCSX2 is +1.7 / -2.2 / -3.2 from ours: right in red, not in green and
   blue; its camera is 0.2 units off and the paused picture is the read-back one.)
+
+  In play with the camera matched (PCSX2 stopped where its camera reaches the native one's at 3700: level 12 exactly, 271.322
+  441.276 335.270; level 9 within 0.17), after the merge:
+
+| Scene | pixels | MAE no fog -> fog | nearer: no fog / fog | k |
+|---|---|---|---|---|
+| level 12, 3700 | 123,288 | 7.11 -> 6.18 | 13,208 / 108,922 | 4.46 |
+| level 9, 3700 | 17,045 | 10.98 -> 10.29 | 4,275 / 12,633 | 4.84 |
+
+  Both nearer with the fog, every channel the same sign, PCSX2 going about 4 x further than the fog takes ours (level 9's sky:
+  PCSX2 +9.9 / +7.7 / +5.9 from ours, the fog +2.1 / +1.2 / +0.6; level 12 -6.0 / -5.6 / -8.3 and -1.2 / -0.5 / -1.8): so the
+  fog is part of what ours lacks there, not all of it. Over the whole frame level 12 is 6.42 -> 5.76 (ours 4-7 levels brighter
+  than PCSX2's), level 9 8.95 -> 8.87 (ours 4-5 darker).
 - **Verdict on A**: the packets do not differ by tiny amounts; they differ a lot, and the GS would still draw them nearly the same,
   because it fogs that layer to 80-100 % fog colour. The 1-level part of M33's change is the replica not fogging, not the EFU and
   not the GPU's rasterising (what is left with the fog: level 9 2,092 / 5,871 pixels of 1 level at 3700 / 3900). M33's EFU
   stands.
-- **The fog stays off by default for now** (findings only): with it the pictures are nearer PCSX2's on levels 2, 17 and 12 (five
-  scenes, k 0.8-1.3), but not on level 9's paused sky (k -0.21; red right, green and blue not), and the paused pictures are the
-  read-back ones with a camera 0.2 units off. Turning it on changes Original wherever the replica draws fogged primitives (this
-  program's kicks, the EE's fogged packets: 486 on level 2's frame) and needs its own golden update and gate; the camera-matched
-  play check of level 9 (PCSX2 waits for a machine without other compilers: not done here) decides it.
+- **The fog stays off by default for now** (findings only): with it the pictures are nearer PCSX2's in 7 of 8 scenes (levels 2,
+  17, 12 paused and in play, level 9 in play), but not on level 9's paused sky (k -0.21; red right, green and blue not; the paused
+  picture is the read-back one, the camera 0.2 units off), and where it is nearer PCSX2 goes about 4 x further on levels 9 and 12
+  (something else in those layers differs too). Turning it on changes Original wherever the replica draws fogged primitives (this
+  program's kicks, the EE's fogged packets: 486 on level 2's frame) and needs its own golden update and gate: a change of its own,
+  with level 9's paused sky and the rest of those layers' difference understood first.
 
 ### PCSX2's settings (B: none of them)
 
@@ -2252,16 +2271,15 @@ Software renderer blends exactly). The savestate's screenshot is the merged outp
 ### The front end
 
 PCSX2 with no memory card stops at "No Memory Card (PS2) inserted" (text, max 222, black at 5); native's headless run has an empty
-card and goes on to the movies (decoded by the host, another path). No front-end pair was compared: the PCSX2 run with a new
-memory card in its own config was prepared (`scratch/m33c/pc/batch_fe.sh`) and not run (the machine had other projects' compilers
-running for the rest of the session). What the front end would add is a 2D-only picture; the 2D is already covered by the pause
+card and goes on to the movies (decoded by the host, another path). With a new, empty memory card in its own config
+(`scratch/m33c/pc/batch_fe.sh`) PCSX2's front-end counter stayed at 121 for 600 s (a prompt waiting for a button, presumably the
+card's): no front-end pair was compared. What the front end would add is a 2D-only picture; the 2D is already covered by the pause
 shots (1 x before and after the fix: the menus, the text, the read-back picture), and the gain was only in the 3D.
 
 ### Left (M33c)
 
-- The fog default (A, above): level 9 and 12 in play with the camera matched against PCSX2 (`scratch/m33c/pc/batch_c.sh`: the
-  native camera at 3700 is level 9's z 498.351, level 12's 335.270), and levels 5, 19, 22 at 3700 (the native level frame at 3600:
-  77; native's shots with the fix and without it were made and show the same change, the mean colour 1.20-1.32 x).
+- The fog default (A, above): 7 of 8 scenes favour it; level 9's paused sky does not, and on levels 9 and 12 PCSX2 differs from
+  ours about 4 x as far as the fog goes, in the same direction.
 - The front end against PCSX2 (above).
 - The levels-only tours' pre-M33c goldens are not kept (an update script run twice copied the new ones over them); they are
   main's output, which the fixed binary reproduces with `RAC3_GS_RT_DATE=0`.
