@@ -570,8 +570,25 @@ performance.md "M33":
   the traces the same on all 33 levels and the 12 widened; RAM differs only in the
   frame the game reads back from the GS (MBs 6-7); goldens updated for 9 levels' `_d`, `l2_w` and the tour's last shot; the gate PASS
   (03f32c7).
-- **Open**: no PCSX2 comparison (its AppImage has no headless Qt platform, and no Xvfb here); ESIN / EATAN / EEXP not the
-  hardware's series (unused).
+- **Open**: ESIN / EATAN / EEXP not the hardware's series (unused). The PCSX2 comparison: done in M33b (below).
+
+#### M33b status (2026-11-30): M33's EFU picture checked against PCSX2
+
+performance.md "M33b":
+- **Method**: PCSX2 2.6.3 headless under Xvfb (its own config in scratch, the Software renderer, presented by Vulkan on the 890M),
+  driven by PINE and XTest along the tours' route (the front end left for level 1, level 1's exit to the level, Start at the native
+  run's frame counts); the camera matched (identical on levels 2 and 17, within 0.2 on 9 and 12); the native old picture from main
+  with M33's three files put back, built aside (its shots the old goldens'). PCSX2's own EFU switched off by writing the six MFPs
+  of the set's micro image as NOPs through PINE, so each emulator's EFU on - off is compared from the same savestate.
+- **Result**: the new picture is PCSX2's. Level 2's ground behind the pause menu: k (the share of M33's change PCSX2 shows) 1.14 /
+  1.17, where the change is 4+ levels MAE 5.4 -> 2.7; PCSX2's own on - off correlates 0.93 with ours there. Level 17's pale pieces:
+  k 0.99 / 1.06, 6.7 -> 2.5; correlation 0.73. Level 12's shift: the same patches darken in both; against PCSX2 with its EFU new is
+  nearer (2.38 vs 4.05), against PCSX2 without it old is (2.33 vs 3.78). Level 9's shift (every pixel by exactly 1 level): PCSX2's
+  own EFU changes none of those pixels there: below what the comparison resolves.
+- **No fix**: the shapes agree, the magnitude ratio (1.2, 0.8, 0.6) changes sign from level to level, and the old pictures depend on
+  leftover registers that differ between the emulators: nothing points at the EFU's arithmetic, latencies or busy rule.
+- **Open**: level 9's 1-level shift (its packets old against new); levels 4, 5, 14, 18, 19, 22 not compared; PCSX2's gameplay frames
+  1.14-1.22 x brighter than native's on levels 2 and 17 (old and new alike; not M33's, not looked at).
 
 #### M34 status (2026-11-30): Enhanced's GPU time on the 890M
 
