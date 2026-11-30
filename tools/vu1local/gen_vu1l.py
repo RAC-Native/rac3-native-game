@@ -11,8 +11,8 @@
 # The translators are tools/codegen's own, used as they are (imported, not changed), with gen_world_vu.py's settings for VU1
 # (the 2048-instruction micro memory, the entries), so a set here is ported exactly as one of gen_world_vu.py's SETS would be.
 # Each set is read from the core's MPG packets and checked against its hash (tools/codegen/vu_micro.py world()).
-# Testing: RAC3_VU1L_MUTATE=latency|qready|kick (vu2cpp_fast.py's mutations) or insn (an integer add's immediate) makes the fast form
-# deliberately wrong, to show that the check (RAC3_VU1L_CHECK) catches it.
+# Testing: RAC3_VU1L_MUTATE=latency|qready|kick (vu2cpp_fast.py's mutations), insn (an integer add's immediate) or efu (ESUM without
+# its w lane) makes the fast form deliberately wrong, to show that the check (RAC3_VU1L_CHECK) catches it.
 import os
 import re
 import struct
@@ -32,25 +32,60 @@ SETS = [
      'the core\'s set at 0x116078 (two MPGs: 0x100 at 0x000, 0xd6 at 0x100; the DMA cnt tag at 0x116060)'),
 ]
 
-# The lower ops the VU interpreter (runtime/vu/vu_interpreter.cpp, the reference every port is proved against) runs as no
-# operation: the EFU's P-register ops and MFP / WAITP fall to execute_cop2_instruction, whose switch (runtime/vu/vu_cop2.h) has
-# no case for them. tools/codegen/vu2cpp.py has none either (an #error); here they are translated as the interpreter runs them:
-# nothing. (So the P register is never written or read: a difference from the PS2 that main has too, docs/performance.md "M28a".)
-INTERP_NOOP = {0x64: 'MFP', 0x70: 'ESADD', 0x71: 'ERSADD', 0x72: 'ELENG', 0x73: 'ERLENG', 0x74: 'EATANxy', 0x75: 'EATANxz',
-               0x76: 'ESUM', 0x78: 'ESQRT', 0x79: 'ERSQRT', 0x7a: 'ERCPR', 0x7b: 'WAITP', 0x7c: 'ESIN', 0x7d: 'EATAN', 0x7e: 'EEXP'}
+# (M33) VU1's EFU (the P register: runtime/vu/vu_efu.h, the model the VU interpreter runs): tools/codegen/vu2cpp.py has no case for
+# its ops (an #error); here they are translated as calls of vu_efu.h's functions, at the instruction's own issue index (ISS below:
+# p.issued in the exact step function, iss + the instruction's place in its block in the fast form, so both forms count alike and
+# the in-flight op survives a hand-over between them). MFP is also the lower op's destination (vu2cpp.lower_info), so an upper op
+# in its bundle reads the register as it was and keeps the lanes MFP changed, as on the interpreter.
+EFU_OPS = {0x70: 'ESADD', 0x71: 'ERSADD', 0x72: 'ELENG', 0x73: 'ERLENG', 0x74: 'EATANxy', 0x75: 'EATANxz', 0x76: 'ESUM', 0x78: 'ESQRT',
+           0x79: 'ERSQRT', 0x7a: 'ERCPR', 0x7c: 'ESIN', 0x7d: 'EATAN', 0x7e: 'EEXP'}
+MFP, WAITP = 0x64, 0x7b
+ISS = '@EFU_ISS@'  # (the issue index, put in per form)
+# testing (RAC3_VU1L_MUTATE=efu): the fast form's ESUM leaves w out, to show the check (RAC3_VU1L_CHECK) catches a wrong EFU
 
 
-def patch_lower(vu2cpp):
-    """vu2cpp.lower with INTERP_NOOP's ops as the interpreter's no operation (both forms call vu2cpp.lower)."""
-    base = vu2cpp.lower
+def efu_lower(l, mutate):
+    """the C++ of an EFU / MFP / WAITP lower op, or None"""
+    if not (l & 0x80000000 and (l & 0x3c) == 0x3c):
+        return None
+    op2 = (l & 3) | ((l >> 4) & 0x7c)
+    ft, fs, fsf = (l >> 16) & 31, (l >> 11) & 31, (l >> 21) & 3
+    if op2 in EFU_OPS:
+        src = f's.vf[{fs}]'
+        if mutate:
+            src = f'[&] {{ VUVector v = s.vf[{fs}]; v.u[3] = 0; return v; }}()'
+        return [f'efu::issue(s, p, {ISS}, 0x{op2:x}, {src}, {fsf});  // {EFU_OPS[op2]}']
+    if op2 == MFP:
+        lanes = [x for x in range(4) if (l >> (24 - x)) & 1]
+        c = [f'{{ const uint32_t pv = efu::mfp(s, p, {ISS});']
+        c += [f'  s.vf[{ft}].u[{x}] = pv;' for x in lanes] if ft else ['  (void)pv;']
+        return c + ['}  // MFP']
+    if op2 == WAITP:
+        return [f'efu::waitp(s, p, {ISS});  // WAITP']
+    return None
+
+
+def patch(vu2cpp, vu2cpp_fast):
+    """vu2cpp.lower / lower_info with the EFU's ops (both forms call them), vu2cpp_fast.conv with the issue index"""
+    base_lower, base_info, base_conv = vu2cpp.lower, vu2cpp.lower_info, vu2cpp_fast.conv
+    state = {'mutate': False}
 
     def lower(pc, l, pre):
-        if l & 0x80000000 and (l & 0x3c) == 0x3c:
-            op2 = (l & 3) | ((l >> 4) & 0x7c)
-            if op2 in INTERP_NOOP:
-                return ['// %s: no operation, as on the VU interpreter (vu_cop2.h has no EFU)' % INTERP_NOOP[op2]], None, False
-        return base(pc, l, pre)
-    vu2cpp.lower = lower
+        c = efu_lower(l, state['mutate'] and ((l & 3) | ((l >> 4) & 0x7c)) == 0x76)
+        if c is not None:
+            return c, None, False
+        return base_lower(pc, l, pre)
+
+    def lower_info(l):
+        if l & 0x80000000 and (l & 0x3c) == 0x3c and ((l & 3) | ((l >> 4) & 0x7c)) == MFP:
+            ft = (l >> 16) & 31
+            return MFP, (ft if ft else None)
+        return base_info(l)
+
+    def conv(line, B):
+        return base_conv(line, B).replace(ISS, f'iss + {B.j}')
+    vu2cpp.lower, vu2cpp.lower_info, vu2cpp_fast.conv = lower, lower_info, conv
+    return state
 
 
 HEAD = '''// Generated at build time by tools/vu1local/gen_vu1l.py from your game image: do not edit, not kept in the repository.
@@ -58,6 +93,7 @@ HEAD = '''// Generated at build time by tools/vu1local/gen_vu1l.py from your gam
 // 0x000..{last:#05x}.
 #include <game/vu/vu_programs.h>
 
+#include <runtime/vu/vu_efu.h>
 #include <runtime/vu/vu_native.h>
 {inc}
 namespace rac3 {{
@@ -88,7 +124,7 @@ def main():
     import vu2cpp_fast
     import vu_micro
     vu2cpp.TGT_MASK = 0x7ff  # (VU1's 2048-instruction micro memory: branch / JR targets wrap; as gen_world_vu.py)
-    patch_lower(vu2cpp)
+    mutate = patch(vu2cpp, vu2cpp_fast)
     img = image.image('main')
     os.makedirs(out, exist_ok=True)
     table = []
@@ -98,13 +134,17 @@ def main():
         last = n - 1
         fmt = dict(name=name, n=n, last=last, src=src, what=what)
         exact = HEAD.format(form='tools/codegen/vu2cpp.py, each step one instruction exactly as the VU interpreter', inc='', **fmt)
-        exact += vu2cpp.gen(mem, 0, last, 'vu1l_%s_step' % name) + '\n\n}  // namespace rac3\n'
+        exact += vu2cpp.gen(mem, 0, last, 'vu1l_%s_step' % name).replace(ISS, 'p.issued') + '\n\n}  // namespace rac3\n'
         fast = HEAD.format(form='tools/codegen/vu2cpp_fast.py, the fast form of vu1l_%s.cpp' % name, inc='#include <runtime/vu/vu_native_fast.h>\n', **fmt)
+        mutate['mutate'] = os.environ.get('RAC3_VU1L_MUTATE') == 'efu'
         fast += vu2cpp_fast.gen_fast(mem, 0, last, 'vu1l_%s_fast' % name, [e for e in entries if e < n], 'vu1l_%s_step' % name, False, 2048,
-                                     False, os.environ.get('RAC3_VU1L_MUTATE')) + '\n\n}  // namespace rac3\n'
+                                     False, os.environ.get('RAC3_VU1L_MUTATE') if os.environ.get('RAC3_VU1L_MUTATE') != 'efu' else None) + '\n\n}  // namespace rac3\n'
+        mutate['mutate'] = False
         if os.environ.get('RAC3_VU1L_MUTATE') == 'insn':  # (testing: the first integer add's immediate one more)
             fast = re.sub(r'(s\.vi\[\d+\] = static_cast<int16_t>\(s\.vi\[\d+\] \+ )(\d+)\);', lambda m: m.group(1) + str(int(m.group(2)) + 1) + ');', fast, count=1)
         for form, text in (('exact', exact), ('fast', fast)):
+            if ISS in text:
+                sys.exit('gen_vu1l.py: %s (%s form): an EFU issue index left unset' % (name, form))
             if '#error' in text:
                 sys.exit('gen_vu1l.py: %s (%s form): an instruction the translators do not know: %s' % (name, form, text[text.index('#error'):].split('\n')[0]))
         write(os.path.join(out, 'vu1l_%s.cpp' % name), exact)

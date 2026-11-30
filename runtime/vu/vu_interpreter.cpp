@@ -1,5 +1,7 @@
 #include <runtime/vu/vu_interpreter.h>
 #include <runtime/vu/vu_cop2.h>
+#include <runtime/vu/vu_efu.h>
+#include <runtime/vu/vu_native.h>
 #include "vu_xgkick.h"
 #include <cmath>
 #include <cstdio>
@@ -9,6 +11,170 @@
 #include <iostream>
 
 namespace rac3 {
+
+// -------------------------------------------------------------------------
+//  VU1's EFU: the P register (runtime/vu/vu_efu.h, M33)
+// -------------------------------------------------------------------------
+
+namespace efu {
+namespace {
+
+// a run's op in flight: P's next value and the instruction index from which it is P
+struct Slot {
+    const VuPipe* pipe = nullptr;
+    bool pending = false;
+    uint32_t next = 0;
+    uint64_t ready = 0;
+};
+constexpr int kSlots = 8;  // (runs open at once on a thread with an EFU op issued: one in practice)
+thread_local Slot t_slots[kSlots];
+thread_local int t_open = 0;
+
+Slot* find(const VuPipe& p) {
+    if (t_open == 0) return nullptr;
+    for (Slot& sl : t_slots)
+        if (sl.pipe == &p) return &sl;
+    return nullptr;
+}
+Slot& open(const VuPipe& p) {
+    if (Slot* sl = find(p)) return *sl;
+    for (Slot& sl : t_slots)
+        if (sl.pipe == nullptr) {
+            sl = Slot{&p};
+            ++t_open;
+            return sl;
+        }
+    static bool told = false;  // (a run left open without finish(): its slot taken over)
+    if (!told) {
+        told = true;
+        std::fprintf(stderr, "[vu efu] more than %d runs with an EFU op in flight on a thread: the oldest slot reused\n", kSlots);
+    }
+    t_slots[0] = Slot{&p};
+    return t_slots[0];
+}
+void close(Slot& sl) {
+    sl = Slot{};
+    --t_open;
+}
+void set_p(VUState& s, uint32_t bits) { std::memcpy(&s.p, &bits, 4); }
+// the op in flight is P from instruction `at` on when its time has come
+void land(VUState& s, Slot& sl, uint64_t at) {
+    if (sl.pending && at >= sl.ready) {
+        set_p(s, sl.next);
+        sl.pending = false;
+    }
+}
+// a result as the FMAC's (Inf / NaN the signed largest float, a denormal signed zero)
+uint32_t res(float f) { return vun::u_of(vun::copf(f)); }
+uint32_t res_d(double d) {
+    if (d != d) return 0x7f7fffffu;
+    if (d > 3.4028234663852886e38) return 0x7f7fffffu;
+    if (d < -3.4028234663852886e38) return 0xff7fffffu;
+    return res(static_cast<float>(d));
+}
+// a quotient by zero: the largest float of the quotient's sign (as DIV's, vu_native.h vdiv)
+uint32_t big(bool neg) { return neg ? 0xff7fffffu : 0x7f7fffffu; }
+
+}  // namespace
+
+bool is_op(uint32_t op2) { return latency(op2) != 0; }
+
+int latency(uint32_t op2) {
+    switch (op2) {
+    case kEsadd: return 11;
+    case kErsadd: return 18;
+    case kEleng: return 18;
+    case kErleng: return 24;
+    case kEatanxy: return 54;
+    case kEatanxz: return 54;
+    case kEsum: return 12;
+    case kEsqrt: return 12;
+    case kErsqrt: return 18;
+    case kErcpr: return 12;
+    case kEsin: return 29;
+    case kEatan: return 54;
+    case kEexp: return 44;
+    default: return 0;
+    }
+}
+
+// orig: (none) the EFU's arithmetic, the VU manual's definitions on the FMAC's operands, IEEE single rounding at each step
+// (the sums and squares in the manual's order, left to right: x, y, z, w)
+uint32_t compute(uint32_t op2, const VUVector& fs, uint32_t fsf) {
+    const float x = vun::cop(fs.u[0]), y = vun::cop(fs.u[1]), z = vun::cop(fs.u[2]), w = vun::cop(fs.u[3]);
+    const float f = vun::cop(fs.u[fsf & 3]);
+    auto sadd = [&] {  // x*x + y*y + z*z (clamped: the largest float when it overflows)
+        float r = x * x;
+        r = r + y * y;
+        r = r + z * z;
+        return vun::copf(r);
+    };
+    switch (op2) {
+    case kEsadd: return res(sadd());
+    case kErsadd: {
+        const float t = sadd();
+        return t == 0.0f ? big(false) : res(1.0f / t);
+    }
+    case kEleng: return res(std::sqrt(sadd()));
+    case kErleng: {
+        const float t = std::sqrt(sadd());
+        return t == 0.0f ? big(false) : res(1.0f / t);
+    }
+    case kEsum: {
+        float r = x + y;
+        r = r + z;
+        r = r + w;
+        return res(r);
+    }
+    case kEsqrt: return res(std::sqrt(std::fabs(f)));  // (a negative operand: its absolute value, as SQRT's)
+    case kErsqrt: {
+        const float t = std::sqrt(std::fabs(f));
+        return t == 0.0f ? big(false) : res(1.0f / t);
+    }
+    case kErcpr: return f == 0.0f ? big(std::signbit(f)) : res(1.0f / f);
+    case kEatanxy: return res_d(std::atan2(static_cast<double>(y), static_cast<double>(x)));  // arctan(y / x)
+    case kEatanxz: return res_d(std::atan2(static_cast<double>(z), static_cast<double>(x)));  // arctan(z / x)
+    case kEsin: return res_d(std::sin(static_cast<double>(f)));
+    case kEatan: return res_d(std::atan(static_cast<double>(f)));
+    case kEexp: return res_d(std::exp(-static_cast<double>(f)));  // e to the minus operand
+    default: return 0;
+    }
+}
+
+void issue(VUState& s, VuPipe& p, uint64_t at, uint32_t op2, const VUVector& fs, uint32_t fsf) {
+    Slot& sl = open(p);
+    if (sl.pending) set_p(s, sl.next);  // (the unit busy: the op waits for the one in flight, which is P from the next instruction on)
+    sl.next = compute(op2, fs, fsf);
+    sl.ready = at + static_cast<uint64_t>(latency(op2));
+    sl.pending = true;
+}
+
+uint32_t mfp(VUState& s, VuPipe& p, uint64_t at) {
+    if (Slot* sl = find(p)) land(s, *sl, at);
+    uint32_t u;
+    std::memcpy(&u, &s.p, 4);
+    return u;
+}
+
+void waitp(VUState& s, VuPipe& p, uint64_t) {
+    if (Slot* sl = find(p); sl != nullptr && sl->pending) {
+        set_p(s, sl->next);
+        sl->pending = false;
+    }
+}
+
+void run_start(const VuPipe& p) {
+    if (Slot* sl = find(p)) close(*sl);
+}
+
+void run_finish(VUState& s, const VuPipe& p) {
+    if (Slot* sl = find(p)) {
+        if (sl->pending) set_p(s, sl->next);
+        close(*sl);
+    }
+}
+
+}  // namespace efu
 
 using namespace vu_cop2;  // (the COP2 instruction and its helpers: runtime/vu/vu_cop2.h)
 
@@ -266,6 +432,7 @@ void VuMicroRun::start(VUState& state, const uint64_t* micromem, size_t micromem
     for (uint32_t& m : p_.mac_ring) m = state.macflag;
     for (uint32_t& m : p_.status_ring) m = state.statusflag;
     for (uint32_t& m : p_.clip_ring) m = state.clipflag;
+    efu::run_start(p_);
 }
 
 bool VuMicroRun::step() {
@@ -370,6 +537,16 @@ bool VuMicroRun::step() {
                     if (kick_delay != 0) do_kick(kick_addr);
                     kick_addr = static_cast<uint16_t>(state.vi[Is]);
                     kick_delay = 2;
+                } else if (op_special == efu::kMfp) { // MFP.dest ft, P (runtime/vu/vu_efu.h)
+                    const uint32_t ft = (lower >> 16) & 0x1f;
+                    const uint32_t pv = efu::mfp(state, p_, issued);
+                    if (ft != 0)
+                        for (int l = 0; l < 4; ++l)
+                            if (((lower >> (24 - l)) & 1) != 0) state.vf[ft].u[l] = pv;
+                } else if (efu::is_op(op_special)) { // ESADD ... EEXP: P later (runtime/vu/vu_efu.h)
+                    efu::issue(state, p_, issued, op_special, state.vf[(lower >> 11) & 0x1f], (lower >> 21) & 3);
+                } else if (op_special == efu::kWaitp) { // WAITP
+                    efu::waitp(state, p_, issued);
                 } else if (op_special == 0x68) { // XTOP it: VIF1's TOP
                     const uint32_t It = (lower >> 16) & 0xf;
                     if (It != 0) state.vi[It] = static_cast<int16_t>(state.xtop & 0x3ff);
@@ -556,6 +733,7 @@ void VuMicroRun::finish() {
         st_->q = p_.q_next;
         p_.q_pending = false;
     }
+    efu::run_finish(*st_, p_);  // (P: the op in flight lands)
     p_.halted = true;
 }
 
