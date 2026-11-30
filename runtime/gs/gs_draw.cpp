@@ -83,7 +83,9 @@ layout(location = 0, index = 0) out vec4 FragColor;
 layout(location = 0, index = 1) out vec4 FragFactor;
 void main() {
     if (uDate != 0) {
-        bool b7 = texelFetch(uScreen, ivec2(gl_FragCoord.xy), 0).a > 254.0 / 255.0;
+        // (a render target's copy holds the GS's raw alpha, 0x80 = 128 / 255: bit 7 is 0x80 and above; the screen's 0x80 = 1.0)
+        float da = texelFetch(uScreen, ivec2(gl_FragCoord.xy), 0).a;
+        bool b7 = uRt != 0 ? da > 127.5 / 255.0 : da > 254.0 / 255.0;
         if ((uDatm == 0) == b7) discard;
     }
     vec4 c = vColor;
@@ -1677,6 +1679,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     bool have = false;
     bool dirty = true;         // the GL state is not `applied`'s (set all of it)
     bool screen_bound = false;  // the screen copy is bound on texture unit 1
+    vk::GpuImage* vdate_img = nullptr;  // (M33c, Vulkan) a render target's copy a DATE primitive reads (its run: that primitive alone)
     // the last primitive's texture (its image, TEX0, TEXA) and the GL texture of it: the next primitive
     // with the same finds it without the lookups
     bool last_tex_valid = false;
@@ -1737,7 +1740,9 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 else mips[m] = nullptr;
             }
         const bool scr = k.scr != 0 || k.dt != 0;
-        if (scr && g_vscreen.image != VK_NULL_HANDLE) vk_sampled(g_vscreen);
+        // (M33c) a DATE primitive drawn into a render target reads that target's copy (rt_read_copy), else the screen's
+        vk::GpuImage& scr_img = k.dt != 0 && k.to_rt && vdate_img != nullptr ? *vdate_img : g_vscreen;
+        if (scr && scr_img.image != VK_NULL_HANDLE) vk_sampled(scr_img);
         DrawState bs{};
         bs.prim = k.blend ? (1ull << 6) : 0;
         bs.alpha = k.alpha;
@@ -1769,7 +1774,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         const VkImageView white = vk::white_texture().view;
         const VkDescriptorImageInfo infos[5] = {
             vk_image_info(tex != nullptr ? tex->view : white, s0),
-            vk_image_info(scr && g_vscreen.image != VK_NULL_HANDLE ? g_vscreen.view : white, near),
+            vk_image_info(scr && scr_img.image != VK_NULL_HANDLE ? scr_img.view : white, near),
             vk_image_info(mips[0] != nullptr ? mips[0]->view : white, s1),
             vk_image_info(mips[1] != nullptr ? mips[1]->view : white, s1),
             vk_image_info(mips[2] != nullptr ? mips[2]->view : white, s1),
@@ -2372,7 +2377,14 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                                 (v.screen_psm >= 0 && psm16(field(st.frame, 24, 6)) && !psm16(static_cast<uint32_t>(v.screen_psm))) ||
                                 (v.screen_fbw > 0 && static_cast<int>(field(st.frame, 16, 6)) != v.screen_fbw));
             const bool scr_tex = tme && !to_rt && v.screen_fbp >= 0 && field(st.tex0, 0, 14) == static_cast<uint32_t>(v.screen_fbp) * 32 && field(st.tex0, 20, 6) == 0;
-            const bool date = !to_rt && field(st.test, 14, 1) != 0;
+            // (M33c) the destination alpha test in a render target too (a 32-bit one: its alpha is the GS's raw byte, bit 7 = 0x80 and
+            // above): the frame-sized target's drop shadows mark the frame's alpha (DATE, DATM 0: bit 7 set where clear), draw the
+            // shadows into the alpha alone (FBMSK 0xffffff), then darken by FIX 0x20 the pixels whose bit 7 is clear (DATE, DATM 0). The
+            // test was left out in a target, so the darkening covered the whole frame: the 3D 0.75 of the GS's (level 2: PCSX2's
+            // picture 1.30 x ours). RAC3_GS_RT_DATE=0: as before (testing)
+            static const bool s_rt_date = std::getenv("RAC3_GS_RT_DATE") == nullptr || std::atoi(std::getenv("RAC3_GS_RT_DATE")) != 0;
+            const bool date_rt = s_rt_date && to_rt && field(st.test, 14, 1) != 0 && field(st.frame, 24, 6) == 0;
+            const bool date = (!to_rt && field(st.test, 14, 1) != 0) || date_rt;
             // a render target's Z test (ALWAYS too: the clear of its Z) on its own depth buffer: window depth = 1 - Z / 2^bits of ZBUF's
             // format (Z32 / Z24 / Z16), the GS's GEQUAL / GREATER as LEQUAL / LESS (the menus' item models drawn into their panels' textures)
             const bool rt_z = to_rt && field(st.test, 16, 1) != 0;
@@ -2795,7 +2807,44 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     }
                     cur_rt = want;
                 }
-                if ((scr_tex || date) && vkon) {
+                if (date_rt) {
+                    // (M33c) the target as this primitive finds it, copied (rt_read_copy, as a run sampling its own target) in the
+                    // primitive's box (the target's pixels it covers, a pixel more each side: the only ones its fragments read); the shader
+                    // reads it at the fragment's own position (uRt: the raw alpha's bit 7)
+                    RenderTarget& r = g_rt[fbp];
+                    float px0 = 1e9f, px1 = -1e9f, py0 = 1e9f, py1 = -1e9f;
+                    for (const V& q : verts) {  // (the vertex shader's place in the target: x scaled by sx about its middle)
+                        const float tx = ((q.x / cur_fbw * 2.0f - 1.0f) * sx + 1.0f) * 0.5f * static_cast<float>(r.w);
+                        const float ty = q.y / cur_fbh * static_cast<float>(r.h);
+                        px0 = std::min(px0, tx), px1 = std::max(px1, tx), py0 = std::min(py0, ty), py1 = std::max(py1, ty);
+                    }
+                    const int bx0 = std::clamp(static_cast<int>(std::floor(px0)) - 1, 0, r.w), bx1 = std::clamp(static_cast<int>(std::ceil(px1)) + 1, 0, r.w);
+                    const int by0 = std::clamp(static_cast<int>(std::floor(py0)) - 1, 0, r.h), by1 = std::clamp(static_cast<int>(std::ceil(py1)) + 1, 0, r.h);
+                    if (vkon) {
+                        RtRead& c = const_cast<RtRead&>(rt_read_copy(fbp, r));
+                        vk::copy_image(r.vc, bx0, by0, c.img, bx0, by0, bx1 - bx0, by1 - by0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                        vdate_img = &c.img;
+                    } else {
+                        const auto cp = g_rt_read.find(fbp);
+                        if (cp == g_rt_read.end() || cp->second.w != r.w || cp->second.h != r.h) dirty = true;  // (its making binds a texture)
+                        const RtRead& c = rt_read_copy(fbp, r);
+                        GLint sc_on = 0;
+                        glGetIntegerv(GL_SCISSOR_TEST, &sc_on);
+                        glDisable(GL_SCISSOR_TEST);
+                        glBindFramebuffer(GL_READ_FRAMEBUFFER, r.fbo);
+                        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, c.fbo);
+                        if (bx1 > bx0 && by1 > by0) glBlitFramebuffer(bx0, by0, bx1, by1, bx0, by0, bx1, by1, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                        glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
+                        if (sc_on != 0) glEnable(GL_SCISSOR_TEST);
+                        glActiveTexture(GL_TEXTURE1);
+                        glBindTexture(GL_TEXTURE_2D, c.tex);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);  // (complete: texelFetch reads it)
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                        glActiveTexture(GL_TEXTURE0);
+                        screen_bound = false;  // (unit 1 holds the target's copy now)
+                    }
+                } else if ((scr_tex || date) && vkon) {
                     // (M23) the screen's copy: as the GL's, which the default filter leaves incomplete (texelFetch reads zeros, see below)
                     // unless RAC3_GS_SCREEN_FILTER: an image cleared to zeros, copied into only then
                     static const bool s_filter = std::getenv("RAC3_GS_SCREEN_FILTER") != nullptr;

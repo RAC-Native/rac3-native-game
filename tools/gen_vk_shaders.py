@@ -82,7 +82,9 @@ layout(set = 0, binding = 3) uniform sampler2D uMip2;
 layout(set = 0, binding = 4) uniform sampler2D uMip3;
 void main() {
     if (uDate != 0) {
-        bool b7 = texelFetch(uScreen, ivec2(gl_FragCoord.xy), 0).a > 254.0 / 255.0;
+        // (a render target's copy holds the GS's raw alpha, 0x80 = 128 / 255: bit 7 is 0x80 and above; the screen's 0x80 = 1.0)
+        float da = texelFetch(uScreen, ivec2(gl_FragCoord.xy), 0).a;
+        bool b7 = uRt != 0 ? da > 127.5 / 255.0 : da > 254.0 / 255.0;
         if ((uDatm == 0) == b7) discard;
     }
     vec4 c = vColor;
