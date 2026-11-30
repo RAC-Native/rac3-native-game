@@ -341,6 +341,17 @@ the boot ELF's loader, which unpacks the game.
     distant object, level 14's strip, level 17's pale pieces, small brightness changes elsewhere). The ports match the interpreter (6,798 starts, both forms, a mutation caught); 85 unit
     checks; the traces the same on every level; RAM differs only in the frame the game reads back
     from the GS; the goldens of those tours updated; the gate PASS. No level unit rebuilt. PCSX2 could not run headless here: not compared with it yet.
+  - **M34: Enhanced's GPU time on the 890M (2026-11-30)**, [performance.md](performance.md) "M34". Measured first on Vulkan and
+    OpenGL, five levels, 4:3 and widened, Original and Enhanced's three presets: Enhanced's GPU was the shrub, tie and moby vertices'
+    VU arithmetic in the vertex shaders, worked out again by every caster pass (three cascades, up to 24 cube faces) and by both
+    passes of every split world batch - not the pixels. The frame's first caster pass now keeps each such vertex; the other caster
+    passes and the world's lit passes take them (`RAC3_PERF_CASTER_REPLAY`, `RAC3_PERF_WORLD_REPLAY`); casters that cannot discard
+    have no fragment stage (`RAC3_PERF_CASTER_DEPTH`); the profiler times each cascade, the cubes and the occlusion. Exact: the shots
+    (14 a run), RAM every frame, traces and the world renderer's inputs as main's on 15 Vulkan and 7 OpenGL pairs (Original and every
+    preset), the shadow maps hashed frame by frame the same as the old paths' on 9 pairs (the cube levels), the gate PASS. Enhanced's GPU an
+    eighth to nearly a half lower on Vulkan (level 1 High 17.4 to 10.4 ms at a quiet moment, 56 to 78 frames a second; 20.7 to 13.6 on the
+    loaded machine's rounds), OpenGL level 1 High 30.9 to 20.3; Original unchanged. Picture-changing options (rac1's strict second pass,
+    far cascades' mobys every other frame, the static cache) documented, not built.
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,
