@@ -755,7 +755,20 @@ Enhanced alike: on level 2 a ground layer behind the pause menu (level 5: a band
 pieces near the ground (performance.md "M33", the table). The rest of
 the picture, RAM and the game's course are main's. Not yet compared with PCSX2 (it cannot run headless here).
 
+## M34: the casters' and the world's lit vertices once a frame (2026-11-30)
+
+[performance.md](performance.md) "M34": with Graphics Enhanced, the shrub, tie and moby vertices' VU arithmetic (the vertex shaders'
+`kVuGlsl`) was the GPU's cost, done by every caster pass (three cascades, up to 24 cube faces) and by both passes of every split world
+batch. The frame's first caster pass now keeps each such vertex (`sh_store`: its world point, its triangle dropped, both colour
+choices, S T Q, X Y Z F, its w; a buffer at set 0's binding 5, a slot per vertex named by the command's free word b.w); the other
+caster passes (`kVsReplay`) and the world's lit passes (`kVsReplayW`) take them: the same values through the same products and the same
+emit. Casters that cannot discard have no fragment stage. Original's programs are the old ones. The pictures, the shadow maps, RAM and
+the traces are main's (Vulkan and OpenGL); level 1 High on Vulkan: GPU 17.4 to about 10.4 ms a frame.
+
 ## Switches
+
+- M34's: performance.md "Switches" (`RAC3_PERF_CASTER_REPLAY`, `_WORLD_REPLAY`, `_CASTER_DEPTH`; testing `RAC3_SHADOW_HASH`,
+  `RAC3_SHADOW_EXP_VP`).
 
 - M31's: performance.md "Switches" (`RAC3_PERF_SINK_HANDOFF`, `_CAPTURE_SLICES`, `_VIEW_OVERLAY`, `_VIEW_KNOWN`, `_VIEW_DIFF`).
 - M25's: performance.md "Switches" (`RAC3_PERF_VU0L`, `_VU0L_EVERY`, `RAC3_PERF_SKIN_RECMEMO`).

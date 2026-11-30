@@ -1781,6 +1781,226 @@ the latencies exactly: each MFP sits ESUM's 12 or ESADD's 11 instructions after 
 - Speed not timed: the EFU's calls are out of line (a per-thread table lookup each); single headless runs of levels 4, 14, 17 and 2
   took within a second of main's over 4,400 frames (noise).
 
+## M34: Enhanced's GPU time on the Radeon 890M (2026-11-30)
+
+### Measured first
+
+Main's binary (acf8d2d, `scratch/m34/bin_main`), M27's method (`scratch/m34/tm.sh`: headless, 1920 x 1080, Render Resolution x1.00,
+pinned to the 890M - every log names `AMD Radeon 890M (RADV STRIX1)` or `(radeonsi, strix1, ACO ...)`; level 1 frames 3001..3600 of
+the reference run, the others 3601..4200 after the warp), Vulkan and OpenGL, levels 1, 2, 4, 14 and 17, 4:3 and widened (Fill
+Screen), Graphics Original and Enhanced at each preset (H High, M Medium, L Low: rac1's values, `scratch/m34/matrix.sh`,
+`table.py`). Level 1, GPU ms a frame by stage:
+
+| Level 1, main's binary (load 2-7) | GPU busy | shadow maps | world | mobys | effects | post (its occlusion) | particles | replica's own | fps |
+|---|---|---|---|---|---|---|---|---|---|
+| Original 4:3, Vulkan / OpenGL | 8.5 / 8.9 | - | 5.8 / 6.0 | 0.8 / 0.5 | 0.5 / 1.0 | - | - | 1.4 / 1.5 | 88 / 89 |
+| Original widened | 10.4 / 13.4 | - | 7.2 / 7.7 | 0.8 / 2.1 | 0.6 / 1.5 | - | - | 1.7 / 2.1 | 77 / 67 |
+| Enhanced High 4:3 | 17.4 / 24.3 | 6.4 / 10.3 | 6.6 / 8.9 | 0.8 / 0.7 | 0.4 / 0.8 | 1.8 / 1.9 | 0.2 / 0.2 | 1.2 / 1.5 | 56 / 41 |
+| Enhanced High widened | 20.5 / 28.9 | 7.0 / 11.1 | 8.0 / 11.1 | 0.8 / 0.8 | 0.5 / 1.1 | 2.4 / 2.5 | 0.2 / 0.3 | 1.5 / 1.9 | 47 / 35 |
+| Enhanced Medium 4:3 | 15.0 / 18.7 | 5.0 / 6.0 | 6.3 / 8.1 | 0.8 / 0.8 | 0.4 / 0.9 | 1.1 / 1.2 | 0.2 / 0.2 | 1.2 / 1.5 | 64 / 53 |
+| Enhanced Medium widened | 17.9 / 22.5 | 5.7 / 6.7 | 7.7 / 9.9 | 0.8 / 0.9 | 0.5 / 1.2 | 1.5 / 1.6 | 0.2 / 0.3 | 1.6 / 2.0 | 50 / 44 |
+| Enhanced Low 4:3 | 13.6 / 16.3 | 4.7 / 5.0 | 6.2 / 7.8 | 0.8 / 0.7 | 0.4 / 0.9 | - | 0.2 / 0.3 | 1.3 / 1.6 | 67 / 61 |
+| Enhanced Low widened | 16.0 / 19.1 | 5.3 / 5.1 | 7.6 / 9.3 | 0.8 / 1.1 | 0.5 / 1.1 | - | 0.2 / 0.4 | 1.6 / 2.0 | 57 / 52 |
+
+The other levels, Enhanced High (Vulkan / OpenGL; widened Vulkan): level 2 GPU 13.1 / 19.6 (shadow maps 4.8 / 8.9, world 3.4 / 4.8;
+widened 15.8), level 4 12.4 / 18.9 (5.1 / 9.5, 2.8 / 3.7; widened 14.7), level 14 10.6 / 17.0 (4.3 / 8.6, 1.9 / 2.6; widened 12.8);
+level 17's cells were skipped in this first pass (another project's compilers) and are in the rounds below. Per cascade (M34's binary
+with its three switches `=0`, the old paths, level 1 High 4:3 Vulkan): 2.8 / 2.2 / 2.1 ms (the near cascade at 4096, the far two at
+2048) - and with the cascades drawn into a 1 x 1 viewport (`RAC3_SHADOW_EXP_VP=1`: no pixels, the vertices alone) **2.1 / 2.1 / 2.1**:
+6.3 of the 7.1 ms was vertex work. The draws: 1,593 world batches (3,153 draw calls, of them 1,560 split batches drawn twice), about
+1,100 caster draw calls a frame, 76,410 triangles a frame (each of the shrub / tie / moby vertices un-indexed); level 1 has no point
+light cubes, levels 2, 4 and 14 have them on half to 60 % of their frames (up to 4 cubes, 24 faces).
+
+What it said:
+
+- **Enhanced's GPU was the vertices, not the pixels.** Lighting Low (the three cascades at 1024) cost nearly what High costs (4096 /
+  2048 / 2048): level 1 Vulkan 4.7 against 6.4 ms of shadow maps, though High draws eight times the texels. The world's places cost
+  as much in Original as in Enhanced (5.8 / 6.6 ms): the lighting's pixels are not the world's cost either.
+- **The vertices are the VU's arithmetic, done again and again.** Every shrub, tie and moby vertex works out the VU program's
+  transforms, divisions and (the tie's) culling bit for bit in the vertex shader (`kVuGlsl`: round-toward-zero products and sums
+  emulated, a division by its residuals; a tie vertex three transforms more for its triangle's culling) - a few thousand instructions
+  a vertex. Per frame the same vertices were worked out by each caster pass (three cascades; on levels 2, 4 and 14 up to 24 cube
+  faces more) and by both passes of each split world batch (the Z, then the colour: the GS replica's AFAIL split, 1,560 batches a frame on
+  level 1).
+- What is not the cost: the caster commands (about 1,100 a frame, rac1 measured 20-50 ns a command), the shadow maps' fill (1.7 ms
+  between Low and High), the occlusion (MXAO: 1.1-1.3 ms of the post pass's 1.7-2.8).
+
+### What changed (each behind a switch, `=0` as before; each exact)
+
+- **The casters' vertices kept once a frame** (`RAC3_PERF_CASTER_REPLAY`, `mrp_world_renderer.cpp`): the frame's first caster pass
+  draws the shrub, tie and moby runs with a program that also keeps each vertex (`sh_store`, an `MRP_CAST` variant of the kind's own
+  lit vertex program): its world point (sh_vertex's), whether its triangle is dropped, its colour word both ways (uFlat's two
+  choices), S T Q, emit's X Y Z F, its w - 64 bytes in a buffer of the frame (set 0's binding 5; Vulkan: `vertexPipelineStoresAndAtomics`,
+  enabled where the device has it), a slot per vertex (each run's first slot in its command's free word b.w: a prefix sum of the runs'
+  vertex counts). The other cascades and the cube faces take them (`kVsReplay`): the same world point into the light's clip space by
+  the same product (the programs declare `gl_Position` invariant; the proofs below compare the results bit for bit), the same drop, the moby's
+  Shadow Distance tested as before; the alpha-tested casters' fragment inputs as emit makes them. A barrier between the first pass and
+  the others (Vulkan: vertex-shader writes to reads; OpenGL: `glMemoryBarrier`), one before the first (the last frame's reads). A run
+  the first pass did not draw (a cube face's mobys-only list may differ) is drawn in full.
+- **The world's lit passes from them** (`RAC3_PERF_WORLD_REPLAY`): with Graphics Enhanced, a world subrange of those kinds whose runs
+  the first caster pass drew takes the kept vertices (`kVsReplayW`: emit and sh_vertex on the same X Y Z F, colour, S T Q and w; the
+  tie's drop), in both passes of a split batch, with the lit fragment programs as before (late or early tests as the run's).
+  Original is not touched (no casters there: its programs are the old ones).
+- **Casters that cannot discard drawn without a fragment stage** (`RAC3_PERF_CASTER_DEPTH`): a caster batch whose alpha test is off
+  (or whose texture's alpha cannot fail it) through the lit vertex program alone: the rasteriser's depth, the same values (the lit
+  program writes no depth of its own), and LESS keeps the least whatever the order. `=2` (testing): the lit program with the early
+  fragment tests instead.
+- **The profiler's GPU stages**: the shadow maps by cascade (0, 1, 2) and the point lights' cubes, the set-up apart; the post pass's
+  occlusion (with its pyramid and blurs) apart from the copies, the rays and the composite. Testing: `RAC3_SHADOW_HASH=<n>` (every
+  n-th frame with casters, the shadow maps read back and hashed, `[shhash]`: cascades' drawn squares, cubes' faces),
+  `RAC3_SHADOW_EXP_VP=1` (the cascades drawn into a 1 x 1 viewport: the casters' vertex work alone; the shadows wrong). An end-of-run
+  line counts the casters' draws (depth only / with the fragment program), the subranges kept, replayed and drawn in full, and the
+  world's subranges from the kept vertices.
+
+rac1 has no counterpart: its world and mobys reach the GPU as vertices already (its GPU world and skinning), not as VU programs run in
+the vertex shader. Not done: per-cascade caster culling (the cull saves only vertex work, and the passes after the first now cost
+little of it: below); shadow-map skipping (M28c: only while the camera is still); a depth pre-pass (rac1 measured none worth it).
+
+### Proofs (M34)
+
+- **Main's binary against M34's defaults** (`scratch/m34/proof.sh`, `same.sh`: one run of each, the tours' pads, 4,400 frames, no
+  readback in the way, a shot every 100 frames from 3100 to 4400 - 14 a run; on levels 2 and up the ones before 3600 are outside the
+  pause menu): **15 Vulkan pairs** (level 1 High 4:3 and widened, Medium, Low, Lighting Original, Original 4:3 and widened; level 2 High
+  widened, Medium; level 4 High, Original widened; level 14 High, Medium widened; level 17 High widened, Original) and **7 OpenGL
+  pairs** (level 1 High 4:3 and widened, Original widened; level 2 High widened; level 14 High; level 4 Low; level 17 Original): **EE
+  RAM the same at every frame, the 14 shots the same (sha1), the behaviour traces the same, the scene's counters the same**, and on
+  Vulkan the world renderer's inputs every frame (`RAC3_MRPW_INHASH`) the same. Original's runs prove the device feature, the new set 0
+  binding and the commands' word b.w change nothing there.
+- **The shadow maps, frame by frame** (`RAC3_SHADOW_HASH=8`: the three cascades and every cube face read back and hashed every 8th
+  lighting frame), M34's binary with the three switches `=0` against its defaults: level 1 High (Vulkan, OpenGL; before the world's
+  replay was added), level 1 High again with it (Vulkan), levels 2, 4 and 14 High (the point lights' cubes: 60 to 150 frames with
+  cubes hashed), level 17 High widened (Vulkan); levels 14 and 2 High, level 4 High widened (OpenGL): **every frame hashed by both runs
+  the same** (130 to 233 frames a run). On OpenGL the lighting frames' numbering can shift by a frame between two runs (the hash then
+  samples a few different frames: on level 4 widened 140 and 143 frames common, 0 differ).
+- **The paths ran**: the end-of-run counters - level 1 High, 1,860 frames: 654,798 caster subranges kept, 1,309,596 replayed, none drawn
+  in full after the first pass, 2,514,292 world subranges from the kept vertices; level 14 (cubes): 872,868 replayed; Lighting
+  Original: none (no cascades), as expected.
+- **Level 4 widened Enhanced on OpenGL** (M28b's race: `88393f31` / `e863dc16` at 3900 / 4400 instead of `5563d193` / `f8cadf8a`):
+  main's binary 1 run of 8, M34's 0 of 8 (`scratch/m34/race.sh`, interleaved); with the shadow maps read back (the hash runs) 3 runs
+  of 4, the old paths and the new alike. Main's own race, unchanged by M34.
+- **The gate** (`tools/native/gate.sh`, OpenGL, the 14 tours against the goldens, `_w` ones Enhanced): **PASS** on wip/m34 789c4f2
+  (binary 212251ec49a3, 1,292 s), the codegen fingerprint 38603b01f036, no level unit compiled.
+
+### Results
+
+Main's binary against M34's (789c4f2, the gate's binary 212251ec49a3), M27's method, interleaved per cell (main, then M34), two
+rounds (`scratch/m34/rounds.sh`, `rtable.py`): frames a second per round, the GPU stages' means of the two rounds (ms a frame; the
+shadow maps the sum of M34's stages against main's one), the load (1-minute) and the other project's compilers (rac1's worktree
+builds, `cc1plus`) seen by the runs. **The machine was loaded throughout** (load 6 to 29, rac1's builds most of the time): every
+number is higher than on a quiet machine (level 1 High Vulkan main 17.4 ms of GPU at load 3 in the first pass, 20.7 here; the 890M
+shares the memory's bandwidth with the CPU); the pairs are the comparison.
+
+| level, setting, API | fps main | fps M34 | GPU main | GPU M34 | shadows main | shadows M34 | world main | world M34 | post (AO) M34 | load | cc1plus |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Level 1, High 4:3, OpenGL | 32 / 33 | **42 / 48** | 30.9 | **20.3** | 13.1 | 10.0 | 11.2 | 4.4 | 2.2 (1.4) | 9-13 | 3 |
+| Level 1, High widened, OpenGL | 34 / 31 | **44 / 42** | 30.8 | **21.8** | 12.1 | 9.2 | 11.5 | 4.5 | 2.8 (1.7) | 7-11 | 3 |
+| Level 1, Medium 4:3, OpenGL | 51 / 49 | **69 / 61** | 20.0 | **12.9** | 6.4 | 4.1 | 8.6 | 3.8 | 1.4 (0.6) | 8-10 | 3 |
+| Level 1, Medium widened, OpenGL | 37 / 38 | **57 / 47** | 25.6 | **17.4** | 7.5 | 4.2 | 11.0 | 5.1 | 1.9 (0.8) | 6-11 | 1 |
+| Level 1, Low 4:3, OpenGL | 52 / 55 | **78 / 67** | 18.4 | **10.5** | 5.4 | 2.8 | 8.9 | 4.1 | 0.0 (0.0) | 7-18 | 0 |
+| Level 1, Low widened, OpenGL | 41 / 42 | **62 / 54** | 23.3 | **15.1** | 6.4 | 3.0 | 11.4 | 5.0 | 0.0 (0.0) | 7-18 | 3 |
+| Level 2, High 4:3, OpenGL | 45 / 43 | **40 / 46** | 22.6 | **22.0** | 10.8 | 10.1 | 5.2 | 4.4 | 2.4 (1.5) | 7-14 | 3 |
+| Level 2, High widened, OpenGL | 36 / 37 | **44 / 37** | 27.0 | **23.9** | 12.1 | 10.5 | 6.5 | 4.5 | 2.9 (1.8) | 7-13 | 3 |
+| Level 2, Medium 4:3, OpenGL | 58 / 51 | **60 / 57** | 16.1 | **14.3** | 4.5 | 3.7 | 5.3 | 3.9 | 1.4 (0.6) | 7-13 | 3 |
+| Level 2, Medium widened, OpenGL | 43 / 40 | **48 / 44** | 21.7 | **18.7** | 5.1 | 4.1 | 7.6 | 5.1 | 2.0 (0.8) | 8-14 | 3 |
+| Level 2, Low 4:3, OpenGL | 61 / 61 | **74 / 63** | 13.6 | **11.5** | 2.9 | 2.0 | 5.5 | 4.0 | 0.0 (0.0) | 8-12 | 2 |
+| Level 2, Low widened, OpenGL | 57 / 52 | **64 / 54** | 16.1 | **13.9** | 3.2 | 2.2 | 6.5 | 4.6 | 0.0 (0.0) | 12-13 | 3 |
+| Level 4, High 4:3, OpenGL | 42 / 43 | **48 / 48** | 23.4 | **20.2** | 12.1 | 11.1 | 4.3 | 2.3 | 2.4 (1.4) | 13-14 | 3 |
+| Level 4, High widened, OpenGL | 38 / 38 | **42 / 43** | 26.1 | **22.7** | 12.5 | 11.3 | 5.1 | 2.8 | 3.2 (1.9) | 12-16 | 3 |
+| Level 4, Medium 4:3, OpenGL | 61 / 62 | **74 / 64** | 14.7 | **12.1** | 4.0 | 3.2 | 4.3 | 2.3 | 1.6 (0.6) | 12-14 | 3 |
+| Level 4, Medium widened, OpenGL | 50 / 51 | **55 / 56** | 17.6 | **15.4** | 4.1 | 3.4 | 5.3 | 3.2 | 2.1 (0.8) | 10-13 | 0 |
+| Level 4, Low 4:3, OpenGL | 72 / 71 | **73 / 83** | 10.7 | **9.6** | 2.4 | 1.8 | 4.0 | 2.6 | 0.0 (0.0) | 9-15 | 0 |
+| Level 4, Low widened, OpenGL | 60 / 64 | **49 / 71** | 14.3 | **14.8** | 3.1 | 2.5 | 5.3 | 4.4 | 0.0 (0.0) | 9-21 | 1 |
+| Level 14, High 4:3, OpenGL | 48 / 49 | **56 / 50** | 20.0 | **17.0** | 9.9 | 8.9 | 3.0 | 1.5 | 2.0 (1.2) | 7-21 | 1 |
+| Level 14, High widened, OpenGL | 36 / 46 | **44 / 50** | 24.4 | **20.4** | 10.9 | 9.3 | 4.5 | 2.1 | 2.6 (1.7) | 8-28 | 8 |
+| Level 14, Medium 4:3, OpenGL | 72 / 65 | **74 / 72** | 12.5 | **11.2** | 3.2 | 2.5 | 3.1 | 1.8 | 1.3 (0.6) | 11-21 | 8 |
+| Level 14, Medium widened, OpenGL | 62 / 56 | **70 / 64** | 15.2 | **12.8** | 3.3 | 2.5 | 4.2 | 2.1 | 1.8 (0.8) | 10-18 | 0 |
+| Level 14, Low 4:3, OpenGL | 55 / 74 | **61 / 92** | 13.2 | **10.8** | 2.2 | 1.4 | 4.4 | 2.5 | 0.0 (0.0) | 9-24 | 10 |
+| Level 14, Low widened, OpenGL | 53 / 62 | **52 / 67** | 14.8 | **13.7** | 2.5 | 1.4 | 5.0 | 3.6 | 0.0 (0.0) | 9-24 | 10 |
+| Level 17, High 4:3, OpenGL | 37 / 40 | **46 / 44** | 26.1 | **20.9** | 12.0 | 10.1 | 6.8 | 3.2 | 2.1 (1.3) | 9-21 | 0 |
+| Level 17, High widened, OpenGL | 30 / 33 | **40 / 41** | 31.6 | **24.0** | 12.9 | 10.4 | 9.3 | 4.3 | 2.8 (1.7) | 9-16 | 0 |
+| Level 17, Medium 4:3, OpenGL | 49 / 50 | **64 / 57** | 18.4 | **13.9** | 5.1 | 3.4 | 6.6 | 3.4 | 1.4 (0.6) | 9-12 | 0 |
+| Level 17, Medium widened, OpenGL | 44 / 44 | **54 / 49** | 21.1 | **16.5** | 5.7 | 3.7 | 7.6 | 4.1 | 1.8 (0.8) | 8-11 | 0 |
+| Level 17, Low 4:3, OpenGL | 62 / 57 | **71 / 66** | 14.3 | **11.7** | 3.4 | 2.0 | 6.1 | 3.5 | 0.0 (0.0) | 9-11 | 0 |
+| Level 17, Low widened, OpenGL | 51 / 49 | **58 / 57** | 17.8 | **13.9** | 4.0 | 2.2 | 7.6 | 4.3 | 0.0 (0.0) | 10-13 | 0 |
+| Level 1, High 4:3, Vulkan | 44 / 48 | **51 / 63** | 20.7 | **13.6** | 8.0 | 5.3 | 7.3 | 3.3 | 2.3 (1.6) | 10-14 | 3 |
+| Level 1, High widened, Vulkan | 35 / 41 | **52 / 53** | 24.4 | **14.7** | 8.7 | 5.2 | 9.0 | 3.5 | 2.8 (2.0) | 8-14 | 3 |
+| Level 1, Medium 4:3, Vulkan | 57 / 59 | **81 / 73** | 16.1 | **9.7** | 5.4 | 3.1 | 6.6 | 2.7 | 1.3 (0.7) | 7-11 | 3 |
+| Level 1, Medium widened, Vulkan | 45 / 45 | **56 / 52** | 19.3 | **13.0** | 6.1 | 4.1 | 8.1 | 4.0 | 1.8 (1.0) | 7-11 | 3 |
+| Level 1, Low 4:3, Vulkan | 65 / 64 | **89 / 82** | 14.2 | **7.8** | 5.0 | 2.6 | 6.4 | 2.7 | 0.0 (0.0) | 7-11 | 0 |
+| Level 1, Low widened, Vulkan | 48 / 50 | **66 / 55** | 17.6 | **11.8** | 5.9 | 3.9 | 8.2 | 4.4 | 0.0 (0.0) | 7-18 | 3 |
+| Level 2, High 4:3, Vulkan | 54 / 54 | **57 / 57** | 14.5 | **12.7** | 5.4 | 4.2 | 3.7 | 2.9 | 2.3 (1.6) | 7-14 | 3 |
+| Level 2, High widened, Vulkan | 52 / 45 | **57 / 47** | 18.1 | **14.6** | 6.2 | 4.5 | 4.9 | 3.3 | 3.0 (2.0) | 8-16 | 3 |
+| Level 2, Medium 4:3, Vulkan | 66 / 55 | **68 / 65** | 11.3 | **9.6** | 2.9 | 2.2 | 3.7 | 2.9 | 1.4 (0.7) | 8-12 | 3 |
+| Level 2, Medium widened, Vulkan | 57 / 50 | **62 / 50** | 14.3 | **11.4** | 3.4 | 2.4 | 4.9 | 3.4 | 1.9 (0.9) | 7-13 | 3 |
+| Level 2, Low 4:3, Vulkan | 64 / 60 | **72 / 67** | 8.9 | **7.1** | 2.2 | 1.5 | 3.5 | 2.6 | 0.0 (0.0) | 7-13 | 3 |
+| Level 2, Low widened, Vulkan | 61 / 54 | **66 / 59** | 13.2 | **10.7** | 3.3 | 2.1 | 5.4 | 4.2 | 0.0 (0.0) | 11-13 | 3 |
+| Level 4, High 4:3, Vulkan | 58 / 59 | **69 / 66** | 14.0 | **10.6** | 5.9 | 4.0 | 3.0 | 1.5 | 2.4 (1.5) | 14-16 | 3 |
+| Level 4, High widened, Vulkan | 51 / 53 | **58 / 55** | 16.3 | **12.6** | 6.3 | 4.1 | 3.6 | 2.0 | 3.3 (2.0) | 14-16 | 3 |
+| Level 4, Medium 4:3, Vulkan | 72 / 72 | **85 / 71** | 10.5 | **8.2** | 2.6 | 1.7 | 3.2 | 1.8 | 1.7 (0.8) | 13-15 | 3 |
+| Level 4, Medium widened, Vulkan | 59 / 58 | **66 / 66** | 12.4 | **8.8** | 2.9 | 1.6 | 3.9 | 1.9 | 2.1 (0.9) | 14-15 | 3 |
+| Level 4, Low 4:3, Vulkan | 76 / 77 | **85 / 87** | 7.6 | **5.7** | 2.0 | 1.2 | 2.9 | 1.6 | 0.0 (0.0) | 11-14 | 0 |
+| Level 4, Low widened, Vulkan | 64 / 63 | **73 / 67** | 10.7 | **8.7** | 2.8 | 1.7 | 4.2 | 2.8 | 0.0 (0.0) | 9-17 | 0 |
+| Level 14, High 4:3, Vulkan | 48 / 63 | **66 / 69** | 13.6 | **9.7** | 5.6 | 3.3 | 2.5 | 1.2 | 2.1 (1.5) | 7-27 | 10 |
+| Level 14, High widened, Vulkan | 42 / 56 | **48 / 60** | 16.2 | **12.6** | 6.2 | 3.7 | 3.2 | 1.8 | 3.1 (2.2) | 9-29 | 10 |
+| Level 14, Medium 4:3, Vulkan | 83 / 77 | **85 / 80** | 8.6 | **7.1** | 1.9 | 1.3 | 2.2 | 1.2 | 1.4 (0.7) | 14-23 | 0 |
+| Level 14, Medium widened, Vulkan | 70 / 62 | **75 / 74** | 10.9 | **8.6** | 2.3 | 1.4 | 3.0 | 1.6 | 1.8 (0.9) | 12-20 | 1 |
+| Level 14, Low 4:3, Vulkan | 88 / 91 | **89 / 96** | 7.0 | **5.5** | 1.7 | 1.0 | 2.2 | 1.2 | 0.0 (0.0) | 10-18 | 0 |
+| Level 14, Low widened, Vulkan | 75 / 80 | **74 / 72** | 8.7 | **7.1** | 2.0 | 1.2 | 2.9 | 1.7 | 0.0 (0.0) | 8-25 | 1 |
+| Level 17, High 4:3, Vulkan | 43 / 50 | **54 / 58** | 18.3 | **12.3** | 7.7 | 4.4 | 5.1 | 2.6 | 2.2 (1.6) | 12-28 | 1 |
+| Level 17, High widened, Vulkan | 43 / 45 | **54 / 49** | 20.1 | **14.2** | 8.0 | 4.9 | 5.8 | 2.9 | 2.7 (1.9) | 11-21 | 0 |
+| Level 17, Medium 4:3, Vulkan | 60 / 56 | **70 / 58** | 13.3 | **9.1** | 4.0 | 2.3 | 4.8 | 2.5 | 1.3 (0.7) | 10-17 | 0 |
+| Level 17, Medium widened, Vulkan | 50 / 50 | **62 / 54** | 15.3 | **10.5** | 4.4 | 2.5 | 5.5 | 2.7 | 1.7 (0.9) | 10-14 | 0 |
+| Level 17, Low 4:3, Vulkan | 65 / 58 | **75 / 69** | 11.6 | **7.7** | 3.6 | 2.0 | 4.7 | 2.5 | 0.0 (0.0) | 11-11 | 0 |
+| Level 17, Low widened, Vulkan | 60 / 54 | **64 / 58** | 13.4 | **10.6** | 4.0 | 2.8 | 5.5 | 3.6 | 0.0 (0.0) | 9-14 | 0 |
+
+Graphics Original (one round, the same method): the GPU's time and the frame rates within the noise on every level and both renderers
+(level 1 Vulkan 9.7 / 9.1 ms 4:3, 11.9 / 11.9 widened; OpenGL 9.7 / 9.6, 15.4 / 14.6): its programs are the old ones.
+
+What it shows:
+
+- **Enhanced's GPU time falls by an eighth to nearly a half on Vulkan** (level 2 the least, level 1 the most) - level 1 High 20.7 to 13.6 ms (widened 24.4 to 14.7), Medium
+  16.1 to 9.7, Low 14.2 to 7.8; level 17 High 18.3 to 12.3; levels 2, 4 and 14 High 14.5 / 14.0 / 13.6 to 12.7 / 10.6 / 9.7 - the
+  world's lit places about halved (level 1 7.3 to 3.3 ms) and the shadow maps a third to a half lower (8.0 to 5.3; with the cubes, level
+  14, 5.6 to 3.3).
+- **OpenGL gains less on the shadow maps** (level 1 High 13.1 to 10.0 ms; why was not measured) but as much on the world (11.2 to
+  4.4): level 1 High GPU 30.9 to 20.3.
+- **Frames a second** follow where the GPU was the limit (level 1 Vulkan High 44-48 to 51-63, widened 35-41 to 52-53, Medium 57-59
+  to 73-81, Low 64-65 to 82-89). Where it was not (levels 2 and 14 at Medium / Low: the main thread's drawing, the game thread
+  widened) they move little, and single cells swing either way with the load (level 4 Low widened OpenGL 60 / 64 against 49 / 71).
+- At a quiet moment (load 3, `s2_*`): level 1 High Vulkan 17.4 to 10.4 ms of GPU, 56 to 78 frames a second; OpenGL 24.3 to 15.7, 41
+  to 59.
+
+### Picture-changing options: not built, for Daino to decide
+
+Each of these would change Enhanced's picture, so none is a default and none was built; rac1 has them (its docs/performance.md "The
+GPU", "GPU, round 3"):
+
+- **rac1's strict second pass** (`RAC1_MRPW_P2_LESS`, on by default there): its lighting's second pass of an alpha-tested batch tested
+  LESS instead of LEQUAL; 0 to 51 scattered foliage pixels of 7.4 million differ. RAC3's two passes are the GS's AFAIL split (the Z,
+  then the colour with LEQUAL), not rac1's lighting pass: a port would change which coplanar pixels the colour pass draws.
+- **The far cascades' mobys every other frame, in turn** (rac1's static cache's companion): a far moby shadow a frame late, at most
+  0.03 % of the pixels in rac1.
+- **rac1's static shadow cache** (M28c: not exact - the cascades' boxes 1.25 times larger, texels wider).
+- **Lower shadow-map sizes, cheaper occlusion**: already the presets Medium (2048, GTAO 1/2) and Low (1024, no occlusion), rac1's
+  values (RAC3's table matches rac1's `PRESETS` row for row).
+
+After M34 Enhanced High's GPU on level 1 is about 10 to 14 ms (Vulkan, 1080p; 15 to 22 on OpenGL): these are not needed for 60 frames a second on these windows; the remaining Enhanced limits
+are the main thread's drawing and, widened, the game thread.
+
+### Left (M34)
+
+- **Original's world** (5.8 to 7.2 ms of GPU on level 1): the same vertex work, but Original has no caster pass to keep the vertices,
+  and keeping them in a split batch's first pass for its second needs a barrier inside every batch's rendering (1,500 a frame):
+  not done. A compute pass making the frame's shrub / tie / moby vertices once, read by every pass, would serve both modes (bigger).
+- **The first caster pass** now holds most of the shadow maps' time (it works every vertex out and draws the 4096 cascade).
+- **The occlusion** (MXAO 1.1-1.3 ms): rac1's Vulkan change, the passes reading the 3D's depth in place (no copy), not ported.
+- **OpenGL's split by cascade is skewed** on the old paths too (level 1 High, the switches `=0`: 2.4 / 5.7 / 3.9 ms, cascade 1 the
+  largest though it is the smaller map): OpenGL's timer queries do not place the passes' ends well; only the sum of the stages compares.
+- **Lighting Original** still makes the kept vertices' barrier every frame though no caster pass draws (negligible).
+- Not looked at in M34: overdraw directly (the 1 x 1 viewport probe isolates the pixels' share instead), the batches' state changes
+  (rac1: 20-50 ns a command), the Vulkan command recording (main-thread CPU, not GPU).
+- Per-cascade caster culling: after the replay the passes after the first cost little vertex work; not built.
+
 ## What is left toward 60 frames a second
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
@@ -1801,8 +2021,10 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   passes' culls by hand: the shrub 0x4a2200 and tfrag 0x4adc98 done in M29a (the shrub pass a fifth to a third lower), the tie 0x4afa28
   in M29b (its pass's VU0 micro-program routine 0x4b0990 left as generated).
 - **VU0 ops without flags** (`vu0_nf`, one regeneration): for the code not copied; at most a few %.
-- **The GPU** (above): 20.6 ms busy at 1920 x 1080 Enhanced on the 890M with Vulkan, now split by stage (M28a): the shadow maps'
-  casters and the world are three quarters of it.
+- **The GPU** (above): 20.6 ms busy at 1920 x 1080 Enhanced on the 890M with Vulkan, split by stage (M28a): the shadow maps'
+  casters and the world were three quarters of it. M34: those were the shrub / tie / moby vertices' VU arithmetic done again per
+  pass; now worked out once a frame by the first caster pass (level 1 High on Vulkan 20.7 to 13.6 ms on a loaded machine, 17.4 to 10.4 at a quiet moment). Original's world keeps the same vertex
+  work (no caster pass there): a compute pass making the frame's vertices once is the next step for both modes.
 - **The main thread's drawing** (M28a): on the levels the VU1 port freed it is the limit (CPU 11 to 23 ms a frame: the world
   renderer's preparing and drawing, the GS replica's own primitives). M28b took the frame's freeing off it and two of Vulkan's
   per-batch costs; M28c the scene's lateness (level 4), the batches' and commands' making and the casters' batches made three or
@@ -1845,6 +2067,11 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_TIE_MATCH=0` | (M28c) tie A's match works its per-draw facts out at every candidate (`=2`: both, compared) |
 | `RAC3_PERF_PLAN_THREAD=0` | (M28c) the places' batches, the draw commands and the tfrag frame made on the main thread (`=2`: both, compared) |
 | `RAC3_PERF_CASTER_MEMO=0` | (M28c) the casters' batches made again for every cascade and cube |
+| `RAC3_PERF_CASTER_REPLAY=0` | (M34) every caster pass works its shrub / tie / moby vertices out in full (by default the frame's first keeps them, the others take them) |
+| `RAC3_PERF_WORLD_REPLAY=0` | (M34) the world's lit passes work their shrub / tie / moby vertices out in full (by default they take the casters' kept ones) |
+| `RAC3_PERF_CASTER_DEPTH=0` | (M34) every caster batch through the lit fragment program (by default a batch that cannot discard has no fragment stage; `=2` testing: the lit program with the early tests) |
+| `RAC3_SHADOW_HASH=<n>` | (M34, testing) every n-th lighting frame the shadow maps read back and hashed (`[shhash]`; slow) |
+| `RAC3_SHADOW_EXP_VP=1` | (M34, testing) the cascades drawn into a 1 x 1 viewport (the casters' vertex work alone; the shadows wrong) |
 | `RAC3_PERF_REPLICA=1` | (M28c, off by default) the replica's loop with the sampled pages' bits and the prefetches |
 | `RAC3_PLAN_DEBUG=1` | (M28c, testing) the places whose state registers are not their plan's: which differ |
 | `RAC3_PERF_SKIN_THREAD=0` | (M28d) every moby skinning record in place on the game's thread (`=2`: both, the workers' results and writes compared at each loop's end) |

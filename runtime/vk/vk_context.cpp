@@ -175,6 +175,7 @@ struct Context {
     std::vector<std::chrono::steady_clock::time_point> present_shown;
     uint64_t present_seen = 0;
     bool has_float64 = false;       // (shaderFloat64: the tfrag compute's doubles; without it the tfrags are made on the CPU)
+    bool has_vertex_stores = false;  // (M34, vertexPipelineStoresAndAtomics: the casters' kept vertices; without it every caster pass in full)
     bool has_anisotropy = false;    // (samplerAnisotropy: without it every sampler is isotropic)
     bool device_lost = false;       // (VK_ERROR_DEVICE_LOST seen: said once in the log)
     // (Water Reflections' RT values) the device's acceleration structures and ray queries, turned on when present (with
@@ -735,6 +736,8 @@ bool check_device(VkPhysicalDevice pd, const HasExt& has_ext, bool fake_missing)
     // optional: turned off when missing
     g_ctx.has_float64 = f.shaderFloat64 == VK_TRUE;
     if (!g_ctx.has_float64) off += "shaderFloat64 (the tfrags made on the CPU); ";
+    g_ctx.has_vertex_stores = f.vertexPipelineStoresAndAtomics == VK_TRUE;
+    if (!g_ctx.has_vertex_stores) off += "vertexPipelineStoresAndAtomics (every caster pass in full); ";
     g_ctx.has_anisotropy = f.samplerAnisotropy == VK_TRUE;
     if (!g_ctx.has_anisotropy) off += "samplerAnisotropy (no anisotropic filtering); ";
     if (!has_ext(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME)) off += "VK_EXT_provoking_vertex; ";
@@ -798,6 +801,7 @@ void check_lost(VkResult r, const char* where) {
 
 // orig: (host)
 bool has_float64() { return g_ctx.has_float64; }
+bool has_vertex_stores() { return g_ctx.has_vertex_stores; }
 // orig: (host)
 bool rt_enabled() { return g_ctx.rt_on && g_ctx.device != VK_NULL_HANDLE; }
 // orig: (host)
@@ -1185,6 +1189,7 @@ bool init(GLFWwindow* window, bool vsync, bool headless) {
     feat2.features.shaderClipDistance = VK_TRUE;
     feat2.features.dualSrcBlend = VK_TRUE;
     feat2.features.shaderFloat64 = g_ctx.has_float64 ? VK_TRUE : VK_FALSE;
+    feat2.features.vertexPipelineStoresAndAtomics = g_ctx.has_vertex_stores ? VK_TRUE : VK_FALSE;  // (M34)
     feat2.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
 
     const float q_prio = 1.0f;
@@ -2472,7 +2477,7 @@ void read_image_rgba(GpuImage& src, int w, int h, void* out_rgba) {
 
 // orig: (none) (M23) the w x h texels at (x, y) of `src`'s aspect `aspect` (a colour image's RGBA bytes, a depth's 32-bit floats:
 // `texel` bytes each), rows from row y, waited for as read_image_rgba
-void read_image_region(GpuImage& src, VkImageAspectFlags aspect, int x, int y, int w, int h, size_t texel, void* out) {
+void read_image_region(GpuImage& src, VkImageAspectFlags aspect, int x, int y, int w, int h, size_t texel, void* out, uint32_t layer) {
     if (src.image == VK_NULL_HANDLE || w <= 0 || h <= 0 || out == nullptr) return;
     const size_t bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * texel;
     GpuBuffer stage{};
@@ -2481,7 +2486,7 @@ void read_image_region(GpuImage& src, VkImageAspectFlags aspect, int x, int y, i
         const VkImageLayout old_layout = src.layout;
         transition_image(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         VkBufferImageCopy copy{};
-        copy.imageSubresource = {aspect, 0, 0, 1};
+        copy.imageSubresource = {aspect, 0, layer, 1};
         copy.imageOffset = {x, y, 0};
         copy.imageExtent = {static_cast<uint32_t>(w), static_cast<uint32_t>(h), 1};
         vkCmdCopyImageToBuffer(cb, src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, stage.buffer, 1, &copy);

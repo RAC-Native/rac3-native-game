@@ -44,11 +44,18 @@ enum Stage : int {
     kMrpMoby,           // the MRP's moby batches (moby_draw_mrp.cpp)
     // (M28a) the world renderer's GPU passes inside kDraw (src/render/mrp_world_renderer.cpp, both APIs): each a GPU stage of its
     // own, so the GPU's time of a frame is split by pass (what is left in kDraw: the GS replica's own primitives, the 2D, the HUD)
-    kGpuShadows,        // the frame's lighting set-up at its first place: the shadow maps' casters (cascades, point cubes)
+    kGpuShadows,        // the frame's lighting set-up at its first place: the shadow maps' casters (cascades, point cubes); (M34) what
+                        // the four stages below (inside it) leave: the set-up, the targets' transitions
+    kGpuShadowCasc0,    // (M34) the sun's near cascade's casters (its clear included)
+    kGpuShadowCasc1,    // (M34) the middle cascade's
+    kGpuShadowCasc2,    // (M34) the far cascade's
+    kGpuShadowCubes,    // (M34) the point lights' cube faces' casters (Dynamic Shadows)
     kGpuWorld,          // the world's places (tfrag, tie, shrub runs)
     kGpuMobys,          // the mobys' places
     kGpuEffects,        // the effects' places (the sky, the particles' program, set 8)
-    kGpuPost,           // the lighting's post pass after the last moby place (AO, its blurs, the rays, the composite)
+    kGpuPost,           // the lighting's post pass after the last moby place (AO, its blurs, the rays, the composite); (M34) what the
+                        // stage below leaves: the copies, the rays, the composite
+    kGpuPostAo,         // (M34) the post pass's ambient occlusion (its pyramid, the occlusion, its blurs)
     kGpuParticles,      // the ambient particles after it
     kDebugMenu,         // the debug menu (ImGui) and this profiler's own view
     kProfiler,          // the profiler's own work: the GPU's results read back, the threads and memory sampled

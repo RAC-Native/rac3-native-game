@@ -212,6 +212,10 @@ particles); the Display rows above it apply in both.
   | Ambient Particles | Low | High | High |
 
 - **The rows' defaults** are the preset High (what Enhanced first shows); they do not matter while Graphics is Original.
+- **What the presets cost** (M34, [performance.md](performance.md) "M34"): measured on the 890M at 1920 x 1080 on five levels; the
+  presets and their values are unchanged (rac1's, row for row). M34's exact changes lower every preset's GPU time (the shadow maps and
+  the world's vertex work) without changing any picture; options that would change Enhanced's picture (rac1's strict second pass, the
+  far cascades' mobys every other frame, its static shadow cache) are documented there, not offered.
 - **Lighting: Original** (rac1's): the game's own light with the effects on top - the sun off everywhere (as M13's interiors), so no
   sun's shadows, no point lights' shadows, no rays; Secondary Lights, the occlusion and the particles still act. Shadow Strength,
   Shadow Distance, Dynamic Shadows and Sun Rays show "No Sun" and cannot be stepped (rac1 greys them), their values kept. The presets

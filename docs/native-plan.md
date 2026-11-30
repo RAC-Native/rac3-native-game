@@ -573,8 +573,31 @@ performance.md "M33":
 - **Open**: no PCSX2 comparison (its AppImage has no headless Qt platform, and no Xvfb here); ESIN / EATAN / EEXP not the
   hardware's series (unused).
 
+#### M34 status (2026-11-30): Enhanced's GPU time on the 890M
+
+performance.md "M34":
+- **Measured first** (main's binary, Vulkan and OpenGL, levels 1, 2, 4, 14, 17, 4:3 and widened, Original and Enhanced's three
+  presets, 1080p): Enhanced's GPU was the shrub / tie / moby vertices' VU arithmetic in the vertex shaders, done again by every
+  caster pass (3 cascades, up to 24 cube faces) and by both passes of each split world batch - not the pixels (Lighting Low's 1024
+  maps cost nearly High's 4096 ones; the world costs as much in Original).
+- **Changed** (each `=0` as before, exact): the frame's first caster pass keeps each such vertex (64 bytes: world point, drop, both
+  colours, S T Q, X Y Z F, w; set 0 binding 5), the other caster passes and the world's lit passes take them
+  (`RAC3_PERF_CASTER_REPLAY`, `RAC3_PERF_WORLD_REPLAY`); casters that cannot discard without a fragment stage
+  (`RAC3_PERF_CASTER_DEPTH`); GPU stages by cascade, cubes and the occlusion; testing `RAC3_SHADOW_HASH`, `RAC3_SHADOW_EXP_VP`.
+- **Proofs**: against main's binary 15 Vulkan and 7 OpenGL pairs (Original, every preset, Lighting Original, 4:3 and widened):
+  RAM every frame, 14 shots a run, traces, counters (and on Vulkan the world renderer's inputs) the same; the shadow maps hashed
+  frame by frame against the old paths (`=0`) on 9 pairs, the cube levels included: the same; the counters show the paths running;
+  level 4 widened's OpenGL race (M28b) main 1/8, M34 0/8 (main's own); the gate PASS (789c4f2).
+- **Timings** (interleaved, two rounds, a loaded machine): Enhanced's GPU an eighth to nearly a half lower on Vulkan (level 1 High
+  20.7 to 13.6 ms, widened 24.4 to 14.7; Low 14.2 to 7.8), OpenGL level 1 High 30.9 to 20.3; level 1 Vulkan High 44-48 to 51-63 fps;
+  Original unchanged (its programs are the old ones).
+- **Open**: Original's world (the same vertex work, no caster pass to keep it: a compute pass making the frame's vertices once
+  would serve both modes); the first caster pass (most of the shadow maps' time now); rac1's occlusion depth in place (Vulkan); the
+  picture-changing options (rac1's strict second pass, far cascades' mobys every other frame, the static cache) documented, not built.
+
 ### Parallel tracks
-- **GPU profiling** (rac1's "GPU rounds"): 20.7 ms busy at 1080p Enhanced blocks 60 FPS whatever the CPU does.
+- **GPU profiling** (rac1's "GPU rounds"): 20.7 ms busy at 1080p Enhanced blocked 60 FPS whatever the CPU did; M34 (above): the
+  stages by cascade, cubes and occlusion, and the vertex work done once a frame (level 1 High on Vulkan 17.4 to 10.4 ms of GPU at a quiet moment).
 - **Packet kick off the game thread**: done in M31 (above) for the copies; the walk's own copy and the pieces' classification
   stay on the game's thread.
 

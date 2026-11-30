@@ -6,6 +6,7 @@
 #include <runtime/gs/gs_draw_vk.h>
 #include <runtime/vk/vk_context.h>
 #include <runtime/vk/vk_shaders.h>
+#include <profiler/host_profiler.h>
 
 #include <glad/glad.h>
 
@@ -625,8 +626,11 @@ void vk_caster_target(vk::GpuImage& img, VkImageView layer, int size, int vp) {
 }  // namespace
 
 void lighting_cascade_begin(int k, float light_vp[16]) {
+    // (M34, testing) RAC3_SHADOW_EXP_VP=1: the cascades drawn into a 1 x 1 viewport (the casters' vertex work alone: their pixels
+    // gone; the shadows wrong)
+    static const bool vp1 = env_int("RAC3_SHADOW_EXP_VP", 0) != 0;
     if (vk::is_active()) {  // (M23)
-        vk_caster_target(g_vk.map, g_vk.map_layers[static_cast<size_t>(k)], g.res, g.casc[k].res);
+        vk_caster_target(g_vk.map, g_vk.map_layers[static_cast<size_t>(k)], g.res, vp1 ? 1 : g.casc[k].res);
         std::memcpy(light_vp, g.casc[k].vp.m, sizeof g.casc[k].vp.m);
         return;
     }
@@ -639,7 +643,7 @@ void lighting_cascade_begin(int k, float light_vp[16]) {
     glDepthMask(GL_TRUE);
     glClearDepth(1.0);
     glClear(GL_DEPTH_BUFFER_BIT);
-    const int cres = g.casc[k].res;
+    const int cres = vp1 ? 1 : g.casc[k].res;
     glViewport(0, 0, cres, cres);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
@@ -683,6 +687,60 @@ bool lighting_cube_begin(int i, int face, float light_vp[16], float sphere[4]) {
     return g.cube_mobys_only[i];
 }
 
+namespace {
+// orig: (none) (M34, testing) RAC3_SHADOW_HASH=n: every n-th frame with casters drawn, the shadow maps read back and hashed - each sun
+// cascade's drawn square (its res x res corner of its layer), each point cube's six faces - a line `[shhash]` a frame (slow: a wait
+// and up to 96 MB read each time). The proof of a caster change: the maps the same, frame by frame (sampled by the lighting's frame
+// number, the line written whole)
+void shadow_hash() {
+    static const int every = env_int("RAC3_SHADOW_HASH", 0);
+    if (every <= 0 || g.frames % static_cast<uint64_t>(every) != 0) return;
+    static std::vector<float> buf;
+    auto h64 = [](const std::vector<float>& b) {
+        uint64_t h = 0xcbf29ce484222325ull;
+        const uint32_t* w = reinterpret_cast<const uint32_t*>(b.data());
+        for (size_t i = 0; i < b.size(); ++i) h = (h ^ w[i]) * 0x100000001b3ull;
+        return h;
+    };
+    std::string line = "[shhash] frame " + std::to_string(g.frames);
+    char hx[40];
+    const bool vkon = vk::is_active();
+    for (int k = 0; k < g.ncasc; ++k) {
+        const int r = g.casc[k].res;
+        buf.assign(static_cast<size_t>(r) * static_cast<size_t>(r), 0.0f);
+        if (vkon) {
+            vk::read_image_region(g_vk.map, VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, r, r, 4, buf.data(), static_cast<uint32_t>(k));
+        } else {
+            glBindFramebuffer(GL_FRAMEBUFFER, g.fbo);
+            glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, g.map, 0, k);
+            glPixelStorei(GL_PACK_ALIGNMENT, 4);
+            glReadPixels(0, 0, r, r, GL_DEPTH_COMPONENT, GL_FLOAT, buf.data());
+        }
+        std::snprintf(hx, sizeof hx, " c%d %016llx", k, static_cast<unsigned long long>(h64(buf)));
+        line += hx;
+    }
+    for (int i = 0; i < g.ncubes; ++i) {
+        uint64_t hc = 0;
+        for (int f = 0; f < 6; ++f) {
+            buf.assign(static_cast<size_t>(kPtRes) * kPtRes, 0.0f);
+            if (vkon) {
+                vk::read_image_region(g_vk.cube, VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, kPtRes, kPtRes, 4, buf.data(), static_cast<uint32_t>(6 * i + f));
+            } else {
+                glBindFramebuffer(GL_FRAMEBUFFER, g.cube_fbo);
+                glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, g.cube, 0, 6 * i + f);
+                glPixelStorei(GL_PACK_ALIGNMENT, 4);
+                glReadPixels(0, 0, kPtRes, kPtRes, GL_DEPTH_COMPONENT, GL_FLOAT, buf.data());
+            }
+            hc = (hc ^ h64(buf)) * 0x100000001b3ull + static_cast<uint64_t>(f);
+        }
+        std::snprintf(hx, sizeof hx, " p%d %016llx", i, static_cast<unsigned long long>(hc));
+        line += hx;
+    }
+    line += "\n";
+    std::fputs(line.c_str(), stderr);
+}
+}  // namespace
+
 void lighting_casters_end() {
     if (vk::is_active()) {  // (M23) our target popped, the maps in the shaders' layout for the receivers
         if (g_vk.pushed) vk::pop_target();
@@ -690,8 +748,10 @@ void lighting_casters_end() {
         for (vk::GpuImage* m : {&g_vk.map, &g_vk.cube})
             if (m->image != VK_NULL_HANDLE && m->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
                 vk::transition_image(vk::cmd(), *m, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (g.ncasc > 0 || g.ncubes > 0) shadow_hash();
         return;
     }
+    if (g.ncasc > 0 || g.ncubes > 0) shadow_hash();
     glDisable(GL_DEPTH_CLAMP);
     glDisable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(0.0f, 0.0f);
@@ -1639,6 +1699,7 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
     in.img[2] = &P.ao;
     in.img[3] = &P.rays;
     vk::GpuImage* ao_final = &P.ao;  // (unit + 2 as the picture takes it)
+    const int ao_zone = mode != 0 ? prof::begin(prof::kGpuPostAo) : -1;  // (M34: the occlusion's GPU time)
     if (mode == 1) {
         vk_post_draw(kVpAo, P.ao, VK_NULL_HANDLE, aw, ah, 0xf, in, common);
     } else if (other) {
@@ -1698,6 +1759,7 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
         });
         ao_final = &P.c;
     }
+    prof::end(ao_zone);
     in.img[2] = ao_final;
     bool rays = g.set.rays != 0 && g.sun_k > 0.01f;
     float sun_uv[2] = {0, 0};
@@ -1810,6 +1872,7 @@ void lighting_post_pass(const PostTarget& t, const RenderView& v) {
     glBindTexture(GL_TEXTURE_2D, P.ao_tex);
     glActiveTexture(GL_TEXTURE0 + kPostUnit + 3);
     glBindTexture(GL_TEXTURE_2D, P.rays_tex);
+    const int ao_zone = mode != 0 ? prof::begin(prof::kGpuPostAo) : -1;  // (M34: the occlusion's GPU time)
     if (mode == 1) {
         glBindFramebuffer(GL_FRAMEBUFFER, P.fbo_ao);
         glViewport(0, 0, aw, ah);
@@ -1887,6 +1950,7 @@ void lighting_post_pass(const PostTarget& t, const RenderView& v) {
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glBindTexture(GL_TEXTURE_2D, P.c_tex);  // (unit + 2: the picture's uAo)
     }
+    prof::end(ao_zone);
     // the rays: the sun's place on the screen (in front of the camera only)
     bool rays = g.set.rays != 0 && g.sun_k > 0.01f;
     float sun_uv[2] = {0, 0};
@@ -2012,6 +2076,9 @@ uniform vec4 uShCube;
 uniform vec2 uShZAB;
 noperspective out vec4 vShW;
 flat out int vShKind;
+#ifdef MRP_CAST
+vec3 gShWp;  // (M34) the vertex's world point, kept for the frame's other caster passes (mrp_world_renderer.cpp sh_store)
+#endif
 void sh_vertex(uint X, uint Y, uint z, inout vec4 p) {
     // (the view depth: the VU's w where it is the view's - tfrag A, the mobys -; else the GS Z's, Z = A + B / w: the GS streams, shrub A
     // and tie A, whose w is in their own scale)
@@ -2021,6 +2088,9 @@ void sh_vertex(uint X, uint Y, uint z, inout vec4 p) {
     if (!(wv > 1e-6 && wv < 1e30)) wv = 1.0;
     vec2 nd = (vec2(float(X & 0xffffu), float(Y & 0xffffu)) / 16.0 - uShScr.xy) / uShScr.zw;  // (the view's x / z, y / z)
     vec3 wp = uShCamPos + uShRot * vec3(nd.x * wv, nd.y * wv, wv);
+#ifdef MRP_CAST
+    gShWp = wp;
+#endif
     vShW = vec4(wp / wv, 1.0 / wv);
     vShKind = MRP_KIND;
     if (uShPass == 1) {
