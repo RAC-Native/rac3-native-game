@@ -1570,7 +1570,99 @@ sink and the scene's workers). Should it come back: `RAC3_PERF_SINK_HANDOFF=0 RA
 - **The picture's own copies**: `picture_make_pages` copies each kept page's widened bytes out of the widened run's pages
   (double-buffered, the picture could hold them instead), `parts_of` walks both packets' tags (2 %), the pictures' pages freed at the
   kick.
-- **The crash above**, if it recurs.
+- **The crash above**: hunted in M32 (below): its likely cause, a race older than M31, fixed.
+
+## M32: the rare signal 11s hunted (2026-11-30)
+
+Stability before speed. Three rare crashes were open: the sampler's twice (M29a level 4, M29b level 14, both with
+`RAC3_SAMPLE_STACKS=rac3-game`), and one run of M31's binary at level 1's first frames, before the main thread drew its first level
+frame (round 1, level 14 widened Original, the profiler on, not the sampler; 1 run in about 240 of M31's, none in about 90 of main's).
+
+### The tools
+
+- **The crash reporter** (`RAC3_CRASH_REPORT=1|gdb`, `src/host/crash_report.{h,cpp}`, docs/native.md): the signal, the fault address,
+  the thread, the registers, the maps lines and the stack on stderr; `gdb` has gdb print every thread's stack first. Off: nothing
+  installed. No cores: apport writes them to a root-owned directory the runs cannot clean, so `ulimit -c` stays 0.
+- **The hunts** (`scratch/m32/run.sh`, `hunt.sh`): tm.sh's runs with the reporter on, `CPUS=<list>` under taskset (2 and 4 CPUs for
+  contention), cut at frame 2800 for crash 3's shape (the warp to 14 at 3100: level 1's first frames, about 4 s a run).
+- **Sanitizer builds of the host code only** (`scratch/m32/san_build.sh`, `san_build2.sh`): the rac3-native target's objects and
+  rac3_runtime, rac3_profiler, rac3_jobs, rac3_platform, rac3_devtools compiled again with `-fsanitize=address|thread` into the
+  scratchpad (83 objects, about 2 to 4 minutes at -j2), linked with build/'s archives as they are: the 34 level units, rac3_game,
+  rac3_vk and rac3_formats neither rebuilt nor instrumented. For ThreadSanitizer the coroutine's switches are annotated
+  (`__tsan_switch_to_fiber`) in a scratch copy of platform_posix.cpp (`OVR=`), not in the repository. Nothing in build/ is touched.
+
+### The sampler's crash: its own unwinder in the context switch (fixed)
+
+Reproduced once (level 4 widened Original, `RAC3_SAMPLE_STACKS=rac3-game`, 4 CPUs, at the sampler's start; 1 run in about 50 of that
+shape): signal 11 on `rac3-game` inside libgcc_s at +0x21447, `x86_64_fallback_frame_state`'s `cmpb $0x48,(%rax)` with a "pc" of
+0xf000: backtrace() in the SIGPROF handler had taken a small integer for a return address, found no unwind entry for it and read the
+bytes there to test for the signal trampoline. The game's thread is the only one that switches stacks (the game's coroutine,
+`swapcontext`, src/platform): a sample landing in swapcontext between its stack pointer's load and its return has the unwind tables
+describe the stack it left while the stack pointer is the other one's, so the word above it on the other stack (a caller's local) is
+taken for the return address. A standalone test of the pattern (`scratch/m32/swt.cpp`: two stacks swapped in a loop, SIGPROF every
+20 us with backtrace) faults at that same libgcc instruction in 8 runs of 10, gdb showing `<signal handler called>` in
+`swapcontext`; with the guard, 0 in 12.
+
+The guard (`src/_devtools/sample_prof.cpp`): swapcontext's and setcontext's ranges (their symbols' sizes, dladdr1) resolved at the
+start; a sample whose pc is in one keeps its pc and no stack, counted (`[sample prof] N samples in a context switch`).
+`RAC3_SAMPLE_GUARD=0` (testing) walks them as before; `RAC3_SAMPLE_US=<n>` sets the interval (1000). Devtools only.
+
+### Crash 3: the scene walkers' program table (fixed; the likely cause)
+
+The ASan build ran the crash's shape 40 times (20 at all CPUs, 20 at 4) and 11 full runs (level 14 widened, level 4 widened Enhanced,
+level 1 widened Enhanced): no report. The ThreadSanitizer build found one data race in the host code, on every run (5 of 5: three of
+the crash's shape, level 4 widened Enhanced, level 1 widened): `program_of()` (mrp_world_scene.cpp) filled a global `std::map` of
+the VU1 programs by hash the first time it was asked, with no lock, and the world's scene worker (`rac3-wscene`) and the mobys'
+helper (`rac3-mscene`) both ask it at their first draw starts - which come at once, at a process's first world frame: level 1's first
+frames. Both filling the red-black tree, or one reading it while the other rebalances it, can follow a pointer being rewritten; only
+there, and only when the two threads' first starts overlap within a few microseconds (the helper's thread is started for that same
+frame). That is the window and the threads of the crash; the crash itself was not reproduced here (95 more runs of its code: 39 plain, 51 ASan, 5 TSan), so it is its
+likely cause, not a proven one. The race came with M5's parallel moby walk (the table since M4, c1f7021; its second thread since M5, 3454622): main's binary has it
+too (its ~90 clean runs fit the rate).
+
+The fix: the table a function-local static made by a lambda from the same constant program list (its initialisation thread-safe):
+the same table, the same answers. After it (and the prepare fix below), the ThreadSanitizer build's eight runs (the crash's shape at
+all CPUs, 4 and 2; levels 4 widened Enhanced, 2 widened Original, 17 widened Enhanced, 14 Enhanced 4:3, 1 widened Original) report
+no race in the host code (only one, inside libpango, a library GLFW's start loads).
+
+### Latent, fixed with it (no change on the normal path)
+
+- **The scene build's helper job** (`build()`): the mobys' job holds the frame's locals by reference; a throw in the world's walk
+  before the wait would have freed them under the running helper. A scope guard waits on every way out.
+- **The VU1 fallback's once-per-start note** (`vu1.cpp start_program`): a static `std::set` written with no lock by the sink's VU1
+  and the scene workers' VU1s when a start has no port (never reached in the measured runs); now under its mutex.
+- **The world renderer's once-a-scene test** (`prepare()`, the main thread): it read the scene's serial before waiting for the
+  workers, while the world's worker writes it at its build's start (ThreadSanitizer, once, level 4 widened Enhanced, after the table's
+  fix: benign, an aligned word). It now reads the capture's serial (set before the hand-over, never written after; the build copies it
+  first): the same frames skipped.
+
+### Ruled out, and not changed
+
+- **M31's handoff and slices**: ThreadSanitizer sees the stream buffers' handoff to the sink, the capture's slices and the scene
+  workers' copies ordered (no report on any run), and ASan no use after free on them. (StreamBuf's `use_count() > 1` test is a
+  relaxed read; nothing reported there either: not changed.)
+- **M28b's release thread, M28c's plan and moby index, M28d's skin workers**: no report from either sanitizer. The skin memo's
+  statics (`skin_part`, `RAC3_PERF_SKIN_MEMO`) run on the game's thread only (the workers call the reference directly).
+- **The profiler**: its game-thread zones and the main thread's frame mark are apart in time (the mark runs while the game's thread
+  waits); its thread table is read under its mutex.
+- **`ps2fpu::g_ee_chop`**: every host thread writes the same `true` (benign; its header has level-unit dependents: left).
+- **Not covered by the sanitizers**: rac3_game and the level units (src/perf's hand ports, moby_pass's skinning hooks, the VU0
+  copies, the generated code) are not instrumented: a race between their accesses and the workers' is not seen.
+
+### Proofs (M32)
+
+Against main 7cd45a6's binary, `scratch/m32/proof.sh` (M31's `same.sh`: one run of each, the tours' pads, 4,400 frames):
+- **Twelve Vulkan pairs** (levels 1, 2, 4, 14, 17; O4 / OW / E4 / EW as M31's): **EE RAM the same at every frame without a mask**,
+  the shots at 3700, 3900, 4200 and 4400 the same (sha1), the behaviour traces' digests the same, the scene's counters the same, the
+  world renderer's inputs (`RAC3_MRPW_INHASH`) the same.
+- **Seven OpenGL pairs** (l1 OW, l1 EW, l14 OW, l2 E4, l17 EW, l4 OW, l4 EW): RAM, shots, traces and counters the same on all seven.
+- **ThreadSanitizer** before / after: the program table's race on 5 of 5 runs before; no host race on 8 of 8 after (above).
+- **The gate**: **PASS** on wip/m32 869528b (binary 496d02257dd1, about 1,730 s), the codegen fingerprint 38603b01f036.
+- **The reporter on** (`RAC3_CRASH_REPORT=1`, level 1 OW): RAM every frame, shots, trace, counters and inputs as main's.
+- **Stress** (the fixed binary, the reporter on with gdb): the crash's shape 300 runs clean (100 each at 2 CPUs, 4 CPUs and all 24).
+  Before, it failed about 1 run in 240, so 300 clean runs would also come about 30 % of the time unfixed: the evidence for crash 3 is
+  ThreadSanitizer's, the runs only show nothing new. The sampler on level 4 widened at 4 CPUs (its crash's shape, 1 run in about 50
+  before): 40 runs clean, 13 of them with samples in the context switch (16 samples: each one an unwind of a broken stack before).
 
 ## What is left toward 60 frames a second
 
@@ -1627,7 +1719,10 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_GS_INHASH=1` | (M28b, testing) the GS replica's primitives hashed a frame at a time (`[gshash]`; slow) |
 | `RAC3_POST_HASH=1` | (M28b, testing, OpenGL) the lighting post pass's textures hashed every frame (`[posthash]`; slow) |
 | `RAC3_GL_ZFX_SCISSOR=1` | (testing) OpenGL's Z buffer views copied under the scissor test, as before M24 (rendering.md "M24") |
-| `RAC3_SAMPLE_STACKS=<thread>` | (testing) the sampler's call stacks of that thread |
+| `RAC3_SAMPLE_STACKS=<thread>` | (testing) the sampler's call stacks of that thread (M32: a sample inside swapcontext / setcontext keeps its pc only) |
+| `RAC3_SAMPLE_US=<n>` | (M32, testing) the sampler's interval in microseconds of CPU time (1000) |
+| `RAC3_SAMPLE_GUARD=0` | (M32, testing) the sampler's stacks walked inside the context switches too, as before (its crash) |
+| `RAC3_CRASH_REPORT=1\|gdb` | (M32, testing) a crash's signal, registers, maps and stack on stderr (gdb: every thread's first; docs/native.md) |
 | `RAC3_PERF_MOBY_INDEX=0` | (M28c) the moby packets' lookup scans every packet of a class (`=2`: both, compared) |
 | `RAC3_PERF_TIE_MATCH=0` | (M28c) tie A's match works its per-draw facts out at every candidate (`=2`: both, compared) |
 | `RAC3_PERF_PLAN_THREAD=0` | (M28c) the places' batches, the draw commands and the tfrag frame made on the main thread (`=2`: both, compared) |

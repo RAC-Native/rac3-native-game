@@ -536,6 +536,26 @@ M29c design's first two proposals, measured first and then built (performance.md
   not attributed (the handoff / slices are the only cross-thread parts). Left: the pieces' classification (an index of the notes),
   the picture's copies out of the widened pages, `parts_of`.
 
+#### M32 status (2026-11-30): the rare signal 11s hunted, two causes fixed
+
+Stability before speed (performance.md "M32"):
+- **Tools**: the crash reporter (`RAC3_CRASH_REPORT=1|gdb`: registers, maps, stack; gdb every thread's), the hunt scripts
+  (`scratch/m32`: taskset contention, the crash's shape cut at frame 2800), ASan and ThreadSanitizer builds of the host code only
+  (the level units and rac3_game linked as built, not instrumented; a few minutes each).
+- **The sampler's crash** (M29a, M29b; reproduced once): its own backtrace() in SIGPROF, landing in swapcontext's window (the game's
+  coroutine) where the unwind tables describe the other stack; shown by a standalone test (8 faults in 10 at the same libgcc
+  instruction). Fixed: a sample in swapcontext / setcontext keeps its pc, not its stack.
+- **Crash 3** (M31, level 1's first frames): ThreadSanitizer's one host race, on every run: the scene walkers' VU1 program table
+  filled with no lock by the world's worker and the mobys' helper at their first starts, together at a process's first world frame -
+  that crash's window and threads (not reproduced: its likely cause). Older than M31 (M5). Fixed: a thread-safe static.
+- **Latent, fixed**: the scene build waits for the mobys' helper on every way out; the VU1 fallback note under its mutex; the world
+  renderer's once-a-scene test reads the capture's serial (ThreadSanitizer's second, benign report).
+- **Proofs**: against main, 12 Vulkan and 7 OpenGL pairs: RAM every frame unmasked, shots, traces, counters (and the world renderer's
+  inputs) the same; the reporter on the same; ThreadSanitizer no host race on 8 runs after (the table's on 5 of 5 before); the gate
+  PASS (869528b); 300 crash-shape runs and 40 guarded sampler runs clean.
+- **Open**: the sanitizers do not see rac3_game and the level units (hand ports, skinning hooks, VU0 copies, generated code); the
+  crash-3 fix rests on ThreadSanitizer, not on a reproduction (1 run in about 240 before).
+
 ### Parallel tracks
 - **GPU profiling** (rac1's "GPU rounds"): 20.7 ms busy at 1080p Enhanced blocks 60 FPS whatever the CPU does.
 - **Packet kick off the game thread**: done in M31 (above) for the copies; the walk's own copy and the pieces' classification
