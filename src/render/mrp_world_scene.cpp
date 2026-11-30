@@ -994,10 +994,12 @@ size_t tfa_max() {  // (RAC3_MRPW_TFA_REPLAY: the A draws kept for the replay, t
     }();
     return n;
 }
-std::map<uint64_t, Program> g_prog_hash;
-
-Program program_of(uint64_t hash) {
-    if (g_prog_hash.empty()) {
+// (M32) the table made once, at the first call, by a function-local static (its initialisation thread-safe): the world's worker and the
+// mobys' helper make their first starts at once, at a process's first world frame - the table was filled there by whichever came first,
+// with no lock, while the other read or filled it too (ThreadSanitizer: a data race on every run; a corrupted tree, a crash)
+const std::map<uint64_t, Program>& prog_hash() {
+    static const std::map<uint64_t, Program> m = [] {
+        std::map<uint64_t, Program> r;
         int n = 0;
         const Vu1Program* progs = vu1_programs(n);
         const std::pair<const char*, Program> names[] = {{"tfrag A", Program::TfragA}, {"tfrag B", Program::TfragB}, {"tie A", Program::TieA},
@@ -1005,10 +1007,16 @@ Program program_of(uint64_t hash) {
                                                          {"mobys", Program::Moby},     {"particles", Program::Particles}, {"set 8", Program::Set8}};
         for (int i = 0; i < n; ++i)
             for (const auto& [nm, p] : names)
-                if (std::strcmp(progs[i].name, nm) == 0) g_prog_hash[progs[i].hash] = p;
-    }
-    const auto it = g_prog_hash.find(hash);
-    return it != g_prog_hash.end() ? it->second : Program::None;
+                if (std::strcmp(progs[i].name, nm) == 0) r[progs[i].hash] = p;
+        return r;
+    }();
+    return m;
+}
+
+Program program_of(uint64_t hash) {
+    const std::map<uint64_t, Program>& m = prog_hash();
+    const auto it = m.find(hash);
+    return it != m.end() ? it->second : Program::None;
 }
 
 const bool g_check_on = std::getenv("RAC3_MRPW_SCENE_CHECK") != nullptr;
