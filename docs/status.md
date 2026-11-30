@@ -326,7 +326,14 @@ the boot ELF's loader, which unpacks the game.
     copy, the widened view's parts are walked from the picture's pages beside memory (memory untouched), the double run's second journal
     skips the first one's pages. Each behind a switch, exact: RAM every frame, traces and shots as main's on 12 Vulkan and 7 OpenGL pairs,
     the check modes 0 differences, the gate PASS. The kick a quarter to a third lighter against the update; levels 2, 4, 14 and 17 0.5 to
-    2 ms less game thread. One unexplained signal 11 in ~170 runs (open).
+    2 ms less game thread. One unexplained signal 11 in ~170 runs (M32: its likely cause found and fixed).
+  - **M32: the rare signal 11s hunted (2026-11-30)**, [performance.md](performance.md) "M32". Stability before speed. A crash reporter
+    (`RAC3_CRASH_REPORT=1|gdb`, docs/native.md), taskset stress hunts, and ASan / ThreadSanitizer builds of the host code alone
+    (the level units linked as built). The sampler's crashes were its own unwinder walking a stack in swapcontext's window (the
+    game's coroutine): its samples there now keep the pc alone. M31's crash at level 1's first frames: ThreadSanitizer's one host
+    race, on every run, was the scene walkers' VU1 program table filled with no lock by two threads at a process's first world
+    frame (older than M31): made once, thread-safely. Three latent races fixed with it. RAM every frame, traces and shots as main's
+    on 12 Vulkan and 7 OpenGL pairs, ThreadSanitizer clean after, the gate PASS; 300 stress runs of the crash's shape clean.
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,

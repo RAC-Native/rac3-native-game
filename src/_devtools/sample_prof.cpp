@@ -13,6 +13,7 @@
 
 #include <dlfcn.h>
 #include <execinfo.h>
+#include <link.h>
 #include <pthread.h>
 #include <sys/time.h>
 #include <ucontext.h>
@@ -38,6 +39,33 @@ void* (*g_stacks)[kStackDepth] = nullptr;
 uint8_t* g_stack_n = nullptr;
 std::atomic<size_t> g_stack_at{0};
 
+// (M32) the C library's context switches (swapcontext, setcontext: the game's coroutine, src/platform): between the stack pointer's load
+// and the return, the unwind tables describe the frame of the stack left while the stack pointer is the other one's - the unwinder
+// would take a word of the other stack for a return address and read memory from it (signal 11 in the handler, twice in 2026-11).
+// A sample there keeps its pc, not its stack.
+struct PcRange {
+    uintptr_t lo = 0, hi = 0;
+};
+PcRange g_switch[2];
+std::atomic<uint64_t> g_stack_skipped{0};
+PcRange fn_range(void* fn) {
+    PcRange r;
+    Dl_info di{};
+    void* se = nullptr;
+    const bool found = fn != nullptr && dladdr1(fn, &di, &se, RTLD_DL_SYMENT) != 0;
+    const auto* sym = static_cast<const ElfW(Sym)*>(se);
+    if (found && sym != nullptr && di.dli_saddr != nullptr && sym->st_size != 0) {
+        r.lo = reinterpret_cast<uintptr_t>(di.dli_saddr);
+        r.hi = r.lo + sym->st_size;
+    }
+    return r;
+}
+bool in_switch(uintptr_t pc) {
+    for (const PcRange& r : g_switch)
+        if (pc >= r.lo && pc < r.hi) return true;
+    return false;
+}
+
 void on_prof(int, siginfo_t*, void* ctx) {
     const auto* uc = static_cast<const ucontext_t*>(ctx);
     thread_local int t_stacks = -1;  // (this thread's samples' stacks: 1 when its name is RAC3_SAMPLE_STACKS)
@@ -50,9 +78,14 @@ void on_prof(int, siginfo_t*, void* ctx) {
         if (t_stacks == 1) {
             const size_t k = g_stack_at.fetch_add(1, std::memory_order_relaxed);
             if (k < kStackSlots) {
-                const int n = backtrace(g_stacks[k], static_cast<int>(kStackDepth));
 #if defined(__x86_64__)
-                g_stacks[k][0] = reinterpret_cast<void*>(uc->uc_mcontext.gregs[REG_RIP]);  // (frame 0: the handler's; the sampled pc instead, below)
+                const uintptr_t at = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RIP]);
+                int n = 1;
+                if (in_switch(at)) g_stack_skipped.fetch_add(1, std::memory_order_relaxed);  // (the pc only: the stack's frames not walked)
+                else n = backtrace(g_stacks[k], static_cast<int>(kStackDepth));
+                g_stacks[k][0] = reinterpret_cast<void*>(at);  // (frame 0: the handler's; the sampled pc instead, below)
+#else
+                const int n = backtrace(g_stacks[k], static_cast<int>(kStackDepth));
 #endif
                 g_stack_n[k] = static_cast<uint8_t>(n);
             }
@@ -95,14 +128,22 @@ void sample_prof_start() {
         g_stack_n = new uint8_t[kStackSlots];
         void* warm[4];
         backtrace(warm, 4);  // (the unwinder's library loaded before the first signal)
+        const char* guard = std::getenv("RAC3_SAMPLE_GUARD");  // (testing: =0 the stacks walked in the switches too, as before M32)
+        if (guard == nullptr || std::strcmp(guard, "0") != 0) {
+            g_switch[0] = fn_range(dlsym(RTLD_DEFAULT, "swapcontext"));
+            g_switch[1] = fn_range(dlsym(RTLD_DEFAULT, "setcontext"));
+            if (g_switch[0].lo == 0 || g_switch[1].lo == 0) std::fprintf(stderr, "[sample prof] the context switches' code not found: their samples' stacks walked\n");
+        }
     }
     struct sigaction sa {};
     sa.sa_sigaction = on_prof;
     sa.sa_flags = SA_SIGINFO | SA_RESTART;
     sigaction(SIGPROF, &sa, nullptr);
+    // (M32, testing: RAC3_SAMPLE_US=<n> a sample every n microseconds of CPU time, 1000 by default)
+    const long us = std::getenv("RAC3_SAMPLE_US") != nullptr ? std::clamp(std::atol(std::getenv("RAC3_SAMPLE_US")), 10L, 999999L) : 1000L;
     itimerval tv{};
-    tv.it_interval.tv_usec = 1000;
-    tv.it_value.tv_usec = 1000;
+    tv.it_interval.tv_usec = us;
+    tv.it_value.tv_usec = us;
     setitimer(ITIMER_PROF, &tv, nullptr);
 }
 
@@ -147,6 +188,8 @@ void sample_prof_stop() {
     for (FILE* p : per)
         if (p != nullptr) std::fclose(p);
     std::fclose(f);
+    if (g_stack_skipped.load() != 0)
+        std::fprintf(stderr, "[sample prof] %llu samples in a context switch: their pc kept, not their stack\n", static_cast<unsigned long long>(g_stack_skipped.load()));
     if (g_stack_thread != nullptr) {  // (the stacks: the signal handler's own frames dropped, the sampled pc first)
         if (FILE* sf = std::fopen((std::string(g_file) + ".stacks").c_str(), "w")) {
             const size_t n = std::min(g_stack_at.load(), kStackSlots);

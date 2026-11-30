@@ -426,8 +426,9 @@ void start_program(Vu1& vu, uint32_t start, const KickSink& kick) {
     }
     // A program no port stands for runs on the VU interpreter (decision 5: the game's own microcode, never skipped; until set 8
     // had its port, level 1's ships' exhausts and heat strips were left out). Said once per start address.
-    if (!interp) {
+    if (!interp) {  // (M32: under g_fb_mutex - the sink's VU1 and the scene workers' own VU1s come here on their threads)
         static std::set<uint32_t> logged;
+        std::lock_guard<std::mutex> lock(g_fb_mutex);
         if (logged.insert(start).second)
             std::fprintf(stderr, "[VU1] no port for the microprogram started at %03x: on the VU interpreter\n", start);
     }

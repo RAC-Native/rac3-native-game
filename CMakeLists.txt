@@ -200,6 +200,7 @@ set(RAC3_HOST_SOURCES
     src/host/dualsense.cpp
     src/host/ee_run_state.cpp  # (what a stretch of code changes beside EE memory, saved and put back: port_check, the widened view)
     src/host/port_check.cpp  # (testing: the hand ports checked in place against the originals, RAC3_PORT_CHECK)
+    src/host/crash_report.cpp  # (M32, testing: the crash reporter, RAC3_CRASH_REPORT; docs/native.md)
     src/host/behav_trace.cpp  # (M26, testing: the behaviour trace, RAC3_BEHAV_TRACE; docs/native.md)
     src/game/bridge/guard.cpp  # (M26, testing: the bridge guard, RAC3_BRIDGE_GUARD; docs/native.md)
     # src/mrp/ : the Modern Rendering Pipeline's host code (docs/mrp.md; decision 10: the world's and the mobys' skinning's
