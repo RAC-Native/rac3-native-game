@@ -605,10 +605,10 @@ performance.md "M33c":
 - **A, M33's 1-level part: the replica's GS fog.** The program's packets differ a lot old against new (Q 2.2 x, the texture
   stretched), but on levels 9 and 12 they draw a sky / haze layer the GS fogs to 80-100 % fog colour (FGE, F 0..56 / 127), and the
   replica draws no GS fog by default (`RAC3_GS_FOG`, as rac1's replica). With it the 1-level part goes (level 9: 95 % of its
-  pixels). The default stays off (findings only): with it the pictures are nearer PCSX2's on levels 2, 17 and 12, not on level 9's
-  paused sky; the camera-matched play check of level 9 decides (it needs PCSX2 on a machine without other compilers).
-- **Open**: the fog default; the front end against PCSX2 (PCSX2 stops at "No Memory Card" without one; a run with a new card in
-  its own config is prepared); levels 5, 19, 22 against PCSX2; ours 2-3 levels brighter than PCSX2's after the fix (the GS's
+  pixels). The default stays off (findings only): with it the pictures are nearer PCSX2's in 7 of 8 scenes (levels 2, 17, 12,
+  and 9 in play), not on level 9's paused sky, and on 9 and 12 PCSX2 goes about 4 x further than the fog: a change of its own,
+  later. Levels 5, 19, 22 confirm the DATE fix (13.2 -> 7.0, 11.7 -> 6.0, 8.6 -> 7.6 from PCSX2).
+- **Open**: the fog default; the front end against PCSX2 (PCSX2 stops at "No Memory Card" without one); ours 2-3 levels brighter than PCSX2's after the fix (the GS's
   truncating arithmetic the first suspect); the screen's own DATE reads an incomplete texture by default (older, untouched).
 
 #### M34 status (2026-11-30): Enhanced's GPU time on the 890M

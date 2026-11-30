@@ -354,7 +354,7 @@ the boot ELF's loader, which unpacks the game.
     OpenGL and Vulkan): level 2 / 17 in play 17.9 -> 6.1 / 13.8 -> 4.7 from PCSX2. Not PCSX2's settings, not the read circuits.
     M33's 1-level part on levels 9 / 12: the program's packets differ a lot, but there they draw a sky layer the GS fogs to 80-100 %,
     and the replica draws no GS fog by default (`RAC3_GS_FOG`): with it the 1-level part goes (level 9: 95 %). The fog stays off by
-    default for now (nearer PCSX2 on levels 2, 17, 12, not on level 9's paused sky: open). Goldens of 14 gate tours and 23 levels
+    default for now (nearer PCSX2 in 7 of 8 scenes, not on level 9's paused sky: open). Goldens of 14 gate tours and 23 levels
     updated (traces unchanged; RAM only in the frame read back); the gate PASS (e92f54d, binary 93cf39a034f3, 1,636 s; `scratch/m33c/gate_fix`).
   - **M34: Enhanced's GPU time on the 890M (2026-11-30)**, [performance.md](performance.md) "M34". Measured first on Vulkan and
     OpenGL, five levels, 4:3 and widened, Original and Enhanced's three presets: Enhanced's GPU was the shrub, tie and moby vertices'
