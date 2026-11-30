@@ -1962,8 +1962,8 @@ What it shows:
   16.1 to 9.7, Low 14.2 to 7.8; level 17 High 18.3 to 12.3; levels 2, 4 and 14 High 14.5 / 14.0 / 13.6 to 12.7 / 10.6 / 9.7 - the
   world's lit places about halved (level 1 7.3 to 3.3 ms) and the shadow maps a third to a half lower (8.0 to 5.3; with the cubes, level
   14, 5.6 to 3.3).
-- **OpenGL gains less on the shadow maps** (level 1 High 13.1 to 10.0 ms; the `glMemoryBarrier` after the first pass waits for the
-  GPU) but as much on the world (11.2 to 4.4): level 1 High GPU 30.9 to 20.3.
+- **OpenGL gains less on the shadow maps** (level 1 High 13.1 to 10.0 ms; why was not measured) but as much on the world (11.2 to
+  4.4): level 1 High GPU 30.9 to 20.3.
 - **Frames a second** follow where the GPU was the limit (level 1 Vulkan High 44-48 to 51-63, widened 35-41 to 52-53, Medium 57-59
   to 73-81, Low 64-65 to 82-89). Where it was not (levels 2 and 14 at Medium / Low: the main thread's drawing, the game thread
   widened) they move little, and single cells swing either way with the load (level 4 Low widened OpenGL 60 / 64 against 49 / 71).
@@ -1994,8 +1994,11 @@ are the main thread's drawing and, widened, the game thread.
   not done. A compute pass making the frame's shrub / tie / moby vertices once, read by every pass, would serve both modes (bigger).
 - **The first caster pass** now holds most of the shadow maps' time (it works every vertex out and draws the 4096 cascade).
 - **The occlusion** (MXAO 1.1-1.3 ms): rac1's Vulkan change, the passes reading the 3D's depth in place (no copy), not ported.
-- **OpenGL's cascade 1 stage** includes the `glMemoryBarrier` wait after the first pass (its GPU stage reads 3.6 ms on level 1): the
-  sum of the stages is the comparison.
+- **OpenGL's split by cascade is skewed** on the old paths too (level 1 High, the switches `=0`: 2.4 / 5.7 / 3.9 ms, cascade 1 the
+  largest though it is the smaller map): OpenGL's timer queries do not place the passes' ends well; only the sum of the stages compares.
+- **Lighting Original** still makes the kept vertices' barrier every frame though no caster pass draws (negligible).
+- Not looked at in M34: overdraw directly (the 1 x 1 viewport probe isolates the pixels' share instead), the batches' state changes
+  (rac1: 20-50 ns a command), the Vulkan command recording (main-thread CPU, not GPU).
 - Per-cascade caster culling: after the replay the passes after the first cost little vertex work; not built.
 
 ## What is left toward 60 frames a second
