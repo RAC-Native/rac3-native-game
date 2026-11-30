@@ -1433,6 +1433,145 @@ the loaded machine's noise, as in M29a.
 - **The tie's draw path** (the lighting, the transforms) runs on the copy of VU0's registers by the instruction words; on locals it
   would take a further part of the cull.
 
+## M31: the packet's kick off the game thread, the double run's page work cut (2026-11-29)
+
+M29c's study left two levers on level 1 widened Original: the previous frame's packet sent at the kick (`on_kick`, 24.8 % of the game
+thread) and the double run's own host work (~13 %). M31 took the copies out of the first and cut the page copies of the second. rac1
+has no counterpart (its frame has no DMA sink of this form and no double run's packet parts).
+
+### Measured first (main 0c34c49's binary, level 1 widened Original, the sampler over frames 3001..3700)
+
+`on_kick`'s 2,771 samples of the game thread's 11,176 (24.8 %), by what they were spent on (the library's samples charged to their
+first caller; the C library's functions by `addr2line` on libc):
+
+| Part | Share of `on_kick` | What it was |
+|---|---|---|
+| the walk's copy (`dma_chain`'s memcpy from memory into its stream) | 21 % (+ 4 % its own) | the bytes the DMA reads, at the time it reads them |
+| the world capture's copies (`append_bytes`, `scene_vif1_stream`'s memcpy / memset) | 11.3 + 8.7 + 3.8 % | each range's pieces copied out of the stream into vectors made new every frame: their regrowth (a copy each time) and zero-fill, page faults on fresh memory |
+| the sink's queue copy (`sink`'s memcpy) | 8.8 % | the whole stream copied into the sink's queue |
+| `part_send`'s page work | 15.5 % | each page the part's walk reads saved, the picture's bytes put in memory, merged, put back |
+| the scene's and the HUD's piece classification | ~10 % | per piece, every note of the frame (`scene_vif1_stream`, `on_stream`) |
+| the pictures freed, `on_kick`'s own | ~6 % | |
+
+Only 17 % of `on_kick` is the frame start's kick (0x4c1d30); 83 % is the parts the game's DMA handler 0x4c2908 starts from the draw
+frame's DMA waits (five parts a frame on level 1). A frame's journals: the widened run ~300 pages, the game's run ~265; ~212 pages
+of the picture differ.
+
+### What changed (each behind a switch, `=0` as before; exact)
+
+- **The stream handed over, not copied** (`RAC3_PERF_SINK_HANDOFF`): the walk's stream buffer is a `DmaStream` (`ee_hw_observe.h`)
+  from a pool, held by a shared reference; the sink takes it whole (`hw_set_dma_stream_sink`, a stream mark in its queue, in the
+  order of the copied entries) and runs it from that buffer on its thread; the walk takes another buffer for its next transfer. A
+  buffer goes back to the pool when its last holder drops it (the sink at its batch's end, the capture at its workers' copy).
+- **The capture's bytes copied by the scene's workers** (`RAC3_PERF_CAPTURE_SLICES`; `=2` both, compared): the classification stays on
+  the game's thread at the kick (it reads the notes, the level, the moby decisions and the tags as the walk read them), but a range's
+  piece is kept as a slice of the stream's buffer (`CaptureRange::slices`, the pieces' offsets from a running count); the world
+  worker copies its ranges out before walking them, the moby walker its own, the effects' thread the effects' (one allocation a
+  range, no zero-fill: `CaptureBytes`). The scene check and the fallback check copy at the kick.
+- **The part's walk reads the picture beside memory** (`RAC3_PERF_VIEW_OVERLAY`; `=2` both ways, the streams and memory compared):
+  `part_walk_overlay` gives each page the walk reads, at its first read, the bytes `part_walk_ram`'s apply put in memory - the
+  packet's span the widened run's, elsewhere its bytes where memory still holds the game's run's - in an image of its own, or the
+  picture's widened image itself where the packet's span covers the page (prefetched), or memory's page; the pages the closing tag
+  or the game's tail are written into likewise, with those bytes; the scratchpad merged in an image. The walk reads them through a
+  page table (`g_dma_page_table` / `g_dma_page_fill`, `g_dma_spr_view`); the stream observers read the tags through
+  `hw_dma_view_read32` (the table's page where decided, else memory: as the RAM way, whose observers read memory as patched so
+  far). Memory is not written: no page saved, put in or put back. (Off with a read watch or the access map.)
+- **The game's run's journal does not save the widened run's pages again** (`RAC3_PERF_VIEW_KNOWN`; `=2` saved, and compared):
+  `ee_journal_known` (ee_journal.h) marks, for the next journal, pages noted without their bytes (bit 30 in the pages handed over);
+  their bytes before the game's run are the widened journal's (the same memory, put back); `picture_make_pages` takes them there.
+  Only with `ee_journal_end_pages` (restore and commit stop the program on such a journal).
+- **The picture's diff runs** (`RAC3_PERF_VIEW_DIFF`): a range alike found by the C library's compare at once (most pages are), alike
+  stretches 32 bytes at a time; the same runs.
+
+### Proofs (M31)
+
+Against main 0c34c49's binary, `scratch/m31/same.sh` / `proof.sh` (one run of each, the tours' pads, 4,400 frames):
+- **The check modes** (`RAC3_PERF_CAPTURE_SLICES=2 RAC3_PERF_VIEW_OVERLAY=2 RAC3_PERF_VIEW_KNOWN=2`, Vulkan, levels 1 OW, 2 EW, 4 OW,
+  14 EW, 17 OW): every range's workers' copy the kick's (6,548 to 11,009 ranges a run, 2.4 to 4.9 GB), every part's overlay stream the
+  RAM way's with memory unchanged by it (4,000 to 8,000 parts a run), every known page's bytes the widened journal's (200,000+ pages a
+  run): **0 differences**.
+- **Every switch `=0`** (level 1 OW): RAM every frame, the shots, the trace, the counters and the world renderer's inputs main's.
+- **The twelve Vulkan pairs** (levels 1, 2, 4, 14, 17; O4 / OW / E4 / EW as M29b's): **EE RAM the same at every frame without a mask**,
+  the shots at 3700, 3900, 4200 and 4400 the same (sha1), the behaviour traces' digests the same, the scene's counters the same, the
+  world renderer's inputs (`RAC3_MRPW_INHASH`) the same but `desc` (as main against main).
+- **Seven OpenGL pairs** (l1 OW, l1 EW, l14 OW, l2 E4, l17 EW, l4 OW, l4 EW): RAM, traces and counters the same on all; the shots the
+  same on six. Level 4 widened Enhanced differed at 3900 and 4400: M28b's open GL race. Repeated: main's binary gives the same two
+  pictures (`5563d193..` / `88393f31..` at 3900) in 3 of 15 runs, M31's in 3 of 8; the world renderer's inputs every frame the same in
+  M31's good and bad runs and main's. Not M31's.
+- **The gate**: **PASS** on wip/m31 883b22a (binary 8f951dc26297, 1640 s), the codegen fingerprint 38603b01f036.
+
+### Results
+
+**The sampler** (level 1 widened Original, Vulkan, frames 3001..3700, the game thread's stacks, inclusive). The absolute counts swing by
+a quarter with the machine's state from one run to the next, so the kick is also given against the game's update 0x4b5368, which M31
+does not touch:
+
+| Pair | load | `on_kick` share main / M31 | `on_kick` / the update main / M31 | game thread samples main / M31 |
+|---|---|---|---|---|
+| the first (not interleaved: main before the work, M31 after) | 5.2 / 5.4 | 24.8 % / **16.5 %** | 2.40 / **1.66** | 11,176 / 6,898 |
+| back to back | 2.9 / 3.6 | 17.7 % / **13.9 %** | 1.65 / **1.26** | 6,155 / 5,260 |
+
+The kick a quarter to a third lighter against the update; in the back-to-back pair the game code 12.7 -> 10.9 ms a frame (the profiler,
+frames 3001..3600). Inside M31's `on_kick` what is left is the walk's own copy from memory (a third of it: the bytes must be read at the
+kick, memory changing after it), the chain's tags and the classification of the pieces (the scene's and the HUD's notes, per piece), the
+pictures freed. Each step on the way (level 1 OW, one run each, shares): the handoff and the slices 24.8 -> 15.1 %; the overlay first
+read the picture's cold pages a piece at a time and was slower (17.8 %); with the page prefetched at its first read and a page table in
+place of a call per read, 14.8 %; the known pages and the diff runs then took the journal's share 3.2 -> 2.0 % and the diff's 1.7 ->
+1.3 %.
+
+**The rounds** (`scratch/m31/rounds.sh`, `tm.sh`'s runs: Vulkan, 1920 x 1080, the profiler's 600 frames; main 0c34c49's binary A, M31's
+B, interleaved per run, two rounds; the load logged before each run, 6.9 to 17: rac1's runs beside; fps and the game thread `Game code
+(EE update)` ms a frame, the rest the rounds' means):
+
+| | fps A / B (r1) | fps A / B (r2) | game A / B (r1) | game A / B (r2) | sink A / B | scene wait A / B | world scene A / B | load |
+|---|---|---|---|---|---|---|---|---|
+| l1 O4 | 54 / **55** | 57 / **57** | 15.4 / **14.1** | 12.4 / **13.7** | 10.7 / 9.9 | 5.5 / 5.2 | 13.0 / 12.6 | 6.9-17.0 |
+| l1 OW | 38 / **44** | 50 / **47** | 26.1 / **22.7** | 19.7 / **21.0** | 9.7 / 9.0 | 2.1 / 2.5 | 11.6 / 12.0 | 7.8-11.9 |
+| l1 E4 | 44 / **45** | 46 / **47** | 17.0 / **14.1** | 16.2 / **14.7** | 11.8 / 12.1 | 3.3 / 2.4 | 14.1 / 14.2 | 8.1-10.2 |
+| l1 EW | 33 / **36** | 39 / **34** | 29.6 / **26.4** | 24.2 / **28.5** | 11.7 / 11.1 | 2.1 / 1.9 | 15.5 / 15.2 | 8.7-9.2 |
+| l2 O4 | 49 / **54** | 61 / **69** | 11.8 / **9.8** | 9.3 / **8.0** | 14.8 / 13.9 | 0.1 / 0.1 | 7.6 / 7.5 | 7.9-9.9 |
+| l2 OW | 51 / **49** | 53 / **55** | 17.5 / **17.8** | 17.3 / **17.1** | 15.0 / 15.7 | 0.3 / 0.3 | 8.6 / 9.0 | 7.7-10.4 |
+| l2 E4 | 45 / **45** | 45 / **45** | 12.0 / **11.1** | 12.0 / **10.2** | 18.2 / 17.9 | 0.2 / 0.3 | 9.5 / 10.0 | 7.4-9.5 |
+| l2 EW | 38 / **40** | 38 / **37** | 24.3 / **23.4** | 24.2 / **23.3** | 19.9 / 19.9 | 0.4 / 0.6 | 11.4 / 12.3 | 8.2-9.2 |
+| l4 O4 | 67 / **68** | 70 / **69** | 7.8 / **6.6** | 7.6 / **6.6** | 11.9 / 12.4 | 0.2 / 0.2 | 7.5 / 7.9 | 8.7-10.7 |
+| l4 OW | 58 / **60** | 59 / **60** | 14.5 / **12.6** | 14.8 / **13.8** | 14.1 / 14.1 | 0.2 / 0.2 | 8.3 / 7.9 | 9.6-11.4 |
+| l4 E4 | 50 / **49** | 51 / **52** | 9.5 / **9.0** | 9.5 / **8.8** | 14.9 / 15.2 | 0.3 / 0.2 | 10.1 / 9.7 | 10.0-12.3 |
+| l4 EW | 45 / **45** | 45 / **47** | 17.2 / **16.0** | 19.1 / **15.7** | 16.7 / 16.4 | 0.3 / 0.3 | 10.7 / 10.8 | 11.3-14.0 |
+| l14 O4 | 71 / **74** | 73 / **81** | 7.0 / **5.5** | 6.3 / **5.0** | 11.7 / 10.5 | 0.1 / 0.0 | 3.7 / 3.9 | 11.6-13.5 |
+| l14 OW | 67 / **nan** | 71 / **65** | 12.1 / **nan** | 11.6 / **9.9** | 11.9 / nan | 0.1 / nan | 4.3 / nan | 9.9-11.9 |
+| l14 E4 | 49 / **55** | 53 / **52** | 8.1 / **7.5** | 8.4 / **7.4** | 16.1 / 15.8 | 0.1 / 0.1 | 5.0 / 4.6 | 11.5-13.1 |
+| l14 EW | 49 / **47** | 46 / **48** | 15.5 / **14.7** | 15.3 / **15.7** | 16.7 / 16.3 | 0.1 / 0.1 | 5.8 / 6.3 | 11.9-15.0 |
+| l17 O4 | 56 / **63** | 58 / **58** | 8.7 / **7.2** | 8.6 / **7.6** | 14.7 / 14.5 | 0.1 / 0.0 | 6.5 / 6.1 | 13.2-14.5 |
+| l17 OW | 46 / **47** | 47 / **50** | 18.2 / **15.6** | 17.5 / **16.7** | 17.2 / 16.6 | 0.3 / 0.4 | 8.3 / 8.6 | 11.7-13.3 |
+| l17 E4 | 42 / **43** | 43 / **42** | 11.0 / **9.8** | 10.1 / **9.2** | 19.1 / 18.9 | 0.1 / 0.1 | 8.4 / 8.4 | 13.0-14.8 |
+| l17 EW | 37 / **38** | 39 / **38** | 21.0 / **19.6** | 20.1 / **19.0** | 21.1 / 19.9 | 0.2 / 0.2 | 9.8 / 10.1 | 14.5-16.1 |
+
+On levels 2, 4, 14 and 17 the game thread is lower in nearly every pair, by 0.5 to 2 ms (a tenth), at 4:3 too: the handoff and the slices
+take the copies of every frame's kick, widened or not. Level 1 moves both ways by more than that (its widened pairs 24.2 / 28.5 and 26.1 /
+22.7 in the two rounds) at this load; the sampler above is the steadier measure there. The sink's thread is no busier (it runs the
+streams from their buffers, no queue copy), the main thread's wait for the world's scene the same, the world scene's worker within its
+noise (the capture's copies it now makes are about 1.2 MB a frame on level 1). Level 14 OW's B cell in round 1 is missing: that run
+crashed (below).
+
+**A crash, open and not attributed.** One run of M31's binary (round 1, level 14 widened Original, the profiler on) stopped with
+signal 11 at level 1's first frames, before the warp (after `[pose] level 1`, before the main thread's first level frame was drawn, whose
+textures line never came); not a sampler run. 70 repeats of that stretch with a crash reporter preloaded (30 plain, 40 with the
+profiler and the debug tools as that run) and every other M31 run (about 100 more, the proofs, the rounds, the gate) ran clean; main's
+binary ran about 90 such passes clean. The single-threaded parts (the overlay, the known pages, the diff) are deterministic at fixed
+frames and would fail every run; the parts with cross-thread lifetimes are the handoff and the slices (the streams' buffers held by the
+sink and the scene's workers). Should it come back: `RAC3_PERF_SINK_HANDOFF=0 RAC3_PERF_CAPTURE_SLICES=0` take both out.
+
+### Left (M31)
+
+- **The walk's own copy** (a third of what is left of the kick): the stream must hold the bytes as memory had them at the kick; reading
+  them on another thread would need memory unchanged until then (the game goes on writing it).
+- **The pieces' classification**: per piece, every note of the frame (`scene_vif1_stream`, the HUD's `on_stream`): an index of the notes
+  by address would take most of it (about 2 % of the game thread on level 1).
+- **The picture's own copies**: `picture_make_pages` copies each kept page's widened bytes out of the widened run's pages
+  (double-buffered, the picture could hold them instead), `parts_of` walks both packets' tags (2 %), the pictures' pages freed at the
+  kick.
+- **The crash above**, if it recurs.
+
 ## What is left toward 60 frames a second
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
@@ -1443,8 +1582,9 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   RAC3's tie and shrub records, the pictures the same as the widened passes'), then the moby pass as the only shadow - which pays only
   once its skinning leaves the game's thread: since M28d the records' skinning runs on worker threads (the CPU reference, bit for bit
   the chain's vertices; rac1's GPU skinning is not exact), but for the records with a shadow mesh.
-- **The packet's kick off the game's thread**: its DMAC walk must stay (the interrupts, the parts' handler 0x4c2908), but the copies of
-  the stream (into the sink's queue, the world capture's ranges) could be made by the sink's thread from the packet's pages.
+- **The packet's kick off the game's thread**: done in M31 for the copies (the stream handed to the sink by its buffer, the capture's
+  ranges copied by the scene's workers, the parts walked beside memory); its DMAC walk and the walk's own copy stay (the interrupts, the
+  parts' handler 0x4c2908, memory as it is at the kick).
 - **rac1's hand ports**: the copies above took the VU0 operations' share; what is left in those routines is the generated code's own
   form (the GPRs, the accessors), which a hand port organised by what the routine does (rac1's culls, drop shadows, `moby_joints`)
   removes.
@@ -1499,3 +1639,8 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_SKIN_CENSUS=1` | (M28d, testing) per skinning loop: what a record reads that the loop's earlier records wrote, the poses' transfers, the shadow records |
 | `RAC3_PERF_POSE_HAND=0` | (M30a) the pose 0x439e00 as before: M25's VU0 copy on level 1, the generated function elsewhere (`=2`: the generated function and the port from the same state at every call, compared; `RAC3_PERF_POSE_HAND_EVERY=n` one in n, `RAC3_PERF_POSE_HAND_LEVEL=n` on level n only) |
 | `RAC3_PERF_WORLD_CULL_HAND=0` | (M29a, M29b) the shrub, tfrag and tie passes as before: M25's VU0 copies (`=2`: the level's generated pass and the hand port from the same state at every call, compared; `RAC3_PERF_WORLD_CULL_HAND_EVERY=n` one in n, `RAC3_PERF_WORLD_CULL_HAND_LEVEL=n` on level n only) |
+| `RAC3_PERF_SINK_HANDOFF=0` | (M31) the walk's stream copied into the DMA sink's queue (by default handed over by its buffer) |
+| `RAC3_PERF_CAPTURE_SLICES=0` | (M31) the world capture's pieces copied at the kick on the game's thread (`=2`: also kept as slices, the scene workers' copy compared) |
+| `RAC3_PERF_VIEW_OVERLAY=0` | (M31) the widened view's packet parts walked with the picture's pages put in memory and back (`=2`: both ways, the streams and memory compared) |
+| `RAC3_PERF_VIEW_KNOWN=0` | (M31) the double run's game-run journal saves the widened run's pages again (`=2`: saved, compared with the widened journal's) |
+| `RAC3_PERF_VIEW_DIFF=0` | (M31) the picture's diff runs scanned eight bytes at a time without the whole-range compare |
