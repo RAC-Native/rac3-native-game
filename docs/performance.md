@@ -1773,8 +1773,8 @@ the latencies exactly: each MFP sits ESUM's 12 or ESADD's 11 instructions after 
 
 ### Left (M33)
 
-- A picture check against PCSX2 or the PS2: done against PCSX2 in M33b (below): the new picture is PCSX2's on levels 2, 17 and 12;
-  level 9's 1-level shift below what it resolves.
+- A picture check against PCSX2 or the PS2: done against PCSX2 in M33b (below): the new picture is the closer one (levels 2 and 17
+  clearly, level 12's large changes); the 1-level part of the change (level 9, most of level 12) does not appear in PCSX2.
 - The EFU's stall is not counted (as the FDIV's and the VF registers' are not): only timing-relative state could see it (Q, the
   flags' 4-instruction window); this program has no such case.
 - ESIN / EATAN / EEXP as the hardware's series, if a program ever needs them.
@@ -2005,8 +2005,10 @@ are the main thread's drawing and, widened, the game thread.
 
 M33 changed Original's picture where the core's VU1 set at 0x116078 draws: its six MFPs now read the EFU's sums and lengths
 instead of whatever the registers held. M33b compares that change with PCSX2, run headless now that Xvfb is installed.
-**Verdict: the new picture is PCSX2's** on levels 2, 17 and 12; on level 9 the change (1 level) is below what the comparison
-resolves, and PCSX2's own EFU makes no visible change there. No code changed; no fix needed.
+**Verdict: the new picture is closer to PCSX2's than the old.** Levels 2 and 17 clearly (the change's shape, sign and size);
+level 12's large changes in place and sign at about 0.6 of our size. One measured disagreement: the part of the change that is a
+single level (all of level 9's, three quarters of level 12's pixels) does not appear in PCSX2. Nothing points at the EFU's
+arithmetic, latencies or busy rule; no code changed.
 
 ### How the scenes were reached
 
@@ -2065,8 +2067,11 @@ PCSX2 = a x old + c x (new - old) + b, **k = c / a**: how much of M33's change P
 and 17 give the same: k 1.15 and 0.99.) What PCSX2 still differs from the new
 picture is not M33's change: corr(new - old, PCSX2 - new) 0.09 / 0.11 on level 2's paused shots, 0.01 / 0.07 on level 17's (and 0.09, 0.01 against the camera-matched states). At
 3700 (Ratchet idle) PCSX2's whole frame is brighter than both native pictures (a gain of 1.14-1.22 fitted outside the region, the
-same on old and new), which is what puts k above 1 there; with that gain fitted out, level 2 at 3700 goes 13.96 -> 7.16 (17.58 ->
-6.79 where |new - old| >= 4).
+same on old and new), which is what puts k above 1 there. That fit (per channel, outside the region) taken out: level 2 at 3700
+13.96 -> 7.16 (17.58 -> 6.79 where |new - old| >= 4), 3900 4.07 -> 3.25 (5.10 -> 2.62); level 17 at 3900 4.04 -> 3.57 (5.49 ->
+3.96), but at 3700 18.08 -> 19.45 (25.32 -> 28.03: that frame's gain is not one number); level 12 (camera-matched) 2.39 -> 4.15
+where |new - old| >= 4 against PCSX2's new picture and 3.40 -> 6.15 against its old one: there the region covers most of the frame
+and the fit outside it does not tell the two apart.
 
 **PCSX2's own EFU against ours** (the same savestate, the same camera; native new - old against PCSX2 on - off):
 
@@ -2080,41 +2085,47 @@ same on old and new), which is what puts k above 1 there; with that gain fitted 
 And the crossing that decides it, against PCSX2 with its EFU and without (where |new - old| >= 4, raw MAE):
 level 2: new 2.68 vs old 5.40 against PCSX2's new, old 2.34 vs new 4.46 against PCSX2's old (k 1.15 / 0.02); level 17: 2.53 vs
 6.74, and 3.65 vs 5.84 (k 0.99 / 0.40); level 12: 2.38 vs 4.05, and 2.33 vs 3.78 (k 0.26 / -0.19). Each native picture matches the
-PCSX2 picture of its own kind.
+PCSX2 picture of its own kind (with the gain fit: level 2 2.91 vs 5.14 and 2.83 vs 5.11, level 17 4.25 vs 5.55 and 3.88 vs
+7.75; level 12 as above).
 
 - **Level 2's ground behind the pause menu**: PCSX2's own EFU changes the same pixels the same way (the green pool's ring and the
   ground band, 0.93-0.95 correlated where the change is 4 levels or more), about 1.2 times as much as ours.
 - **Level 17's pale pieces**: the same pieces change, the same way (about 0.8 times ours); a few small native pieces higher up
   (y 320-350 at 960) show weaker in PCSX2's.
-- **Level 12's shift** (up to 17 levels at 3900): the same patches darken in both (sign and place); PCSX2's change about 0.6 of
-  ours where ours is 4 or more. The camera is 0.2 units off, which keeps the correlation low.
-- **Level 9's shift** (3900: 66,043 pixels at 960, every one by exactly 1 level; 3700 the same, 41,712 by 1 and 138 by 2):
-  PCSX2's own EFU changes none of those pixels in that scene (3 %, mean 0.01). Neither picture is preferred (old and new are 3.57
-  and 3.49 from PCSX2's on and off alike): a 1-level difference is below this comparison, and PCSX2's software GS does not show it.
+- **Level 12's shift** (3900: 148,302 pixels at 960, 110,956 of them by 1 level, 7,975 by 4-5, 435 by 6 or more): where ours is
+  4 or more, the same patches darken in both, PCSX2's change about 0.6 of ours (B -2.65 against -4.38); 2 or more, about half;
+  over the whole region k is 0.26 and PCSX2's red goes the other way (+0.16 against -0.46): the 1-level part does not follow. The
+  camera 0.2 units off keeps the correlations low (0.28 to 0.42).
+- **Level 9's shift** (3900: 66,043 pixels at 960, every one by exactly 1 level; 3700 the same, 41,712 by 1 and 138 by 2): from
+  the same savestate and camera, on still ground, PCSX2's own EFU changes none of those pixels (3 %, mean 0.01): a measured,
+  small disagreement. The direct comparison cannot see it (old and new are 3.57 and 3.49 from PCSX2's on and off pictures alike).
 
-### Why the magnitudes differ (and why that is not the EFU)
+### The disagreement: the 1-level part (not fixed, analysed)
 
-- **Not the arithmetic or the schedule**: a wrong latency or busy rule would make an MFP read another op's result (or the old P),
-  which moves the change to other vertices and breaks its shape; the shapes agree (0.93-0.95 on level 2), the ratio of the
-  magnitudes changes sign from level to level (1.2, 0.8, 0.6), and ESUM's addition order is worth an ulp, not a level.
-- **The old pictures are not the same thing in both**: MFP-as-no-op leaves the target with whatever the earlier programs left in
-  VU1's registers, and those histories differ between the native run (the MRP draws the other VU1 programs, not the VU
-  interpreter) and PCSX2's; the change on - off is measured from two different "old" pictures. The new pictures, which depend only
-  on the program's inputs, are the ones that match.
-- **The renderers**: native draws the program's packets through the GS replica at 1.5 x, PCSX2's software GS at 1 x; level 9's
-  1-level changes everywhere are the kind of difference a float rasteriser shows and the GS's fixed point does not.
+- **Not the EFU's arithmetic or schedule, as far as the pictures show**: a wrong latency or busy rule would make an MFP read
+  another op's result (or the old P), which moves the change to other vertices and breaks its shape; where the change is large the
+  shapes agree (0.93-0.95 on level 2, 0.73 on 17, the same patches on 12). ESUM's addition order is worth an ulp, not a level.
+- **The size of the large part** is 1.2, 0.8 and 0.6 times ours on levels 2, 17 and 12: on both sides of 1, so no single scale
+  (the arithmetic's) explains it.
+- *Hypothesis*: the old pictures are not the same thing in both: MFP-as-no-op leaves the target with whatever earlier programs left
+  in VU1's registers, and those histories may differ between the emulators, so each on - off is measured from its own "old"
+  picture. Not checked; level 2's old pictures do agree (k 0.02 against PCSX2's old).
+- *Hypothesis*: the 1-level changes are what native's renderer shows and the GS does not: native draws the program's packets
+  through the GS replica on the GPU at 1.5 x (float interpolation), PCSX2's software GS at 1 x in fixed point. Not checked.
+- **The next check, not a fix**: level 9's xgkick packets old against new (which fields the six MFPs change there and by how much;
+  whether the GS, at its own precision, would draw anything different). If the packets differ in what the GS sees, the
+  disagreement is real and lies before the GS (the EFU or what the program does with P); if not, it is native's rasterising.
 
 ### Seen in passing (not M33's)
 
-- At the gameplay shots (3700) PCSX2's frame is brighter than native's everywhere: fitted per channel, PCSX2 = 1.14-1.22 x native
-  + 3-11 on levels 2 and 17, outside the program's region, old and new alike; at the paused shots 0.92-0.99 x + 2-6. Not looked
-  at (PCSX2's presentation, the game's own frame blend, or native's).
+- At the gameplay shots (3700) PCSX2's frame is brighter than native's everywhere: fitted per channel outside the program's
+  region, PCSX2 = about 1.13-1.22 x native + 3-11 on levels 2 and 17, old and new alike; at the paused shots about 1 x + a few
+  levels. Not looked at (PCSX2's presentation, the game's own frame blend, or native's).
 - The paused picture is aligned with PCSX2's at the same 2 native pixels on every level.
 
 ### Left (M33b)
 
-- Level 9's 1-level shift: its packets old against new (which values the MFPs change there, and whether the GS's fixed point
-  hides them) if it matters.
+- The 1-level part (level 9, most of level 12's pixels): the packets check above.
 - Levels 4, 5, 14, 18, 19 and 22 not compared (level 4's distant object is 145 pixels at one shot).
 - The gameplay brightness gain above.
 - A PS2 capture would settle what PCSX2's emulation cannot (its EFU and its microVU are also emulations; here they agree with ours).
@@ -2148,7 +2159,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   per-batch costs; M28c the scene's lateness (level 4), the batches' and commands' making and the casters' batches made three or
   four times; what is left: level 1's world walk, Vulkan's recording, the replica's loop over 20,000+ primitives (M28c, "Left").
 - **The EFU on the VU interpreter and in the ports**: done in M33 (above); the picture of the core's set at 0x116078 changed toward
-  the PS2's, and M33b found it PCSX2's (levels 2, 17, 12; level 9's 1-level shift below the comparison).
+  the PS2's, and M33b found it closer to PCSX2's (levels 2, 17, 12's large changes; a 1-level part PCSX2 does not show, open).
 
 ## Switches
 

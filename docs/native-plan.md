@@ -580,15 +580,17 @@ performance.md "M33b":
   run's frame counts); the camera matched (identical on levels 2 and 17, within 0.2 on 9 and 12); the native old picture from main
   with M33's three files put back, built aside (its shots the old goldens'). PCSX2's own EFU switched off by writing the six MFPs
   of the set's micro image as NOPs through PINE, so each emulator's EFU on - off is compared from the same savestate.
-- **Result**: the new picture is PCSX2's. Level 2's ground behind the pause menu: k (the share of M33's change PCSX2 shows) 1.14 /
-  1.17, where the change is 4+ levels MAE 5.4 -> 2.7; PCSX2's own on - off correlates 0.93 with ours there. Level 17's pale pieces:
-  k 0.99 / 1.06, 6.7 -> 2.5; correlation 0.73. Level 12's shift: the same patches darken in both; against PCSX2 with its EFU new is
-  nearer (2.38 vs 4.05), against PCSX2 without it old is (2.33 vs 3.78). Level 9's shift (every pixel by exactly 1 level): PCSX2's
-  own EFU changes none of those pixels there: below what the comparison resolves.
-- **No fix**: the shapes agree, the magnitude ratio (1.2, 0.8, 0.6) changes sign from level to level, and the old pictures depend on
-  leftover registers that differ between the emulators: nothing points at the EFU's arithmetic, latencies or busy rule.
-- **Open**: level 9's 1-level shift (its packets old against new); levels 4, 5, 14, 18, 19, 22 not compared; PCSX2's gameplay frames
-  1.14-1.22 x brighter than native's on levels 2 and 17 (old and new alike; not M33's, not looked at).
+- **Result**: the new picture is the closer one. Level 2's ground behind the pause menu: k (the share of M33's change PCSX2 shows)
+  1.14 / 1.17, where the change is 4+ levels MAE 5.4 -> 2.7; PCSX2's own on - off correlates 0.93 with ours there. Level 17's pale
+  pieces: k 0.99 / 1.06, 6.7 -> 2.5; correlation 0.73. Level 12's shift: where ours is 4+, the same patches darken in both at about
+  0.6 of our size (against PCSX2 with its EFU new is nearer, 2.38 vs 4.05; without it old is, 2.33 vs 3.78); over its whole region
+  k 0.26. **Disagreement**: the 1-level part of the change (all of level 9's 66,043 pixels, three quarters of level 12's) does not
+  appear in PCSX2: from the same savestate PCSX2's own EFU changes none of level 9's.
+- **Not fixed**: where the change is large its shape agrees, and the size ratio (1.2, 0.8, 0.6) lies on both sides of 1: nothing
+  points at the EFU's arithmetic, latencies or busy rule. Hypotheses (not checked): the old pictures' leftover registers differ
+  between the emulators; native's GPU rasterising shows 1-level differences the GS's fixed point does not.
+- **Open**: level 9's xgkick packets old against new (do they differ in what the GS sees?); levels 4, 5, 14, 18, 19, 22 not compared;
+  PCSX2's gameplay frames about 1.13-1.22 x brighter than native's on levels 2 and 17 (old and new alike; not M33's, not looked at).
 
 #### M34 status (2026-11-30): Enhanced's GPU time on the 890M
 
