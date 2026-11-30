@@ -2484,9 +2484,18 @@ void build(WorldFrame& wf) {
     // thread, beside the world's), the draw commands once merged
     const bool plan = mrp_world_plan_on();
     std::shared_ptr<WorldPlan> wplan = plan ? mrp_world_plan_new() : nullptr, mplan;
+    // (M32) the mobys' job holds this frame's locals by reference (mf, mplan, walk_mobys): should the world's walk below throw, the
+    // locals are not left while it runs (the worker's catch would have it read them gone); on the way out the wait is already done
+    struct HelperJoin {
+        bool on = false;
+        ~HelperJoin() {
+            if (on) helper_wait();
+        }
+    } helper_join;
     if (any_moby && parallel) {
         fresh(g_moby_walker);
         if (plan) mplan = mrp_world_plan_new();
+        helper_join.on = true;
         helper_run([&] {
             const prof::Job pj(prof::kWorkerMobyScene);
             walk_mobys(mf, *g_moby_walker);
