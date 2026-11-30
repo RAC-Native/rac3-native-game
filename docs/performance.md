@@ -2195,7 +2195,9 @@ the GS fogs to 80-100 % fog colour, and the replica does not fog (`RAC3_GS_FOG`,
 - **Proofs**: with `RAC3_GS_RT_DATE=0` the fixed binary's shots are main's byte for byte (levels 2 and 17, five shots each) and the
   gate PASSes against the unchanged goldens (`scratch/m33c/gate_rtdate0`, e92f54d, 1,400 s: the 14 tours' traces, RAM hashes
   and shots, the oracle, the guard); the box copy's pictures are the whole-target copy's byte for byte (OpenGL and Vulkan); Vulkan
-  within rounding of OpenGL (level 2 at 3700: 0.025 mean, 196 pixels of 691,200 by more than 4).
+  within rounding of OpenGL (level 2 at 3700: 0.025 mean, 196 pixels of 691,200 by more than 4); in the widened view (1920 x
+  1080, Fill Screen, Original and Enhanced) the fix brightens level 2 at 3700 by 1.33 in every one of the 1,920 columns (no seam
+  at the strips' edges: the box's mapping holds there too), 0.8 % of the pixels unchanged (the shadows).
 - **The tours** (`run_tours.py`, the fixed binary against the goldens; gate and levels presets): the behaviour trace the same on
   all 47; the shots differ on all 14 gate tours and on 28 of the 33 levels (the 3D with drop shadows in view; levels 9, 12, 18,
   26 and 29 unchanged at their shots); the RAM hash differs on 31 tours, only in MBs 6-7 (the frame the game reads back from the GS:
