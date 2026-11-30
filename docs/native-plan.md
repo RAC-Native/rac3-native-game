@@ -592,6 +592,25 @@ performance.md "M33b":
 - **Open**: level 9's xgkick packets old against new (do they differ in what the GS sees?); levels 4, 5, 14, 18, 19, 22 not compared;
   PCSX2's gameplay frames about 1.13-1.22 x brighter than native's on levels 2 and 17 (old and new alike; not M33's, not looked at).
 
+#### M33c status (2026-11-30): the two picture questions M33b left open
+
+performance.md "M33c":
+- **B, PCSX2's gameplay pictures 1.3 x brighter: fixed.** Not PCSX2's presentation (every picture setting at its default; the
+  savestate's screenshot is the merged output; the pause shots 1 x on the same path) and not the read circuits (PMODE 0xffa1:
+  circuit 1 as it is). The frame's own drop shadows: the 3D target's alpha marked (DATE), the shadows drawn into the alpha, the
+  unmarked pixels darkened to 0.75 (DATE, FIX 0x20). The GS replica left DATE out in a render target, so the whole 3D was
+  darkened. Now a DATE primitive in a 32-bit target reads that target's copy (its box) at the fragment: level 2 / 17 at 3700 against
+  PCSX2 17.9 -> 6.1 / 13.8 -> 4.7 (MAE), the pause pictures 4.1 -> 3.0 / 3.4 -> 2.8. Proofs: `RAC3_GS_RT_DATE=0` main's shots byte for
+  byte and the gate PASS on the old goldens; the goldens of the tours it changes updated; the gate PASS (e92f54d, binary 93cf39a034f3, 1,636 s; `scratch/m33c/gate_fix`).
+- **A, M33's 1-level part: the replica's GS fog.** The program's packets differ a lot old against new (Q 2.2 x, the texture
+  stretched), but on levels 9 and 12 they draw a sky / haze layer the GS fogs to 80-100 % fog colour (FGE, F 0..56 / 127), and the
+  replica draws no GS fog by default (`RAC3_GS_FOG`, as rac1's replica). With it the 1-level part goes (level 9: 95 % of its
+  pixels). The default stays off (findings only): with it the pictures are nearer PCSX2's on levels 2, 17 and 12, not on level 9's
+  paused sky; the camera-matched play check of level 9 decides (it needs PCSX2 on a machine without other compilers).
+- **Open**: the fog default; the front end against PCSX2 (PCSX2 stops at "No Memory Card" without one; a run with a new card in
+  its own config is prepared); levels 5, 19, 22 against PCSX2; ours 2-3 levels brighter than PCSX2's after the fix (the GS's
+  truncating arithmetic the first suspect); the screen's own DATE reads an incomplete texture by default (older, untouched).
+
 #### M34 status (2026-11-30): Enhanced's GPU time on the 890M
 
 performance.md "M34":

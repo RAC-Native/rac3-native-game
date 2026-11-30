@@ -755,6 +755,17 @@ Enhanced alike: on level 2 a ground layer behind the pause menu (level 5: a band
 pieces near the ground (performance.md "M33", the table). The rest of
 the picture, RAM and the game's course are main's. Not yet compared with PCSX2 (it cannot run headless here).
 
+## M33c: the destination alpha test in a render target (2026-11-30)
+
+[performance.md](performance.md) "M33c": RAC3 draws its 3D into a frame-sized render target and makes its drop shadows there with
+the GS's destination alpha test (DATE): the target's alpha marked, the shadows drawn into the alpha alone, the pixels they cleared
+darkened by FIX 0x20. The replica did the test only on the screen, so in the target the darkening covered the whole 3D: Original's
+3D was 0.75 of the PS2's on every level with drop shadows (PCSX2's pictures 1.3 x ours). A DATE primitive in a 32-bit target now
+reads a copy of that target (its box) at the fragment's own position, bit 7 of the raw alpha; OpenGL and Vulkan;
+`RAC3_GS_RT_DATE=0` (testing) as before. The same check found the replica's GS fog (`RAC3_GS_FOG`) still off by default: M33's
+1-level change on levels 9 and 12 is a fogged sky layer drawn unfogged; the fog's default is left off until level 9's sky is
+checked with the camera matched (performance.md "M33c").
+
 ## M34: the casters' and the world's lit vertices once a frame (2026-11-30)
 
 [performance.md](performance.md) "M34": with Graphics Enhanced, the shrub, tie and moby vertices' VU arithmetic (the vertex shaders'
@@ -767,6 +778,10 @@ the traces are main's (Vulkan and OpenGL); level 1 High on Vulkan: GPU 17.4 to a
 
 ## Switches
 
+- M33c's: `RAC3_GS_RT_DATE=0` (testing: the destination alpha test left out in render targets, as before M33c);
+  `RAC3_GS_PRIMDUMP=<f1>,..` (`RAC3_GS_PRIMDUMP_DIR`; testing: the replica's primitives of those frames as text, every register
+  and vertex as the GS takes them); `RAC3_GS_PCRTC=1` (testing: PMODE, SMODE1 / 2, DISPFB / DISPLAY 1 and 2, EXTBUF, EXTDATA,
+  BGCOLOR logged when they change).
 - M34's: performance.md "Switches" (`RAC3_PERF_CASTER_REPLAY`, `_WORLD_REPLAY`, `_CASTER_DEPTH`; testing `RAC3_SHADOW_HASH`,
   `RAC3_SHADOW_EXP_VP`).
 

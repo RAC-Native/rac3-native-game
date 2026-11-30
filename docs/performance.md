@@ -2130,6 +2130,147 @@ PCSX2 picture of its own kind (with the gain fit: level 2 2.91 vs 5.14 and 2.83 
 - The gameplay brightness gain above.
 - A PS2 capture would settle what PCSX2's emulation cannot (its EFU and its microVU are also emulations; here they agree with ours).
 
+## M33c: the two picture questions M33b left open (2026-11-30)
+
+Two questions from M33b: why PCSX2's gameplay pictures are about 1.13-1.22 x brighter than ours (B), and why M33's change is a
+single level over all of level 9's picture and most of level 12's while PCSX2's own EFU changes none of it (A). **Both were the
+GS replica leaving out a GS feature, not the EFU and not PCSX2's presentation.** B: the destination alpha test (DATE) was not
+done in a render target, so the drop shadows' darkening (to 0.75) covered the whole 3D frame: fixed, the pictures now PCSX2's
+within a few levels. A: the program's packets do differ a lot old against new, but on levels 9 and 12 they draw a sky / haze layer
+the GS fogs to 80-100 % fog colour, and the replica does not fog (`RAC3_GS_FOG`, off by default since rac1): with the fog the
+1-level part goes (level 9: 95 % of the pixels). Whether the fog becomes Original's default: below.
+
+### How it was looked at
+
+- **Native**: main's binary (+ two testing dumps, inert when off: `RAC3_GS_PRIMDUMP=<frames>` writes the replica's primitives of
+  those frames - every register and vertex as the GS takes them; `RAC3_GS_PCRTC=1` logs the read circuits' registers when they
+  change) and M33's old binary (main with c1f2983's `vu_interpreter.cpp`, `vu_programs.cpp`, `gen_vu1l.py`, built through make
+  aside, main's put back and rebuilt to the same sha), the tours' route (`scratch/m33c/nat.sh`), shots at 3650-3900.
+- **PCSX2 2.6.3** as in M33b (`scratch/m33c/pc`: only under `xvfb-run`, a capped scope, its own config in scratch, the US BIOS
+  copied in read only, the Software renderer, null audio at volume 0, `AMD Radeon 890M (RADV STRIX1)` in every log), plus its F8
+  screenshot at the internal resolution uncorrected (512 x 448: the GS's output itself). Savestates at the level frames matching
+  the native shots (PCSX2 gets Start about 7 frames late, so its 183 is the native 3700; 130 / 233 / 273 the same pictures).
+- **Compared** (`gain.py`, `mae.py`, `region.py`): the native 960 x 720 shot aligned and box-filtered onto PCSX2's 640 x 480; a
+  per-channel fit PCSX2 = a x native + b on unsaturated, smooth pixels; the mean absolute difference over the frame.
+
+### B: the brightness - the replica's DATE in a render target (fixed)
+
+- **Not PCSX2's presentation**: its config has every picture setting at the default (no shade boost, no FXAA, no TV shader -
+  that one is applied only at the window's presentation; the savestate's screenshot is the merged output `GetCurrent()` scaled with
+  a plain copy shader). And the same screenshot path gives 1 x at the paused shots and 1.3 x in play, on the same scene.
+- **Not the read circuits**: `RAC3_GS_PCRTC` on levels 1, 2 and 17: PMODE 0xffa1 from the third frame on (circuit 1 only, MMOD 1
+  with ALP 0xff, SLBG 1: the output is circuit 1 as it is), DISPFB1 = DISPFB2 0x9000 (page 0, 512 wide, CT24), DISPLAY 512 x 448,
+  BGCOLOR 0, EXTBUF 0, SMODE2 1. Nothing to merge; `display()` taking one circuit is right here.
+- **Not a fade**: native level 2's mean colour is constant from 3650 to 3790 (63.3-63.5 R), and PCSX2's 130 to 273 too.
+- **Measured**: PCSX2 = a x native + b, a 1.30 / 1.31 / 1.31 (R / G / B), b about -1, on level 2 at 3700; 1.30 / 1.29 / 1.26 on
+  level 17; the same at all four play frames; about 1.0 on level 9 and 12's play frames; about 1.0 + 3 at the pause shots.
+- **The frame's own composition** (`RAC3_GS_PRIMDUMP`, level 2 at 3700, 22,000 primitives): the 3D target (page 244, CT32) cleared
+  with alpha 0x80; the world and the effects; 16 sprites with DATE (DATM 0), alpha test NEVER with FB_ONLY, ALPHA FIX 0 and a = 0x80:
+  every pixel whose alpha bit 7 is clear gets alpha 0x80, its colour kept; 766 shadow triangles with FBMSK 0xffffff (alpha only)
+  and the shadow texture; then 16 sprites with DATE (DATM 0) and ALPHA (Cs - Cd) FIX 0x20 + Cd, Cs = 0: **the pixels a shadow
+  cleared are darkened to 0.75**. The replica took `date` as `!to_rt && TEST.DATE`: in a render target the test was left out, so
+  the last 16 strips darkened every pixel of the 3D. 1 / 0.75 = 1.33, the measured 1.30 with the truncations.
+- **The fix** (`runtime/gs/gs_draw.cpp`, `tools/gen_vk_shaders.py`): a DATE primitive drawn into a 32-bit render target reads a copy
+  of the target made just before it (`rt_read_copy`, the copy the runs that sample their own target use), in the primitive's box
+  (one pixel more each side), at the fragment's own position; bit 7 of the target's raw alpha (0x80 = 128 / 255 there, unlike the
+  screen's 0x80 = 1.0). OpenGL and Vulkan. `RAC3_GS_RT_DATE=0` (testing) leaves it out as before. The screen's own DATE is
+  untouched (its copy is an incomplete texture unless `RAC3_GS_SCREEN_FILTER`, a pre-existing difference, below).
+
+| Against PCSX2 (MAE over the frame; within 4 levels) | main | fixed |
+|---|---|---|
+| level 2, 3700 (play) | 17.87 (1.5 %) | 6.05 (47.0 %) |
+| level 2, 3900 (paused, the frame read back) | 4.06 (54.2 %) | 3.04 (76.2 %) |
+| level 17, 3700 | 13.82 (2.4 %) | 4.65 (69.7 %) |
+| level 17, 3900 | 3.40 (74.7 %) | 2.80 (81.3 %) |
+
+  The fitted gain at 3700 is now 0.98 / 0.99 / 0.99 (level 2) and 0.97 / 0.97 / 0.95 (level 17), b about -1: ours is a few levels
+  brighter than PCSX2's (signed -2.5 to -3), the GS's truncations (its modulate and blend shift right; ours rounds) a likely part.
+  The shadows show where PCSX2 has them (Ratchet's, the objects' on the ground). The pause pictures, made from the frame the game
+  reads back, change with it and move toward PCSX2's as well.
+- **Proofs**: with `RAC3_GS_RT_DATE=0` the fixed binary's shots are main's byte for byte (levels 2 and 17, five shots each) and the
+  gate PASSes against the unchanged goldens (`scratch/m33c/gate_rtdate0`, e92f54d, 1,400 s: the 14 tours' traces, RAM hashes
+  and shots, the oracle, the guard); the box copy's pictures are the whole-target copy's byte for byte (OpenGL and Vulkan); Vulkan
+  within rounding of OpenGL (level 2 at 3700: 0.025 mean, 196 pixels of 691,200 by more than 4).
+- **The tours** (`run_tours.py`, the fixed binary against the goldens; gate and levels presets): the behaviour trace the same on
+  all 47; the shots differ on all 14 gate tours and on 28 of the 33 levels (the 3D with drop shadows in view; levels 9, 12, 18,
+  26 and 29 unchanged at their shots); the RAM hash differs on 31 tours, only in MBs 6-7 (the frame the game reads back from the GS:
+  M33's same range) and only from the first read-back on (3803 on 24 tours, 3515 to 4203 on the others), and with `RAC3_RAMHASH_MASK=packets` it is golden_packets' (l2, l3, l20, l31, _d and
+  _w) and the fix-off run's (l4, l14, l17, l36). Goldens updated for those tours (shots, hash, log; scratch/native/golden MANIFEST);
+  the gate PASS against them (e92f54d, binary 93cf39a034f3, 1,636 s; `scratch/m33c/gate_fix`).
+- **Cost** (level 2 in play, Original 4:3 at 1920 x 1080, frames 3601-4200, a loaded machine: other projects' builds): GPU busy
+  Vulkan 8.1 / 9.8 ms (main, two runs) -> 10.8 ms, OpenGL 11.5 / 12.0 -> 11.8 ms; the frame rate within the runs' noise (62-65 fps
+  both). The first version copied the whole target for each of the 32 primitives: 14.9 / 19.0 ms, so the box.
+
+### A: the 1-level part of M33's change - the replica's GS fog
+
+- **The packets differ a lot** (`RAC3_GS_PRIMDUMP` at 3700, old against new, `prim_diff.py` / `prim_stats.py`): the program's
+  24,000 triangles on level 9 (two passes per triangle) move by up to half a pixel, Z by 1-5, Q is 2.2 x (376-441 -> 809-1170),
+  so S/Q and T/Q shrink 2.7 x (the texture stretched); the colours and the F bytes are the same. Not a precision matter.
+- **What they draw on levels 9 and 12** (x -9..521, y -38..416: the whole frame): a sky / haze layer. Pass 1: TEX0 modulate with
+  RGBA 0x80, ALPHA FIX 0x80 (replace), PRIM FGE, F 0..56 (level 9; FOGCOL 0x4780cb) or 127 (level 12); pass 2: another texture
+  times (22, 15, 7) (level 9), ALPHA FIX 0x40 (half), the same F. The GS computes Cv F + FOGCOL (255 - F) per pixel: on level 9 the
+  texture weighs at most 22 % of pass 1, and pass 2 halves that: the texture's change is attenuated about 9 x before it reaches the
+  frame. **The replica draws no GS fog by default** (`RAC3_GS_FOG`, "off as it always was" - rac1's replica never fogged either, its
+  MRP did); rac1's world renderer fogs the world here, but this program's kicks and the EE's fogged packets go through the replica.
+- **Measured**: old against new with `RAC3_GS_FOG=1`: level 9 at 3700 41,850 -> 2,092 pixels (95 % of the 1-level part gone), at
+  3900 66,043 -> 5,871; level 12 at 3700 34,952 -> 20,638, at 3900 148,302 -> 108,234 (by 4 or more 8,410 -> 203, by 2-3
+  28,936 -> 14,288). PCSX2's own on - off on level 12 was about 0.6 of ours where ours was 4+ (M33b): with the fog ours is 2-3
+  there, the same size. **So the 1-level part is the fog the replica leaves out**, not the EFU: the GS would draw the program's
+  new packets almost exactly as the old where it fogs them, which is what PCSX2 shows.
+- **The fog against PCSX2** (the fixed binary with and without `RAC3_GS_FOG=1`; `region.py`: where the two native pictures differ by
+  2+, which is nearer PCSX2, and k, the share of the fog's change PCSX2 shows):
+
+| Scene | pixels | MAE no fog -> fog | nearer: no fog / fog | k |
+|---|---|---|---|---|
+| level 2, 3700 | 7,585 | 14.33 -> 5.80 | 2,581 / 4,852 | 0.93 |
+| level 2, 3900 | 4,483 | 4.70 -> 2.69 | 1,780 / 2,457 | 0.82 |
+| level 17, 3700 | 2,591 | 27.32 -> 6.06 | 190 / 2,372 | 1.10 |
+| level 17, 3900 | 1,961 | 7.85 -> 2.29 | 69 / 1,889 | 1.24 |
+| level 12, 3900 | 37,134 | 3.63 -> 2.73 | 11,632 / 23,904 | 1.34 |
+| level 9, 3900 | 34,689 | 4.07 -> 4.56 | 21,969 / 11,118 | -0.21 |
+
+  (level 9's 3900 sky: the fog adds +2.1 / +1.2 / +0.5 there, PCSX2 is +1.7 / -2.2 / -3.2 from ours: right in red, not in green and
+  blue; its camera is 0.2 units off and the paused picture is the read-back one.)
+- **Verdict on A**: the packets do not differ by tiny amounts; they differ a lot, and the GS would still draw them nearly the same,
+  because it fogs that layer to 80-100 % fog colour. The 1-level part of M33's change is the replica not fogging, not the EFU and
+  not the GPU's rasterising (what is left with the fog: level 9 2,092 / 5,871 pixels of 1 level at 3700 / 3900). M33's EFU
+  stands.
+- **The fog stays off by default for now** (findings only): with it the pictures are nearer PCSX2's on levels 2, 17 and 12 (five
+  scenes, k 0.8-1.3), but not on level 9's paused sky (k -0.21; red right, green and blue not), and the paused pictures are the
+  read-back ones with a camera 0.2 units off. Turning it on changes Original wherever the replica draws fogged primitives (this
+  program's kicks, the EE's fogged packets: 486 on level 2's frame) and needs its own golden update and gate; the camera-matched
+  play check of level 9 (PCSX2 waits for a machine without other compilers: not done here) decides it.
+
+### PCSX2's settings (B: none of them)
+
+The config PCSX2 wrote back (`scratch/m33c/pc/PCSX2.ini.generated`) keeps only what was set: Renderer 13 (Software), the
+screenshot at the internal resolution uncorrected, PNG. Everything else at 2.6.3's defaults: shade boost off (brightness /
+contrast / saturation 50), FXAA off, TV shader none, the deinterlacing automatic (SMODE2 1: no blending of two different fields
+here), PCRTC anti-blur on (it only drops the circuits' half-line offset), the blending accuracy a hardware-renderer setting (the
+Software renderer blends exactly). The savestate's screenshot is the merged output before the TV shader, scaled to 640 x 480.
+
+### The front end
+
+PCSX2 with no memory card stops at "No Memory Card (PS2) inserted" (text, max 222, black at 5); native's headless run has an empty
+card and goes on to the movies (decoded by the host, another path). No front-end pair was compared: the PCSX2 run with a new
+memory card in its own config was prepared (`scratch/m33c/pc/batch_fe.sh`) and not run (the machine had other projects' compilers
+running for the rest of the session). What the front end would add is a 2D-only picture; the 2D is already covered by the pause
+shots (1 x before and after the fix: the menus, the text, the read-back picture), and the gain was only in the 3D.
+
+### Left (M33c)
+
+- The fog default (A, above): level 9 and 12 in play with the camera matched against PCSX2 (`scratch/m33c/pc/batch_c.sh`: the
+  native camera at 3700 is level 9's z 498.351, level 12's 335.270), and levels 5, 19, 22 at 3700 (the native level frame at 3600:
+  77; native's shots with the fix and without it were made and show the same change, the mean colour 1.20-1.32 x).
+- The front end against PCSX2 (above).
+- The levels-only tours' pre-M33c goldens are not kept (an update script run twice copied the new ones over them); they are
+  main's output, which the fixed binary reproduces with `RAC3_GS_RT_DATE=0`.
+- The screen's own DATE (a primitive drawn into the displayed frame) reads a copy that is an incomplete texture by default
+  (`RAC3_GS_SCREEN_FILTER` makes it complete): texelFetch then returns (0, 0, 0, 1), bit 7 always set. Older than M33c, not
+  changed; no frame looked at here draws DATE into the screen.
+- The few levels left after the fix: ours 2-3 levels brighter than PCSX2's over the 3D (the GS's truncating arithmetic against the
+  GPU's rounding is the first suspect).
+
 ## What is left toward 60 frames a second
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
