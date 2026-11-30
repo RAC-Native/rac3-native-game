@@ -839,6 +839,22 @@ void take_rest(DisplayFrame& f) {
 // registers and a movie's picture now, the replica's part where the sink runs
 void gs_display_take(DisplayFrame& f) {
     const Display d = display();
+    static const bool pcrtc = std::getenv("RAC3_GS_PCRTC") != nullptr;  // testing (M33c): the read circuits' registers, when they change
+    if (pcrtc) {
+        static uint64_t last[10] = {}, takes = 0;
+        static const uint32_t off[10] = {0x00, 0x10, 0x20, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xe0};
+        uint64_t now[10];
+        for (int i = 0; i < 10; ++i) now[i] = hw_gs_priv(off[i]);
+        ++takes;
+        if (takes == 1 || std::memcmp(now, last, sizeof now) != 0) {
+            std::fprintf(stderr, "[pcrtc] take %llu: pmode %llx smode1 %llx smode2 %llx dispfb1 %llx display1 %llx dispfb2 %llx display2 %llx extbuf %llx extdata %llx bgcolor %llx\n",
+                         static_cast<unsigned long long>(takes), static_cast<unsigned long long>(now[0]), static_cast<unsigned long long>(now[1]),
+                         static_cast<unsigned long long>(now[2]), static_cast<unsigned long long>(now[3]), static_cast<unsigned long long>(now[4]),
+                         static_cast<unsigned long long>(now[5]), static_cast<unsigned long long>(now[6]), static_cast<unsigned long long>(now[7]),
+                         static_cast<unsigned long long>(now[8]), static_cast<unsigned long long>(now[9]));
+            std::memcpy(last, now, sizeof now);
+        }
+    }
     {
         const std::lock_guard<std::mutex> lk(g_take_m);
         f.ready = false;

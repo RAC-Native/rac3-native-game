@@ -584,6 +584,49 @@ void save_ppm(const char* path, int w, int h) {
     for (int y = h - 1; y >= 0; --y) out.write(reinterpret_cast<char*>(&px[static_cast<size_t>(y) * w * 3]), w * 3);
 }
 
+// testing (M33c, RAC3_GS_PRIMDUMP=<f1>,..): the GS replica's primitives of those frames (the pipelined frames, not a run's last)
+// as text, prims_<frame>.txt (RAC3_GS_PRIMDUMP_DIR, default the current directory): each primitive's kind, its GS registers and
+// every vertex as the GS takes it (X / Y in pixels, Z, RGBA, the F byte, S / T / Q as their float bits, U / V)
+void prim_dump(const std::vector<gs::Primitive>& prims, uint64_t frame) {
+    static const std::set<uint64_t> at = [] {
+        std::set<uint64_t> s;
+        if (const char* e = std::getenv("RAC3_GS_PRIMDUMP"))
+            for (const char* p = e; *p != '\0';) {
+                s.insert(std::strtoull(p, nullptr, 10));
+                const char* c = std::strchr(p, ',');
+                if (c == nullptr) break;
+                p = c + 1;
+            }
+        return s;
+    }();
+    if (at.count(frame) == 0) return;
+    const char* dir = std::getenv("RAC3_GS_PRIMDUMP_DIR");
+    const std::string path = std::string(dir != nullptr ? dir : ".") + "/prims_" + std::to_string(frame) + ".txt";
+    FILE* f = std::fopen(path.c_str(), "w");
+    if (f == nullptr) return;
+    auto bits = [](float x) {
+        uint32_t u = 0;
+        std::memcpy(&u, &x, 4);
+        return u;
+    };
+    for (size_t i = 0; i < prims.size(); ++i) {
+        const gs::Primitive& p = prims[i];
+        const gs::DrawState& s = p.st;
+        std::fprintf(f, "P %zu type %d vu %d start %03x moby %d fx %u hud %u sub %u nv %zu tex %d prim %llx tex0 %llx tex1 %llx clamp %llx alpha %llx test %llx frame %llx zbuf %llx fogcol %llx texa %llx fba %llx colclamp %llx dthe %llx pabe %llx scissor %llx xyoff %llx\n",
+                     i, p.type, p.vu ? 1 : 0, p.vu_start, p.moby ? 1 : 0, p.fx, p.hud, p.sub, p.v.size(), p.tex != nullptr ? 1 : 0,
+                     static_cast<unsigned long long>(s.prim), static_cast<unsigned long long>(s.tex0), static_cast<unsigned long long>(s.tex1),
+                     static_cast<unsigned long long>(s.clamp), static_cast<unsigned long long>(s.alpha), static_cast<unsigned long long>(s.test),
+                     static_cast<unsigned long long>(s.frame), static_cast<unsigned long long>(s.zbuf), static_cast<unsigned long long>(s.fogcol),
+                     static_cast<unsigned long long>(s.texa), static_cast<unsigned long long>(s.fba), static_cast<unsigned long long>(s.colclamp),
+                     static_cast<unsigned long long>(s.dthe), static_cast<unsigned long long>(s.pabe), static_cast<unsigned long long>(s.scissor),
+                     static_cast<unsigned long long>(s.xyoffset));
+        for (const gs::Vertex& v : p.v)
+            std::fprintf(f, "  v %.4f %.4f z %u rgba %u %u %u %u f %u s %08x t %08x q %08x uv %.4f %.4f\n", v.x, v.y, v.z, v.r, v.g, v.b, v.a,
+                         v.fog, bits(v.s), bits(v.t), bits(v.q), v.u, v.v);
+    }
+    std::fclose(f);
+}
+
 }  // namespace
 
 int main(int /*argc*/, char** /*argv*/) {
@@ -916,6 +959,7 @@ int main(int /*argc*/, char** /*argv*/) {
             }
             const double t1 = glfwGetTime();
             j.take_wait_ms = (t1 - tw) * 1000.0;
+            prim_dump(j.df.prims, j.frame);  // (testing: RAC3_GS_PRIMDUMP)
             {
                 RAC3_PROF_ZONE(kDraw);
                 host::gs_display_draw(j.df, fb_w, fb_h);
