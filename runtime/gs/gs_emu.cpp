@@ -8,6 +8,8 @@
 #include <runtime/kernel/ee_memory.h>
 
 #include <algorithm>
+#include <atomic>
+#include <immintrin.h>
 #include <condition_variable>
 #include <exception>
 #include <mutex>
@@ -29,6 +31,15 @@ namespace {
     if (n != 0) std::memcpy(v.data() + at, b, n);
 }
 constexpr uint32_t VRAM = 4 * 1024 * 1024;
+// (M37, testing) a check mode's count, its summary on stderr at exit ("[tag] at exit: n checked, m differ")
+struct CheckTally {
+    const char* tag;
+    uint64_t checks = 0, bad = 0;
+    explicit CheckTally(const char* t) : tag(t) {}
+    ~CheckTally() {
+        if (checks != 0) std::fprintf(stderr, "[%s] at exit: %llu checked, %llu differ\n", tag, static_cast<unsigned long long>(checks), static_cast<unsigned long long>(bad));
+    }
+};
 
 const uint8_t BLOCK32[4][8] = {{0, 1, 4, 5, 16, 17, 20, 21}, {2, 3, 6, 7, 18, 19, 22, 23}, {8, 9, 12, 13, 24, 25, 28, 29}, {10, 11, 14, 15, 26, 27, 30, 31}};
 const uint8_t COL32[2][8] = {{0, 1, 4, 5, 8, 9, 12, 13}, {2, 3, 6, 7, 10, 11, 14, 15}};
@@ -181,11 +192,93 @@ inline uint32_t c16_rgba(uint32_t v, uint32_t ta0, uint32_t ta1, uint32_t aem) {
     return r | (g << 8) | (b << 16) | (a << 24);
 }
 // orig: (none)
+// (host, M37) a T8 upload's row: 16 pixels from a multiple of 16 lie in one block's row, which is a fixed 16 of the 64 bytes of one of
+// the block's four columns (PIX8: rows 4c .. 4c + 3 interleaved in column c). Per row of a block and quarter of its column: which of the
+// 16 pixels goes to each byte (a byte shuffle's control; 0x80 none) and the bytes they take (the blend's mask)
+struct T8Shuffle {
+    alignas(16) uint8_t sel[16][4][16];
+    alignas(16) uint8_t msk[16][4][16];
+};
+const T8Shuffle& t8_shuffle() {
+    static const T8Shuffle t = [] {
+        T8Shuffle s{};
+        for (int r = 0; r < 16; ++r)
+            for (int q = 0; q < 4; ++q)
+                for (int b = 0; b < 16; ++b) {
+                    s.sel[r][q][b] = 0x80;
+                    s.msk[r][q][b] = 0;
+                }
+        for (int r = 0; r < 16; ++r)
+            for (int j = 0; j < 16; ++j) {
+                const int o = PIX8[r][j] - (r >> 2) * 64;  // (its byte in the column's 64)
+                s.sel[r][o >> 4][o & 15] = static_cast<uint8_t>(j);
+                s.msk[r][o >> 4][o & 15] = 0xff;
+            }
+        return s;
+    }();
+    return t;
+}
+// orig: (none)
+// (host, M37) upload_rows' T8 pixels of one row's run (run pixels from x0 = sx + xx, their bytes p): a block row's 16 at a time with
+// byte shuffles (SSSE3 / SSE4.1: the CPU's, t8_simd), the others a pixel at a time; the memory, [lo, hi) and the count of changed
+// pixels as the pixel by pixel loop leaves them
+__attribute__((target("ssse3,sse4.1"))) void t8_run_simd(uint8_t* m, uint32_t base, uint32_t y, uint32_t x0, const uint8_t* p, uint32_t run,
+                                                         const uint32_t* row, uint32_t& lo, uint32_t& hi, uint64_t& nchg) {
+    const T8Shuffle& sh = t8_shuffle();
+    const uint32_t r = y & 15;
+    uint32_t k = 0;
+    while (k < run) {
+        const uint32_t x = (x0 + k) % 2048;
+        if ((x & 15) == 0 && run - k >= 16) {
+            const uint32_t a0 = (base + (x >> 7) * 8192 + (row[x & 127] & ~255u) + (r >> 2) * 64) & (VRAM - 1);  // (the column's 64 bytes)
+            uint8_t* line = m + a0;
+            const __m128i src = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + k));
+            uint64_t chg = 0;
+            for (int q = 0; q < 4; ++q) {
+                const __m128i d = _mm_loadu_si128(reinterpret_cast<const __m128i*>(line + q * 16));
+                const __m128i n = _mm_shuffle_epi8(src, _mm_load_si128(reinterpret_cast<const __m128i*>(sh.sel[r][q])));
+                const __m128i x2 = _mm_blendv_epi8(d, n, _mm_load_si128(reinterpret_cast<const __m128i*>(sh.msk[r][q])));
+                const uint32_t ne = ~static_cast<uint32_t>(_mm_movemask_epi8(_mm_cmpeq_epi8(d, x2))) & 0xffffu;
+                if (ne != 0) {
+                    _mm_storeu_si128(reinterpret_cast<__m128i*>(line + q * 16), x2);
+                    chg |= static_cast<uint64_t>(ne) << (q * 16);
+                }
+            }
+            if (chg != 0) {
+                lo = std::min(lo, a0 + static_cast<uint32_t>(__builtin_ctzll(chg)));
+                hi = std::max(hi, a0 + 64 - static_cast<uint32_t>(__builtin_clzll(chg)));
+                nchg += static_cast<uint64_t>(__builtin_popcountll(chg));
+            }
+            k += 16;
+            continue;
+        }
+        const uint32_t a = (base + (x >> 7) * 8192 + row[x & 127]) & (VRAM - 1);
+        if (m[a] != p[k]) {
+            m[a] = p[k];
+            lo = std::min(lo, a), hi = std::max(hi, a + 1);
+            ++nchg;
+        }
+        ++k;
+    }
+}
+// (M37) RAC3_PERF_UPLOAD_T8: 1 (default) T8 uploads by t8_run_simd where the CPU has SSE4.1, 0 a pixel at a time (as before), 2 (testing)
+// both from the same memory, compared (memory, [lo, hi), counts: [gs uploadt8] at the first difference and at exit)
+int upload_t8_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_UPLOAD_T8");
+        const int v = e == nullptr ? 1 : std::atoi(e);
+        return v != 0 && !(__builtin_cpu_supports("ssse3") && __builtin_cpu_supports("sse4.1")) ? 0 : v;
+    }();
+    return m;
+}
+
+// orig: (none)
 // (host) `count` pixels of an upload in format PSM (CT32, CT16 / CT16S, T8, T4) from the transfer's position (xx, xy) of its
-// w x h area at (sx, sy): write_pixel's result for each, a row's run at a time; the bytes that changed widen [lo, hi)
+// w x h area at (sx, sy): write_pixel's result for each, a row's run at a time; the bytes that changed widen [lo, hi). `simd`: T8's
+// rows by t8_run_simd (M37)
 template <uint32_t PSM>
 void upload_rows(uint8_t* m, uint32_t dbp, uint32_t dbw, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, const uint8_t* p, uint32_t count,
-                 uint32_t& xx, uint32_t& xy, uint32_t& lo, uint32_t& hi, uint64_t& npx) {
+                 uint32_t& xx, uint32_t& xy, uint32_t& lo, uint32_t& hi, uint64_t& npx, uint64_t& nchg, bool simd = false) {
     const PageTables& t = page_tables();
     const uint32_t ppr = PSM == T8 || PSM == T4 ? std::max(1u, dbw / 2) : std::max(1u, dbw);
     uint32_t i = 0;
@@ -199,6 +292,10 @@ void upload_rows(uint8_t* m, uint32_t dbp, uint32_t dbw, uint32_t sx, uint32_t s
         else if (PSM == CT16S) row = &t.ct16s[(y & 63) << 6], base = dbp * 256 + (y >> 6) * ppr * 8192;
         else if (PSM == T8) row = &t.t8[(y & 63) << 7], base = dbp * 256 + (y >> 6) * ppr * 8192;
         else row = &t.t4[(y & 127) << 7], base = dbp * 512 + (y >> 7) * ppr * 16384;
+        if (PSM == T8 && simd) {
+            t8_run_simd(m, base, y, sx + xx, p + i, run, row, lo, hi, nchg);
+            i += run;
+        } else
         for (uint32_t k = 0; k < run; ++k, ++i) {
             const uint32_t x = (sx + xx + k) % 2048;
             if (PSM == CT32) {
@@ -207,6 +304,7 @@ void upload_rows(uint8_t* m, uint32_t dbp, uint32_t dbw, uint32_t sx, uint32_t s
                 if (r32(m + a) != v) {
                     std::memcpy(m + a, &v, 4);
                     lo = std::min(lo, a), hi = std::max(hi, a + 4);
+                    ++nchg;
                 }
             } else if (PSM == CT16 || PSM == CT16S) {
                 const uint32_t a = (base + (x >> 6) * 8192 + row[x & 63]) & (VRAM - 1);
@@ -214,12 +312,14 @@ void upload_rows(uint8_t* m, uint32_t dbp, uint32_t dbw, uint32_t sx, uint32_t s
                     m[a] = p[i * 2];
                     m[a + 1] = p[i * 2 + 1];
                     lo = std::min(lo, a), hi = std::max(hi, a + 2);
+                    ++nchg;
                 }
             } else if (PSM == T8) {
                 const uint32_t a = (base + (x >> 7) * 8192 + row[x & 127]) & (VRAM - 1);
                 if (m[a] != p[i]) {
                     m[a] = p[i];
                     lo = std::min(lo, a), hi = std::max(hi, a + 1);
+                    ++nchg;
                 }
             } else {
                 const uint32_t a = (base + (x >> 7) * 16384 + row[x & 127]) & (VRAM * 2 - 1);
@@ -229,6 +329,7 @@ void upload_rows(uint8_t* m, uint32_t dbp, uint32_t dbw, uint32_t sx, uint32_t s
                 if (nb != b) {
                     b = nb;
                     lo = std::min(lo, a >> 1), hi = std::max(hi, (a >> 1) + 1);
+                    ++nchg;
                 }
             }
         }
@@ -275,6 +376,8 @@ uint32_t Gs::read_pixel(uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint
 
 // A write that changed bytes [a, a + n) of the local memory: logged (a run of changes in a transfer is one entry).
 void Gs::note_change(uint32_t a, uint32_t n) {
+    ++chg_;  // (M37: the pages' last change, for the IMAGE transfers' skip)
+    for (uint32_t g = a >> 13, e = std::min<uint32_t>((a + std::max(n, 1u) - 1) >> 13, 511); g <= e; ++g) page_chg_[g] = chg_;
     if (!wr_open_ || wr_log_.empty()) {
         if (wr_log_.size() >= 8192) {  // (the oldest half forgotten: the snapshots before it are decoded again)
             wr_floor_ = wr_log_[wr_log_.size() / 2 - 1].seq;
@@ -709,13 +812,11 @@ std::shared_ptr<const TexImage> Gs::texture_find(uint64_t tex0, uint64_t texa) {
         if (ct32 && !s.runs.empty()) {
             const uint32_t changed = snap_changed(s);
             if (changed != 0) {
-                auto img = std::make_shared<TexImage>(*s.img);
-                img->id = ++tex_ids_;
                 ++tex_stats_.decodes;
-                tex_stats_.texels += redecode_ct32(tex0, *img);
+                ++tex_stats_.remakes;
+                s.img = ct32_remake(tex0, s);
                 for (const auto& r : s.runs)  // (rd_blocks_ cleared)
                     for (uint32_t b = r.first; b < r.first + r.second; ++b) rd_blocks_[b >> 6] = 0;
-                s.img = img;
             }
             s.gen = gen_;
             wr_open_ = false;
@@ -748,6 +849,84 @@ std::shared_ptr<const TexImage> Gs::texture_find(uint64_t tex0, uint64_t texa) {
     s.seq = wr_seq_;
     s.bseq = wr_seq_;  // (M36)
     s.img = img;
+    s.own = img;  // (M37: a decode starts the kept images again)
+    s.spares.clear();
+    return img;
+}
+
+namespace {
+// (M37) RAC3_PERF_TEX_RECYCLE: 1 (default) a CT32 snapshot's image made again in one of its earlier images no primitive holds any more
+// (the blocks changed since that one taken again), 0 a copy of the whole image with the changed blocks taken again (as before), 2
+// (testing) both, compared ([gs texrecycle] at the first difference and every 2000 remakes)
+int tex_recycle_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_TEX_RECYCLE");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+}  // namespace
+
+// orig: (none)
+// (host, M37) a CT32 snapshot's next image: its image with the blocks marked in rd_blocks_ (snap_changed's) decoded again. Made in a
+// kept earlier image no one else holds (its blocks changed since marked too: the rest hold what the memory holds, as in the image),
+// else a copy of the image; the image it replaces kept for later
+std::shared_ptr<const TexImage> Gs::ct32_remake(uint64_t tex0, TexSnap& s) {
+    constexpr size_t kSpares = 8, kSpareBlocks = 1u << 15;
+    const int mode = tex_recycle_mode();
+    // the blocks this remake takes again (snap_changed's, marked in rd_blocks_): every kept image's from now on
+    static thread_local std::vector<uint32_t> now;
+    now.clear();
+    if (mode != 0)
+        for (const auto& r : s.runs)
+            for (uint32_t b = r.first; b < r.first + r.second; ++b)
+                if (rd_blocks_[b >> 6] >> (b & 63) & 1) now.push_back(b);
+    std::shared_ptr<TexImage> ref;  // (check mode: the copy as before)
+    if (mode == 2) {
+        ref = std::make_shared<TexImage>(*s.img);
+        redecode_ct32(tex0, *ref);
+    }
+    std::shared_ptr<TexImage> img;
+    if (mode != 0 && s.own != nullptr && s.own.get() == s.img.get()) {
+        for (size_t i = 0; i < s.spares.size(); ++i)
+            if (s.spares[i].img.use_count() == 1) {  // (only the snapshot holds it: the primitives that sampled it are gone)
+                std::atomic_thread_fence(std::memory_order_acquire);  // (their threads' last reads of it before the writes here)
+                img = std::move(s.spares[i].img);
+                for (const uint32_t b : s.spares[i].blocks) rd_blocks_[b >> 6] |= 1ull << (b & 63);
+                s.spares.erase(s.spares.begin() + static_cast<long>(i));
+                break;
+            }
+    }
+    if (img != nullptr) {
+        ++tex_stats_.recycled;
+    } else {
+        img = std::make_shared<TexImage>(*s.img);
+        tex_stats_.copied += img->px.size();
+    }
+    img->id = ++tex_ids_;
+    tex_stats_.texels += redecode_ct32(tex0, *img);
+    if (ref != nullptr) {
+        static CheckTally tally("gs texrecycle");
+        ++tally.checks;
+        if ((ref->w != img->w || ref->h != img->h || ref->px != img->px) && tally.bad++ == 0)
+            std::fprintf(stderr, "[gs texrecycle] a remade image differs from the copy (tex0 %016llx)\n", static_cast<unsigned long long>(tex0));
+        if (tally.checks % 2000 == 0) std::fprintf(stderr, "[gs texrecycle] %llu remakes checked, %llu differ\n", static_cast<unsigned long long>(tally.checks), static_cast<unsigned long long>(tally.bad));
+    }
+    if (mode != 0) {
+        // (the kept images' changed blocks: this remake's added; the image replaced kept with this remake's; the oldest dropped)
+        for (auto it = s.spares.begin(); it != s.spares.end();) {
+            it->blocks.insert(it->blocks.end(), now.begin(), now.end());
+            if (it->blocks.size() > kSpareBlocks) it = s.spares.erase(it);
+            else ++it;
+        }
+        if (s.own != nullptr && s.own.get() == s.img.get()) {
+            if (s.spares.size() >= kSpares) s.spares.erase(s.spares.begin());
+            s.spares.push_back({std::move(s.own), now});
+        }
+        s.own = img;
+    } else {
+        s.own.reset();
+    }
     return img;
 }
 
@@ -776,7 +955,7 @@ void Gs::vertex_kick(const Vertex& vin, bool draw) {
     }
     if (draw && type != 0 && !no_prims_) {
         if (scr_prim_ >= 0) screen_picture();  // (the frame's picture put back before this primitive)
-        Primitive p;
+        Primitive& p = prims_.emplace_back();  // (M37: made in its place in the list, not moved there)
         p.type = assembled;
         DrawState& s = p.st;
         s.prim = prim;
@@ -859,7 +1038,6 @@ void Gs::vertex_kick(const Vertex& vin, bool draw) {
         p.hud = hud_now_;
         p.hud_id = hud_id_;
         if (hud_id_ != 0) hud_log(p);
-        prims_.push_back(std::move(p));
     }
     switch (type) {
     case 2: queue_.erase(queue_.begin(), queue_.end() - 1); break;
@@ -1026,6 +1204,46 @@ void Gs::image_data(const uint8_t* p, uint32_t n) {
     if (s_checked % 5000 == 0) std::fprintf(stderr, "[gs verify] %llu uploads checked, %llu differ\n", static_cast<unsigned long long>(s_checked), static_cast<unsigned long long>(s_bad));
 }
 
+namespace {
+// (M37) RAC3_PERF_UPLOAD_SKIP: 1 (default) an IMAGE transfer's piece that ran before with the same registers, position and bytes, the
+// memory it wrote not changed since, skipped (the memory holds its bytes: it would change nothing); 0 every piece written (as before);
+// 2 (testing) every piece written, the skipped ones checked to change nothing ([gs upskip] at the first that did, and every 20000)
+int upload_skip_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_UPLOAD_SKIP");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+}  // namespace
+
+// orig: (none)
+// (host, M37) the bytes of the memory an upload's rows y0 .. y1 of its area (all its columns) may write: the GS pages they touch, as
+// [a0, a1); false where the area or the pages wrap (x or y past 2047, the memory's end)
+static bool upload_bytes(uint32_t dbp, uint32_t dbw, uint32_t dpsm, uint32_t sx, uint32_t sy, uint32_t w, uint32_t y0, uint32_t y1, uint32_t& a0, uint32_t& a1) {
+    const bool four = dpsm == T4, eight = dpsm == T8;
+    const uint32_t pw = four || eight ? 128 : 64, ph = four ? 128 : dpsm == CT32 ? 32 : 64;
+    const uint32_t ppr = four || eight ? std::max(1u, dbw / 2) : std::max(1u, dbw);
+    if (y1 < y0 || sx + w > 2048 || sy + y1 >= 2048) return false;
+    const uint32_t g0 = sx / pw + (sy + y0) / ph * ppr, g1 = (sx + w - 1) / pw + (sy + y1) / ph * ppr;
+    const uint64_t b0 = static_cast<uint64_t>(dbp) * 256 + static_cast<uint64_t>(g0) * 8192, b1 = static_cast<uint64_t>(dbp) * 256 + (static_cast<uint64_t>(g1) + 1) * 8192;
+    if (b1 > VRAM) return false;
+    a0 = static_cast<uint32_t>(b0);
+    a1 = static_cast<uint32_t>(b1);
+    return true;
+}
+
+// orig: (none)
+// (host, M37) the piece `k` ran before, its bytes `p` the same, and nothing changed the pages it wrote since: the memory holds them
+bool Gs::upload_skipped(const uint8_t* p, uint32_t n, const UpKey& k) {
+    const auto it = up_runs_.find(k);
+    if (it == up_runs_.end()) return false;
+    const UpRun& r = it->second;
+    for (uint32_t g = r.pg_lo; g <= r.pg_hi; ++g)
+        if (page_chg_[g] > r.chg) return false;
+    return std::memcmp(r.src.get(), p, n) == 0;
+}
+
 // orig: (none)
 // (host) image_data for the common formats (CT32, CT16 / CT16S, T8, T4) outside a substitute's walk: write_pixel's result for
 // each pixel, the addresses from the page tables and the change noted once (the bytes that changed, [lo, hi), merge into the
@@ -1038,16 +1256,82 @@ bool Gs::image_data_fast(const uint8_t* p, uint32_t n) {
     const uint32_t w = bits(rg, 0, 12), h = bits(rg, 32, 12);
     if (w == 0 || h == 0) return true;
     if (vundo_on_ || !(dpsm == CT32 || dpsm == CT16 || dpsm == CT16S || dpsm == T8 || dpsm == T4)) return false;
+    // (M37) the piece as it ran last: skipped when the memory holds its bytes already
+    const int skip = upload_skip_mode();
+    const UpKey key{bb, pos, rg, xx_, xy_, n};
+    bool hit = false;
+    if (skip != 0 && n != 0) {
+        hit = upload_skipped(p, n, key);
+        if (hit && skip == 1) {
+            const UpRun& r = up_runs_.find(key)->second;
+            xx_ = r.xx;
+            xy_ = r.xy;
+            tex_stats_.upload_px += r.npx;
+            tex_stats_.upload_skip += r.npx;
+            if (xy_ >= h) xfer_ = false;
+            return true;
+        }
+    }
+    const uint32_t xx0 = xx_, xy0 = xy_;
     uint32_t lo = 0xffffffffu, hi = 0;
     uint64_t& npx = tex_stats_.upload_px;
-    switch (dpsm) {
-    case CT32: upload_rows<CT32>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n / 4, xx_, xy_, lo, hi, npx); break;
-    case CT16: upload_rows<CT16>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n / 2, xx_, xy_, lo, hi, npx); break;
-    case CT16S: upload_rows<CT16S>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n / 2, xx_, xy_, lo, hi, npx); break;
-    case T8: upload_rows<T8>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n, xx_, xy_, lo, hi, npx); break;
-    default: upload_rows<T4>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n * 2, xx_, xy_, lo, hi, npx); break;
+    const uint64_t npx0 = npx;
+    uint64_t nchg = 0;
+    const int t8 = dpsm == T8 ? upload_t8_mode() : 0;
+    if (t8 == 2) {  // (check mode: the pixel by pixel loop from the same memory first, kept, the memory put back)
+        static CheckTally tally("gs uploadt8");
+        uint32_t a0 = 0, a1 = VRAM;  // (the bytes the piece may write: those kept and compared)
+        const uint64_t last = static_cast<uint64_t>(xx_) + n - 1;
+        if (!upload_bytes(dbp, dbw, dpsm, sx, sy, w, xy_, static_cast<uint32_t>(std::min<uint64_t>(h - 1, xy_ + last / w)), a0, a1)) a0 = 0, a1 = VRAM;
+        const std::vector<uint8_t> mem0(vram_.begin() + a0, vram_.begin() + a1);
+        uint32_t lo1 = 0xffffffffu, hi1 = 0, xx1 = xx_, xy1 = xy_;
+        uint64_t npx1 = 0, nchg1 = 0;
+        upload_rows<T8>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n, xx1, xy1, lo1, hi1, npx1, nchg1, false);
+        const std::vector<uint8_t> mem1(vram_.begin() + a0, vram_.begin() + a1);
+        std::copy(mem0.begin(), mem0.end(), vram_.begin() + a0);
+        upload_rows<T8>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n, xx_, xy_, lo, hi, npx, nchg, true);
+        ++tally.checks;
+        const bool out = (hi1 > lo1 && (lo1 < a0 || hi1 > a1)) || (hi > lo && (lo < a0 || hi > a1));  // (a write outside the bytes kept)
+        if ((out || !std::equal(mem1.begin(), mem1.end(), vram_.begin() + a0) || lo1 != lo || hi1 != hi || xx1 != xx_ || xy1 != xy_ || npx1 != npx - npx0 || nchg1 != nchg) && tally.bad++ == 0)
+            std::fprintf(stderr, "[gs uploadt8] a T8 piece differs from the pixel by pixel loop (%u bytes)\n", n);
+    } else {
+        switch (dpsm) {
+        case CT32: upload_rows<CT32>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n / 4, xx_, xy_, lo, hi, npx, nchg); break;
+        case CT16: upload_rows<CT16>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n / 2, xx_, xy_, lo, hi, npx, nchg); break;
+        case CT16S: upload_rows<CT16S>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n / 2, xx_, xy_, lo, hi, npx, nchg); break;
+        case T8: upload_rows<T8>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n, xx_, xy_, lo, hi, npx, nchg, t8 == 1); break;
+        default: upload_rows<T4>(vram_.data(), dbp, dbw, sx, sy, w, h, p, n * 2, xx_, xy_, lo, hi, npx, nchg); break;
+        }
     }
+    tex_stats_.upload_chg += nchg;
     if (hi > lo) note_change(lo, hi - lo);
+    if (hit) {  // (check mode: a piece the skip would have taken changed nothing and ended where it ended before)
+        static CheckTally tally("gs upskip");
+        const UpRun& r = up_runs_.find(key)->second;
+        ++tally.checks;
+        if ((hi > lo || xx_ != r.xx || xy_ != r.xy || npx - npx0 != r.npx) && tally.bad++ == 0)
+            std::fprintf(stderr, "[gs upskip] a skipped piece changed the memory (psm %02x, %u bytes)\n", dpsm, n);
+        if (tally.checks % 20000 == 0) std::fprintf(stderr, "[gs upskip] %llu checks, %llu differ\n", static_cast<unsigned long long>(tally.checks), static_cast<unsigned long long>(tally.bad));
+    }
+    uint32_t a0 = 0, a1 = 0;
+    if (skip != 0 && n != 0 && (xy_ > xy0 || xx_ > xx0) && upload_bytes(dbp, dbw, dpsm, sx, sy, w, xy0, xx_ == 0 ? xy_ - 1 : xy_, a0, a1)) {
+        UpRun& r = up_runs_[key];  // (the piece kept: the GS pages it may have written, as 8 KB pages of the memory)
+        if (!r.src) {
+            r.src.reset(new uint8_t[n]);
+            up_bytes_ += n;
+        }
+        std::memcpy(r.src.get(), p, n);
+        r.chg = chg_;
+        r.pg_lo = a0 >> 13;
+        r.pg_hi = (a1 - 1) >> 13;
+        r.xx = xx_;
+        r.xy = xy_;
+        r.npx = npx - npx0;
+        if (up_bytes_ > (64u << 20)) {  // (the pieces kept forgotten, from time to time)
+            up_runs_.clear();
+            up_bytes_ = 0;
+        }
+    }
     if (xy_ >= h) xfer_ = false;
     return true;
 }

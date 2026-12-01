@@ -57,16 +57,15 @@ public:
     }
     VertList& operator=(VertList&& o) noexcept {
         if (this != &o) {
-            heap_.clear();
-            heap_.shrink_to_fit();
+            heap_.reset();
             take(o);
         }
         return *this;
     }
     size_t size() const { return n_; }
     bool empty() const { return n_ == 0; }
-    Vertex* data() { return n_ > kIn ? heap_.data() : in_; }
-    const Vertex* data() const { return n_ > kIn ? heap_.data() : in_; }
+    Vertex* data() { return n_ > kIn ? heap_->data() : in_; }
+    const Vertex* data() const { return n_ > kIn ? heap_->data() : in_; }
     Vertex* begin() { return data(); }
     Vertex* end() { return data() + n_; }
     const Vertex* begin() const { return data(); }
@@ -78,16 +77,17 @@ public:
     Vertex& back() { return data()[n_ - 1]; }
     const Vertex& back() const { return data()[n_ - 1]; }
     void clear() {
-        heap_.clear();
+        heap_.reset();
         n_ = 0;
     }
     template <class It>
     void assign(It first, It last) {
         const size_t n = static_cast<size_t>(std::distance(first, last));
         if (n > kIn) {
-            heap_.assign(first, last);
+            if (!heap_) heap_.reset(new std::vector<Vertex>());
+            heap_->assign(first, last);
         } else {
-            heap_.clear();
+            heap_.reset();
             std::copy(first, last, in_);
         }
         n_ = static_cast<uint32_t>(n);
@@ -97,19 +97,19 @@ public:
             in_[n_++] = x;
             return;
         }
-        if (n_ == kIn) heap_.assign(in_, in_ + kIn);
-        heap_.push_back(x);
+        if (n_ == kIn) heap_.reset(new std::vector<Vertex>(in_, in_ + kIn));
+        heap_->push_back(x);
         ++n_;
     }
     void resize(size_t n) {
         if (n > kIn) {
-            if (n_ <= kIn) heap_.assign(in_, in_ + n_);
-            heap_.resize(n);
+            if (n_ <= kIn) heap_.reset(new std::vector<Vertex>(in_, in_ + n_));
+            heap_->resize(n);
         } else {
-            if (n_ > kIn) std::copy(heap_.begin(), heap_.begin() + static_cast<long>(n), in_);
+            if (n_ > kIn) std::copy(heap_->begin(), heap_->begin() + static_cast<long>(n), in_);
             else
                 for (size_t i = n_; i < n; ++i) in_[i] = Vertex{};
-            heap_.clear();
+            heap_.reset();
         }
         n_ = static_cast<uint32_t>(n);
     }
@@ -120,11 +120,12 @@ private:
         if (o.n_ > kIn) heap_ = std::move(o.heap_);
         else std::copy(o.in_, o.in_ + o.n_, in_);
         o.n_ = 0;
-        o.heap_.clear();
+        o.heap_.reset();
     }
     uint32_t n_ = 0;
     Vertex in_[kIn];
-    std::vector<Vertex> heap_;  // (n_ > kIn: all of them)
+    // (n_ > kIn: all of them; M37: a pointer, 8 bytes in the primitive instead of a vector's 24 - more than kIn never comes from a kick)
+    std::unique_ptr<std::vector<Vertex>> heap_;
 };
 
 // The drawing state a primitive was kicked with (raw GS register values, the context's).
@@ -183,6 +184,10 @@ struct WorldMark : HostBatch {
 };
 
 struct Primitive {
+    // (M37) the members in the order the drawing's loop reads them (draw_list: the type and the flags, the state, the vertices, the
+    // texture), the rarer ones last, packed: 408 bytes, 24 fewer than M36's (its VertList's 432); the frame's ~25,000 primitives on the
+    // levels of the core's VU1 set 0x116078 are walked by the main thread from memory
+    //
     // 0 point, 1 line, 2 line strip, 3 triangle, 4 strip, 5 fan, 6 sprite (assembled: 1 line, 3 triangle, 6 sprite);
     // (host) 7: IMAGE transfers into the frame (Gs::set_screen_area): `tex` the frame's picture after them
     // (fbw x 64 by the frame's height, CT32 as the memory holds it), two vertices at its corners;
@@ -191,6 +196,22 @@ struct Primitive {
     // (host) 10: the world renderer's place (`batch` a WorldMark: the GS's registers then; fx_id its mark), no vertices
     // (host) 11: the frame's sections noted (Gs::set_stream_hud), no vertices, nothing drawn
     int type = 0;
+    bool vu = false;    // kicked by a VU1 program (XGKICK, path 1): the game's projected 3D
+    bool moby = false;  // kicked specifically by the moby VU1 program
+    bool wide = false;  // (host) from a substituted chain (Gs::add_chain_substitute): drawn past the frame's sides
+    // (host) 1: from a substitute, 2: from the real range it stands for. The drawing takes the projected 3D from the
+    // substitute and the 2D (the HUD, the text: the substitute's may use VRAM its texture uploads did not reach) from the real range.
+    uint8_t sub = 0;
+    // (host) kicked inside an effects range (Gs::set_chain_fx): the MRP draws it (mrp_fx.h); its value the range's kind
+    // (the producer, whose projection takes the vertices back to the world), fx_id the range's id
+    uint8_t fx = 0;
+    // (host, testing: the MRP's dual check) 1: a batch whose kicks were made too, 2: one of those kicks' primitives
+    // (gs_draw.h Viewport::twins: the picture drawn with the one or the other)
+    uint8_t twin = 0;
+    // (host, M8: src/render/hud_wide.h, Gs::set_stream_hud) the element it was drawn by: the HUD block's 1 left side (a HUD wider than
+    // 4:3), 2 right side, 3 middle; 5 the frame's 3D section; 0 none; `hud_id` the element's note (testing: RAC3_HUD_LOG)
+    uint8_t hud = 0;
+    uint32_t fx_id = 0;
     DrawState st;
     VertList v;  // 2 (line, sprite) or 3 (triangle) (M36: held in the primitive)
     std::shared_ptr<const TexImage> tex;  // textured: its texture at the kick (mipmapped: level mip_lo)
@@ -200,24 +221,8 @@ struct Primitive {
     int mip_lo = 0, mip_n = 0;
     uint64_t mip_tex0[3] = {};
     std::shared_ptr<const TexImage> mip_tex[3];
-    bool vu = false;    // kicked by a VU1 program (XGKICK, path 1): the game's projected 3D
-    bool moby = false;  // kicked specifically by the moby VU1 program
-    bool wide = false;  // (host) from a substituted chain (Gs::add_chain_substitute): drawn past the frame's sides
-    // (host) 1: from a substitute, 2: from the real range it stands for. The drawing takes the projected 3D from the
-    // substitute and the 2D (the HUD, the text: the substitute's may use VRAM its texture uploads did not reach) from the real range.
-    uint8_t sub = 0;
-    uint32_t vu_start = 0;  // the micro address of the VU1 program that kicked it (testing: RAC3_GS_PRIMDBG)
-    // (host) kicked inside an effects range (Gs::set_chain_fx): the MRP draws it (mrp_fx.h); its value the range's kind
-    // (the producer, whose projection takes the vertices back to the world), fx_id the range's id
-    uint8_t fx = 0;
-    uint32_t fx_id = 0;
     std::shared_ptr<const HostBatch> batch;  // (type 9)
-    // (host, testing: the MRP's dual check) 1: a batch whose kicks were made too, 2: one of those kicks' primitives
-    // (gs_draw.h Viewport::twins: the picture drawn with the one or the other)
-    uint8_t twin = 0;
-    // (host, M8: src/render/hud_wide.h, Gs::set_stream_hud) the element it was drawn by: the HUD block's 1 left side (a HUD wider than
-    // 4:3), 2 right side, 3 middle; 5 the frame's 3D section; 0 none; `hud_id` the element's note (testing: RAC3_HUD_LOG)
-    uint8_t hud = 0;
+    uint32_t vu_start = 0;  // the micro address of the VU1 program that kicked it (testing: RAC3_GS_PRIMDBG)
     uint32_t hud_id = 0;
 };
 
@@ -423,6 +428,9 @@ public:
     // the pixels the IMAGE transfers wrote
     struct TexStats {
         uint64_t lookups = 0, decodes = 0, texels = 0, upload_px = 0;
+        // (M37) the uploaded pixels that changed the memory, those of the uploads skipped (RAC3_PERF_UPLOAD_SKIP); the CT32 images
+        // made again from a snapshot's changed blocks, those made in a kept image of theirs (RAC3_PERF_TEX_RECYCLE), the texels copied
+        uint64_t upload_chg = 0, upload_skip = 0, remakes = 0, recycled = 0, copied = 0;
     };
     TexStats take_tex_stats() const {
         const TexStats s = tex_stats_;
@@ -540,6 +548,15 @@ private:
         // (M36) the log's number when `bytes` were last the memory's in every block (the decode, snap_changed): the changes logged
         // after it hold every block that can differ (snap_changed compares only those)
         uint64_t bseq = 0;
+        // (M37, CT32: RAC3_PERF_TEX_RECYCLE) the snapshot's earlier images kept (the primitives that sampled them may still hold
+        // them), each with the blocks changed since it was the snapshot's image (the blocks of every later remake, a block more than
+        // once at most kSpareBlocks): one no primitive holds any more is made the next image in place, those blocks taken again
+        struct Spare {
+            std::shared_ptr<TexImage> img;
+            std::vector<uint32_t> blocks;
+        };
+        std::vector<Spare> spares;
+        std::shared_ptr<TexImage> own;  // (the image the snapshot made last, writable: `img`)
     };
     std::unordered_map<std::pair<uint64_t, uint64_t>, TexSnap, TexKeyHash> tex_snaps_;
     // the last kicked primitive's textures (vertex_kick: the next one with the same TEX0 / TEXA / mip bases, the memory not
@@ -561,6 +578,35 @@ private:
         uint32_t lo, hi;
     };
     std::vector<WrRange> wr_log_;
+    // (M37) every change of the memory numbered (note_change), and per 8 KB of it the number of its last change: the IMAGE transfers'
+    // skip (RAC3_PERF_UPLOAD_SKIP) asks whether anything changed the bytes a transfer wrote since it last ran
+    uint64_t chg_ = 0;
+    uint64_t page_chg_[4 * 1024 * 1024 / 8192] = {};
+    // (M37) a piece of an IMAGE transfer as it last ran (its registers, where in the area it started, its bytes): when the same piece
+    // comes again and nothing changed the memory it wrote since (`chg`, its pages [pg_lo, pg_hi]), the memory holds its bytes already
+    struct UpKey {
+        uint64_t bb = 0, pos = 0, rg = 0;
+        uint32_t xx = 0, xy = 0, n = 0;
+        bool operator==(const UpKey& o) const { return bb == o.bb && pos == o.pos && rg == o.rg && xx == o.xx && xy == o.xy && n == o.n; }
+    };
+    struct UpKeyHash {
+        size_t operator()(const UpKey& k) const {
+            uint64_t x = k.bb * 0x9e3779b97f4a7c15ull ^ k.pos * 0xbf58476d1ce4e5b9ull ^ k.rg * 0x94d049bb133111ebull;
+            x ^= (static_cast<uint64_t>(k.xx) << 40) ^ (static_cast<uint64_t>(k.xy) << 20) ^ k.n;
+            x ^= x >> 31;
+            return static_cast<size_t>(x * 0xd6e8feb86659fd93ull);
+        }
+    };
+    struct UpRun {
+        std::unique_ptr<uint8_t[]> src;  // (n bytes)
+        uint64_t chg = 0;
+        uint32_t pg_lo = 0, pg_hi = 0;  // the 8 KB pages it may have written
+        uint32_t xx = 0, xy = 0;        // the transfer's position after it
+        uint64_t npx = 0;               // the pixels it took
+    };
+    std::unordered_map<UpKey, UpRun, UpKeyHash> up_runs_;
+    size_t up_bytes_ = 0;
+    bool upload_skipped(const uint8_t* p, uint32_t n, const UpKey& k);
     uint64_t wr_seq_ = 0;    // the last number given
     uint64_t wr_floor_ = 0;  // the log is complete after this number
     bool wr_open_ = false;   // the last entry still takes changes
@@ -571,6 +617,7 @@ private:
     uint32_t snap_changed(TexSnap& s) const;
     bool snap_diff(const TexSnap& s, bool logged, std::vector<std::pair<uint32_t, size_t>>& out) const;
     size_t redecode_ct32(uint64_t tex0, TexImage& img) const;
+    std::shared_ptr<const TexImage> ct32_remake(uint64_t tex0, TexSnap& s);
     std::shared_ptr<const TexImage> texture_find(uint64_t tex0, uint64_t texa);
     void decode_texture(uint64_t tex0, uint64_t texa, TexImage& img) const;
     uint32_t clut_entry(uint64_t tex0, uint64_t texa, uint32_t raw) const;

@@ -603,6 +603,64 @@ void rt_snapshot(bool restore) {
 uint32_t field(uint64_t v, int lo, int n) { return static_cast<uint32_t>((v >> lo) & ((1ull << n) - 1)); }
 
 namespace {
+// (M37) RAC3_PERF_PICTURE_SCALE: 1 (default) scaled_picture's columns worked out once and a row's copy reused by the rows that read the
+// same picture row; 0 every pixel's own (as before); 2 (testing) both, compared ([gs picscale] at the first difference, every 500)
+int picture_scale_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_PICTURE_SCALE");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+// orig: (none)
+// (host) a picture put into a scaled render target (a type-7 primitive: the memory's picture over its pixels): each of the pw x ph
+// pixels the picture's GS pixel it lies in, (x / kx, y / ky) clamped to the lw x lh picture
+void scaled_picture(const TexImage& t, int lw, int lh, float kx, float ky, int pw, int ph, uint32_t* up) {
+    const int mode = picture_scale_mode();
+    auto pixel_by_pixel = [&](uint32_t* o) {
+        for (int y = 0; y < ph; ++y)
+            for (int x = 0; x < pw; ++x) {
+                const int sx2 = std::min(lw - 1, static_cast<int>(static_cast<float>(x) / kx)), sy2 = std::min(lh - 1, static_cast<int>(static_cast<float>(y) / ky));
+                std::memcpy(&o[static_cast<size_t>(y) * static_cast<size_t>(pw) + static_cast<size_t>(x)], &t.px[static_cast<size_t>(sy2) * static_cast<size_t>(t.w) + static_cast<size_t>(sx2)], 4);
+            }
+    };
+    if (mode == 0) {
+        pixel_by_pixel(up);
+        return;
+    }
+    static thread_local std::vector<int> cols;
+    cols.resize(static_cast<size_t>(pw));
+    for (int x = 0; x < pw; ++x) cols[static_cast<size_t>(x)] = std::min(lw - 1, static_cast<int>(static_cast<float>(x) / kx));
+    int last = -1;
+    for (int y = 0; y < ph; ++y) {
+        const int sy2 = std::min(lh - 1, static_cast<int>(static_cast<float>(y) / ky));
+        uint32_t* o = up + static_cast<size_t>(y) * static_cast<size_t>(pw);
+        if (sy2 == last) {  // (the row before read the same picture row)
+            std::memcpy(o, o - pw, static_cast<size_t>(pw) * 4);
+            continue;
+        }
+        const uint32_t* src = t.px.data() + static_cast<size_t>(sy2) * static_cast<size_t>(t.w);
+        for (int x = 0; x < pw; ++x) o[x] = src[cols[static_cast<size_t>(x)]];
+        last = sy2;
+    }
+    if (mode == 2) {
+        struct Tally {
+            uint64_t checks = 0, bad = 0;
+            ~Tally() {
+                if (checks != 0) std::fprintf(stderr, "[gs picscale] at exit: %llu checked, %llu differ\n", static_cast<unsigned long long>(checks), static_cast<unsigned long long>(bad));
+            }
+        };
+        static Tally tally;
+        std::vector<uint32_t> ref(static_cast<size_t>(pw) * static_cast<size_t>(ph));
+        pixel_by_pixel(ref.data());
+        ++tally.checks;
+        if (std::memcmp(ref.data(), up, ref.size() * 4) != 0 && tally.bad++ == 0) std::fprintf(stderr, "[gs picscale] a scaled picture differs (%dx%d)\n", pw, ph);
+        if (tally.checks % 500 == 0) std::fprintf(stderr, "[gs picscale] %llu pictures checked, %llu differ\n", static_cast<unsigned long long>(tally.checks), static_cast<unsigned long long>(tally.bad));
+    }
+}
+}  // namespace
+
+namespace {
 uint64_t g_draw_calls = 0;  // (testing, RAC3_TEX_HASH=<file>: each upload's texels hashed, with the draw() it was made in)
 uint64_t g_stat_gl_up = 0, g_stat_gl_px = 0;  // RAC3_FRAME_PROF: the texture uploads to the GL
 // orig: (none)
@@ -2197,11 +2255,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     const int lw = std::min(pr.tex->w, rr.lw), lh = std::min(pr.tex->h, rr.lh);
                     const int pw = static_cast<int>(std::lround(static_cast<float>(lw) * rr.kx)), ph = static_cast<int>(std::lround(static_cast<float>(lh) * rr.ky));
                     std::vector<uint32_t> up(static_cast<size_t>(pw) * static_cast<size_t>(ph));
-                    for (int y = 0; y < ph; ++y)
-                        for (int x = 0; x < pw; ++x) {
-                            const int sx2 = std::min(lw - 1, static_cast<int>(static_cast<float>(x) / rr.kx)), sy2 = std::min(lh - 1, static_cast<int>(static_cast<float>(y) / rr.ky));
-                            std::memcpy(&up[static_cast<size_t>(y) * static_cast<size_t>(pw) + static_cast<size_t>(x)], &pr.tex->px[static_cast<size_t>(sy2) * static_cast<size_t>(pr.tex->w) + static_cast<size_t>(sx2)], 4);
-                        }
+                    scaled_picture(*pr.tex, lw, lh, rr.kx, rr.ky, pw, ph, up.data());
                     vk::upload_image_2d(rr.vc, up.data(), up.size() * 4, 0, 0, std::min(pw, rr.w), std::min(ph, rr.h), pw);
                 }
                 dirty = true;
@@ -2219,11 +2273,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 const int lw = std::min(pr.tex->w, rr.lw), lh = std::min(pr.tex->h, rr.lh);
                 const int pw = static_cast<int>(std::lround(static_cast<float>(lw) * rr.kx)), ph = static_cast<int>(std::lround(static_cast<float>(lh) * rr.ky));
                 std::vector<uint32_t> up(static_cast<size_t>(pw) * static_cast<size_t>(ph));
-                for (int y = 0; y < ph; ++y)
-                    for (int x = 0; x < pw; ++x) {
-                        const int sx2 = std::min(lw - 1, static_cast<int>(static_cast<float>(x) / rr.kx)), sy2 = std::min(lh - 1, static_cast<int>(static_cast<float>(y) / rr.ky));
-                        std::memcpy(&up[static_cast<size_t>(y) * static_cast<size_t>(pw) + static_cast<size_t>(x)], &pr.tex->px[static_cast<size_t>(sy2) * static_cast<size_t>(pr.tex->w) + static_cast<size_t>(sx2)], 4);
-                    }
+                scaled_picture(*pr.tex, lw, lh, rr.kx, rr.ky, pw, ph, up.data());
                 glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, std::min(pw, rr.w), std::min(ph, rr.h), GL_RGBA, GL_UNSIGNED_BYTE, up.data());
             }
             dirty = true;
@@ -3049,9 +3099,12 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         {
             const Gs::TexStats t = tex != nullptr ? *tex : gs.take_tex_stats();
             ts.lookups += t.lookups, ts.decodes += t.decodes, ts.texels += t.texels, ts.upload_px += t.upload_px;
+            ts.upload_chg += t.upload_chg, ts.upload_skip += t.upload_skip, ts.remakes += t.remakes, ts.recycled += t.recycled, ts.copied += t.copied;
         }
         if (++g_stat_calls == 120) {
             std::printf("[prof] gs textures per frame: %.0f lookups, %.1f decodes, %.0f texels decoded, %.0f pixels uploaded, %.1f GL uploads (%.0f texels)\n", ts.lookups / 120.0, ts.decodes / 120.0, ts.texels / 120.0, ts.upload_px / 120.0, g_stat_gl_up / 120.0, g_stat_gl_px / 120.0);
+            std::printf("[prof] gs uploads per frame (M37): %.0f pixels changed the memory, %.0f in pieces skipped; %.1f CT32 images remade (%.1f in a kept image), %.0f texels copied\n",
+                        ts.upload_chg / 120.0, ts.upload_skip / 120.0, ts.remakes / 120.0, ts.recycled / 120.0, ts.copied / 120.0);
             ts = Gs::TexStats{};
             g_stat_gl_up = g_stat_gl_px = 0;
             std::printf("[prof] gs_draw per frame: %.0f primitives, %.0f draws, %.1f batch segments (%.1f not drawn), %.1f stale textures, whole draw() %.2f ms cpu\n", static_cast<double>(g_stat_prims) / 120.0, static_cast<double>(g_stat_draws) / 120.0, static_cast<double>(g_stat_segs) / 120.0, static_cast<double>(g_stat_seg_skip) / 120.0, static_cast<double>(g_stat_stale) / 120.0, g_stat_draw_ms / 120.0);
