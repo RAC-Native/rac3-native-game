@@ -2706,7 +2706,8 @@ each primitive (`pr.twin`, at byte 424 of 432) and of its vertices (the `mk` lam
   also numbers each change and stamps the 8 KB pages it touched. A piece (its BITBLTBUF / TRXPOS / TRXREG, where in the area it
   starts, its size) is kept with its bytes, the pages it may write and the change number after it; the same piece again, its bytes
   the same and no page stamped since, would write what the memory holds: skipped (the position moved on, the counters as before).
-  On L2 a sixth of the uploaded pixels (184,000 a frame), on L17 / L14 none (their pieces' pages are rewritten in between).
+  Skipped per frame (the timed runs' counters): L2 184,000 of 1.1 million uploaded pixels, L14 266,000 of 1.3 million, L17 66,000 of
+  1.4 million, L4 35,000 of 1.3 million, L12 54,000 of 115,000, L29 16,000 of 224,000 (the rest rewrites pages written in between).
 - **A CT32 remake in a kept image** (`RAC3_PERF_TEX_RECYCLE`, `Gs::ct32_remake`). The snapshot keeps its last 8 images with the blocks
   every later remake took again; one that no primitive holds any more (`use_count() == 1`, then an acquire fence: the release
   thread's last reads of it are before the writes) is made the next image: its own stale blocks and this remake's decoded again from
@@ -2734,6 +2735,10 @@ memory, those of the skipped pieces, the CT32 remakes and how many were made in 
   14 EW, 17 EW, 9 OW, 22 OW (the tours' pause presses), 12 EW (free play to 4800, the scaled pictures' window, and with the pause
   presses), 29 EW (the battle mission, shots in the window), OpenGL 2 EW, 17 OW, 12 EW (the OpenGL runs' profiler names
   `AMD Radeon 890M (radeonsi`). The old paths (every M37 switch `=0`) against the new, the same binary: identical on L2 EW and L12 EW.
+- **The GS replica's own output** (the EE RAM sees the GS memory only through its reads back; the check modes write every piece, so
+  they do not run the skip's own state): `RAC3_GS_INHASH=1` (M28b: every frame's primitives field by field and every texture by its
+  texels) with every M37 switch `=0` against the defaults, the same binary, levels 14 and 2 EW (the pause presses): 4,400 frames' lines
+  each, 0 differ (`scratch/m37/inh.sh`).
 - **The gate** PASS on wip/m37 f98e0ab (binary sha1 eb5c1a1fcb38 = sha256 ef6f35f51067; the 14 tours: traces, RAM every frame and shots as the goldens, 1,555 s; the guard; `scratch/m37/gate`). The tours run OpenGL; the scaled pictures and the battle missions are proved by the pairs above.
 
 ### Results (interleaved, main's binary then M37's, two rounds; ms a frame, the windows)
@@ -2763,12 +2768,15 @@ Each change on its own (the same binary, the switch `=0` then the default, two i
 | T8 by byte shuffles (`RAC3_PERF_UPLOAD_T8`): sink ms | 11.1, 11.3 | 10.0, 10.5 | -1.0 ms |
 | upload skip (`RAC3_PERF_UPLOAD_SKIP`): sink ms | 11.1, 10.8 | 10.5, 10.8 | -0.3 ms (the noise's size) |
 | scaled picture by rows (`RAC3_PERF_PICTURE_SCALE`), L12: replica stage / main CPU / fps | 9.25, 9.05 / 22.8, 23.0 / 40.7, 40.8 | 7.75, 7.58 / 21.1, 21.2 / 43.8, 41.7 | -1.5 ms / -1.8 ms / +5 % |
-| the primitive's layout and in-place making alone (main's binary against M37's with every switch `=0`): replica stage ms | 8.15, 9.29 | 8.85, 9.21 | +0.3 ms (noise) |
+| the primitive's layout and in-place making alone (main's binary against M37's with every switch `=0`): replica stage ms / sink ms | 8.15, 9.29 / 12.3, 12.1 | 8.85, 9.21 / 13.4, 13.9 | +0.3 ms (noise) / **+1.4 ms** |
 
-**Item (c) honestly**: the main thread's gains on levels 12 and 29 are the scaled picture (a cost M36 did not add), not the primitive's
-size. The layout (432 -> 408 bytes, the loop's fields in its first 304) and the in-place making measure as nothing on level 2's replica
+**Item (c) honestly**: the main thread's gains on levels 12 and 29 are the scaled picture (a cost M36 did not add; measured alone on level
+12, likely on level 29 too: 189 such pictures in its run), not the primitive's size. The layout (432 -> 408 bytes, the loop's fields in its first 304) and the in-place making measure as nothing on level 2's replica
 stage at this noise (a round to round swing of about 1 ms; M36's +1.3 ms was itself one pair of rounds), and the T8 and remake changes
-account for the sink's drop between them (the skip is small: a sixth of L2's uploads, none on L14 / L17). M36's +120 bytes are not shown
+account for the sink's drop between them (the skip is small: 0.3 ms on L2, the noise's size).
+The same layout pair's sink read **+1.4 ms with every switch off** (both rounds the same way): the always-on additions in the sink
+(`note_change`'s page stamps at every change, the changed-pixel count, the larger primitive's making in place) or the machine; not
+explained (Left). M36's +120 bytes are not shown
 recovered; the larger exact step left there is the mip levels' 80 bytes (rare: only mipmapped primitives use them) moved out of the
 primitive, which touches some 100 uses in the replica, the drawing and the MRP.
 
@@ -2780,6 +2788,8 @@ forgotten past 64 MB).
 - **The game thread** is now the limit on levels 2, 4, 14, 17 (M35's second item: the widened view's game thread).
 - **The sink** (L2 after M37): the GIF decode, the VIF, the program and the primitives made are now most of it; the T8 path covers the
   aligned 16-pixel groups only (T4, CT16 and unaligned edges stay a pixel at a time).
+- **The sink with every M37 switch off read 1.4 ms above main's** in the layout pair (above): unexplained, to measure again on a quiet
+  machine (with the defaults the sink is 17 to 30 % below main's).
 - **The primitive's size** (above): the mip block out of it; the replica's loop's first touch of each primitive and its vertices.
 - **Level 29's render targets**: about 4 % of its main thread makes and destroys render-target images every frame (`render_target`,
   `render_target_depth`, `create_image`, `begin_frame`'s destroys): M28b's RT pool may not cover them there. Not looked at.
@@ -2789,7 +2799,8 @@ forgotten past 64 MB).
 - The first T8 check mode copied the whole 4 MB GS memory twice per piece (hours a run): stopped after a minute (my own processes),
   bounded to the piece's pages, rebuilt.
 - Three duplicate wait loops (a foreground `until` loop the harness moved to the background beside one already running): each stopped
-  within minutes; all bounded by timeouts. No build overlapped a run; no `pkill`, no `pgrep -f`; no code generator, `~/.config` or
+  within minutes; all bounded by timeouts. The proof sweep and the gate were started after `free` and `pgrep -x` but without
+  `pgrep -a cc1plus` (the gate's preflight counted 0 compilers; the proof sweep's runs do not depend on load). No build overlapped a run; no `pkill`, no `pgrep -f`; no code generator, `~/.config` or
   other project touched.
 
 ## What is left toward 60 frames a second
