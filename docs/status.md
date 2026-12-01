@@ -392,6 +392,16 @@ the boot ELF's loader, which unpacks the game.
     14, 17, 29; levels 12 and 29 6 % faster (main thread); 2, 4, 14, 17 now game-thread bound. M36's primitive cost not shown recovered
     (noise). Exact: check modes 0 differ on 6 levels, RAM every frame, traces and shots identical on 14 pairs (Vulkan and OpenGL; main's
     binary and the old paths against M37's), the replica's primitives and textures hashed every frame identical, the gate PASS (f98e0ab, binary sha1 eb5c1a1fcb38).
+  - **M38: the widened view's game thread (2026-12-01)**, [performance.md](performance.md) "M38". Profiled by the draw frame's run
+    (the sampler's stacks split at the draw frame's three call sites): widened adds 10.9 to 14.5 ms to the game thread on levels 2, 14, 17,
+    20, 22, 23, of which the game's own second draw frame (run 2) 4 to 7 ms, the packet's walks 2 to 4.6, the picture's making 1.7 to 3.3,
+    the wider world of run 1 1.3 to 3.3. Exact host changes: the HUD's notes looked up by an index (`RAC3_PERF_HUD_INDEX`), the
+    pictures' page images kept (`RAC3_PERF_PAGE_POOL`), the common MMI instructions worked out without the R5900 interpreter
+    (`RAC3_PERF_ALU_FAST`); a side thread for the picture (`RAC3_PERF_PICTURE_THREAD`) and shared walk copies (`RAC3_PERF_WALK_COPY`)
+    built and proved but off (no wall-clock gain; the CPU's two clusters), a one-pass VU0 spin check taken out (slower). Loaded pairs:
+    game thread -1.1 to -1.9 ms on 20, 22, 23 widened, fps +2 to +4 %; run 2 (the game's code) is the rest. Exact: check modes 0 differ,
+    RAM every frame, traces and shots identical on 8 final pairs (+17 on earlier builds; Vulkan and OpenGL), the replica's input hashed
+    identical, the gate PASS (eb21eb5, binary sha1 bbf84bca5934).
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,

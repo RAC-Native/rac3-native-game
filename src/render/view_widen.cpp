@@ -22,6 +22,9 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <utility>
 #include <cmath>
 #include <cstdio>
@@ -33,6 +36,8 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#include <pthread.h>
 
 namespace rac3::mrpw {
 
@@ -337,7 +342,34 @@ struct PageImg {
     uint8_t own[kPage], wide[kPage];
     std::vector<std::pair<uint16_t, uint16_t>> diffs;  // (the runs of bytes where they differ: offset, length)
 };
+// (M38) RAC3_PERF_PAGE_POOL: a dropped picture's page images kept for the next pictures (picture_make_pages), not freed and made
+// again zero-filled (std::make_unique) each frame; =0 as before. Storage only: every byte of an image is written before it is read
+std::vector<std::unique_ptr<PageImg>> g_page_spares;
+bool page_pool_on() {
+    static const bool on = std::getenv("RAC3_PERF_PAGE_POOL") == nullptr || std::atoi(std::getenv("RAC3_PERF_PAGE_POOL")) != 0;
+    return on;
+}
+uint64_t g_pool_taken = 0, g_pool_made = 0;
+std::unique_ptr<PageImg> page_img() {
+    if (page_pool_on() && !g_page_spares.empty()) {
+        std::unique_ptr<PageImg> p = std::move(g_page_spares.back());
+        g_page_spares.pop_back();
+        p->diffs.clear();
+        ++g_pool_taken;
+        return p;
+    }
+    ++g_pool_made;
+    return std::make_unique<PageImg>();
+}
 struct Picture {
+    Picture() = default;
+    Picture(const Picture&) = delete;
+    Picture& operator=(const Picture&) = delete;
+    ~Picture() {
+        if (!page_pool_on()) return;
+        for (auto& [pn, img] : pages)
+            if (img && g_page_spares.size() < 4096) g_page_spares.push_back(std::move(img));
+    }
     std::unordered_map<uint32_t, std::unique_ptr<PageImg>> pages;  // by page number
     std::vector<uint8_t> spr_own, spr_wide;                        // (empty: alike)
     uint32_t base = 0;                                             // the frame packet's buffer
@@ -570,7 +602,7 @@ std::unique_ptr<Picture> picture_make_pages(const std::vector<uint32_t>& w_pages
             keep = (o_before != nullptr && std::memcmp(own, o_before, kPage) != 0) ||
                    (wi >= 0 && std::memcmp(w_after.data() + static_cast<size_t>(wi) * kPage, w_saved.data() + static_cast<size_t>(wi) * kPage, kPage) != 0);
         if (!keep) return;
-        auto img = std::make_unique<PageImg>();
+        std::unique_ptr<PageImg> img = page_img();
         std::memcpy(img->own, own, kPage);
         std::memcpy(img->wide, wide, kPage);
         img->diffs = std::move(diffs);
@@ -587,6 +619,195 @@ std::unique_ptr<Picture> picture_make_pages(const std::vector<uint32_t>& w_pages
         pic->spr_wide.assign(w_spr.begin(), w_spr.begin() + kSpr);
     }
     return pic;
+}
+
+// ---- (M38) the double run's host work shared with a thread of its own ----
+
+// RAC3_PERF_PICTURE_THREAD: the picture's pages made by the game's thread and a thread of its own (`rac3-view`), each page's image
+// and runs by whichever thread takes it, the pictures' map filled in the pages' order after; the packets' parts walked (parts_of) by
+// that thread beside the game's thread's copies (the widened run's pages) and pages (the game's run's). Every one of them only reads
+// memory, the journals' pages and the scratchpad, as the one thread did, and nothing writes them until both are done. =0: one thread,
+// as before, the default (M38 measured it slower on a quiet machine: docs/performance.md "M38"); =1 on; =2: both, the pictures and
+// the parts compared (a summary at exit). Off while reads are watched (the access map, a read watch, the bridge guard:
+// ee_ram_ptr_slow's notes belong to the game's thread). The game's thread's waits for the side thread are timed (at exit).
+int picture_thread_mode() {
+    static const int m = std::getenv("RAC3_PERF_PICTURE_THREAD") == nullptr ? 0 : std::atoi(std::getenv("RAC3_PERF_PICTURE_THREAD"));
+    return m;
+}
+bool reads_plain() { return !ee_read_watch_any() && ee_detail::g_read_last >= 0x02000000u - 1u; }
+struct SideThread {
+    std::mutex m;
+    std::condition_variable cv;
+    std::function<void()> job;
+    bool busy = false;
+    SideThread() {
+        std::thread([this] {
+            pthread_setname_np(pthread_self(), "rac3-view");
+            for (;;) {
+                std::function<void()> j;
+                {
+                    std::unique_lock<std::mutex> lk(m);
+                    cv.wait(lk, [&] { return static_cast<bool>(job); });
+                    j = std::move(job);
+                    job = nullptr;
+                }
+                j();
+                {
+                    const std::lock_guard<std::mutex> lk(m);
+                    busy = false;
+                }
+                cv.notify_all();
+            }
+        }).detach();
+    }
+    void start(std::function<void()> f) {
+        {
+            const std::lock_guard<std::mutex> lk(m);
+            job = std::move(f);
+            busy = true;
+        }
+        cv.notify_all();
+    }
+    double waited_ms = 0;
+    uint64_t waits = 0;
+    void wait() {
+        const auto t0 = std::chrono::steady_clock::now();
+        std::unique_lock<std::mutex> lk(m);
+        cv.wait(lk, [&] { return !busy; });
+        waited_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        ++waits;
+    }
+};
+SideThread& side_thread() {
+    static SideThread* s = new SideThread;  // (never destroyed: its thread waits for work until the process ends)
+    return *s;
+}
+uint64_t g_pt_frames = 0, g_pt_checked = 0, g_pt_differ = 0;
+
+// orig: (none) (M38) picture_make_pages's picture (the same pages, images and runs, the map filled in the same order) with the pages'
+// work shared with the side thread, which first walks `own_parts_out`'s parts (parts_of(base, own_end)) when it is given
+std::unique_ptr<Picture> picture_make_pages_shared(const std::vector<uint32_t>& w_pages, const std::vector<uint8_t>& w_saved, const std::vector<uint8_t>& w_after,
+                                                   const std::vector<uint8_t>& w_spr, const std::vector<uint32_t>& o_pages, const std::vector<uint8_t>& o_saved,
+                                                   uint32_t own_end, uint32_t base, uint32_t wide_end, std::vector<uint32_t>* own_parts_out) {
+    auto pic = std::make_unique<Picture>();
+    const uint8_t* ram = ee_get_ram_base();
+    const uint8_t* spr = ee_get_scratchpad_base();
+    constexpr uint32_t kRamPages = 0x02000000u / kPage;
+    const uint32_t end_page = own_end / kPage;
+    const uint32_t lo = base & 0x01fffff0u, hi = wide_end & 0x01fffff0u;
+    static std::vector<int32_t> w_at, o_at;
+    constexpr int32_t kKnown = -2;
+    if (w_at.empty()) w_at.assign(kRamPages, -1), o_at.assign(kRamPages, -1);
+    for (size_t i = 0; i < w_pages.size(); ++i)
+        if (w_pages[i] < kRamPages) w_at[w_pages[i]] = static_cast<int32_t>(i);
+    for (size_t i = 0, d = 0; i < o_pages.size(); ++i) {
+        const bool known = (o_pages[i] & 0xc0000000u) == 0x40000000u;
+        const uint32_t pn = known ? o_pages[i] & 0x3fffffffu : o_pages[i];
+        if (pn < kRamPages) o_at[pn] = known ? kKnown : static_cast<int32_t>(d);
+        if (!known) ++d;
+    }
+    // the pages in picture_make_pages's order (the widened journal's, then the game's not met yet), each once
+    struct Item {
+        uint32_t pn;
+        int32_t wi, oi;
+    };
+    static std::vector<Item> items;
+    items.clear();
+    auto take = [&](uint32_t pn) {
+        const int32_t wi = w_at[pn], oi = o_at[pn];
+        if (wi < 0 && oi == -1) return;
+        w_at[pn] = o_at[pn] = -1;
+        if (oi == kKnown && wi < 0) std::abort();
+        items.push_back({pn, wi, oi});
+    };
+    for (const uint32_t pn : w_pages)
+        if (pn < kRamPages) take(pn);
+    for (const uint32_t p : o_pages) {
+        const uint32_t pn = (p & 0xc0000000u) == 0x40000000u ? p & 0x3fffffffu : p;
+        if (pn < kRamPages) take(pn);
+    }
+    const size_t n = items.size();
+    static std::vector<std::unique_ptr<PageImg>> res, pre;
+    res.clear();
+    res.resize(n);
+    pre.clear();
+    if (page_pool_on())
+        while (pre.size() < n && !g_page_spares.empty()) {
+            pre.push_back(std::move(g_page_spares.back()));
+            g_page_spares.pop_back();
+        }
+    std::atomic<size_t> next{0}, pre_at{0};
+    std::atomic<uint64_t> made{0};
+    auto work = [&]() {
+        for (;;) {
+            const size_t i0 = next.fetch_add(8, std::memory_order_relaxed);
+            if (i0 >= n) return;
+            for (size_t i = i0; i < std::min(n, i0 + 8); ++i) {
+                const Item& it = items[i];
+                const uint8_t* own = ram + static_cast<size_t>(it.pn) * kPage;
+                const uint8_t* o_before = it.oi >= 0 ? o_saved.data() + static_cast<size_t>(it.oi) * kPage
+                                          : it.oi == kKnown && it.wi >= 0 ? w_saved.data() + static_cast<size_t>(it.wi) * kPage : nullptr;
+                const uint8_t* wide = it.wi >= 0 ? w_after.data() + static_cast<size_t>(it.wi) * kPage : o_before;
+                std::vector<std::pair<uint16_t, uint16_t>> diffs;
+                const uint32_t a0 = it.pn * kPage, f0 = std::max(a0, lo), f1 = std::min(a0 + kPage, hi);
+                bool inside = false;
+                if (f0 < f1) {
+                    diff_runs(own, wide, 0, f0 - a0, diffs);
+                    inside = std::memcmp(own + (f0 - a0), wide + (f0 - a0), f1 - f0) != 0;
+                    diff_runs(own, wide, f1 - a0, kPage, diffs);
+                } else {
+                    diff_runs(own, wide, 0, kPage, diffs);
+                }
+                bool keep = !diffs.empty() || inside;
+                if (!keep && it.pn == end_page)
+                    keep = (o_before != nullptr && std::memcmp(own, o_before, kPage) != 0) ||
+                           (it.wi >= 0 && std::memcmp(w_after.data() + static_cast<size_t>(it.wi) * kPage, w_saved.data() + static_cast<size_t>(it.wi) * kPage, kPage) != 0);
+                if (!keep) continue;
+                const size_t k = pre_at.fetch_add(1, std::memory_order_relaxed);
+                std::unique_ptr<PageImg> img;
+                if (k < pre.size()) {
+                    img = std::move(pre[k]);
+                    img->diffs.clear();
+                } else {
+                    img = std::make_unique<PageImg>();
+                    made.fetch_add(1, std::memory_order_relaxed);
+                }
+                std::memcpy(img->own, own, kPage);
+                std::memcpy(img->wide, wide, kPage);
+                img->diffs = std::move(diffs);
+                res[i] = std::move(img);
+            }
+        }
+    };
+    SideThread& st = side_thread();
+    st.start([&]() {
+        if (own_parts_out != nullptr) *own_parts_out = parts_of(base, own_end);
+        work();
+    });
+    work();
+    st.wait();
+    const size_t used = std::min(pre_at.load(), pre.size());
+    g_pool_taken += used;
+    g_pool_made += made.load();
+    for (size_t k = used; k < pre.size(); ++k) g_page_spares.push_back(std::move(pre[k]));
+    for (size_t i = 0; i < n; ++i)
+        if (res[i]) pic->pages.emplace(items[i].pn, std::move(res[i]));
+    if (std::memcmp(w_spr.data(), spr, kSpr) != 0) {
+        pic->spr_own.assign(spr, spr + kSpr);
+        pic->spr_wide.assign(w_spr.begin(), w_spr.begin() + kSpr);
+    }
+    return pic;
+}
+
+// (=2) whether two pictures are the same (pages, images, runs, the scratchpad's)
+bool picture_same(const Picture& a, const Picture& b) {
+    if (a.pages.size() != b.pages.size() || a.spr_own != b.spr_own || a.spr_wide != b.spr_wide) return false;
+    for (const auto& [pn, img] : a.pages) {
+        const auto it = b.pages.find(pn);
+        if (it == b.pages.end()) return false;
+        if (std::memcmp(img->own, it->second->own, kPage) != 0 || std::memcmp(img->wide, it->second->wide, kPage) != 0 || img->diffs != it->second->diffs) return false;
+    }
+    return true;
 }
 
 // orig: (none) (M9) what the game appended to the frame packet after the draw frame, to its closing tag (0x4c1d30's END), as memory
@@ -1952,19 +2173,35 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     g_run = 0;
     if (hw_dma_pending() != 0) hw_dma_flush();  // (a transfer it started: sent now, with the picture; those before it silent)
     const uint32_t base = lw(kBuffers() + 4 * lw(kCurrent())), wide_end = lw(kCursor());
-    std::vector<uint32_t> wide_parts = parts_of(base, wide_end);
+    // (M38, RAC3_PERF_PICTURE_THREAD) the widened packet's parts walked by the side thread while the game's thread copies the widened
+    // run's pages out (both read memory as the widened run left it; memory is put back after both)
+    const int pt = by_pages && !g_oracle && reads_plain() ? picture_thread_mode() : 0;
+    std::vector<uint32_t> wide_parts;
+    if (pt != 0) side_thread().start([&]() { wide_parts = parts_of(base, wide_end); });
+    else wide_parts = parts_of(base, wide_end);
     if (by_pages && !g_oracle && ee_journal_end_pages(w_pages, w_saved, w_spr_saved)) {
         // the widened run's pages kept as it left them, then memory put back (ee_journal_restore's work, as ee_run_undo of its runs)
         uint8_t* ram = ee_get_ram_base();
         w_after.resize(w_pages.size() * kPage);
-        for (size_t i = 0; i < w_pages.size(); ++i) {
-            std::memcpy(w_after.data() + i * kPage, ram + static_cast<size_t>(w_pages[i]) * kPage, kPage);
-            std::memcpy(ram + static_cast<size_t>(w_pages[i]) * kPage, w_saved.data() + i * kPage, kPage);
+        if (pt != 0) {
+            for (size_t i = 0; i < w_pages.size(); ++i) std::memcpy(w_after.data() + i * kPage, ram + static_cast<size_t>(w_pages[i]) * kPage, kPage);
+            side_thread().wait();
+            if (pt == 2) {
+                ++g_pt_checked;
+                if (parts_of(base, wide_end) != wide_parts && g_pt_differ++ < 10) std::fprintf(stderr, "[view] (M38) the widened packet's parts differ (side thread)\n");
+            }
+            for (size_t i = 0; i < w_pages.size(); ++i) std::memcpy(ram + static_cast<size_t>(w_pages[i]) * kPage, w_saved.data() + i * kPage, kPage);
+        } else {
+            for (size_t i = 0; i < w_pages.size(); ++i) {
+                std::memcpy(w_after.data() + i * kPage, ram + static_cast<size_t>(w_pages[i]) * kPage, kPage);
+                std::memcpy(ram + static_cast<size_t>(w_pages[i]) * kPage, w_saved.data() + i * kPage, kPage);
+            }
         }
         w_spr.assign(ee_get_scratchpad_base(), ee_get_scratchpad_base() + kSpr);
         std::memcpy(ee_get_scratchpad_base(), w_spr_saved.data(), kSpr);
         pages_ok = true;
     } else {
+        if (pt != 0) side_thread().wait();  // (the parts' walk done before memory is put back)
         ee_journal_commit(wide);
     }
     vu0::Vu0 vu_wide;
@@ -1995,12 +2232,25 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     g_spr_dma_observer = spr_obs;
     g_moby_draw_observer = moby_obs;
     // the picture the packet is sent as (on_kick)
-    std::unique_ptr<Picture> pic = pages_ok ? picture_make_pages(w_pages, w_saved, w_after, w_spr, o_pages, o_saved, own_end, base, wide_end, known == 2)
-                                                                 : picture_make(wide, own, own_end);
+    std::unique_ptr<Picture> pic;
+    std::vector<uint32_t> own_parts;
+    if (pages_ok && pt != 0 && known != 2) {  // (M38: the pages and the game's packet's parts shared with the side thread)
+        pic = picture_make_pages_shared(w_pages, w_saved, w_after, w_spr, o_pages, o_saved, own_end, base, wide_end, &own_parts);
+        ++g_pt_frames;
+        if (pt == 2) {
+            const std::unique_ptr<Picture> one = picture_make_pages(w_pages, w_saved, w_after, w_spr, o_pages, o_saved, own_end, base, wide_end, false);
+            ++g_pt_checked;
+            if ((!picture_same(*one, *pic) || parts_of(base, own_end) != own_parts) && g_pt_differ++ < 10)
+                std::fprintf(stderr, "[view] (M38) frame %llu: the picture made with the side thread differs\n", static_cast<unsigned long long>(g_host_frame));
+        }
+    } else {
+        pic = pages_ok ? picture_make_pages(w_pages, w_saved, w_after, w_spr, o_pages, o_saved, own_end, base, wide_end, known == 2) : picture_make(wide, own, own_end);
+        own_parts = parts_of(base, own_end);
+    }
     pic->base = base;
     pic->own_end = own_end;
     pic->wide_end = wide_end;
-    pic->own_parts = parts_of(base, own_end);
+    pic->own_parts = std::move(own_parts);
     for (uint32_t& a : pic->own_parts) a &= 0x01fffff0u;
     pic->wide_parts = std::move(wide_parts);
     if (g_oracle) oracle_note(*pic, g_host_frame, vu_wide, vu0::global());
@@ -2044,6 +2294,13 @@ void view_widen_install() {
 }
 
 void view_widen_report() {
+    if (g_pt_frames != 0 || g_pt_checked != 0)
+        std::fprintf(stderr, "[view] (M38) the pictures made with the side thread: %llu; checked %llu, %llu differ; the game's thread waited %.1f ms in %llu waits (RAC3_PERF_PICTURE_THREAD)\n",
+                     static_cast<unsigned long long>(g_pt_frames), static_cast<unsigned long long>(g_pt_checked), static_cast<unsigned long long>(g_pt_differ),
+                     side_thread().waited_ms, static_cast<unsigned long long>(side_thread().waits));
+    if (g_pool_made + g_pool_taken != 0)
+        std::fprintf(stderr, "[view] (M38) the pictures' page images: %llu made, %llu taken again (RAC3_PERF_PAGE_POOL)\n",
+                     static_cast<unsigned long long>(g_pool_made), static_cast<unsigned long long>(g_pool_taken));
     if (g_oracle || g_oracle2) oracle_print("at exit");
     if (g_oracle2)
         std::fprintf(stderr, "[view-oracle2] at exit: %llu frames, %llu with RAM differing, %llu the scratchpad\n", static_cast<unsigned long long>(g_o2_frames),

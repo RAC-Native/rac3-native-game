@@ -2803,6 +2803,216 @@ forgotten past 64 MB).
   `pgrep -a cc1plus` (the gate's preflight counted 0 compilers; the proof sweep's runs do not depend on load). No build overlapped a run; no `pkill`, no `pgrep -f`; no code generator, `~/.config` or
   other project touched.
 
+## M38: the widened view's game thread (2026-12-01)
+
+M35's second bottleneck, which M36 and M37 left as the limit of levels 2, 4, 14, 17 (and 20, 22, 23 with them): the game thread of the
+widened view (the double run, M7 / M15). Vulkan, 1920 x 1080 on the 890M (every logged run names `AMD Radeon 890M (RADV STRIX1)`; the
+OpenGL proofs' profiler `AMD Radeon 890M (radeonsi`; no NVIDIA device), headless, one run at a time with M37's `tm.sh` (copied to
+`scratch/m38`, not committed: `tm.sh`, `ab2.sh` interleaved pairs, `same.sh` / `proof.sh` proofs, `prof.sh` the sampler, `tools/`:
+`gsplit.py`, `gsum.py`, `gcmp.py` the game thread's split, `ptable.py` the pairs). **The machine was loaded through most of M38** (rac1's
+oracles and builds: 6 to 15 other cores busy, `runs.txt`); one quiet stretch (2.6 to 3.2 other cores, 12:20 to 12:40) gave the
+quiet-machine pairs below. Only interleaved pairs compare.
+
+### Where the game thread's time goes (main 6503a70's binary, sha256 ef6f35f51067)
+
+The sampler (`RAC3_SAMPLE_STACKS=rac3-game`) over each level's free-play window (M35's `windows.txt`), widened and 4:3, Enhanced and
+Original. The draw frame 0x4010d0's hook (`frame_hook`, src/render/view_widen.cpp) calls the frame from three places, each with its own
+return address: at 4:3 (the frame drawn once, shown), the widened run (run 1: the picture, on a journal, undone) and the game's own
+run (run 2: the 4:3 projection, quiet: its transfers silent, the MRP's hooks off; what it leaves is the game's state). A sample's
+stack says which (`tools/gsplit.py`): the rest of `frame_hook` is the double run's own host work (the journals' pages, the picture,
+the packets' parts), and what is outside the draw frame is the update, the IOP's sound and the kick at the frame's start. The packet's
+walks (the DMAC's walk of the frame's packet into the sink's stream: at 4:3 `hw_dma_flush` in the draw frame's DMA waits; widened the
+picture's parts, `on_kick` -> `part_walk_overlay`, in run 1's waits and at the frame's start) are taken out of the others.
+ms a frame = the samples' share x the profiler's `Game code (EE update)` (one run each, loaded; read the columns against each other,
+not across rows):
+
+| level | mode | game thread | update and the rest | the draw frame (run 1 widened) | run 2 (the game's own) | the picture made (`frame_hook`'s own) | the packet's walks |
+|---|---|---|---|---|---|---|---|
+| 2 | Enhanced 4:3 | 11.1 | 2.9 | 6.0 | - | - | 2.1 |
+| 2 | Enhanced widened | 23.2 | 3.0 | 8.8 | 4.7 | 2.1 | 4.4 |
+| 2 | Original 4:3 | 11.1 | 2.6 | 6.2 | - | - | 2.1 |
+| 2 | Original widened | 18.5 | 2.5 | 7.2 | 3.8 | 1.6 | 3.4 |
+| 14 | Enhanced 4:3 | 14.2 | 3.7 | 7.8 | - | - | 2.6 |
+| 14 | Enhanced widened | 25.1 | 3.3 | 9.7 | 4.2 | 2.3 | 5.5 |
+| 14 | Original 4:3 | 12.6 | 2.8 | 7.1 | - | - | 2.6 |
+| 14 | Original widened | 22.9 | 2.8 | 8.3 | 4.1 | 2.4 | 5.2 |
+| 17 | Enhanced 4:3 | 13.0 | 3.5 | 6.5 | - | - | 2.9 |
+| 17 | Enhanced widened | 25.6 | 3.3 | 9.2 | 4.1 | 2.3 | 6.5 |
+| 17 | Original 4:3 | 9.9 | 2.7 | 4.9 | - | - | 2.2 |
+| 17 | Original widened | 23.8 | 2.9 | 8.9 | 3.8 | 2.1 | 5.9 |
+| 20 | Enhanced 4:3 | 13.0 | 3.0 | 8.4 | - | - | 1.6 |
+| 20 | Enhanced widened | 27.5 | 3.4 | 11.7 | 6.9 | 1.7 | 3.8 |
+| 20 | Original 4:3 | 10.6 | 2.6 | 6.8 | - | - | 1.2 |
+| 20 | Original widened | 24.4 | 3.1 | 9.7 | 5.9 | 2.0 | 3.7 |
+| 22 | Enhanced 4:3 | 16.0 | 3.1 | 9.3 | - | - | 3.5 |
+| 22 | Enhanced widened | 28.6 | 2.9 | 10.7 | 5.6 | 2.8 | 6.5 |
+| 22 | Original 4:3 | 12.3 | 2.4 | 7.2 | - | - | 2.7 |
+| 22 | Original widened | 29.3 | 2.9 | 11.0 | 6.1 | 2.6 | 6.6 |
+| 23 | Enhanced 4:3 | 14.7 | 4.7 | 6.5 | - | - | 3.3 |
+| 23 | Enhanced widened | 28.3 | 3.9 | 7.8 | 5.1 | 3.3 | 7.9 |
+| 23 | Original 4:3 | 13.5 | 4.0 | 6.2 | - | - | 3.2 |
+| 23 | Original widened | 27.8 | 3.8 | 7.4 | 4.9 | 3.0 | 8.5 |
+
+**Widened's extra** (EW against E4 of the same level, the same minutes): 10.9 to 14.5 ms, of which:
+- **run 2, the game's own draw frame: 3.8 to 6.9 ms** (34 to 48 %). It is the game's code in the 4:3 projection, a half to two thirds
+  of the 4:3 draw frame's cost without its walk: quiet (no MRP capture, no observers), its skinning taken from run 1's by M25's memo,
+  and run 1 has just warmed the caches. Nothing in it is shared with run 1 exactly (its culls and its packet are the 4:3 view's).
+- **the packet's walks: +2.2 to +4.6 ms** over 4:3's (the widened packet is larger; the picture's pages read beside memory, M31; the
+  HUD's pieces classified against every note of the frame, `on_stream`: 0.7 to 1.4 ms, widened only; the walk's copy into the stream
+  2 to 2.3 ms, as at 4:3).
+- **the picture made: 1.7 to 3.3 ms**: the widened pages copied out and memory put back (0.5-0.8), `picture_make_pages` (the pages'
+  runs, 8 KB images made zero-filled and freed every frame: 0.8-1.2), `parts_of` over both packets' tags (0.5-1.1).
+- **run 1's larger world: +1.3 to +3.3 ms** over the 4:3 draw frame (more mobys, ties and shrubs in the wider view; the tie pass's VU0
+  program at micro 0x000 (0xd4 long) alone 1.4 / 2.8 ms widened on levels 22 / 20, one and a half to three times 4:3's; the MMI instructions the generated code hands to the interpreter one at a time, `ee_exec_alu`, about 1 ms on both).
+- the update and the rest: the same (-0.8 to +0.4 ms, the noise).
+
+Per pass (widened Enhanced, run 1 / run 2): the moby pass 3.4-4.2 / 1.4-2.0 ms (its skinning 1.8-5.6 ms over both runs on 17 / 20),
+the tie pass 1.3-3.8 / 0.7-2.1, the shrub 0.4-1.2 / 0.2-0.6, the rest under 0.5 each.
+
+### What was changed (each exact; `=0` the old path, `=2` testing: both, compared, a summary at exit)
+
+Host and runtime code only (no level unit, no regeneration; the codegen fingerprint 38603b01f036). On by default:
+
+- **The HUD's notes looked up by an index** (`RAC3_PERF_HUD_INDEX`, src/render/hud_wide.cpp `on_stream`). Each VIF1 stream's pieces
+  (1,000 to 1,700 a stream, five or so streams a frame) were matched against every note of the HUD's elements (70 to 95): a scan per
+  piece. The note the scan picks is a function of the notes that hold the piece's tag (the newest draw frame's; of those the first
+  with a side, else the first: the largest (frame, side != 0, -index)), so the notes' bytes are cut at every note's first and end into
+  stretches, each stretch's note decided once, and a piece's stretch found by a binary search. The index is made again when the notes
+  change (a version every change bumps). Widened only (the notes are kept for the widened view's HUD).
+- **The pictures' page images kept** (`RAC3_PERF_PAGE_POOL`, src/render/view_widen.cpp): a dropped picture's 8 KB images (own and
+  widened bytes of a page) go to the next pictures, not freed and made again zero-filled (`std::make_unique`) every frame (about 200 a
+  frame; every byte of an image is written before it is read).
+- **MMI instructions without the interpreter** (`RAC3_PERF_ALU_FAST`, runtime/ee/ee_interpreter.cpp `ee_exec_alu`). The generated code
+  hands an instruction its generator does not write out to the R5900 interpreter, one at a time (a thread-local interpreter's registers
+  set, the instruction decoded and run, the registers read back): on levels 20 and 22 some 9,000 to 19,000 a frame, all from the tie
+  pass's routines (MTSAB / QFSRV pairs, PEXT5, PMAXH / PMINH, PADDUW / PADDUB, PMULTH / PMFHL.SH, PEXEW). Those are worked out in place
+  by the interpreter's own expressions, on the registers as `ee_exec_alu` puts them in its cpu (gpr[d], then gpr[t], then gpr[s], then
+  gpr[0] zero); the others still go to the interpreter (`RAC3_ALU_CENSUS=1` lists them at exit: on level 20, PABSW and PMULTUW,
+  41,000 in a 6,600-frame run).
+
+Built, proved exact, measured, and **off by default** (`=1` on; no gain measured on the wall clock):
+
+- **The picture made with a side thread** (`RAC3_PERF_PICTURE_THREAD`): a thread of the double run's own (`rac3-view`) walks the widened
+  packet's parts (`parts_of`) while the game's thread copies the widened run's pages out, and the game's packet's parts while both
+  threads make the picture's pages (`picture_make_pages_shared`: each page by whichever thread takes it, the map filled in the old order
+  after). All of it only reads memory, the journals and the scratchpad, and nothing writes those until both are done. Off while reads
+  are watched (the access map, a read watch, the bridge guard).
+- **A walk's copies made at its end, shared** (`RAC3_PERF_WALK_COPY`, runtime/kernel/ee_hw.cpp `dma_chain`): the bytes a VIF1 / GIF
+  walk copies into its stream noted as the tags are walked and copied at the walk's end (before the stream's observers and the sink
+  have it) by the game's thread and a copy thread (`rac3-dmacopy`) taking pieces in turn (walks of 256 KB or more; 2.4 MB a frame on
+  level 23).
+
+The game thread's CPU samples in `parts_of`, `picture_make_pages` and the walk's `copy_out` fell by half with them on, but the sampler
+counts CPU time only: on the wall clock, interleaved at a quiet moment, the side thread read +0.75 ms (both switches' first build, the
+page pool off with it) and then -0.6 / +0.2 ms (alone, the pool on in both) on level 23, the walk's copy 0 / +1.3 ms on level 22. The
+game thread's waits for them are short (timed: 0.13 ms a frame for the side thread on levels 22 and 23, 0.015 ms for the copy
+thread), so the loss is not the waits; the CPU has two clusters (four Zen 5 cores at 5.3 GHz on one L3, eight Zen 5c at 3.35 GHz on
+the other: `lscpu`), and a helper on the other cluster reads what the game's thread has just written across them; that is the likely
+cause, not measured.
+
+Tried and taken out: **VU0's spin check in one pass** (`run_until_blocked`: at each backward jump of a VU0 program the registers are
+compared with the last time at that jump, then kept; 4 % of level 20's game thread, a `rep movsq` of 512 bytes). A pass comparing and
+keeping all 33 vectors at once was slower (3.9 -> 9.2 % of the samples): the old check stops at the integer registers, which differ at
+almost every jump, and only copies. vu0.cpp is main's.
+
+Not changed, and why: **run 2** (the game's own draw frame) is the game's code in its own projection and shares nothing with run 1
+exactly (the culls, the packets, the VU programs' inputs are the view's); M25's memo already takes its skinning; M15 and M29c rule out a
+single run. **`parts_of`** costs its tags' cache misses (tens of thousands of tags a packet), not `ee_read`'s call. **The stream
+buffers' growth** was counted first (the suspicion: a small buffer taking the big part after a hand-over): 0.3 regrowths a frame, not
+it. **The tie pass's VU0 program 0xd4** (1.4 to 2.8 ms widened on levels 20 and 22) is already the translator's SIMD fast form; a
+faster form is a build-time port of its own (M28a's way), not done.
+
+### Proof
+
+- **Check modes** (`=2`: the old path run beside, compared): the HUD index on levels 23 EW, 22 EW, 20 OW (27,003 / 9,237 / 8,922
+  streams: every stream's spans the scan's); the MMI instructions on 22 EW and 20 EW (32 and 31 million, each also run by the
+  interpreter: rd, LO, HI, SA compared); the side thread (every frame's picture made both ways, pages, images, runs, the scratchpad and
+  both packets' parts: 10,808 / 3,698 / 3,574 checks) and the walk's copies (every piece compared with its source after the copy: 71 /
+  30 / 19 million pieces, and 15 million at 4:3 on level 2): **0 differ**.
+- **Main's binary (sha256 ef6f35f51067) against M38's final (eb21eb5, sha256 3ccd6d23eb0e)**, the same variables (`scratch/m38/final2.sh`,
+  `same.sh`): RAM hashed every frame unmasked, the behaviour trace's digest and 3-4 shots per run **identical on 8 pairs**: Vulkan 14 EW
+  (the tours' pause presses: the HUD's menus), 20 EW to frame 6600 (its mission, shots in the window), 23 EW to 8400, 2 E4, 22 OW;
+  OpenGL 2 EW, 23 EW (the profiler names `AMD Radeon 890M (radeonsi`); and main's against M38's with every M38 switch `=0` on 20 EW.
+  **The GS replica's input** (`RAC3_GS_INHASH=1`: every frame's primitives field by field and textures by texels) main's against M38's
+  on 14 EW: 4,400 frames' lines, 0 differ.
+- Earlier builds on the way (the side thread and the walk copy on, the VU0 one-pass check in): 17 more pairs identical (`proof.sh`:
+  Vulkan 1 EW, 2 EW, 14 EW, 17 EW, 22 OW, 2 E4, 23 EW, 20 EW; OpenGL 2 EW, 17 OW, 23 EW, 14 E4; INHASH 14 EW and 2 E4; the old paths
+  against the defaults on 14 EW and 20 EW, main against every switch `=0` on 14 EW).
+- **The gate**: PASS on wip/m38 eb21eb5 (binary sha1 bbf84bca5934; the 14 tours' traces, RAM every frame and shots as the goldens;
+  the guard; 1,793 s; `scratch/m38/gate2`). (Also PASS on aae5a92, the first build, 1,162 s.)
+
+### Results (interleaved, main's binary then M38's, two rounds; ms a frame, the windows)
+
+M38's final binary (eb21eb5: the HUD index, the page pool and the MMI path on; the side thread and the walk copy off), loaded (7.6 to
+13.7 other cores; `*` over 8 or a compiler starting):
+
+| level, mode | fps | game thread ms | sink ms | main thread CPU ms | GPU ms | other cores (A1 B1 A2 B2) |
+|---|---|---|---|---|---|---|
+| 22, EW | 29.6, 32.7 -> 32.4, 32.1 | 33.1, 28.8 -> 29.8, 28.5 (means 30.9 -> 29.1) | 14.6, 13.1 -> 13.9, 13.9 | 25.9, 23.3 -> 22.9, 24.6 | 24.6, 22.6 -> 22.0, 22.8 | 8.2* 8.4* 7.9 8.1* |
+| 23, EW | 32.0, 35.4 -> 33.2, 36.6 | 29.7, 25.8 -> 27.8, 23.9 (means 27.7 -> 25.9) | 7.2, 6.1 -> 6.8, 5.6 | 22.2, 19.5 -> 22.7, 20.4 | 24.9, 22.2 -> 24.4, 23.4 | 8.2* 8.4* 7.9 8.5* |
+| 20, EW | 37.7, 44.8 -> 37.3, 46.9 | 24.9, 20.5 -> 23.7, 19.6 (means 22.7 -> 21.6) | 7.5, 6.2 -> 7.5, 6.2 | 18.3, 15.1 -> 20.2, 16.0 | 17.2, 14.2 -> 19.3, 13.7 | 10.7* 13.7* 7.6 7.0 |
+
+Earlier builds (read with their labels; the machine moved between them):
+
+| build, machine | level | fps | game thread ms | other cores |
+|---|---|---|---|---|
+| 7a7d4c3 (threads off, VU0 one-pass on), loaded | 23 EW | 43.7, 41.5 -> 45.3, 47.8 | 18.8, 20.4 -> 17.3, 17.1 | 4.5-8.2 |
+| | 22 EW | 44.8, 47.1 -> 42.3, 43.9 | 21.5, 20.4 -> 21.0, 21.3 | 7.2-9.2 |
+| | 20 EW | 59.4, 53.8 -> 61.2, 57.8 | 16.0, 15.8 -> 14.9, 15.5 | 5.3-11.8 |
+| aae5a92 (everything on), **quiet** | 22 EW | 53.2, 54.5 -> 50.1, 52.2 | 16.6, 15.9 -> 17.7, 16.9 | 2.6-2.8 |
+| | 20 EW | 68.6, 61.4 -> 63.6, 69.4 | 12.6, 13.6 -> 12.8, 12.6 | 2.6-2.8 |
+| first build (threads on, MMI partial), loaded | 23 EW | 32.0, 30.2 -> 35.3, 32.0 | 29.0, 31.3 -> 24.8, 28.3 | 7.0-7.1 |
+| | 22 EW | 28.7, 30.9 -> 35.4, 29.7 | 34.3, 30.5 -> 25.4, 32.4 | 6.9-7.1 |
+| | 14 EW | 31.6, 22.6 -> 32.6, 33.0 | 29.3, 38.1* -> 27.4, 28.2 | 8.2-15.3 |
+| | 17 EW | 27.0, 34.8 -> 31.0, 34.3 | 29.2, 24.6 -> 26.7, 24.2 | 8.3-13.0 |
+| | 2 EW | 37.1, 37.2 -> 40.8, 33.8* | 25.9, 25.6 -> 21.8, 25.8* | 8.5-12.7 |
+| | 22 OW | 32.4, 35.7 -> 32.9, 40.0 | 30.0, 25.9 -> 28.4, 22.4 | 8.0-10.5 |
+| | 14 OW | 41.2, 34.3 -> 40.6, 40.6 | 23.2, 27.6 -> 23.8, 24.1 | 7.0-8.4 |
+| | 2 E4 | 51.3, 52.6 -> 53.9, 38.0* | 11.3, 11.6 -> 10.5, 15.0* | 7.3-11.2 |
+
+Each change alone (the same binary, the switch `=0` then on; game thread ms, two rounds):
+
+| change | level | off | on | other cores |
+|---|---|---|---|---|
+| HUD index (`RAC3_PERF_HUD_INDEX`) | 23 EW | 22.1, 19.4 | 19.1, 19.0 | 5.6-6.3 (loaded) |
+| side thread (`RAC3_PERF_PICTURE_THREAD`), the pool on in both | 23 EW | 18.5, 16.7 | 17.9, 16.9 | 5.8-6.9 |
+| side thread + page pool, both off against both on | 23 EW | 17.5, 18.0 | 18.3, 18.7 | 3.1-5.6 (quiet, then not) |
+| walk copy (`RAC3_PERF_WALK_COPY`) | 22 EW | 18.4, 18.6 | 18.3, 19.9 | 5.7-5.8 |
+| MMI path + VU0 one-pass check (taken out since) | 20 EW | 12.3, 15.1 | 14.3, 14.4 | 2.7-5.6 |
+
+The sampler (CPU, the game thread) on level 20 EW, main's binary against M38's final: `on_stream` with what it calls 4.0 -> 2.2 % of
+the samples (its own scan 2.4 -> 0.2 %), the MMI path (`ee_exec_alu` with the interpreter) 4.2 -> 2.5 %, the interpreter itself 2.4 ->
+0.0 %; VU0's `run_until_blocked` (its own) 3.9 -> 3.7 % (unchanged: main's code); level 23: `on_stream` 5.0 -> 0.6 %.
+
+**Reading it**: on the loaded machine the final binary's game thread is 1.1 to 1.9 ms lower than main's on levels 20, 22 and 23 widened (in both rounds of each), the frame rate 2 to 4 % higher. The HUD index is the clearest single gain (about 2 ms
+on level 23's game thread, widened only); the MMI path removes the interpreter but its calls remain (the
+generated code's `alu_` and `ee_exec_alu` themselves, 2.5 % on level 20). At the one quiet stretch, the first build (with the threads)
+was flat on level 20 and 1 ms slower on level 22; the threads are off since. The game thread is still the limit of the widened view
+on these levels: run 2 alone is 4 to 7 ms.
+
+### Left (M38)
+
+- **Run 2** (the game's own draw frame, 4 to 7 ms widened): the game's code; only faster game code (hand ports, build-time ports of
+  the VU programs) shortens it, and those shorten run 1 and 4:3 as well.
+- **The tie pass's VU0 program 0xd4** (levels 20 and 22: 1.4 to 2.8 ms widened, 9 % of level 20's game thread) and VU0's run loop
+  (`run_until_blocked`, its spin check 4 %): a build-time port with the registers in locals (M28a's / M30b's way).
+- **The MMI calls**: the generated code's `alu_` through `ee_exec_alu` still costs 2.5 % on level 20; the fast path inlined into the
+  generated code needs a regeneration (not done: the fingerprint stays).
+- **The packet's walks** (2 to 4 ms over 4:3's): the walk's copy (2 to 2.3 ms, as at 4:3) and the tags; the picture's making (1.7 to
+  3.3 ms, `parts_of`'s cache misses, the page copies).
+- **The helper threads on this CPU**: two core clusters with their own L3 (four fast, eight dense cores); work handed to another thread
+  measured no faster on the wall clock even with short waits (0.13 ms a frame). Pinning helpers to the game thread's cluster
+  (affinity) is untried.
+- The sink and the main thread read 1.4 and 2.7 ms higher in M38's binary in one loaded pair (7a7d4c3, level 22) and not in the final
+  pairs; main's binary against M38's with every switch off on level 22 (loaded, two rounds) read game 24.7, 28.5 against 28.5, 26.5 ms and the sink 11.5, 12.0 against 12.7, 12.7: no difference beyond the noise.
+
+### Slips
+
+- Two wait loops overlapped twice for a few seconds (a foreground `until` loop moved to the background by the shell's 120 s / 180 s
+  caps while a second one started); one profile round was started with `&` instead of the background flag. Neither overlapped a game
+  run or a build. Two timing rounds were stopped part way (the binary being rebuilt): their partial cells were set aside
+  (`void_*`). No build overlapped a run; no `pkill`, no `pgrep -f`; no code generator, `~/.config` or other project touched.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
@@ -2810,7 +3020,11 @@ Enhanced's drawing (the GPU's world pass, the main thread's CPU) with level 26's
 primitives, not the program; left: the IMAGE uploads, the CT32 image copies, the GIF / VIF decode) and part of level 26's stall (the
 frame handed to the GPU in parts; left: the main thread's recording and the GPU's tail, which an exact read of the frame before must
 wait for). M37 took the sink's T8 uploads and CT32 copies (the sink 17-30 % lower, now 9-14 ms: no longer near the frame) and level
-12's scaled pictures; on levels 2, 4, 14 and 17 the game thread is now the limit.
+12's scaled pictures; on levels 2, 4, 14 and 17 the game thread is now the limit. M38 split the widened game thread (run 2, the game's
+own draw frame, 4-7 ms; the packet's walks; the picture's making; run 1's wider world) and took the double run's host work down (the
+HUD's notes indexed, the picture's page images kept, the common MMI instructions without the interpreter; the side thread and the
+walk's shared copies measured no gain and are off); left there: run 2 itself (the game's code), the walks' tags and copies, the
+picture's making, the tie pass's VU0 program 0xd4 on levels 20 and 22.
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
 12 %, the pose 7.5 %, the draw loop 3 %), the packet's kick ~19 % (the DMAC's walk of the widened parts, the world scene's capture, the
@@ -2900,3 +3114,9 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_UPLOAD_SKIP=0` | (M37) every upload piece written (by default a piece that ran before with the same registers, position and bytes, the memory it wrote unchanged since, skipped; `=2` testing: written, checked to change nothing) |
 | `RAC3_PERF_TEX_RECYCLE=0` | (M37) a CT32 snapshot's remake a copy of its whole image (by default made in a kept earlier image no primitive holds; `=2` testing: both, compared) |
 | `RAC3_PERF_PICTURE_SCALE=0` | (M37) a picture put into a scaled render target a pixel at a time (by default its columns once, its rows reused; `=2` testing: both, compared) |
+| `RAC3_PERF_HUD_INDEX=0` | (M38) each VIF1 stream piece's HUD note found by a scan of every note (by default an index of the notes' stretches, made again when they change; `=2` testing: both, the spans compared) |
+| `RAC3_PERF_PICTURE_THREAD=1` | (M38, off by default: no gain measured) the widened view's picture pages and both packets' parts made with a side thread `rac3-view` (`=2` testing: both ways, the pictures and parts compared; the game thread's waits for it at exit) |
+| `RAC3_PERF_PAGE_POOL=0` | (M38) the pictures' 8 KB page images freed with their picture and made again zero-filled (by default kept for the next pictures) |
+| `RAC3_PERF_WALK_COPY=1` | (M38, off by default: no gain measured) a DMA walk's bytes noted and copied into its stream at the walk's end, shared with a copy thread `rac3-dmacopy` (`=2` testing: every piece compared with its source; the waits at exit) |
+| `RAC3_PERF_ALU_FAST=0` | (M38) every instruction the generated code hands to `ee_exec_alu` run by the R5900 interpreter (by default the common MMI ones worked out in place; `=2` testing: both, compared) |
+| `RAC3_ALU_CENSUS=1` | (M38, testing) the instructions `ee_exec_alu` still hands to the interpreter, counted, at exit |
