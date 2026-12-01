@@ -11,9 +11,11 @@
 #include <algorithm>
 #include <cfloat>
 #include <cstdint>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <sstream>
 
 namespace rac3 {
@@ -125,7 +127,137 @@ template <typename T> void EeInterpreter::store(uint32_t addr, T v) {
 // and then spins on a sentinel word the transfer overwrites, so these must
 // complete. Register layout: +0x00 CHCR, +0x10 MADR, +0x20 QWC, +0x30 TADR,
 // +0x80 SADR (EE User's Manual, DMAC chapter).
+namespace {
+// (M38) RAC3_PERF_ALU_FAST: the instructions the generated code hands to ee_exec_alu most (the tie passes' MTSAB / QFSRV pairs,
+// the MMI packs and saturating adds, the PMULTH / PMFHL.SH pairs of levels 20 and 22; RAC3_ALU_CENSUS=1 lists the rest at exit)
+// worked out here without the interpreter's set-up, by the interpreter's own formulas (EeInterpreter::exec, below: the same
+// expressions), on the registers as ee_exec_alu puts them in its cpu (gpr[d], then gpr[t], then gpr[s], then gpr[0] zero). The rest
+// go to the interpreter. =0: all to the interpreter, as before; =2: both, compared (a summary at exit).
+int alu_fast_mode() {
+    static const int m = std::getenv("RAC3_PERF_ALU_FAST") == nullptr ? 1 : std::atoi(std::getenv("RAC3_PERF_ALU_FAST"));
+    return m;
+}
+uint64_t g_alu_fast = 0, g_alu_checked = 0, g_alu_differ = 0;
+struct AluReport {
+    ~AluReport() {
+        if (g_alu_fast != 0)
+            std::fprintf(stderr, "[ee_exec_alu] (M38) %llu instructions worked out without the interpreter; checked %llu, %llu differ\n",
+                         static_cast<unsigned long long>(g_alu_fast), static_cast<unsigned long long>(g_alu_checked), static_cast<unsigned long long>(g_alu_differ));
+    }
+} g_alu_report;
+bool alu_fast(uint32_t in, const u128& rs_v, const u128& rt_v, u128& rd_io, u128& lo_io, u128& hi_io, uint64_t& sa_io) {
+    const uint32_t op = in >> 26, rs = (in >> 21) & 31, rt = (in >> 16) & 31, rd = (in >> 11) & 31, sa = (in >> 6) & 31, fn = in & 63;
+    const u128 zero{0, 0};
+    // the registers as ee_exec_alu leaves its cpu's before the instruction
+    const u128 s = rs == 0 ? zero : rs_v;
+    const u128 t = rt == 0 ? zero : rt == rs ? rs_v : rt_v;
+    const u128 d0 = rd == 0 ? zero : rd == rs ? rs_v : rd == rt ? t : rd_io;
+    auto w = [](const u128& v, int i) -> uint32_t { return static_cast<uint32_t>((i < 2 ? v.lo : v.hi) >> ((i & 1) * 32)); };
+    auto h = [](const u128& v, int i) -> uint16_t { return static_cast<uint16_t>((i < 4 ? v.lo : v.hi) >> ((i & 3) * 16)); };
+    auto b = [](const u128& v, int i) -> uint8_t { return static_cast<uint8_t>((i < 8 ? v.lo : v.hi) >> ((i & 7) * 8)); };
+    auto mkw = [](uint32_t a, uint32_t b_, uint32_t c_, uint32_t d_) { return u128{(static_cast<uint64_t>(b_) << 32) | a, (static_cast<uint64_t>(d_) << 32) | c_}; };
+    auto out = [&](const u128& v) { rd_io = rd != 0 ? v : zero; };
+    if (op == 0x01 && rt == 0x18) {  // MTSAB
+        sa_io = (s.lo + (in & 0xffffu)) & 15;
+        rd_io = d0;
+        return true;
+    }
+    if (op != 0x1c) return false;
+    if (fn == 0x08) {  // MMI0
+        switch (sa) {
+        case 0x07: { u128 r{}; for (int i = 0; i < 8; ++i) { const uint64_t v = static_cast<uint16_t>(std::max<int16_t>(static_cast<int16_t>(h(s,i)), static_cast<int16_t>(h(t,i)))); (i < 4 ? r.lo : r.hi) |= v << ((i & 3) * 16); } out(r); return true; }  // PMAXH
+        case 0x1e: { uint32_t r[4]; for (int i = 0; i < 4; ++i) { const uint32_t x = w(t,i); r[i] = ((x & 0x1fu) << 3) | ((x & 0x3e0u) << 6) | ((x & 0x7c00u) << 9) | ((x & 0x8000u) << 16); } out(mkw(r[0],r[1],r[2],r[3])); return true; }  // PEXT5
+        default: return false;
+        }
+    }
+    if (fn == 0x09) {  // MMI2
+        switch (sa) {
+        case 0x1c: {  // PMULTH
+            uint32_t p[8];
+            for (int i = 0; i < 8; ++i) p[i] = static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(h(s,i))) * static_cast<int32_t>(static_cast<int16_t>(h(t,i))));
+            lo_io = mkw(p[0], p[1], p[4], p[5]);
+            hi_io = mkw(p[2], p[3], p[6], p[7]);
+            out(mkw(p[0], p[2], p[4], p[6]));
+            return true;
+        }
+        case 0x1e: out(mkw(w(t,2), w(t,1), w(t,0), w(t,3))); return true;  // PEXEW
+        default: return false;
+        }
+    }
+    if (fn == 0x30) {  // PMFHL
+        const u128 lo = lo_io, hi = hi_io;
+        if (sa == 0) { out(mkw(w(lo,0), w(hi,0), w(lo,2), w(hi,2))); return true; }  // .LW
+        if (sa == 1) { out(mkw(w(lo,1), w(hi,1), w(lo,3), w(hi,3))); return true; }  // .UW
+        if (sa == 4) {  // .SH
+            auto s16 = [](uint32_t v) { const int32_t x = static_cast<int32_t>(v); return static_cast<uint16_t>(x > 32767 ? 32767 : x < -32768 ? -32768 : x); };
+            const uint16_t r[8] = {s16(w(lo,0)), s16(w(lo,1)), s16(w(hi,0)), s16(w(hi,1)), s16(w(lo,2)), s16(w(lo,3)), s16(w(hi,2)), s16(w(hi,3))};
+            u128 o{};
+            for (int i = 0; i < 8; ++i) (i < 4 ? o.lo : o.hi) |= static_cast<uint64_t>(r[i]) << ((i & 3) * 16);
+            out(o);
+            return true;
+        }
+        return false;
+    }
+    if (fn == 0x28) {  // MMI1
+        switch (sa) {
+        case 0x07: { u128 r{}; for (int i = 0; i < 8; ++i) { const uint64_t v = static_cast<uint16_t>(std::min<int16_t>(static_cast<int16_t>(h(s,i)), static_cast<int16_t>(h(t,i)))); (i < 4 ? r.lo : r.hi) |= v << ((i & 3) * 16); } out(r); return true; }  // PMINH
+        case 0x10: { uint32_t r[4]; for (int i = 0; i < 4; ++i) { const uint64_t v = static_cast<uint64_t>(w(s,i)) + w(t,i); r[i] = v > 0xffffffffull ? 0xffffffffu : static_cast<uint32_t>(v); } out(mkw(r[0],r[1],r[2],r[3])); return true; }  // PADDUW
+        case 0x18: { u128 r{}; for (int i = 0; i < 16; ++i) { uint32_t v = b(s,i) + b(t,i); if (v > 0xff) v = 0xff; (i < 8 ? r.lo : r.hi) |= static_cast<uint64_t>(v) << ((i & 7) * 8); } out(r); return true; }  // PADDUB
+        case 0x1b: {  // QFSRV
+            const unsigned __int128 hi128 = (static_cast<unsigned __int128>(s.hi) << 64) | s.lo, lo128 = (static_cast<unsigned __int128>(t.hi) << 64) | t.lo;
+            const unsigned n = static_cast<unsigned>(sa_io & 15) * 8;
+            const unsigned __int128 r = n == 0 ? lo128 : (lo128 >> n) | (hi128 << (128 - n));
+            out(u128{static_cast<uint64_t>(r), static_cast<uint64_t>(r >> 64)});
+            return true;
+        }
+        default: return false;
+        }
+    }
+    return false;
+}
+}  // namespace
+
+void ee_exec_alu_interp(uint32_t insn, const u128& rs, const u128& rt, u128& rd, u128& lo, u128& hi, uint64_t& sa);
 void ee_exec_alu(uint32_t insn, const u128& rs, const u128& rt, u128& rd, u128& lo, u128& hi, uint64_t& sa) {
+    const int mode = alu_fast_mode();
+    if (mode != 0) {
+        u128 d = rd, l2 = lo, h2 = hi;
+        uint64_t s2 = sa;
+        if (alu_fast(insn, rs, rt, d, l2, h2, s2)) {
+            ++g_alu_fast;
+            if (mode == 2) {
+                u128 d1 = rd, l1 = lo, h1 = hi;
+                uint64_t a1 = sa;
+                ee_exec_alu_interp(insn, rs, rt, d1, l1, h1, a1);
+                ++g_alu_checked;
+                if ((d1.lo != d.lo || d1.hi != d.hi || a1 != s2 || l1.lo != l2.lo || l1.hi != l2.hi || h1.lo != h2.lo || h1.hi != h2.hi) && g_alu_differ++ < 10)
+                    std::fprintf(stderr, "[ee_exec_alu] (M38) %08x: the fast form differs from the interpreter\n", insn);
+            }
+            rd = d;
+            lo = l2;
+            hi = h2;
+            sa = s2;
+            return;
+        }
+    }
+    static const bool census = std::getenv("RAC3_ALU_CENSUS") != nullptr;  // (testing: the instructions the interpreter still runs, at exit)
+    if (census) {
+        static std::map<uint32_t, uint64_t>* seen = nullptr;
+        static struct Out {
+            std::map<uint32_t, uint64_t>** m;
+            ~Out() {
+                if (*m != nullptr)
+                    for (const auto& [k, n] : **m) std::fprintf(stderr, "[ee_exec_alu] (census) op %02x rt %02x sa %02x fn %02x: %llu\n", k >> 26, (k >> 16) & 31, (k >> 6) & 31, k & 63, static_cast<unsigned long long>(n));
+            }
+        } out{&seen};
+        if (seen == nullptr) seen = new std::map<uint32_t, uint64_t>;
+        const uint32_t op = insn >> 26;
+        ++(*seen)[(insn & 0xfc0007ffu) | (op == 0x01 ? insn & 0x001f0000u : 0u)];
+    }
+    ee_exec_alu_interp(insn, rs, rt, rd, lo, hi, sa);
+}
+
+void ee_exec_alu_interp(uint32_t insn, const u128& rs, const u128& rt, u128& rd, u128& lo, u128& hi, uint64_t& sa) {
     thread_local EeInterpreter x;
     EeCpu& c = x.cpu();
     const int s = static_cast<int>((insn >> 21) & 31), t = static_cast<int>((insn >> 16) & 31), d = static_cast<int>((insn >> 11) & 31);

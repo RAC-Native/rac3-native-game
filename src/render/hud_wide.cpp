@@ -12,6 +12,7 @@
 #include <runtime/kernel/ee_hw.h>
 #include <runtime/kernel/ee_hw_observe.h>
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cstdio>
@@ -31,6 +32,7 @@ struct Note {
     uint64_t gen = 0;
 };
 std::vector<Note> g_notes;
+uint64_t g_ver = 1;  // (M38: the notes' version, for their index - on_stream: note(), the frame start's pruning, hud_wide_packet_unnoted)
 uint64_t g_gen = 0;  // (the draw frames noted in: the packet of frame N is sent during frame N + 1, its last part after N + 1's draw)
 std::atomic<bool> g_on{false};    // (side elements wanted: a HUD wider than 4:3)
 std::atomic<bool> g_wide{false};  // (the HUD block's bytes wanted: a widened view)
@@ -97,6 +99,7 @@ uint8_t element_side(int part, uint32_t addr, uint32_t a0) {
 void note(uint32_t first, uint32_t end, const Open& o) {
     if (end <= first || end - first >= 0x100000u) return;
     const uint8_t side = o.side != 0 ? o.side : 3;  // (the HUD block's: its middle)
+    ++g_ver;
     if (!g_notes.empty() && g_notes.back().id == o.id && g_notes.back().end == first) {
         g_notes.back().end = end;
         return;
@@ -146,6 +149,7 @@ void on_part(int part, bool after) {
         g_tr_call_observer = nullptr;
         if (!wanted()) {
             g_notes.clear();
+            ++g_ver;
             return;
         }
         ++g_gen;
@@ -156,6 +160,7 @@ void on_part(int part, bool after) {
         for (const Note& n : g_notes)
             if (n.gen + 1 >= g_gen) g_notes[k++] = n;
         g_notes.resize(k);
+        ++g_ver;
         return;
     }
     if (!wanted()) return;
@@ -168,24 +173,115 @@ void on_part(int part, bool after) {
     }
 }
 
+// orig: (none) the note a piece's tag lies in: the newest draw frame's; an element's before the frame's whole packet (the scan of
+// every note, in their order)
+const Note* note_scan(uint32_t tag) {
+    const Note* hit = nullptr;
+    for (const Note& nt : g_notes)
+        if (tag >= nt.first && tag < nt.end && (hit == nullptr || nt.gen > hit->gen || (nt.gen == hit->gen && hit->side == 0 && nt.side != 0)))
+            hit = &nt;
+    return hit;
+}
+
+// (M38) RAC3_PERF_HUD_INDEX: the notes' bytes cut at every note's first and end into stretches, each stretch's note decided once (the
+// scan's choice is a function of the notes that hold it: the newest draw frame's, of those the first one with a side, else the
+// first: the largest (gen, side != 0, -index)); a piece's stretch found by a binary search. Made again when the notes change (g_ver).
+// =0: every piece's scan of every note, as before; =2 both, the spans compared (a summary at exit)
+struct NoteIndex {
+    uint64_t ver = 0;
+    std::vector<uint32_t> bounds;  // (sorted, unique: the stretches [bounds[i], bounds[i + 1]))
+    std::vector<int32_t> winner;   // (per stretch: the note's index in g_notes, -1 none)
+} g_index;
+int hud_index_mode() {
+    static const int m = std::getenv("RAC3_PERF_HUD_INDEX") == nullptr ? 1 : std::atoi(std::getenv("RAC3_PERF_HUD_INDEX"));
+    return m;
+}
+uint64_t g_ix_calls = 0, g_ix_pieces = 0, g_ix_builds = 0, g_ix_notes = 0, g_ix_checked = 0, g_ix_differ = 0;
+void index_build() {
+    NoteIndex& x = g_index;
+    x.ver = g_ver;
+    ++g_ix_builds;
+    g_ix_notes += g_notes.size();
+    x.bounds.clear();
+    for (const Note& nt : g_notes) {
+        if (nt.end <= nt.first) continue;
+        x.bounds.push_back(nt.first);
+        x.bounds.push_back(nt.end);
+    }
+    std::sort(x.bounds.begin(), x.bounds.end());
+    x.bounds.erase(std::unique(x.bounds.begin(), x.bounds.end()), x.bounds.end());
+    x.winner.assign(x.bounds.empty() ? 0 : x.bounds.size() - 1, -1);
+    auto better = [](const Note& a, int32_t ia, const Note& b, int32_t ib) {  // (a over b)
+        if (a.gen != b.gen) return a.gen > b.gen;
+        if ((a.side != 0) != (b.side != 0)) return a.side != 0;
+        return ia < ib;
+    };
+    for (size_t i = 0; i < g_notes.size(); ++i) {
+        const Note& nt = g_notes[i];
+        if (nt.end <= nt.first) continue;
+        const size_t s0 = static_cast<size_t>(std::lower_bound(x.bounds.begin(), x.bounds.end(), nt.first) - x.bounds.begin());
+        const size_t s1 = static_cast<size_t>(std::lower_bound(x.bounds.begin(), x.bounds.end(), nt.end) - x.bounds.begin());
+        for (size_t s = s0; s < s1; ++s) {
+            int32_t& w = x.winner[s];
+            if (w < 0 || better(nt, static_cast<int32_t>(i), g_notes[static_cast<size_t>(w)], w)) w = static_cast<int32_t>(i);
+        }
+    }
+}
+const Note* note_indexed(uint32_t tag) {
+    const NoteIndex& x = g_index;
+    const auto it = std::upper_bound(x.bounds.begin(), x.bounds.end(), tag);
+    if (it == x.bounds.begin() || it == x.bounds.end()) return nullptr;
+    const int32_t w = x.winner[static_cast<size_t>(it - x.bounds.begin()) - 1];
+    return w < 0 ? nullptr : &g_notes[static_cast<size_t>(w)];
+}
+struct IndexReport {
+    ~IndexReport() {
+        if (g_ix_calls != 0)
+            std::fprintf(stderr, "[hud] (M38) the notes' index: %llu streams, %llu pieces, %llu builds (%.1f notes each); checked %llu streams, %llu differ\n",
+                         static_cast<unsigned long long>(g_ix_calls), static_cast<unsigned long long>(g_ix_pieces), static_cast<unsigned long long>(g_ix_builds),
+                         g_ix_builds != 0 ? static_cast<double>(g_ix_notes) / static_cast<double>(g_ix_builds) : 0.0,
+                         static_cast<unsigned long long>(g_ix_checked), static_cast<unsigned long long>(g_ix_differ));
+    }
+} g_index_report;
+
+// the spans of a stream's pieces (by the scan or the index)
+template <bool kIndexed>
+void spans_of(const DmaSource* pieces, size_t np, size_t n, std::vector<gs::Gs::HudSpan>& spans) {
+    for (size_t i = 0; i < np; ++i) {
+        const uint32_t tag = pieces[i].tag & 0x01ffffffu;
+        const Note* hit = kIndexed ? note_indexed(tag) : note_scan(tag);
+        if (hit == nullptr) continue;
+        const uint32_t first = pieces[i].offset, end = i + 1 < np ? pieces[i + 1].offset : static_cast<uint32_t>(n);
+        if (end <= first) continue;
+        if (!spans.empty() && spans.back().end == first && spans.back().id == hit->id) spans.back().end = end;
+        else spans.push_back({first, end, hit->id, hit->side});
+    }
+}
+
 // orig: (none) ee_hw_observe.h: a VIF1 stream about to be sent: its pieces whose tag is in a noted element's bytes handed to the GS
 // replica with that element's side
 void on_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, size_t np) {
     if (g_prev_stream != nullptr) g_prev_stream(bytes, n, pieces, np);
     if (g_notes.empty() || np == 0) return;
     std::vector<gs::Gs::HudSpan> spans;
-    for (size_t i = 0; i < np; ++i) {
-        const uint32_t tag = pieces[i].tag & 0x01ffffffu;
-        const Note* hit = nullptr;  // (the newest draw frame's; an element's before the frame's whole packet)
-        for (const Note& nt : g_notes)
-            if (tag >= nt.first && tag < nt.end &&
-                (hit == nullptr || nt.gen > hit->gen || (nt.gen == hit->gen && hit->side == 0 && nt.side != 0)))
-                hit = &nt;
-        if (hit == nullptr) continue;
-        const uint32_t first = pieces[i].offset, end = i + 1 < np ? pieces[i + 1].offset : static_cast<uint32_t>(n);
-        if (end <= first) continue;
-        if (!spans.empty() && spans.back().end == first && spans.back().id == hit->id) spans.back().end = end;
-        else spans.push_back({first, end, hit->id, hit->side});
+    const int mode = hud_index_mode();
+    if (mode == 0) {
+        spans_of<false>(pieces, np, n, spans);
+    } else {
+        ++g_ix_calls;
+        g_ix_pieces += np;
+        if (g_index.ver != g_ver) index_build();
+        spans_of<true>(pieces, np, n, spans);
+        if (mode == 2) {
+            std::vector<gs::Gs::HudSpan> old;
+            spans_of<false>(pieces, np, n, old);
+            ++g_ix_checked;
+            bool same = old.size() == spans.size();
+            for (size_t i = 0; same && i < old.size(); ++i)
+                same = old[i].first == spans[i].first && old[i].end == spans[i].end && old[i].id == spans[i].id && old[i].side == spans[i].side;
+            if (!same && g_ix_differ++ < 10) std::fprintf(stderr, "[hud] (M38) the notes' index: a stream's spans differ from the scan's (%zu / %zu spans)\n", spans.size(), old.size());
+            spans = std::move(old);  // (the scan's: the check changes nothing)
+        }
     }
     if (!spans.empty()) host::gs_display_vif1_hud(spans);
 }
@@ -205,6 +301,9 @@ void hud_wide_set(bool on, bool wide) {
     g_wide.store(wide, std::memory_order_relaxed);
 }
 
-void hud_wide_packet_unnoted() { g_notes.clear(); }
+void hud_wide_packet_unnoted() {
+    g_notes.clear();
+    ++g_ver;
+}
 
 }  // namespace rac3::mrpw

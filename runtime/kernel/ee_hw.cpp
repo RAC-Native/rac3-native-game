@@ -7,15 +7,20 @@
 #include <runtime/vu/vu0.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <condition_variable>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include <cstdio>
 #include <cstring>
 #include <unordered_map>
+
+#include <pthread.h>
 
 namespace rac3 {
 
@@ -138,6 +143,102 @@ bool handoff_on() {
     return on;
 }
 
+// (M38) RAC3_PERF_WALK_COPY: a VIF1 / GIF walk's copies of the transferred bytes into its stream (main memory's, or the widened
+// view's page images: M31) noted as the tags are walked and made at the walk's end, before the stream's observers and the sink have
+// it, by the game's thread and a thread of its own (`rac3-dmacopy`) taking pieces in turn: the same bytes at the same places (the
+// sources are not written while the walk runs: the game's thread is in it). =0: each copy made as its tag is met, as before; =2: also
+// every piece compared with its source after (a summary at exit).
+struct WalkPend {
+    size_t at;
+    const uint8_t* src;
+    uint32_t len;
+};
+int walk_copy_mode() {
+    static const int m = std::getenv("RAC3_PERF_WALK_COPY") == nullptr ? 1 : std::atoi(std::getenv("RAC3_PERF_WALK_COPY"));
+    return m;
+}
+struct CopyThread {
+    std::mutex m;
+    std::condition_variable cv;
+    bool has = false, busy = false;
+    uint8_t* dst = nullptr;
+    const WalkPend* jobs = nullptr;
+    size_t n = 0;
+    std::atomic<size_t>* next = nullptr;
+    CopyThread() {
+        std::thread([this] {
+            pthread_setname_np(pthread_self(), "rac3-dmacopy");
+            for (;;) {
+                {
+                    std::unique_lock<std::mutex> lk(m);
+                    cv.wait(lk, [&] { return has; });
+                    has = false;
+                }
+                run(dst, jobs, n, *next);
+                {
+                    const std::lock_guard<std::mutex> lk(m);
+                    busy = false;
+                }
+                cv.notify_all();
+            }
+        }).detach();
+    }
+    static void run(uint8_t* d, const WalkPend* j, size_t n, std::atomic<size_t>& next) {
+        for (;;) {
+            const size_t i0 = next.fetch_add(16, std::memory_order_relaxed);
+            if (i0 >= n) return;
+            for (size_t i = i0; i < std::min(n, i0 + 16); ++i) copy_out(d + j[i].at, j[i].src, j[i].len);
+        }
+    }
+};
+CopyThread& copy_thread() {
+    static CopyThread* t = new CopyThread;  // (never destroyed: its thread waits for work until the process ends)
+    return *t;
+}
+std::atomic<uint64_t> g_wc_walks{0}, g_wc_shared{0}, g_wc_bytes{0}, g_wc_checked{0}, g_wc_differ{0};
+struct WalkCopyReport {
+    ~WalkCopyReport() {
+        if (g_wc_walks.load() != 0)
+            std::fprintf(stderr, "[ee_hw] (M38) the walks' copies made at their end: %llu walks (%llu shared with the copy thread), %llu MB; checked %llu pieces, %llu differ\n",
+                         static_cast<unsigned long long>(g_wc_walks.load()), static_cast<unsigned long long>(g_wc_shared.load()),
+                         static_cast<unsigned long long>(g_wc_bytes.load() >> 20), static_cast<unsigned long long>(g_wc_checked.load()),
+                         static_cast<unsigned long long>(g_wc_differ.load()));
+    }
+} g_wc_report;
+// the noted copies made (into `d`, the stream's storage now)
+void walk_pend_run(uint8_t* d, std::vector<WalkPend>& jobs, size_t bytes, int mode) {
+    if (jobs.empty()) return;
+    g_wc_walks.fetch_add(1, std::memory_order_relaxed);
+    g_wc_bytes.fetch_add(bytes, std::memory_order_relaxed);
+    std::atomic<size_t> next{0};
+    if (bytes >= (256u << 10) && jobs.size() >= 64) {
+        CopyThread& t = copy_thread();
+        {
+            const std::lock_guard<std::mutex> lk(t.m);
+            t.dst = d;
+            t.jobs = jobs.data();
+            t.n = jobs.size();
+            t.next = &next;
+            t.has = true;
+            t.busy = true;
+        }
+        t.cv.notify_all();
+        CopyThread::run(d, jobs.data(), jobs.size(), next);
+        std::unique_lock<std::mutex> lk(t.m);
+        t.cv.wait(lk, [&] { return !t.busy; });
+        g_wc_shared.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        CopyThread::run(d, jobs.data(), jobs.size(), next);
+    }
+    if (mode == 2)
+        for (const WalkPend& j : jobs) {
+            g_wc_checked.fetch_add(1, std::memory_order_relaxed);
+            if (std::memcmp(d + j.at, j.src, j.len) != 0 && g_wc_differ.fetch_add(1) < 10) std::fprintf(stderr, "[ee_hw] (M38) a walk's copy differs at %zu\n", j.at);
+        }
+    jobs.clear();
+}
+std::vector<WalkPend> g_walk_pend[8];  // (one per nesting depth)
+
 void dma_chain(int ch, uint32_t base) {
     // a silent walk (hw_dma_silence): the DMAC's work as always, nothing handed to the sink or the observers
     const bool silent = (g_dma_silent >> ch & 1u) != 0;
@@ -153,6 +254,10 @@ void dma_chain(int ch, uint32_t base) {
     StreamBuf local;
     StreamBuf& stream = g_stream_depth <= 4 ? g_stream_bufs[g_stream_depth - 1] : local;  // the transfer's data, in order, for the sink
     stream.clear();
+    const int wc = g_stream_depth <= 8 ? walk_copy_mode() : 0;  // (M38: the copies noted, made at the walk's end)
+    std::vector<WalkPend>& pend = g_walk_pend[std::min(g_stream_depth, 8) - 1];
+    pend.clear();
+    size_t pend_bytes = 0;
     // an address of the DMAC: bit 31 set, the scratchpad (its 16 KB), else main memory
     const DmaReadHook read_hook = g_dma_read_hook;
     const uint8_t* const* const page_table = g_dma_page_table;  // (M31: the bytes read in place of memory's)
@@ -192,15 +297,26 @@ void dma_chain(int ch, uint32_t base) {
         if ((addr & 0x80000000u) == 0 && ram != 0 && (addr & 3u) == 0 && static_cast<uint64_t>(ram) + bytes <= 0x02000000u &&
             (!ee_journal_active() || (fast_journal && !ee_read_watch_any()))) {
             if (page_table == nullptr) {
-                std::memcpy(stream.data() + at, ee_get_ram_base() + ram, bytes);
+                if (wc == 0) {
+                    std::memcpy(stream.data() + at, ee_get_ram_base() + ram, bytes);
+                    return;
+                }
+                for (uint32_t o = 0; o < bytes;) {  // (M38: noted, in pieces of at most 64 KB)
+                    const uint32_t len = std::min<uint32_t>(0x10000u, bytes - o);
+                    pend.push_back({at + o, ee_get_ram_base() + ram + o, len});
+                    o += len;
+                }
+                pend_bytes += bytes;
                 return;
             }
             // (M31) page by page: the table's bytes (memory's page itself where nothing replaces it)
             for (uint32_t o = 0; o < bytes;) {
                 const uint32_t a = ram + o, pn = a / 4096u, in = a & 4095u, len = std::min<uint32_t>(4096u - in, bytes - o);
-                copy_out(stream.data() + at + o, page_at(pn) + in, len);
+                if (wc == 0) copy_out(stream.data() + at + o, page_at(pn) + in, len);
+                else pend.push_back({at + o, page_at(pn) + in, len});
                 o += len;
             }
+            pend_bytes += bytes;
             return;
         }
         for (uint32_t k = 0; k < bytes; k += 4) {
@@ -229,6 +345,15 @@ void dma_chain(int ch, uint32_t base) {
             }
         }
     } flush{stream, ch, sink};
+    struct PendDone {  // (M38: the noted copies made before the stream is handed on, whatever path the walk stops by)
+        std::vector<WalkPend>& p;
+        StreamBuf& s;
+        size_t& bytes;
+        int mode;
+        ~PendDone() {
+            if (!p.empty()) walk_pend_run(s.data(), p, bytes, mode);
+        }
+    } pend_done{pend, stream, pend_bytes, wc};
     if (mode == 0 && ch == 1 && (chcr & 1u) == 0) {  // normal, VIF1 to memory: the GS's local memory read (BUSDIR 1)
         const uint32_t madr = reg(base + 0x10) & 0x01fffff0u, qwc = reg(base + 0x20) & 0xffffu;
         if (g_gs_readback != nullptr && (hw_gs_priv(0x1040) & 1u) != 0 && qwc != 0)
@@ -330,6 +455,7 @@ void dma_chain(int ch, uint32_t base) {
     }
     g_regs[base + 0x10] = madr_end;
     g_regs[base + 0x20] = 0;
+    if (!pend.empty()) walk_pend_run(stream.data(), pend, pend_bytes, wc);  // (M38: before the stream's observers read it)
     // testing: RAC3_SKIP_SEG=<marker hex> drops the VIF1 runs that stop on a tag with that marker (bits 16-25: a pass)
     static const uint32_t skip_seg = std::getenv("RAC3_SKIP_SEG") ? static_cast<uint32_t>(std::strtoul(std::getenv("RAC3_SKIP_SEG"), nullptr, 16)) : 0;
     if (skip_seg != 0 && ch == 1 && ((static_cast<uint32_t>(seg_last_tag) >> 16) & 0x3ff) == skip_seg) stream.clear();
