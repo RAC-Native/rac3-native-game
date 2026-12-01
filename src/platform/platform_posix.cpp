@@ -14,10 +14,16 @@
 #include <execinfo.h>
 #endif
 #include <dirent.h>
+#include <sched.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <mutex>
+#include <thread>
 
 extern char** environ;
 
@@ -323,6 +329,307 @@ bool gpu_client_info(GpuClientInfo* out) {
         out->gtt_used = num("mem_info_gtt_used");
     }
     return out->ok;
+}
+
+// ---- (M39) The host's threads on the CPU's cores ----
+
+namespace {
+// "0-3,12-15" -> 0 1 2 3 12 13 14 15
+std::vector<int> parse_cpulist(const std::string& s) {
+    std::vector<int> out;
+    const char* p = s.c_str();
+    while (*p != '\0') {
+        char* e = nullptr;
+        const long a = std::strtol(p, &e, 10);
+        if (e == p) break;
+        long b = a;
+        p = e;
+        if (*p == '-') {
+            b = std::strtol(p + 1, &e, 10);
+            p = e;
+        }
+        for (long c = a; c <= b && c < CPU_SETSIZE; ++c) out.push_back(static_cast<int>(c));
+        while (*p == ',' || *p == '\n' || *p == ' ') ++p;
+    }
+    return out;
+}
+std::string trimmed(std::string s) {
+    while (!s.empty() && (s.back() == '\n' || s.back() == ' ')) s.pop_back();
+    return s;
+}
+std::string cpulist_text(const std::vector<int>& v) {
+    std::string out;
+    for (std::size_t i = 0; i < v.size();) {
+        std::size_t j = i;
+        while (j + 1 < v.size() && v[j + 1] == v[j] + 1) ++j;
+        if (!out.empty()) out += ',';
+        out += std::to_string(v[i]);
+        if (j > i) out += '-' + std::to_string(v[j]);
+        i = j + 1;
+    }
+    return out;
+}
+
+// the process's CPUs as it started (read before main: no thread of the host placed yet)
+cpu_set_t g_start_cpus;
+bool g_start_ok = false;
+struct StartCpus {
+    StartCpus() {
+        CPU_ZERO(&g_start_cpus);
+        g_start_ok = sched_getaffinity(0, sizeof g_start_cpus, &g_start_cpus) == 0;
+    }
+} g_start_cpus_reader;
+
+struct Topology {
+    bool ok = false;
+    std::string why;                                       // (not ok: why nothing is placed)
+    std::vector<int> all, fast, fast1, dense, dense1;     // (the logical CPUs of each set, within the start's)
+    unsigned fast_mhz = 0, dense_mhz = 0;
+};
+// the cores' kinds: the logical CPUs grouped by their last-level cache's sharing list and their top clock; the fast set the group
+// with the highest clock (on a tie the one with the lowest CPU), the dense set every other; F1 / D1 a set's first logical CPU of
+// each core (thread_siblings_list)
+Topology read_topology() {
+    Topology t;
+    if (!g_start_ok) {
+        t.why = "the process's CPUs unknown (sched_getaffinity)";
+        return t;
+    }
+    struct Cpu {
+        int id;
+        std::string l3;
+        unsigned khz;
+        int first_sibling;
+    };
+    std::vector<Cpu> cpus;
+    for (int c = 0; c < CPU_SETSIZE; ++c) {
+        if (!CPU_ISSET(c, &g_start_cpus)) continue;
+        const std::string base = "/sys/devices/system/cpu/cpu" + std::to_string(c) + "/";
+        std::string l3;
+        for (int k = 0; k < 8 && l3.empty(); ++k) {  // (the cache whose level is 3; else the highest level found)
+            const std::string ib = base + "cache/index" + std::to_string(k) + "/";
+            if (trimmed(read_small((ib + "level").c_str())) == "3") l3 = trimmed(read_small((ib + "shared_cpu_list").c_str()));
+        }
+        const unsigned khz = static_cast<unsigned>(std::strtoul(read_small((base + "cpufreq/cpuinfo_max_freq").c_str()).c_str(), nullptr, 10));
+        const std::vector<int> sib = parse_cpulist(read_small((base + "topology/thread_siblings_list").c_str()));
+        if (l3.empty() && khz == 0) {
+            t.why = "the topology's files missing (cpu" + std::to_string(c) + ": no L3 sharing list, no top clock)";
+            return t;
+        }
+        cpus.push_back(Cpu{c, l3, khz, sib.empty() ? c : *std::min_element(sib.begin(), sib.end())});
+        t.all.push_back(c);
+    }
+    // the groups: same L3 list and same top clock
+    std::map<std::pair<std::string, unsigned>, std::vector<int>> groups;
+    for (const Cpu& c : cpus) groups[{c.l3, c.khz}].push_back(c.id);
+    if (groups.size() < 2) {
+        t.why = "the cores are of one kind (one L3, one top clock)";
+        return t;
+    }
+    const std::pair<std::string, unsigned>* best = nullptr;
+    int best_first = CPU_SETSIZE;
+    for (const auto& g : groups) {
+        const int first = g.second.front();
+        if (best == nullptr || g.first.second > best->second || (g.first.second == best->second && first < best_first)) {
+            best = &g.first;
+            best_first = first;
+        }
+    }
+    for (const Cpu& c : cpus) {
+        const bool fast = c.l3 == best->first && c.khz == best->second;
+        (fast ? t.fast : t.dense).push_back(c.id);
+        // (one logical CPU a core: its first sibling, when that one is among the process's CPUs; else this one stands for it)
+        const bool first = c.first_sibling == c.id || !CPU_ISSET(c.first_sibling, &g_start_cpus);
+        if (first) (fast ? t.fast1 : t.dense1).push_back(c.id);
+        if (fast) t.fast_mhz = c.khz / 1000;
+        else t.dense_mhz = std::max(t.dense_mhz, c.khz / 1000);
+    }
+    if (t.fast1.size() < 2 || t.dense1.empty()) {
+        t.why = "the fast set has fewer than two cores, or no other set";
+        return t;
+    }
+    t.ok = true;
+    return t;
+}
+
+constexpr int kKinds = 10;
+const char* const kKindNames[kKinds] = {"main", "game", "sink", "skin", "scene", "helper", "jobs", "release", "iop", "other"};
+// =1's map (docs/performance.md "M39", measured on the Ryzen AI 9 HX 470 under load: the threads that make a frame - the main
+// (drawing) thread, the game's, the DMA sink, the skinning and scene workers, the double run's helpers - on the fast cores,
+// together on one L3; the job pool, the frames' release and the sound's IOP thread on the dense ones; the rest anywhere)
+constexpr const char* kDefaultMap = "main=F,game=F,sink=F,skin=F,helper=F,scene=F,jobs=D,release=D,iop=D,other=A";
+// the default of RAC3_PERF_AFFINITY (docs/performance.md "M39": on; nothing is placed where the cores are of one kind)
+constexpr int kDefaultMode = 1;
+
+struct Placement {
+    int mode = 0;
+    Topology topo;
+    std::string map;
+    std::string sets[kKinds];  // (each kind's set's name: F F1 D D1 A)
+    bool said[kKinds] = {};
+    std::mutex m;
+};
+Placement& placement();
+void report_start();
+
+const std::vector<int>& set_cpus(const Topology& t, const std::string& name) {
+    if (name == "F") return t.fast;
+    if (name == "F1") return t.fast1;
+    if (name == "D") return t.dense;
+    if (name == "D1") return t.dense1;
+    return t.all;
+}
+
+Placement& placement() {
+    static Placement p;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const char* e = std::getenv("RAC3_PERF_AFFINITY");
+        const char* map = std::getenv("RAC3_PERF_AFFINITY_MAP");
+        p.mode = e != nullptr && *e != '\0' ? std::atoi(e) : (map != nullptr ? 1 : kDefaultMode);
+        p.map = map != nullptr ? map : kDefaultMap;
+        for (std::string& s : p.sets) s = "A";
+        for (std::size_t i = 0; i < p.map.size();) {  // (kind=set,kind=set...)
+            std::size_t j = p.map.find(',', i);
+            if (j == std::string::npos) j = p.map.size();
+            const std::string kv = p.map.substr(i, j - i);
+            const std::size_t eq = kv.find('=');
+            if (eq != std::string::npos)
+                for (int k = 0; k < kKinds; ++k)
+                    if (kv.compare(0, eq, kKindNames[k]) == 0) p.sets[k] = kv.substr(eq + 1);
+            i = j + 1;
+        }
+        p.topo = read_topology();
+        if (p.mode == 0) std::fprintf(stderr, "[affinity] (M39) off (RAC3_PERF_AFFINITY=0): the threads where the system puts them\n");
+        else if (!p.topo.ok) std::fprintf(stderr, "[affinity] (M39) nothing placed: %s\n", p.topo.why.c_str());
+        else
+            std::fprintf(stderr, "[affinity] (M39) fast cores %s (%zu cores, %u MHz), dense %s (%zu cores, %u MHz); map %s\n", cpulist_text(p.topo.fast).c_str(),
+                         p.topo.fast1.size(), p.topo.fast_mhz, cpulist_text(p.topo.dense).c_str(), p.topo.dense1.size(), p.topo.dense_mhz, p.map.c_str());
+        report_start();
+    });
+    return p;
+}
+
+// ---- (testing, RAC3_AFFINITY_REPORT=<seconds>) where the threads ran ----
+struct ThreadPlace {
+    std::string name;
+    unsigned long long ticks_last = 0, ticks[3] = {}, running[3] = {};  // ([0] fast, [1] dense, [2] neither)
+    int last_set = -1;
+    unsigned long long moves = 0;
+};
+struct Reporter {
+    std::thread th;
+    std::atomic<bool> stop{false};
+    std::map<long, ThreadPlace> threads;  // (by thread id; the sampler's own)
+    bool on = false;
+};
+Reporter& reporter() {
+    static Reporter r;
+    return r;
+}
+void report_sample(Reporter& r, const Topology& t, bool count) {
+    DIR* d = opendir("/proc/self/task");
+    if (d == nullptr) return;
+    while (dirent* de = readdir(d)) {
+        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+        const long tid = std::strtol(de->d_name, nullptr, 10);
+        const std::string st = read_small(("/proc/self/task/" + std::string(de->d_name) + "/stat").c_str());
+        const std::size_t lp = st.find('('), rp = st.rfind(')');
+        if (lp == std::string::npos || rp == std::string::npos || rp + 2 >= st.size()) continue;
+        std::vector<std::string> f;  // (f[0] field 3, the state)
+        for (std::size_t i = rp + 2; i < st.size();) {
+            std::size_t j = st.find(' ', i);
+            if (j == std::string::npos) j = st.size();
+            f.push_back(st.substr(i, j - i));
+            i = j + 1;
+        }
+        if (f.size() < 37) continue;
+        const unsigned long long ticks = std::strtoull(f[11].c_str(), nullptr, 10) + std::strtoull(f[12].c_str(), nullptr, 10);
+        const int cpu = std::atoi(f[36].c_str());
+        const int set = std::find(t.fast.begin(), t.fast.end(), cpu) != t.fast.end() ? 0 : std::find(t.dense.begin(), t.dense.end(), cpu) != t.dense.end() ? 1 : 2;
+        ThreadPlace& p = r.threads[tid];
+        p.name = st.substr(lp + 1, rp - lp - 1);
+        const bool ran = ticks != p.ticks_last || f[0] == "R";
+        if (count) {
+            if (ticks >= p.ticks_last && p.last_set >= 0) p.ticks[set] += ticks - p.ticks_last;
+            if (f[0] == "R") ++p.running[set];
+            if (ran && p.last_set >= 0 && p.last_set != set) ++p.moves;
+        }
+        p.ticks_last = ticks;
+        if (ran || p.last_set < 0) p.last_set = set;
+    }
+    closedir(d);
+}
+void report_start() {
+    const char* e = std::getenv("RAC3_AFFINITY_REPORT");
+    if (e == nullptr) return;
+    Reporter& r = reporter();
+    r.on = true;
+    const double after_s = std::atof(e);
+    r.th = std::thread([&r, after_s] {
+        pthread_setname_np(pthread_self(), "rac3-place");
+        if (g_start_ok) pthread_setaffinity_np(pthread_self(), sizeof g_start_cpus, &g_start_cpus);
+        Topology t = read_topology();
+        if (t.fast.empty()) t.fast = t.all;  // (one kind of core: all counted as one set)
+        const auto t0 = std::chrono::steady_clock::now();
+        while (!r.stop.load()) {
+            const bool count = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() >= after_s;
+            report_sample(r, t, count);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    });
+}
+}  // namespace
+
+void place_thread(ThreadKind kind) {
+    Placement& p = placement();
+    if (p.mode == 0 || !p.topo.ok) return;
+    const int k = static_cast<int>(kind);
+    if (k < 0 || k >= kKinds) return;
+    const std::vector<int>& cpus = set_cpus(p.topo, p.sets[k]);
+    cpu_set_t s;
+    CPU_ZERO(&s);
+    for (int c : cpus) CPU_SET(c, &s);
+    const int rc = pthread_setaffinity_np(pthread_self(), sizeof s, &s);
+    std::lock_guard<std::mutex> lk(p.m);
+    if (!p.said[k]) {
+        p.said[k] = true;
+        if (rc != 0) std::fprintf(stderr, "[affinity] %s: not placed (error %d)\n", kKindNames[k], rc);
+        else std::fprintf(stderr, "[affinity] %s: %s (cpus %s)\n", kKindNames[k], p.sets[k].c_str(), cpulist_text(cpus).c_str());
+    }
+}
+
+void placement_report() {
+    Reporter& r = reporter();
+    if (!r.on) return;
+    r.stop = true;
+    if (r.th.joinable()) r.th.join();
+    struct Row {
+        std::string name;
+        unsigned long long ticks[3] = {}, running[3] = {}, moves = 0, n = 0;
+    };
+    std::map<std::string, Row> by;
+    for (const auto& kv : r.threads) {
+        Row& w = by[kv.second.name];
+        w.name = kv.second.name;
+        for (int i = 0; i < 3; ++i) {
+            w.ticks[i] += kv.second.ticks[i];
+            w.running[i] += kv.second.running[i];
+        }
+        w.moves += kv.second.moves;
+        ++w.n;
+    }
+    std::vector<Row> rows;
+    for (auto& kv : by) rows.push_back(kv.second);
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.ticks[0] + a.ticks[1] + a.ticks[2] > b.ticks[0] + b.ticks[1] + b.ticks[2]; });
+    const double hz = static_cast<double>(sysconf(_SC_CLK_TCK));
+    for (const Row& w : rows) {
+        const unsigned long long tt = w.ticks[0] + w.ticks[1] + w.ticks[2], rr = w.running[0] + w.running[1] + w.running[2];
+        if (tt == 0 && rr == 0) continue;
+        std::fprintf(stderr, "[affinity] where %-16s (%llu): CPU %.1f s, %.0f %% on the fast cores (running when sampled: %llu, %.0f %% fast), %llu moves between the sets\n",
+                     w.name.c_str(), w.n, static_cast<double>(tt) / hz, tt != 0 ? 100.0 * static_cast<double>(w.ticks[0]) / static_cast<double>(tt) : 0.0, rr,
+                     rr != 0 ? 100.0 * static_cast<double>(w.running[0]) / static_cast<double>(rr) : 0.0, w.moves);
+    }
 }
 
 // ---- The process's host settings ----

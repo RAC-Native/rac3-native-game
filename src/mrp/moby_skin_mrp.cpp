@@ -33,6 +33,7 @@
 #include <vector>
 
 #include <pthread.h>
+#include <platform/platform.h>
 #include <immintrin.h>
 
 namespace rac3::mrpm {
@@ -1131,6 +1132,7 @@ bool pool_take_one(uint64_t& done_by_me) {
     return true;
 }
 void pool_worker() {
+    platform::place_thread(platform::ThreadKind::Skin);  // (M39: its cores, RAC3_PERF_AFFINITY)
     uint32_t env_seen = 0;
     uint64_t mine = 0;
     constexpr int kSpin = 2000;  // (pauses, about 0.1 ms, before sleeping)

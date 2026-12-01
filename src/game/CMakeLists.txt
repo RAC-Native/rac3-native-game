@@ -132,6 +132,17 @@ else()
                 "${CMAKE_SOURCE_DIR}/tools/codegen/vu_micro.py" "${CMAKE_SOURCE_DIR}/tools/codegen/image.py"
         COMMENT "The VU1 programs with no port, ported at build time (tools/vu1local/gen_vu1l.py)" VERBATIM)
     target_sources(rac3_game PRIVATE ${_rac3_vu1l_out})
+    # (M39) VU0's sets of FMAC operations (the tie pass's 0xd4, the 0xc9 beside it) as clean runs, ported at build time from the
+    # game image with tools/codegen's fast translator as it is (tools/vu0local/gen_vu0d.py; src/perf/vu0d.h; never kept),
+    # registered by vu/vu_programs.cpp ahead of the generated fast forms
+    set(_rac3_vu0d_out "${CMAKE_BINARY_DIR}/generated_vu0d/vu0d_sets.cpp")
+    add_custom_command(OUTPUT ${_rac3_vu0d_out}
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/vu0local/gen_vu0d.py" "${CMAKE_BINARY_DIR}/generated_vu0d"
+        DEPENDS "${CMAKE_SOURCE_DIR}/tools/vu0local/gen_vu0d.py" "${CMAKE_SOURCE_DIR}/assets/dumps/rac3_main.bin"
+                "${CMAKE_SOURCE_DIR}/tools/codegen/vu2cpp.py" "${CMAKE_SOURCE_DIR}/tools/codegen/vu2cpp_fast.py"
+                "${CMAKE_SOURCE_DIR}/tools/codegen/vu_micro.py" "${CMAKE_SOURCE_DIR}/tools/codegen/image.py"
+        COMMENT "VU0's sets of FMAC operations as clean runs, ported at build time (tools/vu0local/gen_vu0d.py)" VERBATIM)
+    target_sources(rac3_game PRIVATE ${_rac3_vu0d_out})
     # The generated code must match the generators and the headers it is built against: a `git pull` that changes them
     # reconfigures the build (CMAKE_CONFIGURE_DEPENDS), and this check then asks for ./setup.sh, which generates it again.
     find_package(Python3 COMPONENTS Interpreter REQUIRED)

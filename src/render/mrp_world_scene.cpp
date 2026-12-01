@@ -2364,6 +2364,7 @@ void helper_run(std::function<void()> job) {
         g_helper = new Helper;
         g_helper->th = std::thread([] {
             platform::set_thread_name("rac3-mscene");
+            platform::place_thread(platform::ThreadKind::Scene);  // (M39: its cores, RAC3_PERF_AFFINITY)
             ps2fpu::enter_ee_rounding();
             Helper& h = *g_helper;
             for (;;) {
@@ -2560,6 +2561,7 @@ void build(WorldFrame& wf) {
 
 void worker_loop() {
     platform::set_thread_name("rac3-wscene");
+    platform::place_thread(platform::ThreadKind::Scene);  // (M39: its cores, RAC3_PERF_AFFINITY)
     ps2fpu::enter_ee_rounding();  // (the ported programs and the CPU references round as the game's thread)
     Worker& w = *g_worker;
     for (;;) {
@@ -2666,6 +2668,7 @@ void fx_build(WorldFrame& wf) {
 
 void fx_thread_loop() {
     platform::set_thread_name("rac3-fxscene");
+    platform::place_thread(platform::ThreadKind::Scene);  // (M39: its cores, RAC3_PERF_AFFINITY)
     ps2fpu::enter_ee_rounding();
     FxThread& t = *g_fx_thread;
     for (;;) {
@@ -2749,6 +2752,7 @@ void scene_preload_level() {
     // (on a thread of its own: the world's asset, the mobys', the textures' files; the GL's part at the first frame drawn)
     std::thread([lv = static_cast<int>(level)] {
         platform::set_thread_name("rac3-preload");
+        platform::place_thread(platform::ThreadKind::Other);  // (M39: its cores, RAC3_PERF_AFFINITY)
         const auto t0 = std::chrono::steady_clock::now();
         const bool w = world_assets_for(lv) != nullptr;
         const bool m = mrpm::moby_assets_for(lv) != nullptr;

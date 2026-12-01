@@ -29,6 +29,7 @@ bool g_req_done = false;
 // orig: (none) the game's thread: jobs one at a time
 void loop() {
     platform::set_thread_name("rac3-game");
+    platform::place_thread(platform::ThreadKind::Game);  // (M39: its cores, RAC3_PERF_AFFINITY)
     crash_report_thread();  // (M32, testing: RAC3_CRASH_REPORT, the coroutine's overflow reported too)
     ps2fpu::enter_ee_rounding();  // (the ports' arithmetic; the coroutine created here carries it)
     for (;;) {

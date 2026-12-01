@@ -22,6 +22,7 @@
 #include <unordered_map>
 
 #include <pthread.h>
+#include <platform/platform.h>
 
 namespace rac3 {
 
@@ -170,6 +171,7 @@ struct CopyThread {
     CopyThread() {
         std::thread([this] {
             pthread_setname_np(pthread_self(), "rac3-dmacopy");
+            platform::place_thread(platform::ThreadKind::Helper);  // (M39: its cores, RAC3_PERF_AFFINITY)
             for (;;) {
                 {
                     std::unique_lock<std::mutex> lk(m);

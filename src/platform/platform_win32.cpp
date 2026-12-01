@@ -270,6 +270,10 @@ double thread_cpu_ms() {
 
 bool local_time(std::time_t t, std::tm* out) { return localtime_s(out, &t) == 0; }
 
+// (M39) nothing on Windows: the system's scheduler places the threads
+void place_thread(ThreadKind) {}
+void placement_report() {}
+
 // ---- The process's resources ----
 
 namespace {
