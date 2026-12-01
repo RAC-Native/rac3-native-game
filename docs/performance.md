@@ -3217,7 +3217,9 @@ runs read higher in both sampled rounds, 1.1 and 1.6 ms, beside 1.0 to 1.2 ms le
   Vulkan 1 EW (to 3600), 14 EW (the tours' pause presses), 20 EW (its mission, to 6600), 22 EW, 23 EW (to 8400), 2 E4, 22 OW; OpenGL
   2 EW, 20 EW, 22 EW (the profiler names `AMD Radeon 890M (radeonsi`); and main's against M39's with both switches `=0` on 20 EW.
 - **The gate**: PASS on wip/m39 8da6583 (binary sha1 5a9f30ae22ee: the 14 tours' traces, RAM every frame and shots as the goldens,
-  1,298 s; the oracle; the guard's census and trap; `scratch/m39/gate`; the placement and the clean runs on, as by default).
+  1,298 s; the oracle; the guard's census and trap; `scratch/m39/gate`; the placement and the clean runs on, as by default), and again
+  on a99b26b after the topology rule's change (binary sha1 095c9539be99, 1,458 s, `scratch/m39/gate2`; the commits after it are
+  documentation only).
 
 ### Results (interleaved, main's binary then M39's, two rounds; ms a frame, the free-play windows; level 1 its reference window)
 

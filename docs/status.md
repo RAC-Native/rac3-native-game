@@ -412,7 +412,7 @@ the boot ELF's loader, which unpacks the game.
     runs (tools/vu0local/gen_vu0d.py: tools/codegen's fast form, the clamps a clean run cannot need and the per-operation flags taken out,
     the run checked clean at every call): 0xd4 a quarter of its cost (about 1 ms of level 20's and 22's game thread). Exact: the =2
     check 0 differ on 7 levels (22.5 million calls), RAM every frame, traces and shots identical on 11 pairs main's binary against M39's
-    (Vulkan and OpenGL), the gate PASS (8da6583, binary sha1 5a9f30ae22ee). Main's binary against M39's (loaded, two rounds): +14 to
+    (Vulkan and OpenGL), the gate PASS (a99b26b, binary sha1 095c9539be99). Main's binary against M39's (loaded, two rounds): +14 to
     +39 % fps, the game thread 3.5 to 6.5 ms lower on levels 1, 2, 14, 17, 20, 22, 23 widened; quiet machine not measured.
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
