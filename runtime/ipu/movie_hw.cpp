@@ -14,6 +14,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <platform/platform.h>
 
 #ifdef RAC3_HAVE_AVCODEC
 extern "C" {
@@ -323,6 +324,7 @@ void load_step(Load& L, Movie& m) {
 
 // orig: (host) the rest of the file (the worker thread)
 void load_rest(Movie& m) {
+    platform::place_thread(platform::ThreadKind::Other);  // (M39: its cores, RAC3_PERF_AFFINITY)
     while (!m.stop.load(std::memory_order_relaxed) && !m.video_done.load(std::memory_order_relaxed)) load_step(g_load, m);
 }
 

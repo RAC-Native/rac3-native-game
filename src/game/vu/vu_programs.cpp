@@ -4,6 +4,7 @@
 // world_vu1.cpp. (M28a) The programs that had no port are ported at build time (tools/vu1local/gen_vu1l.py) and registered here too.
 #include <game/vu/vu_programs.h>
 
+#include <perf/vu0d.h>
 #include <runtime/vu/vu0.h>
 #include <runtime/vu/vu1.h>
 #include <runtime/vu/vu_native.h>
@@ -174,6 +175,74 @@ void vu1l_start(VUState& vu, uint32_t start, const std::function<void(uint32_t)>
     vu1_start_prog(prog, vu, start, kick);
 }
 
+// (M39) the VU0 sets ported at build time as clean runs (tools/vu0local/gen_vu0d.py, src/perf/vu0d.h): RAC3_PERF_VU0D=0 the generated
+// fast forms as before; =2 testing: each call (RAC3_PERF_VU0D_EVERY=n: one in n) also run by the generated fast form from the same
+// registers, data memory and pipe, the registers, the data memory, the pipe and the result compared (a summary at exit)
+int vu0d_mode() {
+    static const int m = std::getenv("RAC3_PERF_VU0D") == nullptr ? 1 : std::atoi(std::getenv("RAC3_PERF_VU0D"));
+    return m;
+}
+struct Vu0dTally {
+    std::atomic<uint64_t> calls{0}, checked{0}, differ{0};
+};
+Vu0dTally g_vu0d_tally[4];
+struct Vu0dReport {
+    ~Vu0dReport() {
+        int n = 0;
+        const Vu0dSet* sets = vu0d_sets(n);
+        for (int k = 0; k < n && k < 4; ++k)
+            if (g_vu0d_tally[k].calls != 0)
+                std::fprintf(stderr, "[vu0d] (M39) %s at exit: %llu calls, %llu checked, %llu differ\n", sets[k].name,
+                             static_cast<unsigned long long>(g_vu0d_tally[k].calls.load()), static_cast<unsigned long long>(g_vu0d_tally[k].checked.load()),
+                             static_cast<unsigned long long>(g_vu0d_tally[k].differ.load()));
+    }
+} g_vu0d_report;
+template <int K>
+bool vu0d_checked(VUState& s, VuPipe& p) {
+    int n = 0;
+    const Vu0dSet& set = vu0d_sets(n)[K];
+    Vu0dTally& t = g_vu0d_tally[K];
+    static const uint64_t every = std::getenv("RAC3_PERF_VU0D_EVERY") != nullptr ? std::max(1, std::atoi(std::getenv("RAC3_PERF_VU0D_EVERY"))) : 1;
+    if (t.calls++ % every != 0) return set.fast(s, p);
+    static VUState* ref = new VUState{};  // (the game's thread only: VU0 is its)
+    std::memcpy(ref->vf.data(), s.vf.data(), sizeof s.vf);
+    ref->vi = s.vi;
+    ref->acc = s.acc;
+    ref->q = s.q;
+    ref->i = s.i;
+    ref->r = s.r;
+    ref->p = s.p;
+    ref->macflag = s.macflag;
+    ref->statusflag = s.statusflag;
+    ref->clipflag = s.clipflag;
+    ref->mac_visible = s.mac_visible;
+    ref->status_visible = s.status_visible;
+    ref->clip_visible = s.clip_visible;
+    std::memcpy(ref->mem.data(), s.mem.data(), 4096);
+    VuPipe rp = p;
+    const bool rr = set.before(*ref, rp);
+    const bool r = set.fast(s, p);
+    ++t.checked;
+    bool same = r == rr && std::memcmp(ref->vf.data(), s.vf.data(), sizeof s.vf) == 0 && ref->vi == s.vi && std::memcmp(&ref->acc, &s.acc, 16) == 0 &&
+                std::memcmp(&ref->q, &s.q, 16) == 0 && ref->macflag == s.macflag && ref->statusflag == s.statusflag && ref->clipflag == s.clipflag &&
+                ref->mac_visible == s.mac_visible && ref->status_visible == s.status_visible && ref->clip_visible == s.clip_visible &&
+                std::memcmp(ref->mem.data(), s.mem.data(), 4096) == 0;
+    same = same && rp.pc == p.pc && rp.size == p.size && rp.branch_pending == p.branch_pending && rp.branch_target == p.branch_target &&
+           rp.halt_pending == p.halt_pending && rp.halt_delay == p.halt_delay && rp.halted == p.halted && std::memcmp(rp.mac_ring, p.mac_ring, sizeof p.mac_ring) == 0 &&
+           std::memcmp(rp.status_ring, p.status_ring, sizeof p.status_ring) == 0 && std::memcmp(rp.clip_ring, p.clip_ring, sizeof p.clip_ring) == 0 &&
+           rp.issued == p.issued && rp.q_pending == p.q_pending && std::memcmp(&rp.q_next, &p.q_next, 4) == 0 && rp.q_ready == p.q_ready &&
+           rp.kick_delay == p.kick_delay && rp.kick_addr == p.kick_addr && rp.back_jump == p.back_jump && rp.issue_limit == p.issue_limit &&
+           rp.vi_hz_reg == p.vi_hz_reg && rp.vi_hz_old == p.vi_hz_old && rp.pc_mask == p.pc_mask;
+    if (!same && t.differ++ < 10) std::fprintf(stderr, "[vu0d] (M39) %s: the clean run differs from the fast form at pc %03x\n", set.name, rp.pc);
+    return r;
+}
+template <int K>
+bool vu0d_counted(VUState& s, VuPipe& p) {
+    int n = 0;
+    ++g_vu0d_tally[K].calls;
+    return vu0d_sets(n)[K].fast(s, p);
+}
+
 template <int... K>
 void register_all(std::integer_sequence<int, K...>) {
     (vu1::register_program(0x000, k_programs[K].n, k_programs[K].hash, &vu1_start<K>, k_programs[K].name), ...);
@@ -205,6 +274,17 @@ void vu1_programs_register() {
     if (l_env == nullptr || std::atoi(l_env) != 0) register_vu1l(std::make_integer_sequence<int, k_vu1l_max>{});
     // VU0: the sets' ranges and hashes, tools/codegen/gen_world_vu.py VU0_SETS (the exact ports with RAC3_VU_EXACT=1)
     const bool exact = std::getenv("RAC3_VU_EXACT") != nullptr;
+    // (M39) ahead of the generated fast forms (the first port whose range and hash match runs)
+    if (!exact && vu0d_mode() != 0) {
+        int n = 0;
+        const Vu0dSet* d = vu0d_sets(n);
+        static constexpr VuNativeStep checked[4] = {&vu0d_checked<0>, &vu0d_checked<1>, &vu0d_checked<2>, &vu0d_checked<3>};
+        const bool count = std::getenv("RAC3_VU0D_COUNT") != nullptr;  // (testing: the calls counted, at exit)
+        static constexpr VuNativeStep counted[4] = {&vu0d_counted<0>, &vu0d_counted<1>, &vu0d_counted<2>, &vu0d_counted<3>};
+        for (int k = 0; k < n && k < 4; ++k)
+            vu0::register_program(d[k].addr, d[k].n, d[k].hash, vu0d_mode() == 2 ? checked[k] : count ? counted[k] : d[k].fast, d[k].name);
+        if (n > 4) std::fprintf(stderr, "[vu0d] %d sets, 4 registered: raise the tallies\n", n);
+    }
     vu0::register_program(0x000, 0x148, 0x007ee420f0ef0448ull, exact ? &vu0_skin_step : &vu0_skin_fast, "moby skinning");
     vu0::register_program(0x190, 0x060, 0xbb549d3698a11c93ull, exact ? &vu0_set190_step : &vu0_set190_fast, "set 0x190");
     vu0::register_program(0x000, 0x0c9, 0x0fd449c039e801a3ull, exact ? &vu0_set_c9_step : &vu0_set_c9_fast, "set 0x000 (0xc9)");

@@ -862,6 +862,9 @@ int main(int /*argc*/, char** /*argv*/) {
 
     uint64_t frame = 0;
     bool game_returned = false;
+    // (M39) this thread's cores (RAC3_PERF_AFFINITY): after the renderer's and the sound's threads are made (they keep the CPUs they
+    // started with), before the game's thread (it starts on this one's, then takes its own)
+    platform::place_thread(platform::ThreadKind::Main);
     const bool pipeline = pipeline_wanted() && !gs::g_mrp_dual;
     if (pipeline) {
         // The pipelined frame (frame_pipe.h): the game's frames on the game's thread; this thread reads the input before a
@@ -1226,6 +1229,7 @@ int main(int /*argc*/, char** /*argv*/) {
     rac3::mrp::prof_report();
     rac3::mrp::frame_hooks_report();
     rac3::mrpw::view_widen_report();
+    rac3::platform::placement_report();  // (M39, testing: RAC3_AFFINITY_REPORT, where the threads ran)
     rac3::vu0l::report();
     rac3::perf::pose::report();
     rac3::perf::world_cull::report();

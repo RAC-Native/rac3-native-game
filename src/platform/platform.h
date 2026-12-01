@@ -86,6 +86,21 @@ double thread_cpu_ms();
 // `t` as the local time (localtime_r). False on an error.
 bool local_time(std::time_t t, std::tm* out);
 
+// ---- (M39) The host's threads on the CPU's cores (docs/performance.md "M39") ----
+// What a thread of the host does, for its place on the cores.
+enum class ThreadKind { Main, Game, Sink, Skin, Scene, Helper, Jobs, Release, Iop, Other };
+// The calling thread kept on the logical CPUs its kind is given, where the CPU has cores of two kinds (a "fast" set at least four
+// cores, every other core's top clock more than 15 % under it: a "dense" set): RAC3_PERF_AFFINITY=0 none (the system's scheduler places every thread, as
+// before); =1 the default map; RAC3_PERF_AFFINITY_MAP (testing) a map of its own, `kind=set,...` (kinds main game sink skin scene
+// helper jobs release iop other; sets F the fast cores, F1 one logical CPU of each fast core, D / D1 the same of the dense cores,
+// A all). Each set within the CPUs the process was started on. Nothing pinned where the cores are of one kind (the same clocks on
+// two L3s too), the fast cores fewer than four or the system does not say (the clocks missing): a line on stderr says which. Every thread of the host calls it as it starts (a thread
+// inherits its creator's CPUs; each kind's own set is put explicitly, the "all" set too). Windows: nothing.
+void place_thread(ThreadKind kind);
+// (testing, RAC3_AFFINITY_REPORT=<seconds>) where each of the process's threads ran, from that many seconds after the start
+// (a sampler of /proc/self/task, every 20 ms): its CPU time on each set of cores, its moves between them; at exit (stderr)
+void placement_report();
+
 // ---- The process's resources (the debug menu's profiler, src/profiler/) ----
 
 // The process's memory in bytes: resident now, its peak, the address space (0 where unknown).

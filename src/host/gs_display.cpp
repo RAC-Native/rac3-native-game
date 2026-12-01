@@ -372,6 +372,7 @@ void take_rest(DisplayFrame& f);
 
 void sink_loop() {
     platform::set_thread_name("rac3-sink");
+    platform::place_thread(platform::ThreadKind::Sink);  // (M39: its cores, RAC3_PERF_AFFINITY)
     prof::thread_name("DMA sink thread");
     ps2fpu::enter_ee_rounding();  // (the VU1's ports round as the game's thread)
     AsyncSink& a = *g_async;
@@ -1041,6 +1042,7 @@ bool prim_recycle_on() {
 }
 void reaper_loop() {
     platform::set_thread_name("rac3-release");
+    platform::place_thread(platform::ThreadKind::Release);  // (M39: its cores, RAC3_PERF_AFFINITY)
     for (;;) {
         std::pair<std::vector<gs::Primitive>, std::shared_ptr<mrpw::WorldFrame>> job;
         {

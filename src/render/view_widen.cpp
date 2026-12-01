@@ -38,6 +38,7 @@
 #include <vector>
 
 #include <pthread.h>
+#include <platform/platform.h>
 
 namespace rac3::mrpw {
 
@@ -643,6 +644,7 @@ struct SideThread {
     SideThread() {
         std::thread([this] {
             pthread_setname_np(pthread_self(), "rac3-view");
+            platform::place_thread(platform::ThreadKind::Helper);  // (M39: its cores, RAC3_PERF_AFFINITY)
             for (;;) {
                 std::function<void()> j;
                 {

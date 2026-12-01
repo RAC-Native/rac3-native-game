@@ -23,6 +23,7 @@
 #include <host/audio_limiter.h>
 
 #include <runtime/iop/snd989_iop.h>
+#include <platform/platform.h>
 
 #include <algorithm>
 #include <atomic>
@@ -247,6 +248,7 @@ bool g_mirror = false;       // (the mirror plays: the IOP thread runs while a d
 
 // orig: (none) decision 13: the IOP's own processor
 void iop_loop() {
+    platform::place_thread(platform::ThreadKind::Iop);  // (M39: its cores, RAC3_PERF_AFFINITY)
     int16_t buf[kFrame * 2];
     // (M20, rac1's) the output the device was opened for (device_reopen stops this thread to change it): the speakers' s16 (5.1 /
     // 7.1), or the high-precision mix (float, limited), what is queued

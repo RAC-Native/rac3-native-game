@@ -14,6 +14,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include <platform/platform.h>
 
 #if defined(__SSE__) || defined(__x86_64__)
 #include <xmmintrin.h>
@@ -90,6 +91,7 @@ struct Pool {
         char name[32];
         std::snprintf(name, sizeof name, "job worker %d", lane + 1);
         prof::thread_name(name);
+        platform::place_thread(platform::ThreadKind::Jobs);  // (M39: its cores, RAC3_PERF_AFFINITY)
         uint32_t seen = 0;
         std::unique_lock<std::mutex> lk(m);
         for (;;) {
