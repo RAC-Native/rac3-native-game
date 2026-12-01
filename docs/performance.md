@@ -2869,6 +2869,24 @@ not across rows):
 Per pass (widened Enhanced, run 1 / run 2): the moby pass 3.4-4.2 / 1.4-2.0 ms (its skinning 1.8-5.6 ms over both runs on 17 / 20),
 the tie pass 1.3-3.8 / 0.7-2.1, the shrub 0.4-1.2 / 0.2-0.6, the rest under 0.5 each.
 
+**By the kind of code** (the same samples, each charged to its innermost function in the executable, a library's in the libraries' column:
+`tools/gkind.py`; "host" here includes the EE memory accessors the generated code calls, `lw_` / `sw_slow` / `ee_read`; ms a frame):
+
+| level, mode | generated (`lvN_*`) | M25 / M30b's VU0 copies | hand ports (world culls, pose, moby pass, render frame) | VU programs and the EE interpreter | skinning (host reference) | host: walks, journals, picture, memory | libraries | other |
+|---|---|---|---|---|---|---|---|---|
+| 14 E4 | 2.5 | 0.8 | 2.3 | 1.8 | 1.3 | 2.4 | 2.3 | 1.0 |
+| 14 EW | 2.9 | 1.2 | 3.1 | 3.0 | 1.8 | 9.4 | 2.2 | 1.4 |
+| 20 E4 | 2.3 | 0.4 | 1.1 | 3.9 | 0.9 | 1.5 | 1.8 | 1.1 |
+| 20 EW | 3.1 | 0.8 | 1.9 | 10.0 | 1.0 | 7.2 | 1.8 | 1.7 |
+| 22 E4 | 2.6 | 0.7 | 1.8 | 3.2 | 1.4 | 2.4 | 3.1 | 0.8 |
+| 22 EW | 3.4 | 1.1 | 2.5 | 5.0 | 1.8 | 10.9 | 2.6 | 1.3 |
+
+Widened's extra is mostly **host code** (+5.7 to +8.5 ms: the walks, the journals, the picture, the memory accessors of two runs)
+and, on level 20, **the VU programs and the interpreter** (+6.1 ms: the tie pass's VU0 program 0xd4 and the MMI instructions); the
+generated code itself adds 0.4 to 0.8 ms, the hand ports 0.7 to 0.8. **Waits on other threads** are small: the game thread's busy time
+less its CPU time is 0.03 to 0.18 ms a frame on every level and mode (the profiler's `worker Game thread` line; the skinning workers'
+results are spun for, `jobs_sync`, 0.5 to 1.6 ms of CPU, counted in the skinning).
+
 ### What was changed (each exact; `=0` the old path, `=2` testing: both, compared, a summary at exit)
 
 Host and runtime code only (no level unit, no regeneration; the codegen fingerprint 38603b01f036). On by default:
@@ -2939,7 +2957,8 @@ faster form is a build-time port of its own (M28a's way), not done.
   Vulkan 1 EW, 2 EW, 14 EW, 17 EW, 22 OW, 2 E4, 23 EW, 20 EW; OpenGL 2 EW, 17 OW, 23 EW, 14 E4; INHASH 14 EW and 2 E4; the old paths
   against the defaults on 14 EW and 20 EW, main against every switch `=0` on 14 EW).
 - **The gate**: PASS on wip/m38 eb21eb5 (binary sha1 bbf84bca5934; the 14 tours' traces, RAM every frame and shots as the goldens;
-  the guard; 1,793 s; `scratch/m38/gate2`). (Also PASS on aae5a92, the first build, 1,162 s.)
+  the guard; 1,793 s; `scratch/m38/gate2`; the commits after it are documentation only). (Also PASS on aae5a92, the first build,
+  1,162 s.)
 
 ### Results (interleaved, main's binary then M38's, two rounds; ms a frame, the windows)
 
@@ -2961,7 +2980,7 @@ Earlier builds (read with their labels; the machine moved between them):
 | | 20 EW | 59.4, 53.8 -> 61.2, 57.8 | 16.0, 15.8 -> 14.9, 15.5 | 5.3-11.8 |
 | aae5a92 (everything on), **quiet** | 22 EW | 53.2, 54.5 -> 50.1, 52.2 | 16.6, 15.9 -> 17.7, 16.9 | 2.6-2.8 |
 | | 20 EW | 68.6, 61.4 -> 63.6, 69.4 | 12.6, 13.6 -> 12.8, 12.6 | 2.6-2.8 |
-| first build (threads on, MMI partial), loaded | 23 EW | 32.0, 30.2 -> 35.3, 32.0 | 29.0, 31.3 -> 24.8, 28.3 | 7.0-7.1 |
+| pre-commit build 334bf2379d30 (threads on, MMI partial), loaded | 23 EW | 32.0, 30.2 -> 35.3, 32.0 | 29.0, 31.3 -> 24.8, 28.3 | 7.0-7.1 |
 | | 22 EW | 28.7, 30.9 -> 35.4, 29.7 | 34.3, 30.5 -> 25.4, 32.4 | 6.9-7.1 |
 | | 14 EW | 31.6, 22.6 -> 32.6, 33.0 | 29.3, 38.1* -> 27.4, 28.2 | 8.2-15.3 |
 | | 17 EW | 27.0, 34.8 -> 31.0, 34.3 | 29.2, 24.6 -> 26.7, 24.2 | 8.3-13.0 |
@@ -2987,7 +3006,9 @@ the samples (its own scan 2.4 -> 0.2 %), the MMI path (`ee_exec_alu` with the in
 **Reading it**: on the loaded machine the final binary's game thread is 1.1 to 1.9 ms lower than main's on levels 20, 22 and 23 widened (in both rounds of each), the frame rate 2 to 4 % higher. The HUD index is the clearest single gain (about 2 ms
 on level 23's game thread, widened only); the MMI path removes the interpreter but its calls remain (the
 generated code's `alu_` and `ee_exec_alu` themselves, 2.5 % on level 20). At the one quiet stretch, the first build (with the threads)
-was flat on level 20 and 1 ms slower on level 22; the threads are off since. The game thread is still the limit of the widened view
+was flat on level 20 and 1 ms slower on level 22; the threads are off since. The final binary has no quiet-machine pair: its gain is
+from loaded pairs only. The page pool and the MMI path have no wall-clock pair of their own (the one `ALU_FAST=0` pair also switched
+the VU0 change taken out since): their evidence is the sampler and the bundle's pairs. The game thread is still the limit of the widened view
 on these levels: run 2 alone is 4 to 7 ms.
 
 ### Left (M38)
@@ -3011,7 +3032,8 @@ on these levels: run 2 alone is 4 to 7 ms.
 - Two wait loops overlapped twice for a few seconds (a foreground `until` loop moved to the background by the shell's 120 s / 180 s
   caps while a second one started); one profile round was started with `&` instead of the background flag. Neither overlapped a game
   run or a build. Two timing rounds were stopped part way (the binary being rebuilt): their partial cells were set aside
-  (`void_*`). No build overlapped a run; no `pkill`, no `pgrep -f`; no code generator, `~/.config` or other project touched.
+  (`void_*`). The scripted runs and the gate relied on `tm.sh`'s, `same.sh`'s and the gate's own memory waits and compiler counts
+  rather than a separate `free -g` / `pgrep -a cc1plus` before each run (as M37). No build overlapped a run; no `pkill`, no `pgrep -f`; no code generator, `~/.config` or other project touched.
 
 ## What is left toward 60 frames a second
 
