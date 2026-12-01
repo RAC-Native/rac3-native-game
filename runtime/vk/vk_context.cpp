@@ -56,6 +56,9 @@ struct FrameData {
     size_t active_pool_idx = 0;
     std::vector<GpuBuffer> deferred_buffers;
     std::vector<GpuImage> deferred_images;
+    // (M36) the frame's further command buffers (submit_split): from cmd_pool, reset with it at the frame's start
+    std::vector<VkCommandBuffer> split_cmds;
+    size_t split_used = 0;
 };
 
 struct Context {
@@ -1354,6 +1357,8 @@ void shutdown() {
             if (f.render_finished != VK_NULL_HANDLE) vkDestroySemaphore(g_ctx.device, f.render_finished, nullptr);
             if (f.in_flight != VK_NULL_HANDLE) vkDestroyFence(g_ctx.device, f.in_flight, nullptr);
             if (f.cmd_pool != VK_NULL_HANDLE) vkDestroyCommandPool(g_ctx.device, f.cmd_pool, nullptr);
+            f.split_cmds.clear();  // (M36: freed with their pool)
+            f.split_used = 0;
         }
 
         if (g_ctx.imgui_pool != VK_NULL_HANDLE) vkDestroyDescriptorPool(g_ctx.device, g_ctx.imgui_pool, nullptr);
@@ -1496,6 +1501,7 @@ void begin_frame(int win_w, int win_h, float clear_r, float clear_g, float clear
     ensure_main_targets(win_w, win_h);
 
     vkResetCommandPool(g_ctx.device, f.cmd_pool, 0);
+    f.split_used = 0;
     VkCommandBufferBeginInfo cbbi{};
     cbbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -1717,6 +1723,38 @@ void flush_cmd() {
     cbbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(g_ctx.cmd, &cbbi);
+}
+
+// orig: (none) (M36) the frame's commands recorded so far submitted (no fence, no semaphore, no wait) and the frame's recording
+// continued in another command buffer of the slot's pool: the GPU starts on them while the CPU records the rest. The same commands
+// in the same order on the one queue (a barrier's first scope is everything earlier in submission order): nothing drawn differently.
+// The bindings are the new buffer's to make: called only where the drawers bind again (gs_draw.h gpu_split)
+void submit_split() {
+    if (!g_ctx.active || !g_ctx.in_frame || g_ctx.cmd == VK_NULL_HANDLE) return;
+    end_rendering();
+    vkEndCommandBuffer(g_ctx.cmd);
+    VkSubmitInfo si{};
+    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &g_ctx.cmd;
+    check_lost(vkQueueSubmit(g_ctx.queue, 1, &si, VK_NULL_HANDLE), "a frame part's vkQueueSubmit");
+    FrameData& f = g_ctx.frames[g_ctx.frame_idx];
+    if (f.split_used == f.split_cmds.size()) {
+        VkCommandBufferAllocateInfo cbai{};
+        cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        cbai.commandPool = f.cmd_pool;
+        cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        cbai.commandBufferCount = 1;
+        VkCommandBuffer nb = VK_NULL_HANDLE;
+        vkAllocateCommandBuffers(g_ctx.device, &cbai, &nb);
+        f.split_cmds.push_back(nb);
+    }
+    const VkCommandBuffer nb = f.split_cmds[f.split_used++];
+    VkCommandBufferBeginInfo cbbi{};
+    cbbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(nb, &cbbi);
+    g_ctx.cmd = nb;
 }
 
 void submit_immediate(const std::function<void(VkCommandBuffer)>& fn) {

@@ -2536,10 +2536,135 @@ above); levels 12, 20 and 29, whose free play lasts about 600 frames (one short 
   levels 12, 20 and 29 longer than about 600 frames; the cause of the 1% lows; per-level pad scripts (everything with the reference
   pads and the warp, plus a Cross press on the menu levels).
 
+## M36: level 26's stall and the DMA sink of the 0x116078 levels (2026-12-01)
+
+Two of M35's three bottlenecks, measured on Vulkan at 1920 x 1080 on the 890M (every logged run names `AMD Radeon 890M (RADV STRIX1)`,
+none an NVIDIA device), headless, one run at a time, with M35's `tm.sh` (copied to `scratch/m36`, not committed: `tm.sh`, `ab.sh` /
+`ab2.sh` interleaved pairs, `same.sh` proofs, `prof.sh` the sampler, `tools/` the tables). **The machine was loaded through all of
+M36** (rac1's oracles and builds: 6.7 to 10 other cores busy on every run, `runs.txt`): no quiet-machine number exists, absolute fps
+are about half of M35's quiet round, and only the interleaved pairs below (the same minutes, A then B) compare.
+
+### Part A: level 26's "wait for a GL call"
+
+**Which call.** The stage is frame_pipe's `gl_call` (src/host/frame_pipe.cpp): the game thread asking the main thread for a GS -> EE
+read, served when the main thread reaches `game_thread_wait`, on either renderer (the label is OpenGL's name for it). On level 26's
+battle mission it is the lens flare's occlusion read (`store_z_hook`, 0x405580: a 16 x 8 Z read at block 4480, about 246,255, once a
+frame; `RAC3_GS_STORE_TRACE`): `rt_read_z` reads the frame before's depth, which needs that frame drawn by the main thread and done by
+the GPU. OpenGL shows the same stall (a loaded run: the wait 60.6 ms a frame, 11.7 fps; Vulkan minutes later 64.3 ms, 11.3 fps).
+
+**Why so long.** The pipelined frame (game N beside the drawing of N-1) became serial: the game thread's update ran up to the read,
+then waited for the main thread to finish recording frame N-1 and for the GPU to run all of it, because the frame was one submit at
+its end. Timeline stamps (temporary, `gl_call`): request to service 22-26 ms (the main thread still recording), service to answer
+32-34 ms (the GPU's whole frame, behind the submit). Frame = game before the read + main's recording + GPU + game after the read.
+
+**What is exact.** The game must read frame N-1's finished depth: the RAM contract (reading N-2's would remove the stall and is not
+exact; not done). What is left to shorten is how late the GPU starts. **`gs::gpu_split`** (runtime/gs/gs_draw.h): the frame's commands
+so far handed to the GPU without a wait - Vulkan `vk::submit_split` (the recorded command buffer submitted, no fence, no semaphore;
+the frame continued in another command buffer of the slot's pool), OpenGL `glFlush` - before each world renderer place and after the
+lighting's shadow maps, the points where the drawers bind everything again. The same commands in the same order on one queue (a
+barrier's first scope is everything earlier in submission order). Only while the game reads the GS back (a read in the last second);
+`RAC3_PERF_SPLIT_SUBMIT=0` one submit a frame as before, `=2` (testing) every frame.
+
+- **Service to answer 32-34 -> 22 ms** (the GPU's tail after the frame's last submit).
+- **Finer splits hurt**: a split every 1 ms of recording (between world batches and replica flushes) left the tail at 34 ms and raised
+  the GPU's kernel time from 25 to 35 ms (a submit's cache flush and drain on RADV); 2.5 and 4 ms intervals gave nothing over the
+  place splits. Not kept.
+- **Level 26, interleaved pairs** (window 4201..4800, Cross at 3700; same binary, `=1` against `=0`):
+
+| run | split (fps / frame ms) | one submit (fps / frame ms) | other cores |
+|---|---|---|---|
+| EW pair 1 | 13.3 / 74.9 | 12.3 / 81.0 | 7.4 / 7.3 |
+| EW pair 2 | 13.0 / 76.9 | 12.4 / 80.4 | 6.8 / 6.7 |
+| EW sweep (place splits only) | 14.2 / 70.1, 13.8 / 72.1 | 12.3 / 81.1 | 6.7 to 6.8 |
+| OW pair 1 | 13.3 / 75.0 | 12.1 / 82.3 | 7.2 / 7.8 |
+| OW pair 2 | 14.7 / 67.9 | 12.4 / 80.1 | 7.3 / 6.8 |
+
+  About 8 to 15 % faster (EW, OW alike); in the OW pairs the GL-call wait 58 / 59 -> 52 / 47 ms. Level 26 stays far from 60: its frame
+  is still the game thread, the main thread's recording (CPU 27-31 ms with the scene wait, loaded) and the GPU's tail in a row. The
+  exact levers left are the main thread's drawing CPU (M35's third bottleneck) and the GPU tail (its world pass).
+
+**Proof**: RAM hashed every frame unmasked, the behaviour trace's digest and 3-4 shots per run, `=1` / `=2` against `=0`, all
+identical: level 26 EW, OW (Vulkan) and EW (OpenGL) through the mission and a pause (660 Z reads each), and `=2` (a split every frame)
+on levels 1 EW, 2 EW, 4 OW, 16 EW.
+
+### Part B: the DMA sink on the 12 levels of the core's VU1 set 0x116078
+
+**Profile first** (the sampler on the `rac3-sink` thread's stacks, each level's free-play window, main's binary; levels 2, 17 and 14
+widened Enhanced; self time, a library's charged to its first caller in the executable):
+
+| part of the sink | L2 | L17 | L14 | L2 after M36 |
+|---|---|---|---|---|
+| the VU1 program 0x116078 (vu1l fast port) + EFU | 8.3 % | 7.0 % | 6.6 % | 14.0 % |
+| primitives made (vertex_kick, the list's growth, a heap block per primitive's vertices, malloc's lock, shared_ptr copies) | 41.0 % | 34.7 % | 41.5 % | 11.8 % |
+| textures at the kick (lookup; a CT32 snapshot's 256-byte block compares; the image copied and re-decoded) | 18.2 % | 21.6 % | 22.5 % | 18.1 % |
+| IMAGE uploads into the GS memory | 15.3 % | 17.9 % | 13.2 % | 29.4 % |
+| GIF decode (PACKED, register writes) | 10.2 % | 10.4 % | 7.3 % | 13.2 % |
+| VIF stream and commands | 6.2 % | 7.9 % | 8.2 % | 11.4 % |
+| samples (about 1 ms of the thread's CPU each, the window; the counts swing with the machine) | 9,958 | 10,201 | 10,322 | 4,728 |
+
+**The program is not the cost**: M28a's port runs in 7-8 % of the sink. The sink is the GS replica handling what the program kicks:
+about 25,000 primitives a frame (24,667 on L2, 27,589 on L17, 28,591 on L14). Three exact changes, none in the program:
+
+- **The primitive's vertices held in it** (`gs::VertList`, runtime/gs/gs_emu.h: up to 3 inline, more on the heap; the vector's
+  interface the code uses). Before, each primitive's `std::vector<Vertex>` was a heap block made on the sink's thread and freed on the
+  release thread (malloc and its arena lock: 10-15 % of the sink). A storage representation: **no runtime switch**; its proof is the
+  binary against main's below and the gate.
+- **The primitive list keeps its memory** (`RAC3_PERF_PRIM_RECYCLE=0`: as before). M28b's release thread freed each drawn frame's
+  vector to nothing, so the replica's list grew from empty every frame: some 25,000 primitives moved at each doubling (the list's
+  `emplace_back` was 15-18 % of the sink). The release thread now hands the emptied vector back; the next frame's list is taken into
+  it.
+- **A CT32 snapshot compares only the blocks the write log says changed** (`RAC3_PERF_SNAP_LOG=0`: every block; `=2` testing: both,
+  compared). A CT32 texture's snapshot (a frame read as a texture, up to the whole memory) was checked by comparing every 256-byte
+  block each time the memory changed anywhere (`snap_changed`, 6-7 % + its memcmp). Every change of the GS memory is logged
+  (`note_change`); the blocks outside the ranges logged since the snapshot's bytes were last the memory's (`TexSnap::bseq`) hold the
+  bytes kept. Check mode (`=2`): 0 differ in 2,000 compares on L2, 6,000 on L17, 6,000 on L14 (EW, their windows).
+
+**Sink and fps, main's binary against M36's, interleaved** (each level's free-play window; `r1 / r2` two rounds):
+
+| level, mode | main fps (r1 / r2) | M36 fps (r1 / r2) | main sink ms | M36 sink ms | main game | M36 game | main main-CPU | M36 main-CPU | main GPU | M36 GPU | other cores |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2, EW | 40 / 36 | 40 / 41 | 18.5/22.9 | 14.5/15.9 | 19.4/22.7 | 22.4/20.7 | 17.1/18.8 | 20.1/19.5 | 17.6/19.9 | 18.8/18.7 | 7.2 7.0 6.8 7.0 |
+| 4, OW | 41 / 39 | 47 / 42 | 21.2/23.0 | 11.9/16.0 | 19.3/21.0 | 19.6/23.5 | 16.4/17.7 | 15.0/18.7 | 16.4/17.4 | 13.5/18.5 | 6.6 7.1 6.5 6.2 |
+| 14, EW | 30 / 28 | 35 / 33 | 27.9/29.7 | 17.6/19.4 | 26.0/27.5 | 24.5/28.3 | 23.4/27.2 | 23.1/26.5 | 23.8/25.0 | 20.8/22.0 | 6.3 6.7 6.9 6.9 |
+| 17, EW | 29 / 32 | 36 / 35 | 27.6/25.5 | 17.5/17.6 | 26.6/24.4 | 24.7/22.3 | 29.6/25.6 | 25.4/26.0 | 25.9/22.0 | 20.6/20.4 | 7.0 6.9 7.1 7.1 |
+| 17, OW | 35 / 34 | 42 / 39 | 25.4/25.7 | 15.9/16.3 | 21.8/23.1 | 21.3/23.7 | 20.2/21.2 | 20.0/21.4 | 19.5/20.9 | 16.7/18.4 | 6.9 7.1 6.8 6.9 |
+| 22, EW | 29 / 30 | 32 / 34 | 28.4/28.0 | 18.9/16.9 | 30.6/29.2 | 28.2/25.9 | 25.2/23.5 | 24.9/24.1 | 24.4/23.4 | 22.2/20.5 | 6.9 6.8 7.0 6.9 |
+| 26, EW | 12 / 12 | 14 / 13 | 8.5/9.2 | 7.4/8.6 | 20.9/21.1 | 20.9/21.3 | 28.2/28.9 | 27.6/30.0 | 26.1/27.2 | 38.9/42.0 | 6.8 7.0 6.7 6.8 |
+
+(level 26's GPU column is the frame's timestamp span, which with the split frame includes the GPU's idle gaps between the parts: its
+busy time by the kernel's account is about the same, 28.5 / 28.2 against 26.5 / 28.4 ms.) **Faster on every row, by the pairs' means:
++7 % (L2) to +18 % (L17 EW), median +12 %**; the sink 27 to 37 % lower on the six 0x116078 rows (median 36 %; L2 20.7 -> 15.2 ms, L17
+EW 26.6 -> 17.6). The other limits then show: on these levels the game thread (20 to 28 ms), the main thread's drawing (15 to 27) and
+the GPU (14 to 22) are all near the frame on the loaded machine (M35's "no single bottleneck"). The main thread's replica stage (it
+walks the same ~25,000 primitives, each now about 120 bytes larger) was slower on 5 of the 7 pairs' means (L2 +1.3 ms: 9.1 / 9.8 ->
+10.8 / 10.6; L14, L26, L17 OW +0.2 to +0.4; L22 +0.1) and lower on 2 (L4 OW -0.4, L17 EW -0.1): a cost to watch where the main thread
+is the limit (levels 12 and 29).
+
+**Proof** (main's binary 58ae81cc0ad0 against M36's fe0b1f36e3a1, the same variables): RAM every frame unmasked, traces, 3-4 shots per
+run identical on Vulkan levels 1 EW, 2 EW, 5 EW, 14 EW, 17 EW, 26 EW (the mission), 9 OW, 17 OW, 22 OW and OpenGL 2 EW, 17 OW; the
+switches' old paths (`RAC3_PERF_SNAP_LOG=0 RAC3_PERF_PRIM_RECYCLE=0`) against the new on L2 EW with the check mode on: identical.
+**The gate PASS** on wip/m36 7a966af (binary sha1 635ac7a6b851 = sha256 fe0b1f36e3a1; 14 tours: traces, RAM every frame and shots as
+the goldens; the guard; 1,763 s; `scratch/m36/gate`). The gate's tours run OpenGL and read the GS back rarely (the pause menu's
+picture, a Z read or two): the Vulkan split is proved by the pairs above (`=2` on L1, L2, L4, L16; level 26's mission).
+
+**What is left in the sink** (L2 after M36): the IMAGE uploads (29 %: `upload_rows`, a texel at a time through the page tables), the
+texture lookups (18 %: mostly a CT32 image copied whole before its changed blocks are re-decoded), the program (14 %), the GIF decode
+(13 %), the VIF (11 %).
+
+### Slips
+
+- A build (the split's gating) overlapped the last run of an interval sweep (`u1_off`, its number discarded) and perhaps the end of
+  the one before it: the sweep's progress was misread. A duplicate wait loop was started and stopped. A wait loop for the gate
+  used `pgrep -f` (a read-only check; stopped within a minute and replaced). No code generator, `~/.config` or other project
+  touched; no `pkill`; every process stopped was my own.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
-Enhanced's drawing (the GPU's world pass, the main thread's CPU) with level 26's GL stall.
+Enhanced's drawing (the GPU's world pass, the main thread's CPU) with level 26's GL stall. M36 took a third of that sink (the replica's
+primitives, not the program; left: the IMAGE uploads, the CT32 image copies, the GIF / VIF decode) and part of level 26's stall (the
+frame handed to the GPU in parts; left: the main thread's recording and the GPU's tail, which an exact read of the frame before must
+wait for).
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
 12 %, the pose 7.5 %, the draw loop 3 %), the packet's kick ~19 % (the DMAC's walk of the widened parts, the world scene's capture, the
@@ -2622,3 +2747,6 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_VIEW_OVERLAY=0` | (M31) the widened view's packet parts walked with the picture's pages put in memory and back (`=2`: both ways, the streams and memory compared) |
 | `RAC3_PERF_VIEW_KNOWN=0` | (M31) the double run's game-run journal saves the widened run's pages again (`=2`: saved, compared with the widened journal's) |
 | `RAC3_PERF_VIEW_DIFF=0` | (M31) the picture's diff runs scanned eight bytes at a time without the whole-range compare |
+| `RAC3_PERF_SPLIT_SUBMIT=0` | (M36) the frame one submit at its end even while the game reads the GS back (by default its drawing is handed to the GPU before each world place and after the shadow maps then; `=2` testing: every frame) |
+| `RAC3_PERF_PRIM_RECYCLE=0` | (M36) a drawn frame's primitive vector freed to nothing (the replica's list grows from empty every frame) |
+| `RAC3_PERF_SNAP_LOG=0` | (M36) a CT32 texture snapshot compared in every block (by default only the blocks the write log touched; `=2` testing: both, compared) |

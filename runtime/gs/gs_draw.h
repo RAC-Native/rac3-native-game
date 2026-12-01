@@ -87,6 +87,12 @@ void rt_read(std::map<uint32_t, RtPicture>& out);
 // Z = (1 - d) / s (draw(): s 2^-32 / 2^-24 / 2^-16 by ZBUF's PSM), rows from row y, 0 outside the target; false when no target
 // was drawn with that Z buffer. On the GL's thread.
 bool rt_read_z(uint32_t zbp, int x, int y, int w, int h, std::vector<uint32_t>& z);
+// (M36) the frame's drawing so far handed to the GPU without a wait (Vulkan: vk::submit_split, OpenGL: glFlush), so that the GPU works
+// while the rest is recorded: a GS -> EE read (rt_read_z, the lens flare's) waits for the frame before's GPU work, which then starts
+// earlier. Nothing drawn differently. Called where the drawers bind again: before a world renderer's place and after its lighting.
+// Only while the game reads the GS back (a read in the last second: elsewhere each submit's GPU cost for nothing).
+// RAC3_PERF_SPLIT_SUBMIT=0: never (one submit a frame); =2 (testing): every frame. On the GL's thread.
+void gpu_split();
 // (testing) set by the MRP when its batches come with their kicks' primitives (Primitive::twin): the host draws the frame
 // both ways and compares the pictures
 extern bool g_mrp_dual;

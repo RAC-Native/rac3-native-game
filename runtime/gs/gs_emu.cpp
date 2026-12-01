@@ -571,20 +571,81 @@ bool Gs::snap_same(const TexSnap& s) const {
     return true;
 }
 
+namespace {
+// (M36) RAC3_PERF_SNAP_LOG: 1 (default) snap_changed compares only the blocks the log's changes touched; 0 every block (as before);
+// 2 (testing) both, the blocks found compared ([gs snaplog] at the first difference and every 2000 checks)
+int snap_log_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_SNAP_LOG");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+}  // namespace
+
+// orig: (none)
+// (host) the snapshot's blocks whose bytes are not those it kept (block number, offset in `bytes`), in order. `logged`: only the blocks
+// that the changes logged after s.bseq touched (every other block holds the bytes kept: each change of the memory is logged); false
+// when the log does not reach back that far
+bool Gs::snap_diff(const TexSnap& s, bool logged, std::vector<std::pair<uint32_t, size_t>>& out) const {
+    out.clear();
+    static thread_local std::vector<std::pair<uint32_t, uint32_t>> rg;  // (the changes' blocks, [first, end), merged)
+    rg.clear();
+    if (logged) {
+        if (s.bseq < wr_floor_) return false;
+        for (size_t i = wr_log_.size(); i-- > 0;) {
+            const WrRange& r = wr_log_[i];
+            if (r.seq <= s.bseq) break;
+            if (r.hi > r.lo) rg.push_back({r.lo >> 8, (r.hi + 255) >> 8});
+            if (rg.size() > 4096) return false;
+        }
+        std::sort(rg.begin(), rg.end());
+        size_t k = 0;
+        for (size_t i = 0; i < rg.size(); ++i) {
+            if (k != 0 && rg[i].first <= rg[k - 1].second) rg[k - 1].second = std::max(rg[k - 1].second, rg[i].second);
+            else rg[k++] = rg[i];
+        }
+        rg.resize(k);
+    }
+    size_t o = 0, j = 0;
+    for (const auto& r : s.runs) {
+        const uint32_t end = r.first + r.second;
+        for (uint32_t b = r.first; b < end; ++b, o += 256) {
+            if (logged) {
+                while (j < rg.size() && rg[j].second <= b) ++j;
+                if (j == rg.size()) return true;  // (the runs are in address order: no change at or past this block)
+                if (b < rg[j].first) {  // (to the next change's first block)
+                    const uint32_t to = std::min(end, rg[j].first);
+                    o += static_cast<size_t>(to - b - 1) * 256;
+                    b = to - 1;
+                    continue;
+                }
+            }
+            if (std::memcmp(vram_.data() + static_cast<size_t>(b) * 256, s.bytes.data() + o, 256) != 0) out.push_back({b, o});
+        }
+    }
+    return true;
+}
+
 // orig: (none)
 // (host) the snapshot's blocks whose bytes are not those it kept: marked in rd_blocks_, their bytes kept now; returns how many
 uint32_t Gs::snap_changed(TexSnap& s) const {
-    uint32_t n = 0;
-    size_t o = 0;
-    for (const auto& r : s.runs)
-        for (uint32_t b = r.first; b < r.first + r.second; ++b, o += 256) {
-            const uint8_t* m = vram_.data() + static_cast<size_t>(b) * 256;
-            if (std::memcmp(m, s.bytes.data() + o, 256) == 0) continue;
-            std::memcpy(s.bytes.data() + o, m, 256);
-            rd_blocks_[b >> 6] |= 1ull << (b & 63);
-            ++n;
-        }
-    return n;
+    static thread_local std::vector<std::pair<uint32_t, size_t>> d, d2;
+    const int mode = snap_log_mode();
+    if (mode == 0 || !snap_diff(s, true, d)) snap_diff(s, false, d);
+    else if (mode == 2) {
+        static uint64_t checks = 0, bad = 0;
+        snap_diff(s, false, d2);
+        ++checks;
+        if (d != d2 && bad++ == 0) std::fprintf(stderr, "[gs snaplog] the log's blocks (%zu) differ from every block's compare (%zu)\n", d.size(), d2.size());
+        if (checks % 2000 == 0) std::fprintf(stderr, "[gs snaplog] %llu checks, %llu differ\n", static_cast<unsigned long long>(checks), static_cast<unsigned long long>(bad));
+        d.swap(d2);
+    }
+    for (const auto& [b, o] : d) {
+        std::memcpy(s.bytes.data() + o, vram_.data() + static_cast<size_t>(b) * 256, 256);
+        rd_blocks_[b >> 6] |= 1ull << (b & 63);
+    }
+    return static_cast<uint32_t>(d.size());
 }
 
 // orig: (none)
@@ -659,6 +720,7 @@ std::shared_ptr<const TexImage> Gs::texture_find(uint64_t tex0, uint64_t texa) {
             s.gen = gen_;
             wr_open_ = false;
             s.seq = wr_seq_;
+            s.bseq = wr_seq_;  // (M36: every block's bytes the memory's now)
             return s.img;
         }
     }
@@ -684,6 +746,7 @@ std::shared_ptr<const TexImage> Gs::texture_find(uint64_t tex0, uint64_t texa) {
     s.gen = gen_;
     wr_open_ = false;
     s.seq = wr_seq_;
+    s.bseq = wr_seq_;  // (M36)
     s.img = img;
     return img;
 }

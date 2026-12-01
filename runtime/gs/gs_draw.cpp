@@ -401,6 +401,7 @@ const RtRead& rt_read_copy(uint32_t page, const RenderTarget& r) {
 }  // namespace
 
 namespace {
+std::chrono::steady_clock::time_point g_read_at;  // (M36) the last GS -> EE read (rt_read, rt_read_z): gpu_split's
 struct RtCopy {
     GLuint fbo = 0, tex = 0, depth = 0;
     int w = 0, h = 0;
@@ -410,6 +411,7 @@ std::map<uint32_t, RtCopy> g_rt_copy;
 }  // namespace
 
 void rt_read(std::map<uint32_t, RtPicture>& out) {
+    g_read_at = std::chrono::steady_clock::now();
     if (vk::is_active()) {  // (M23) the targets' colour images read back (waited for), rows from row 0 as GL's
         for (auto& [page, r] : g_rt) {
             if (r.vc.image == VK_NULL_HANDLE) continue;
@@ -457,6 +459,7 @@ void rt_read(std::map<uint32_t, RtPicture>& out) {
 }
 
 bool rt_read_z(uint32_t zbp, int x, int y, int w, int h, std::vector<uint32_t>& z) {
+    g_read_at = std::chrono::steady_clock::now();
     const RenderTarget* t = nullptr;
     for (const auto& [page, r] : g_rt)
         if (r.fbo != 0 && r.depth != 0 && r.depth_w == r.w && r.depth_h == r.h && r.zbp == static_cast<int>(zbp) && (t == nullptr || r.zuse > t->zuse)) t = &r;
@@ -498,6 +501,19 @@ bool rt_read_z(uint32_t zbp, int x, int y, int w, int h, std::vector<uint32_t>& 
             z[static_cast<size_t>(yy - y) * static_cast<size_t>(w) + static_cast<size_t>(xx - x)] = static_cast<uint32_t>(v);
         }
     return true;
+}
+
+// orig: (none) (M36) see gs_draw.h
+void gpu_split() {
+    static const int mode = [] {
+        const char* e = std::getenv("RAC3_PERF_SPLIT_SUBMIT");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    if (mode == 0) return;
+    // (1: only while the game reads the GS back - a read in the last second; 2, testing: every frame)
+    if (mode == 1 && (g_read_at.time_since_epoch().count() == 0 || std::chrono::steady_clock::now() - g_read_at > std::chrono::seconds(1))) return;
+    if (vk::is_active()) vk::submit_split();
+    else glFlush();
 }
 
 void rt_snapshot(bool restore) {
@@ -2246,6 +2262,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             hc.screen_fbo = screen_fbo;
             hc.sampled = &sampled;
             hc.depth = depth;
+            gpu_split();  // (M36: the frame's drawing so far to the GPU; the place binds what it draws with, the replica after it)
             v.world_3d(pr, hc);
             if (vkon) {  // (M23: the drawer bound what it drew into through host_bind: set again from the next key)
                 cur_rt = -2;

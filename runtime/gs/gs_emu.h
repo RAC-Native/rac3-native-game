@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <unordered_map>
@@ -36,6 +37,94 @@ struct Vertex {
     float q = 1.0f, s = 0, t = 0;  // ST / Q
     float u = 0, v = 0;            // UV, texels
     uint8_t fog = 0;
+};
+
+// orig: (none) (M36) a primitive's vertices: up to kIn held in the primitive itself, more on the heap. A kicked primitive has 1 to 3
+// (a sprite or a line 2, a triangle 3): a vector of its own was a heap block per primitive (some 25,000 a frame on the levels of
+// the core's VU1 set 0x116078, made on the DMA sink's thread and freed on another). The vector's interface as the code uses it.
+class VertList {
+public:
+    static constexpr uint32_t kIn = 3;
+    using value_type = Vertex;
+    using iterator = Vertex*;
+    using const_iterator = const Vertex*;
+    VertList() = default;
+    VertList(const VertList& o) { assign(o.begin(), o.end()); }
+    VertList(VertList&& o) noexcept { take(o); }
+    VertList& operator=(const VertList& o) {
+        if (this != &o) assign(o.begin(), o.end());
+        return *this;
+    }
+    VertList& operator=(VertList&& o) noexcept {
+        if (this != &o) {
+            heap_.clear();
+            heap_.shrink_to_fit();
+            take(o);
+        }
+        return *this;
+    }
+    size_t size() const { return n_; }
+    bool empty() const { return n_ == 0; }
+    Vertex* data() { return n_ > kIn ? heap_.data() : in_; }
+    const Vertex* data() const { return n_ > kIn ? heap_.data() : in_; }
+    Vertex* begin() { return data(); }
+    Vertex* end() { return data() + n_; }
+    const Vertex* begin() const { return data(); }
+    const Vertex* end() const { return data() + n_; }
+    Vertex& operator[](size_t i) { return data()[i]; }
+    const Vertex& operator[](size_t i) const { return data()[i]; }
+    Vertex& front() { return data()[0]; }
+    const Vertex& front() const { return data()[0]; }
+    Vertex& back() { return data()[n_ - 1]; }
+    const Vertex& back() const { return data()[n_ - 1]; }
+    void clear() {
+        heap_.clear();
+        n_ = 0;
+    }
+    template <class It>
+    void assign(It first, It last) {
+        const size_t n = static_cast<size_t>(std::distance(first, last));
+        if (n > kIn) {
+            heap_.assign(first, last);
+        } else {
+            heap_.clear();
+            std::copy(first, last, in_);
+        }
+        n_ = static_cast<uint32_t>(n);
+    }
+    void push_back(const Vertex& x) {
+        if (n_ < kIn) {
+            in_[n_++] = x;
+            return;
+        }
+        if (n_ == kIn) heap_.assign(in_, in_ + kIn);
+        heap_.push_back(x);
+        ++n_;
+    }
+    void resize(size_t n) {
+        if (n > kIn) {
+            if (n_ <= kIn) heap_.assign(in_, in_ + n_);
+            heap_.resize(n);
+        } else {
+            if (n_ > kIn) std::copy(heap_.begin(), heap_.begin() + static_cast<long>(n), in_);
+            else
+                for (size_t i = n_; i < n; ++i) in_[i] = Vertex{};
+            heap_.clear();
+        }
+        n_ = static_cast<uint32_t>(n);
+    }
+
+private:
+    void take(VertList& o) {
+        n_ = o.n_;
+        if (o.n_ > kIn) heap_ = std::move(o.heap_);
+        else std::copy(o.in_, o.in_ + o.n_, in_);
+        o.n_ = 0;
+        o.heap_.clear();
+    }
+    uint32_t n_ = 0;
+    Vertex in_[kIn];
+    std::vector<Vertex> heap_;  // (n_ > kIn: all of them)
 };
 
 // The drawing state a primitive was kicked with (raw GS register values, the context's).
@@ -103,7 +192,7 @@ struct Primitive {
     // (host) 11: the frame's sections noted (Gs::set_stream_hud), no vertices, nothing drawn
     int type = 0;
     DrawState st;
-    std::vector<Vertex> v;  // 2 (line, sprite) or 3 (triangle)
+    VertList v;  // 2 (line, sprite) or 3 (triangle) (M36: held in the primitive)
     std::shared_ptr<const TexImage> tex;  // textured: its texture at the kick (mipmapped: level mip_lo)
     // mipmapped (TEX1 MXL > 0): the levels mip_lo + 1 .. mip_lo + mip_n its pixels may sample (the
     // GS picks the level per pixel from Q), their TEX0 (base / width / size of the level); a kicked primitive's: all of them
@@ -448,6 +537,9 @@ private:
         uint32_t rd_lo[2] = {0, 0}, rd_hi[2] = {0, 0};  // the texture's bytes, and its CLUT's
         std::vector<std::pair<uint32_t, uint32_t>> runs;  // (host) the 256-byte blocks read: (first, count) in address order
         std::vector<uint8_t> bytes;                       // their bytes at the decode
+        // (M36) the log's number when `bytes` were last the memory's in every block (the decode, snap_changed): the changes logged
+        // after it hold every block that can differ (snap_changed compares only those)
+        uint64_t bseq = 0;
     };
     std::unordered_map<std::pair<uint64_t, uint64_t>, TexSnap, TexKeyHash> tex_snaps_;
     // the last kicked primitive's textures (vertex_kick: the next one with the same TEX0 / TEXA / mip bases, the memory not
@@ -477,6 +569,7 @@ private:
     bool snap_same(const TexSnap& s) const;
     void snap_keep(TexSnap& s) const;
     uint32_t snap_changed(TexSnap& s) const;
+    bool snap_diff(const TexSnap& s, bool logged, std::vector<std::pair<uint32_t, size_t>>& out) const;
     size_t redecode_ct32(uint64_t tex0, TexImage& img) const;
     std::shared_ptr<const TexImage> texture_find(uint64_t tex0, uint64_t texa);
     void decode_texture(uint64_t tex0, uint64_t texa, TexImage& img) const;

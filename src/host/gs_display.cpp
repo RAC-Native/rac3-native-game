@@ -1020,11 +1020,21 @@ struct Reaper {
     std::vector<std::pair<std::vector<gs::Primitive>, std::shared_ptr<mrpw::WorldFrame>>> q;
     bool busy = false;
     std::thread th;
+    // (M36, RAC3_PERF_PRIM_RECYCLE) the freed frames' vectors, emptied, their memory kept: the next frames' primitives go into them
+    // (the replica's list grew from nothing every frame: some 25,000 primitives moved again at each doubling, their pages new)
+    std::vector<std::vector<gs::Primitive>> spare;
 };
 Reaper* g_reaper = nullptr;
 bool release_thread_on() {
     static const bool on = [] {
         const char* e = std::getenv("RAC3_PERF_RELEASE_THREAD");
+        return e == nullptr || std::atoi(e) != 0;
+    }();
+    return on;
+}
+bool prim_recycle_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_PERF_PRIM_RECYCLE");
         return e == nullptr || std::atoi(e) != 0;
     }();
     return on;
@@ -1041,11 +1051,12 @@ void reaper_loop() {
             g_reaper->busy = true;
         }
         job.first.clear();
-        job.first.shrink_to_fit();
+        if (!prim_recycle_on()) job.first.shrink_to_fit();
         job.second.reset();
         {
             const std::lock_guard<std::mutex> lk(g_reaper->m);
             g_reaper->busy = false;
+            if (prim_recycle_on() && g_reaper->spare.size() < 2 && job.first.capacity() != 0) g_reaper->spare.push_back(std::move(job.first));
         }
         g_reaper->cv.notify_all();
     }
@@ -1068,9 +1079,13 @@ void gs_display_release(DisplayFrame& f) {
         std::unique_lock<std::mutex> lk(g_reaper->m);
         g_reaper->cv.wait(lk, [] { return g_reaper->q.size() < 2; });
         g_reaper->q.emplace_back(std::move(f.prims), std::move(f.world));
+        f.prims = std::vector<gs::Primitive>();
+        if (!g_reaper->spare.empty()) {  // (M36: an emptied vector with its memory; gs_display_take swaps it in as the replica's list)
+            f.prims = std::move(g_reaper->spare.back());
+            g_reaper->spare.pop_back();
+        }
     }
     g_reaper->cv.notify_all();
-    f.prims = std::vector<gs::Primitive>();
     f.world.reset();
 }
 
