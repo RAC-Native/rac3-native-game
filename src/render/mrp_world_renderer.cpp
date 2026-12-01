@@ -2143,7 +2143,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
                 bool ok = 4 * static_cast<size_t>(last) + 3 < g_vkw.cmda.size() && 8 * static_cast<size_t>(first) + 7 < g_vkw.desc.size();
                 for (uint32_t r = first; ok && r <= last; ++r) {
                     const uint32_t cnt = g_vkw.cmda[4 * r], inst = g_vkw.cmda[4 * r + 1];
-                    ok = cnt == 0 || (inst == 1 && cnt % 3 == 0);
+                    ok = cnt == 0 || (inst == 1 && cnt % 3 == 0 && S.runs[r].kind == kind);  // (a run between of another kind: as before)
                     if (inst != 0) tot += cnt;
                 }
                 if (ok && tot != 0) {
@@ -2319,12 +2319,14 @@ bool g_caster_set[kProgSlots] = {};
 // taken from it (the depth-only or the lit fragment program after them, as above); 0 neither
 // (M41) a subrange's runs as one draw (RAC3_PERF_MERGE_DRAWS): their commands each one triangle list (instance 1, a multiple of 3
 // vertices) or nothing; true with their vertices in all and the first run's slot (their slots consecutive: assign_slots)
-bool merge_runs(uint32_t first, uint32_t last, uint32_t& tot, uint32_t& slot) {
-    if (perf_merge_draws() == 0 || 4 * static_cast<size_t>(last) + 3 >= g_vkw.cmda.size() || 8 * static_cast<size_t>(first) + 7 >= g_vkw.desc.size()) return false;
+bool merge_runs(const SceneFrame& S, RunKind kind, uint32_t first, uint32_t last, uint32_t& tot, uint32_t& slot) {
+    if (perf_merge_draws() == 0 || 4 * static_cast<size_t>(last) + 3 >= g_vkw.cmda.size() || 8 * static_cast<size_t>(first) + 7 >= g_vkw.desc.size() ||
+        last >= S.runs.size())
+        return false;
     tot = 0;
     for (uint32_t r = first; r <= last; ++r) {
         const uint32_t cnt = g_vkw.cmda[4 * r], inst = g_vkw.cmda[4 * r + 1];
-        if (!(cnt == 0 || (inst == 1 && cnt % 3 == 0))) return false;
+        if (!(cnt == 0 || (inst == 1 && cnt % 3 == 0 && S.runs[r].kind == kind))) return false;  // (a run between of another kind: as before)
         if (inst != 0) tot += cnt;
     }
     slot = g_vkw.desc[8 * first + 7];
@@ -2436,7 +2438,7 @@ void caster_batch(const RunKey& k, bool solid, const std::vector<uint32_t>& runs
             int pi = caster_prog(kind, alpha, cast_phase(kind, first, last));
             ++(pi >= kAllProgs && (pi < kStoreF || (pi >= kReplD && pi < kReplF)) ? g_cst.depth_draws : g_cst.fs_draws);
             uint32_t mv = 0, ms = 0;  // (M41: a later pass's shrub / tie subrange as one draw)
-            if (pi >= kReplD && pi < kReplF + kProgs && (kind == RunKind::Shrub || kind == RunKind::Tie) && merge_runs(first, last, mv, ms)) {
+            if (pi >= kReplD && pi < kReplF + kProgs && (kind == RunKind::Shrub || kind == RunKind::Tie) && merge_runs(S, kind, first, last, mv, ms)) {
                 pi += kReplMD - kReplD;
                 ++g_cst.merged, g_cst.merged_runs += n;
             } else {
