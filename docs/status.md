@@ -391,7 +391,7 @@ the boot ELF's loader, which unpacks the game.
     (`RAC3_PERF_PICTURE_SCALE`), the primitive packed (432 -> 408 bytes) and made in place. The sink 17-30 % lower on levels 2, 4, 12,
     14, 17, 29; levels 12 and 29 6 % faster (main thread); 2, 4, 14, 17 now game-thread bound. M36's primitive cost not shown recovered
     (noise). Exact: check modes 0 differ on 6 levels, RAM every frame, traces and shots identical on 14 pairs (Vulkan and OpenGL; main's
-    binary and the old paths against M37's), the gate PASS (f98e0ab, binary sha1 eb5c1a1fcb38).
+    binary and the old paths against M37's), the replica's primitives and textures hashed every frame identical, the gate PASS (f98e0ab, binary sha1 eb5c1a1fcb38).
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,
