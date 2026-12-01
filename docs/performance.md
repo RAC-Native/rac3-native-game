@@ -3561,7 +3561,8 @@ date, the oracle, the 14 tours (trace, RAM hash and shots as the goldens, 1,084 
 **After the kind check** (binary sha256 `65b1226569b2`): `RAC3_PERF_MERGE_DRAWS=0` against `=1` with `RAC3_SHADOW_HASH=50` on levels 1, 14
 and 26 EW: RAM every frame, traces, 3 shots each and 23 / 74 / 35 shadow-map hashes identical; the merge counters equal the first binary's
 on all three (10,620.2 / 6,195.0 / 17,958.3 world runs merged a frame, the casters' the same): the check never refused a subrange there.
-`=0` is the path the first round proved identical to main's binary. The gate PASS again (below).
+`=0` is the path the first round proved identical to main's binary. **The gate PASS again** on ee02240 (the same binary, `scratch/m41/gate2`:
+the 14 tours 1,110 s, views 7 the same, the guard's census and trap).
 
 ### Results
 
