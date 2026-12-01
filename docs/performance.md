@@ -2291,7 +2291,255 @@ shots (1 x before and after the fix: the menus, the text, the read-back picture)
 - The few levels left after the fix: ours 2-3 levels brighter than PCSX2's over the 3D (the GS's truncating arithmetic against the
   GPU's rounding is the first suspect).
 
+## M35: where every story level stands against 60 frames a second (2026-12-01)
+
+A measurement census, no code changed: main 083eea6 (`build/rac3-native`, `make -n rac3-native` empty: its last code commit is e92f54d,
+M33c; sha256 `58ae81cc0ad0`). Vulkan, 1920 x 1080, Render Resolution x1.00, pinned to the 890M (`VK_DRIVER_FILES`, mesa GLX / EGL
+vendor files; all 263 logged runs name `AMD Radeon 890M (RADV STRIX1)`, none an NVIDIA device), headless, one run at a time, M27's
+method (`tm.sh`, the profiler's 600-frame window, `RAC3_CLOCK` fixed). **Original** = Graphics Original, **Enhanced** = Graphics
+Enhanced at its default preset (High); **4:3** = Aspect 4:3, **widened** = Fill Screen (16:9, the double run). The tools are in
+`scratch/m35` (not committed: `tm.sh`, `round.sh`, `fw.sh`, `long.sh`, `table.py`, `mtable.py`, `windows.txt`, logs, `runs.txt`).
+
+### What the first round showed: the 3601..4200 window is not play on most levels
+
+M27's windows (level 1 frames 3001..3600 of the reference run, every other level 3601..4200 after the debug menu's warp at 3100)
+were meant for levels 4 and 14, whose opening scene is long. For a census of every level they are wrong more often than right.
+Round 1 (all 34 levels, widened Enhanced and Original; 4:3 too on 1, 2, 4, 14, 17; 78 runs) was looked at in the pictures: a shot
+at frame 4300 of each run (and, in a second pass, a shot in the middle of every 600-frame window to 9000, `q_*` runs):
+
+- **In-engine scenes (letterboxed or cockpit)** at 3601..4200 on levels 3, 4, 7, 8, 9, 12, 13, 14, 16, 23, 27 (free play from about
+  frame 6900 to 7500 on levels 3, 7, 8, 9, 23; 5100 on 27; 5700 on 14; 8700 on 16; levels 4 and 17 show a camera that stays still).
+- **Mission-select menu** on the four battle-mission levels 18, 20, 26 and 29 (the game thread is 1.5 ms: nothing of the level runs).
+  A Cross press at 3700 starts the mission on 18, 26 and 29; on 20 the menu comes late (the first press has to land near 5400),
+  and the mission it starts ends in the menu again after about 600 frames, as 12's and 29's (their skydive and fight stop in
+  the menu at about 5000 with no pad input): their free-play windows are short.
+- **Vid-Comic levels 31 to 35** play their cartoon first (FMV, about 1,000 fps in the window; `[movie]` lines in the log) until
+  about frame 7500 (8100 on 32 and 33); the 2D free play follows on 31 to 34. Level 35's cartoon runs past frame 9000: **no free-play
+  window, level 35 is not measured**.
+
+So every number from the 3601..4200 windows is kept (the third table) but labelled; the census proper uses, for each level, **a
+window of free play chosen from the pictures** (`windows.txt`; a shot 300 frames before the window's end was looked at on every
+level in the first free-play round; all in free play, level 4's and 17's with the camera standing still; level 12's and
+20's windows are a mission's last stretch). It is the first table below.
+
+### The census: free play, widened, every level (Enhanced and Original)
+
+Two full rounds, in each of which every level was run with the same binary: **f**, with the machine quiet (rac1's work about 2.5
+to 5.8 cores busy beside, median 2.9, one level with a compile running), and **g**, with it loaded (4.2 to 10.5 cores, median 8.1,
+cc1plus on 16 of the 62 runs). fps is `f / g`; the other columns (frame time of the window's 600 frames, ms a frame as M27's table:
+the game thread's `Game code (EE update)`, GPU busy, the DMA sink thread's busy time, the main thread's CPU time, the main
+thread's wait for the world's scene workers) and the **limit** are f's (the profiler's own verdict: `sink`, `game`, `GPU`,
+`main` = CPU-bound on the main thread; `none/x` = no single bottleneck, x the largest of the four; `[g: y]` where the loaded round says y;
+`~` = f itself ran with a noise flag). Level 1's row is the reference run's window (r2 / r1 of the reference-level rounds below).
+1% low is f's: it includes one screenshot frame (a few hundred ms, taken 300 frames before the window's end) which makes it lower
+by about 10 to 15 % than the same cell without (compare the reference rows below); the mean fps is lowered by about 1 % at most.
+
+| level | window | EW fps (f / g) | 1% low | game | GPU | sink | main CPU | scene | limit | OW fps (f / g) | 1% low | game | GPU | sink | main CPU | scene | limit |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 3001..3600 | 58 / 34 | 36 | 15.8 | 13.1 | 8.4 | 12.0 | 2.6 | none/game [g: game] | 67 / 39 | 39 | 13.6 | 11.1 | 6.8 | 8.4 | 3.4 | game ~ |
+| 2 | 3601..4200 | 54 / 43 | 23 | 13.8 | 13.4 | 13.4 | 12.9 | 0.4 | sink | 66 / 37 | 22 | 11.6 | 9.2 | 10.4 | 9.6 | 0.6 | sink |
+| 3 | 7801..8400 | 51 / 42 | 23 | 15.5 | 12.2 | 5.8 | 8.7 | 9.0 | none/game [g: none/GPU] | 69 / 35 | 21 | 10.0 | 8.8 | 4.8 | 5.0 | 8.1 | none/game |
+| 4 | 4201..4800 | 51 / 43 | 16 | 12.9 | 13.5 | 13.7 | 14.4 | 0.3 | sink | 64 / 39 | 22 | 12.4 | 10.1 | 11.4 | 9.8 | 0.3 | sink |
+| 5 | 4801..5400 | 51 / 40 | 22 | 16.5 | 13.8 | 14.1 | 14.9 | 1.2 | none/game [g: sink] | 54 / 31 | 24 | 12.4 | 12.0 | 13.4 | 12.2 | 1.4 | sink |
+| 6 | 4201..4800 | 68 / 43 | 24 | 12.4 | 10.7 | 5.9 | 5.4 | 5.9 | game | 68 / 35 | 21 | 12.8 | 7.6 | 4.8 | 4.3 | 6.2 | game [g: none/game] |
+| 7 | 7201..7800 | 82 / 62 | 34 | 11.6 | 9.4 | 4.8 | 6.1 | 0.3 | game | 109 / 58 | 36 | 8.7 | 6.5 | 4.2 | 4.7 | 0.8 | game |
+| 8 | 7201..7800 | 67 / 53 | 28 | 14.0 | 12.1 | 6.2 | 6.9 | 1.8 | game | 86 / 46 | 30 | 10.7 | 8.8 | 5.9 | 5.3 | 3.6 | game |
+| 9 | 7201..7800 | 59 / 41 | 27 | 13.9 | 11.0 | 13.9 | 9.1 | 0.0 | sink | 70 / 35 | 23 | 9.8 | 8.5 | 11.7 | 8.1 | 0.0 | sink |
+| 10 | 3601..4200 | 71 / 61 | 27 | 13.6 | 10.3 | 5.1 | 5.5 | 1.6 | game | 95 / 42 | 31 | 9.9 | 7.3 | 4.8 | 5.3 | 1.6 | game |
+| 11 | 3601..4200 | 81 / 66 | 26 | 12.0 | 9.0 | 4.8 | 4.5 | 0.3 | game [g: GPU] | 84 / 51 | 25 | 11.5 | 7.0 | 5.4 | 3.7 | 0.4 | game |
+| 12 | 4201..4800 | 56 / 42 | 19 | 10.1 | 12.2 | 9.4 | 15.5 | 0.6 | main | 49 / 34 | 16 | 11.9 | 12.9 | 11.4 | 16.7 | 0.9 | none/main |
+| 13 | 4201..4800 | 85 / 58 | 26 | 11.1 | 8.8 | 6.8 | 6.0 | 0.9 | game | 98 / 57 | 22 | 9.5 | 7.0 | 6.1 | 4.3 | 1.6 | game |
+| 14 | 6001..6600 | 46 / 37 | 21 | 17.5 | 15.0 | 15.1 | 16.3 | 0.1 | none/game [g: sink] | 47 / 30 | 22 | 17.0 | 12.1 | 16.5 | 13.3 | 0.2 | sink |
+| 16 | 8401..9000 | 57 / 36 | 24 | 13.6 | 11.8 | 5.1 | 6.8 | 1.1 | game (GL wait 4) | 50 / 36 | 13 | 15.5 | 12.3 | 7.2 | 8.2 | 2.9 | game (GL wait 4) |
+| 17 | 4201..4800 | 47 / 40 | 21 | 14.9 | 15.4 | 15.1 | 16.6 | 0.4 | none/main [g: none/GPU] | 44 / 31 | 17 | 17.3 | 15.3 | 18.6 | 17.0 | 0.3 | sink |
+| 18 | 4201..4800 | 58 / 47 | 25 | 11.7 | 10.8 | 11.4 | 12.6 | 0.0 | sink | 52 / 37 | 21 | 15.3 | 11.9 | 16.0 | 13.1 | 0.1 | sink |
+| 19 | 4201..4800 | 62 / 36 | 24 | 12.1 | 10.9 | 12.3 | 10.2 | 0.3 | sink | 51 / 36 | 21 | 16.0 | 12.6 | 17.1 | 12.5 | 0.2 | sink |
+| 20 | 6001..6600 | 44 / nan | 17 | 21.1 | 11.5 | 11.8 | 15.5 | 1.3 | game | 46 / 38 | 17 | 21.0 | 14.7 | 11.3 | 13.6 | 0.8 | game |
+| 21 | 4201..4800 | 76 / 46 | 29 | 12.8 | 9.3 | 4.5 | 3.5 | 2.6 | game | 71 / 45 | 21 | 13.7 | 10.2 | 6.3 | 5.0 | 4.4 | game |
+| 22 | 4201..4800 | 44 / 35 | 21 | 18.2 | 15.0 | 15.5 | 15.5 | 0.9 | none/game [g: sink] | 38 / 29 | 21 | 24.0 | 16.6 | 20.2 | 15.9 | 0.7 | sink |
+| 23 | 7801..8400 | 43 / 35 | 20 | 19.7 | 16.8 | 7.6 | 18.0 | 2.5 | none/game [g: GPU] | 42 / 33 | 16 | 22.4 | 16.0 | 8.9 | 10.6 | 4.6 | game |
+| 24 | 4201..4800 | 81 / 51 | 33 | 12.0 | 8.4 | 4.8 | 5.8 | 0.4 | game | 76 / 51 | 32 | 12.8 | 7.6 | 6.0 | 5.2 | 0.9 | game |
+| 26 | 4201..4800 | 18 / 11 | 8 | 12.7 | 21.4 | 4.9 | 15.4 | 5.0 | game (GL wait 44) | 11 / 11 | 5 | 21.1 | 33.7 | 7.6 | 23.2 | 7.8 | game (GL wait 68) |
+| 27 | 5401..6000 | 92 / 62 | 36 | 10.4 | 8.3 | 5.1 | 5.7 | 0.1 | game | 87 / 67 | 28 | 10.9 | 7.5 | 6.8 | 5.1 | 0.1 | game |
+| 28 | 4801..5400 | 78 / 46 | 32 | 11.6 | 9.0 | 5.0 | 4.3 | 4.2 | game | 71 / 52 | 35 | 13.5 | 8.4 | 6.3 | 4.2 | 3.9 | game |
+| 29 | 4201..4800 | 52 / 32 | 22 | 13.8 | 14.1 | 11.4 | 16.1 | 0.1 | none/main [g: main] | 40 / 33 | 15 | 18.4 | 14.9 | 14.6 | 22.4 | 0.1 | main [g: none/main] ~ |
+| 30 | 4201..4800 | 142 / 86 | 48 | 5.9 | 6.6 | 4.2 | 2.1 | 0.0 | GPU | 152 / 138 | 31 | 5.7 | 4.5 | 4.9 | 1.9 | 0.0 | sink |
+| 31 | 7801..8400 | 116 / 65 | 35 | 8.0 | 7.3 | 5.2 | 3.3 | 0.0 | GPU [g: game] | 100 / 77 | 6 | 7.6 | 6.5 | 6.8 | 2.8 | 0.1 | sink [g: game] |
+| 32 | 8401..9000 | 110 / 69 | 37 | 8.1 | 7.1 | 5.0 | 4.5 | 0.0 | GPU [g: sink] | 119 / 78 | 38 | 7.8 | 5.1 | 5.4 | 3.5 | 0.1 | game |
+| 33 | 8401..9000 | 125 / 78 | 35 | 6.2 | 7.1 | 4.7 | 3.8 | 0.0 | GPU [g: sink] | 122 / 91 | 33 | 7.4 | 5.3 | 5.9 | 3.7 | 0.0 | game |
+| 34 | 7801..8400 | 117 / 66 | 39 | 8.1 | 6.5 | 5.4 | 3.3 | 0.0 | game | 106 / 81 | 37 | 8.7 | 5.2 | 6.6 | 3.2 | 0.1 | sink [g: game] |
+| 36 | 4201..4800 | 123 / 66 | 34 | 7.8 | 7.2 | 4.3 | 3.2 | 0.0 | GPU [g: game] | 136 / 92 | 33 | 6.9 | 5.8 | 5.5 | 3.1 | 0.0 | game [g: sink] |
+
+**Which levels reach 60** (mean fps in the quiet round f; the loaded round g in brackets only where it too reaches 60):
+
+- **Enhanced widened (the goal): 17 of 33 measured levels**: 6, 7 (also g), 8, 10 (g), 11 (g), 13, 19, 21, 24, 27 (g), 28, 30 (g),
+  31 (g), 32 (g), 33 (g), 34 (g), 36 (g). Below 60: 1 (58), 2 (54), 3 (51), 4 (51), 5 (51), 9 (59), 12 (56), 14 (46), 16 (57),
+  17 (47), 18 (58), 20 (44), 22 (44), 23 (43), 26 (18), 29 (52). Levels 30 to 36 are 2D, the cheap ones.
+- **Original widened: 21 of 33**: 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 13, 21, 24, 27, 28, 30 to 34, 36 (g also on 27, 30 to 34, 36).
+  Below 60: 5 (54), 12 (49), 14 (47), 16 (50), 17 (44), 18 (52), 19 (51), 20 (46), 22 (38), 23 (42), 26 (11), 29 (40).
+- **Enhanced against Original, from these two columns, is confounded by run order**: in each of f and g all the Enhanced runs
+  came first and all the Original runs after (an hour or more later); f's Enhanced runs had 2.7 other cores busy (median) and its
+  Original runs 4.7, g's 8.2 and 8.1. Original ran slower than Enhanced on 16 of 32 levels in f and 20 of 32 in g, which it should
+  not (r2 below, interleaved, has Original 12 to 38 % ahead on every reference level): a drifting machine state (rac1's load, and
+  perhaps the shared power budget) and not the renderer. Only the interleaved reference rows tell Original from Enhanced.
+- **No level holds 60**: the quiet round's 1% low is 8 to 48 fps (median 26) Enhanced and 5 to 39 (22) Original, at means of 18 to
+  142 and 11 to 152. The slowest frames of a window are two to four times its mean; the cause was not looked at (a screenshot frame
+  is one of the six slowest, but the reference rows below, without one, have 1% lows of 26 to 48 at means 54 to 102).
+- **The machine's state moves a cell more than any code change since M31**: g / f fps is a median 0.68 (0.54 to 0.86 Enhanced,
+  0.44 to 1.0 Original) between the quiet and the loaded rounds, the same binary, one to two hours apart.
+
+### The five reference levels, four modes, two rounds
+
+Levels 1, 2, 4, 14, 17 (M27's windows: level 1 3001..3600, the others 3601..4200; the pictures there are free play on 1, in-engine
+scenes on 4, 14, free play on 2 and 17, but they are the rows that M27 to M34 measured): **r1** is round 1 (rac1's work beside it: 6.9
+to 22 cores busy, median 7.4; `~` = another noise flag: over 8 cores or a compiler running), **r2** a second round an hour and
+a half later at a quiet moment (2.9 to 6.9 cores, median 4.3).
+
+| level, mode | r1 (loaded) fps / 1% low | game | GPU | sink | limit | r2 (quiet) fps / 1% low | game | GPU | sink | main CPU | scene | limit |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1, Enhanced 4:3 | 51 / 29 | 12.9 | 14.9 | 12.8 | none/GPU | 66 / 40 | 10.6 | 10.8 | 7.9 | 10.9 | 2.9 | none/main |
+| 1, Enhanced widened | 34 / 24 | 28.1 | 23.0 | 16.3 | game | 58 / 36 | 15.8 | 13.1 | 8.4 | 12.0 | 2.6 | none/game |
+| 1, Original 4:3 | 56 / 35 | 13.5 | 13.3 | 11.3 | none/game | 80 / 48 | 9.0 | 9.0 | 7.2 | 7.4 | 3.1 | none/GPU |
+| 1, Original widened | 39 / 31 | 25.5 | 19.0 | 12.1 | game | 67 / 39~ | 13.6 | 11.1 | 6.8 | 8.4 | 3.4 | game |
+| 2, Enhanced 4:3 | 22 / 9~ | 24.1 | 29.0 | 33.3 | sink | 66 / 33 | 7.8 | 10.8 | 11.6 | 11.0 | 0.1 | sink |
+| 2, Enhanced widened | 34 / 20~ | 23.9 | 21.3 | 25.4 | sink | 56 / 27 | 14.0 | 13.2 | 13.4 | 12.2 | 0.3 | sink |
+| 2, Original 4:3 | 31 / 17~ | 14.8 | 18.5 | 26.6 | sink | 74 / 38 | 6.9 | 6.3 | 9.6 | 9.4 | 0.5 | sink |
+| 2, Original widened | 39 / 24 | 21.4 | 15.1 | 22.2 | sink | 64 / 36 | 12.6 | 8.3 | 11.7 | 9.8 | 0.4 | sink |
+| 4, Enhanced 4:3 | 45 / 23~ | 9.4 | 13.0 | 17.6 | sink | 71 / 39 | 5.6 | 9.7 | 11.0 | 9.8 | 0.6 | sink |
+| 4, Enhanced widened | 38 / 23~ | 19.5 | 18.2 | 20.7 | sink | 61 / 35 | 11.8 | 11.3 | 12.8 | 12.0 | 0.3 | sink |
+| 4, Original 4:3 | 51 / 18~ | 8.4 | 8.4 | 15.7 | sink | 94 / 43 | 4.6 | 6.5 | 8.0 | 7.5 | 0.4 | sink |
+| 4, Original widened | 42 / 23~ | 17.9 | 12.1 | 20.2 | sink | 76 / 42 | 10.0 | 6.8 | 11.0 | 8.7 | 0.3 | sink |
+| 14, Enhanced 4:3 | 49 / 26 | 8.1 | 11.3 | 17.4 | sink | 74 / 36 | 5.2 | 7.7 | 11.0 | 8.5 | 0.0 | sink |
+| 14, Enhanced widened | 46 / 24 | 15.1 | 13.0 | 17.8 | sink | 72 / 35 | 9.7 | 11.2 | 10.9 | 10.2 | 0.1 | GPU |
+| 14, Original 4:3 | 53 / 24 | 7.0 | 8.3 | 16.4 | sink | 102 / 44 | 4.1 | 5.0 | 8.1 | 6.0 | 0.0 | sink |
+| 14, Original widened | 50 / 28 | 13.5 | 8.5 | 17.5 | sink | 92 / 40 | 7.0 | 6.6 | 8.6 | 6.7 | 0.1 | sink |
+| 17, Enhanced 4:3 | 40 / 20 | 10.4 | 14.0 | 20.4 | sink | 63 / 28 | 6.0 | 10.7 | 12.3 | 11.1 | 0.1 | sink |
+| 17, Enhanced widened | 38 / 20 | 18.0 | 16.3 | 22.6 | sink | 54 / 26 | 13.2 | 12.2 | 15.0 | 12.7 | 0.3 | sink |
+| 17, Original 4:3 | 45 / 24 | 9.1 | 10.8 | 20.2 | sink | 77 / 39 | 5.3 | 9.1 | 10.9 | 9.2 | 0.0 | sink |
+| 17, Original widened | 41 / 23 | 17.1 | 12.7 | 21.1 | sink | 70 / 34 | 10.2 | 10.0 | 9.7 | 10.0 | 0.2 | sink |
+
+Read against M27, M31 and M34: nothing here is a regression. r1 is the loaded machine of M27 / M31 (level 1 Enhanced widened 34 fps,
+game 28 ms against M31's 33-39 fps, 26-30 ms; level 2 widened Enhanced 34 against 38-40; level 4's sink 17 to 21 ms against
+M28a's 36-52 and M27's 38-55: the VU1 port, M28a) and r2, an hour and a half later, is 31 to 194 % faster (median 65 %) on all 20 rows with no code
+between them (level 1 Enhanced widened 58 fps, game thread 15.8 ms, GPU 13.1; M34 had 78 fps / GPU 10.4 ms at a quiet moment at 4:3,
+r2's Enhanced 4:3 66 fps / GPU 10.8 ms). A cell that moved more than 30 % is a change of machine state: the rounds are read as
+a pair, never one by itself.
+
+### Every level at M27's window (3601..4200 after the warp), widened, round 1
+
+For comparison with M27 and the tables above; what the window shows decides what the number means. Round 1 ran with
+6.3 to 21.5 other cores busy (the last column: Enhanced / Original); 20 of its 78 runs have a noise flag (other cores above 8 or a
+compiler running); this table is the loaded one: do not read speed from it.
+
+| level | what 3601..4200 shows | EW fps | game | GPU | sink | limit | OW fps | game | GPU | sink | limit | load (other cores) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2 | free play | 34 | 23.9 | 21.3 | 25.4 | sink | 39 | 21.4 | 15.1 | 22.2 | sink | 8.3 / 7.7 |
+| 3 | in-engine scene (ship) | 43 | 19.7 | 11.2 | 4.9 | game | 42 | 20.7 | 8.3 | 5.7 | game | 21.5 / 21.0 |
+| 4 | in-engine scene (letterbox) | 38 | 19.5 | 18.2 | 20.7 | sink | 42 | 17.9 | 12.1 | 20.2 | sink | 10.5 / 8.8 |
+| 5 | free play | 35 | 20.3 | 16.9 | 24.6 | sink | 37 | 19.6 | 14.8 | 23.2 | sink | 9.5 / 9.1 |
+| 6 | free play | 39 | 21.6 | 15.2 | 9.6 | game | 48 | 17.9 | 9.9 | 7.7 | game | 10.1 / 7.0 |
+| 7 | in-engine scene (title card) | 85 | 9.7 | 8.0 | 3.2 | game | 134 | 7.3 | 3.5 | 2.3 | game | 6.3 / 5.8 |
+| 8 | in-engine scene | 101 | 7.1 | 3.5 | 1.8 | none/game | 101 | 7.8 | 2.7 | 1.8 | game | 8.9 / 9.6 |
+| 9 | in-engine scene (cockpit) | 51 | 13.2 | 7.9 | 12.8 | sink | 68 | 9.8 | 3.9 | 10.0 | sink | 16.7 / 10.4 |
+| 10 | free play | 43 | 22.5 | 14.1 | 9.6 | game | 43 | 22.7 | 11.6 | 9.3 | game | 9.2 / 9.7 |
+| 11 | free play | 51 | 19.2 | 11.8 | 8.4 | game | 62 | 15.9 | 7.4 | 6.9 | game | 7.4 / 6.8 |
+| 12 | in-engine scene (cockpit) | 82 | 8.5 | 6.7 | 7.6 | sink | 97 | 6.8 | 2.9 | 7.0 | sink | 7.3 / 7.3 |
+| 13 | in-engine scene (cockpit) | 68 | 14.0 | 9.7 | 8.4 | game | 83 | 11.5 | 6.8 | 7.2 | game | 7.1 / 7.0 |
+| 14 | in-engine scene (letterbox) | 46 | 15.1 | 13.0 | 17.8 | sink | 50 | 13.5 | 8.5 | 17.5 | sink | 7.4 / 7.2 |
+| 16 | in-engine scene (letterbox) | 40 | 23.0 | 12.8 | 8.0 | game | 55 | 16.5 | 9.7 | 6.7 | game | 7.6 / 7.4 |
+| 17 | free play (static camera) | 38 | 18.0 | 16.3 | 22.6 | sink | 41 | 17.1 | 12.7 | 21.1 | sink | 7.4 / 7.1 |
+| 18 | mission-select menu | 74 | 1.6 | 1.2 | 5.8 | main | 62 | 1.6 | 1.2 | 5.5 | main | 7.2 / 7.3 |
+| 19 | free play | 40 | 19.6 | 12.7 | 21.1 | sink | 47 | 17.6 | 9.1 | 19.1 | sink | 7.6 / 7.3 |
+| 20 | scene, then menu / load (game thread 1.5 ms) | 69 | 1.6 | 1.3 | 5.2 | main | 63 | 1.5 | 1.2 | 5.6 | main | 7.4 / 7.2 |
+| 21 | free play | 51 | 19.4 | 9.5 | 7.5 | game | 65 | 15.2 | 6.6 | 6.5 | game | 7.3 / 7.0 |
+| 22 | free play | 36 | 22.7 | 15.7 | 22.7 | sink | 37 | 21.5 | 12.8 | 23.8 | sink | 7.3 / 7.4 |
+| 23 | in-engine scene (letterbox) | 76 | 11.8 | 9.2 | 4.8 | game | 90 | 10.6 | 6.4 | 3.7 | game | 7.3 / 7.2 |
+| 24 | free play | 54 | 18.0 | 11.2 | 9.3 | game | 64 | 15.2 | 7.8 | 7.9 | game | 7.1 / 7.3 |
+| 26 | mission-select menu | 64 | 1.4 | 1.3 | 4.9 | main | 69 | 1.6 | 1.2 | 5.7 | main | 7.2 / 7.3 |
+| 27 | in-engine scene (letterbox) | 74 | 12.8 | 9.6 | 4.3 | game | 116 | 8.4 | 4.2 | 2.9 | game | 8.1 / 7.6 |
+| 28 | free play | 62 | 15.4 | 10.4 | 8.6 | game | 68 | 13.0 | 7.4 | 8.2 | game | 7.1 / 7.6 |
+| 29 | mission-select menu | 74 | 1.5 | 1.2 | 6.1 | main | 59 | 1.5 | 1.2 | 5.5 | main | 7.4 / 7.3 |
+| 30 | free play (2D) | 81 | 11.0 | 8.5 | 10.5 | sink | 103 | 8.7 | 4.3 | 6.5 | sink | 7.3 / 7.2 |
+| 31 | FMV | 1053 | 0.6 | 0.1 | 0.0 | game | 1104 | 0.6 | 0.1 | 0.0 | game | 7.4 / 7.4 |
+| 32 | FMV | 950 | 0.8 | 0.1 | 0.0 | game | 1066 | 0.6 | 0.1 | 0.0 | game | 7.2 / 7.1 |
+| 33 | FMV | 1433 | 0.4 | 0.1 | 0.0 | game | 888 | 0.9 | 0.1 | 0.0 | game | 7.7 / 7.6 |
+| 34 | FMV | 1089 | 0.7 | 0.1 | 0.0 | game | 1223 | 0.6 | 0.1 | 0.0 | game | 7.3 / 8.4 |
+| 35 | FMV | 1093 | 0.7 | 0.1 | 0.0 | game | 1032 | 0.7 | 0.1 | 0.0 | game | 7.2 / 6.9 |
+| 36 | free play (2D) | 73 | 13.0 | 9.0 | 10.7 | game | 102 | 9.1 | 5.3 | 7.5 | sink | 7.3 / 7.5 |
+
+### What limits the others
+
+(`game` in the tables is `Game code (EE update)`; the profiler's verdict "bound by the game thread" uses the thread's busy time, which
+adds its waits: level 16's 4 ms of GL waits, level 26's 44.) The verdict is seldom a single one. Of the 16 Enhanced levels below 60:
+the sink on 2, 4, 9, 18; the game thread on 16, 20, 26; the main thread's CPU on 12; and **8 with "no single bottleneck"** (1, 3, 5, 14,
+17, 22, 23, 29), where the game thread, the sink, the GPU and the main thread's CPU are all 12 to 20 ms (level 14: game 17.5, GPU 15.0,
+sink 15.1, main CPU 16.3; level 17: 14.9, 15.4, 15.1, 16.6; level 22: 18.2, 15.0, 15.5, 15.5): such a level gets to 60 only when all four
+are under 16.7 ms. Original widened, below 60: the sink on 5, 14, 17, 18, 19, 22; the game thread on 16, 20, 23, 26; the main
+thread's CPU on 12 and 29.
+
+- **The sink** (the packet's VU1 work, the replica's input): 9.4 to 15.5 ms on the 12 levels that start M28a's program at 0x116078
+  (2, 4, 5, 9, 12, 14, 17, 18, 19, 20, 22, 29; M28a ported it at build time: the sink went from 36-57 ms to this); 4.2 to 8.4 ms on
+  each of the other 21 levels (Original 10.4 to 20.2 against 4.2 to 8.9). 11 of the 16 Enhanced levels below 60 are among the 12.
+- **The game thread** (the double run, widened): over the 16.7 ms budget in Enhanced on 14 (17.5), 20 (21.1), 22 (18.2), 23 (19.7);
+  14 to 16.7 on 1, 3, 5, 8, 17; the median of the 3D levels 13.6 ms (10.1 to 21.1). Original widened: over on 14, 17, 20, 22 (24.0), 23
+  (22.4), 26, 29.
+- **The GPU** is the verdict on no level of the quiet round, but it is among the largest on the heaviest (Enhanced 14.1 to 21.4 ms on
+  14, 17, 22, 23, 26, 29; Original 14.7 to 16.6 on 17, 20, 22, 23, 29 and 33.7 on 26).
+- **The main thread's CPU** (the drawing's CPU side, Enhanced): 14.4 to 18.0 ms on 4, 5, 12, 14, 17, 20, 22, 23, 26, 29.
+- **Level 26 (the hoverbike city)** is the one level under 20 fps: 18 fps Enhanced, 11 Original, 1% low 8 and 5. The game thread
+  stands in "Game thread: wait for a GL call" 44 ms a frame (68 in Original; every other level's window: under 5), the GPU busy
+  21.4 / 33.7 ms (Enhanced: the world pass 8.0 ms average and 23 ms at its worst, shadow cascade 0 4.9, occlusion 1.8), the main
+  thread's CPU 15.4 / 23.2 ms, the scene wait 5.0 / 7.8 ms. What the GL call is, and why the GPU is not saturated (21 ms of a 57 ms
+  frame), was not looked at.
+
+### The three bottlenecks to attack next
+
+Ranked by levels below 60 and by the milliseconds that separate them from it.
+
+1. **The 0x116078 program's cost in the DMA sink thread** (12 levels: 2, 4, 5, 9, 12, 14, 17, 18, 19, 20, 22, 29; 11 of the 16
+   below-60 Enhanced rows, 9 of 12 Original). Evidence: the sink is 13.1 ms a frame on average on those levels against 5.7 on the
+   other 15 3D levels (Enhanced; Original 14.4 against 6.1), and the mean fps 52 against 67 (Original 52 against 72); in the loaded round
+   g the same shape (sink 20.1 against 9.1, fps 39 against 48). Every one of the 12 has a larger sink than any other level (9.4 to 15.5
+   against 4.2 to 8.4). The sink is the profiler's verdict on 4 Enhanced and 6 Original rows. M28a made the program run in the sink
+   at all; its per-frame cost remains. A sampler profile of the sink thread on one such level (2 or 17: M31's method) comes before
+   any port: nothing here says where in the program the time goes.
+2. **The widened view's game thread**: the verdict or the largest of the four on 20 of the 33 Enhanced rows (1, 3, 5, 6, 7, 8, 10,
+   11, 13, 14, 16, 20, 21, 22, 23, 24, 26, 27, 28, 34). Evidence (r2, quiet): widened adds 2.9 to 7.2 ms to the game thread on every
+   reference level (Enhanced 10.6 / 7.8 / 5.6 / 5.2 / 6.0 ms at 4:3 against 15.8 / 14.0 / 11.8 / 9.7 / 13.2 widened on levels
+   1 / 2 / 4 / 14 / 17; Original 9.0 / 6.9 / 4.6 / 4.1 / 5.3 against 13.6 / 12.6 / 10.0 / 7.0 / 10.2); the widened Enhanced game thread
+   is 10 to 21 ms (median 13.6); the levels that miss 60 for it alone are 3 (15.5), 16 and 23 (19.7), with 1 (15.8) at the edge.
+   The known shape of the fix is M27's and rac1's (the moby-only second run on a host world); M27 stopped it because the host's world
+   was not exact, and M28d, M29, M30 and M31 have since taken the skinning, the culls, the pose and the kick off the thread.
+3. **Enhanced's drawing on the heaviest levels, and level 26's stall.** Evidence: Enhanced GPU 14.1 to 21.4 ms on 14, 17, 22, 23, 26 and
+   29; the world pass is 7 to 8 ms of it on 23 and 26 (3.4 on 22), the occlusion 1.8 to 1.9 ms on every Enhanced level; the main
+   thread's CPU 14.4 to 18 ms on ten levels; level 26's game thread 44 ms in a GL call (68 in Original) is the only cell under 20 fps
+   and the first thing to look at (one level at 18 fps, not an average). For the rest M34's "Left" list stands (a compute pass making
+   the frame's vertices once for the world).
+
+Not ranked: the stutter (1% lows of 5 to 48 fps at means above 50); the cells where Original ran slower than Enhanced (run order,
+above); levels 12, 20 and 29, whose free play lasts about 600 frames (one short window each).
+
+### Load notes, slips, what was not done
+
+- **Load**: `tm.sh` waited for under 8 busy cores (a 5 s `/proc/stat` sample; rac1's builds and gates ran beside the
+  whole time, 2.5 to 22 cores) and for 16 GB free (up to 120 s to 15 min a run, then ran and flagged), logged the cores other processes
+  used during each run (`runs.txt`: load average before and after, other cores, compilers at the start), and the table flags a run with
+  more than 8 other cores or a compiler. The one-minute load average was no use as a gate (it includes the run before); it is logged.
+  Round 1 (loaded, noise flags on 20 of 78), r2 (quiet, 1 of 20), f (quiet, 1 of 66), g (loaded, 36 of 62).
+- **Slip, the first launches**: two `round.sh` scripts started at once (a first started with `nohup`, thought dead, then a second one);
+  both passed `tm.sh`'s `pgrep` check before their waits, so two level-1 runs may have overlapped (identical `load0` and `load1` on both
+  lines). Those two runs' logs were set aside (`scratch/m35/void`, text only) and level 1 run again after an `flock` was added to `tm.sh`;
+  nothing in the tables is from them. The Bash harness refused one `rm scratch/m35/tm/*` (a glob it could not size); the files were
+  moved with `mv` instead. A stray orphan `tm.sh` (a wait loop of a killed driver, by my own PID) ran one `g` cell late (L28 Enhanced:
+  noisy flag on). No code, codegen, `~/.config` or other project was touched, no `pgrep -f` / `pkill`.
+- **Not done**: the OpenGL renderer (Vulkan only); other presets; level 35 (a cartoon past frame 9000); a free-play window for
+  levels 12, 20 and 29 longer than about 600 frames; the cause of the 1% lows; per-level pad scripts (everything with the reference
+  pads and the warp, plus a Cross press on the menu levels).
+
 ## What is left toward 60 frames a second
+
+M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
+Enhanced's drawing (the GPU's world pass, the main thread's CPU) with level 26's GL stall.
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
 12 %, the pose 7.5 %, the draw loop 3 %), the packet's kick ~19 % (the DMAC's walk of the widened parts, the world scene's capture, the
