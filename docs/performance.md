@@ -2658,13 +2658,148 @@ texture lookups (18 %: mostly a CT32 image copied whole before its changed block
   used `pgrep -f` (a read-only check; stopped within a minute and replaced). No code generator, `~/.config` or other project
   touched; no `pkill`; every process stopped was my own.
 
+## M37: the sink's uploads and CT32 remakes, the main thread's primitives (2026-12-01)
+
+What M36 left in the DMA sink of the 12 levels running the core's VU1 set 0x116078, and the main thread's cost of M36's bigger
+primitive. Vulkan, 1920 x 1080 on the 890M (every logged run names `AMD Radeon 890M (RADV STRIX1)`; the OpenGL runs' profiler names
+the same device; no NVIDIA device), headless, one run at a time with M36's `tm.sh` (copied to `scratch/m37`, not committed: `tm.sh`,
+`ab2.sh` interleaved pairs, `same.sh` proofs, `prof.sh` the sampler, `tools/` the tables). **The machine was loaded through all of
+M37** (rac1's work: 5.5 to 9.5 other cores busy on every run, `runs.txt`): only the interleaved pairs below compare.
+
+### Profile first
+
+The sampler (`RAC3_SAMPLE_STACKS`) on main's binary (f872a4c, sha256 fe0b1f36e3a1), each level's free-play window, widened Enhanced.
+The sink thread (self time, a library's charged to its first caller in the executable):
+
+| part of the sink | L2 | L17 | L14 |
+|---|---|---|---|
+| IMAGE uploads into the GS memory (`image_data_fast`) | 26.7 % | 35.4 % | 28.7 % |
+| textures at the kick: of which the CT32 image copied whole before its changed blocks are decoded again (`texture_find`'s memcpy) | 19.7 %: 14.4 % | 18.2 %: 13.7 % | 22.2 %: 17.5 % |
+| GIF decode | 15.7 % | 10.4 % | 11.1 % |
+| VU1 program 0x116078 + EFU | 13.1 % | 12.7 % | 11.5 % |
+| VIF stream / commands | 12.4 % | 11.5 % | 14.9 % |
+| primitives made (vertex_kick, the list, `Primitive(Primitive&&)`) | 10.6 % | 10.3 % | 10.3 % |
+| samples | 5,095 | 6,626 | 5,492 |
+
+- **The uploads are T8**: 70 % of `image_data_fast`'s samples on L2 are the T8 branch's address and compare (a pixel at a time: the
+  page table's entry, the modulo, the byte compare). They are real: on L2 about 1.1 million pixels a frame are uploaded and **0.9
+  million of them change the memory** (the game's textures take turns in the same GS pages: the M37 counters below).
+- **The CT32 remake**: two a frame (the frame read as a texture), each a copy of the whole image (`make_shared<TexImage>(*img)`) before
+  the changed blocks (some 30,000 texels) are decoded again.
+
+The main thread on levels 12 and 29 (widened Enhanced): the driver (Vulkan, from the world renderer's `draw_batch`) 27 / 36 %, the
+replica's `draw_list` 25 / 20 % self. In `draw_list`: on **L12, 38 % of it is one loop**: a picture put into a scaled render target (a
+type-7 primitive: the memory's picture over a target drawn at 3.75 x), every one of its ~2 million pixels with a float division,
+`std::min` and a 4-byte `memcpy` (105 such pictures in the run, ~24 ms each: spikes); the rest, on both levels, is the first touch of
+each primitive (`pr.twin`, at byte 424 of 432) and of its vertices (the `mk` lambda): memory.
+
+### What was changed (each exact; `=0` the old path, `=2` testing: both, compared, a summary at exit)
+
+- **T8 uploads a block row at a time** (`RAC3_PERF_UPLOAD_T8`, `t8_run_simd` in runtime/gs/gs_emu.cpp). 16 pixels from a multiple of
+  16 lie in one block's row, which is a fixed 16 of the 64 bytes of one of the block's four columns (PIX8 interleaves rows 4c..4c+3 in
+  column c): one 16-byte load, and per quarter of the column a byte shuffle, a blend, a compare and a store when something changed;
+  [lo, hi) and the changed count from the compare's mask (ctz / clz / popcount), exactly as the pixel loop leaves them. SSSE3 / SSE4.1
+  behind `target` attributes, used where `__builtin_cpu_supports` says so (else the pixel loop). Check mode: the pixel loop from the
+  same memory (the piece's pages kept and put back), memory, [lo, hi), position and counts compared.
+- **An upload piece that changes nothing, skipped** (`RAC3_PERF_UPLOAD_SKIP`). Every change of the GS memory goes through
+  `note_change` (checked: `write_pixel`, `write_ct32_rect`, the uploads, the substitutes' undo; `vram()` has no other writer); it now
+  also numbers each change and stamps the 8 KB pages it touched. A piece (its BITBLTBUF / TRXPOS / TRXREG, where in the area it
+  starts, its size) is kept with its bytes, the pages it may write and the change number after it; the same piece again, its bytes
+  the same and no page stamped since, would write what the memory holds: skipped (the position moved on, the counters as before).
+  On L2 a sixth of the uploaded pixels (184,000 a frame), on L17 / L14 none (their pieces' pages are rewritten in between).
+- **A CT32 remake in a kept image** (`RAC3_PERF_TEX_RECYCLE`, `Gs::ct32_remake`). The snapshot keeps its last 8 images with the blocks
+  every later remake took again; one that no primitive holds any more (`use_count() == 1`, then an acquire fence: the release
+  thread's last reads of it are before the writes) is made the next image: its own stale blocks and this remake's decoded again from
+  the memory (a CT32 texel is its word: every block outside those holds what the memory holds, M36's invariant), a new id (the
+  drawing uploads by id). Counters: 2.0 remakes a frame on L2 / L14 / L17, 2.0 of them in a kept image, 0 texels copied.
+- **The primitive packed and made in place** (no switch: storage only, like M36's VertList; proved by main's binary against the new
+  and the gate). `Primitive`'s members in the order `draw_list` reads them (the type and the flags, the state, the vertices, the
+  texture; the mip levels, the batch, the testing ids last), VertList's overflow a pointer (more than three vertices never come from a
+  kick): 432 -> 408 bytes, the first 304 the loop's. `vertex_kick` makes the primitive in its place in the list
+  (`emplace_back`), not on the stack then moved (`Primitive(Primitive&&)` was 2.7 % of the sink).
+- **A scaled picture by rows** (`RAC3_PERF_PICTURE_SCALE`, `scaled_picture` in runtime/gs/gs_draw.cpp, both renderers' call sites): the
+  picture's column for each target column worked out once (the same expression), each row a gather of them, a row reading the same
+  picture row as the one before copied from it.
+
+The counters: `[prof] gs uploads per frame (M37)` beside M36's texture line (`RAC3_FRAME_PROF`): the uploaded pixels that changed the
+memory, those of the skipped pieces, the CT32 remakes and how many were made in a kept image, the texels copied.
+
+### Proof
+
+- **Check modes** (`=2` for the four switches at once, each level's window and the run before it; the at-exit summaries): 0 differ on
+  levels 1, 2, 12, 14, 17 and 29 (widened Enhanced, Vulkan): T8 pieces 63,899 to 330,171 a run, skipped pieces 38,384 to 105,472,
+  CT32 remakes 1,357 to 3,181, scaled pictures 105 (L12) and 189 (L29).
+- **Main's binary (sha256 fe0b1f36e3a1) against M37's (ef6f35f51067)**, the same variables (`scratch/m37/proof.sh`, `same.sh`): RAM
+  hashed every frame unmasked, the behaviour trace's digest and 3-4 shots per run **identical on 12 pairs**: Vulkan levels 1 EW, 2 EW,
+  14 EW, 17 EW, 9 OW, 22 OW (the tours' pause presses), 12 EW (free play to 4800, the scaled pictures' window, and with the pause
+  presses), 29 EW (the battle mission, shots in the window), OpenGL 2 EW, 17 OW, 12 EW (the OpenGL runs' profiler names
+  `AMD Radeon 890M (radeonsi`). The old paths (every M37 switch `=0`) against the new, the same binary: identical on L2 EW and L12 EW.
+- **The gate** PASS on wip/m37 f98e0ab (binary sha1 eb5c1a1fcb38 = sha256 ef6f35f51067; the 14 tours: traces, RAM every frame and shots as the goldens, 1,555 s; the guard; `scratch/m37/gate`). The tours run OpenGL; the scaled pictures and the battle missions are proved by the pairs above.
+
+### Results (interleaved, main's binary then M37's, two rounds; ms a frame, the windows)
+
+| level, mode | fps | sink ms | game thread ms | main thread CPU ms | replica stage (CPU) ms | GPU ms | other cores |
+|---|---|---|---|---|---|---|---|
+| 2, EW | 42.1, 42.5 -> 44.4, 41.2 | 14.4, 12.7 -> **10.3, 11.3** | 21.5, 21.3 -> 20.8, 22.5 | 19.5, 17.3 -> 17.3, 19.2 | 10.62, 9.29 -> 8.74, 9.91 | 18.3, 18.1 -> 17.5, 19.4 | 8.2* 8.9* 8.9* 9.8* |
+| 4, OW | 46.6, 48.6 -> 46.7, 48.4 | 13.1, 10.6 -> **9.6, 9.5** | 19.8, 19.7 -> 20.4, 19.7 | 15.3, 14.7 -> 15.4, 14.7 | 9.14, 8.79 -> 9.03, 8.56 | 14.4, 13.5 -> 15.3, 13.4 | 6.0 6.4 6.2 6.8 |
+| 12, EW | 38.0, 39.6 -> 39.4, 42.5 | 11.8, 11.8 -> **8.5, 8.6** | 17.7, 16.4 -> 17.4, 15.5 | 24.4, 23.5 -> 23.6, 21.1 | 10.04, 9.89 -> 8.02, 8.04 | 17.4, 16.1 -> 18.9, 16.1 | 5.9 6.0 5.9 5.8 |
+| 14, EW | 37.2, 37.5 -> 38.1, 35.4 | 16.3, 16.8 -> **10.8, 12.5** | 25.2, 25.2 -> 24.9, 26.2 | 22.3, 22.6 -> 21.9, 22.6 | 11.04, 11.33 -> 10.56, 10.47 | 20.2, 20.0 -> 18.9, 20.5 | 6.3 7.0 6.8 6.3 |
+| 17, EW | 39.6, 37.8 -> 36.7, 34.3 | 14.8, 16.4 -> **12.1, 13.8** | 19.9, 23.0 -> 22.8, 26.2 | 23.4, 24.0 -> 24.9, 27.3 | 11.23, 11.62 -> 11.09, 12.22 | 19.7, 21.2 -> 22.2, 23.7 | 7.4* 8.0* 8.2* 7.7* |
+| 29, EW | 35.5, 37.2 -> 36.6, 40.5 | 13.2, 13.6 -> **10.9, 9.1** | 23.7, 22.3 -> 23.7, 20.9 | 26.3, 25.6 -> 24.9, 22.8 | 10.79, 10.35 -> 9.58, 9.36 | 19.1, 18.4 -> 19.4, 17.8 | 5.9 6.0 6.0 6.7 |
+
+(`scratch/m37/perf.sh`, `tools/ptable.py`; each cell main's two rounds -> M37's two; other cores in the order main 1, main 2, M37 1,
+M37 2, `*` rac1 compiling when the run started.) **The sink is 17 to 30 % lower on every row** (means: L2 13.6 -> 10.8 ms, L4 11.9 ->
+9.6, L12 11.8 -> 8.6, L14 16.6 -> 11.7, L17 15.6 -> 13.0, L29 13.4 -> 10.0). **Levels 12 and 29, whose limit is the main thread, gain 6
+%** (38.8 -> 41.0 and 36.4 -> 38.6 fps; their main thread 1.6 and 2.1 ms lower, the replica stage 1.9 and 1.1). On levels 2, 4, 14 and 17
+the frame does not move: their limit is now the game thread (20 to 26 ms on this loaded machine) with the GPU (13 to 24); the sink, 10 to
+14 ms, is no longer near the frame. Level 17's rounds ran beside rac1's compiles and its game thread swung 20 -> 26 ms (the change does
+not touch the game thread); its fps difference is that.
+
+Each change on its own (the same binary, the switch `=0` then the default, two interleaved rounds each; level 2 EW but the picture):
+
+| change | off (two rounds) | on (two rounds) | difference of the means |
+|---|---|---|---|
+| CT32 remake in a kept image (`RAC3_PERF_TEX_RECYCLE`): sink ms | 12.3, 11.2 | 9.3, 10.1 | -2.0 ms |
+| T8 by byte shuffles (`RAC3_PERF_UPLOAD_T8`): sink ms | 11.1, 11.3 | 10.0, 10.5 | -1.0 ms |
+| upload skip (`RAC3_PERF_UPLOAD_SKIP`): sink ms | 11.1, 10.8 | 10.5, 10.8 | -0.3 ms (the noise's size) |
+| scaled picture by rows (`RAC3_PERF_PICTURE_SCALE`), L12: replica stage / main CPU / fps | 9.25, 9.05 / 22.8, 23.0 / 40.7, 40.8 | 7.75, 7.58 / 21.1, 21.2 / 43.8, 41.7 | -1.5 ms / -1.8 ms / +5 % |
+| the primitive's layout and in-place making alone (main's binary against M37's with every switch `=0`): replica stage ms | 8.15, 9.29 | 8.85, 9.21 | +0.3 ms (noise) |
+
+**Item (c) honestly**: the main thread's gains on levels 12 and 29 are the scaled picture (a cost M36 did not add), not the primitive's
+size. The layout (432 -> 408 bytes, the loop's fields in its first 304) and the in-place making measure as nothing on level 2's replica
+stage at this noise (a round to round swing of about 1 ms; M36's +1.3 ms was itself one pair of rounds), and the T8 and remake changes
+account for the sink's drop between them (the skip is small: a sixth of L2's uploads, none on L14 / L17). M36's +120 bytes are not shown
+recovered; the larger exact step left there is the mip levels' 80 bytes (rare: only mipmapped primitives use them) moved out of the
+primitive, which touches some 100 uses in the replica, the drawing and the MRP.
+
+**Memory**: the largest resident size of the timed runs -18 to +26 MB against main's (the kept CT32 images: up to 8 per snapshot; the upload pieces' bytes,
+forgotten past 64 MB).
+
+### Left (M37)
+
+- **The game thread** is now the limit on levels 2, 4, 14, 17 (M35's second item: the widened view's game thread).
+- **The sink** (L2 after M37): the GIF decode, the VIF, the program and the primitives made are now most of it; the T8 path covers the
+  aligned 16-pixel groups only (T4, CT16 and unaligned edges stay a pixel at a time).
+- **The primitive's size** (above): the mip block out of it; the replica's loop's first touch of each primitive and its vertices.
+- **Level 29's render targets**: about 4 % of its main thread makes and destroys render-target images every frame (`render_target`,
+  `render_target_depth`, `create_image`, `begin_frame`'s destroys): M28b's RT pool may not cover them there. Not looked at.
+
+### Slips
+
+- The first T8 check mode copied the whole 4 MB GS memory twice per piece (hours a run): stopped after a minute (my own processes),
+  bounded to the piece's pages, rebuilt.
+- Three duplicate wait loops (a foreground `until` loop the harness moved to the background beside one already running): each stopped
+  within minutes; all bounded by timeouts. No build overlapped a run; no `pkill`, no `pgrep -f`; no code generator, `~/.config` or
+  other project touched.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
 Enhanced's drawing (the GPU's world pass, the main thread's CPU) with level 26's GL stall. M36 took a third of that sink (the replica's
 primitives, not the program; left: the IMAGE uploads, the CT32 image copies, the GIF / VIF decode) and part of level 26's stall (the
 frame handed to the GPU in parts; left: the main thread's recording and the GPU's tail, which an exact read of the frame before must
-wait for).
+wait for). M37 took the sink's T8 uploads and CT32 copies (the sink 17-30 % lower, now 9-14 ms: no longer near the frame) and level
+12's scaled pictures; on levels 2, 4, 14 and 17 the game thread is now the limit.
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
 12 %, the pose 7.5 %, the draw loop 3 %), the packet's kick ~19 % (the DMAC's walk of the widened parts, the world scene's capture, the
@@ -2750,3 +2885,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_SPLIT_SUBMIT=0` | (M36) the frame one submit at its end even while the game reads the GS back (by default its drawing is handed to the GPU before each world place and after the shadow maps then; `=2` testing: every frame) |
 | `RAC3_PERF_PRIM_RECYCLE=0` | (M36) a drawn frame's primitive vector freed to nothing (the replica's list grows from empty every frame) |
 | `RAC3_PERF_SNAP_LOG=0` | (M36) a CT32 texture snapshot compared in every block (by default only the blocks the write log touched; `=2` testing: both, compared) |
+| `RAC3_PERF_UPLOAD_T8=0` | (M37) a T8 upload a pixel at a time (by default a block row's 16 with byte shuffles where the CPU has SSE4.1; `=2` testing: both from the same memory, compared) |
+| `RAC3_PERF_UPLOAD_SKIP=0` | (M37) every upload piece written (by default a piece that ran before with the same registers, position and bytes, the memory it wrote unchanged since, skipped; `=2` testing: written, checked to change nothing) |
+| `RAC3_PERF_TEX_RECYCLE=0` | (M37) a CT32 snapshot's remake a copy of its whole image (by default made in a kept earlier image no primitive holds; `=2` testing: both, compared) |
+| `RAC3_PERF_PICTURE_SCALE=0` | (M37) a picture put into a scaled render target a pixel at a time (by default its columns once, its rows reused; `=2` testing: both, compared) |

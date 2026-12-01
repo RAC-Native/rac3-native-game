@@ -383,6 +383,15 @@ the boot ELF's loader, which unpacks the game.
     compared only where the write log changed them (`RAC3_PERF_SNAP_LOG`); the sink 27-37 % lower, levels 2, 4, 14, 17, 22 7-18 % faster
     on a loaded machine. Exact: RAM every frame, traces and shots identical on 19 pairs (Vulkan and OpenGL; the old paths and main's binary against M36's),
     check modes 0 differ, the gate PASS (7a966af, binary sha1 635ac7a6b851, 1,763 s).
+  - **M37: the sink's uploads and CT32 remakes, the main thread's scaled pictures (2026-12-01)**, [performance.md](performance.md)
+    "M37". Profiled first: the 0x116078 levels' sink was T8 uploads that really change the GS memory (0.9 of 1.1 million pixels a frame
+    on level 2) and a whole copy of the CT32 frame texture before each remake; level 12's main thread a per-pixel loop putting pictures
+    into scaled render targets. T8 a block row at a time by byte shuffles (`RAC3_PERF_UPLOAD_T8`), upload pieces that change nothing
+    skipped (`RAC3_PERF_UPLOAD_SKIP`), CT32 remakes in a kept image (`RAC3_PERF_TEX_RECYCLE`), scaled pictures by rows
+    (`RAC3_PERF_PICTURE_SCALE`), the primitive packed (432 -> 408 bytes) and made in place. The sink 17-30 % lower on levels 2, 4, 12,
+    14, 17, 29; levels 12 and 29 6 % faster (main thread); 2, 4, 14, 17 now game-thread bound. M36's primitive cost not shown recovered
+    (noise). Exact: check modes 0 differ on 6 levels, RAM every frame, traces and shots identical on 14 pairs (Vulkan and OpenGL; main's
+    binary and the old paths against M37's), the gate PASS (f98e0ab, binary sha1 eb5c1a1fcb38).
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,
