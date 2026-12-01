@@ -402,6 +402,18 @@ the boot ELF's loader, which unpacks the game.
     game thread -1.1 to -1.9 ms on 20, 22, 23 widened, fps +2 to +4 %; run 2 (the game's code) is the rest. Exact: check modes 0 differ,
     RAM every frame, traces and shots identical on 8 final pairs (+17 on earlier builds; Vulkan and OpenGL), the replica's input hashed
     identical, the gate PASS (eb21eb5, binary sha1 bbf84bca5934).
+  - **M39: the threads on the CPU's two clusters; the tie pass's VU0 program 0xd4 as a clean run (2026-12-01)**,
+    [performance.md](performance.md) "M39". Measured inside the process: on the loaded machine the scheduler ran the frame's threads
+    mostly on the eight Zen 5c cores (the game thread 25 %, the main thread 15 %, the sink 10 % on the four Zen 5 cores; dozens of
+    moves between the clusters). `RAC3_PERF_AFFINITY` (on by default; =0 as before): each host thread placed as it starts, from the
+    sysfs topology (L3 sharing, top clock; nothing pinned on a CPU of one kind): the main thread, the game's, the sink, the skinning
+    and scene workers on the fast cores, the job pool, the release and the IOP on the dense ones: +12 to +47 % fps loaded (levels 1,
+    14, 20, 22, 23 widened); M38's two helpers still no gain placed, off. Part B: VU0's 0xd4 and 0xc9 sets ported at build time as clean
+    runs (tools/vu0local/gen_vu0d.py: tools/codegen's fast form, the clamps a clean run cannot need and the per-operation flags taken out,
+    the run checked clean at every call): 0xd4 a quarter of its cost (about 1 ms of level 20's and 22's game thread). Exact: the =2
+    check 0 differ on 7 levels (22.5 million calls), RAM every frame, traces and shots identical on 11 pairs main's binary against M39's
+    (Vulkan and OpenGL), the gate PASS (8da6583, binary sha1 5a9f30ae22ee). Main's binary against M39's (loaded, two rounds): +14 to
+    +39 % fps, the game thread 3.5 to 6.5 ms lower on levels 1, 2, 14, 17, 20, 22, 23 widened; quiet machine not measured.
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,

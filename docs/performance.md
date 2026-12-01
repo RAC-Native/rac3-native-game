@@ -3035,6 +3035,232 @@ on these levels: run 2 alone is 4 to 7 ms.
   (`void_*`). The scripted runs and the gate relied on `tm.sh`'s, `same.sh`'s and the gate's own memory waits and compiler counts
   rather than a separate `free -g` / `pgrep -a cc1plus` before each run (as M37). No build overlapped a run; no `pkill`, no `pgrep -f`; no code generator, `~/.config` or other project touched.
 
+## M39: the threads on the CPU's two clusters; the tie pass's VU0 program 0xd4 as a clean run (2026-12-01)
+
+Two parts. **A**: where the game process's threads run on this CPU, measured, and a placement chosen inside the process. **B**: the
+tie pass's VU0 program at micro 0x000 (0xd4 instructions, M38's "left": 1.4 to 2.8 ms of the widened game thread on levels 20 and 22)
+and the 0xc9 set beside it, ported again at build time in a faster exact form. Vulkan, 1920 x 1080, headless, the 890M (every logged
+run names `AMD Radeon 890M (RADV STRIX1)`, the OpenGL proofs' profiler `AMD Radeon 890M (radeonsi`; no NVIDIA device), one run at a
+time with M38's `tm.sh` (copied to `scratch/m39`, not committed: `sw.sh` interleaved variants of one binary, `vtab.py` / `mdtab.py`
+their tables, `same.sh` / `final.sh` the proofs, `prof.sh` the sampler, `runs.txt`). **The machine was loaded all through M39**
+(rac1's oracles and other projects' compiles: 5.7 to 16.8 other cores busy in every timed run, load average 7 to 22); no quiet
+stretch came, so every number below is a loaded machine's.
+
+### A: the topology, and where the threads ran
+
+`/sys/devices/system/cpu/cpu*/`: **two clusters with their own L3** (`cache/index3/shared_cpu_list`): CPUs 0-3 and their SMT siblings
+12-15, the four Zen 5 cores (`cpufreq/cpuinfo_max_freq` 5.297 GHz; `acpi_cppc/highest_perf` 196-208, cores 0 and 2 the best), and
+CPUs 4-11 with siblings 16-23, the eight Zen 5c cores (3.351 GHz, highest_perf 124). One NUMA node.
+
+The game process's threads (named by the host): `rac3-native` the main thread (input, the frame's drawing, Vulkan / OpenGL),
+`rac3-game` the game's thread (the EE code, the double run), `rac3-sink` the DMA sink (VIF / VU1 / the GS replica), `rac3-skin0/1`
+the skinning workers (M28d; they spin 2,000 pauses, then sleep), `rac3-mscene` / `rac3-wscene` / `rac3-fxscene` the world scene's
+workers (M28c), `rac3-release` (M28b), the job pool's workers (rac1's renderer), the sound's IOP thread, `rac3-view` / `rac3-dmacopy`
+(M38, off by default), `rac3-preload`. Where they run was measured inside the process (`RAC3_AFFINITY_REPORT=<s>`: a thread samples
+`/proc/self/task/*/stat` every 20 ms, each thread's CPU time charged to the cluster of the CPU it is on, its moves between clusters
+counted; at exit). Level 20, widened Enhanced, loaded (6.6 other cores), unpinned:
+
+| thread | CPU in the run | on the fast cores | moves between the clusters |
+|---|---|---|---|
+| rac3-game | 28.5 s | 25 % | 67 |
+| main | 22.9 s | 15 % | 84 |
+| rac3-sink | 16.8 s | 10 % | 48 |
+| rac3-mscene / wscene | 8.8 / 8.7 s | 7 / 13 % | 22 / 28 |
+| rac3-skin0 / 1 | 1.0 / 1.0 s | 29 / 9 % | 18 / 10 |
+
+**With the machine loaded the scheduler runs the frame's threads mostly on the Zen 5c cores** (the fast ones are busy with the
+other work, which stays there), and moves them between the clusters dozens of times a run: the game thread spent three quarters of
+its time on the 3.35 GHz cores. With the threads placed (all on the fast cores, below) the same run's game thread took 15.9 s of CPU
+for the same frames (28.5 unpinned), 100 % on the fast cores, no moves.
+
+### A: the placement (`RAC3_PERF_AFFINITY`, src/platform/platform_posix.cpp)
+
+`platform::place_thread(kind)`: every thread of the host calls it as it starts (the main thread after the renderer's and the sound's
+threads are made, before the game's thread: a thread inherits its creator's CPUs, so each kind's set, the "all" set too, is put
+explicitly), and it sets the calling thread's affinity (`pthread_setaffinity_np`, the process's own threads only; nothing outside
+the process changed). The clusters come from sysfs at the start: the logical CPUs the process was started on (`sched_getaffinity`
+before `main`: a launcher's or a cgroup's restriction is kept), grouped by their L3's sharing list and their top clock; the fast set
+the group with the highest clock (on a tie the one with the lowest CPU), the dense set the others; F1 / D1 one logical CPU of each
+core. **Nothing is pinned** where the CPU's cores are of one kind (one group), where the files are missing, or where the fast set
+has fewer than two cores (a line on stderr says which). Kinds: main, game, sink, skin, scene, helper (`rac3-view`, `rac3-dmacopy`),
+jobs, release, iop, other; sets F, F1, D, D1, A (all). `RAC3_PERF_AFFINITY=0`: nothing placed (as before); `=1` (the default) the map
+below; `RAC3_PERF_AFFINITY_MAP=kind=set,...` (testing) another. Windows: nothing (no-op).
+
+The variants, interleaved in the same binary (M39's code with the default still off, sha256 c4ceede76117; every timed run loaded, 5.7
+to 9.1 other cores; ms a frame, the free-play windows; two rounds each, fps means and each round):
+
+| level, mode | variant | fps (rounds) | game thread ms (rounds) | sink ms | main thread CPU ms | GPU ms | other cores |
+|---|---|---|---|---|---|---|---|
+| L20 EW | off | 46.2 (42.8, 49.6) | 19.2 (21.4, 17.0) | 6.8 | 15.6 | 14.4 | 8.7, 5.9 |
+| L20 EW | PA | 59.7 (58.1, 61.2) | 13.3 (14.3, 12.3) | 5.1 | 11.1 | 12.3 | 9.1, 5.8 |
+| L20 EW | PB | 45.6 (47.0, 44.3) | 16.0 (15.8, 16.3) | 7.7 | 18.4 | 15.0 | 8.9, 5.8 |
+| L20 EW | PC | 56.7 (55.1, 58.2) | 13.9 (14.3, 13.4) | 5.5 | 11.4 | 12.9 | 9.0, 5.8 |
+| L20 EW | PD (allF) | 64.1 (63.2, 64.9) | 14.2 (14.3, 14.1) | 5.2 | 11.7 | 12.1 | 9.1, 6.0 |
+| L22 EW | off | 34.8 (35.6, 34.0) | 26.0 (25.3, 26.6) | 12.6 | 22.0 | 20.2 | 6.0, 6.0 |
+| L22 EW | PA | 43.7 (44.2, 43.1) | 18.0 (17.2, 18.9) | 9.6 | 15.5 | 17.0 | 5.8, 5.9 |
+| L22 EW | PB | 35.4 (36.1, 34.7) | 22.9 (21.2, 24.5) | 13.7 | 24.9 | 20.7 | 5.8, 5.8 |
+| L22 EW | PC | 42.8 (41.7, 43.9) | 19.0 (19.9, 18.2) | 9.9 | 15.7 | 17.2 | 5.9, 5.8 |
+| L22 EW | PD (allF) | 51.3 (52.4, 50.2) | 18.5 (18.0, 18.9) | 9.5 | 16.0 | 16.4 | 6.4, 6.1 |
+| L23 EW | off | 37.2 (37.5, 37.0) | 23.3 (23.2, 23.4) | 5.7 | 20.5 | 20.8 | 6.1, 5.9 |
+| L23 EW | PA | 40.8 (40.4, 41.1) | 19.9 (19.7, 20.0) | 4.8 | 16.1 | 20.1 | 6.3, 6.6 |
+| L23 EW | PB | 36.8 (35.9, 37.6) | 19.7 (19.1, 20.3) | 6.4 | 22.8 | 21.0 | 5.9, 6.8 |
+| L23 EW | PC | 42.1 (41.3, 42.9) | 17.5 (17.6, 17.5) | 4.3 | 15.1 | 19.8 | 5.8, 6.9 |
+| L23 EW | PD (allF) | 45.8 (46.6, 45.0) | 18.8 (18.5, 19.1) | 3.9 | 15.1 | 19.6 | 6.1, 6.8 |
+| L1 EW | off | 44.2 (40.3, 48.2) | 21.0 (22.8, 19.2) | 5.9 | 13.7 | 17.6 | 7.2, 5.8 |
+| L1 EW | coreF | 46.0 (48.1, 43.9) | 20.6 (18.9, 22.3) | 6.1 | 12.5 | 18.2 | 7.0, 6.0 |
+| L1 EW | sceneF | 49.0 (47.9, 50.2) | 20.2 (20.6, 19.7) | 5.4 | 11.3 | 16.9 | 6.7, 5.8 |
+| L1 EW | allF | 49.7 (46.7, 52.7) | 19.8 (20.8, 18.7) | 5.2 | 10.8 | 17.1 | 7.3, 6.0 |
+| L14 EW | off | 38.0 (37.1, 38.9) | 23.9 (24.7, 23.0) | 11.7 | 22.8 | 19.1 | 6.0, 5.9 |
+| L14 EW | coreF | 42.2 (41.1, 43.2) | 21.5 (22.5, 20.5) | 11.1 | 20.2 | 19.3 | 5.9, 6.0 |
+| L14 EW | sceneF | 47.8 (47.9, 47.7) | 19.6 (19.5, 19.6) | 10.5 | 18.9 | 17.8 | 6.2, 6.2 |
+| L14 EW | allF | 47.2 (46.0, 48.4) | 19.9 (20.6, 19.2) | 10.6 | 18.9 | 18.1 | 6.1, 6.0 |
+| L22 EW | off | 35.4 (36.7, 34.0) | 26.1 (24.9, 27.4) | 12.9 | 22.0 | 20.3 | 5.8, 5.9 |
+| L22 EW | coreF | 47.3 (45.3, 49.4) | 18.2 (19.5, 16.8) | 9.6 | 15.8 | 16.6 | 5.9, 5.8 |
+| L22 EW | sceneF | 50.0 (49.3, 50.6) | 18.8 (18.8, 18.7) | 10.0 | 16.8 | 16.7 | 5.9, 5.8 |
+| L22 EW | allF | 50.6 (49.9, 51.4) | 18.8 (19.1, 18.5) | 9.5 | 16.3 | 16.3 | 6.0, 5.8 |
+
+Variants: **off** (`=0`); **PA** main, game, sink, skin, helper on F, the scenes, jobs, release, iop on D; **PB** only the game,
+skin, helper on F, the main thread and the sink on D; **PC** game, main, sink on F1 (one logical CPU of each fast core, SMT siblings
+avoided), skin and helper on F, the rest on D; **PD** / **allF** everything on F; **coreF** main, game, sink, skin, helper on F, the
+scenes anywhere, jobs, release, iop on D; **sceneF** main, game, sink, skin, helper and the scenes on F, jobs, release, iop on D, the
+rest anywhere.
+
+Reading it: putting the threads that make a frame on the fast cores is worth **+12 to +47 % fps** on the loaded machine (all on
+the fast cores against off: level 1 +12 %, 14 +24 %, 20 +39 %, 22 +43 / +47 %, 23 +23 %); the main thread on the dense cores (PB)
+loses it all (its CPU 7 to 9 ms higher than PA's: the drawing is as much on the frame's path as the game's thread); keeping the SMT
+siblings free (PC) is a little behind using them (PD); the scene workers belong with the main thread (sceneF and allF over coreF on
+levels 1, 14 and 22). **The default (`=1`) is sceneF**: `main=F,game=F,sink=F,skin=F,helper=F,scene=F,jobs=D,release=D,iop=D,other=A`,
+as fast as allF in the loaded runs while leaving the threads that are not on the frame's path (the job pool, the release of drawn
+frames, the sound) on the dense cores.
+
+**Not measured: a quiet machine.** On an idle machine the scheduler would put the frame's threads on the fast cores by itself (the
+preferred cores); pinned they cannot spill onto the dense ones when more than eight want to run at once (the frame's threads are
+about four busy ones). `RAC3_PERF_AFFINITY=0` is the switch if a quiet measurement ever shows a loss.
+
+**M38's helpers placed with the game's thread** (sceneF: `rac3-view` and `rac3-dmacopy` on the fast cores, two rounds, loaded):
+
+| level | base (both off) | `RAC3_PERF_PICTURE_THREAD=1` | `RAC3_PERF_WALK_COPY=1` |
+|---|---|---|---|
+| 22 EW | 50.0 fps, game 18.9 ms (17.5, 20.2) | 49.6 fps, 18.6 (18.0, 19.2) | 49.4 fps, 19.1 (18.4, 19.9) |
+| 23 EW | 46.4 fps, game 18.7 ms (17.3, 20.0) | 47.6 fps, 17.2 (15.7, 18.8) | 46.0 fps, 19.9 (20.7, 19.1) |
+
+The side thread reads 0.3 / 1.5 ms lower on the game thread and the walk copy not lower, inside the rounds' spread (1.3 to 2.7 ms):
+no gain shown with the helpers on the game thread's L3; **both stay off**. So M38's guess (the traffic between the clusters) is not
+what held them back: placed together they still take too little off the game thread to show against the noise.
+
+### B: the tie pass's VU0 program 0xd4 (and 0xc9) as a clean run
+
+The program is already ported: tools/codegen/gen_world_vu.py's VU0 sets (`vu0_set_d4_fast`, the translator's fast form). On level 20
+widened its function alone was 8.2 % of the game thread's samples (M38's p6 profile: 8.6 %), on level 22 7.1 %, flat over its body
+(a 64-byte histogram of the sampled PCs); the 0xc9 set beside it 1.0 to 2.3 % on levels 2, 14, 17, 20, 22, 23. Level 20's starts
+(`RAC3_VU0_CAPTURE`, the micro images hashed): the 0xd4 set at 0x000 and 0x02a (four integer vectors converted, ITOF12, put through
+a matrix and blended by a constant: 42 instructions each), the 0xc9 set at 0x000, 0x02c, 0x058 and 0x084; about 1,300 starts of 0xd4
+a frame (4.56 million in the run's 3,500 frames of level 20). Each is cheap in a loop (about 180 ns, an offline harness on 384
+captured starts) but costs about 1.4 us in the game: the function is 32 KB of code (one FMAC operation is ~40 x86 instructions:
+both operands clamped, the result clamped and the MAC and status flags built after every operation; the status flag's sticky bits
+keep every operation's flags live), and between two starts the generated EE code has taken the instruction cache.
+
+**The clean run** (`tools/vu0local/gen_vu0d.py` at build time, `src/perf/vu0d.h`): the fast form exactly as tools/codegen's
+translator writes it (imported, not changed: the codegen fingerprint stays 38603b01f036, no level unit rebuilt), its text then
+changed in three ways the generator checks before it writes anything:
+
+- **Where a run is clean, the clamps are the identity.** The game's thread runs its float unit as the EE does (runtime/ee/ps2_fpu.h:
+  rounding toward zero, FTZ and DAZ). There, with no infinity or NaN among the values a run reads, every FMAC result is a normal number
+  or a signed zero: toward zero no finite sum or product rounds to infinity, a denormal result is flushed to the signed zero fin makes
+  of it, a denormal operand is read as the signed zero cop4 makes of it. So fin's clamp changes nothing and its underflow and overflow
+  lanes are empty, and an operand register written only by FMAC operations and ITOF needs no cop4: those cop4 are left out (0xd4: 82 of
+  99; 0xc9: 120 of 200; the registers FTOI or a lower op (MOVE) writes keep theirs). Each entry checks at every call that the run is
+  clean: MXCSR's rounding, FTZ and DAZ, and no exponent 255 in the registers whose operands its blocks read without a clamp before the
+  run writes those lanes (worked out per entry along its blocks); a call that fails runs the generated fast form instead.
+- **The flags made once, at the run's end.** In a clean run fin only adds its lanes' zero and sign sets to two vectors and keeps its
+  result; `vu0d::settle` makes the MAC flag and status bits 0..3 from the last operation (fin_m on its result) and the sticky bits 6..9
+  as the union of every operation's. Sound because nothing reads the flags before the run's end and only the FMAC operations write
+  them: the generator stops the build if the fast form's text touches the flags anywhere else (a flag window, DIV / SQRT, CLIP).
+- Every other line is the fast form's own; the sets are registered with VU0 ahead of the generated fast forms by the same code hash
+  (`vu0::register_program`: the first port whose range and hash match runs), so a micro memory without those exact instructions runs
+  as before, on every level.
+
+0xd4's function is 10.9 KB (32.9 before), 0xc9's 21.5 KB (43.8). Offline (the harness, the captured starts, hot caches): 0xd4 75 / 80 ns
+a start against 171 / 197, 0xc9 109 to 112 against 170 to 198. In the game (the sampler, `RAC3_SAMPLE_STACKS=rac3-game`, the same
+binary `RAC3_PERF_VU0D=0` then on, two rounds, level 20 / 22 widened Enhanced, placed as sceneF):
+
+| level | 0xd4's function, % of the game thread | 0xc9's | game thread CPU ms (the profiler's worker line) |
+|---|---|---|---|
+| 20 EW | 8.16, 6.78 -> 1.80, 1.68 | 1.38, 0.98 -> 0.55, 0.47 | 14.3, 15.5 -> 14.3, 14.6 |
+| 22 EW | 7.10, 6.43 -> 1.86, 1.53 | 2.33, 2.31 -> 0.80, 0.83 | 18.2, 19.3 -> 19.3, 21.0 |
+
+About **0.9 to 1.0 ms a frame less on level 20 and 1.0 to 1.2 on level 22** by the shares (share x the thread's CPU); the wall clock
+(interleaved, two rounds, loaded) read the game thread 15.1 -> 14.4 ms on level 20, 19.3 -> 19.6 on 22 and 19.7 -> 19.5 on 14, inside
+the rounds' spread (the thread's CPU per frame moves 1 to 2 ms between runs on this loaded machine; level 22's runs with the clean
+runs read higher in both sampled rounds, 1.1 and 1.6 ms, beside 1.0 to 1.2 ms less in the two sets).
+
+### Proof
+
+- **Check mode** (`RAC3_PERF_VU0D=2`: every call of the clean runs also run by the generated fast form from the same registers, data
+  memory and pipe; the registers, the flags, the data memory, every field of the pipe and the result compared) on every level that
+  starts the two sets, widened Enhanced, the free-play windows' runs: level 1 (0xd4 88,208 calls, 0xc9 826,143), 2 (540,584 /
+  696,034), 14 (211,446 / 2,721,504), 17 (35,408 / 1,227,740), 20 (4,564,326 / 913,301), 22 (6,476,903 / 1,714,156), 23 (330,228 /
+  2,193,742): **22.5 million calls, 0 differ**. Offline first (scratchpad harness: 384 captured starts of level 20 through both forms,
+  full state compared, 0 differ). The negative control (`RAC3_VU0D_MUTATE=op` at build time: each set's first multiplication an
+  addition) differs on 128 of the 384 offline, and in the game (that build, `=2`, level 20 widened) on 2,188,392 of 4,564,326 calls
+  of 0xd4 and 11,957 of 913,301 of 0xc9 (a mutation of the sticky bits and one dropping the FTOI registers' clamps were invisible
+  offline: the status flag's sticky bits are set long before, and the FTOI results are small integers, denormals that DAZ reads as the
+  zero cop4 makes; the op mutation was kept).
+- **Main's binary (edf55c0, sha256 3ccd6d23eb0e) against M39's (8da6583, sha256 edf388fdd9a2, the placement and the clean runs on by
+  default)**, `same.sh`: RAM hashed every frame unmasked, the behaviour trace's digest and 3-4 shots per run **identical on 11 pairs**:
+  Vulkan 1 EW (to 3600), 14 EW (the tours' pause presses), 20 EW (its mission, to 6600), 22 EW, 23 EW (to 8400), 2 E4, 22 OW; OpenGL
+  2 EW, 20 EW, 22 EW (the profiler names `AMD Radeon 890M (radeonsi`); and main's against M39's with both switches `=0` on 20 EW.
+- **The gate**: PASS on wip/m39 8da6583 (binary sha1 5a9f30ae22ee: the 14 tours' traces, RAM every frame and shots as the goldens,
+  1,298 s; the oracle; the guard's census and trap; `scratch/m39/gate`; the placement and the clean runs on, as by default).
+
+### Results (interleaved, main's binary then M39's, two rounds; ms a frame, the free-play windows; level 1 its reference window)
+
+Main's binary (edf55c0) against M39's final (8da6583: the placement and the clean runs on), widened Enhanced, loaded (5.7 to 16.8 other
+cores; the first round heavier, 9 to 17 on levels 14 to 22):
+
+| level, mode | binary | fps (rounds) | game thread ms (rounds) | sink ms | main thread CPU ms | GPU ms | other cores |
+|---|---|---|---|---|---|---|---|
+| L1 EW | main | 38.6 (35.4, 41.9) | 25.2 (27.6, 22.9) | 6.9 | 14.8 | 19.1 | 9.1, 7.7 |
+| L1 EW | M39 | 46.0 (41.1, 50.9) | 21.6 (23.7, 19.4) | 6.3 | 12.9 | 17.7 | 9.4, 7.1 |
+| L2 EW | main | 41.8 (38.3, 45.2) | 22.5 (23.9, 21.2) | 11.2 | 18.8 | 18.5 | 9.5, 6.9 |
+| L2 EW | M39 | 54.2 (51.1, 57.3) | 16.9 (17.7, 16.1) | 9.4 | 15.3 | 16.8 | 9.7, 7.0 |
+| L14 EW | main | 36.7 (34.6, 38.7) | 25.4 (26.8, 23.9) | 12.4 | 23.1 | 21.3 | 10.2, 6.6 |
+| L14 EW | M39 | 42.0 (38.5, 45.6) | 21.9 (23.1, 20.7) | 11.6 | 20.3 | 20.4 | 15.9, 7.1 |
+| L17 EW | main | 35.1 (26.9, 43.4) | 23.7 (28.4, 18.9) | 13.2 | 27.4 | 23.9 | 16.5, 5.9 |
+| L17 EW | M39 | 45.5 (41.0, 49.9) | 17.4 (18.1, 16.7) | 10.5 | 18.7 | 19.6 | 16.8, 6.1 |
+| L20 EW | main | 40.5 (36.6, 44.5) | 22.9 (24.6, 21.2) | 7.1 | 17.6 | 17.2 | 13.9, 5.7 |
+| L20 EW | M39 | 56.2 (46.1, 66.2) | 16.4 (19.1, 13.8) | 6.4 | 13.5 | 14.4 | 15.1, 5.8 |
+| L22 EW | main | 38.0 (33.0, 43.1) | 24.7 (28.0, 21.5) | 12.0 | 20.6 | 20.4 | 12.4, 5.9 |
+| L22 EW | M39 | 47.6 (46.1, 49.1) | 19.6 (20.1, 19.1) | 10.4 | 17.2 | 17.7 | 11.4, 5.8 |
+| L23 EW | main | 36.8 (36.9, 36.8) | 23.9 (24.8, 23.0) | 5.5 | 19.7 | 22.6 | 7.7, 6.0 |
+| L23 EW | M39 | 46.8 (45.5, 48.0) | 18.9 (19.7, 18.1) | 4.2 | 15.3 | 19.6 | 9.1, 6.1 |
+
+**+14 to +39 % fps** (level 1 +19 %, 2 +30 %, 14 +14 %, 17 +30 %, 20 +39 %, 22 +25 %, 23 +27 %), the game thread **3.5 to 6.5 ms**
+lower, the main thread's CPU 1.9 to 8.7 ms and the sink 0.6 to 2.7 ms lower: most of it the placement (the threads on the fast cores
+while the machine is loaded), about 1 ms of the game thread on levels 20 and 22 the clean runs. No level reaches 60 widened on this
+loaded machine; level 20's lighter second round read 66 fps.
+
+### Left (M39)
+
+- **A quiet machine's measurement** of the placement (none came during M39); `RAC3_PERF_AFFINITY=0` is the switch if it shows a loss.
+- **The other VU0 programs**: the skinning set (`vu0_skin_fast`, 6.7 % of level 20's game thread; it runs beside the EE, fed by it,
+  its run stopping at its waits) and the 0x190 set were not looked at: gen_vu0d.py's generator check would tell whether their flags
+  allow a clean run. VU0's call path (`vu0::call`, `VuMicroRun::start`, `run_until_blocked`: 2 to 5 % around all VU0 programs) is
+  untouched.
+- The clean run for **VU1's world programs** (tfrag, tie, shrub, mobys: the sink thread's), where their flags are only read at the
+  run's end: not looked at.
+- Everything M38 left (run 2, the walks, the picture's making).
+
+### Slips
+
+- The first check run was moved to the background by the shell's 180 s cap; its result was then waited for once (no second run).
+  One `sleep 60; cat` was refused by the harness (nothing ran). Builds (the game's, and the offline harness's in the scratchpad, under
+  `systemd-run` with the memory cap) never overlapped a game run; the sweeps relied on `tm.sh`'s own memory and load waits between
+  runs. The gate ran with the documentation edits not yet committed (documentation only). The negative control's mutated build was
+  followed by a clean rebuild: its binary is the gated one again (sha256 edf388fdd9a2). No `pkill`, no `pgrep -f`; no code generator
+  run (the build's configure step lists the generator's inputs, as always); no `~/.config`, no system setting, no other project
+  touched; the affinity set on this process's own threads only.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
@@ -3046,7 +3272,9 @@ wait for). M37 took the sink's T8 uploads and CT32 copies (the sink 17-30 % lowe
 own draw frame, 4-7 ms; the packet's walks; the picture's making; run 1's wider world) and took the double run's host work down (the
 HUD's notes indexed, the picture's page images kept, the common MMI instructions without the interpreter; the side thread and the
 walk's shared copies measured no gain and are off); left there: run 2 itself (the game's code), the walks' tags and copies, the
-picture's making, the tie pass's VU0 program 0xd4 on levels 20 and 22.
+picture's making, the tie pass's VU0 program 0xd4 on levels 20 and 22. M39 found the frame's threads running mostly on the CPU's
+dense cores while the machine is loaded and placed them on the fast ones (`RAC3_PERF_AFFINITY`: +12 to +47 % fps loaded), and made
+the tie pass's VU0 sets 0xd4 and 0xc9 clean runs (a quarter of their cost: about 1 ms of level 20's and 22's game thread).
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
 12 %, the pose 7.5 %, the draw loop 3 %), the packet's kick ~19 % (the DMAC's walk of the widened parts, the world scene's capture, the
@@ -3142,3 +3370,9 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_WALK_COPY=1` | (M38, off by default: no gain measured) a DMA walk's bytes noted and copied into its stream at the walk's end, shared with a copy thread `rac3-dmacopy` (`=2` testing: every piece compared with its source; the waits at exit) |
 | `RAC3_PERF_ALU_FAST=0` | (M38) every instruction the generated code hands to `ee_exec_alu` run by the R5900 interpreter (by default the common MMI ones worked out in place; `=2` testing: both, compared) |
 | `RAC3_ALU_CENSUS=1` | (M38, testing) the instructions `ee_exec_alu` still hands to the interpreter, counted, at exit |
+| `RAC3_PERF_AFFINITY=0` | (M39) every thread where the system's scheduler puts it (by default, where the CPU has cores of two kinds, the threads that make a frame on the fast cores: the main thread, the game's, the DMA sink, the skinning and scene workers, the double run's helpers; the job pool, the release thread and the IOP's on the dense ones; nothing placed on a CPU of one kind) |
+| `RAC3_PERF_AFFINITY_MAP=kind=set,...` | (M39, testing) another placement: kinds `main game sink skin scene helper jobs release iop other`, sets `F` / `F1` the fast cores (all, one logical CPU a core), `D` / `D1` the dense ones, `A` all (src/platform/platform.h) |
+| `RAC3_AFFINITY_REPORT=<s>` | (M39, testing) from that many seconds after the start, each thread's CPU time on the fast and the dense cores and its moves between them (a /proc/self/task sampler, every 20 ms; at exit) |
+| `RAC3_PERF_VU0D=0` | (M39) VU0's 0xd4 and 0xc9 sets as tools/codegen's generated fast forms (by default as clean runs, tools/vu0local/gen_vu0d.py; `=2` testing: every call also run by the fast form from the same registers, data memory and pipe, compared, a summary at exit; `RAC3_PERF_VU0D_EVERY=n` one call in n) |
+| `RAC3_VU0D_COUNT=1` | (M39, testing) the clean runs' calls counted, at exit |
+| `RAC3_VU0D_MUTATE=op` | (M39, testing, at build time) each set's first multiplication an addition: the check's negative control |
