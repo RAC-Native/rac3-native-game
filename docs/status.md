@@ -374,6 +374,15 @@ the boot ELF's loader, which unpacks the game.
     Original on 21** (level 35's cartoon outlasts 9000 frames); no level holds 60 (1% lows 5 to 48 fps). The limits are several at
     once (game thread, sink, GPU, main thread each 12 to 20 ms on 8 of the 16 Enhanced levels below 60); next: the sink's cost on the 12
     levels running M28a's 0x116078 program (13.1 ms against 5.7), the widened game thread, Enhanced's drawing and level 26 (18 fps).
+  - **M36: level 26's stall and the 0x116078 levels' DMA sink (2026-12-01)**, [performance.md](performance.md) "M36". Level 26's
+    "wait for a GL call" is the lens flare's Z read of the frame before (frame_pipe's `gl_call`, on either renderer), which waited for the
+    main thread's whole recording and then the GPU's whole frame (one submit): the frame is now handed to the GPU in parts while the game
+    reads the GS back (`RAC3_PERF_SPLIT_SUBMIT`), the GPU's tail 32-34 -> 22 ms, level 26 8 to 15 % faster (still far from 60; an exact
+    read must wait for the frame before). The sink of the 12 levels is the GS replica's ~25,000 primitives a frame, not the VU1 program
+    (7 %): the vertices held in the primitive (no heap block each), the list's memory kept (`RAC3_PERF_PRIM_RECYCLE`), CT32 snapshots
+    compared only where the write log changed them (`RAC3_PERF_SNAP_LOG`); the sink 27-37 % lower, levels 2, 4, 14, 17, 22 7-18 % faster
+    on a loaded machine. Exact: RAM every frame, traces and shots identical on 19 pairs (Vulkan and OpenGL; the old paths and main's binary against M36's),
+    check modes 0 differ, the gate PASS (7a966af, binary sha1 635ac7a6b851, 1,763 s).
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,
