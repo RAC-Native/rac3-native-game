@@ -2763,6 +2763,7 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         g_post_target = PostTarget{};
         const prof::Zone shadows_zone(prof::kGpuShadows);
         lit_frame(c, wf, wm->regs);
+        gs::gpu_split();  // (M36: the shadow maps to the GPU while the places are recorded; vk_bind_words below binds again)
         // (M14) the ambient particles: the frame's depth mapping (the lit frame's already) and its target kept
         // (none in a frame without the level's terrain: a flight through space, a scene of mobys alone)
         g_part_frame = g_mrp_world_projection == 0 && particles_wanted(wf.cap->view) &&

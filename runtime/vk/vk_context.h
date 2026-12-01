@@ -125,6 +125,9 @@ void begin_frame(int win_w, int win_h, float clear_r, float clear_g, float clear
 void render_imgui(ImDrawData* draw_data);
 void end_frame();
 void flush_cmd();
+// (M36) the frame's commands so far submitted without a wait, the recording continued in a new command buffer (vk::cmd() changes;
+// the bindings are lost: only where the drawers bind again)
+void submit_split();
 // `fn`'s commands run and waited for (between frames after the upload batch's, in the same submit; inside a frame as flush_cmd)
 void submit_immediate(const std::function<void(VkCommandBuffer)>& fn);
 // `record`'s commands in a submit of their own, waited for (inside a frame: the frame's commands before them submitted first,
