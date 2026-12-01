@@ -3526,7 +3526,7 @@ occlusion itself, its pyramid and blurs apart in the `e_L1_EW` row (a build with
 - **`RAC3_PERF_MERGE_DRAWS`**: the world's lit passes and the casters' later passes from the kept vertices (M34) draw a subrange's runs as
   one `vkCmdDraw` instead of a multi-draw of a command a run: the runs' kept vertices are consecutive slots (`assign_slots`), so the merged
   draw's vertex index from the first run's slot is the slot itself (new programs `kVsReplayWM`, `kVsReplayM`; the casters' moby runs, which
-  read their record, keep their commands). Only where each run is one triangle list (instance 1, a multiple of 3 vertices) or empty: the
+  read their record, keep their commands). Only where each run is one triangle list (instance 1, a multiple of 3 vertices) of the subrange's kind, or empty: the
   same vertices, the same triangles in the same order. Level 1: 1,495 draws a frame for 10,620 world runs.
 
 ### Proof
@@ -3557,6 +3557,11 @@ The merged casters' shadow maps: `RAC3_SHADOW_HASH=50` (M34's read-back of every
 changes (Vulkan's paths only); its two pairs show the shared code (the profiler, the counters, the split's timestamps) changes
 nothing. **The gate PASS** on 6c67807 (binary sha256 `90c181e94ca2`, `scratch/m41/gate`): codegen fingerprint 38603b01f036, build up to
 date, the oracle, the 14 tours (trace, RAM hash and shots as the goldens, 1,084 s), views 7 the same, the guard's census and trap.
+
+**After the kind check** (binary sha256 `65b1226569b2`): `RAC3_PERF_MERGE_DRAWS=0` against `=1` with `RAC3_SHADOW_HASH=50` on levels 1, 14
+and 26 EW: RAM every frame, traces, 3 shots each and 23 / 74 / 35 shadow-map hashes identical; the merge counters equal the first binary's
+on all three (10,620.2 / 6,195.0 / 17,958.3 world runs merged a frame, the casters' the same): the check never refused a subrange there.
+`=0` is the path the first round proved identical to main's binary. The gate PASS again (below).
 
 ### Results
 
@@ -3597,11 +3602,16 @@ level 26 **main's GPU busy still holds the split's idle and M41's does not**: co
   9.19 ms, cascades 1+2 3.08 / 2.94 -> 2.38 / 2.41, GPU busy -0.8 to -2.7, fps 15.6 / 15.9 against 15.6 / 15.3: its frame is the stall.
   Level 23's: within the noise (its world runs are mostly not kept-vertex ones: 2,600 merged a frame).
 - **Original widened: unchanged** (levels 1 and 17: -2 to +2 %). OpenGL level 1 EW: 40.7 against 40.6 fps (nothing of M41 runs there).
+- **The two small changes alone** (M41's binary, level 1 EW, `RAC3_PROF_DETAIL=1`, two rounds, the order swapped; 4.8 to 6.0 other cores):
+  `RAC3_PERF_DATE_RUN` 1 against 0: the DATE copies 0.541 / 0.545 against 0.628 / 0.622 ms (-0.08), GPU busy 15.09 / 15.73 against 15.32
+  / 14.97, fps 56.2 / 55.1 against 55.2 / 57.2 (noise); `RAC3_PERF_COPY_BARRIERS` 1 against 0: copies 0.563 / 0.543 against 0.546 / 0.544,
+  GPU busy 15.91 / 15.02 against 15.48 / 15.06: **not measurable** (kept: exact; with DATE runs off it took the 32 box copies 0.68 -> 0.62).
+  The depth share is the particles' 0.30 -> 0.01 ms in every pair above; the merge's own pairs are above (levels 1, 23, 26).
 
 ### Left (M41)
 
 - **The target is missed**: widened Enhanced's GPU is still about 15 to 19 ms on the levels below 60 (under ~14 was asked). The four changes
-  take about 1 ms on level 1 (17.2 -> ~16).
+  take 1.3 to 1.8 ms of level 1's GPU busy (interleaved pairs above; 18.25 / 17.74 -> 16.47 ms), less on the others.
 - What is left, from the ablations: the world's lit passes (about 1.5 ms fragment, 2 ms geometry and draws after the merge), cascade 0's
   store pass (2.7 to 3.4 ms), AO (about 1.9), the replica's own draws (1.8 to 3), the copies still made (two feedback copies of the whole
   target, the post's colour and depth: about 1.1 ms), the point cubes on 14 / 17 / 23.
@@ -3611,7 +3621,11 @@ level 26 **main's GPU busy still holds the split's idle and M41's does not**: co
 ### Slips
 
 - The A/B timing loops and ablations of the first hour ran back to back without my own `free -g` / `pgrep cc1plus` check before each run
-  (`tm.sh` checked the memory and the busy cores itself); from the proofs on every run logs both.
+  (`tm.sh` checked the memory and the busy cores itself); from the proofs on every run logs both. Two of the eight builds (the ablation
+  builds) checked `free -g` but not `pgrep cc1plus` (none were running at the next check).
+- After the merge a review found the merged draws assumed the runs between a subrange's first and last were all of its kind (the kept
+  flags cover the whole range, the kind does not): a kind check was added (a run of another kind with vertices between: the commands as
+  before), proved again below ("After the kind check"), the gate run again.
 
 ## What is left toward 60 frames a second
 
@@ -3651,7 +3665,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   pass; now worked out once a frame by the first caster pass (level 1 High on Vulkan 20.7 to 13.6 ms on a loaded machine, 17.4 to 10.4 at a quiet moment). Original's world keeps the same vertex
   work (no caster pass there): a compute pass making the frame's vertices once is the next step for both modes. M41 split the GPU by
   pass (`RAC3_PROF_DETAIL`): widened Enhanced is 16.6 to 19.7 ms on the levels below 60 (shadow maps 5-7, the world's lit passes 3-4,
-  AO ~2, the replica's draws 2-3, full-target copies ~2); four exact Vulkan changes took about 1.5 ms on level 1, little elsewhere;
+  AO ~2, the replica's draws 2-3, full-target copies ~2); four exact Vulkan changes took 1.3 to 1.8 ms on level 1, little elsewhere;
   Original's world (6-9 ms, level 26 28) is the largest exact lever left (a store-and-replay as Enhanced's casters).
 - **The main thread's drawing** (M28a): on the levels the VU1 port freed it is the limit (CPU 11 to 23 ms a frame: the world
   renderer's preparing and drawing, the GS replica's own primitives). M28b took the frame's freeing off it and two of Vulkan's
