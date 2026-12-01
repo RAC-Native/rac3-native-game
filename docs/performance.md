@@ -3078,11 +3078,17 @@ for the same frames (28.5 unpinned), 100 % on the fast cores, no moves.
 `platform::place_thread(kind)`: every thread of the host calls it as it starts (the main thread after the renderer's and the sound's
 threads are made, before the game's thread: a thread inherits its creator's CPUs, so each kind's set, the "all" set too, is put
 explicitly), and it sets the calling thread's affinity (`pthread_setaffinity_np`, the process's own threads only; nothing outside
-the process changed). The clusters come from sysfs at the start: the logical CPUs the process was started on (`sched_getaffinity`
-before `main`: a launcher's or a cgroup's restriction is kept), grouped by their L3's sharing list and their top clock; the fast set
-the group with the highest clock (on a tie the one with the lowest CPU), the dense set the others; F1 / D1 one logical CPU of each
-core. **Nothing is pinned** where the CPU's cores are of one kind (one group), where the files are missing, or where the fast set
-has fewer than two cores (a line on stderr says which). Kinds: main, game, sink, skin, scene, helper (`rac3-view`, `rac3-dmacopy`),
+the process changed). The kinds of core come from sysfs at the start: of the logical CPUs the process was started on
+(`sched_getaffinity` before `main`: a launcher's or a cgroup's restriction is kept), the fast set those whose top clock
+(`cpufreq/cpuinfo_max_freq`) is within 15 % of the highest, the dense set the others; F1 / D1 one logical CPU of each core
+(`topology/thread_siblings_list`). **Nothing is pinned** where every CPU is in the fast class (one kind of core; the same cores on
+two L3s, a dual-CCD desktop; a per-core boost ranking or Intel's favoured cores are not a kind of their own), where the fast set has
+fewer than four cores, or where a clock is missing (a line on stderr says which). Checked on made-up sysfs trees
+(`RAC3_AFFINITY_SYSFS`, testing): this CPU's (fast 0-3,12-15 / dense 4-11,16-23, as the real one), an Intel part with two favoured
+P-cores (fast: the eight P-cores, dense: the E-cores), a ranked single cluster, two L3s at one clock, two fast cores only and a
+missing clock (nothing placed, each with its reason). (The first build grouped by the L3 list and the exact clock: the same sets on
+this CPU, but a favoured-core or ranked part would have pinned the frame onto two cores; changed before the merge, the gate run
+again.) Kinds: main, game, sink, skin, scene, helper (`rac3-view`, `rac3-dmacopy`),
 jobs, release, iop, other; sets F, F1, D, D1, A (all). `RAC3_PERF_AFFINITY=0`: nothing placed (as before); `=1` (the default) the map
 below; `RAC3_PERF_AFFINITY_MAP=kind=set,...` (testing) another. Windows: nothing (no-op).
 
@@ -3254,6 +3260,9 @@ loaded machine; level 20's lighter second round read 66 fps.
 ### Slips
 
 - The first check run was moved to the background by the shell's 180 s cap; its result was then waited for once (no second run).
+  `free -g` and `pgrep -a cc1plus` were run by hand before the builds and some sweeps, not before every sweep (`pb`, `pc`, `pv`,
+  `final.sh`, `ft.sh` had at most `free -g`, `pv` neither; `tm.sh` and `same.sh` wait for memory themselves). Several times two
+  polling waits on the same job were sent in one tool call, so they may have run side by side (each read-only, with a timeout).
   One `sleep 60; cat` was refused by the harness (nothing ran). Builds (the game's, and the offline harness's in the scratchpad, under
   `systemd-run` with the memory cap) never overlapped a game run; the sweeps relied on `tm.sh`'s own memory and load waits between
   runs. The gate ran with the documentation edits not yet committed (documentation only). The negative control's mutated build was
@@ -3372,6 +3381,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_ALU_CENSUS=1` | (M38, testing) the instructions `ee_exec_alu` still hands to the interpreter, counted, at exit |
 | `RAC3_PERF_AFFINITY=0` | (M39) every thread where the system's scheduler puts it (by default, where the CPU has cores of two kinds, the threads that make a frame on the fast cores: the main thread, the game's, the DMA sink, the skinning and scene workers, the double run's helpers; the job pool, the release thread and the IOP's on the dense ones; nothing placed on a CPU of one kind) |
 | `RAC3_PERF_AFFINITY_MAP=kind=set,...` | (M39, testing) another placement: kinds `main game sink skin scene helper jobs release iop other`, sets `F` / `F1` the fast cores (all, one logical CPU a core), `D` / `D1` the dense ones, `A` all (src/platform/platform.h) |
+| `RAC3_AFFINITY_SYSFS=<dir>` | (M39, testing) the topology read from `<dir>/cpuN/...` instead of /sys/devices/system/cpu (made-up CPUs) |
 | `RAC3_AFFINITY_REPORT=<s>` | (M39, testing) from that many seconds after the start, each thread's CPU time on the fast and the dense cores and its moves between them (a /proc/self/task sampler, every 20 ms; at exit) |
 | `RAC3_PERF_VU0D=0` | (M39) VU0's 0xd4 and 0xc9 sets as tools/codegen's generated fast forms (by default as clean runs, tools/vu0local/gen_vu0d.py; `=2` testing: every call also run by the fast form from the same registers, data memory and pipe, compared, a summary at exit; `RAC3_PERF_VU0D_EVERY=n` one call in n) |
 | `RAC3_VU0D_COUNT=1` | (M39, testing) the clean runs' calls counted, at exit |

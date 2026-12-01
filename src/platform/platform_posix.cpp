@@ -353,10 +353,6 @@ std::vector<int> parse_cpulist(const std::string& s) {
     }
     return out;
 }
-std::string trimmed(std::string s) {
-    while (!s.empty() && (s.back() == '\n' || s.back() == ' ')) s.pop_back();
-    return s;
-}
 std::string cpulist_text(const std::vector<int>& v) {
     std::string out;
     for (std::size_t i = 0; i < v.size();) {
@@ -386,66 +382,56 @@ struct Topology {
     std::vector<int> all, fast, fast1, dense, dense1;     // (the logical CPUs of each set, within the start's)
     unsigned fast_mhz = 0, dense_mhz = 0;
 };
-// the cores' kinds: the logical CPUs grouped by their last-level cache's sharing list and their top clock; the fast set the group
-// with the highest clock (on a tie the one with the lowest CPU), the dense set every other; F1 / D1 a set's first logical CPU of
-// each core (thread_siblings_list)
+// the cores' kinds, by their top clock (cpufreq/cpuinfo_max_freq): the fast set the logical CPUs within 15 % of the highest clock
+// (one class: Intel's favoured cores or a per-core boost ranking are not a kind of their own), the dense set the others; F1 / D1 a
+// set's first logical CPU of each core (thread_siblings_list). Placed only where the fast set is clearly faster (every dense CPU
+// under the class's 15 %) and has at least four cores; nothing where every CPU is in the one class (one kind of core, or the same
+// cores on two L3s), or a clock is not given. (testing: RAC3_AFFINITY_SYSFS=<dir> reads <dir>/cpuN/... instead of
+// /sys/devices/system/cpu, for made-up topologies)
 Topology read_topology() {
     Topology t;
     if (!g_start_ok) {
         t.why = "the process's CPUs unknown (sched_getaffinity)";
         return t;
     }
+    const char* const root_env = std::getenv("RAC3_AFFINITY_SYSFS");
+    const std::string root = root_env != nullptr && *root_env != '\0' ? root_env : "/sys/devices/system/cpu";
     struct Cpu {
         int id;
-        std::string l3;
         unsigned khz;
         int first_sibling;
     };
     std::vector<Cpu> cpus;
+    unsigned top = 0;
     for (int c = 0; c < CPU_SETSIZE; ++c) {
         if (!CPU_ISSET(c, &g_start_cpus)) continue;
-        const std::string base = "/sys/devices/system/cpu/cpu" + std::to_string(c) + "/";
-        std::string l3;
-        for (int k = 0; k < 8 && l3.empty(); ++k) {  // (the cache whose level is 3; else the highest level found)
-            const std::string ib = base + "cache/index" + std::to_string(k) + "/";
-            if (trimmed(read_small((ib + "level").c_str())) == "3") l3 = trimmed(read_small((ib + "shared_cpu_list").c_str()));
-        }
+        const std::string base = root + "/cpu" + std::to_string(c) + "/";
         const unsigned khz = static_cast<unsigned>(std::strtoul(read_small((base + "cpufreq/cpuinfo_max_freq").c_str()).c_str(), nullptr, 10));
         const std::vector<int> sib = parse_cpulist(read_small((base + "topology/thread_siblings_list").c_str()));
-        if (l3.empty() && khz == 0) {
-            t.why = "the topology's files missing (cpu" + std::to_string(c) + ": no L3 sharing list, no top clock)";
+        if (khz == 0) {
+            t.why = "the topology's files missing (cpu" + std::to_string(c) + ": no top clock)";
             return t;
         }
-        cpus.push_back(Cpu{c, l3, khz, sib.empty() ? c : *std::min_element(sib.begin(), sib.end())});
+        cpus.push_back(Cpu{c, khz, sib.empty() ? c : *std::min_element(sib.begin(), sib.end())});
         t.all.push_back(c);
+        top = std::max(top, khz);
     }
-    // the groups: same L3 list and same top clock
-    std::map<std::pair<std::string, unsigned>, std::vector<int>> groups;
-    for (const Cpu& c : cpus) groups[{c.l3, c.khz}].push_back(c.id);
-    if (groups.size() < 2) {
-        t.why = "the cores are of one kind (one L3, one top clock)";
-        return t;
-    }
-    const std::pair<std::string, unsigned>* best = nullptr;
-    int best_first = CPU_SETSIZE;
-    for (const auto& g : groups) {
-        const int first = g.second.front();
-        if (best == nullptr || g.first.second > best->second || (g.first.second == best->second && first < best_first)) {
-            best = &g.first;
-            best_first = first;
-        }
-    }
+    const auto fast_class = [top](unsigned khz) { return static_cast<double>(khz) * 1.15 >= static_cast<double>(top); };
     for (const Cpu& c : cpus) {
-        const bool fast = c.l3 == best->first && c.khz == best->second;
+        const bool fast = fast_class(c.khz);
         (fast ? t.fast : t.dense).push_back(c.id);
         // (one logical CPU a core: its first sibling, when that one is among the process's CPUs; else this one stands for it)
         const bool first = c.first_sibling == c.id || !CPU_ISSET(c.first_sibling, &g_start_cpus);
         if (first) (fast ? t.fast1 : t.dense1).push_back(c.id);
-        if (fast) t.fast_mhz = c.khz / 1000;
+        if (fast) t.fast_mhz = std::max(t.fast_mhz, c.khz / 1000);
         else t.dense_mhz = std::max(t.dense_mhz, c.khz / 1000);
     }
-    if (t.fast1.size() < 2 || t.dense1.empty()) {
-        t.why = "the fast set has fewer than two cores, or no other set";
+    if (t.dense.empty()) {
+        t.why = "the cores are of one kind (every top clock within 15 % of the highest)";
+        return t;
+    }
+    if (t.fast1.size() < 4) {
+        t.why = "the fast cores are fewer than four (" + std::to_string(t.fast1.size()) + ")";
         return t;
     }
     t.ok = true;

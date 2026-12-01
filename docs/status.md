@@ -406,7 +406,7 @@ the boot ELF's loader, which unpacks the game.
     [performance.md](performance.md) "M39". Measured inside the process: on the loaded machine the scheduler ran the frame's threads
     mostly on the eight Zen 5c cores (the game thread 25 %, the main thread 15 %, the sink 10 % on the four Zen 5 cores; dozens of
     moves between the clusters). `RAC3_PERF_AFFINITY` (on by default; =0 as before): each host thread placed as it starts, from the
-    sysfs topology (L3 sharing, top clock; nothing pinned on a CPU of one kind): the main thread, the game's, the sink, the skinning
+    sysfs top clocks (fast = within 15 % of the highest, at least four cores; nothing pinned on a CPU of one kind): the main thread, the game's, the sink, the skinning
     and scene workers on the fast cores, the job pool, the release and the IOP on the dense ones: +12 to +47 % fps loaded (levels 1,
     14, 20, 22, 23 widened); M38's two helpers still no gain placed, off. Part B: VU0's 0xd4 and 0xc9 sets ported at build time as clean
     runs (tools/vu0local/gen_vu0d.py: tools/codegen's fast form, the clamps a clean run cannot need and the per-operation flags taken out,
