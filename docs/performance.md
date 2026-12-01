@@ -3272,6 +3272,173 @@ loaded machine; level 20's lighter second round read 66 fps.
   run (the build's configure step lists the generator's inputs, as always); no `~/.config`, no system setting, no other project
   touched; the affinity set on this process's own threads only.
 
+## M40: census after M36 to M39 (2026-12-01)
+
+Measurement only, no code changed: main cc51d5b (`build/rac3-native`, `make -n rac3-native` has no compile step; last code commit a99b26b,
+sha256 `21204597c577`). M35's method and windows (`tm.sh` copied to `scratch/m40`, not committed, with `census.sh`, `mk.py`, `an.py`,
+`windows.txt`, the logs and `runs.txt`): Vulkan, 1920 x 1080, Render Resolution x1.00, the 890M (all 93 logged runs name `AMD Radeon 890M
+(RADV STRIX1)`, none an NVIDIA device), headless, one run at a time, `RAC3_CLOCK` fixed, the profiler's 600-frame window, M35's free-play
+windows (`windows.txt`; level 1 its reference window 3001..3600; level 35 skipped as before). Enhanced = Graphics Enhanced at its default
+preset, widened = Fill Screen (the double run). **EW and OW alternate within each level, and the order alternates level by level**
+(EW first on 1, 3, 5, ..., OW first on 2, 4, ...), which removes M35's run-order confound. One round only (33 levels x 2 modes = 66 runs),
+then 28 runs of the pinning pairs.
+
+**The machine was not quiet**: rac1's oracles ran beside the whole time, 5.7 to 7.3 other cores busy on all but a few runs (median 6.0;
+9.5 on three OW runs of levels 31 to 33; `~` = more than 8 other cores or a compiler). M35's quiet round f had 2.7 (Enhanced) / 4.7
+(Original), its loaded round g 8.1. M40 sits between f and g, so **a cell is compared with M35 only with that in mind**. The GPU is on
+the same package as the CPU: its busy time moves with the CPU's load (level 1 Enhanced: 13.1 ms in M35's quiet f, 18.2 now).
+
+### The census (free play, widened; ms a frame as M35's table; `limit` = the profiler's verdict, `none/x` no single one)
+
+| level | window | EW fps | 1% low | game | GPU | sink | main CPU | scene | limit | other cores | OW fps | 1% low | game | GPU | sink | main CPU | scene | limit | other cores |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 3001..3600 | 47 | 32 | 20.7 | 18.2 | 5.7 | 11.8 | 2.5 | GPU | 6.4 | 59 | 41 | 16.8 | 14.2 | 4.4 | 7.0 | 1.9 | game | 6.2 |
+| 2 | 3601..4200 | 55 | 18 | 17.0 | 16.2 | 8.9 | 15.1 | 1.1 | GPU | 7.1 | 67 | 18 | 14.0 | 11.3 | 7.3 | 11.6 | 1.2 | none/game | 7.0 |
+| 3 | 7801..8400 | 54 | 19 | 14.4 | 15.4 | 3.3 | 8.5 | 8.4 | none/GPU | 7.1 | 60 | 17 | 11.4 | 12.3 | 2.8 | 5.3 | 10.6 | none/GPU | 7.3 |
+| 4 | 4201..4800 | 51 | 20 | 16.9 | 16.6 | 10.2 | 17.0 | 0.7 | main | 7.0 | 70 | 22 | 13.3 | 11.4 | 7.7 | 11.0 | 0.2 | game | 7.2 |
+| 5 | 4801..5400 | 48 | 17 | 18.1 | 17.1 | 9.5 | 16.5 | 3.1 | GPU | 7.2 | 54 | 16 | 16.4 | 14.7 | 8.6 | 14.0 | 3.1 | none/game | 7.1 |
+| 6 | 4201..4800 | 60 | 18 | 15.6 | 13.1 | 3.8 | 6.1 | 6.4 | game | 6.6 | 68 | 18 | 14.0 | 10.5 | 3.2 | 5.3 | 5.2 | game | 7.2 |
+| 7 | 7201..7800 | 73 | 25 | 13.0 | 11.9 | 2.8 | 6.0 | 0.2 | GPU | 6.1 | 81 | 26 | 11.9 | 9.2 | 2.4 | 5.0 | 0.3 | game | 6.0 |
+| 8 | 7201..7800 | 62 | 23 | 14.5 | 14.4 | 3.8 | 7.8 | 1.6 | GPU | 6.0 | 80 | 32 | 12.0 | 10.4 | 3.4 | 5.1 | 3.6 | game | 5.9 |
+| 9 | 7201..7800 | 62 | 27 | 15.4 | 13.3 | 8.3 | 12.2 | 0.1 | game | 6.0 | 76 | 23 | 12.7 | 9.7 | 6.7 | 8.7 | 0.0 | game | 6.1 |
+| 10 | 3601..4200 | 68 | 25 | 14.3 | 12.0 | 2.9 | 5.6 | 0.7 | game | 6.0 | 77 | 24 | 12.5 | 9.2 | 2.4 | 4.6 | 0.7 | game | 5.7 |
+| 11 | 3601..4200 | 67 | 28 | 14.4 | 12.1 | 3.0 | 4.9 | 0.2 | game | 5.7 | 85 | 27 | 11.4 | 7.5 | 2.4 | 3.1 | 0.1 | game | 6.0 |
+| 12 | 4201..4800 | 52 | 14 | 12.6 | 15.7 | 7.2 | 17.7 | 0.4 | main | 6.0 | 63 | 17 | 10.7 | 13.1 | 6.2 | 14.2 | 0.5 | main | 5.8 |
+| 13 | 4201..4800 | 75 | 22 | 12.7 | 11.1 | 3.8 | 5.5 | 0.5 | GPU | 6.0 | 85 | 21 | 11.2 | 8.7 | 3.1 | 4.2 | 0.4 | game | 6.0 |
+| 14 | 6001..6600 | 47 | 19 | 19.5 | 18.4 | 10.3 | 19.0 | 0.4 | GPU | 6.0 | 63 | 25 | 15.4 | 12.4 | 7.8 | 11.7 | 0.4 | game | 5.9 |
+| 16 | 8401..9000 | 47 | 15 | 16.6 | 15.5 | 3.4 | 8.4 | 1.2 | game (GL wait 4) | 5.9 | 54 | 16 | 14.4 | 12.2 | 2.8 | 6.7 | 0.8 | game (GL wait 4) | 5.9 |
+| 17 | 4201..4800 | 45 | 18 | 18.5 | 18.8 | 10.7 | 20.3 | 0.8 | main | 6.2 | 61 | 21 | 14.6 | 13.6 | 8.8 | 14.4 | 0.8 | main | 6.0 |
+| 18 | 4201..4800 | 61 | 22 | 15.3 | 13.2 | 8.1 | 15.0 | 0.1 | main | 5.9 | 73 | 31 | 13.3 | 10.5 | 6.8 | 11.2 | 0.0 | game | 5.8 |
+| 19 | 4201..4800 | 65 | 26 | 14.5 | 12.4 | 8.1 | 12.6 | 0.4 | none/game | 6.3 | 81 | 29 | 12.0 | 9.3 | 6.2 | 9.1 | 0.5 | game | 5.9 |
+| 20 | 6001..6600 | 64 | 15 | 13.8 | 12.0 | 5.1 | 11.5 | 0.8 | GPU | 6.2 | 71 | 25 | 12.9 | 7.8 | 4.9 | 10.3 | 0.8 | game | 6.1 |
+| 21 | 4201..4800 | 70 | 26 | 14.0 | 11.1 | 2.6 | 3.7 | 0.5 | game | 6.1 | 71 | 25 | 13.8 | 9.2 | 2.3 | 3.3 | 0.2 | game | 5.9 |
+| 22 | 4201..4800 | 48 | 20 | 19.3 | 16.9 | 10.1 | 17.4 | 2.0 | none/game | 6.0 | 54 | 19 | 17.8 | 14.4 | 9.1 | 14.4 | 1.8 | none/game | 5.9 |
+| 23 | 7801..8400 | 44 | 15 | 20.5 | 20.1 | 4.7 | 16.5 | 2.1 | GPU | 6.0 | 56 | 18 | 16.9 | 15.5 | 4.2 | 8.5 | 2.4 | GPU | 6.1 |
+| 24 | 4201..4800 | 74 | 25 | 13.0 | 10.8 | 2.9 | 5.4 | 0.3 | game | 6.2 | 100 | 26 | 9.5 | 7.3 | 2.2 | 4.0 | 0.3 | game | 5.9 |
+| 26 | 4201..4800 | 16 | 10 | 14.3 | 38.3 | 3.5 | 22.5 | 6.7 | game (GL wait 48) | 5.9 | 15 | 8 | 15.7 | 40.1 | 3.9 | 22.3 | 8.0 | game (GL wait 51) | 5.6 |
+| 27 | 5401..6000 | 81 | 26 | 8.9 | 11.0 | 2.8 | 5.2 | 0.1 | GPU | 6.0 | 128 | 29 | 7.3 | 6.2 | 2.4 | 3.9 | 0.2 | game | 6.2 |
+| 28 | 4801..5400 | 78 | 28 | 12.2 | 10.8 | 3.4 | 5.1 | 4.0 | game | 6.1 | 105 | 29 | 9.1 | 7.2 | 2.5 | 3.5 | 3.6 | game | 5.8 |
+| 29 | 4201..4800 | 50 | 21 | 15.8 | 16.6 | 8.6 | 19.3 | 0.1 | GPU | 6.1 | 59 | 24 | 13.8 | 13.0 | 7.6 | 16.6 | 0.1 | main | 6.1 |
+| 30 | 4201..4800 | 111 | 27 | 6.4 | 8.7 | 2.0 | 2.9 | 0.0 | GPU | 6.0 | 225 | 31 | 3.9 | 4.2 | 1.7 | 1.7 | 0.0 | game | 6.3 |
+| 31 | 7801..8400 | 103 | 25 | 7.5 | 9.2 | 2.7 | 3.4 | 0.1 | GPU~ | 8.6 | 161 | 40 | 5.9 | 5.7 | 2.3 | 2.2 | 0.1 | GPU~ | 9.6 |
+| 32 | 8401..9000 | 95 | 27 | 7.8 | 9.2 | 2.8 | 4.7 | 0.1 | GPU | 5.9 | 150 | 30 | 5.8 | 5.5 | 2.3 | 3.2 | 0.1 | game~ | 9.5 |
+| 33 | 8401..9000 | 94 | 25 | 6.1 | 9.4 | 2.5 | 3.6 | 0.0 | GPU | 6.2 | 158 | 34 | 5.0 | 5.1 | 2.2 | 3.0 | 0.0 | ? | 6.1 |
+| 34 | 7801..8400 | 102 | 27 | 8.0 | 8.5 | 3.1 | 3.7 | 0.0 | GPU | 5.8 | 163 | 30 | 5.7 | 4.7 | 2.2 | 2.4 | 0.0 | game | 6.0 |
+| 36 | 4201..4800 | 106 | 33 | 8.1 | 8.9 | 2.7 | 3.7 | 0.0 | GPU | 5.9 | 121 | 39 | 7.9 | 6.5 | 2.4 | 2.6 | 0.1 | game | 5.5 |
+
+1% low includes one screenshot frame (as M35's, 300 frames before the window's end), so it is 10 to 15 % lower than the same cell without.
+
+### M35 against M40 (M35's quiet round f against this round; other cores in the last column)
+
+| level | EW M35 f | EW M40 | change | OW M35 f | OW M40 | change | EW game M35 -> M40 | EW sink | EW main CPU | EW GPU | other cores M35 f -> M40 (EW / OW) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 58 | 47 | -18 % | 67 | 59 | -13 % | 15.8 -> 20.7 | 8.4 -> 5.7 | 12.0 -> 11.8 | 13.1 -> 18.2 | 3.8 -> 6.4 / 4.1 -> 6.2 |
+| 2 | 54 | 55 | +2 % | 66 | 67 | +2 % | 13.8 -> 17.0 | 13.4 -> 8.9 | 12.9 -> 15.1 | 13.4 -> 16.2 | 3.6 -> 7.1 / 2.5 -> 7.0 |
+| 3 | 51 | 54 | +5 % | 69 | 60 | -13 % | 15.5 -> 14.4 | 5.8 -> 3.3 | 8.7 -> 8.5 | 12.2 -> 15.4 | 3.5 -> 7.1 / 2.6 -> 7.3 |
+| 4 | 51 | 51 | +1 % | 64 | 70 | +10 % | 12.9 -> 16.9 | 13.7 -> 10.2 | 14.4 -> 17.0 | 13.5 -> 16.6 | 2.7 -> 7.0 / 2.6 -> 7.2 |
+| 5 | 51 | 48 | -6 % | 54 | 54 | -1 % | 16.5 -> 18.1 | 14.1 -> 9.5 | 14.9 -> 16.5 | 13.8 -> 17.1 | 5.0 -> 7.2 / 2.5 -> 7.1 |
+| 6 | 68 | 60 | -11 % | 68 | 68 | +0 % | 12.4 -> 15.6 | 5.9 -> 3.8 | 5.4 -> 6.1 | 10.7 -> 13.1 | 3.2 -> 6.6 / 2.9 -> 7.2 |
+| 7 | 82 | 73 | -11 % | 109 | 81 | -26 % | 11.6 -> 13.0 | 4.8 -> 2.8 | 6.1 -> 6.0 | 9.4 -> 11.9 | 2.8 -> 6.1 / 2.7 -> 6.0 |
+| 8 | 67 | 62 | -7 % | 86 | 80 | -7 % | 14.0 -> 14.5 | 6.2 -> 3.8 | 6.9 -> 7.8 | 12.1 -> 14.4 | 2.7 -> 6.0 / 2.7 -> 5.9 |
+| 9 | 59 | 62 | +6 % | 70 | 76 | +8 % | 13.9 -> 15.4 | 13.9 -> 8.3 | 9.1 -> 12.2 | 11.0 -> 13.3 | 2.7 -> 6.0 / 2.5 -> 6.1 |
+| 10 | 71 | 68 | -5 % | 95 | 77 | -19 % | 13.6 -> 14.3 | 5.1 -> 2.9 | 5.5 -> 5.6 | 10.3 -> 12.0 | 2.7 -> 6.0 / 2.9 -> 5.7 |
+| 11 | 81 | 67 | -18 % | 84 | 85 | +1 % | 12.0 -> 14.4 | 4.8 -> 3.0 | 4.5 -> 4.9 | 9.0 -> 12.1 | 2.7 -> 5.7 / 3.7 -> 6.0 |
+| 12 | 56 | 52 | -6 % | 49 | 63 | +28 % | 10.1 -> 12.6 | 9.4 -> 7.2 | 15.5 -> 17.7 | 12.2 -> 15.7 | 2.7 -> 6.0 / 3.9 -> 5.8 |
+| 13 | 85 | 75 | -11 % | 98 | 85 | -13 % | 11.1 -> 12.7 | 6.8 -> 3.8 | 6.0 -> 5.5 | 8.8 -> 11.1 | 2.9 -> 6.0 / 3.7 -> 6.0 |
+| 14 | 46 | 47 | +3 % | 47 | 63 | +34 % | 17.5 -> 19.5 | 15.1 -> 10.3 | 16.3 -> 19.0 | 15.0 -> 18.4 | 2.7 -> 6.0 / 3.6 -> 5.9 |
+| 16 | 57 | 47 | -18 % | 50 | 54 | +8 % | 13.6 -> 16.6 | 5.1 -> 3.4 | 6.8 -> 8.4 | 11.8 -> 15.5 | 2.6 -> 5.9 / 4.0 -> 5.9 |
+| 17 | 47 | 45 | -3 % | 44 | 61 | +38 % | 14.9 -> 18.5 | 15.1 -> 10.7 | 16.6 -> 20.3 | 15.4 -> 18.8 | 2.6 -> 6.2 / 5.0 -> 6.0 |
+| 18 | 58 | 61 | +4 % | 52 | 73 | +40 % | 11.7 -> 15.3 | 11.4 -> 8.1 | 12.6 -> 15.0 | 10.8 -> 13.2 | 2.7 -> 5.9 / 4.9 -> 5.8 |
+| 19 | 62 | 65 | +6 % | 51 | 81 | +57 % | 12.1 -> 14.5 | 12.3 -> 8.1 | 10.2 -> 12.6 | 10.9 -> 12.4 | 2.6 -> 6.3 / 4.8 -> 5.9 |
+| 20 | 44 | 64 | +44 % | 46 | 71 | +55 % | 21.1 -> 13.8 | 11.8 -> 5.1 | 15.5 -> 11.5 | 11.5 -> 12.0 | 5.0 -> 6.2 / 5.8 -> 6.1 |
+| 21 | 76 | 70 | -8 % | 71 | 71 | -0 % | 12.8 -> 14.0 | 4.5 -> 2.6 | 3.5 -> 3.7 | 9.3 -> 11.1 | 2.7 -> 6.1 / 4.9 -> 5.9 |
+| 22 | 44 | 48 | +8 % | 38 | 54 | +41 % | 18.2 -> 19.3 | 15.5 -> 10.1 | 15.5 -> 17.4 | 15.0 -> 16.9 | 3.2 -> 6.0 / 4.7 -> 5.9 |
+| 23 | 43 | 44 | +4 % | 42 | 56 | +33 % | 19.7 -> 20.5 | 7.6 -> 4.7 | 18.0 -> 16.5 | 16.8 -> 20.1 | 3.1 -> 6.0 / 5.2 -> 6.1 |
+| 24 | 81 | 74 | -8 % | 76 | 100 | +32 % | 12.0 -> 13.0 | 4.8 -> 2.9 | 5.8 -> 5.4 | 8.4 -> 10.8 | 3.0 -> 6.2 / 5.0 -> 5.9 |
+| 26 | 18 | 16 | -9 % | 11 | 15 | +33 % | 12.7 -> 14.3 | 4.9 -> 3.5 | 15.4 -> 22.5 | 21.4 -> 38.3 | 2.6 -> 5.9 / 4.8 -> 5.6 |
+| 27 | 92 | 81 | -13 % | 87 | 128 | +48 % | 10.4 -> 8.9 | 5.1 -> 2.8 | 5.7 -> 5.2 | 8.3 -> 11.0 | 2.7 -> 6.0 / 5.0 -> 6.2 |
+| 28 | 78 | 78 | +1 % | 71 | 105 | +46 % | 11.6 -> 12.2 | 5.0 -> 3.4 | 4.3 -> 5.1 | 9.0 -> 10.8 | 2.7 -> 6.1 / 5.4 -> 5.8 |
+| 29 | 52 | 50 | -3 % | 40 | 59 | +47 % | 13.8 -> 15.8 | 11.4 -> 8.6 | 16.1 -> 19.3 | 14.1 -> 16.6 | 2.6 -> 6.1 / 4.8 -> 6.1 |
+| 30 | 142 | 111 | -21 % | 152 | 225 | +48 % | 5.9 -> 6.4 | 4.2 -> 2.0 | 2.1 -> 2.9 | 6.6 -> 8.7 | 2.8 -> 6.0 / 5.1 -> 6.3 |
+| 31 | 116 | 103 | -11 % | 100 | 161 | +61 % | 8.0 -> 7.5 | 5.2 -> 2.7 | 3.3 -> 3.4 | 7.3 -> 9.2 | 2.6 -> 8.6 / 5.1 -> 9.6 |
+| 32 | 110 | 95 | -13 % | 119 | 150 | +26 % | 8.1 -> 7.8 | 5.0 -> 2.8 | 4.5 -> 4.7 | 7.1 -> 9.2 | 2.8 -> 5.9 / 4.6 -> 9.5 |
+| 33 | 125 | 94 | -25 % | 122 | 158 | +29 % | 6.2 -> 6.1 | 4.7 -> 2.5 | 3.8 -> 3.6 | 7.1 -> 9.4 | 2.8 -> 6.2 / 4.2 -> 6.1 |
+| 34 | 117 | 102 | -13 % | 106 | 163 | +54 % | 8.1 -> 8.0 | 5.4 -> 3.1 | 3.3 -> 3.7 | 6.5 -> 8.5 | 2.8 -> 5.8 / 4.8 -> 6.0 |
+| 36 | 123 | 106 | -13 % | 136 | 121 | -11 % | 7.8 -> 8.1 | 4.3 -> 2.7 | 3.2 -> 3.7 | 7.2 -> 8.9 | 2.7 -> 5.9 / 4.8 -> 5.5 |
+
+Enhanced widened is **7 % lower in median** than M35's f (0.93; -25 to +44 %) and **30 % higher than M35's loaded g** (1.02 to 1.87),
+with 6.0 other cores against f's 2.7 and g's 8.1: what moved is the load, not a regression. What the load does not explain, and what
+shows in every row: **the sink thread is 30 to 60 % lower on every level** (the 12 levels of the 0x116078 program: 5.1 to 10.7 ms
+against M35's 9.4 to 15.5; all the others 2.0 to 4.7 against 4.2 to 8.4; M36, M37, M39), and level 20 is +44 % (game thread 21.1 to
+13.8 ms, sink 11.8 to 5.1: the VU0 0xd4 clean run and the placement). The game thread is higher than M35's f on most levels (median
+14.4 ms, 12.6 to 20.7 on the 3D ones) and the GPU is 2 to 5 ms higher on all: both follow the extra 3 cores of other work (the placement
+puts the frame's threads on the fast cores, which the other processes also fill). Original widened: +28 % median against M35's f
+because M35's Original runs all came an hour after its Enhanced ones under 4.7 cores (the confound): **in this round Original is ahead of
+Enhanced on 32 of 33 levels** (level 26 the exception, GL-wait bound: 15 against 16).
+
+### Pinning pairs (`RAC3_PERF_AFFINITY=1`, the default, against `=0`; widened Enhanced, interleaved, two rounds, order swapped in round 2)
+
+| level | round | affinity 1 fps (1% low) | game | main CPU | sink | GPU | other cores | affinity 0 fps (1% low) | game | main CPU | sink | GPU | other cores | 1 vs 0 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 1 | 49.0 (22) | 20.1 | 11.4 | 5.8 | 17.6 | 6.0 | 35.2 (27) | 28.1 | 13.7 | 6.0 | 20.8 | 5.9 | +39 % |
+| 1 | 2 | 50.5 (35) | 19.5 | 10.8 | 5.3 | 16.8 | 6.1 | 44.7 (28) | 21.1 | 12.9 | 6.8 | 16.9 | 5.7 | +13 % |
+| 2 | 1 | 51.2 (15) | 18.0 | 16.2 | 9.7 | 17.1 | 5.9 | 44.1 (20) | 19.4 | 19.1 | 9.5 | 17.4 | 5.8 | +16 % |
+| 2 | 2 | 56.9 (20) | 15.7 | 14.6 | 8.9 | 16.0 | 6.2 | 44.0 (14) | 20.3 | 17.5 | 9.4 | 17.6 | 5.9 | +29 % |
+| 14 | 1 | 46.9 (22) | 20.0 | 19.0 | 10.3 | 17.9 | 6.5 | 34.4 (17) | 27.3 | 23.4 | 12.9 | 21.2 | 5.9 | +36 % |
+| 14 | 2 | 47.1 (21) | 19.8 | 18.9 | 10.5 | 18.1 | 6.0 | 35.6 (16) | 25.0 | 25.5 | 13.3 | 22.0 | 6.8 | +32 % |
+| 17 | 1 | 45.4 (20) | 18.8 | 20.6 | 11.2 | 19.0 | 6.1 | 35.6 (14) | 23.8 | 24.7 | 12.6 | 21.0 | 6.0 | +28 % |
+| 17 | 2 | 46.2 (20) | 18.4 | 19.9 | 10.7 | 18.7 | 6.4 | 36.8 (14) | 22.0 | 25.4 | 12.3 | 19.9 | 6.0 | +26 % |
+| 20 | 1 | 65.0 (19) | 14.0 | 11.6 | 5.1 | 11.7 | 5.7 | 43.2 (15) | 19.3 | 16.8 | 6.9 | 15.7 | 5.9 | +50 % |
+| 20 | 2 | 60.1 (18) | 14.8 | 12.1 | 5.5 | 13.5 | 7.8 | 42.8 (16) | 20.0 | 15.9 | 7.0 | 14.5 | 6.1 | +40 % |
+| 22 | 1 | 48.0 (22) | 19.4 | 17.1 | 10.4 | 17.0 | 6.0 | 35.1 (16) | 26.4 | 22.3 | 12.9 | 20.2 | 5.8 | +37 % |
+| 22 | 2 | 44.2 (18) | 20.5 | 19.0 | 11.0 | 18.6 | 8.3~ | 37.0 (15) | 23.3 | 21.7 | 11.5 | 20.6 | 8.0~ | +19 % |
+| 23 | 1 | 44.6 (14) | 19.9 | 15.7 | 4.6 | 20.2 | 6.1 | 34.5 (10) | 25.6 | 22.1 | 5.5 | 23.4 | 5.8 | +29 % |
+| 23 | 2 | 43.5 (12) | 20.1 | 15.9 | 4.5 | 21.0 | 9.8~ | 39.8 (12) | 21.6 | 18.2 | 5.7 | 22.0 | 9.7~ | +9 % |
+
+**Pinning won all 14 pairs** (+9 to +50 %, median +29 %): the game thread 1.4 to 8 ms lower, the main thread's CPU 2 to 6 ms lower,
+the sink 0.2 to 2.6 ms lower, the GPU 0.1 to 4 ms lower; the smallest margins are level 23 round 2 (+9 %, 9.7 other cores) and level 1
+round 2 (+13 %); the largest, level 1 round 1 (+39 %: `=0` 35 fps, game thread 28.1 ms) and level 20 (+50, +40 %), are the cells where
+`=0` was worst. **No quiet window came**: other cores
+were 5.7 to 9.8 on every pair (the `~` flags on two), so the risk M39 named (no spill to the dense cores when more than 8 threads are
+runnable, on a machine with nothing else running) is still **unmeasured**; with 6 cores of other work the placement wins everywhere.
+The default stays.
+
+### Which levels reach 60, which hold it
+
+- **Enhanced widened reaches 60 (mean) on 20 of 33** (M35 f: 17): 6 (60.3), 7, 8, 9, 10, 11, 13, 18, 19, 20, 21, 24, 27, 28, 30, 31, 32,
+  33, 34, 36. New against M35's f list: 9, 18 and 20 (20 from 44 fps; 9 and 18 were 59 and 58). Below 60: 1 (47), 2 (54.6), 3 (54.0), 4 (51), 5
+  (48), 12 (52), 14 (47), 16 (47), 17 (45), 22 (48), 23 (44), 26 (16), 29 (50). M35's f reached 60 on 6, 7, 8, 10, 11, 13, 19, 21, 24, 27,
+  28, 30 to 34, 36 at 2.7 other cores; the other levels that reached 60 there are 5 to 25 % lower now, at 6.0 other cores, and each of them still reaches 60.
+- **Original widened reaches 60 on 26 of 33** (M35 f: 21): all but 1 (58.8), 5 (53.6), 16 (53.9), 22 (53.7), 23 (56.3), 26 (14.9), 29 (59.0).
+- **No level holds 60**: the 1% low is 14 to 33 fps Enhanced (median 23), 15 to 41 Original (median 25), at means of 16 to 111 and
+  15 to 225 (screenshot frame included). The best are level 1 Original (41) and 36 Enhanced (33). The cause of the slow frames
+  (two to four times the mean) was not looked at, as in M35.
+
+### The remaining limits (Enhanced widened, the 13 levels below 60)
+
+1. **The game thread (the widened double run) together with the GPU**: the game thread's busy time is over 16.7 ms on 1 (20.8), 2 (17.1),
+   4 (17.0), 5 (18.2), 14 (19.6), 17 (18.6), 22 (19.3), 23 (20.6) and 16 (20.9 busy with its GL wait of 4); the GPU is over 16.7 ms on 1
+   (18.2), 5 (17.1), 14 (18.4), 17 (18.8), 22 (16.9), 23 (20.1), 26 (38.3) and at 15.4 to 16.6 on 2, 3, 4, 12, 16, 29. The two sit together in the 15 to
+   21 ms band on most of the 13, so a level needs both under 16.7: the profiler's verdict is **GPU on 6** (1, 2, 5, 14, 23, 29), **main
+   on 3** (4, 12, 17), **game on 2** (16, 26) and no single one on 2 (3, 22). Widened still adds about 3 to 7 ms to the game thread (M35: r2).
+2. **The main thread's CPU (the drawing's CPU side)**: 15.0 to 20.3 ms on 2, 4, 5, 12, 14, 17, 22, 23 (16.5), 29 (19.3) and 26 (22.5);
+   the verdict on 12, 17 and (4, 29 close behind). Original has 11 to 17 ms on the same levels; the Enhanced extra is the shadow
+   cascades and the lit passes' recording.
+3. **Level 26**: 16 fps Enhanced and 15 Original, 1% low 10 / 8: the game thread waits 48 / 51 ms a frame for the GL call (the lens flare's
+   depth read, M36), the GPU busy 38 / 40 ms (M35: 21 / 34 at 18 / 11 fps). M36's parts submit did not remove it; the one level
+   below 20 fps, and its GPU time is the biggest of any level.
+
+The sink is no longer a top limit: on the 12 levels of M28a's program it is 5.1 to 10.7 ms (M35: 9.4 to 15.5), the largest of the four on
+none; the profiler's verdict "sink" appears on no row (M35: 4 Enhanced, 6 Original rows).
+
+### Slips, not done
+
+- The machine was never quiet (see above), one round only, and the Enhanced-against-M35 comparison is across different loads; a quiet
+  census (and a quiet pinning pair) is the thing not done. `tm.sh`'s wait for under 8 busy cores never held a run back (waits 0).
+- The first `mk.py` run printed the census table three times (a shadowed `sys.argv`); fixed before the numbers used. Two wait loops
+  on the same job were once sent side by side (one stopped). No code, codegen, `~/.config` or other project touched; no `pkill` and no
+  `pgrep -f`; rac1's oracles ran beside the whole time and were left alone.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
