@@ -13,10 +13,6 @@
 #include <utility>
 #include <vector>
 
-#if defined(__SSE2__)
-#include <emmintrin.h>
-#endif
-
 namespace rac3::vu0 {
 
 namespace {
@@ -336,32 +332,6 @@ void run_until_blocked() {
         if (after < before || v.run.pipe().back_jump) {  // (a fast port runs on to its backward jump: it says so)
             int k = 0;
             while (k < nseen && seen[k].target != after) ++k;
-            // (M38) RAC3_PERF_VU0_SEEN: a slot met before compared and taken again in one pass over the registers (the same result:
-            // the slot holds the registers now either way, and the run stops where they all were the same); =0: compared, then copied
-            static const bool fused = std::getenv("RAC3_PERF_VU0_SEEN") == nullptr || std::atoi(std::getenv("RAC3_PERF_VU0_SEEN")) != 0;
-#if defined(__SSE2__)
-            if (fused && k < nseen) {
-                const bool vi_same = seen[k].vi == v.st.vi;
-                __m128i diff = _mm_setzero_si128();
-                for (size_t i = 0; i < 32; ++i) {
-                    const __m128i a = _mm_load_si128(reinterpret_cast<const __m128i*>(&seen[k].vf[i]));
-                    const __m128i b = _mm_load_si128(reinterpret_cast<const __m128i*>(&v.st.vf[i]));
-                    diff = _mm_or_si128(diff, _mm_xor_si128(a, b));
-                    _mm_store_si128(reinterpret_cast<__m128i*>(&seen[k].vf[i]), b);
-                }
-                {
-                    const __m128i a = _mm_load_si128(reinterpret_cast<const __m128i*>(&seen[k].acc));
-                    const __m128i b = _mm_load_si128(reinterpret_cast<const __m128i*>(&v.st.acc));
-                    diff = _mm_or_si128(diff, _mm_xor_si128(a, b));
-                    _mm_store_si128(reinterpret_cast<__m128i*>(&seen[k].acc), b);
-                }
-                if (vi_same && _mm_movemask_epi8(_mm_cmpeq_epi8(diff, _mm_setzero_si128())) == 0xffff) return;
-                seen[k].vi = v.st.vi;
-                continue;
-            }
-#else
-            (void)fused;
-#endif
             if (k < nseen && seen[k].vi == v.st.vi && std::memcmp(seen[k].vf.data(), v.st.vf.data(), sizeof(seen[k].vf)) == 0 &&
                 std::memcmp(&seen[k].acc, &v.st.acc, sizeof(VUVector)) == 0)
                 return;
