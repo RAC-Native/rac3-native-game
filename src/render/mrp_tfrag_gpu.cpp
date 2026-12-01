@@ -9,6 +9,7 @@
 
 #include <runtime/vk/vk_context.h>
 #include <runtime/vk/vk_shaders.h>
+#include <profiler/host_profiler.h>
 
 #include <glad/glad.h>
 #define GLFW_INCLUDE_NONE
@@ -903,6 +904,7 @@ void vk_global_barrier(VkPipelineStageFlags src, VkAccessFlags sa, VkPipelineSta
     mb.srcAccessMask = sa;
     mb.dstAccessMask = da;
     vkCmdPipelineBarrier(vk::cmd(), src, dst, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    prof::count(prof::kCntBarrier);  // (M41)
 }
 
 // the bounds the program's loops run to (a plan holds at most 3 steps, kMaxPlanVerts vertices; a step's count is one of the image's)

@@ -106,6 +106,11 @@ struct PostTarget {
 void lighting_post_pass(const PostTarget& t, const RenderView& v);
 // orig: (none) whether the post pass has anything to do this frame
 bool lighting_post_wanted();
+// orig: (none) (M41, Vulkan) the post pass's copy of the target's depth (its image, SHADER_READ_ONLY) when this Vulkan frame's post pass
+// made it from page `vk_page`'s depth at `w` x `h` and nothing was drawn since (the post's own passes draw colour only); nullptr else.
+// The ambient particles, right after the post pass, read it instead of a copy of their own (RAC3_PERF_DEPTH_SHARE=0: their own)
+void* lighting_vk_post_depth(int vk_page, int w, int h);
+void lighting_vk_post_depth_forget();  // (M41) no longer valid (each world place's start: the replica draws between places)
 
 // (M14) what the ambient particles (mrp_particles.h) read of the lighting, with the lighting on or off (read only: nothing drawn):
 // whether the hero is in one of the interiors' table's places (mrp_interiors.inc); the zone's light (the hero's light sets' two

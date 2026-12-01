@@ -420,6 +420,13 @@ the boot ELF's loader, which unpacks the game.
     is left on the 13 Enhanced levels below 60 is the game thread and the GPU (15 to 21 ms each), the main thread's CPU (15 to 20 ms) and
     level 26 (16 fps, GL wait 48 ms, GPU 38 ms). Pinning (`RAC3_PERF_AFFINITY` 1 against 0) won all 14 pairs (+9 to +50 %); a quiet-machine
     pair was not possible.
+  - **M41: the Enhanced GPU by pass, and level 26 (2026-12-01)**, [performance.md](performance.md) "M41". The profiler keeps M36's split
+    idle out of GPU busy (level 26's "GPU 38 ms" held 13 ms of idle charged to the replica: the rise since M35 was that and the load, not
+    M33c) and times the passes finer (`RAC3_PROF_DETAIL`, barrier / copy / upload counters). Widened Enhanced: shadow maps 5-7 ms, the
+    world's lit passes 3-4, AO ~2, the replica's draws 2-3, copies ~2. Four exact Vulkan changes (`RAC3_PERF_COPY_BARRIERS`, `_DATE_RUN`,
+    `_DEPTH_SHARE`, `_MERGE_DRAWS`): level 1 EW +7 / +9 % (GPU -1.3 to -1.8 ms), levels 14 / 17 / 23 / 26 and Original within the noise;
+    15 pairs RAM / traces / shots identical (Vulkan and OpenGL), shadow-map hashes identical, the gate PASS. The ~14 ms target is not
+    reached; level 26's early Z read and Original's store-and-replay are left.
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,

@@ -135,6 +135,8 @@ VS_EMIT = cpp_glsl(_W, "kVsEmit")
 VS_MAINS = [cpp_glsl(_W, n) for n in ("kVsStream", "kVsTfrag", "kVsShrub", "kVsTie")] + [cpp_glsl("src/render/mrp_moby_renderer.cpp", "kMobyVsMain")]
 VS_REPLAY = cpp_glsl(_W, "kVsReplay")  # (M34: the casters' passes after the frame's first)
 VS_REPLAY_W = cpp_glsl(_W, "kVsReplayW")  # (M34: the world's lit passes from the casters' kept vertices)
+VS_REPLAY_WM = cpp_glsl(_W, "kVsReplayWM")  # (M41: the same, a subrange's runs as one draw)
+VS_REPLAY_M = cpp_glsl(_W, "kVsReplayM")  # (M41: the casters' later passes, a subrange's runs as one draw)
 WORLD_FS = cpp_glsl(_W, "kFs")
 VU_GLSL = cpp_glsl("src/mrp/mrp_batch.cpp", "kVuGlsl")
 LIT_VS = cpp_glsl("src/render/mrp_lighting.cpp", "kLitVs")
@@ -157,10 +159,10 @@ _WSAMP = {"uArr": (1, 1), "uShMap": (2, 1), "uPtMap": (2, 2)}
 _WLOC = {"vColor": 0, "vTex": 1, "vFog": 2, "vClamp": 3, "vShW": 4, "vShKind": 5}
 
 
-def world_vs(kind, lit, cast=False, replay=False, world=False):
+def world_vs(kind, lit, cast=False, replay=False, world=False, merged=False, cmerged=False):
     """(M34) cast: the casters' first pass, its vertices kept (MRP_CAST); replay: the passes after it (kVsReplay); world: the world's
-    lit passes from them (kVsReplayW)"""
-    src = VS_HEAD + (LIT_VS if lit else "") + VU_GLSL + VS_EMIT + (VS_REPLAY_W if world else VS_REPLAY if replay else VS_MAINS[kind])
+    lit passes from them (kVsReplayW); (M41) merged: kVsReplayWM"""
+    src = VS_HEAD + (LIT_VS if lit else "") + VU_GLSL + VS_EMIT + (VS_REPLAY_M if cmerged else VS_REPLAY_WM if merged else VS_REPLAY_W if world else VS_REPLAY if replay else VS_MAINS[kind])
     if lit:
         nl = src.index("\n") + 1
         extra = ("#define MRP_CAST 1\n" if cast or replay else "") + ("#define MRP_REPLAY 1\n" if replay else "")
@@ -189,6 +191,9 @@ for _k, _n in enumerate(("Stream", "Tfrag", "Shrub", "Tie", "Moby")):
         SHADERS.append((f"kMrpw{_n}CastVs", "vert", world_vs(_k, True, cast=True)))
         SHADERS.append((f"kMrpw{_n}ReplVs", "vert", world_vs(_k, True, replay=True)))
         SHADERS.append((f"kMrpw{_n}WReplVs", "vert", world_vs(_k, True, replay=True, world=True)))
+        SHADERS.append((f"kMrpw{_n}WReplMVs", "vert", world_vs(_k, True, replay=True, world=True, merged=True)))
+        if _k <= 3:
+            SHADERS.append((f"kMrpw{_n}ReplMVs", "vert", world_vs(_k, True, replay=True, cmerged=True)))
 SHADERS += [
     ("kMrpwFs", "frag", world_fs(False, False)),
     ("kMrpwEarlyFs", "frag", world_fs(True, False)),

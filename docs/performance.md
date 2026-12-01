@@ -3439,6 +3439,180 @@ none; the profiler's verdict "sink" appears on no row (M35: 4 Enhanced, 6 Origin
   on the same job were once sent side by side (one stopped). No code, codegen, `~/.config` or other project touched; no `pkill` and no
   `pgrep -f`; rac1's oracles ran beside the whole time and were left alone.
 
+## M41: the Enhanced GPU by pass, and level 26 (2026-12-01)
+
+Vulkan at 1920 x 1080 on the 890M (every logged run names `AMD Radeon 890M (RADV STRIX1)`, none an NVIDIA device), headless, one run at a
+time, M35's free-play windows (`scratch/m41`, not committed: `tm.sh`, `same.sh`, `proof.sh`, `timing.sh`, `tools/ptab.py`, `tools/ttab.py`,
+the logs, `runs.txt`). **The machine was loaded through all of M41**: rac1's oracles and builds beside, 5.8 to 8.7 other cores busy and a load
+average of 10 to 23 (the GPU shares the package and its memory with them): only the interleaved pairs compare.
+
+### The profiler: the split's idle, the finer stages, the counters
+
+- **The GPU's idle between a frame's parts** (M36's split submit, while the game reads the GS back): `gs::gpu_split` writes a timestamp as
+  the part ends and another as the next begins; that segment is the stage `GPU: idle between parts (split)`, **left out of GPU busy**.
+  Before M41 it was charged to the stage open at the split (the replica's, around each world place).
+- **`RAC3_PROF_DETAIL=1`** (testing; two timestamps each, so off by default): the texture uploads inside the frame, the replica's copies of
+  a target (a run sampling its own target, the screen's, the Z views'), the DATE box copies (M33c), the post pass's colour and depth
+  copies, its rays, MXAO's pyramid and the AO's two blurs, each a stage of its own. The frame's timestamps 256 -> 2048.
+- **Counters by stage** in every `RAC3_PROFILER_DUMP` summary (`counts:` lines, a frame): barriers, render passes begun, copies (and their
+  thousands of pixels), in-frame uploads (and KB), splits. Main thread, recorded frames.
+
+### Where the Enhanced GPU's time goes (ms a frame, the window; widened Enhanced unless OW; `d_` = main's code + the profiler, `RAC3_PROF_DETAIL=1`)
+
+| run | fps | GPU busy | kernel | replica draws | casc 0 | casc 1 | casc 2 | cubes | world | mobys | effects | post rest | AO | AO pyr | AO blurs | post copies | rays | amb. particles | rep copies | DATE copies | uploads | split idle |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| d_L1_EW | 50.3 | 17.22 | 17.12 | 1.912 | 3.425 | 1.253 | 1.081 | - | 4.009 | 0.304 | 0.773 | 0.340 | 2.017 | - | - | 0.556 | - | 0.300 | 0.563 | 0.677 | 0.006 | - |
+| d_L14_EW | 45.6 | 18.70 | 19.29 | 3.001 | 2.870 | 1.036 | 0.952 | 2.025 | 3.087 | 0.614 | 0.240 | 0.371 | 1.915 | - | - | 0.586 | 0.431 | 0.328 | 0.564 | 0.669 | 0.000 | - |
+| d_L17_EW | 45.6 | 18.89 | 19.25 | 2.810 | 3.321 | 1.302 | 1.084 | 1.082 | 4.212 | 0.282 | 0.496 | 0.328 | 1.847 | - | - | 0.565 | - | 0.311 | 0.567 | 0.677 | - | - |
+| d_L23_EW | 45.6 | 19.73 | 19.60 | 2.513 | - | - | - | 3.814 | 8.091 | 1.203 | 0.002 | 0.330 | 1.989 | - | - | 0.575 | - | - | 0.562 | 0.641 | 0.000 | - |
+| d_L5_EW | 50.5 | 16.58 | 16.70 | 2.821 | 2.726 | 1.227 | 0.990 | - | 3.834 | 0.223 | 0.629 | 0.349 | 1.930 | - | - | 0.581 | - | - | 0.581 | 0.688 | - | - |
+| d_L22_EW | 49.8 | 17.33 | 16.28 | 3.187 | 2.973 | 1.219 | 1.071 | - | 3.823 | 0.380 | 0.345 | 0.339 | 2.062 | - | - | 0.593 | - | - | 0.584 | 0.675 | 0.074 | - |
+| d_L26_EW | 13.2 | 33.88 | 33.28 | 2.756 | 8.072 | 1.953 | 1.797 | - | 13.036 | 0.158 | 0.713 | 0.368 | 2.725 | - | - | 0.564 | 0.449 | - | 0.553 | 0.724 | 0.000 | 13.393 |
+| d_L1_OW | 59.3 | 14.50 | 14.26 | 1.950 | - | - | - | - | 9.407 | 1.064 | 0.847 | - | - | - | - | - | - | - | 0.548 | 0.678 | 0.007 | - |
+| d_L14_OW | 68.4 | 12.20 | 12.72 | 2.903 | - | - | - | - | 6.373 | 1.469 | 0.255 | - | - | - | - | - | - | - | 0.549 | 0.652 | 0.000 | - |
+| d_L17_OW | 65.4 | 13.10 | 13.56 | 2.688 | - | - | - | - | 7.925 | 0.783 | 0.510 | - | - | - | - | - | - | - | 0.541 | 0.658 | - | - |
+| d_L23_OW | 57.9 | 15.36 | 15.64 | 2.452 | - | - | - | - | 6.700 | 5.045 | 0.002 | - | - | - | - | - | - | - | 0.535 | 0.623 | 0.000 | - |
+| d_L26_OW | 14.0 | 33.22 | 39.24 | 2.630 | - | - | - | - | 28.082 | 0.451 | 0.844 | - | - | - | - | - | - | - | 0.529 | 0.690 | 0.000 | 11.888 |
+| e_L1_EW | 59.2 | 16.06 | 16.46 | 1.758 | 3.211 | 1.256 | 1.080 | - | 3.700 | 0.289 | 0.756 | 0.355 | 0.917 | 0.371 | 0.633 | 0.570 | - | 0.009 | 0.572 | 0.572 | 0.006 | - |
+
+(`replica draws` = the GS replica's own primitives, the 2D, the HUD, what the stages below leave; `post rest` = the composite; `AO` = the
+occlusion itself, its pyramid and blurs apart in the `e_L1_EW` row (a build with the copy barriers, the DATE runs and the depth share, not yet the merge); `amb. particles` holds their depth copy; levels 14 and 23 have point cubes.)
+
+- **Shadow maps 4.9 to 7 ms** on the sun levels (cascade 0, the pass that works the vertices out and keeps them: 2.7 to 3.4; cascades 1 and
+  2 about 1.0 to 1.3 each), point cubes 1.1 to 3.8 (levels 14, 17, 23).
+- **The world's lit passes 3.1 to 4.2 ms** (8.1 on level 23, 13 on level 26). Ablations on level 1 (testing builds, not kept): the world's
+  pixels cut to a 1 x 1 scissor: 3.6 -> 2.1 ms (about 1.5 ms is fragment work, 2 ms geometry and the draws); its kept-vertex runs not
+  drawn: -2.3 ms; its tfrag runs not drawn: -0.7 ms. Half the render resolution did not lower it. A run is some 4 triangles (level 1:
+  22,400 runs, 3,600 indirect draws, 87,800 triangles a frame): each run one command of a multi-draw.
+- **AO 1.8 to 2.7 ms** (level 1: pyramid 0.37, occlusion 0.92, blurs 0.63), the post's colour + depth copies 0.56-0.59, rays 0.43-0.45
+  where the sun shows, the composite 0.33-0.37.
+- **The replica's own draws 1.8 to 3.2 ms** (Original and Enhanced alike), its DATE copies 0.62-0.72 (32 copies, 128 barriers a frame),
+  its feedback copies 0.53-0.58 (two whole-target copies a frame: a run sampling its own target), the ambient particles 0.30 (nearly all
+  their own depth copy).
+- **Full-target copies on every Enhanced frame: about 2 ms** (5 of 2.37 Mpx + 32 DATE boxes) before M41.
+- **Original's world is larger than Enhanced's**: 6.4 to 9.4 ms (level 23's mobys 5.0, level 26's world 28 ms): its vertex programs do
+  the VU arithmetic per pass and per AFAIL split, with no pass that keeps the vertices (Enhanced: cascade 0 keeps them, the world replays).
+  A store-and-replay for Original is the largest exact lever left on the GPU (not built).
+
+### Level 26
+
+- **Why its GPU "rose" (M35 21.4 -> M40 38.3 ms)**: not M33c (M35's binary already had the DATE fix) and not the drawing: **M36's split
+  idle charged to the replica's stage**. M36's own pairs show it (`scratch/m36/tm/fin_L26_*`: the replica stage 18.2 / 21.8 ms with the
+  split, 4.5 / 3.6 without; the kernel's account 40.5 / 43.3, 19.2 / 19.4 - no change). M41's profile (`d_L26_EW`): GPU busy **33.9 ms against
+  the kernel's 33.3**, the split idle **13.4 ms a frame** (span 47.3), the replica 2.8 ms. The rest of the rise is the load (M35 f: 2.6
+  other cores; M40/M41: 6-8): the world 8.0 -> 13.0, cascade 0 4.9 -> 8.1.
+- **Level 26's GPU work is the heaviest of any level**: world 13 ms and cascade 0 8 ms Enhanced, the world 28 ms Original: its battle
+  scene's geometry.
+- **The stall left**: the lens flare's Z read (M36) needs frame N-1 finished; the frame is the game's update to the read + the main
+  thread's recording of N-1 (CPU 27 ms with the scene's waits; the GPU idle 13 ms a frame between the parts, waiting for it) + the GPU's
+  tail + the game after the read. **Not built**: serving the read as soon as the main thread has recorded the frame's last writer of that
+  Z block (a world place, any primitive on that ZBP), instead of at the frame's end: exact (the same bytes), but it needs the read's
+  request to carry its block and a scan of the frame for its last writer. Sized from the stages after the last world place (the post 4.1
+  ms, the DATE and feedback copies 1.3, the 2D, their recording): **an estimate of 6 to 8 % on level 26**, not measured.
+
+### What was changed (Vulkan; each exact; `=0` the old path)
+
+- **`RAC3_PERF_COPY_BARRIERS`**: `vk::copy_image` / `blit_image` change their two images' layouts with one barrier each side (the same
+  scopes and accesses as two `transition_image` calls on two different images: the same dependency; one drain of the GPU's pipeline
+  instead of two).
+- **`RAC3_PERF_DATE_RUN`**: a DATE primitive in a render target reads the copy its run made when (a) it follows the run's last primitive
+  in the frame's list, plain (not a batch's), in the same target and copy, (b) its box (a pixel more each side) is inside what the copy
+  holds and (c) none of the pixels it may cover (centres in its box, 1/64 pixel of margin) is one another primitive of the run may cover:
+  those pixels are unchanged since the copy, so the copy holds them as the primitive finds them. A run starts with a copy of the whole
+  target when the next primitive is a DATE one of the same state (the drop shadows' 16 strips), else of its box as before. Level 1: 29,520
+  primitives read their run's copy, 1,968 whole copies, 0 boxes (2 copies a frame instead of 32).
+- **`RAC3_PERF_DEPTH_SHARE`**: the ambient particles, drawn right after the post pass in the same world place, read the post pass's copy of
+  the same depth (its passes draw colour only; valid within that place and Vulkan frame) instead of copying it again.
+- **`RAC3_PERF_MERGE_DRAWS`**: the world's lit passes and the casters' later passes from the kept vertices (M34) draw a subrange's runs as
+  one `vkCmdDraw` instead of a multi-draw of a command a run: the runs' kept vertices are consecutive slots (`assign_slots`), so the merged
+  draw's vertex index from the first run's slot is the slot itself (new programs `kVsReplayWM`, `kVsReplayM`; the casters' moby runs, which
+  read their record, keep their commands). Only where each run is one triangle list (instance 1, a multiple of 3 vertices) or empty: the
+  same vertices, the same triangles in the same order. Level 1: 1,495 draws a frame for 10,620 world runs.
+
+### Proof
+
+| level | pair | renderer | RAM hash lines (unmasked, every frame) | shots | trace lines | shadow-map hashes | B's counters: world runs merged a frame / caster runs in merged draws (the run) / DATE primitives on their run's copy / particle draws on the post's depth |
+|---|---|---|---|---|---|---|---|
+| 1 EW | main vs M41, all four `=0` | Vulkan | 3700, 0 differ | 3, 0 differ | 3702, 0 differ | - | 0.0 / 0 / 0 / 0 |
+| 17 OW | main vs M41, all four `=0` | Vulkan | 4900, 0 differ | 3, 0 differ | 4902, 0 differ | - | 0.0 / 0 / 0 / 0 |
+| 1 EW | main vs M41 (default) | Vulkan | 3700, 0 differ | 3, 0 differ | 3702, 0 differ | - | 10620.2 / 22304266 / 29520 / 992 |
+| 14 EW | main vs M41 (default) | Vulkan | 6700, 0 differ | 3, 0 differ | 6702, 0 differ | - | 6195.0 / 40751028 / 91500 / 3434 |
+| 17 EW | main vs M41 (default) | Vulkan | 4900, 0 differ | 3, 0 differ | 4902, 0 differ | - | 9878.7 / 35121308 / 46170 / 1769 |
+| 23 EW | main vs M41 (default) | Vulkan | 8500, 0 differ | 3, 0 differ | 8502, 0 differ | - | 2622.2 / 8891866 / 103320 / 392 |
+| 26 EW | main vs M41 (default) | Vulkan | 4900, 0 differ | 3, 0 differ | 4902, 0 differ | - | 17958.3 / 62120986 / 47190 / 392 |
+| 2 E4 | main vs M41 (default) | Vulkan | 4300, 0 differ | 3, 0 differ | 4302, 0 differ | - | 5378.6 / 12402216 / 28170 / 1169 |
+| 17 OW | main vs M41 (default) | Vulkan | 4900, 0 differ | 3, 0 differ | 4902, 0 differ | - | 0.0 / 0 / 46170 / 0 |
+| 1 EW | main vs M41 (default) | OpenGL | 3700, 0 differ | 3, 0 differ | 3702, 0 differ | - | - |
+| 26 EW | main vs M41 (default) | OpenGL | 4900, 0 differ | 3, 0 differ | 4902, 0 differ | - | - |
+| 1 EW | M41 merge `=0` vs `=1`, `RAC3_SHADOW_HASH=50` | Vulkan | 3700, 0 differ | 3, 0 differ | 3702, 0 differ | 23, 0 differ | 10620.2 / 22304266 / 29520 / 992 |
+| 14 EW | M41 merge `=0` vs `=1`, `RAC3_SHADOW_HASH=50` | Vulkan | 6700, 0 differ | 3, 0 differ | 6702, 0 differ | 74, 0 differ | 6195.0 / 40751028 / 91500 / 3434 |
+
+All 15 pairs identical: RAM hashed every frame unmasked, the behaviour trace's digest, three shots inside each window (the window's
+start + 300, its end - 100, its end + 50; level 1: 3300, 3500, 3650). The `=0` pairs (main's binary against M41's with the four switches
+off) show the old paths untouched, their counters 0; every default pair's counters show each change at work (levels 23 and 26 have no
+ambient particles: their 392 shared-depth draws are level 1's frames before the warp). Level 2 at 4:3 checks the DATE run's pixel boxes
+with the other horizontal scale; level 17 Original checks the two changes that also run in Original (the copy barriers, the DATE runs).
+The merged casters' shadow maps: `RAC3_SHADOW_HASH=50` (M34's read-back of every cascade's square and every cube face) with
+`RAC3_PERF_MERGE_DRAWS=0` against `=1`, 23 hashes on level 1 and 74 on level 14 (cubes) identical. OpenGL runs none of the four
+changes (Vulkan's paths only); its two pairs show the shared code (the profiler, the counters, the split's timestamps) changes
+nothing. **The gate PASS** on 6c67807 (binary sha256 `90c181e94ca2`, `scratch/m41/gate`): codegen fingerprint 38603b01f036, build up to
+date, the oracle, the 14 tours (trace, RAM hash and shots as the goldens, 1,084 s), views 7 the same, the guard's census and trap.
+
+### Results
+
+Main's binary (5973dd5's, sha256 `21204597c577`) against M41's (`90c181e94ca2`), interleaved, the order swapped in round 2; M35's windows;
+5.6 to 8.5 other cores (load average 10 to 18). `GPU busy / kernel`: the timestamps' busy time and the kernel's account (fdinfo); on
+level 26 **main's GPU busy still holds the split's idle and M41's does not**: compare its fps, frame and the kernel's account there.
+
+| level | round | main fps (frame ms) | GPU busy / kernel | world | casc 1+2 | particles | other cores | M41 fps (frame ms) | GPU busy / kernel | world | casc 1+2 | particles | other cores | fps change |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| L1 EW | 1 | 48.5 (20.59) | 18.25 / 19.67 | 4.41 | 2.39 | 0.30 | 8.5 | 53.1 (18.80) | 16.47 / 16.12 | 3.67 | 2.21 | 0.01 | 8.4 | +9 % |
+| L1 EW | 2 | 48.3 (20.69) | 17.74 / 17.62 | 4.19 | 2.34 | 0.30 | 6.1 | 51.5 (19.40) | 16.47 / 16.91 | 3.69 | 2.19 | 0.01 | 7.4 | +7 % |
+| L14 EW | 1 | 48.7 (20.50) | 18.17 / 18.53 | 2.94 | 1.95 | 0.32 | 8.4 | 48.0 (20.79) | 17.57 / 16.48 | 2.75 | 1.90 | 0.01 | 8.4 | -1 % |
+| L14 EW | 2 | 47.5 (21.04) | 17.88 / 17.71 | 2.85 | 1.93 | 0.33 | 6.0 | 46.2 (21.62) | 17.65 / 17.56 | 2.77 | 1.89 | 0.01 | 6.0 | -3 % |
+| L17 EW | 1 | 48.4 (20.61) | 18.09 / 18.69 | 3.91 | 2.33 | 0.31 | 7.2 | 46.2 (21.63) | 18.15 / 18.35 | 3.95 | 2.21 | 0.01 | 7.2 | -5 % |
+| L17 EW | 2 | 48.0 (20.80) | 18.05 / 17.90 | 3.91 | 2.33 | 0.31 | 6.0 | 45.7 (21.85) | 18.28 / 18.23 | 4.00 | 2.22 | 0.01 | 6.0 | -5 % |
+| L23 EW | 1 | 46.6 (21.43) | 19.35 / 19.76 | 7.98 | 0.00 | 0.00 | 6.9 | 46.2 (21.63) | 19.16 / 19.09 | 8.05 | 0.00 | 0.00 | 7.0 | -1 % |
+| L23 EW | 2 | 43.1 (23.16) | 18.83 / 18.84 | 7.59 | 0.00 | 0.00 | 6.4 | 45.5 (21.94) | 19.60 / 20.14 | 8.32 | 0.00 | 0.00 | 6.3 | +6 % |
+| L26 EW | 1 | 15.2 (65.66) | 40.83 / 30.62 | 11.74 | 3.40 | 0.00 | 6.5 | 15.6 (63.90) | 29.43 / 33.36 | 11.12 | 2.50 | 0.00 | 6.7 | +3 % |
+| L26 EW | 2 | 16.2 (61.43) | 37.98 / 29.85 | 10.49 | 3.24 | 0.00 | 5.7 | 16.2 (61.63) | 26.42 / 23.39 | 9.64 | 2.44 | 0.00 | 5.6 | +0 % |
+| L1 OW | 1 | 60.7 (16.46) | 13.52 / 13.87 | 8.67 | 0.00 | 0.00 | 7.0 | 60.8 (16.44) | 13.98 / 13.06 | 9.19 | 0.00 | 0.00 | 6.8 | +0 % |
+| L1 OW | 2 | 61.7 (16.19) | 13.43 / 13.84 | 8.48 | 0.00 | 0.00 | 5.9 | 60.5 (16.52) | 13.44 / 13.85 | 8.68 | 0.00 | 0.00 | 5.9 | -2 % |
+| L17 OW | 1 | 60.8 (16.42) | 13.78 / 13.41 | 8.50 | 0.00 | 0.00 | 7.0 | 61.1 (16.35) | 13.51 / 13.98 | 8.46 | 0.00 | 0.00 | 7.1 | +0 % |
+| L17 OW | 2 | 58.4 (17.09) | 14.28 / 14.23 | 8.92 | 0.00 | 0.00 | 6.0 | 59.8 (16.71) | 13.96 / 13.64 | 8.80 | 0.00 | 0.00 | 6.1 | +2 % |
+
+| level | round | merge 1: fps, GPU busy, world, casc 1+2 | merge 0: fps, GPU busy, world, casc 1+2 |
+|---|---|---|---|
+| 23 EW | 1 | 45.1, 19.23, 8.05, 0.00 (6.0 other) | 46.5, 19.34, 8.18, 0.00 (5.9 other) |
+| 23 EW | 2 | 46.3, 19.27, 8.09, 0.00 (6.2 other) | 44.3, 20.24, 8.71, 0.00 (6.0 other) |
+| 26 EW | 1 | 15.6, 24.78, 8.98, 2.38 (5.7 other) | 15.6, 27.50, 10.45, 3.08 (5.6 other) |
+| 26 EW | 2 | 15.9, 25.46, 9.19, 2.41 (5.7 other) | 15.3, 26.30, 9.92, 2.94 (5.6 other) |
+
+- **Level 1 Enhanced widened: +9 / +7 %** (48.5 -> 53.1, 48.3 -> 51.5 fps): GPU busy 18.25 -> 16.47 and 17.74 -> 16.47 ms (-1.3 to -1.8;
+  the world 4.4 / 4.2 -> 3.7, cascades 1+2 -0.15, the particles 0.30 -> 0.01, the DATE copies -0.1).
+- **Levels 14, 17, 23: within the noise** (-5 to +6 %): their frame is the main and game threads (CPU 18 to 21 ms each); their GPU 0.2 to 0.6
+  ms lower on 14 and 23, the same on 17. Level 17's -5 / -5 % is not the switches: the same M41 binary, switches on against all four
+  `=0`, interleaved: 47.9 / 48.1 fps on against 44.0 / 48.5 off.
+- **Level 26: +3 / +0 %**; the merge's own pairs (M41's binary, `RAC3_PERF_MERGE_DRAWS=1` against `=0`): the world 10.45 / 9.92 -> 8.98 /
+  9.19 ms, cascades 1+2 3.08 / 2.94 -> 2.38 / 2.41, GPU busy -0.8 to -2.7, fps 15.6 / 15.9 against 15.6 / 15.3: its frame is the stall.
+  Level 23's: within the noise (its world runs are mostly not kept-vertex ones: 2,600 merged a frame).
+- **Original widened: unchanged** (levels 1 and 17: -2 to +2 %). OpenGL level 1 EW: 40.7 against 40.6 fps (nothing of M41 runs there).
+
+### Left (M41)
+
+- **The target is missed**: widened Enhanced's GPU is still about 15 to 19 ms on the levels below 60 (under ~14 was asked). The four changes
+  take about 1 ms on level 1 (17.2 -> ~16).
+- What is left, from the ablations: the world's lit passes (about 1.5 ms fragment, 2 ms geometry and draws after the merge), cascade 0's
+  store pass (2.7 to 3.4 ms), AO (about 1.9), the replica's own draws (1.8 to 3), the copies still made (two feedback copies of the whole
+  target, the post's colour and depth: about 1.1 ms), the point cubes on 14 / 17 / 23.
+- Original's store-and-replay (above); level 26's early Z read (above); the post's depth sampled in place (a layout change instead of the
+  copy, rac1's); the feedback copies to the run's texture footprint (needs the run's extent before its first primitive).
+
+### Slips
+
+- The A/B timing loops and ablations of the first hour ran back to back without my own `free -g` / `pgrep cc1plus` check before each run
+  (`tm.sh` checked the memory and the busy cores itself); from the proofs on every run logs both.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
@@ -3475,7 +3649,10 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 - **The GPU** (above): 20.6 ms busy at 1920 x 1080 Enhanced on the 890M with Vulkan, split by stage (M28a): the shadow maps'
   casters and the world were three quarters of it. M34: those were the shrub / tie / moby vertices' VU arithmetic done again per
   pass; now worked out once a frame by the first caster pass (level 1 High on Vulkan 20.7 to 13.6 ms on a loaded machine, 17.4 to 10.4 at a quiet moment). Original's world keeps the same vertex
-  work (no caster pass there): a compute pass making the frame's vertices once is the next step for both modes.
+  work (no caster pass there): a compute pass making the frame's vertices once is the next step for both modes. M41 split the GPU by
+  pass (`RAC3_PROF_DETAIL`): widened Enhanced is 16.6 to 19.7 ms on the levels below 60 (shadow maps 5-7, the world's lit passes 3-4,
+  AO ~2, the replica's draws 2-3, full-target copies ~2); four exact Vulkan changes took about 1.5 ms on level 1, little elsewhere;
+  Original's world (6-9 ms, level 26 28) is the largest exact lever left (a store-and-replay as Enhanced's casters).
 - **The main thread's drawing** (M28a): on the levels the VU1 port freed it is the limit (CPU 11 to 23 ms a frame: the world
   renderer's preparing and drawing, the GS replica's own primitives). M28b took the frame's freeing off it and two of Vulkan's
   per-batch costs; M28c the scene's lateness (level 4), the batches' and commands' making and the casters' batches made three or
@@ -3555,3 +3732,8 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_VU0D=0` | (M39) VU0's 0xd4 and 0xc9 sets as tools/codegen's generated fast forms (by default as clean runs, tools/vu0local/gen_vu0d.py; `=2` testing: every call also run by the fast form from the same registers, data memory and pipe, compared, a summary at exit; `RAC3_PERF_VU0D_EVERY=n` one call in n) |
 | `RAC3_VU0D_COUNT=1` | (M39, testing) the clean runs' calls counted, at exit |
 | `RAC3_VU0D_MUTATE=op` | (M39, testing, at build time) each set's first multiplication an addition: the check's negative control |
+| `RAC3_PERF_COPY_BARRIERS=0` | (M41, Vulkan) a copy's or blit's two images' layouts changed by two barriers each side (by default one barrier for both) |
+| `RAC3_PERF_DATE_RUN=0` | (M41, Vulkan) every DATE primitive in a render target copies its own box (by default a run of them whose pixels do not meet reads the copy made at its first) |
+| `RAC3_PERF_DEPTH_SHARE=0` | (M41, Vulkan) the ambient particles copy the target's depth themselves (by default they read the post pass's copy, made just before) |
+| `RAC3_PERF_MERGE_DRAWS=0` | (M41, Vulkan) the world's lit passes and the casters' later passes from the kept vertices draw a command a run (by default a subrange of one-triangle-list runs as one draw) |
+| `RAC3_PROF_DETAIL=1` | (M41, testing) the profiler's finer GPU stages: in-frame uploads, the replica's and the DATE copies, the post's copies, rays, AO pyramid and blurs (two timestamps each) |

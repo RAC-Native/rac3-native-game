@@ -48,6 +48,14 @@ const StageInfo kStages[kStageCount] = {
     {"GPU: post (copies, rays, composite)", false, true, rgb(180, 90, 200)},
     {"GPU: post: AO (+ its blurs)", false, true, rgb(160, 70, 180)},
     {"GPU: ambient particles", false, true, rgb(230, 230, 120)},
+    {"GPU: uploads in the frame (detail)", false, true, rgb(240, 120, 120)},
+    {"GPU: replica copies (detail)", false, true, rgb(100, 140, 255)},
+    {"GPU: replica DATE copies (detail)", false, true, rgb(120, 160, 255)},
+    {"GPU: post: copies (detail)", false, true, rgb(190, 110, 210)},
+    {"GPU: post: rays (detail)", false, true, rgb(200, 130, 220)},
+    {"GPU: post: AO pyramid (detail)", false, true, rgb(150, 60, 170)},
+    {"GPU: post: AO blurs (detail)", false, true, rgb(140, 50, 160)},
+    {"GPU: idle between parts (split)", true, true, rgb(60, 60, 60)},
     {"Debug menu / profiler view", false, true, rgb(200, 200, 200)},
     {"Profiler (readback, sampling)", false, false, rgb(255, 0, 255)},
     {"Screenshots", false, true, rgb(110, 110, 110)},
@@ -70,7 +78,7 @@ struct Seg {  // (consecutive segments share their boundary's timestamp)
 };
 
 constexpr int kSlots = 32;     // the frames whose GPU results may be in flight (a hidden or uncapped window runs far ahead of the GPU)
-constexpr int kQueries = 256;  // the timestamps one frame may take (one a GPU stage boundary)
+constexpr int kQueries = 2048;  // the timestamps one frame may take (one a GPU stage boundary; M41: 256 -> 2048, RAC3_PROF_DETAIL's)
 struct Slot {
     bool pending = false;
     uint64_t frame = 0;
@@ -132,6 +140,9 @@ struct State {
     bool gl_ext_checked = false;
     // the GPU's results: read back, dropped (not back after kSlots frames), and their age when read (frames)
     uint64_t gpu_read = 0, gpu_dropped = 0, gpu_age_sum = 0;
+    // (M41) the counters since the last dump, by GPU stage (kStageCount: none open), and the recorded frames they cover
+    uint64_t cnt[kStageCount + 1][kCounterCount] = {};
+    uint64_t cnt_frames = 0;
 };
 State& S() {
     static State s;
@@ -233,7 +244,7 @@ bool slot_read(State& s, Slot& sl, bool drop_if_not_ready) {
         const double d = std::max(0.0, ms(g.q0, g.q1));
         if (g.stage >= 0) {
             gpu[g.stage] += d;
-            busy += d;
+            if (g.stage != kGpuSplitGap) busy += d;  // (M41: the GPU idle between a frame's parts is not its work)
         }
         if (first < 0) first = g.q0;
         last = g.q1;
@@ -500,6 +511,31 @@ void job_end(int w, double t0, double c0, int lane) {
 }
 }  // namespace detail
 
+void count(Counter c, uint64_t n) {
+    if (!t_main || !on()) return;
+    State& s = S();
+    if (!s.rec) return;
+    const int st = gpu_stage_open(s);
+    s.cnt[st >= 0 ? st : kStageCount][c] += n;
+}
+
+void split_gap(bool before) {
+    if (!t_main || !on()) return;
+    State& s = S();
+    if (!s.rec) return;
+    count(kCntSplit);
+    if (before) gpu_boundary(s, kGpuSplitGap);  // (the old part's last timestamp: its work done; the gap's start)
+    else gpu_boundary(s, gpu_stage_open(s));     // (the new part's first: the stage open goes on)
+}
+
+bool detail_on() {
+    static const bool on_ = [] {
+        const char* e = std::getenv("RAC3_PROF_DETAIL");
+        return e != nullptr && std::atoi(e) != 0;
+    }();
+    return on_;
+}
+
 const StageInfo& stage_info(int s) { return kStages[std::clamp(s, 0, kStageCount - 1)]; }
 const char* worker_name(int w) { return kWorkerNames[std::clamp(w, 0, kWorkerCount - 1)]; }
 
@@ -552,6 +588,7 @@ void frame_mark() {
             r.worker_cpu[w] = static_cast<double>(g_wcpu_us[w].exchange(0)) * 1e-3;
         }
         r.steps = s.steps;
+        ++s.cnt_frames;
         if (s.trace_frame) s.trace.push_back({"host frame", 9, s.t_frame0, r.period});
         const bool keep = !s.frozen || s.dump_every > 0;
         if (keep) {
@@ -941,6 +978,21 @@ void dump(std::FILE* f, int frames, bool with_gl_scan) {
     std::fprintf(f, "[profiler]   %-38s %8.3f %8s %8.3f\n", "(no stage)", m.cpu_other, "", m.gpu_other);
     for (int w = 0; w < kWorkerCount; ++w)
         std::fprintf(f, "[profiler]   worker %-29s busy %.3f ms/frame, CPU %.3f ms/frame\n", kWorkerNames[w], m.worker_busy[w], m.worker_cpu[w]);
+    if (s.cnt_frames > 0) {  // (M41) the events a frame, by the GPU stage open (since the last summary)
+        const double inv = 1.0 / static_cast<double>(s.cnt_frames);
+        std::fprintf(f, "[profiler]   counts a frame (%llu frames): %-24s %9s %9s %9s %9s %9s %9s %9s\n", static_cast<unsigned long long>(s.cnt_frames), "stage", "barriers", "renders",
+                     "copies", "copy Kpx", "uploads", "upload KB", "splits");
+        for (int i = 0; i <= kStageCount; ++i) {
+            uint64_t any = 0;
+            for (int c = 0; c < kCounterCount; ++c) any += s.cnt[i][c];
+            if (any == 0) continue;
+            std::fprintf(f, "[profiler]   counts: %-38s %9.1f %9.1f %9.1f %9.1f %9.1f %9.1f %9.2f\n", i < kStageCount ? kStages[i].name : "(no stage)", s.cnt[i][kCntBarrier] * inv,
+                         s.cnt[i][kCntRenderBegin] * inv, s.cnt[i][kCntCopy] * inv, s.cnt[i][kCntCopyKpx] * inv, s.cnt[i][kCntUpload] * inv, s.cnt[i][kCntUploadKB] * inv,
+                         s.cnt[i][kCntSplit] * inv);
+        }
+        std::memset(s.cnt, 0, sizeof s.cnt);
+        s.cnt_frames = 0;
+    }
     resources_sample(s, true);
     const Resources& R = s.res;
     std::fprintf(f, "[profiler]   process CPU %.0f %% of a core (%d logical CPUs);", R.process_cpu_pct, R.cpus);

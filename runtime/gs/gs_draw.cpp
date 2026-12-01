@@ -5,8 +5,10 @@
 #include <glad/glad.h>
 #include <runtime/vk/vk_context.h>
 #include <runtime/vk/vk_shaders.h>
+#include <profiler/host_profiler.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -366,6 +368,36 @@ struct RtRead {
     vk::GpuImage img;  // (M23, Vulkan)
 };
 std::map<uint32_t, RtRead> g_rt_read;
+// (M41, Vulkan) a run of DATE primitives in a render target (gs_draw's loop: consecutive primitives, each in a box of the target no
+// other primitive of the run covers) reads one copy made at the run's first: their copies' pixels are the target's as each finds it,
+// no draw of the run having touched another's pixels. RAC3_PERF_DATE_RUN=0: a copy of each primitive's box as before (M33c)
+struct DateRun {
+    const void* list = nullptr;  // (the frame's primitives' vector: a run never crosses frames)
+    uint64_t frame = ~0ull;
+    size_t last_pi = 0;          // (the run's last primitive: the next must be the one after it)
+    uint32_t fbp = 0;
+    int w = 0, h = 0;
+    int rx0 = 0, ry0 = 0, rx1 = 0, ry1 = 0;  // (what the copy holds)
+    std::vector<std::array<int, 4>> px;      // (the pixels each primitive of the run may cover: x0, y0, x1, y1 inclusive)
+    bool on = false;
+};
+DateRun g_date_run;
+uint64_t g_date_run_st[3] = {0, 0, 0};  // (primitives: whose copy was taken from the run's; copies made whole; made as a box)
+struct DateRunReport {
+    ~DateRunReport() {
+        if (g_date_run_st[0] + g_date_run_st[1] + g_date_run_st[2] != 0)
+            std::fprintf(stderr, "[gs_draw] DATE in a render target (M41, Vulkan): %llu primitives read their run's copy, %llu copies of the whole target, %llu of a box\n",
+                         static_cast<unsigned long long>(g_date_run_st[0]), static_cast<unsigned long long>(g_date_run_st[1]), static_cast<unsigned long long>(g_date_run_st[2]));
+    }
+} g_date_run_report;
+int perf_date_run() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_DATE_RUN");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+
 const RtRead& rt_read_copy(uint32_t page, const RenderTarget& r) {
     RtRead& c = g_rt_read[page];
     if (vk::is_active()) {  // (M23) an RGBA8 image of the target's size
@@ -512,8 +544,10 @@ void gpu_split() {
     if (mode == 0) return;
     // (1: only while the game reads the GS back - a read in the last second; 2, testing: every frame)
     if (mode == 1 && (g_read_at.time_since_epoch().count() == 0 || std::chrono::steady_clock::now() - g_read_at > std::chrono::seconds(1))) return;
+    prof::split_gap(true);  // (M41: the GPU's idle until the next part begins, a segment of its own in the profiler)
     if (vk::is_active()) vk::submit_split();
     else glFlush();
+    prof::split_gap(false);
 }
 
 void rt_snapshot(bool restore) {
@@ -1470,6 +1504,7 @@ void zfx_draw_vk(uint32_t page, RenderTarget& r, const std::vector<float>& boxes
         vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                          VK_IMAGE_ASPECT_DEPTH_BIT, g_vzdepth);
     }
+    const int dz = prof::detail_on() ? prof::begin(prof::kGpuRepCopy) : -1;  // (M41)
     vk::copy_image(r.vd, 0, 0, g_vzdepth, 0, 0, r.w, r.h, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     VkImageView color = vk::white_texture().view;
@@ -1478,6 +1513,7 @@ void zfx_draw_vk(uint32_t page, RenderTarget& r, const std::vector<float>& boxes
         vk::copy_image(r.vc, 0, 0, c.img, 0, 0, r.w, r.h, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         color = c.img.view;
     }
+    prof::end(dz);
     vk_bind(static_cast<int>(page));
     vk::set_viewport(0, 0, r.w, r.h);
     vk::set_scissor(false);
@@ -2889,8 +2925,40 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     const int by0 = std::clamp(static_cast<int>(std::floor(py0)) - 1, 0, r.h), by1 = std::clamp(static_cast<int>(std::ceil(py1)) + 1, 0, r.h);
                     if (vkon) {
                         RtRead& c = const_cast<RtRead&>(rt_read_copy(fbp, r));
-                        vk::copy_image(r.vc, bx0, by0, c.img, bx0, by0, bx1 - bx0, by1 - by0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                        // (M41) the pixels this primitive may cover (their centres in its box, a 1/64 pixel more each side: the
+                        // rasteriser's snapping), against the run's: a run's next primitive, plain, in the run's target and copy, none of
+                        // whose pixels another of the run may have drawn, reads the run's copy (those pixels unchanged since it)
+                        constexpr float kEps = 1.0f / 64.0f;
+                        const std::array<int, 4> mine = {static_cast<int>(std::ceil(px0 - 0.5f - kEps)), static_cast<int>(std::ceil(py0 - 0.5f - kEps)),
+                                                         static_cast<int>(std::floor(px1 - 0.5f + kEps)), static_cast<int>(std::floor(py1 - 0.5f + kEps))};
+                        DateRun& R = g_date_run;
+                        const bool plain = pp == &prims[pi];
+                        bool reuse = perf_date_run() != 0 && plain && R.on && R.list == static_cast<const void*>(prims.data()) && R.frame == vk::frame_number() &&
+                                     R.last_pi + 1 == pi && R.fbp == fbp && R.w == r.w && R.h == r.h && bx0 >= R.rx0 && by0 >= R.ry0 && bx1 <= R.rx1 && by1 <= R.ry1;
+                        for (size_t k = 0; reuse && k < R.px.size(); ++k) {
+                            const std::array<int, 4>& o = R.px[k];
+                            reuse = mine[2] < o[0] || o[2] < mine[0] || mine[3] < o[1] || o[3] < mine[1];
+                        }
+                        if (reuse) {
+                            ++g_date_run_st[0];
+                        } else {
+                            // (a new run: the whole target when the next primitive is another DATE one of the same state - the drop
+                            // shadows' 16 strips -, else this primitive's box as before)
+                            const bool whole = perf_date_run() != 0 && plain && pi + 1 < prim_end && prims[pi + 1].type == p.type && prims[pi + 1].batch == nullptr &&
+                                               prims[pi + 1].st.test == st.test && prims[pi + 1].st.frame == st.frame && prims[pi + 1].st.alpha == st.alpha;
+                            const int cx0 = whole ? 0 : bx0, cy0 = whole ? 0 : by0, cx1 = whole ? r.w : bx1, cy1 = whole ? r.h : by1;
+                            const int dz = prof::detail_on() ? prof::begin(prof::kGpuRepDate) : -1;  // (M41)
+                            vk::copy_image(r.vc, cx0, cy0, c.img, cx0, cy0, cx1 - cx0, cy1 - cy0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                            prof::end(dz);
+                            ++g_date_run_st[whole ? 1 : 2];
+                            R.on = perf_date_run() != 0 && plain;
+                            R.list = prims.data(), R.frame = vk::frame_number(), R.fbp = fbp, R.w = r.w, R.h = r.h;
+                            R.rx0 = cx0, R.ry0 = cy0, R.rx1 = cx1, R.ry1 = cy1;
+                            R.px.clear();
+                        }
+                        R.px.push_back(mine);
+                        R.last_pi = pi;
                         vdate_img = &c.img;
                     } else {
                         const auto cp = g_rt_read.find(fbp);
@@ -2934,9 +3002,11 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                         const int cx0 = std::clamp(static_cast<int>(bx0) - 1, 0, win_w), cx1 = std::clamp(static_cast<int>(bx1) + 2, 0, win_w);
                         const int cy0 = std::clamp(static_cast<int>(by0) - 1, 0, win_h), cy1 = std::clamp(static_cast<int>(by1) + 2, 0, win_h);
                         vk::GpuImage& scr = vk::active_color_image();
+                        const int dz = prof::detail_on() ? prof::begin(prof::kGpuRepCopy) : -1;  // (M41)
                         if (cx1 > cx0 && cy1 > cy0 && static_cast<uint32_t>(cx1) <= scr.width && static_cast<uint32_t>(cy1) <= scr.height)
                             vk::copy_image(scr, cx0, cy0, g_vscreen, cx0, cy0, cx1 - cx0, cy1 - cy0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                        prof::end(dz);
                     }
                     const float tw0 = static_cast<float>(1 << std::min(10u, field(st.tex0, 26, 4))), th0 = static_cast<float>(1 << std::min(10u, field(st.tex0, 30, 4)));
                     scr_map[0] = ax;
@@ -2991,8 +3061,10 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     if (from_rt && feedback) {
                         RenderTarget& r = g_rt[fbp];
                         RtRead& c = const_cast<RtRead&>(rt_read_copy(fbp, r));
+                        const int dz = prof::detail_on() ? prof::begin(prof::kGpuRepCopy) : -1;  // (M41)
                         vk::copy_image(r.vc, 0, 0, c.img, 0, 0, r.w, r.h, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                        prof::end(dz);
                     }
                     vk::set_scissor(true, k.sc[0], k.sc[1], k.sc[2], k.sc[3]);
                     cur = k;
