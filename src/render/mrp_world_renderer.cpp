@@ -537,6 +537,40 @@ void main() {
 }
 )";
 
+// (M41, Vulkan, RAC3_PERF_MERGE_DRAWS) kVsReplay (shrub, tie: no record read) for a subrange's runs drawn as one draw: the slot the
+// vertex index, as kVsReplayWM's
+const char* kVsReplayM = R"(
+void main() {
+    int i = 4 * gl_VertexID;
+    uvec4 a = wpc[i], b = wpc[i + 1], e = wpc[i + 2];
+    vec3 wp = uintBitsToFloat(a.xyz);
+    uint c = uFlat != 0 ? b.y : b.x;
+    float q = uintBitsToFloat(e.x);
+    if (q == 0.0) q = 1.0;
+    vColor = vec4(uByte[c & 0xffu], uByte[(c >> 8) & 0xffu], uByte[(c >> 16) & 0xffu], uByte[c >> 24]);
+    vTex = vec3(uintBitsToFloat(b.z), uintBitsToFloat(b.w), q);
+    vFog = 0.0;
+    vClamp = vec4(1.0, 1.0, float(uLaunder), float(uLaunder));
+    vShW = vec4(wp, 1.0);
+    vShKind = MRP_KIND;
+    vec4 p = uShLight * vec4(wp, 1.0);
+    if (a.w != 0u) p = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_Position = p;
+}
+)";
+// (M41, Vulkan, RAC3_PERF_MERGE_DRAWS) kVsReplayW for a subrange's runs drawn as one draw: the runs' kept vertices are consecutive
+// slots (assign_slots: a run's first slot the one after the run before's last), so the merged draw's vertex index - from the first
+// run's slot - is the slot itself. The same words read, the same emit: the same vertices, the triangles in the same order
+const char* kVsReplayWM = R"(
+void main() {
+    int i = 4 * gl_VertexID;
+    uvec4 a = wpc[i], b = wpc[i + 1], e = wpc[i + 2], g = wpc[i + 3];
+    gW = uintBitsToFloat(g.y);
+    emit(e.y, e.z, e.w, g.x, uFlat != 0 ? b.y : b.x, uintBitsToFloat(b.z), uintBitsToFloat(b.w), uintBitsToFloat(e.x));
+    if (a.w != 0u) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+}
+)";
+
 // The GS's fragment side: the replica's fragment shader (gs_draw.cpp FS: the texture functions, the alpha test and its fail modes
 // by two passes - uPass 0 the colour, 1 the Z -, the GS's mip level from Q, the fog, the render target's raw alpha and the blend's
 // source alpha), its texture the level's (an array layer, the level the GS picks sampled with MMAG's filter at level 0 and MMIN's
@@ -646,7 +680,11 @@ constexpr int kAllProgs = 4 * kProgs;
 // and the world's lit passes of those runs ([kWRepl / kWReplE + i]: kVsReplayW with the lit fragment program, late / early tests)
 constexpr int kDepthProgs = kAllProgs, kStoreD = kAllProgs + kProgs, kStoreF = kAllProgs + 2 * kProgs, kReplD = kAllProgs + 3 * kProgs,
               kReplF = kAllProgs + 4 * kProgs, kWRepl = kAllProgs + 5 * kProgs, kWReplE = kAllProgs + 6 * kProgs;
-constexpr int kProgSlots = kAllProgs + 7 * kProgs;
+// (M41, Vulkan, RAC3_PERF_MERGE_DRAWS) [kWReplM / kWReplME + i]: kVsReplayWM, a subrange's runs drawn as one draw (late / early tests)
+constexpr int kWReplM = kAllProgs + 7 * kProgs, kWReplME = kAllProgs + 8 * kProgs;
+// (M41, Vulkan, RAC3_PERF_MERGE_DRAWS) [kReplMD / kReplMF + i]: kVsReplayM, the casters' later passes' subrange as one draw (shrub, tie)
+constexpr int kReplMD = kAllProgs + 9 * kProgs, kReplMF = kAllProgs + 10 * kProgs;
+constexpr int kProgSlots = kAllProgs + 11 * kProgs;
 GLuint g_prog[kProgSlots] = {};
 Locs g_loc[kProgSlots];
 LitLocs g_lit_loc[kProgSlots];
@@ -707,6 +745,7 @@ bool init_gl() {
         // shrub, tie and moby only
         const int var = i < kAllProgs ? -1 : (i - kAllProgs) / kProgs;
         if (var >= 1 && i % kProgs < kProgShrub) continue;
+        if (var >= 7) continue;  // (M41: Vulkan's only)
         const bool lit = i >= 2 * kProgs, early = var == 6 || (var < 0 && (i / kProgs) % 2 == 1), depth_only = var == 0 || var == 1 || var == 3;
         const bool cast = var >= 1, replay = var >= 3;
         std::string vs = std::string(kVsHead) + (lit ? kLitVs : "") + mrp::kVuGlsl + kVsEmit + (var >= 5 ? kVsReplayW : replay ? kVsReplay : mains[i % kProgs]);
@@ -781,7 +820,7 @@ struct VkPipeKey {
 struct VkWorld {
     bool tried = false, ok = false;
     VkShaderModule vs[2][kProgs] = {}, fs[4] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early
-    VkShaderModule cast_vs[kProgs] = {}, repl_vs[kProgs] = {}, wrepl_vs[kProgs] = {};  // (M34) the casters' first pass's / the others' / the world's (shrub, tie, moby)
+    VkShaderModule cast_vs[kProgs] = {}, repl_vs[kProgs] = {}, wrepl_vs[kProgs] = {}, wreplm_vs[kProgs] = {}, replm_vs[kProgs] = {};  // (M34) the casters' first pass's / the others' / the world's (shrub, tie, moby)
     vk::GpuBuffer wpc;  // (M34) the casters' kept vertices (set 0's binding 5)
     VkDescriptorSetLayout set0 = VK_NULL_HANDLE, set1 = VK_NULL_HANDLE, set2 = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -808,7 +847,7 @@ void vk_world_shutdown() {
             if (m != VK_NULL_HANDLE) vkDestroyShaderModule(d, m, nullptr);
     for (VkShaderModule m : g_vkw.fs)
         if (m != VK_NULL_HANDLE) vkDestroyShaderModule(d, m, nullptr);
-    for (const VkShaderModule* v : {g_vkw.cast_vs, g_vkw.repl_vs, g_vkw.wrepl_vs})
+    for (const VkShaderModule* v : {g_vkw.cast_vs, g_vkw.repl_vs, g_vkw.wrepl_vs, g_vkw.wreplm_vs, g_vkw.replm_vs})
         for (int k = 0; k < kProgs; ++k)
             if (v[k] != VK_NULL_HANDLE) vkDestroyShaderModule(d, v[k], nullptr);
     vk::destroy_buffer_now(g_vkw.wpc);
@@ -844,11 +883,13 @@ bool vk_world_init() {
 #undef RAC3_MRPW_VS
 #define RAC3_MRPW_CVS(i, N)                                                                                                                  \
     g_vkw.cast_vs[i] = mod(sh::kMrpw##N##CastVs, sizeof sh::kMrpw##N##CastVs), g_vkw.repl_vs[i] = mod(sh::kMrpw##N##ReplVs, sizeof sh::kMrpw##N##ReplVs), \
-    g_vkw.wrepl_vs[i] = mod(sh::kMrpw##N##WReplVs, sizeof sh::kMrpw##N##WReplVs)
+    g_vkw.wrepl_vs[i] = mod(sh::kMrpw##N##WReplVs, sizeof sh::kMrpw##N##WReplVs), g_vkw.wreplm_vs[i] = mod(sh::kMrpw##N##WReplMVs, sizeof sh::kMrpw##N##WReplMVs)
     RAC3_MRPW_CVS(kProgShrub, Shrub);  // (M34)
     RAC3_MRPW_CVS(kProgTie, Tie);
     RAC3_MRPW_CVS(kProgMoby, Moby);
 #undef RAC3_MRPW_CVS
+    g_vkw.replm_vs[kProgShrub] = mod(sh::kMrpwShrubReplMVs, sizeof sh::kMrpwShrubReplMVs);  // (M41; the moby's reads its record: none)
+    g_vkw.replm_vs[kProgTie] = mod(sh::kMrpwTieReplMVs, sizeof sh::kMrpwTieReplMVs);
     g_vkw.fs[0] = mod(sh::kMrpwFs, sizeof sh::kMrpwFs);
     g_vkw.fs[1] = mod(sh::kMrpwEarlyFs, sizeof sh::kMrpwEarlyFs);
     g_vkw.fs[2] = mod(sh::kMrpwLitFs, sizeof sh::kMrpwLitFs);
@@ -910,9 +951,9 @@ VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d) {
     x.layout = g_vkw.layout;
     // (M34) past kAllProgs the casters' variants (init_gl's `var`): depth only (no fragment stage), the first pass's, the others'
     const int var = pi < kAllProgs ? -1 : (pi - kAllProgs) / kProgs, kind = pi % kProgs;
-    const bool lit = pi >= 2 * kProgs, early = var == 6 || (var < 0 && (pi / kProgs) % 2 == 1);
-    x.vs = var >= 5 ? g_vkw.wrepl_vs[kind] : var >= 3 ? g_vkw.repl_vs[kind] : var >= 1 ? g_vkw.cast_vs[kind] : g_vkw.vs[lit ? 1 : 0][kind];
-    x.fs = var == 0 || var == 1 || var == 3 ? VK_NULL_HANDLE : var >= 5 ? g_vkw.fs[early ? 3 : 2] : var >= 2 ? g_vkw.fs[2] : g_vkw.fs[(lit ? 2 : 0) + (early ? 1 : 0)];
+    const bool lit = pi >= 2 * kProgs, early = var == 6 || var == 8 || (var < 0 && (pi / kProgs) % 2 == 1);
+    x.vs = var >= 9 ? g_vkw.replm_vs[kind] : var >= 7 ? g_vkw.wreplm_vs[kind] : var >= 5 ? g_vkw.wrepl_vs[kind] : var >= 3 ? g_vkw.repl_vs[kind] : var >= 1 ? g_vkw.cast_vs[kind] : g_vkw.vs[lit ? 1 : 0][kind];
+    x.fs = var == 0 || var == 1 || var == 3 || var == 9 ? VK_NULL_HANDLE : var == 10 ? g_vkw.fs[2] : var >= 5 ? g_vkw.fs[early ? 3 : 2] : var >= 2 ? g_vkw.fs[2] : g_vkw.fs[(lit ? 2 : 0) + (early ? 1 : 0)];
     if (x.vs == VK_NULL_HANDLE) return VK_NULL_HANDLE;
     x.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     x.cull_mode = VK_CULL_MODE_NONE;
@@ -1098,6 +1139,7 @@ VkSampler vk_sampler(uint32_t s) {
 
 struct Stats {
     uint64_t frames = 0, marks = 0, marks_missed = 0, batches = 0, segs = 0, triangles = 0, tex_missing = 0, splits = 0, draw_calls = 0;
+    uint64_t merged_subs = 0, merged_runs = 0;  // (M41) the subranges drawn as one draw, their runs
     uint64_t gs_tex_batches = 0, gs_tex_mipmapped = 0, gs_tex_uploads = 0, moby_marks = 0;
     uint64_t tv_frames = 0, tv_verts = 0, tv_vbad = 0, tv_tris = 0, tv_tbad = 0;
     double ms_prep = 0, ms_draw = 0;
@@ -1959,6 +2001,15 @@ void bind_run_texture(const RunKey& k, bool tme, int& white, float& layer, int& 
 }
 
 bool world_replay(const SceneFrame& S, RunKind kind, uint32_t first, uint32_t last);  // (M34, below)
+// (M41) RAC3_PERF_MERGE_DRAWS (Vulkan): the world's lit passes from the kept vertices drawn one draw a subrange (kVsReplayWM); =0 a draw
+// command a run as before (on the 890M a run is some 4 triangles: the GPU's time went in the commands, not the vertices)
+int perf_merge_draws() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_MERGE_DRAWS");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
 GLuint g_wpc_buf_gl();
 void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uint32_t>& runs, const std::vector<uint8_t>& early, const SceneFrame& S) {
     if (runs.empty()) return;
@@ -2071,6 +2122,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             int pi;
             bool tfrag;
             VkPipeline zp, cp;
+            uint32_t mv = 0, ms = 0;  // (M41) merged: the runs' vertices in all (0: drawn as their commands), the first run's slot
         };
         static thread_local std::vector<Sub> subs;
         subs.clear();
@@ -2082,7 +2134,27 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
                      (e != 0 ? kProgs : 0) + (g_lit_now ? 2 * kProgs : 0);
             if (world_replay(S, kind, runs[i], runs[j - 1])) pi = (e != 0 ? kWReplE : kWRepl) + pi % kProgs;  // (M34)
-            subs.push_back({i, j, pi, kind == RunKind::Tfrag, hs.split ? vk_world_pipe(pi, zd) : VK_NULL_HANDLE, vk_world_pipe(pi, cd)});
+            Sub sb{i, j, pi, kind == RunKind::Tfrag, VK_NULL_HANDLE, VK_NULL_HANDLE};
+            // (M41) a subrange of the kept vertices' runs whose commands are one triangle list each (instance 1, a multiple of 3
+            // vertices) or nothing: one draw of their slots, the merged program (RAC3_PERF_MERGE_DRAWS=0: their commands as before)
+            if ((pi >= kWRepl && pi < kWReplE + kProgs) && perf_merge_draws() != 0) {
+                const uint32_t first = runs[i], last = runs[j - 1];
+                uint32_t tot = 0;
+                bool ok = 4 * static_cast<size_t>(last) + 3 < g_vkw.cmda.size() && 8 * static_cast<size_t>(first) + 7 < g_vkw.desc.size();
+                for (uint32_t r = first; ok && r <= last; ++r) {
+                    const uint32_t cnt = g_vkw.cmda[4 * r], inst = g_vkw.cmda[4 * r + 1];
+                    ok = cnt == 0 || (inst == 1 && cnt % 3 == 0);
+                    if (inst != 0) tot += cnt;
+                }
+                if (ok && tot != 0) {
+                    sb.mv = tot, sb.ms = g_vkw.desc[8 * first + 7];
+                    sb.pi = pi + (kWReplM - kWRepl);
+                    ++g_st.merged_subs, g_st.merged_runs += last - first + 1;
+                }
+            }
+            sb.zp = hs.split ? vk_world_pipe(sb.pi, zd) : VK_NULL_HANDLE;
+            sb.cp = vk_world_pipe(sb.pi, cd);
+            subs.push_back(sb);
             i = j;
         }
         gs::vk_ready(hs.vk_blend ? hs.vk_fix : -1.0f);
@@ -2095,7 +2167,8 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
                 const uint32_t n = last - first + 1;
                 g_st.segs += static_cast<uint64_t>(sb.j - sb.i), ++g_st.draw_calls;
                 vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pass == 1 ? sb.zp : sb.cp);
-                if (sb.tfrag) vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(first) * 20, n, 20);
+                if (sb.mv != 0) vkCmdDraw(cb, sb.mv, 1, sb.ms, first);  // (M41)
+                else if (sb.tfrag) vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(first) * 20, n, 20);
                 else vkCmdDrawIndirect(cb, g_vkw.cmda_buf, g_vkw.cmda_off + static_cast<VkDeviceSize>(first) * 16, n, 16);
             }
         };
@@ -2232,6 +2305,7 @@ struct CasterStats {
     // (M34) the casters' draws by program: depth only, the lit program; shrub / tie / moby subranges kept, replayed, drawn in full in
     // a later pass; the world's lit subranges of those kinds from the kept vertices, in full
     uint64_t depth_draws = 0, fs_draws = 0, stored = 0, replayed = 0, full_later = 0, world_repl = 0, world_full = 0, keep_frames = 0;
+    uint64_t merged = 0, merged_runs = 0;  // (M41) the later passes' subranges drawn as one draw, their runs
 } g_cst;
 
 // orig: (none) one batch of a caster pass: the runs (consecutive) drawn into the bound shadow target through the lit programs (uShPass
@@ -2243,6 +2317,19 @@ bool g_caster_set[kProgSlots] = {};
 // keeps the least whatever the order or the test's place); 0 every batch through the lit program, as before
 // (M34, RAC3_PERF_CASTER_REPLAY) `phase` 1: the frame's first caster pass, its shrub / tie / moby vertices kept; 2: a later pass, those
 // taken from it (the depth-only or the lit fragment program after them, as above); 0 neither
+// (M41) a subrange's runs as one draw (RAC3_PERF_MERGE_DRAWS): their commands each one triangle list (instance 1, a multiple of 3
+// vertices) or nothing; true with their vertices in all and the first run's slot (their slots consecutive: assign_slots)
+bool merge_runs(uint32_t first, uint32_t last, uint32_t& tot, uint32_t& slot) {
+    if (perf_merge_draws() == 0 || 4 * static_cast<size_t>(last) + 3 >= g_vkw.cmda.size() || 8 * static_cast<size_t>(first) + 7 >= g_vkw.desc.size()) return false;
+    tot = 0;
+    for (uint32_t r = first; r <= last; ++r) {
+        const uint32_t cnt = g_vkw.cmda[4 * r], inst = g_vkw.cmda[4 * r + 1];
+        if (!(cnt == 0 || (inst == 1 && cnt % 3 == 0))) return false;
+        if (inst != 0) tot += cnt;
+    }
+    slot = g_vkw.desc[8 * first + 7];
+    return tot != 0;
+}
 int caster_prog(RunKind kind, bool alpha, int phase) {
     static const int mode = std::getenv("RAC3_PERF_CASTER_DEPTH") != nullptr ? std::atoi(std::getenv("RAC3_PERF_CASTER_DEPTH")) : 1;
     const int k = kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby;
@@ -2346,13 +2433,21 @@ void caster_batch(const RunKey& k, bool solid, const std::vector<uint32_t>& runs
             while (j < runs.size() && S.runs[runs[j]].kind == kind) ++j;
             const uint32_t first = runs[i], last = runs[j - 1];
             const uint32_t n = last - first + 1;
-            const int pi = caster_prog(kind, alpha, cast_phase(kind, first, last));
+            int pi = caster_prog(kind, alpha, cast_phase(kind, first, last));
             ++(pi >= kAllProgs && (pi < kStoreF || (pi >= kReplD && pi < kReplF)) ? g_cst.depth_draws : g_cst.fs_draws);
+            uint32_t mv = 0, ms = 0;  // (M41: a later pass's shrub / tie subrange as one draw)
+            if (pi >= kReplD && pi < kReplF + kProgs && (kind == RunKind::Shrub || kind == RunKind::Tie) && merge_runs(first, last, mv, ms)) {
+                pi += kReplMD - kReplD;
+                ++g_cst.merged, g_cst.merged_runs += n;
+            } else {
+                mv = 0;
+            }
             const VkPipeline pipe = vk_world_pipe(pi, d);
             vk::ensure_rendering();
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
             vkCmdPushConstants(cb, g_vkw.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, push);
-            if (kind == RunKind::Tfrag) vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(first) * 20, n, 20);
+            if (mv != 0) vkCmdDraw(cb, mv, 1, ms, first);  // (M41)
+            else if (kind == RunKind::Tfrag) vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(first) * 20, n, 20);
             else vkCmdDrawIndirect(cb, g_vkw.cmda_buf, g_vkw.cmda_off + static_cast<VkDeviceSize>(first) * 16, n, 16);
             ++g_cst.draws;
             i = j;
@@ -2551,6 +2646,7 @@ void vk_vs_barrier(VkAccessFlags sa, VkAccessFlags da) {
     mb.srcAccessMask = sa;
     mb.dstAccessMask = da;
     vkCmdPipelineBarrier(vk::cmd(), VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    prof::count(prof::kCntBarrier);  // (M41)
 }
 // the frame's first caster pass is the next: the buffer at the frame's slots (Vulkan: made larger when needed, the old one freed once its
 // frames are done; after the last frame's reads - the same queue -; OpenGL: specified anew, the last frame's storage orphaned)
@@ -2704,6 +2800,7 @@ void mrp_world_set_frame(std::shared_ptr<WorldFrame> wf) {
 
 void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
     ++g_st.marks;
+    lighting_vk_post_depth_forget();  // (M41: the post pass's depth copy, valid within its own place only)
     const auto* wm = dynamic_cast<const gs::WorldMark*>(p.batch.get());
     if (wm == nullptr || !g_wf) {
         ++g_st.marks_missed;
@@ -3147,6 +3244,9 @@ void mrp_world_report() {
                      static_cast<unsigned long long>(g_cst.depth_draws), static_cast<unsigned long long>(g_cst.fs_draws), static_cast<unsigned long long>(g_cst.keep_frames),
                      static_cast<unsigned long long>(g_cst.stored), static_cast<unsigned long long>(g_cst.replayed), static_cast<unsigned long long>(g_cst.full_later),
                      static_cast<unsigned long long>(g_cst.world_repl), static_cast<unsigned long long>(g_cst.world_full));
+    if (g_cst.frames != 0)
+        std::fprintf(stderr, "[lighting] casters (M41, RAC3_PERF_MERGE_DRAWS=%d): %llu later passes' shrub / tie subranges drawn as one draw (%llu runs)\n", perf_merge_draws(),
+                     static_cast<unsigned long long>(g_cst.merged), static_cast<unsigned long long>(g_cst.merged_runs));
     if (g_tc.prims != 0) {
         std::fprintf(stderr, "[mrpw texcheck] %llu world triangles textured: %llu (draw, TEX0, picture), the level texture the scene names: %llu the same, %llu "
                              "not (%llu of them another level texture's picture; tfrag A %llu, tie A %llu, tie B %llu, shrub A %llu), %llu with no level texture named\n",
@@ -3184,6 +3284,8 @@ void mrp_world_report() {
                  static_cast<unsigned long long>(g_st.frames), static_cast<unsigned long long>(g_st.marks), static_cast<unsigned long long>(g_st.marks_missed),
                  static_cast<double>(g_st.batches) / n, static_cast<double>(g_st.segs) / n, static_cast<double>(g_st.draw_calls) / n, static_cast<double>(g_st.triangles) / n,
                  static_cast<unsigned long long>(g_st.tex_missing), static_cast<unsigned long long>(g_st.splits), g_st.ms_prep / n, g_st.ms_draw / n);
+    std::fprintf(stderr, "[perf] the world's lit passes from the kept vertices (M41, RAC3_PERF_MERGE_DRAWS=%d): %.1f subranges a frame drawn as one draw, %.1f runs in them\n",
+                 perf_merge_draws(), static_cast<double>(g_st.merged_subs) / n, static_cast<double>(g_st.merged_runs) / n);
     std::fprintf(stderr, "[perf] the world's runs by their alpha test (RAC3_PERF_OPAQUE=%d): %llu with it off, %llu that cannot fail it, %llu that can; the first two "
                          "drawn with the early fragment tests%s\n",
                  perf_opaque(), static_cast<unsigned long long>(g_st.opq_runs[0]), static_cast<unsigned long long>(g_st.opq_runs[1]),

@@ -448,6 +448,7 @@ void apply_viewport_and_scissor() {
 void begin_rendering_internal(const RenderTarget& rt, bool clear_color, const float rgba[4],
                               bool clear_depth, float depth_val, bool clear_stencil, uint32_t stencil_val) {
     if (g_ctx.rendering_active) end_rendering();
+    prof::count(prof::kCntRenderBegin);  // (M41)
 
     VkRenderingAttachmentInfo color_att{};
     if (rt.color_view != VK_NULL_HANDLE) {
@@ -2385,7 +2386,50 @@ void transition_image(VkCommandBuffer cb, GpuImage& img, VkImageLayout new_layou
 
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &b);
+    if (cb == g_ctx.cmd) prof::count(prof::kCntBarrier);  // (M41: the frame's barriers, by stage)
     img.layout = new_layout;
+}
+
+// orig: (none) (M41) two images' layouts changed by one barrier: transition_image's scopes and accesses (ALL_COMMANDS, memory read /
+// write, on both sides) for each, in one vkCmdPipelineBarrier - the same dependency as transition_image(a) then transition_image(b)
+// on two different images, one drain of the GPU's pipeline instead of two (RADV: a wait for idle and the caches' flush a call).
+// RAC3_PERF_COPY_BARRIERS=0: the two calls as before. The same image twice: the two calls.
+int perf_copy_barriers() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_COPY_BARRIERS");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+void transition_pair(VkCommandBuffer cb, GpuImage& a, VkImageLayout la, GpuImage& b, VkImageLayout lb) {
+    if (perf_copy_barriers() == 0 || a.image == VK_NULL_HANDLE || b.image == VK_NULL_HANDLE || a.image == b.image) {
+        transition_image(cb, a, la);
+        transition_image(cb, b, lb);
+        return;
+    }
+    if (cb == g_ctx.cmd && g_ctx.rendering_active) end_rendering();
+    VkImageMemoryBarrier ib[2]{};
+    GpuImage* im[2] = {&a, &b};
+    const VkImageLayout nl[2] = {la, lb};
+    for (int i = 0; i < 2; ++i) {
+        ib[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        ib[i].srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT;
+        ib[i].dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT;
+        ib[i].oldLayout = im[i]->layout;
+        ib[i].newLayout = nl[i];
+        ib[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ib[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ib[i].image = im[i]->image;
+        ib[i].subresourceRange.aspectMask = im[i]->aspect;
+        ib[i].subresourceRange.baseMipLevel = 0;
+        ib[i].subresourceRange.levelCount = std::max(1u, im[i]->mip_levels);
+        ib[i].subresourceRange.baseArrayLayer = 0;
+        ib[i].subresourceRange.layerCount = im[i]->layers;
+    }
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 2, ib);
+    if (cb == g_ctx.cmd) prof::count(prof::kCntBarrier);
+    a.layout = la;
+    b.layout = lb;
 }
 
 void upload_image_2d(GpuImage& img, const void* data, size_t byte_size, int x, int y, int w, int h, int row_length,
@@ -2396,6 +2440,9 @@ void upload_image_2d(GpuImage& img, const void* data, size_t byte_size, int x, i
     if (uw == 0 || uh == 0) return;
 
     if (g_ctx.in_frame && g_ctx.cmd != VK_NULL_HANDLE) {
+        prof::count(prof::kCntUpload);  // (M41)
+        prof::count(prof::kCntUploadKB, (byte_size + 1023) / 1024);
+        const int dz = prof::detail_on() ? prof::begin(prof::kGpuUpload) : -1;
         end_rendering();
         RingAlloc stage = alloc_ring(byte_size, 16);
         std::memcpy(stage.ptr, data, byte_size);
@@ -2409,6 +2456,7 @@ void upload_image_2d(GpuImage& img, const void* data, size_t byte_size, int x, i
         copy.imageExtent = {uw, uh, 1};
         vkCmdCopyBufferToImage(g_ctx.cmd, stage.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
         transition_image(g_ctx.cmd, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        prof::end(dz);
     } else {  // (between frames: into the upload batch, no wait)
         const RingAlloc stage = batch_stage(byte_size);
         if (stage.ptr == nullptr) return;
@@ -2430,10 +2478,13 @@ void upload_image_2d(GpuImage& img, const void* data, size_t byte_size, int x, i
 void blit_image(GpuImage& src, int sx0, int sy0, int sx1, int sy1, GpuImage& dst, int dx0, int dy0, int dx1, int dy1,
                 VkFilter filter, VkImageAspectFlags aspect, VkImageLayout dst_final_layout) {
     if (src.image == VK_NULL_HANDLE || dst.image == VK_NULL_HANDLE) return;
+    if (g_ctx.in_frame && g_ctx.cmd != VK_NULL_HANDLE) {  // (M41)
+        prof::count(prof::kCntCopy);
+        prof::count(prof::kCntCopyKpx, (static_cast<uint64_t>(std::abs(dx1 - dx0)) * static_cast<uint64_t>(std::abs(dy1 - dy0)) + 999) / 1000);
+    }
     auto record = [&](VkCommandBuffer cb) {
         const VkImageLayout src_old = src.layout;
-        transition_image(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        transition_image(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        transition_pair(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);  // (M41: one barrier)
 
         VkImageBlit blit{};
         blit.srcSubresource = {aspect, 0, 0, 1};
@@ -2446,9 +2497,7 @@ void blit_image(GpuImage& src, int sx0, int sy0, int sx1, int sy1, GpuImage& dst
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
                        (aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) ? VK_FILTER_NEAREST : filter);
 
-        transition_image(cb, src,
-                         src_old == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : src_old);
-        transition_image(cb, dst, dst_final_layout);
+        transition_pair(cb, src, src_old == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : src_old, dst, dst_final_layout);
     };
     if (g_ctx.in_frame && g_ctx.cmd != VK_NULL_HANDLE) {
         end_rendering();
@@ -2461,9 +2510,12 @@ void blit_image(GpuImage& src, int sx0, int sy0, int sx1, int sy1, GpuImage& dst
 void copy_image(GpuImage& src, int sx, int sy, GpuImage& dst, int dx, int dy, int w, int h, VkImageAspectFlags aspect,
                 VkImageLayout src_final, VkImageLayout dst_final) {
     if (src.image == VK_NULL_HANDLE || dst.image == VK_NULL_HANDLE || w <= 0 || h <= 0) return;
+    if (g_ctx.in_frame && g_ctx.cmd != VK_NULL_HANDLE) {  // (M41: the frame's copies, by stage)
+        prof::count(prof::kCntCopy);
+        prof::count(prof::kCntCopyKpx, (static_cast<uint64_t>(w) * static_cast<uint64_t>(h) + 999) / 1000);
+    }
     auto record = [&](VkCommandBuffer cb) {
-        transition_image(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        transition_image(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        transition_pair(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);  // (M41: one barrier)
         VkImageCopy c{};
         c.srcSubresource = {aspect, 0, 0, 1};
         c.srcOffset = {sx, sy, 0};
@@ -2471,8 +2523,7 @@ void copy_image(GpuImage& src, int sx, int sy, GpuImage& dst, int dx, int dy, in
         c.dstOffset = {dx, dy, 0};
         c.extent = {static_cast<uint32_t>(w), static_cast<uint32_t>(h), 1};
         vkCmdCopyImage(cb, src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-        transition_image(cb, src, src_final);
-        transition_image(cb, dst, dst_final);
+        transition_pair(cb, src, src_final, dst, dst_final);
     };
     if (g_ctx.in_frame && g_ctx.cmd != VK_NULL_HANDLE) {
         end_rendering();

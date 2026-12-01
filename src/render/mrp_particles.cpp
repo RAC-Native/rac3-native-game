@@ -329,6 +329,8 @@ struct Vk {
     VkPipelineLayout layout = VK_NULL_HANDLE;
     std::map<std::pair<int, int>, VkPipeline> pipes;  // (additive, the target's format)
     vk::GpuImage depth;
+    uint64_t share[2] = {0, 0};  // (M41) the draws that read the post pass's depth copy, that made their own
+    vk::GpuImage* dsrc = nullptr;  // (M41) the depth this frame's particles read: `depth` (their copy) or the post pass's (set each draw)
     int w = 0, h = 0;
 } g_vk;
 void vk_shutdown() {
@@ -422,17 +424,25 @@ void particles_draw(const PostTarget& t, const RenderView& v, const float zab[2]
         if (vtc == nullptr || vtd == nullptr) return;
         w = static_cast<GLint>(vtc->width), h = static_cast<GLint>(vtc->height);
         if (w <= 0 || h <= 0) return;
+        // (M41) the post pass's copy of the same depth, made just before (its passes draw colour only), read instead of another copy:
+        // the same bytes. RAC3_PERF_DEPTH_SHARE=0: the particles' own copy as before
+        static const bool s_share = std::getenv("RAC3_PERF_DEPTH_SHARE") == nullptr || std::atoi(std::getenv("RAC3_PERF_DEPTH_SHARE")) != 0;
+        g_vk.dsrc = s_share ? static_cast<vk::GpuImage*>(lighting_vk_post_depth(t.vk_page, w, h)) : nullptr;
+        ++g_vk.share[g_vk.dsrc != nullptr ? 0 : 1];
+        vk_sc_on = vk::get_scissor(vk_sc);
+        vk::get_viewport(vk_vp);
+        gs::vk_unbind();
+        if (g_vk.dsrc == nullptr) {
         if (g_vk.w != w || g_vk.h != h) {
             g_vk.w = w, g_vk.h = h;
             vk::destroy_image(g_vk.depth);
             vk::create_image(static_cast<uint32_t>(w), static_cast<uint32_t>(h), VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                              VK_IMAGE_ASPECT_DEPTH_BIT, g_vk.depth);
         }
-        vk_sc_on = vk::get_scissor(vk_sc);
-        vk::get_viewport(vk_vp);
-        gs::vk_unbind();
         vk::copy_image(*vtd, 0, 0, g_vk.depth, 0, 0, w, h, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        g_vk.dsrc = &g_vk.depth;
+        }
         if (vtc->layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) vk::transition_image(vk::cmd(), *vtc, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         vk::RenderTarget rt{};
         rt.color_view = vtc->view;
@@ -592,7 +602,7 @@ void particles_draw(const PostTarget& t, const RenderView& v, const float zab[2]
             const VkDescriptorSet set = vk::alloc_descriptor_set(g_vk.set);
             const VkDescriptorBufferInfo bi{ra.buffer, ra.offset, U::kPart_size};
             VkDescriptorImageInfo ii{};
-            ii.imageView = g_vk.depth.view;
+            ii.imageView = g_vk.dsrc->view;
             ii.sampler = vk::get_sampler(VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
             ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             VkWriteDescriptorSet wr[2]{};
@@ -654,6 +664,9 @@ void particles_report() {
     std::fprintf(stderr, "[particles] %llu frames drawn, %.1f draws and %.0f particles a frame, CPU %.3f ms a frame\n", static_cast<unsigned long long>(g.frames),
                  static_cast<double>(g.draws) / static_cast<double>(g.frames), static_cast<double>(g.particles) / static_cast<double>(g.frames),
                  g.cpu_ms / static_cast<double>(g.frames));
+    if (g_vk.share[0] + g_vk.share[1] != 0)
+        std::fprintf(stderr, "[particles] the depth (M41, Vulkan, RAC3_PERF_DEPTH_SHARE): %llu draws read the post pass's copy, %llu made their own\n",
+                     static_cast<unsigned long long>(g_vk.share[0]), static_cast<unsigned long long>(g_vk.share[1]));
 }
 
 }  // namespace rac3::mrpw

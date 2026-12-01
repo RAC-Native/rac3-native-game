@@ -57,6 +57,17 @@ enum Stage : int {
                         // stage below leaves: the copies, the rays, the composite
     kGpuPostAo,         // (M34) the post pass's ambient occlusion (its pyramid, the occlusion, its blurs)
     kGpuParticles,      // the ambient particles after it
+    // (M41) finer GPU stages, inside the ones above: the uploads and copies only with RAC3_PROF_DETAIL=1 (two timestamps each; off,
+    // their time stays in the stage around them); the split's idle always (the profiler's own account, nothing drawn differently)
+    kGpuUpload,         // (M41, detail) a texture's upload inside the frame (vk::upload_image_2d: the rendering ended, two barriers)
+    kGpuRepCopy,        // (M41, detail) the replica's copies of a target: a run sampling its own target, the screen's, the Z effect's
+    kGpuRepDate,        // (M41, detail) the replica's DATE box copies in a render target (M33c)
+    kGpuPostCopy,       // (M41, detail) the post pass's colour and depth copies
+    kGpuPostRays,       // (M41, detail) the post pass's sun rays (mask, blur)
+    kGpuAoPyr,          // (M41, detail) MXAO's pyramid (its level 1 and mips)
+    kGpuAoBlur,         // (M41, detail) the occlusion's two blurs
+    kGpuSplitGap,       // (M41) the GPU's idle between two parts of a frame (M36's split submit): from the part's last command done
+                        // to the next part's first; not in the GPU's busy time (before M41 it was charged to the stage open)
     kDebugMenu,         // the debug menu (ImGui) and this profiler's own view
     kProfiler,          // the profiler's own work: the GPU's results read back, the threads and memory sampled
     kScreenshots,       // testing: screenshots
@@ -127,6 +138,16 @@ inline void end(int z) {
 #define RAC3_PROF_CAT2(a, b) a##b
 #define RAC3_PROF_CAT(a, b) RAC3_PROF_CAT2(a, b)
 #define RAC3_PROF_ZONE(stage) ::rac3::prof::Zone RAC3_PROF_CAT(rac3_prof_zone_, __LINE__)(::rac3::prof::stage)
+
+// (M41) the frame's Vulkan / GL events counted, by the GPU stage open on the main thread when they happen (none: the frame's
+// first segment); summed between two RAC3_PROFILER_DUMP summaries, printed per frame there. Main thread only, recorded frames only.
+enum Counter : int { kCntBarrier, kCntRenderBegin, kCntCopy, kCntCopyKpx, kCntUpload, kCntUploadKB, kCntSplit, kCounterCount };
+void count(Counter c, uint64_t n = 1);
+// (M41) the frame's parts (M36's split submit): the GPU's idle between them, its own segment (before the part ends: true;
+// after the next part began: false). Main thread only.
+void split_gap(bool before);
+// (M41) RAC3_PROF_DETAIL=1: the finer GPU stages (uploads, copies) timed
+bool detail_on();
 
 // The calling thread's name in the Threads list (the main thread, the workers, the audio's): once per thread, any time.
 void thread_name(const char* name);

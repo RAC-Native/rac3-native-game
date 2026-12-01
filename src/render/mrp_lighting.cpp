@@ -1490,6 +1490,8 @@ struct VkPost {
     vk::GpuImage color, depth, mask, rays, ao, b, c, pyr;
     VkImageView pyr0 = VK_NULL_HANDLE;  // (the pyramid's level 0 alone: its target)
     int w = 0, h = 0, aw = 0, ah = 0, rw = 0, rh = 0, bw = 0, bh = 0, pw = 0, ph = 0, plevels = 0;
+    int dpage = -1;          // (M41) the page whose depth `depth` holds, copied in Vulkan frame `dframe` (lighting_vk_post_depth)
+    uint64_t dframe = ~0ull;
 } g_vp;
 void vk_post_shutdown() {
     const VkDevice d = vk::device();
@@ -1627,6 +1629,7 @@ void vk_post_mips(vk::GpuImage& img) {
         b.image = img.image;
         b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, 1};
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+        prof::count(prof::kCntBarrier);  // (M41)
     };
     // (from the layout level 0 was drawn in: its texels kept)
     for (uint32_t l = 1; l < img.mip_levels; ++l) {
@@ -1679,8 +1682,12 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
     int vp[4];
     vk::get_viewport(vp);
     gs::vk_unbind();
+    const int cz = prof::detail_on() ? prof::begin(prof::kGpuPostCopy) : -1;  // (M41)
     vk::copy_image(*tc, 0, 0, P.color, 0, 0, w, h, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vk::copy_image(*td, 0, 0, P.depth, 0, 0, w, h, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    prof::end(cz);
+    P.dpage = t.vk_page;  // (M41: the copy kept for the ambient particles after this pass)
+    P.dframe = vk::frame_number();
     namespace U = vk::shaders::ubo;
     const float fx = g_focal[0] > 0.0f ? g_focal[0] : 256.0f / v.tx, fy = g_focal[1] > 0.0f ? g_focal[1] : 208.0f / v.ty;
     auto common = [&](uint8_t* b) {  // (post_uniforms')
@@ -1730,8 +1737,10 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
                 f4(b, U::kPost_uLin, 0.0f, 0.0f, static_cast<float>(aw), static_cast<float>(ah));
             };
             in.img[5] = nullptr;  // (the pyramid's pass: not sampling itself)
+            const int pz = prof::detail_on() ? prof::begin(prof::kGpuAoPyr) : -1;  // (M41)
             vk_post_draw(kVpMxPyr, P.pyr, P.pyr0, pw, ph, 0xf, in, mx);
             if (plevels > 1) vk_post_mips(P.pyr);
+            prof::end(pz);
             in.img[5] = &P.pyr;
             vk_post_draw(kVpMxAo, P.ao, VK_NULL_HANDLE, aw, ah, 0xf, in, mx);
         } else {
@@ -1746,6 +1755,7 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
             vk_post_image(P.c, VK_FORMAT_R8_UNORM, w, h);
         }
         in.img[2] = &P.ao;
+        const int bz = prof::detail_on() ? prof::begin(prof::kGpuAoBlur) : -1;  // (M41)
         vk_post_draw(kVpBlurSep, P.b, VK_NULL_HANDLE, w, h, 0xf, in, [&](uint8_t* b) {
             common(b);
             const float tx[2] = {1.0f / static_cast<float>(aw), 0.0f};
@@ -1757,6 +1767,7 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
             const float tx[2] = {0.0f, 1.0f / static_cast<float>(h)};
             std::memcpy(b + U::kPost_uTexel, tx, 8);
         });
+        prof::end(bz);
         ao_final = &P.c;
     }
     prof::end(ao_zone);
@@ -1775,6 +1786,7 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
     static const int kTaps[4] = {0, 24, 32, 48};
     static const float kGain[4] = {0, 3.5f, 5.0f, 7.0f}, kMax[4] = {0, 0.28f, 0.36f, 0.45f};
     const int rs = std::clamp(g.set.rays, 0, 3);
+    const int rz = rays && prof::detail_on() ? prof::begin(prof::kGpuPostRays) : -1;  // (M41)
     if (rays) {
         in.img[3] = nullptr;
         vk_post_draw(kVpRaysMask, P.mask, VK_NULL_HANDLE, P.rw, P.rh, 0xf, in, [&](uint8_t* b) {
@@ -1792,6 +1804,7 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
         });
         in.img[4] = nullptr;
     }
+    prof::end(rz);
     in.img[3] = &P.rays;
     // the picture over the target's colour (its alpha kept)
     in.img[5] = nullptr;
@@ -1805,6 +1818,15 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
     vk::set_scissor(sc_on, sc[0], sc[1], sc[2], sc[3]);
 }
 }  // namespace
+
+void lighting_vk_post_depth_forget() { g_vp.dpage = -1; }
+void* lighting_vk_post_depth(int vk_page, int w, int h) {
+    const VkPost& P = g_vp;
+    if (vk_page < 0 || P.dpage != vk_page || P.dframe != vk::frame_number() || P.w != w || P.h != h || P.depth.image == VK_NULL_HANDLE ||
+        P.depth.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+        return nullptr;
+    return const_cast<vk::GpuImage*>(&P.depth);
+}
 
 void lighting_post_pass(const PostTarget& t, const RenderView& v) {
     if (vk::is_active()) {  // (M23)
