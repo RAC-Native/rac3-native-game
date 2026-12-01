@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -146,15 +147,16 @@ bool handoff_on() {
 // (M38) RAC3_PERF_WALK_COPY: a VIF1 / GIF walk's copies of the transferred bytes into its stream (main memory's, or the widened
 // view's page images: M31) noted as the tags are walked and made at the walk's end, before the stream's observers and the sink have
 // it, by the game's thread and a thread of its own (`rac3-dmacopy`) taking pieces in turn: the same bytes at the same places (the
-// sources are not written while the walk runs: the game's thread is in it). =0: each copy made as its tag is met, as before; =2: also
-// every piece compared with its source after (a summary at exit).
+// sources are not written while the walk runs: the game's thread is in it). =0: each copy made as its tag is met, as before, the
+// default (M38 measured no gain: docs/performance.md "M38"); =1 on; =2: also every piece compared with its source after (a summary
+// at exit). The game's thread's waits for the copy thread are timed (at exit).
 struct WalkPend {
     size_t at;
     const uint8_t* src;
     uint32_t len;
 };
 int walk_copy_mode() {
-    static const int m = std::getenv("RAC3_PERF_WALK_COPY") == nullptr ? 1 : std::atoi(std::getenv("RAC3_PERF_WALK_COPY"));
+    static const int m = std::getenv("RAC3_PERF_WALK_COPY") == nullptr ? 0 : std::atoi(std::getenv("RAC3_PERF_WALK_COPY"));
     return m;
 }
 struct CopyThread {
@@ -195,14 +197,14 @@ CopyThread& copy_thread() {
     static CopyThread* t = new CopyThread;  // (never destroyed: its thread waits for work until the process ends)
     return *t;
 }
-std::atomic<uint64_t> g_wc_walks{0}, g_wc_shared{0}, g_wc_bytes{0}, g_wc_checked{0}, g_wc_differ{0};
+std::atomic<uint64_t> g_wc_walks{0}, g_wc_shared{0}, g_wc_bytes{0}, g_wc_checked{0}, g_wc_differ{0}, g_wc_wait_ns{0};
 struct WalkCopyReport {
     ~WalkCopyReport() {
         if (g_wc_walks.load() != 0)
-            std::fprintf(stderr, "[ee_hw] (M38) the walks' copies made at their end: %llu walks (%llu shared with the copy thread), %llu MB; checked %llu pieces, %llu differ\n",
+            std::fprintf(stderr, "[ee_hw] (M38) the walks' copies made at their end: %llu walks (%llu shared with the copy thread, the game's thread waited %.1f ms for it), %llu MB; checked %llu pieces, %llu differ\n",
                          static_cast<unsigned long long>(g_wc_walks.load()), static_cast<unsigned long long>(g_wc_shared.load()),
-                         static_cast<unsigned long long>(g_wc_bytes.load() >> 20), static_cast<unsigned long long>(g_wc_checked.load()),
-                         static_cast<unsigned long long>(g_wc_differ.load()));
+                         static_cast<double>(g_wc_wait_ns.load()) / 1e6, static_cast<unsigned long long>(g_wc_bytes.load() >> 20),
+                         static_cast<unsigned long long>(g_wc_checked.load()), static_cast<unsigned long long>(g_wc_differ.load()));
     }
 } g_wc_report;
 // the noted copies made (into `d`, the stream's storage now)
@@ -224,8 +226,11 @@ void walk_pend_run(uint8_t* d, std::vector<WalkPend>& jobs, size_t bytes, int mo
         }
         t.cv.notify_all();
         CopyThread::run(d, jobs.data(), jobs.size(), next);
+        const auto t0 = std::chrono::steady_clock::now();
         std::unique_lock<std::mutex> lk(t.m);
         t.cv.wait(lk, [&] { return !t.busy; });
+        g_wc_wait_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+                               std::memory_order_relaxed);
         g_wc_shared.fetch_add(1, std::memory_order_relaxed);
     } else {
         CopyThread::run(d, jobs.data(), jobs.size(), next);

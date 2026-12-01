@@ -627,10 +627,11 @@ std::unique_ptr<Picture> picture_make_pages(const std::vector<uint32_t>& w_pages
 // and runs by whichever thread takes it, the pictures' map filled in the pages' order after; the packets' parts walked (parts_of) by
 // that thread beside the game's thread's copies (the widened run's pages) and pages (the game's run's). Every one of them only reads
 // memory, the journals' pages and the scratchpad, as the one thread did, and nothing writes them until both are done. =0: one thread,
-// as before; =2: both, the pictures and the parts compared (a summary at exit). Off while reads are watched (the access map, a read
-// watch, the bridge guard: ee_ram_ptr_slow's notes belong to the game's thread).
+// as before, the default (M38 measured it slower on a quiet machine: docs/performance.md "M38"); =1 on; =2: both, the pictures and
+// the parts compared (a summary at exit). Off while reads are watched (the access map, a read watch, the bridge guard:
+// ee_ram_ptr_slow's notes belong to the game's thread). The game's thread's waits for the side thread are timed (at exit).
 int picture_thread_mode() {
-    static const int m = std::getenv("RAC3_PERF_PICTURE_THREAD") == nullptr ? 1 : std::atoi(std::getenv("RAC3_PERF_PICTURE_THREAD"));
+    static const int m = std::getenv("RAC3_PERF_PICTURE_THREAD") == nullptr ? 0 : std::atoi(std::getenv("RAC3_PERF_PICTURE_THREAD"));
     return m;
 }
 bool reads_plain() { return !ee_read_watch_any() && ee_detail::g_read_last >= 0x02000000u - 1u; }
@@ -667,9 +668,14 @@ struct SideThread {
         }
         cv.notify_all();
     }
+    double waited_ms = 0;
+    uint64_t waits = 0;
     void wait() {
+        const auto t0 = std::chrono::steady_clock::now();
         std::unique_lock<std::mutex> lk(m);
         cv.wait(lk, [&] { return !busy; });
+        waited_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        ++waits;
     }
 };
 SideThread& side_thread() {
@@ -2289,8 +2295,9 @@ void view_widen_install() {
 
 void view_widen_report() {
     if (g_pt_frames != 0 || g_pt_checked != 0)
-        std::fprintf(stderr, "[view] (M38) the pictures made with the side thread: %llu; checked %llu, %llu differ (RAC3_PERF_PICTURE_THREAD)\n",
-                     static_cast<unsigned long long>(g_pt_frames), static_cast<unsigned long long>(g_pt_checked), static_cast<unsigned long long>(g_pt_differ));
+        std::fprintf(stderr, "[view] (M38) the pictures made with the side thread: %llu; checked %llu, %llu differ; the game's thread waited %.1f ms in %llu waits (RAC3_PERF_PICTURE_THREAD)\n",
+                     static_cast<unsigned long long>(g_pt_frames), static_cast<unsigned long long>(g_pt_checked), static_cast<unsigned long long>(g_pt_differ),
+                     side_thread().waited_ms, static_cast<unsigned long long>(side_thread().waits));
     if (g_pool_made + g_pool_taken != 0)
         std::fprintf(stderr, "[view] (M38) the pictures' page images: %llu made, %llu taken again (RAC3_PERF_PAGE_POOL)\n",
                      static_cast<unsigned long long>(g_pool_made), static_cast<unsigned long long>(g_pool_taken));
