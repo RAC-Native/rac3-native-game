@@ -414,6 +414,12 @@ the boot ELF's loader, which unpacks the game.
     check 0 differ on 7 levels (22.5 million calls), RAM every frame, traces and shots identical on 11 pairs main's binary against M39's
     (Vulkan and OpenGL), the gate PASS (a99b26b, binary sha1 095c9539be99). Main's binary against M39's (loaded, two rounds): +14 to
     +39 % fps, the game thread 3.5 to 6.5 ms lower on levels 1, 2, 14, 17, 20, 22, 23 widened; quiet machine not measured.
+  - **M40: census after M36 to M39 (2026-12-01)**, [performance.md](performance.md) "M40". Measurement only, main cc51d5b, M35's windows,
+    EW and OW interleaved per level, one round at about 6 other cores busy (not quiet). Enhanced widened reaches 60 (mean) on 20 of 33 levels
+    (M35: 17), Original on 26 of 33; none holds it (1% low 14 to 41). The sink fell 30 to 60 % on every level and is no longer a limit; what
+    is left on the 13 Enhanced levels below 60 is the game thread and the GPU (15 to 21 ms each), the main thread's CPU (15 to 20 ms) and
+    level 26 (16 fps, GL wait 48 ms, GPU 38 ms). Pinning (`RAC3_PERF_AFFINITY` 1 against 0) won all 14 pairs (+9 to +50 %); a quiet-machine
+    pair was not possible.
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,
