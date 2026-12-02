@@ -123,6 +123,12 @@ void draw(const Gs& gs, int win_w, int win_h, float fb_w, float fb_h, const Dept
 void draw(const Gs& gs, const std::vector<Primitive>& prims, bool fx_external, const Gs::TexStats& tex, int win_w, int win_h, float fb_w, float fb_h,
           const DepthMap* depth = nullptr, const Viewport* vp = nullptr);
 
+// (M44, testing, OpenGL: with RAC3_FBHASH_REF or RAC3_INTER_AT) the last frame drawn: the target its last world place drew into, as
+// that place left it (before the 2D; copied on the GPU every frame), and the primitives after that place (their kind, state, vertices,
+// texture ids, hashed every frame; their textures' texels) - a line `[flake] <frame> ...` (main.cpp calls it where a picture differs from a
+// reference run's and at RAC3_INTER_AT's frames)
+void flake_debug_hash(uint64_t frame);
+
 // (host) The MRP's batches (Primitive type 9, gs_emu.h HostBatch). A drawer per HostBatch::kind: its program (batch_program:
 // its vertex shader with the GS's fragment shader) and `draw`, called for each segment of a
 // batch in the primitives' order with its group's GS state set as for the replica's own triangles of that state (the

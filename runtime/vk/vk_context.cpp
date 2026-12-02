@@ -179,6 +179,7 @@ struct Context {
     uint64_t present_seen = 0;
     bool has_float64 = false;       // (shaderFloat64: the tfrag compute's doubles; without it the tfrags are made on the CPU)
     bool has_vertex_stores = false;  // (M34, vertexPipelineStoresAndAtomics: the casters' kept vertices; without it every caster pass in full)
+    bool has_color_write_enable = false;  // (M44, VK_EXT_color_write_enable: the world batches' two passes in one pipeline)
     bool has_anisotropy = false;    // (samplerAnisotropy: without it every sampler is isotropic)
     bool device_lost = false;       // (VK_ERROR_DEVICE_LOST seen: said once in the log)
     // (Water Reflections' RT values) the device's acceleration structures and ray queries, turned on when present (with
@@ -806,6 +807,7 @@ void check_lost(VkResult r, const char* where) {
 // orig: (host)
 bool has_float64() { return g_ctx.has_float64; }
 bool has_vertex_stores() { return g_ctx.has_vertex_stores; }
+bool has_color_write_enable() { return g_ctx.has_color_write_enable; }
 // orig: (host)
 bool rt_enabled() { return g_ctx.rt_on && g_ctx.device != VK_NULL_HANDLE; }
 // orig: (host)
@@ -1184,6 +1186,25 @@ bool init(GLFWwindow* window, bool vsync, bool headless) {
             g_ctx.has_present_wait = true;
         }
     }
+    // (M44) VK_EXT_color_write_enable when the device has it (RAC3_PERF_WORLD_DYN=0: not asked for): mrp_world_renderer.cpp's
+    // draw_batch draws a batch's Z and colour passes with one pipeline, the colour writes and the depth's write and test set per draw
+    VkPhysicalDeviceColorWriteEnableFeaturesEXT cwe_feat{};
+    cwe_feat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COLOR_WRITE_ENABLE_FEATURES_EXT;
+    if (has_ext(VK_EXT_COLOR_WRITE_ENABLE_EXTENSION_NAME) && (std::getenv("RAC3_PERF_WORLD_DYN") == nullptr || std::atoi(std::getenv("RAC3_PERF_WORLD_DYN")) != 0)) {
+        VkPhysicalDeviceColorWriteEnableFeaturesEXT q{};
+        q.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COLOR_WRITE_ENABLE_FEATURES_EXT;
+        VkPhysicalDeviceFeatures2 q2{};
+        q2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        q2.pNext = &q;
+        vkGetPhysicalDeviceFeatures2(g_ctx.phys_dev, &q2);
+        if (q.colorWriteEnable == VK_TRUE) {
+            enabled_dexts.push_back(VK_EXT_COLOR_WRITE_ENABLE_EXTENSION_NAME);
+            cwe_feat.colorWriteEnable = VK_TRUE;
+            cwe_feat.pNext = feat2.pNext;
+            feat2.pNext = &cwe_feat;
+            g_ctx.has_color_write_enable = true;
+        }
+    }
     feat2.features.samplerAnisotropy = g_ctx.has_anisotropy ? VK_TRUE : VK_FALSE;
     feat2.features.imageCubeArray = VK_TRUE;
     feat2.features.multiDrawIndirect = VK_TRUE;
@@ -1308,10 +1329,12 @@ bool init(GLFWwindow* window, bool vsync, bool headless) {
     return true;
 }
 
+void read_stage_free();  // (M44, below)
 void shutdown() {
     if (g_ctx.device != VK_NULL_HANDLE) {
         batch_submit(true, nullptr);
         vkDeviceWaitIdle(g_ctx.device);
+        read_stage_free();
         for (auto fn : g_ctx.shutdown_callbacks) {
             if (fn != nullptr) fn();
         }
@@ -2254,8 +2277,42 @@ RingAlloc alloc_ring(VkDeviceSize size, VkDeviceSize alignment) {
     return res;
 }
 
+// (M44, testing: RAC3_IMAGE_STATS=1) the images made and destroyed: by caller (its address in the executable, for addr2line), their
+// CPU time; a line each at exit
+namespace {
+struct ImageStats {
+    bool on = std::getenv("RAC3_IMAGE_STATS") != nullptr && std::atoi(std::getenv("RAC3_IMAGE_STATS")) != 0;
+    std::mutex m;
+    std::map<uintptr_t, std::pair<uint64_t, double>> made;  // caller -> (images, ms)
+    uint64_t destroyed = 0;
+    double destroy_ms = 0;
+    ~ImageStats() {
+        if (!on) return;
+        for (const auto& [a, v] : made)
+            std::fprintf(stderr, "[image stats] made by %#lx: %llu images, %.1f ms\n", static_cast<unsigned long>(a), static_cast<unsigned long long>(v.first), v.second);
+        std::fprintf(stderr, "[image stats] destroyed %llu images, %.1f ms\n", static_cast<unsigned long long>(destroyed), destroy_ms);
+        on = false;
+    }
+} g_image_stats;
+bool create_image_raw(uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect,
+                      GpuImage& out, uint32_t layers, VkImageCreateFlags flags, VkImageViewType view_type, uint32_t mip_levels);
+}  // namespace
+
 bool create_image(uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect,
                   GpuImage& out, uint32_t layers, VkImageCreateFlags flags, VkImageViewType view_type, uint32_t mip_levels) {
+    if (!g_image_stats.on) return create_image_raw(w, h, format, usage, aspect, out, layers, flags, view_type, mip_levels);
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool ok = create_image_raw(w, h, format, usage, aspect, out, layers, flags, view_type, mip_levels);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const std::lock_guard<std::mutex> lk(g_image_stats.m);
+    auto& e = g_image_stats.made[reinterpret_cast<uintptr_t>(__builtin_return_address(0))];
+    ++e.first, e.second += ms;
+    return ok;
+}
+
+namespace {
+bool create_image_raw(uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect,
+                      GpuImage& out, uint32_t layers, VkImageCreateFlags flags, VkImageViewType view_type, uint32_t mip_levels) {
     destroy_image(out);
     if (w == 0 || h == 0) return false;
     mip_levels = std::max(1u, mip_levels);
@@ -2326,12 +2383,13 @@ bool create_image(uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usa
     return true;
 }
 
-namespace {
 void destroy_image_raw(GpuImage& img) {
     if (g_ctx.device == VK_NULL_HANDLE) {
         img = GpuImage{};
         return;
     }
+    const bool st = g_image_stats.on;
+    const auto t0 = st ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (img.view != VK_NULL_HANDLE) vkDestroyImageView(g_ctx.device, img.view, nullptr);
     if (img.depth_view != VK_NULL_HANDLE) vkDestroyImageView(g_ctx.device, img.depth_view, nullptr);
     if (img.image != VK_NULL_HANDLE) vkDestroyImage(g_ctx.device, img.image, nullptr);
@@ -2340,6 +2398,11 @@ void destroy_image_raw(GpuImage& img) {
         vkFreeMemory(g_ctx.device, img.memory, nullptr);
     }
     img = GpuImage{};
+    if (st) {
+        const std::lock_guard<std::mutex> lk(g_image_stats.m);
+        ++g_image_stats.destroyed;
+        g_image_stats.destroy_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    }
 }
 }  // namespace
 
@@ -2533,12 +2596,42 @@ void copy_image(GpuImage& src, int sx, int sy, GpuImage& dst, int dx, int dy, in
     }
 }
 
+// orig: (none) (M44, RAC3_PERF_READ_STAGE) the read backs' staging buffers kept (one per memory kind, grown to the largest read): every
+// read made and destroyed its own (an allocation, a mapping, and a free that settled the uploads: level 26's Z read every frame, 2 % of its
+// main thread). Each read waits for its copy before its bytes are taken (flush_cmd / submit_immediate), so the next read may write the
+// same buffer: the same bytes read. `=0`: a buffer each read as before
+bool read_stage_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_PERF_READ_STAGE");
+        return e == nullptr || std::atoi(e) != 0;
+    }();
+    return on;
+}
+GpuBuffer g_read_stage[2];  // ([0] coherent - read_image_rgba's; [1] readback_memory_flags() - read_image_region's)
+GpuBuffer& read_stage(int kind, size_t bytes, VkMemoryPropertyFlags flags, GpuBuffer& own) {
+    if (!read_stage_on()) {
+        create_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, flags, own, true);
+        return own;
+    }
+    GpuBuffer& b = g_read_stage[kind];
+    if (b.buffer == VK_NULL_HANDLE || b.size < bytes) {
+        destroy_buffer_now(b);
+        create_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, flags, b, true);
+    }
+    return b;
+}
+void read_stage_done(GpuBuffer& own) {
+    if (!read_stage_on()) destroy_buffer_now(own);
+}
+void read_stage_free() {
+    for (GpuBuffer& b : g_read_stage) destroy_buffer_raw(b);
+}
+
 void read_image_rgba(GpuImage& src, int w, int h, void* out_rgba) {
     if (src.image == VK_NULL_HANDLE || w <= 0 || h <= 0 || out_rgba == nullptr) return;
     const size_t bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4;
-    GpuBuffer stage{};
-    create_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stage, true);
+    GpuBuffer own{};
+    GpuBuffer& stage = read_stage(0, bytes, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, own);
 
     auto record = [&](VkCommandBuffer cb) {
         const VkImageLayout old_layout = src.layout;
@@ -2561,7 +2654,7 @@ void read_image_rgba(GpuImage& src, int w, int h, void* out_rgba) {
     }
 
     std::memcpy(out_rgba, stage.mapped, bytes);
-    destroy_buffer_now(stage);
+    read_stage_done(own);
 }
 
 // orig: (none) (M23) the w x h texels at (x, y) of `src`'s aspect `aspect` (a colour image's RGBA bytes, a depth's 32-bit floats:
@@ -2569,8 +2662,8 @@ void read_image_rgba(GpuImage& src, int w, int h, void* out_rgba) {
 void read_image_region(GpuImage& src, VkImageAspectFlags aspect, int x, int y, int w, int h, size_t texel, void* out, uint32_t layer) {
     if (src.image == VK_NULL_HANDLE || w <= 0 || h <= 0 || out == nullptr) return;
     const size_t bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * texel;
-    GpuBuffer stage{};
-    create_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, readback_memory_flags(), stage, true);
+    GpuBuffer own{};
+    GpuBuffer& stage = read_stage(1, bytes, readback_memory_flags(), own);
     auto record = [&](VkCommandBuffer cb) {
         const VkImageLayout old_layout = src.layout;
         transition_image(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -2596,7 +2689,7 @@ void read_image_region(GpuImage& src, VkImageAspectFlags aspect, int x, int y, i
         vkInvalidateMappedMemoryRanges(g_ctx.device, 1, &r);
     }
     std::memcpy(out, stage.mapped, bytes);
-    destroy_buffer_now(stage);
+    read_stage_done(own);
 }
 
 void save_ppm(const char* path, int w, int h) {
