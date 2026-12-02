@@ -1767,6 +1767,7 @@ struct FlakeSnap {
     GLuint tex = 0, fbo = 0;
     int w = 0, h = 0;
     long mark = -1;  // (the last place's index in the list: the primitives after it hashed)
+    long last = -1;  // (the frame's last place, found before the loop: the only one copied)
     uint64_t prims = 0;
     size_t n = 0;
     std::vector<std::shared_ptr<const TexImage>> texs;
@@ -2602,6 +2603,11 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             glActiveTexture(GL_TEXTURE0);
         }
     };
+    if (flake_on()) {  // (M44, testing: the frame's last place)
+        g_flake.last = -1;
+        for (size_t i = from; i < prim_end; ++i)
+            if (prims[i].type == 10) g_flake.last = static_cast<long>(i);
+    }
     for (size_t pi = from; pi < prim_end; ++pi) {
         if (zre != nullptr) zread_try(pi);
         if (s_fast) {  // (M28c) the primitives ahead and their vertices read in early: some 20,000 a frame on levels 2, 4, 14, 17
@@ -2699,7 +2705,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 host_run_fbp = -1;
                 continue;
             }
-            if (flake_on()) {  // (M44, testing: the place's target as it left it)
+            if (flake_on() && static_cast<long>(pi) == g_flake.last) {  // (M44, testing: the last place's target as it left it)
                 flake_snap_place(screen_fbo, win_w, win_h);
                 g_flake.mark = static_cast<long>(pi);
             }
