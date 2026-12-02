@@ -452,6 +452,19 @@ the boot ELF's loader, which unpacks the game.
     Main's binary against M43's: 22 timing pairs within the noise (mean +0.8 % fps). Exact: 10 main-vs-new pairs (Vulkan 7, OpenGL 3)
     and 5 switch / control pairs (`RAC3_PERF_WALK_COPY=2`: 90.6 million pieces, 0 differ): RAM every frame, traces, shots identical;
     the gate PASS (golden).
+  - **M44: the main thread's drawing (2026-12-02)**, [performance.md](performance.md) "M44". Profiled (the sampler, levels 4, 12, 17, 26,
+    29, widened Enhanced and Original): the world batches' recording was mostly the Vulkan driver emitting a new pipeline at every draw
+    (the AFAIL split's Z and colour passes bound in turn: 5.6 million of 5.7 million binds changed it on L12), the render targets' pool
+    missed almost every take (its cap of 24 below an image's wait), the world's set cache hashed its key a byte at a time; the replica's
+    loop the rest. Exact Vulkan changes, each `=0` the old path: `RAC3_PERF_WORLD_DYN` / `RAC3_PERF_REPLICA_DYN` (one pipeline, the colour
+    writes and the depth's write and compare as dynamic state, `VK_EXT_color_write_enable`), `RAC3_PERF_RT_KEEP`, `RAC3_PERF_SET_FLAT`,
+    `RAC3_PERF_REPLICA_SET`, `RAC3_PERF_READ_STAGE`. Main's binary against M44's, 24 interleaved pairs (12 settings x 2): the main thread's
+    CPU lower in all 24 (-0.6 to -6.6 ms, mean -3.3), fps mean +4.1 % (up on L2, L4 EW, L17, L26, L29; down on L12 / L14 / L22 EW where
+    the GPU and the untouched game thread were higher in M44's runs, not explained). Exact: 18 main-vs-new pairs (Vulkan 13, OpenGL 5) and 3 switch
+    pairs, RAM every frame unmasked, traces, shots and the picture every frame over the window identical but for two single Enhanced
+    frames on L17 Vulkan, one of them in main's own run (the flake) (`RAC3_PERF_SET_FLAT=2`: 6.55 million lookups, 0 differ); the gate PASS (golden). Part B (the Enhanced flake, time-boxed): a caught
+    frame (L1 EW OpenGL, 1 run of 25, one pixel) had the last world place's target and every CPU input of the 2D after it (primitives,
+    texels) identical to good runs': GPU-side in the 2D / the strips' copy / the read back; main's own binary flakes on L17 EW Vulkan too.
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,
