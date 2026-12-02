@@ -138,6 +138,7 @@ double timed_submit(const std::function<void(VkCommandBuffer)>& record);
 // What the device can do (init's check: GitHub issue #113)
 bool has_float64();             // shaderFloat64: the tfrag compute shader's doubles
 bool has_vertex_stores();       // (M34) vertexPipelineStoresAndAtomics: the casters' kept vertices (mrp_world_renderer.cpp)
+bool has_color_write_enable();  // (M44) VK_EXT_color_write_enable enabled (RAC3_PERF_WORLD_DYN, mrp_world_renderer.cpp draw_batch)
 // an Intel GPU of generation 9 (Skylake .. Comet Lake, the UHD 620) or older: its doubles are slow (the tfrags made on the CPU
 // unless RAC3_TFRAG_CPU=0; issue #113)
 bool float64_slow();

@@ -207,9 +207,37 @@ struct PooledImage {
     uint64_t freed = 0;
 };
 std::vector<PooledImage> g_rt_pool;
+// (M44, testing: RAC3_IMAGE_STATS=1) the pool's takes, misses (none kept of that size and format, or none old enough) and the
+// images it destroyed past its cap; at exit
+struct RtPoolStats {
+    uint64_t take = 0, miss_none = 0, miss_young = 0, evict = 0, release = 0, most = 0, most_mb = 0;
+    ~RtPoolStats() {
+        if (take + miss_none + miss_young + evict + release != 0 && std::getenv("RAC3_IMAGE_STATS") != nullptr)
+            std::fprintf(stderr, "[image stats] render targets' pool: %llu released, %llu taken, %llu missed (none of the size %llu, too young %llu), %llu destroyed past the cap; at most %llu kept, %llu MB\n",
+                         static_cast<unsigned long long>(release), static_cast<unsigned long long>(take), static_cast<unsigned long long>(miss_none + miss_young),
+                         static_cast<unsigned long long>(miss_none), static_cast<unsigned long long>(miss_young), static_cast<unsigned long long>(evict),
+                         static_cast<unsigned long long>(most), static_cast<unsigned long long>(most_mb));
+    }
+} g_rt_pool_st;
 bool rt_pool_on() {
     static const bool on = [] {
         const char* e = std::getenv("RAC3_PERF_RT_POOL");
+        return e == nullptr || std::atoi(e) != 0;
+    }();
+    return on;
+}
+// (M44, RAC3_PERF_RT_KEEP) the pool's cap of 24 images was below what it needs where a page is drawn at two sizes several times a
+// frame (levels 4, 12, 17, 29: about 5 colour and 5 depth images made again a frame): an image waits kFramesInFlight + 2 frames before
+// it may be taken again, so some 40 are released meanwhile and the oldest were destroyed at the cap before they were old enough - 16,780
+// of 16,980 misses on level 12, each a new image (allocation, view, clear) and a destroy (6 to 12 % of the main thread). Kept now while
+// freed less than kRtKeepFrames ago, at most kRtKeepMost images and kRtKeepBytes; the same wait before an image is taken again, the
+// same whole clear of a target made again: the same pictures. `=0`: the cap of 24 as before.
+constexpr size_t kRtKeepMost = 160;
+constexpr uint64_t kRtKeepBytes = 768ull << 20;
+constexpr uint64_t kRtKeepFrames = 60;
+bool rt_keep_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_PERF_RT_KEEP");
         return e == nullptr || std::atoi(e) != 0;
     }();
     return on;
@@ -220,8 +248,24 @@ void rt_image_release(vk::GpuImage& img) {
         return;
     }
     g_rt_pool.push_back({img, vk::frame_number()});
+    ++g_rt_pool_st.release;
     img = vk::GpuImage{};
+    if (rt_keep_on()) {  // (M44) kept while young enough to be taken again, within a count and a size
+        const uint64_t now = vk::frame_number();
+        uint64_t bytes = 0;
+        for (const PooledImage& p : g_rt_pool) bytes += static_cast<uint64_t>(p.img.width) * p.img.height * 4u;
+        g_rt_pool_st.most = std::max<uint64_t>(g_rt_pool_st.most, g_rt_pool.size());
+        g_rt_pool_st.most_mb = std::max<uint64_t>(g_rt_pool_st.most_mb, bytes >> 20);
+        while (!g_rt_pool.empty() && (g_rt_pool.size() > kRtKeepMost || bytes > kRtKeepBytes || g_rt_pool.front().freed + kRtKeepFrames < now)) {
+            ++g_rt_pool_st.evict;
+            bytes -= static_cast<uint64_t>(g_rt_pool.front().img.width) * g_rt_pool.front().img.height * 4u;
+            vk::destroy_image(g_rt_pool.front().img);
+            g_rt_pool.erase(g_rt_pool.begin());
+        }
+        return;
+    }
     if (g_rt_pool.size() > 24) {
+        ++g_rt_pool_st.evict;
         vk::destroy_image(g_rt_pool.front().img);
         g_rt_pool.erase(g_rt_pool.begin());
     }
@@ -230,14 +274,18 @@ void rt_image_release(vk::GpuImage& img) {
 bool rt_image_take(uint32_t w, uint32_t h, VkFormat fmt, vk::GpuImage& out) {
     if (!rt_pool_on()) return false;
     const uint64_t now = vk::frame_number();
+    bool young = false;
     for (size_t i = 0; i < g_rt_pool.size(); ++i) {
         const PooledImage& p = g_rt_pool[i];
         if (p.img.width == w && p.img.height == h && p.img.format == fmt && now >= p.freed + vk::kFramesInFlight + 2) {
             out = p.img;
             g_rt_pool.erase(g_rt_pool.begin() + static_cast<std::ptrdiff_t>(i));
+            ++g_rt_pool_st.take;
             return true;
         }
+        if (p.img.width == w && p.img.height == h && p.img.format == fmt) young = true;
     }
+    ++(young ? g_rt_pool_st.miss_young : g_rt_pool_st.miss_none);
     return false;
 }
 void render_target_depth(RenderTarget& r) {
@@ -1086,8 +1134,9 @@ struct VkPipeKey {
     uint64_t packed() const {  // (a hash map's key)
         auto f = [](int v) { return static_cast<uint64_t>(static_cast<uint32_t>(v)); };
         return f(topo) | f(zt) << 4 | f(zw) << 5 | f(cmp) << 6 | f(blend) << 9 | f(sf) << 10 | f(df) << 15 | f(op) << 20 | static_cast<uint64_t>(mask) << 24 |
-               (f(dfmt) & 0xffff) << 32 | f(stencil) << 48 | f(prog) << 49;
+               (f(dfmt) & 0xffff) << 32 | f(stencil) << 48 | f(prog) << 49 | f(dyn) << 52;
     }
+    bool dyn = false;  // (M44) the depth's write and compare and the colour writes' enable dynamic (zw, cmp left 0 in the key)
 };
 VkShaderModule g_vvs = VK_NULL_HANDLE, g_vfs = VK_NULL_HANDLE, g_zvs = VK_NULL_HANDLE, g_zfs = VK_NULL_HANDLE;
 VkDescriptorSetLayout g_vset = VK_NULL_HANDLE, g_zset = VK_NULL_HANDLE;
@@ -1194,6 +1243,11 @@ VkPipeline vk_pipe(const VkPipeKey& k) {
     d.color_write_mask = k.mask;
     d.has_depth_attachment = k.dfmt != 0;
     d.has_stencil_attachment = k.stencil;
+    if (k.dyn) {  // (M44)
+        d.depth_write = true;
+        d.depth_compare = VK_COMPARE_OP_ALWAYS;
+        d.extra_dynamic_states = {VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_COLOR_WRITE_ENABLE_EXT};
+    }
     if (k.prog == 0) {
         d.vertex_bindings = {{0, sizeof(V), VK_VERTEX_INPUT_RATE_VERTEX}};
         d.vertex_attribs = {
@@ -1231,6 +1285,95 @@ void vk_write_set(VkDescriptorSet set, const VkDescriptorImageInfo* infos, int n
         x.pImageInfo = &infos[i];
     }
     vkUpdateDescriptorSets(vk::device(), static_cast<uint32_t>(n), w.data(), 0, nullptr);
+}
+// orig: (none) (M44, RAC3_PERF_REPLICA_SET) the replica's draws' sets (set 0: the texture, the screen's copy, three mip levels, each an
+// image and a sampler) kept for the Vulkan frame by those five: a flush whose five another flush of the frame already had binds that set
+// again (no allocation, no writes: the same descriptors, the same draws). Per Vulkan frame (its pools are reset at its start). Flat
+// table, open addressing, a slot of another frame free. `=0`: a set a flush as before
+int replica_set_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_REPLICA_SET");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+struct RepSetSlot {
+    uint64_t frame = ~0ull;
+    uint64_t hash = 0;
+    VkImageView v[5] = {};
+    VkSampler s[5] = {};
+    VkDescriptorSet set = VK_NULL_HANDLE;
+};
+std::vector<RepSetSlot> g_rep_sets;
+size_t g_rep_sets_used = 0;
+uint64_t g_rep_sets_frame = ~0ull;
+uint64_t g_rep_set_st[2] = {0, 0};  // (bound again, made)
+struct RepSetReport {
+    ~RepSetReport() {
+        if (g_rep_set_st[0] + g_rep_set_st[1] != 0)
+            std::fprintf(stderr, "[perf] the replica's sets (RAC3_PERF_REPLICA_SET, Vulkan): %llu bound again, %llu made\n",
+                         static_cast<unsigned long long>(g_rep_set_st[0]), static_cast<unsigned long long>(g_rep_set_st[1]));
+    }
+} g_rep_set_report;
+VkDescriptorSet vk_replica_set(const VkDescriptorImageInfo* infos) {
+    const int mode = replica_set_mode();
+    auto fresh = [&] {
+        const VkDescriptorSet set = vk::alloc_descriptor_set(g_vset);
+        vk_write_set(set, infos, 5);
+        return set;
+    };
+    if (mode == 0) return fresh();
+    const uint64_t frame = vk::frame_number();
+    if (g_rep_sets_frame != frame) g_rep_sets_frame = frame, g_rep_sets_used = 0;
+    if (g_rep_sets.empty() || 2 * (g_rep_sets_used + 1) > g_rep_sets.size()) {  // (at most half full: grown, this frame's put again)
+        std::vector<RepSetSlot> old = std::move(g_rep_sets);
+        g_rep_sets.assign(std::max<size_t>(1024, 2 * old.size()), RepSetSlot{});
+        g_rep_sets_used = 0;
+        for (const RepSetSlot& o : old)
+            if (o.frame == frame) {
+                size_t i = o.hash & (g_rep_sets.size() - 1);
+                while (g_rep_sets[i].frame == frame) i = (i + 1) & (g_rep_sets.size() - 1);
+                g_rep_sets[i] = o;
+                ++g_rep_sets_used;
+            }
+    }
+    uint64_t h = 0x9e3779b97f4a7c15ull;
+    for (int i = 0; i < 5; ++i) {
+        h = (h ^ reinterpret_cast<uintptr_t>(infos[i].imageView)) * 0xbf58476d1ce4e5b9ull;
+        h = (h ^ reinterpret_cast<uintptr_t>(infos[i].sampler)) * 0x94d049bb133111ebull;
+        h ^= h >> 31;
+    }
+    auto same = [&](const RepSetSlot& sl) {
+        for (int i = 0; i < 5; ++i)
+            if (sl.v[i] != infos[i].imageView || sl.s[i] != infos[i].sampler) return false;
+        return true;
+    };
+    for (size_t i = h & (g_rep_sets.size() - 1);; i = (i + 1) & (g_rep_sets.size() - 1)) {
+        RepSetSlot& sl = g_rep_sets[i];
+        if (sl.frame == frame && sl.hash == h && same(sl)) {
+            ++g_rep_set_st[0];
+            return sl.set;
+        }
+        if (sl.frame != frame) {
+            ++g_rep_set_st[1];
+            sl.frame = frame;
+            sl.hash = h;
+            for (int j = 0; j < 5; ++j) sl.v[j] = infos[j].imageView, sl.s[j] = infos[j].sampler;
+            sl.set = fresh();
+            ++g_rep_sets_used;
+            return sl.set;
+        }
+    }
+}
+// orig: (none) (M44, RAC3_PERF_REPLICA_DYN) the replica's AFAIL split (the Z pass, then the colour pass) with one pipeline, as the world's
+// batches (mrp_world_renderer.cpp world_dyn_on): the two passes' pipelines differ only in the colour writes and the depth's write and
+// compare, set per pass as dynamic state. `=0`: two pipelines as before
+bool replica_dyn_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_PERF_REPLICA_DYN");
+        return (e == nullptr || std::atoi(e) != 0) && vk::has_color_write_enable();
+    }();
+    return on;
 }
 // an image sampled now: in the shaders' layout (a render target drawn into before: its rendering ended by the transition)
 void vk_sampled(vk::GpuImage& img) {
@@ -1619,9 +1762,126 @@ void zfx_draw(uint32_t page, RenderTarget& r, const std::vector<float>& boxes, i
 
 // orig: (none) draw()'s body: `prims` the replica's list or a frame's taken from it; `tex` the texture work taken with it (nullptr:
 // taken from the replica now)
+// (M44, testing: gs_draw.h flake_debug_hash) the last frame's copy after its last world place and its later primitives' hash
+struct FlakeSnap {
+    GLuint tex = 0, fbo = 0;
+    int w = 0, h = 0;
+    long mark = -1;  // (the last place's index in the list: the primitives after it hashed)
+    long last = -1;  // (the frame's last place, found before the loop: the only one copied)
+    uint64_t prims = 0;
+    size_t n = 0;
+    std::vector<std::shared_ptr<const TexImage>> texs;
+} g_flake;
+bool flake_on() {
+    static const bool on = std::getenv("RAC3_FBHASH_REF") != nullptr || std::getenv("RAC3_INTER_AT") != nullptr;
+    return on;
+}
+uint64_t flake_mix(uint64_t h, const void* p, size_t n) {
+    const auto* b = static_cast<const uint8_t*>(p);
+    for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 0x100000001b3ull;
+    return h;
+}
+// the draw framebuffer bound now (the place's target) copied whole into g_flake's texture (OpenGL)
+void flake_snap_place(GLint screen_fbo, int win_w, int win_h) {
+    GLint fb = 0, rfb = 0;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &rfb);
+    int w = win_w, h = win_h;
+    if (fb != 0) {
+        GLint type = 0, name = 0;
+        glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
+        glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
+        if (type == GL_TEXTURE) {
+            GLint tb = 0;
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &tb);
+            glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(name));
+            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
+            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
+            glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(tb));
+        } else if (type == GL_RENDERBUFFER) {
+            GLint rb = 0;
+            glGetIntegerv(GL_RENDERBUFFER_BINDING, &rb);
+            glBindRenderbuffer(GL_RENDERBUFFER, static_cast<GLuint>(name));
+            glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &w);
+            glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &h);
+            glBindRenderbuffer(GL_RENDERBUFFER, static_cast<GLuint>(rb));
+        }
+    }
+    (void)screen_fbo;
+    if (w <= 0 || h <= 0) return;
+    if (g_flake.tex == 0) glGenTextures(1, &g_flake.tex), glGenFramebuffers(1, &g_flake.fbo);
+    if (g_flake.w != w || g_flake.h != h) {
+        GLint tb = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tb);
+        glBindTexture(GL_TEXTURE_2D, g_flake.tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(tb));
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_flake.fbo);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_flake.tex, 0);
+        g_flake.w = w, g_flake.h = h;
+    }
+    const GLboolean sc = glIsEnabled(GL_SCISSOR_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(fb));
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_flake.fbo);
+    glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(rfb));
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(fb));
+    if (sc) glEnable(GL_SCISSOR_TEST);
+}
+// the primitives after the frame's last place: their kind, state, vertices and texture ids hashed, their textures kept
+void flake_prims(const std::vector<Primitive>& prims, size_t from, size_t end) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    g_flake.texs.clear();
+    g_flake.n = 0;
+    for (size_t i = from; i < end; ++i) {
+        const Primitive& p = prims[i];
+        h = flake_mix(h, &p.type, sizeof p.type);
+        const uint8_t f[8] = {p.vu, p.moby, p.wide, p.sub, p.fx, p.twin, p.hud, 0};
+        h = flake_mix(h, f, sizeof f);
+        h = flake_mix(h, &p.st, sizeof p.st);
+        for (const Vertex& q : p.v) {
+            h = flake_mix(h, &q.x, 12);
+            h = flake_mix(h, &q.r, 4);
+            h = flake_mix(h, &q.q, 20);
+            h = flake_mix(h, &q.fog, 1);
+        }
+        const uint64_t id = p.tex ? p.tex->id : 0;
+        h = flake_mix(h, &id, sizeof id);
+        if (p.tex) g_flake.texs.push_back(p.tex);
+        ++g_flake.n;
+    }
+    g_flake.prims = h;
+}
+}  // namespace
+
+void flake_debug_hash(uint64_t frame) {
+    if (vk::is_active()) return;
+    uint64_t place = 0, texels = 0xcbf29ce484222325ull;
+    if (g_flake.tex != 0 && g_flake.w > 0) {
+        std::vector<uint8_t> b(static_cast<size_t>(g_flake.w) * g_flake.h * 4);
+        GLint tb = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tb);
+        glBindTexture(GL_TEXTURE_2D, g_flake.tex);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, b.data());
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(tb));
+        place = flake_mix(0xcbf29ce484222325ull, b.data(), b.size());
+    }
+    for (const auto& t : g_flake.texs) {
+        texels = flake_mix(texels, t->px.data(), t->px.size() * 4);
+        texels = flake_mix(flake_mix(texels, &t->w, 4), &t->h, 4);
+    }
+    std::fprintf(stderr, "[flake] %llu place %016llx %dx%d after %zu prims %016llx texels %016llx\n", static_cast<unsigned long long>(frame),
+                 static_cast<unsigned long long>(place), g_flake.w, g_flake.h, g_flake.n, static_cast<unsigned long long>(g_flake.prims),
+                 static_cast<unsigned long long>(texels));
+}
+
+namespace {
 void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_external, const Gs::TexStats* tex, int win_w, int win_h, float FB_W, float FB_H,
                const DepthMap* depth, const Viewport* vp, int prim_filter, size_t from, size_t to) {
     if (prims.empty() || from >= std::min(to, prims.size())) return;
+    if (flake_on()) g_flake.mark = -1;
     const auto draw_t0 = std::chrono::steady_clock::now();
     draw_init();
     Viewport v;
@@ -1899,8 +2159,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             vk_image_info(mips[1] != nullptr ? mips[1]->view : white, s1),
             vk_image_info(mips[2] != nullptr ? mips[2]->view : white, s1),
         };
-        const VkDescriptorSet set = vk::alloc_descriptor_set(g_vset);
-        vk_write_set(set, infos, 5);
+        const VkDescriptorSet set = vk_replica_set(infos);  // (M44: a set of the frame with these five, else a new one)
         VkPush push{};
         push.uFb[0] = cur_fbw;
         push.uFb[1] = cur_fbh;
@@ -1930,19 +2189,29 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         // (the pipelines made before the rendering begins: their formats the bound target's)
         VkPipeKey zk = pk;
         zk.mask = 0;
-        const VkPipeline zpipe = split ? vk_pipe(zk) : VK_NULL_HANDLE;
+        const bool dyn = replica_dyn_on();  // (M44: one pipeline, zk's / pk's depth states and colour writes set per draw)
+        const VkPipeline zpipe = split && !dyn ? vk_pipe(zk) : VK_NULL_HANDLE;
         if (split) {
             pk.zw = false;
             if (k.ztst >= 2) pk.cmp = VK_COMPARE_OP_LESS_OR_EQUAL;
         }
         if (rgb_only) pk.mask &= ~8u;
-        const VkPipeline cpipe = vk_pipe(pk);
+        VkPipeKey dk = pk;
+        if (dyn) dk.dyn = true, dk.zw = false, dk.cmp = 0;
+        const VkPipeline cpipe = vk_pipe(dk);
         vk_ready(hs.vk_blend ? hs.vk_fix : -1.0f);
         const VkCommandBuffer cb = vk::cmd();
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vlayout, 0, 1, &set, 0, nullptr);
         vkCmdBindVertexBuffers(cb, 0, 1, &ra.buffer, &ra.offset);
         auto pass = [&](VkPipeline pipe, int upass) {
-            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, dyn ? cpipe : pipe);
+            if (dyn) {  // (M44: set before every pass - a pipeline bound elsewhere with these static undoes them)
+                const VkPipeKey& q = upass == 1 ? zk : pk;
+                const VkBool32 cw = upass == 1 ? VK_FALSE : VK_TRUE;
+                vkCmdSetDepthWriteEnable(cb, q.zw ? VK_TRUE : VK_FALSE);
+                vkCmdSetDepthCompareOp(cb, static_cast<VkCompareOp>(q.cmp));
+                vkCmdSetColorWriteEnableEXT(cb, 1, &cw);
+            }
             push.uPass = upass;
             vkCmdPushConstants(cb, g_vlayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
             for (const Item& it : items)
@@ -2334,6 +2603,11 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             glActiveTexture(GL_TEXTURE0);
         }
     };
+    if (flake_on()) {  // (M44, testing: the frame's last place)
+        g_flake.last = -1;
+        for (size_t i = from; i < prim_end; ++i)
+            if (prims[i].type == 10) g_flake.last = static_cast<long>(i);
+    }
     for (size_t pi = from; pi < prim_end; ++pi) {
         if (zre != nullptr) zread_try(pi);
         if (s_fast) {  // (M28c) the primitives ahead and their vertices read in early: some 20,000 a frame on levels 2, 4, 14, 17
@@ -2430,6 +2704,10 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 last_tex_valid = false;
                 host_run_fbp = -1;
                 continue;
+            }
+            if (flake_on() && static_cast<long>(pi) == g_flake.last) {  // (M44, testing: the last place's target as it left it)
+                flake_snap_place(screen_fbo, win_w, win_h);
+                g_flake.mark = static_cast<long>(pi);
             }
             glUseProgram(g_prog);
             cur_prog = g_prog;
@@ -3235,6 +3513,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         }
     }
     close_batch();
+    if (flake_on() && !vkon && g_flake.mark >= 0) flake_prims(prims, static_cast<size_t>(g_flake.mark) + 1, prim_end);  // (M44, testing)
     if (zre != nullptr) zread_try(prim_end);  // (M42: past the frame's last primitive)
     if (!vkon && cur_prog != g_prog) glUseProgram(g_prog);
     ++g_draw_calls;

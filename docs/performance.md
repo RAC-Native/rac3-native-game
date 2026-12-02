@@ -4063,6 +4063,231 @@ in all three; the machine busier than in B1's rounds - the copies alone 1.2-1.8 
   same-settings control; the walk copy's check (`=2`) was run apart (above).
 - Two queued experiments stopped early by killing my own script's PID (`nooptvariant` after its flake, the queue before `nopost`).
 
+## M44: the main thread's drawing: the world batches' two pipelines, render targets kept, the sets' tables (2026-12-02)
+
+The main (render) thread's CPU, M40's second limit (15-20 ms a frame on levels 2, 4, 5, 12, 14, 17, 22, 29, 22.5 on 26; the limit on
+4, 12, 17), profiled and reduced; then a time-boxed look at M43's Enhanced flake. Vulkan and OpenGL at 1920 x 1080 on the 890M (every
+Vulkan log names `AMD Radeon 890M (RADV STRIX1)`, Mesa 26.0.8; OpenGL with mesa's GLX / EGL vendor forced; no NVIDIA string in any
+log), headless, one run at a time, M35's free-play windows (`scratch/m44`, not committed: `tm.sh`, `ab.sh` interleaved A/B, `same.sh`
+proofs (+ the picture hashed every frame over the window), `prof.sh` / `profA.sh` / `profB.sh` the sampler, `proof.sh` / `proof2.sh`, `timing.sh`,
+`postA.sh`, `partB.sh` / `catch.sh` / `rep.sh` (Part B), `tools/` (`mt.py`, `mtg.py` the parts, `libsite.py` a library's samples by the
+calling line, `abtab.py`, `gstage.py`), the logs, `runs.txt`,
+`same.txt`, `slips.txt`). Main's binary: 67fbe4a's (sha256 `0d03fad22290`). The machine was loaded throughout (other projects' builds
+and rac1's work: 6 to 19 other cores busy): only interleaved pairs compare.
+
+### Part A: where the main thread's time goes (main's binary)
+
+The sampler on the main thread (`RAC3_SAMPLE_STACKS=rac3-native`, every millisecond of its CPU time, from the window's first frame to the
+run's end), widened Enhanced (EW) and Original (OW). Each sample counted to the first part named from the leaf up (a library's samples
+- the Vulkan driver, libc - to the code that called it; `tools/mtg.py`); % of the thread's samples; the main thread's CPU in the window
+(the profiler's) in the last row:
+
+| part | L4 EW | L4 OW | L12 EW | L12 OW | L17 EW | L17 OW | L26 EW | L26 OW | L29 EW |
+|---|---|---|---|---|---|---|---|---|---|
+| the world's batches (`draw_batch`: its state, pipelines, the draws' recording) | 19.8 | 18.6 | 32.7 | 35.6 | 29.1 | 27.0 | 42.9 | 47.5 | 30.4 |
+| of which in the driver (the recording, the state emitted at the draws) | 14.4 | 14.5 | 23.2 | 27.9 | 22.0 | 20.6 | 30.9 | 36.1 | 23.2 |
+| the replica's loop over its primitives (`draw_list`, its own code) | 31.4 | 36.8 | 22.3 | 23.8 | 27.0 | 33.5 | 4.2 | 4.6 | 27.3 |
+| render targets' images made and destroyed | 9.6 | 12.3 | 5.8 | 6.9 | 6.7 | 7.2 | 0.4 | 0.4 | 8.5 |
+| the world's descriptor-set cache (M28b's map) | 8.9 | 5.0 | 6.8 | 6.7 | 9.2 | 6.7 | 11.6 | 9.6 | 6.6 |
+| the world place (`mrp_world_draw_mark`, prepare, the frame's words, commands) | 6.9 | 6.9 | 9.1 | 7.5 | 5.8 | 8.0 | 14.0 | 16.3 | 8.2 |
+| the casters (shadow maps; Enhanced) | 6.2 | - | 2.3 | - | 6.9 | - | 5.6 | - | 1.5 |
+| the frame's begin / end / submits (the driver: the deferred destroys, submit, pools) | 6.4 | 5.0 | 7.1 | 6.3 | 4.9 | 5.4 | 10.6 | 10.6 | 7.8 |
+| descriptor sets made and written (the replica's flushes, the world's misses) | 3.8 | 4.8 | 2.9 | 2.9 | 3.5 | 4.5 | 1.9 | 1.9 | 2.3 |
+| the replica's scaled pictures, pipelines, texture uploads, the display | 3.7 | 4.5 | 6.0 | 6.3 | 2.9 | 3.6 | 1.6 | 1.7 | 3.5 |
+| the profiler's shot frame and read backs (testing) | 2.6 | 5.5 | 3.9 | 3.4 | 3.2 | 3.7 | 2.8 | 3.7 | 3.2 |
+| other | 0.3 | 0.4 | 0.6 | 0.5 | 0.3 | 0.5 | 3.9 | 3.7 | 0.4 |
+| samples | 6,820 | 4,624 | 6,902 | 5,037 | 9,261 | 6,375 | 9,966 | 8,412 | 9,567 |
+| main thread CPU, ms a frame | 15.7 | 9.8 | 16.3 | 11.3 | 19.9 | 14.7 | 14.4 | 11.9 | 22.3 |
+
+What it showed, part by part:
+
+- **The world's batches were mostly the driver**, and the driver's samples sat on the draws (`libsite.py`: L12 OW, 16 % of the thread at
+  the `vkCmdDraw` line, 6 % at `vkCmdBindPipeline`, the rest at the indirect draws). RADV emits a bound pipeline's state when the next
+  draw comes; almost every world batch is drawn in two passes (the replica's AFAIL split: the Z, then the colour; 1,631 of 1,672 batches
+  a frame on L12 OW), each pass its own pipeline, so **every draw bound another pipeline**: 5,607,482 of 5,663,484 pipeline binds in
+  `draw_batch` changed it (L12 OW run). A testing build that drew the Z pass with the colour pass's pipeline (a wrong picture, never
+  committed) bounded the gain: 290,000 changes instead of 5.6 million, the main thread 15.3 -> 10.9 ms on L12 OW.
+- **Render targets made again every frame**: M28b's pool keeps a target's images for a later target of the same size, but an image
+  waits `kFramesInFlight + 2` frames before it is taken again, and its cap of 24 was below what these levels release meanwhile (a page
+  drawn at two sizes several times a frame: about 5 colour and 5 depth images a frame): on L12 OW 16,980 released, **198 taken**, 16,780
+  missed because the only images of that size were too young, 16,758 destroyed at the cap (`RAC3_IMAGE_STATS=1`, new): each one an
+  allocation, a view, a clear and a destroy (17,404 images made in 476 ms and 17,201 destroyed in 576 ms over that run (1,714 frames of the level); with M44: 788 made in 50 ms, 585 destroyed in 26 ms). M37's open L29 item is this.
+- **The set cache's map**: about 3,000 lookups a frame, each hashing the 160-byte key a byte at a time (FNV), a node allocated per miss
+  and the frame's nodes freed at the next: 5 to 12 %.
+- **The replica's loop** (`draw_list`'s own lines): spread over the primitive's fields and vertices' first reads (the top lines: the
+  first read of each primitive, of its state, of its vertices, the frame-sized target's vertex loops), the sampled-pages pre-pass
+  (1.7 %); no single item.
+- Level 26's readback: its Z read every frame made and destroyed a staging buffer (2.2 %).
+
+### Part A: what was changed (each exact; `=0` the old path)
+
+- **The world batch's two passes with one pipeline** (`RAC3_PERF_WORLD_DYN`, `draw_batch` in src/render/mrp_world_renderer.cpp, Vulkan).
+  The Z pass's pipeline and the colour pass's differ only in the colour writes (none / the mask), the depth's write and its compare
+  (`zd` / `cd`); those three are now dynamic state - the depth's write and compare core Vulkan 1.3, the colour writes
+  `VK_EXT_color_write_enable` (asked for at the device's making when the device has it and its feature, `vk::has_color_write_enable`;
+  without it the old path) - and set before every draw from `zd` or `cd`, so the two passes bind one pipeline (its own map,
+  `vk_world_pipe(.., dyn)`), and consecutive batches of one program and blend share it too. The blend and the colour mask stay static (the
+  dynamic forms of those can make RADV compile the fragment shader's export at the draw, with the dual-source blending). The states are
+  set before every draw, never cached: a pipeline bound elsewhere with them static undoes them. The same states for every draw: the same
+  pictures (their GPU cost measured alone below: lower on level 12, about the same on 17).
+- **The replica's AFAIL split the same way** (`RAC3_PERF_REPLICA_DYN`, `vk_flush_draw` in runtime/gs/gs_draw.cpp, Vulkan): its Z and
+  colour passes one pipeline (the key's `dyn` bit), the three states set per pass.
+- **Render targets kept while they may be taken again** (`RAC3_PERF_RT_KEEP`, runtime/gs/gs_draw.cpp, Vulkan): M28b's pool now keeps a
+  released image while it was freed less than 60 frames ago, at most 160 images and 768 MB (the oldest destroyed past those), not 24;
+  the same wait before an image is taken again (`kFramesInFlight + 2` frames: the frame's own commands and the uploads' batch done), the
+  same whole clear of a target made again. L12 OW: 16,814 of 16,980 releases taken again (198 before), at most 57 images kept (17 MB).
+- **The world's set cache as one flat table** (`RAC3_PERF_SET_FLAT`, `vk_bind_batch`): open addressing in a power-of-two array kept
+  across frames (a slot of another frame is free: nothing cleared, nothing freed), the key hashed four bytes at a time in four lanes (no
+  long dependency chain; the key's fill writes four-byte words), the key compared whole on a hash match - the same keys found, so the same
+  sets bound. `=2` (testing): both the table and the map, each lookup's answer compared (a summary at exit).
+- **The replica's sets kept for the frame** (`RAC3_PERF_REPLICA_SET`, `vk_replica_set`): a flush's set 0 (its texture, the screen's
+  copy, three mip levels: five images and samplers) bound again when another flush of the frame had the same five: no allocation, no
+  writes. L17 EW run: 673,549 bound again, 45,899 made.
+- **The read backs' staging buffers kept** (`RAC3_PERF_READ_STAGE`, `read_image_region` / `read_image_rgba` in runtime/vk/vk_context.cpp):
+  one per memory kind, grown to the largest read, instead of a buffer made and destroyed each read (level 26's Z read every frame). Each
+  read waits for its copy before taking its bytes, so the next may write the same buffer.
+- **Testing**: `RAC3_IMAGE_STATS=1`: the images made (by caller) and destroyed with their CPU time, and the render targets' pool's takes,
+  misses (none of the size / too young), destroys past its cap, its most images and MB (at exit).
+
+### Part A: proof
+
+Main's binary (67fbe4a, sha256 `0d03fad22290`) against M44's Part A binary (sha256 `1883ca855a02`), defaults, each run with RAM hashed
+every frame unmasked, the behaviour trace's digest, three shots (window end - 400 / - 200 / + 50) and **the picture hashed every frame
+over the window** (`RAC3_FBHASH_FROM`: Vulkan's main image read back, OpenGL's frame; 700 frames a run, level 1 401):
+
+| pair | renderer | RAM lines (differ) | trace (differ) | shots (differ) | picture frames (differ) |
+|---|---|---|---|---|---|
+| main / M44: L12 OW, L4 EW, L17 EW, L26 OW, L26 EW, L29 EW, L1 EW (3300..3700), L14 EW, L2 OW | Vulkan | 4900 x 6, 3700, 6700, 4300 (all 0) | all 0 | 3 each (all 0) | 700 x 8, 401 (all 0) |
+| main / M44: L12 OW, L17 EW | OpenGL | 4900, 4900 (0) | 0 | 0 | 700, 700 (0) |
+| M44 with every M44 switch `=0` / defaults: L17 EW, L26 OW | Vulkan | 4900, 4900 (0) | 0 | 0 | 700, 700 (0) |
+| M44 defaults / `RAC3_PERF_SET_FLAT=2` (the table and the map, every lookup compared): L17 EW | Vulkan | 4900 (0) | 0 | 0 | 700 (0) |
+
+The set table's check: 6,551,524 lookups compared, **0 differ**. Then M44's final binary (Part B's testing hooks added, inert without their
+variables; sha256 `d7eb033c25b3`) against main's: L29 EW OpenGL (the profiler on: the log names `AMD Radeon 890M (radeonsi`) and L1 EW
+OpenGL (3300..3700): RAM, traces, shots and every picture identical; **L17 EW Vulkan: RAM, traces and shots identical, one picture of 700
+differing (frame 4564)** - main's picture at 4564 was the same in the three earlier runs of that level (main twice, M44 Part A once),
+and the final binary's only difference from Part A's is the testing hooks behind their variables: M43's Enhanced flake (RAM never, a
+frame's picture), here on level 17 on Vulkan: two more pairs there (main / M44 final, `r1`, `r2`) - `r1` identical, `r2` one frame
+differing in **main's** run (4543) (Part B below).
+
+M44's final binary (`c4a547aa4f5c`, the flake hook copying only the frame's last place): against main's, L29 EW Vulkan and L12 OW OpenGL
+(the profiler on, `radeonsi` named): RAM, traces, shots, every picture identical. **The gate PASS** on 6a38e35 (`scratch/m44/gate`, the
+binary's sha1 `6bcbe32e1e3b` = sha256 `c4a547aa4f5c`, 1,329 s): codegen fingerprint 38603b01f036, build up to date (0 objects), the
+oracle, the 14 tours (traces, RAM every frame and shots as `scratch/native/golden`, 1,195 s), views 7 the same, the guard's census and
+trap. The tours run headless OpenGL: the Vulkan changes are proved by the pairs.
+
+### Part A: results
+
+**Main's binary against M44's** (M44's final with Part B's first hooks, `d7eb033c25b3`; defaults; interleaved, round 1 main first, round
+2 M44 first; ms a frame, the windows; replica / world = the profiler's CPU of the stages `Draw: GS replica` and `GPU: world`; other
+cores: the machine's other work while the run went, 5 to 21):
+
+| level, mode | round | main fps | main CPU | replica stage | world stage | GPU busy | game | M44 fps | main CPU | replica stage | world stage | GPU busy | game | other cores main / M44 | fps change | main CPU change |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| L2 EW | 1 | 47.8 | 18.01 | 9.621 | 4.635 | 17.99 | 19.106 | 52.4 | 13.60 | 8.189 | 2.600 | 17.05 | 18.356 | 6.2/6.3 | +10 % | -4.41 |
+| L2 EW | 2 | 50.9 | 16.53 | 8.930 | 4.140 | 17.00 | 18.103 | 52.9 | 13.93 | 8.310 | 2.672 | 16.61 | 17.929 | 5.7/5.9 | +4 % | -2.60 |
+| L4 EW | 1 | 50.7 | 17.63 | 9.496 | 3.356 | 16.68 | 18.137 | 54.8 | 13.83 | 8.072 | 1.987 | 16.39 | 17.429 | 7.5/5.0 | +8 % | -3.80 |
+| L4 EW | 2 | 52.4 | 17.51 | 9.772 | 3.095 | 16.10 | 17.840 | 57.5 | 13.10 | 7.574 | 1.935 | 15.43 | 16.941 | 5.9/5.7 | +10 % | -4.41 |
+| L12 EW | 1 | 58.0 | 16.01 | 5.905 | 7.012 | 14.36 | 12.091 | 51.1 | 15.21 | 6.812 | 5.350 | 16.76 | 14.611 | 5.1/5.0 | -12 % | -0.80 |
+| L12 EW | 2 | 53.2 | 17.27 | 6.813 | 7.204 | 15.61 | 13.129 | 51.5 | 15.67 | 6.636 | 6.043 | 16.37 | 15.402 | 5.6/5.5 | -3 % | -1.60 |
+| L14 EW | 1 | 47.7 | 18.73 | 9.590 | 4.046 | 17.65 | 19.737 | 46.2 | 16.38 | 9.474 | 2.489 | 18.83 | 21.311 | 5.4/5.0 | -3 % | -2.35 |
+| L14 EW | 2 | 48.7 | 18.18 | 9.543 | 3.775 | 17.68 | 19.142 | 46.9 | 16.23 | 9.264 | 2.544 | 18.62 | 20.879 | 6.6/6.1 | -4 % | -1.95 |
+| L17 EW | 1 | 47.8 | 19.34 | 9.188 | 5.757 | 17.89 | 18.364 | 50.3 | 16.32 | 8.725 | 3.936 | 17.88 | 18.519 | 5.3/5.1 | +5 % | -3.02 |
+| L17 EW | 2 | 42.8 | 20.35 | 9.762 | 6.334 | 20.01 | 20.073 | 52.3 | 15.70 | 8.548 | 3.784 | 17.64 | 17.635 | 10.4/6.2 | +22 % | -4.65 |
+| L22 EW | 1 | 51.2 | 15.99 | 8.875 | 3.731 | 16.07 | 18.578 | 49.0 | 14.58 | 8.787 | 2.589 | 17.42 | 19.958 | 5.4/5.2 | -4 % | -1.41 |
+| L22 EW | 2 | 51.4 | 15.77 | 8.716 | 3.649 | 16.15 | 18.612 | 50.6 | 14.45 | 8.722 | 2.549 | 16.87 | 19.211 | 6.6/5.9 | -2 % | -1.32 |
+| L26 EW | 1 | 19.3 | 15.51 | 2.704 | 9.308 | 24.07 | 51.429 | 20.0 | 10.84 | 2.825 | 5.445 | 23.06 | 49.796 | 4.7/4.9 | +4 % | -4.67 |
+| L26 EW | 2 | 17.9 | 16.26 | 2.919 | 9.638 | 26.66 | 55.289 | 19.4 | 9.67 | 2.644 | 4.648 | 25.45 | 51.213 | 6.1/5.9 | +8 % | -6.59 |
+| L29 EW | 1 | 45.9 | 21.18 | 9.829 | 7.005 | 18.10 | 19.187 | 53.2 | 14.92 | 7.934 | 4.302 | 17.32 | 17.340 | 5.8/10.4 | +16 % | -6.26 |
+| L29 EW | 2 | 46.8 | 20.29 | 8.817 | 6.807 | 17.39 | 17.063 | 52.5 | 15.51 | 8.076 | 4.166 | 17.20 | 18.053 | 6.4/10.8 | +12 % | -4.78 |
+| L4 OW | 1 | 51.2 | 12.49 | 8.963 | 3.293 | 14.32 | 17.370 | 46.6 | 8.76 | 7.863 | 1.912 | 15.09 | 19.798 | 18.8/21.0 | -9 % | -3.73 |
+| L4 OW | 2 | 70.8 | 10.89 | 6.622 | 2.277 | 9.74 | 13.885 | 72.9 | 7.85 | 5.195 | 1.332 | 10.19 | 13.516 | 6.8/7.2 | +3 % | -3.04 |
+| L12 OW | 1 | 60.2 | 14.75 | 6.344 | 6.376 | 12.95 | 11.983 | 74.8 | 10.11 | 5.567 | 3.536 | 11.02 | 10.906 | 14.2/13.5 | +24 % | -4.64 |
+| L12 OW | 2 | 70.1 | 13.07 | 5.484 | 5.592 | 10.72 | 10.556 | 61.1 | 12.52 | 6.390 | 4.530 | 12.32 | 12.814 | 6.2/6.2 | -13 % | -0.55 |
+| L26 OW | 1 | 24.3 | 12.19 | 2.627 | 7.755 | 15.02 | 40.851 | 26.7 | 7.70 | 2.470 | 4.437 | 14.09 | 37.252 | 5.2/5.4 | +10 % | -4.49 |
+| L26 OW | 2 | 23.4 | 11.46 | 2.224 | 7.684 | 19.86 | 42.424 | 24.6 | 9.14 | 2.907 | 5.328 | 14.17 | 40.352 | 8.5/5.8 | +5 % | -2.32 |
+| L29 OW | 1 | 60.3 | 16.24 | 8.422 | 4.845 | 12.44 | 14.924 | 60.9 | 13.86 | 7.970 | 3.370 | 12.95 | 15.945 | 6.1/6.0 | +1 % | -2.38 |
+| L29 OW | 2 | 65.7 | 14.99 | 7.417 | 4.854 | 11.26 | 13.784 | 69.6 | 12.03 | 6.754 | 3.091 | 11.82 | 13.842 | 6.4/6.1 | +6 % | -2.96 |
+
+- **The main thread's CPU is lower in all 24 pairs**: -0.55 to -6.59 ms, mean -3.28 ms (L26 EW -4.7 / -6.6, L29 EW -6.3 / -4.8, L2 EW
+  -4.4 / -2.6, L4 EW -3.8 / -4.4, L17 EW -3.0 / -4.7, L12 OW -4.6 / -0.6, L4 OW -3.7 / -3.0); the world stage's CPU -0.95 to -4.99 ms in
+  all 24 (the batches' recording), the replica stage lower in 18 (the render targets kept and the replica's sets).
+- **Frames a second**: mean +4.1 %, median +4.5 %; up in both rounds on L2, L4 EW, L17, L26 EW / OW, L29 EW / OW (+1 to +22 %), down in
+  both on L12 EW (-12 / -3 %), L14 EW (-3 / -4 %), L22 EW (-4 / -2 %), split on L12 OW (+24 / -13 %) and L4 OW (-9 / +3 %). The levels
+  where M44's run was slower are the ones whose limit is not the main thread (M40: GPU or game): there the GPU's busy time and the game
+  thread's (whose code M44 does not touch) were both higher in M44's run (L12 EW GPU +2.4 / +0.8, game +2.5 / +2.3; L14 EW +1.2 / +0.9,
+  +1.6 / +1.7; L22 EW +1.4 / +0.7, +1.4 / +0.6) - the load moving both, or the faster main thread's frames overlapping more of the GPU's
+  and the game's work on the shared package; not resolved. Over all 24 the GPU's busy time is -0.22 ms and the game thread's -0.11 ms
+  in mean.
+- **The dynamic passes' GPU cost, measured alone** (`RAC3_PERF_WORLD_DYN=0` against the default, the same binary, two rounds,
+  `RAC3_PROF_DETAIL=1`): level 12 EW the world's GPU stage **lower** with them (5.10 / 4.35 -> 3.68 / 3.50 ms; GPU busy 17.2 / 15.5 ->
+  14.4 / 13.8) - fewer pipeline changes on the GPU's front end too; level 17 EW slightly higher (3.60 / 4.19 -> 3.98 / 4.30; busy 17.5 /
+  19.0 -> 18.8 / 19.5, the cascades as much: the load). The main thread: L12 EW 18.5 / 16.4 -> 13.4 / 12.2 ms, L17 EW 16.0 / 19.0 ->
+  17.4 / 17.4 (its world stage 5.6 / 5.9 -> 3.9 / 4.2).
+- **By change** (the same binary, `=0` against the default, interleaved; earlier builds): every Part A switch together (`ab.sh s1`, WORLD_DYN
+  + RT_KEEP + SET_FLAT, two rounds): main thread L12 OW 14.0 / 14.1 -> 9.2 / 9.7, L17 EW 19.7 / 17.6 -> 18.6 / 16.5, L4 EW 14.8 / 17.1 ->
+  13.5 / 14.3, L26 OW 11.6 / 12.9 -> 8.3 / 7.4 ms; the replica's two (`s2`, REPLICA_DYN + REPLICA_SET, two rounds on L17 EW, L4 EW, one on
+  L29 EW): the replica stage -0.3 to -0.6 ms in four of five pairs, the main thread -0.2 to -0.6 (the noise's size). The render targets'
+  share by their counters (L12 OW run): 17,404 images made (476 ms) and 17,201 destroyed (576 ms) -> 788 (50 ms) and 585 (26 ms), about
+  0.55 ms a frame; RT_KEEP's cost: at most 57 images, 17 MB kept on L4 EW, L12 OW, L17 EW, L26 OW (`RAC3_IMAGE_STATS`; L29 not counted).
+- **After** (the sampler on a build before the lane hash and the replica's two switches, `q_` profiles): the world's batches 14-29 % of the
+  main thread (from 19-48 %), the render targets 1.6-4.7 % (from 6-12), the set table 4.5-6.6 % (most of it the hash and the first slot's
+  read; the lanes came after), the replica's loop now the largest part: 29-40 %.
+
+### Part B: the Enhanced flake (time-boxed; not fixed, localised further)
+
+M43's next step, done: the target the frame's last world place drew into, copied on the GPU right after that place (before the 2D; one
+copy a frame, OpenGL), and the primitives after that place - their kind, flags, state, vertices and texture ids hashed every frame, their
+textures kept - printed with their textures' texels at a frame whose picture differs from a reference run's (`[flake]`, beside M43's
+`[inter]`). The reference made again from this binary with the hooks on (two runs, every picture the same; M43's file was another
+binary's). Level 1 widened Enhanced, OpenGL, 25 runs (`scratch/m44/catch.sh`), then good runs at the caught frame (`RAC3_INTER_AT`):
+
+- **One run of 25 flaked: frame 2853** (in M43's stretch 2583..3176), its picture one pixel off: (1482, 154) in the picture, green 64
+  instead of 65 (`fbdiff_2853.ppm` against a good run's shot at 2853), inside the 3D's area. RAM identical in all 24 comparisons.
+- **At 2853 everything before the 2D is the good runs'**: every lighting intermediate (M43's `[inter]`, the post pass's own picture
+  included), the last place's target as it left it (`place 3f8addfae2ffe83e`, 1920 x 1234: the frame-sized target), and **the CPU inputs
+  of everything drawn after it** - the 54 primitives (their state, vertices, texture ids: `3c4850fd5b6ccab6`) and their textures' texels
+  (`bed2dcde1d61abbd`) - all the same as the two good runs' at that frame.
+- So the divergence is GPU-side, in drawing those 54 primitives (the 2D, and the strips that copy the frame-sized target to the screen)
+  or in the picture's read back: the inputs are equal, the output is not. A pixel in the 3D's area points at the strips' copy (they sample
+  the target just drawn into) more than at the HUD. Not fixed (time-boxed).
+- **The flake on Vulkan too, on level 17**: in M44's proof runs of level 17 widened Enhanced (Vulkan, the picture every frame from 4201),
+  two of twelve runs had one frame each differing from all the others - frame 4564 in M44's final binary, **frame 4543 in main's
+  binary** (`r2` pair): main's binary flakes the same way; RAM, traces, shots identical in all.
+- Next: the screen copied after the strips (before the HUD) and after the last primitive, then the presented picture, hashed at a
+  mismatch; whether a strip samples the target it was drawn in the same pass (a missing texture barrier on OpenGL; Vulkan's own
+  transition).
+
+### Left (M44)
+
+- **The replica's loop** (`draw_list`'s own lines) is now the largest part of the main thread on levels 4, 12, 17, 29 (29-40 %): spread
+  over the primitives' first reads and the per-primitive decisions (the target, the 3D / 2D, the texture); the sampled-pages pre-pass
+  (1.7 %) could be made by the sink as it makes the primitives; M37's mip block out of the primitive is still open. A per-run fast path
+  (a primitive with the previous one's state takes its decisions) is the larger step: not exact without care for the vertex-dependent
+  ones.
+- **The world's batches** still 14-29 %, half of it the driver (the draws, the descriptor sets' binds); the casters 8-10 % on L4 / L17 EW
+  (a push and a pipeline per subrange). Recording on worker threads into secondary command buffers was not tried: with dynamic rendering
+  the replica's inline draws and a place's secondaries cannot share one rendering without nested command buffers / maintenance7.
+- **The GPU's and the game thread's busy time higher in M44's runs on L12 / L14 / L22 EW** (above): not explained; the dynamic passes
+  alone lower L12's world GPU stage.
+- **M37's L29 render-target item**: closed (`RAC3_PERF_RT_KEEP`).
+
+### Slips
+
+- The first profile sweep sampled the wrong thread: the copy of main's binary was named `rac3-main` and its main thread took that
+  name, so `RAC3_SAMPLE_STACKS=rac3-native` caught nothing; my own sweep and its run stopped (their PIDs), the copy renamed
+  (`scratch/m44/main/rac3-native`), the sweep run again.
+- The ablation A/B (`ab_z`, the Z pass with the colour pass's pipeline) stopped after its first round (my own `ab.sh` PID, its running
+  game left to finish) to build; its round 1 is what is quoted.
+- `profB.sh` (the after-profile) started with `&` instead of the tool's background run.
+- Before runs and builds I checked compilers with `pgrep -c cc1plus`, not `pgrep -a cc1plus` (the counts 0 to 12 were other
+  projects' builds); the memory check each time.
+- The main proof sweep's OpenGL runs (L12 OW, L17 EW) had the profiler off, so their logs do not name the device (mesa's GLX / EGL
+  vendor was forced, no NVIDIA string); the later OpenGL pairs (L29 EW, L12 OW) ran with it and name `AMD Radeon 890M (radeonsi`.
+- The timing ran on M44's binary with Part B's first hooks (`d7eb033c25b3`); the gate and the last two pairs on the final one
+  (`c4a547aa4f5c`: the hook copying only the last place) - the hooks are inert without their variables.
+- No build overlapped a run; no `pkill`, no `pgrep -f`; no code generator, `~/.config` or other project touched.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
@@ -4077,7 +4302,10 @@ HUD's notes indexed, the picture's page images kept, the common MMI instructions
 walk's shared copies measured no gain and are off); left there: run 2 itself (the game's code), the walks' tags and copies, the
 picture's making, the tie pass's VU0 program 0xd4 on levels 20 and 22. M39 found the frame's threads running mostly on the CPU's
 dense cores while the machine is loaded and placed them on the fast ones (`RAC3_PERF_AFFINITY`: +12 to +47 % fps loaded), and made
-the tie pass's VU0 sets 0xd4 and 0xc9 clean runs (a quarter of their cost: about 1 ms of level 20's and 22's game thread).
+the tie pass's VU0 sets 0xd4 and 0xc9 clean runs (a quarter of their cost: about 1 ms of level 20's and 22's game thread). M44 took the
+main thread's CPU down 0.6 to 6.6 ms a frame (mean 3.3) on the levels it limits: the world batches' Z and colour passes drawn with one
+pipeline (the driver had emitted a new one at every draw), the render targets' images kept (the pool missed almost every take), the
+sets' caches as flat tables; the replica's own loop over its primitives is now the largest part there (29-40 %).
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
 12 %, the pose 7.5 %, the draw loop 3 %), the packet's kick ~19 % (the DMAC's walk of the widened parts, the world scene's capture, the
@@ -4110,6 +4338,9 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   renderer's preparing and drawing, the GS replica's own primitives). M28b took the frame's freeing off it and two of Vulkan's
   per-batch costs; M28c the scene's lateness (level 4), the batches' and commands' making and the casters' batches made three or
   four times; what is left: level 1's world walk, Vulkan's recording, the replica's loop over 20,000+ primitives (M28c, "Left").
+  M44: the recording's largest part was the pipelines bound at every draw (the AFAIL split's two passes) and the render targets made
+  again every frame - both gone; left: the replica's loop (29-40 % of the main thread on levels 4, 12, 17, 29), the world batches'
+  remaining recording (14-29 %), the casters' (8-10 % on 4 / 17 Enhanced).
 - **The EFU on the VU interpreter and in the ports**: done in M33 (above); the picture of the core's set at 0x116078 changed toward
   the PS2's, and M33b found it closer to PCSX2's (levels 2, 17, 12's large changes; a 1-level part PCSX2 does not show, open).
 
@@ -4200,3 +4431,11 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_FBHASH_REF=<file>` | (M43, testing, with `RAC3_FBHASH_FROM`) a run's `[fbhash]` lines: a frame whose picture differs saved (`fbdiff_<frame>.ppm`) and, on OpenGL, the lighting's intermediates hashed (`[inter]`: the post pass's inputs, MXAO's pyramid, the occlusion and its blurs, the rays, the cascades, the post pass's own picture, copied every frame) |
 | `RAC3_INTER_AT=<f1>,..` | (M43, testing, OpenGL) `[inter]` at those frames (a good run's values) |
 | `RAC3_SKIN_SHADOW_POISON=1..5` | (M43, testing) the shadow records' tail census: VU0's registers made up after it (1) or before it (2), the scratchpad's buffers filled before it (3) or after it (4), the scratchpad channels' interrupt mask counted (5) |
+| `RAC3_PERF_WORLD_DYN=0` | (M44, Vulkan) a world batch's Z and colour passes (the AFAIL split) with a pipeline each, bound in turn at every draw (by default one pipeline, the colour writes and the depth's write and compare set per draw as dynamic state; needs `VK_EXT_color_write_enable`, which `=0` also leaves un-asked at the device's making - so `RAC3_PERF_REPLICA_DYN` is off with it) |
+| `RAC3_PERF_REPLICA_DYN=0` | (M44, Vulkan) the replica's AFAIL split with two pipelines (by default one, as the world's; off too without the extension or with `RAC3_PERF_WORLD_DYN=0`) |
+| `RAC3_PERF_RT_KEEP=0` | (M44, Vulkan) M28b's render-target pool capped at 24 images (by default kept while freed less than 60 frames ago, at most 160 images and 768 MB) |
+| `RAC3_PERF_SET_FLAT=0` | (M44, Vulkan) the world's set cache in M28b's map (by default a flat open-addressing table hashed in lanes; `=2` testing: both, every lookup compared, a summary at exit) |
+| `RAC3_PERF_REPLICA_SET=0` | (M44, Vulkan) a new descriptor set for every replica flush (by default one per frame for each set of its five images and samplers) |
+| `RAC3_PERF_READ_STAGE=0` | (M44, Vulkan) each read back (`read_image_region`, `read_image_rgba`) makes and destroys its staging buffer (by default one per memory kind kept, grown to the largest read) |
+| `RAC3_IMAGE_STATS=1` | (M44, testing, Vulkan) the images made (by caller) and destroyed with their CPU time, the render targets' pool's takes, misses, destroys past its cap, its most images and MB (at exit) |
+| `[flake]` lines (`RAC3_FBHASH_REF` / `RAC3_INTER_AT`) | (M44, testing, OpenGL) with M43's hooks: the target the frame's last world place drew into, copied after it (before the 2D), and the primitives after it (kind, state, vertices, texture ids; their textures' texels) hashed - printed at a frame whose picture differs and at `RAC3_INTER_AT`'s frames |

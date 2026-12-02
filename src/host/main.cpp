@@ -1050,7 +1050,7 @@ int main(int /*argc*/, char** /*argv*/) {
             auto fb_check = [&](uint64_t hsh) {
                 const auto it = fb_ref.find(j.frame);
                 const bool differs = it != fb_ref.end() && it->second != hsh;
-                if (differs || inter_at.count(j.frame) != 0) mrpw::lighting_debug_hash(j.frame);
+                if (differs || inter_at.count(j.frame) != 0) mrpw::lighting_debug_hash(j.frame), gs::flake_debug_hash(j.frame);  // (M44: + the 2D's)
                 if (differs) save_ppm(("fbdiff_" + std::to_string(j.frame) + ".ppm").c_str(), fb_w, fb_h);
             };
             if (fbhash_from != 0 && j.frame >= fbhash_from && !vk::is_active()) {  // (testing, M28b: the picture's hash every frame from there)
