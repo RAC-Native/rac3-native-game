@@ -550,14 +550,14 @@ void sink_drain() {
 int g_pic_page = -1;    // the render target that is the replica's picture area (-1: none)
 int g_pic_grace = 0;    // frames shown it stays without a picture put back there
 
-// (M42) RAC3_PERF_READ_EARLY: the game's GS reads of the frame before - the Z hook's and the store hook's targets' sizes - served
-// inside the frame's drawing once nothing later in it can change what they read (gs_draw.h set_zread_early); 0 at the frame's end as
-// before; 2 (testing) read there too, kept, and read again at the frame's end - the two compared (a summary at exit), the game given
-// the end's
+// (M42) RAC3_PERF_READ_EARLY=1 (off by default: no gain measured - the reads' last writer is late in the frame): the game's GS reads of
+// the frame before - the Z hook's and the store hook's targets' sizes - served inside the frame's drawing once nothing later in it can
+// change what they read (gs_draw.h set_zread_early); 0 at the frame's end as before; 2 (testing) read there too, kept, and read again at
+// the frame's end - the two compared (a summary at exit), the game given the end's
 int zread_early_mode() {
     static const int m = [] {
         const char* e = std::getenv("RAC3_PERF_READ_EARLY");
-        return e == nullptr ? 1 : std::atoi(e);
+        return e == nullptr ? 0 : std::atoi(e);
     }();
     return m;
 }
