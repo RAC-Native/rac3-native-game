@@ -474,8 +474,8 @@ the boot ELF's loader, which unpacks the game.
     295 M, 0 differ); the main thread -0.03 to -3.3 ms in 24 interleaved pairs (mean -1.5), the replica stage -1.0 to -2.9 ms on the 0x116078
     levels, `draw_list` 14-23 % of the main thread (from 31-38 %); fps flat on this quiet machine (the GPU and the game thread the limits;
     the threads' 5-6 ms of dense-core CPU measured no loss). Exact: 16 main-vs-new pairs (Vulkan 13, OpenGL 3) and 11 `=0` / `=2` pairs, RAM
-    every frame, traces, shots identical, pictures but M43's Enhanced flake (shown in runs drawn by the old path and main's binary); the gate
-    PASS. One hang (cause not found; waits made polling, 117 runs since without one).
+    every frame, traces, shots identical, pictures but M43's Enhanced flake (single odd frames in runs drawn by the old path, M45's records off
+    included, and in main's own binary: 1 in 10 runs there, 5 in 10 of M45's - not told apart at these counts); the gate PASS. One hang (cause not found; waits made polling, 117 runs since without one).
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,

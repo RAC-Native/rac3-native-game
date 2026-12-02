@@ -4301,8 +4301,8 @@ runs with the profiler on, which names it too; no NVIDIA string in any log), hea
 Scripts and logs in `scratch/m45` (on the NAS, not committed): `tm.sh` (one timed run; M45: it waits up to 2 h for 16 GB, logs
 `pgrep -a cc1plus` and the memory before each run in `cc1plus.log`, caps a run at 400 s, runs with `RAC3_CRASH_REPORT=gdb`), `same.sh`
 (the proofs, as M44's), `partA.sh` / `partA2.sh`, `checkB.sh` / `checkF.sh` (the records' check), `proofB.sh`, `timingB.sh`, `gov.sh`,
-`lay.sh`, `final2.sh`, `prof.sh` / `profB.sh`, `xp.sh` / `rep.sh` (the threads' experiments), `tools/` (`atab.py` Part A's blocks and
-their fit, `ttab.py`, `xtab.py`, M44's `mtg.py` / `mt.py` / `libsite.py`), `runs.txt`, `same.txt`. Main's binary: 4346564's (sha256
+`lay.sh`, `final2.sh`, `mm.sh`, `prof.sh` / `profB.sh`, `xp.sh` / `rep.sh` (the threads' experiments), `tools/` (`atab.py` Part A's blocks and
+their fit, `ttab.py`, `xtab.py`, `flk.py`, M44's `mtg.py` / `mt.py` / `libsite.py`), `runs.txt`, `same.txt`. Main's binary: 4346564's (sha256
 `c4a547aa4f5c`); M45's: 48d5bee's (`cc2018f326e3`). The load: Part A's round 1 with 2 to 13 other cores busy, the rest of M45 on a
 quieter machine (1.4 to 5, an outlier 9).
 
@@ -4400,7 +4400,7 @@ first reads, the per-primitive decisions, the key, the vertices.
   a wait past 2 s printed with the job's state). The first form used C++20 `atomic::wait` / `notify`; one run (L4 EW, build b5) hung
   at the level's load with every thread in a futex wait - not found whether in these waits (no debugger can attach here: Yama's
   ptrace scope 1); waits replaced, every run since with `RAC3_CRASH_REPORT=gdb` (a SIGABRT to a hung run dumps every thread's stack) and
-  a 400 s cap: no hang in the 117 runs of M45's binaries since (its cause not found).
+  a 400 s cap: no hang in the 117 runs of M45's binaries since (7 before those settings, 110 with them; its cause not found).
 - **Testing**: `=2` - the loop's own path draws, every record compared with what it did (its skips, its render target's and textures'
   steps, its key but the textures', its vertices bit for bit) and the sampled pages' set and the sections' mark compared (`[replica-prep]
   at exit`); `RAC3_PERF_REPLICA_PREP_THREADS=n` (3; 0: the main thread makes every chunk), `RAC3_PERF_REPLICA_PREP_PF=n` (the
@@ -4413,12 +4413,20 @@ first reads, the per-primitive decisions, the key, the vertices.
   draws and every record is compared with what it did; RAM every frame unmasked, traces, three shots, the picture every frame over the
   window): L4 EW, L17 EW, L29 EW, L12 OW, L1 EW (3300..3700), L8 OW (Aquatos' Z views), L4 O4, L17 EH (render scale 50: the scaled
   targets' scissors), L4 EW with `hud 2` (the HUD's widening; its pictures the same as plain EW's: no side element drawn in that
-  window, so `hud_dx` is not exercised by any run), OpenGL L12 OW and L17 EW: **295,409,345 records checked, 0 differ** (33.3 M, 39.7 M,
+  window, so `hud_dx` is not exercised by any run; `prep_one`'s copies of the `sprite_clamp`, `crop`, `hide_edge_slivers`, `cut_3d` and
+  `rt_min_fbp` branches are unreachable in rac3 - nothing sets those viewport fields - so neither the check nor the gate exercises them), OpenGL L12 OW and L17 EW: **295,409,345 records checked, 0 differ** (33.3 M, 39.7 M,
   34.1 M, 21.3 M, 2.1 M, 4.3 M, 30.6 M, 39.7 M, 33.3 M, 19.3 M, 37.6 M), every frame's sampled pages and sections' mark the same (43,537
   frames); RAM, traces and shots identical in all 11 pairs. Pictures: every Original and EH frame identical; the Enhanced pairs 1 to 3
   single frames each (L4 4221, L17 4586 / 4587 / 4787, L29 4356, L1 3595, L4 `hud 2` 4258, OpenGL L17 4881 / 4896) - **both runs of
   these pairs draw with the loop's own path** (`=0` and `=2`): M43's Enhanced flake. Across L17 EW's four such runs (two pairs) each odd
   value is in one run only, one of them a `=0` run.
+- **The flake on main's binary** (`mm.sh`: main's binary against itself, L17 EW and L4 EW, two pairs each): RAM, traces, shots
+  identical; L17 EW's second pair one frame differing - **main's run with an odd frame 4586**, the frame one M45 `=2` run flaked at too.
+  Every picture-hashed run of L17 EW and L4 EW tabulated (`tools/flk.py`: per frame the majority value and the runs with another): main's
+  binary 1 odd frame in 10 runs, M45's 5 in 10 (its `=0` runs, records off, 2 in 4; its `=2` runs 3 in L17's two, 0 in L4's two; the
+  default 0 in 2) - every
+  odd value in one run only. A rate this size and spread is not told apart by these counts; the odd frames are in runs that drew with the
+  loop's own path as often as not.
 - **Main's binary against M45's** (`proofB.sh`, defaults; the same evidence): Vulkan L4 EW, L12 EW, L17 EW, L29 EW, L22 EW, L14 EW
   (6001..6700), L12 OW, L26 OW, L2 OW, L1 EW, L17 EH, L4 O4, L8 OW; OpenGL L12 OW, L17 EW, L1 EW (the profiler on in both binaries:
   main's names its device only then): RAM (4900 lines a pair, L14 6700, L1 3700, L2 4300, L8 7900), traces and shots identical in all 16;
@@ -4497,10 +4505,12 @@ mean fps change -0.3 % (median -1.0), main CPU -1.53 ms (range -3.26..-0.03), re
   the frame's sampled pages before the frame ends (a page sampled later makes an earlier primitive a target's): not exact as is.
 - **The hang**: one run (build b5, L4 EW, at the level's load) hung with every thread in a futex wait; no debugger can attach after the
   fact (Yama ptrace scope 1). The waits that might have lost a wake-up (C++20 `atomic::wait`) were replaced by polling; 117 runs of
-  M45's binaries since, with a 400 s cap and `RAC3_CRASH_REPORT=gdb` (a SIGABRT to a hung run dumps every thread's stack): none hung.
+  M45's binaries since (110 of them with a 400 s cap and `RAC3_CRASH_REPORT=gdb`: a SIGABRT to a hung run dumps every thread's stack):
+  none hung.
   Its cause not found.
-- **The Enhanced flake**: seen in most Enhanced pairs this time (1-3 frames, both renderers, with the loop's own path drawing) - more
-  often than M43 / M44 counted on a quieter machine; not looked into further.
+- **The Enhanced flake**: seen in most of the `=0` / `=2` Enhanced pairs (1-3 frames, both renderers, the loop's own path drawing),
+  once in 10 main-vs-M45 Enhanced pairs, once in 4 main-vs-main pairs; L17 / L4 EW: main's binary 1 odd frame in 10 runs, M45's 5 in 10 -
+  not told apart at these counts (a longer same-binary series on each would); not looked into further.
 - Part A: none.
 
 ### Slips
