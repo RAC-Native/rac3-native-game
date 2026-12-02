@@ -4242,15 +4242,16 @@ textures kept - printed with their textures' texels at a frame whose picture dif
 `[inter]`). The reference made again from this binary with the hooks on (two runs, every picture the same; M43's file was another
 binary's). Level 1 widened Enhanced, OpenGL, 25 runs (`scratch/m44/catch.sh`), then good runs at the caught frame (`RAC3_INTER_AT`):
 
-- **One run of 25 flaked: frame 2853** (in M43's stretch 2583..3176), its picture one pixel off: (1482, 154) in the picture, green 64
-  instead of 65 (`fbdiff_2853.ppm` against a good run's shot at 2853), inside the 3D's area. RAM identical in all 24 comparisons.
+- **One run of 25 flaked: frame 2853** (in M43's stretch 2583..3176), its picture one pixel off: (1482, 154) in the saved picture,
+  green 64 instead of 65 (`fbdiff_2853.ppm` against a good run's shot at 2853), in a part of the picture both the widened 3D's strips and
+  the 4:3 2D may cover. RAM identical in all 24 comparisons.
 - **At 2853 everything before the 2D is the good runs'**: every lighting intermediate (M43's `[inter]`, the post pass's own picture
   included), the last place's target as it left it (`place 3f8addfae2ffe83e`, 1920 x 1234: the frame-sized target), and **the CPU inputs
   of everything drawn after it** - the 54 primitives (their state, vertices, texture ids: `3c4850fd5b6ccab6`) and their textures' texels
   (`bed2dcde1d61abbd`) - all the same as the two good runs' at that frame.
 - So the divergence is GPU-side, in drawing those 54 primitives (the 2D, and the strips that copy the frame-sized target to the screen)
-  or in the picture's read back: the inputs are equal, the output is not. A pixel in the 3D's area points at the strips' copy (they sample
-  the target just drawn into) more than at the HUD. Not fixed (time-boxed).
+  or in the picture's read back: the inputs are equal, the output is not. Which of the 54 primitives drew that pixel is not known. Not
+  fixed (time-boxed).
 - **The flake on Vulkan too, on level 17**: in M44's proof runs of level 17 widened Enhanced (Vulkan, the picture every frame from 4201),
   two of twelve runs had one frame each differing from all the others - frame 4564 in M44's final binary, **frame 4543 in main's
   binary** (`r2` pair): main's binary flakes the same way; RAM, traces, shots identical in all.
@@ -4282,8 +4283,10 @@ binary's). Level 1 widened Enhanced, OpenGL, 25 runs (`scratch/m44/catch.sh`), t
 - `profB.sh` (the after-profile) started with `&` instead of the tool's background run.
 - Before runs and builds I checked compilers with `pgrep -c cc1plus`, not `pgrep -a cc1plus` (the counts 0 to 12 were other
   projects' builds); the memory check each time.
-- The main proof sweep's OpenGL runs (L12 OW, L17 EW) had the profiler off, so their logs do not name the device (mesa's GLX / EGL
-  vendor was forced, no NVIDIA string); the later OpenGL pairs (L29 EW, L12 OW) ran with it and name `AMD Radeon 890M (radeonsi`.
+- OpenGL runs with the profiler off do not name the device in their logs: the main proof sweep's (L12 OW, L17 EW pairs), proof2's
+  L1 EW pair and all of Part B's (`b0_ref` 2, `b1_gl` 25, `b2_ref` 2, `b3_shot` 1): mesa's GLX / EGL vendor was forced in every one and
+  no NVIDIA string is in any log, but the device is unnamed there; the OpenGL pairs with the profiler (L29 EW, L12 OW) name `AMD Radeon
+  890M (radeonsi`.
 - The timing ran on M44's binary with Part B's first hooks (`d7eb033c25b3`); the gate and the last two pairs on the final one
   (`c4a547aa4f5c`: the hook copying only the last place) - the hooks are inert without their variables.
 - No build overlapped a run; no `pkill`, no `pgrep -f`; no code generator, `~/.config` or other project touched.
