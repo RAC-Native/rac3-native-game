@@ -4291,6 +4291,233 @@ binary's). Level 1 widened Enhanced, OpenGL, 25 runs (`scratch/m44/catch.sh`), t
   (`c4a547aa4f5c`: the hook copying only the last place) - the hooks are inert without their variables.
 - No build overlapped a run; no `pkill`, no `pgrep -f`; no code generator, `~/.config` or other project touched.
 
+## M45: M44's switches one by one under load; the replica's primitives prepared on threads of their own (2026-12-02)
+
+Part A settles M44's open question (fps down on L12 / L14 / L22 widened Enhanced, the GPU's and the game thread's busy time up in M44's
+runs); Part B takes the replica's loop over its primitives (`draw_list`), M44's largest part of the main thread, off it. Vulkan and
+OpenGL at 1920 x 1080 on the 890M (every Vulkan log names `AMD Radeon 890M (RADV STRIX1)`; every OpenGL log of M45's binary names
+`AMD Radeon 890M (radeonsi, strix1, ACO, DRM 3.64, 7.0.0-43-generic)` - new, `[gl] the device`, src/host/main.cpp -, main's binary's OpenGL
+runs with the profiler on, which names it too; no NVIDIA string in any log), headless, one run at a time, M35's free-play windows.
+Scripts and logs in `scratch/m45` (on the NAS, not committed): `tm.sh` (one timed run; M45: it waits up to 2 h for 16 GB, logs
+`pgrep -a cc1plus` and the memory before each run in `cc1plus.log`, caps a run at 400 s, runs with `RAC3_CRASH_REPORT=gdb`), `same.sh`
+(the proofs, as M44's), `partA.sh` / `partA2.sh`, `checkB.sh` / `checkF.sh` (the records' check), `proofB.sh`, `timingB.sh`, `gov.sh`,
+`lay.sh`, `final2.sh`, `prof.sh` / `profB.sh`, `xp.sh` / `rep.sh` (the threads' experiments), `tools/` (`atab.py` Part A's blocks and
+their fit, `ttab.py`, `xtab.py`, M44's `mtg.py` / `mt.py` / `libsite.py`), `runs.txt`, `same.txt`. Main's binary: 4346564's (sha256
+`c4a547aa4f5c`); M45's: 48d5bee's (`cc2018f326e3`). The load: Part A's round 1 with 2 to 13 other cores busy, the rest of M45 on a
+quieter machine (1.4 to 5, an outlier 9).
+
+### Part A: M44's switches, each `=0` against the defaults (main's binary = M44's)
+
+Per level (L12, L14, L17, L22 widened Enhanced) and round (three), a block of nine runs: the defaults twice (D, D2), each M44 switch
+`=0` alone (`RAC3_PERF_WORLD_DYN` WD, `RAC3_PERF_REPLICA_DYN` RD, `RAC3_PERF_RT_KEEP` RK, `RAC3_PERF_SET_FLAT` SF,
+`RAC3_PERF_REPLICA_SET` RS, `RAC3_PERF_READ_STAGE` ST) and all six `=0` (ALL, M44's old paths), the order rotated by round and level
+(108 runs). The load moves every number - each other busy core costs 0.8 to 3.4 fps and adds 0.2 to 0.9 ms to the GPU's busy time and
+to the game thread's (the fit's slopes below; the package shares its power and memory) - and D against D2 alone differ by up to 11 %
+in a block, so each variant's effect is a least-squares fit over its level's 27 runs: metric = the variant's effect + a slope on the
+other cores' load + the round's level, D and D2 the baseline. `=0`'s effect (a positive fps: the switch off is faster; ± one standard
+error):
+
+| level | metric | load slope / core | WD=0 | RD=0 | RK=0 | SF=0 | RS=0 | ST=0 (placebo) | ALL=0 |
+|---|---|---|---|---|---|---|---|---|---|
+| L12 EW | fps | -1.29 | -5.1 ±2.9 | -0.1 ±2.8 | +0.3 ±2.9 | -3.0 ±2.8 | -1.7 ±2.8 | -3.3 ±3.0 | **-6.1 ±2.8** |
+| L12 EW | main CPU ms | +0.27 | +2.63 ±0.58 | +0.25 | +0.08 | +1.18 ±0.58 | +0.32 | +0.66 | +2.80 ±0.58 |
+| L12 EW | GPU busy ms | +0.27 | +0.60 ±0.47 | +0.14 | -0.36 | +0.45 | +0.26 | +0.38 | +0.33 |
+| L12 EW | game ms | +0.30 | -0.02 ±0.59 | -0.20 | -0.36 | +0.45 | +0.20 | +0.64 | -0.36 |
+| L12 EW | world GPU ms | +0.12 | +0.40 ±0.18 | +0.03 | -0.08 | +0.20 | +0.08 | +0.17 | +0.27 |
+| L14 EW | fps | -2.49 | +2.2 ±2.9 | +2.1 ±2.9 | +2.7 ±2.9 | +6.2 ±2.9 | -1.8 ±2.9 | -0.7 ±2.9 | -2.9 ±2.9 |
+| L14 EW | main CPU ms | +0.58 | +1.16 ±0.78 | -0.68 | -0.53 | -0.80 | +0.66 | +0.13 | +2.89 ±0.77 |
+| L14 EW | GPU busy ms | +0.60 | -0.85 ±0.69 | -0.78 | -1.53 | -1.81 | +0.28 | -0.03 | -0.41 |
+| L14 EW | game ms | +0.78 | -0.91 ±0.88 | -0.94 | -1.43 | -2.00 | +0.54 | +0.45 | -0.07 |
+| L14 EW | world GPU ms | +0.12 | -0.10 ±0.16 | -0.24 | -0.35 | -0.40 | -0.02 | -0.01 | -0.10 |
+| L17 EW | fps | -3.39 | -1.4 ±1.6 | -2.4 ±1.6 | -4.9 ±1.6 | -2.5 ±1.6 | -3.5 ±1.6 | -4.2 ±1.6 | **-5.9 ±1.8** |
+| L17 EW | main CPU ms | +0.67 | +1.58 ±0.46 | +0.91 | +1.68 | +0.95 | +1.15 | +1.27 | +2.93 ±0.52 |
+| L17 EW | GPU busy ms | +0.93 | +0.10 ±0.37 | +0.41 | +0.06 | +0.17 | +0.47 | +0.81 | +0.32 |
+| L17 EW | game ms | +0.94 | -0.37 ±0.53 | +0.80 | +1.34 | +0.59 | +1.22 | +1.61 | +0.18 |
+| L17 EW | world GPU ms | +0.19 | +0.10 ±0.10 | +0.08 | -0.07 | -0.03 | +0.08 | +0.22 | +0.17 |
+| L22 EW | fps | -0.79 | -2.4 ±3.2 | -0.2 ±3.2 | -0.1 ±3.2 | +3.6 ±3.4 | +3.7 ±3.4 | +4.1 ±3.3 | -1.5 ±3.3 |
+| L22 EW | main CPU ms | +0.13 | +1.50 ±0.64 | +0.23 | +0.40 | -0.36 | -0.81 | -1.01 | +1.96 ±0.66 |
+| L22 EW | GPU busy ms | +0.19 | +0.76 ±0.79 | +0.48 | -0.22 | -0.37 | -0.43 | -0.78 | -0.46 |
+| L22 EW | game ms | +0.21 | +0.45 ±0.92 | -0.09 | -0.15 | -0.99 | -0.96 | -0.95 | -0.31 |
+| L22 EW | world GPU ms | +0.05 | +0.11 ±0.18 | +0.08 | -0.11 | -0.08 | -0.10 | -0.14 | -0.14 |
+
+- **ST=0 is a placebo** here: `RAC3_PERF_READ_STAGE` changes only the read backs (`read_image_region` / `read_image_rgba`), which these
+  windows do not make (the shots come after them; no Z read on these levels). Its "effects" (-4.2 ±1.6 fps on L17, +4.1 ±3.3 on L22)
+  measure what the fit's error bars leave out (the runs are not independent: the load comes in stretches): an effect under about 5 fps
+  is noise.
+- **All six together (ALL=0, M44's old paths)**: the main thread's CPU +2.0 to +2.9 ms on all four levels (clear); fps -6.1 ±2.8 (L12),
+  -2.9 (L14), -5.9 ±1.8 (L17), -1.5 (L22): **M44's switches together are not a loss on any of the four**; the GPU's and the game
+  thread's busy time with them off within ±0.5 ms of the defaults'. M44's lower fps on L12 / L14 / L22 was the load: the slopes
+  above (a busy core more costs up to 3.4 fps and raises the GPU's and the game thread's busy time 0.2 to 0.9 ms - M44's pairs had 5 to
+  21 other cores), not its switches.
+- **WD (the dynamic depth / colour-write state)**: L12's world GPU stage 0.40 ±0.18 ms lower with it (M44's measurement), the others
+  within ±0.11; the main thread 1.2 to 2.6 ms lower everywhere; fps -5.1 / +2.2 / -1.4 / -2.4 with it off. No loss: kept.
+- **SF on L14** (+6.2 ±2.9 with it off: the only effect past the placebo's size, the table's GPU and game lower) - a focused series,
+  default against `RAC3_PERF_SET_FLAT=0` alternated four times (`gov.sh`, 1.4 to 7.8 other cores): 68.4 / 70.8, 67.6 (SF) / 67.5,
+  58.3 (7.7 other cores) / 71.6 (SF), 70.0 / 70.8 (SF) fps - +2.4, +0.1, (+13.3, the load), +0.8: SF=0 within 1 fps of the default where
+  the load matched; the flat table touches only the main thread's CPU (no GPU work). Noise: kept.
+- **RK, RD, RS**: within the placebo's size on every level, the main thread's CPU with them off up to +1.7 ms (L17). Kept.
+
+**Nothing was changed in Part A**: no switch is a loss on L12, L14, L17 or L22; the defaults stay.
+
+### Part B: the replica's loop over its primitives (`RAC3_PERF_REPLICA_PREP`)
+
+**Where it went** (main's binary, the sampler on the main thread, widened Enhanced, quiet machine): `draw_list` 38 % of the main thread on
+L4 EW (its own lines 31 %, the rest memcpy and the driver at its flushes); the replica stage's CPU 6.0 ms on L4 / L17 / L29 EW, 4.2 on
+L12 EW. A frame's ~24,000-27,000 primitives (L4, L17, L29) are 408 bytes each, written by the DMA sink's thread on another core: their
+first reads, the per-primitive decisions, the key, the vertices.
+
+**What was changed** (runtime/gs/gs_draw.cpp; exact; `=0` the old path, `=2` testing):
+
+- **The primitives prepared on threads of their own.** draw_list's per-primitive work split in two: what follows from the primitive and
+  the frame's constants alone (the viewport, the frame's size, the pages the frame samples, whether its sections are noted) - its
+  vertices as drawn, the key's state but its textures', which of the loop's skips it takes, its render target's page and size - and what
+  reads or changes the drawing's state (the render targets made and their Z use counted, the textures looked up and uploaded, the key
+  against the last one, the pipeline and the draws). The first is made a chunk of 256 primitives at a time on three `rac3-gsprep`
+  threads (M39's map: the dense cores, the job pool's kind), in the list's order, as soon as the frame's list is drawn (the sampled pages'
+  pass first, in chunks too); the loop takes each chunk's records once made (the main thread makes a chunk itself when no thread has
+  taken it) and does the second part as before, in the same order, from the record and the chunk's key and vertices. A primitive whose
+  first part reads the drawing's state stays on the loop's own path: one that may sample a render target (the targets' map), a DATE or
+  screen-sampling one (its copy), the host's places, pictures, 3D and batches (types 7 to 10); a sprite that may be a Z buffer's view
+  goes through the loop's `zfx_try` first, its record taken when that draws nothing. Coverage (the counters, `[prof] gs replica prep per
+  frame (M45)`): L4 EW 23,946 of 24,880 primitives drawn from records, 922 by the loop's own path; L17 EW 26,610 / 955; L29 EW 23,230 /
+  132; all but a few dozen into render targets (the widened 3D's frame-sized target).
+- **The same arithmetic, the same bits**: the records' computations are the loop's, in its order, in the main thread's float
+  environment (its fenv and MXCSR, taken at each frame's start, set on the threads); the outermost drawing only (a guard: none nested, none
+  from another thread), the frame's whole list only (`gs::draw(gs, prims, ..)`), none with the testing hooks that print or skip
+  (`RAC3_GS_PROBE_SKIP`, `RAC3_2D_EDGES`), none with M28c's `RAC3_PERF_REPLICA=1`.
+- **The records made cheaper** (the threads' profile, the sampler on `rac3-gsprep`; L4 EW, the threads' CPU 10.8 -> 5.4 ms a frame):
+  each vertex written in place (a vertex made on the stack and copied stalled on its partial stores' forwarding: a quarter of the
+  threads' samples on one load); the colours' `c / 255.0f` from a table of the 256 made in the main thread's float environment at each
+  frame; `s * tw / tw` (TEX0's size, a power of two) is `s` itself for a normal `s` of magnitude up to 1e30 - both steps exact - and is
+  computed as written otherwise (zero's sign, denormals under DAZ, inf, NaN); a VU primitive with the previous one's state (DrawState
+  byte for byte), type and flags takes that one's decisions and key - none of a VU primitive's decisions read its vertices, the full-span
+  2D's aside, which ends the memo - and makes only its vertices.
+- **The loop's second part made cheaper**: a record whose key's state is the one applied (the same chunk key) and whose textures are the
+  same skips the key's build and compare; the render target the last record found made at its size is taken again without the map's
+  three lookups (forgotten at every primitive of the loop's own path, every Z view tried, every early Z read); the vertices of the
+  record eight ahead read in early.
+- **Waits without wake-ups**: the loop's wait for a chunk and the threads' wait for the sampled pages poll (spin, yield, 50 us sleeps;
+  a wait past 2 s printed with the job's state). The first form used C++20 `atomic::wait` / `notify`; one run (L4 EW, build b5) hung
+  at the level's load with every thread in a futex wait - not found whether in these waits (no debugger can attach here: Yama's
+  ptrace scope 1); waits replaced, every run since with `RAC3_CRASH_REPORT=gdb` (a SIGABRT to a hung run dumps every thread's stack) and
+  a 400 s cap: no hang in the 117 runs of M45's binaries since (its cause not found).
+- **Testing**: `=2` - the loop's own path draws, every record compared with what it did (its skips, its render target's and textures'
+  steps, its key but the textures', its vertices bit for bit) and the sampled pages' set and the sections' mark compared (`[replica-prep]
+  at exit`); `RAC3_PERF_REPLICA_PREP_THREADS=n` (3; 0: the main thread makes every chunk), `RAC3_PERF_REPLICA_PREP_PF=n` (the
+  primitives read ahead by the threads, 4); the profiler's worker row `Replica prep` (the threads' busy and CPU time a frame).
+- **The OpenGL device named in every run's log** (`[gl] the device: ...`, src/host/main.cpp): M44's runs without the profiler could not.
+
+### Part B: proof
+
+- **The records' check** (`checkF.sh`, M45's final binary, `RAC3_PERF_REPLICA_PREP=0` against `=2` - in `=2` the loop's own path
+  draws and every record is compared with what it did; RAM every frame unmasked, traces, three shots, the picture every frame over the
+  window): L4 EW, L17 EW, L29 EW, L12 OW, L1 EW (3300..3700), L8 OW (Aquatos' Z views), L4 O4, L17 EH (render scale 50: the scaled
+  targets' scissors), L4 EW with `hud 2` (the HUD's widening; its pictures the same as plain EW's: no side element drawn in that
+  window, so `hud_dx` is not exercised by any run), OpenGL L12 OW and L17 EW: **295,409,345 records checked, 0 differ** (33.3 M, 39.7 M,
+  34.1 M, 21.3 M, 2.1 M, 4.3 M, 30.6 M, 39.7 M, 33.3 M, 19.3 M, 37.6 M), every frame's sampled pages and sections' mark the same (43,537
+  frames); RAM, traces and shots identical in all 11 pairs. Pictures: every Original and EH frame identical; the Enhanced pairs 1 to 3
+  single frames each (L4 4221, L17 4586 / 4587 / 4787, L29 4356, L1 3595, L4 `hud 2` 4258, OpenGL L17 4881 / 4896) - **both runs of
+  these pairs draw with the loop's own path** (`=0` and `=2`): M43's Enhanced flake. Across L17 EW's four such runs (two pairs) each odd
+  value is in one run only, one of them a `=0` run.
+- **Main's binary against M45's** (`proofB.sh`, defaults; the same evidence): Vulkan L4 EW, L12 EW, L17 EW, L29 EW, L22 EW, L14 EW
+  (6001..6700), L12 OW, L26 OW, L2 OW, L1 EW, L17 EH, L4 O4, L8 OW; OpenGL L12 OW, L17 EW, L1 EW (the profiler on in both binaries:
+  main's names its device only then): RAM (4900 lines a pair, L14 6700, L1 3700, L2 4300, L8 7900), traces and shots identical in all 16;
+  every picture identical in 15, **L22 EW one frame (4227)**: two more pairs on L22 EW (`final2.sh`, `c_L22_EW_1` / `_2`): every one of
+  their 700 frames identical between main's binary and M45's, M45's 4227 the same as main's - the first pair's M45 run alone had another
+  4227: the flake.
+- **The gate PASS** on 48d5bee (`scratch/m45/gate`, the binary's sha1 `73b508cf54e5` = sha256 `cc2018f326e3`, the binary every M45 proof and timing ran, 1,027 s): codegen fingerprint 38603b01f036, the build (10 objects again after the governor's revert), the oracle, the 14 tours (traces, RAM every frame and shots as `scratch/native/golden`, 918 s), views 7 the same, the guard's census and trap. Its tours run OpenGL headless with the records on (the default): the records drew every tour's frames.
+
+### Part B: results
+
+**Main's binary against M45's** (`timingB.sh`, defaults, interleaved, round 1 main first, round 2 M45 first; ms a frame over the window;
+replica stage = the profiler's CPU of `Draw: GS replica`; prep threads = the profiler's worker row `Replica prep`, CPU):
+
+| level, mode | round | main fps | M45 fps | change | main CPU main / M45 | replica stage CPU main / M45 | prep threads CPU (M45) | GPU busy main / M45 | game main / M45 | other cores main / M45 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| L2 EW | 1 | 68.3 | 67.6 | -1 % | 10.36 / 7.48 | 5.98 / 3.05 | 6.58 | 12.36 / 12.62 | 12.89 / 12.33 | 3.6 / 3.9 |
+| L2 EW | 2 | 78.8 | 76.9 | -2 % | 8.99 / 7.06 | 5.23 / 2.86 | 5.56 | 12.35 / 12.59 | 11.62 / 12.50 | 2.4 / 2.5 |
+| L4 EW | 1 | 69.3 | 67.1 | -3 % | 11.27 / 9.13 | 6.24 / 3.71 | 6.57 | 12.85 / 13.24 | 13.38 / 14.11 | 4.8 / 4.5 |
+| L4 EW | 2 | 77.1 | 75.6 | -2 % | 9.68 / 7.98 | 5.45 / 3.12 | 5.38 | 12.49 / 12.41 | 12.27 / 12.76 | 3.7 / 2.4 |
+| L12 EW | 1 | 78.7 | 75.4 | -4 % | 10.38 / 9.44 | 4.43 / 3.00 | 4.92 | 10.93 / 11.69 | 9.47 / 10.44 | 3.5 / 4.6 |
+| L12 EW | 2 | 86.9 | 83.8 | -4 % | 8.84 / 8.74 | 3.88 / 2.53 | 4.54 | 10.89 / 11.16 | 8.39 / 9.36 | 2.7 / 2.0 |
+| L14 EW | 1 | 70.2 | 68.2 | -3 % | 10.47 / 8.08 | 5.70 / 3.09 | 6.11 | 13.84 / 13.90 | 13.86 / 14.45 | 2.6 / 2.7 |
+| L14 EW | 2 | 70.0 | 69.0 | -1 % | 11.16 / 7.90 | 6.18 / 3.16 | 6.22 | 13.70 / 13.99 | 13.83 / 14.33 | 2.5 / 2.6 |
+| L17 EW | 1 | 69.7 | 69.9 | +0 % | 11.23 / 9.57 | 5.75 / 3.40 | 6.02 | 14.13 / 13.87 | 12.72 / 13.68 | 5.0 / 2.4 |
+| L17 EW | 2 | 72.0 | 69.0 | -4 % | 11.12 / 9.57 | 5.96 / 3.35 | 6.02 | 13.62 / 13.88 | 12.48 / 13.97 | 2.6 / 2.6 |
+| L22 EW | 1 | 71.5 | 71.2 | -0 % | 9.24 / 7.06 | 5.59 / 3.15 | 6.19 | 13.00 / 13.14 | 13.78 / 13.94 | 2.4 / 2.5 |
+| L22 EW | 2 | 72.2 | 71.4 | -1 % | 9.27 / 7.30 | 5.62 / 3.35 | 6.21 | 13.07 / 12.94 | 13.64 / 13.90 | 2.5 / 2.6 |
+| L26 EW | 1 | 30.6 | 31.4 | +3 % | 5.21 / 5.18 | 1.06 / 1.04 | 0.48 | 18.93 / 18.12 | 32.51 / 31.77 | 2.4 / 2.4 |
+| L26 EW | 2 | 30.2 | 30.7 | +2 % | 5.03 / 4.85 | 1.05 / 0.98 | 0.50 | 19.54 / 19.18 | 33.02 / 32.45 | 2.4 / 2.4 |
+| L29 EW | 1 | 77.7 | 76.1 | -2 % | 10.89 / 8.89 | 5.41 / 2.54 | 5.29 | 12.41 / 12.63 | 11.65 / 12.46 | 2.3 / 2.5 |
+| L29 EW | 2 | 78.2 | 77.4 | -1 % | 11.17 / 9.03 | 5.56 / 2.60 | 5.25 | 12.29 / 12.44 | 11.88 / 12.01 | 2.4 / 2.5 |
+| L4 OW | 1 | 119.1 | 123.3 | +4 % | 5.10 / 3.89 | 3.43 / 2.11 | 5.14 | 6.92 / 6.81 | 8.23 / 8.00 | 2.5 / 2.5 |
+| L4 OW | 2 | 118.5 | 106.4 | -10 % | 5.16 / 4.45 | 3.44 / 2.34 | 4.97 | 6.71 / 7.91 | 8.28 / 9.23 | 2.0 / 5.1 |
+| L12 OW | 1 | 115.2 | 119.4 | +4 % | 6.72 / 5.69 | 3.20 / 1.96 | 4.13 | 7.57 / 7.29 | 6.88 / 6.81 | 2.5 / 2.6 |
+| L12 OW | 2 | 114.7 | 118.3 | +3 % | 6.74 / 5.87 | 3.24 / 1.99 | 4.23 | 7.37 / 7.19 | 6.81 / 7.05 | 2.7 / 2.5 |
+| L26 OW | 1 | 42.5 | 42.5 | +0 % | 4.25 / 4.17 | 1.05 / 0.98 | 0.38 | 10.86 / 10.99 | 23.46 / 23.44 | 2.4 / 2.3 |
+| L26 OW | 2 | 42.0 | 42.1 | +0 % | 4.18 / 4.14 | 1.08 / 0.97 | 0.34 | 11.20 / 11.01 | 23.73 / 23.65 | 5.0 / 2.5 |
+| L29 OW | 1 | 93.7 | 108.5 | +16 % | 9.46 / 6.52 | 5.20 / 2.38 | 5.04 | 9.49 / 8.06 | 10.48 / 8.91 | 9.1 / 1.8 |
+| L29 OW | 2 | 105.7 | 108.0 | +2 % | 8.75 / 5.99 | 4.87 / 2.10 | 4.91 | 8.48 / 8.24 | 9.00 / 9.05 | 2.7 / 2.6 |
+
+mean fps change -0.3 % (median -1.0), main CPU -1.53 ms (range -3.26..-0.03), replica stage -1.87 ms; pairs 24
+
+- **The main thread's CPU lower in all 24 pairs** (-0.03 to -3.26 ms, mean -1.53); **the replica stage 1.0 to 2.9 ms lower on every level
+  of the core's VU1 set** (L2, L4, L12, L14, L17, L22, L29: 5.2-6.2 -> 2.5-3.7 ms EW; OW 3.2-5.2 -> 2.0-2.4); L26 (a few hundred primitives)
+  unchanged. The threads: 4.1 to 6.6 ms of CPU a frame on the dense cores (L26 0.4).
+- **Frames a second**: mean -0.3 %, median -1.0 %; EW -4 to +3 %, OW -10 to +16 % (the extremes with the other cores' load unequal:
+  L4 OW r2 2.0 / 5.1, L29 OW r1 9.1 / 1.8). These levels on this quieter machine are bound by the GPU and the game thread (12-14 ms
+  each EW), not the main thread (7-11 ms): the main thread's saving does not show as fps.
+- **Is the threads' CPU a cost?** Their 5-6 ms a frame on the shared package could slow the GPU and the game thread, as Part A's load
+  does. One binary (`gov.sh`: M45's code with the governor below built in, its copy `scratch/m45/new3`, sha256 `abf2f0a103ea`; `=3` there always on,
+  the default's behaviour, `=0` off; two rounds): L12 EW 82.0 /
+  79.4 -> 83.5 / 85.8 fps, L17 EW 70.4 / 70.6 -> 69.9 / 70.4, L29 OW 103.1 / 102.9 -> 102.8 / 103.2, L4 OW 116.6 / 118.1 -> 128.6 / 117.3;
+  the GPU's and the game thread's busy time within ±0.4 ms. And main's binary against M45's with `=0` and with its default, three rounds
+  rotated on a quiet machine (`lay.sh`, 1.3 to 1.8 other cores): L12 EW 85.5 / 86.1 / 86.2 fps, L17 EW 72.1 / 70.8 / 72.0, L22 EW 72.1 / 72.0
+  / 72.7 (main / M45 `=0` / M45); the main thread 9.38 / 9.34 / 8.34, 11.63 / 11.73 / 9.38, 9.83 / 9.92 / 6.86 ms; the game thread 0.1 to
+  0.4 ms higher with the records than without. No loss measured: the default stays on. (A governor that made the records only while the
+  main thread is the frame's limit was built and dropped: the first form, by the main thread's wait for the game thread, read 0 whenever
+  the frame was the GPU's - the GPU's waits are in the main thread's present -; with no loss to avoid, none was kept.)
+- **By step** (L4 EW, quiet machine; the profiler): the main thread 10.5-11.0 ms (off) -> 8.4 (first build) -> 7.8 (final); the replica
+  stage 5.9-6.2 -> 3.7 -> 3.1; the threads' CPU 10.8 (first build) -> 10.2 (the primitives read ahead: little) -> 9.1 (vertices in place)
+  -> 6.4 (the VU memo, the colour table) -> 5.4 (`x * t / t`); on the fast cores instead of the dense (`RAC3_PERF_AFFINITY_MAP` ...
+  `jobs=F`) 7.3 for the first build, the main thread the same; two threads instead of three the same CPU.
+- **After** (the sampler on the main thread, quiet machine, one run each; main's binary `p_main`, M45's final `q_new`): `draw_list`'s share
+  of the main thread L4 EW 38.3 -> 22.7 %, L12 EW 30.7 -> 14.1 %, L17 EW 37.6 -> 19.4 %, L29 EW 34.7 -> 15.2 % (of it the driver and memcpy
+  9.0 / 5.8 / 7.5 / 5.7: the records' vertices copied, the flushes' draws); the main thread's CPU 10.76 -> 7.69, 9.66 -> 8.37, 11.56 -> 9.60,
+  11.97 -> 9.25 ms; the world's batches (20-46 %) and the casters (L4 / L17 EW 11-14 %) now its largest parts.
+
+### Left (M45)
+
+- **The main thread's remaining replica work**: the records' vertices copied into the frame's vertex list (`_M_range_insert`, ~10 % of
+  the main thread on L4 EW: the first read of what the threads wrote, on another core), then into the frame's ring at each flush: one
+  copy could go (the ring filled from the chunks' vertices), the read stays. The world's batches and casters now the main thread's
+  largest parts.
+- **The threads' cost**: 5-6 ms of CPU a frame on the dense cores for ~25,000 primitives (~220 ns each): the first reads of what the
+  sink's thread wrote on the other cluster, the remaining divisions. The sink making the records as it makes the primitives would need
+  the frame's sampled pages before the frame ends (a page sampled later makes an earlier primitive a target's): not exact as is.
+- **The hang**: one run (build b5, L4 EW, at the level's load) hung with every thread in a futex wait; no debugger can attach after the
+  fact (Yama ptrace scope 1). The waits that might have lost a wake-up (C++20 `atomic::wait`) were replaced by polling; 117 runs of
+  M45's binaries since, with a 400 s cap and `RAC3_CRASH_REPORT=gdb` (a SIGABRT to a hung run dumps every thread's stack): none hung.
+  Its cause not found.
+- **The Enhanced flake**: seen in most Enhanced pairs this time (1-3 frames, both renderers, with the loop's own path drawing) - more
+  often than M43 / M44 counted on a quieter machine; not looked into further.
+- Part A: none.
+
+### Slips
+
+- A first Part A launch ran rounds 1 to 3 in one go; stopped after round 1 (my own `partA.sh` PID, between runs; the run already started
+  finished) to build, resumed later (`partA2.sh`, skipping finished runs); one round-2 run (ST, L12) was made at the stop.
+- `checkB.sh` stopped (my own PIDs) when another project's process held ~30 GB and runs exited on the 16 GB rule; `same.sh` and `tm.sh`
+  then wait up to 2 h for the memory instead of 15 min.
+- The binary copies on the NAS: `cp` over an existing larger file left its tail (CIFS): `new2` ran with stale bytes past the ELF's end (its
+  content the build's, byte for byte, up to the build's length); from then on the copy deleted first and its sha256 checked.
+- One run hung (above): my own processes killed (the run's shell, `tm.sh`, the game) after it had run 5 minutes.
+- Build b7 failed to compile (a declaration order), fixed, b7b; the governor in it then dropped (not in the merged code).
+- `profB.sh` (the first profiles) started right after a memory check (12 GB available: its runs waited for 16 GB) but without my own
+  `pgrep -a cc1plus` then (its runs logged it: 0).
+- No build overlapped a run; `free -g` and `pgrep -a cc1plus` before every other build, run, sweep and the gate (logged per run in
+  `cc1plus.log`); no `pkill`, no `pgrep -f`; no code generator, `~/.config` or other project touched.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
@@ -4308,7 +4535,9 @@ dense cores while the machine is loaded and placed them on the fast ones (`RAC3_
 the tie pass's VU0 sets 0xd4 and 0xc9 clean runs (a quarter of their cost: about 1 ms of level 20's and 22's game thread). M44 took the
 main thread's CPU down 0.6 to 6.6 ms a frame (mean 3.3) on the levels it limits: the world batches' Z and colour passes drawn with one
 pipeline (the driver had emitted a new one at every draw), the render targets' images kept (the pool missed almost every take), the
-sets' caches as flat tables; the replica's own loop over its primitives is now the largest part there (29-40 %).
+sets' caches as flat tables; the replica's own loop over its primitives is now the largest part there (29-40 %). M45 found M44's switches
+no loss on L12 / L14 / L17 / L22 (its lower fps there was the load: each busy core more costs up to 3.4 fps on this package) and made
+the replica's primitives' records on threads of their own: the main thread 1-3 ms lower, `draw_list` 14-23 % of it (from 31-38 %).
 
 The game thread after M25 (level 1 widened Enhanced, ~23 ms): the moby pass both runs ~38 % (the skinning 16 %, the moby / drop shadows
 12 %, the pose 7.5 %, the draw loop 3 %), the packet's kick ~19 % (the DMAC's walk of the widened parts, the world scene's capture, the
@@ -4343,7 +4572,9 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   four times; what is left: level 1's world walk, Vulkan's recording, the replica's loop over 20,000+ primitives (M28c, "Left").
   M44: the recording's largest part was the pipelines bound at every draw (the AFAIL split's two passes) and the render targets made
   again every frame - both gone; left: the replica's loop (29-40 % of the main thread on levels 4, 12, 17, 29), the world batches'
-  remaining recording (14-29 %), the casters' (8-10 % on 4 / 17 Enhanced).
+  remaining recording (14-29 %), the casters' (8-10 % on 4 / 17 Enhanced). M45: the replica's loop's per-primitive work made on threads
+  (`RAC3_PERF_REPLICA_PREP`): 14-23 % left (the records' vertices copied, the flushes); the world batches (20-46 %) and the casters now
+  the largest parts.
 - **The EFU on the VU interpreter and in the ports**: done in M33 (above); the picture of the core's set at 0x116078 changed toward
   the PS2's, and M33b found it closer to PCSX2's (levels 2, 17, 12's large changes; a 1-level part PCSX2 does not show, open).
 
@@ -4442,3 +4673,6 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_READ_STAGE=0` | (M44, Vulkan) each read back (`read_image_region`, `read_image_rgba`) makes and destroys its staging buffer (by default one per memory kind kept, grown to the largest read) |
 | `RAC3_IMAGE_STATS=1` | (M44, testing, Vulkan) the images made (by caller) and destroyed with their CPU time, the render targets' pool's takes, misses, destroys past its cap, its most images and MB (at exit) |
 | `[flake]` lines (`RAC3_FBHASH_REF` / `RAC3_INTER_AT`) | (M44, testing, OpenGL) with M43's hooks: the target the frame's last world place drew into, copied after it (before the 2D), and the primitives after it (kind, state, vertices, texture ids; their textures' texels) hashed - printed at a frame whose picture differs and at `RAC3_INTER_AT`'s frames |
+| `RAC3_PERF_REPLICA_PREP=0` | (M45) the replica's primitives prepared by its loop alone, on the main thread (by default the frame's whole list made into records - vertices, the key's state, the skips - a chunk of 256 at a time on three `rac3-gsprep` threads while the loop takes them; `=2` testing: the loop's own path draws, every record compared with what it did, a summary at exit `[replica-prep] at exit`; `=3`: as the default) |
+| `RAC3_PERF_REPLICA_PREP_THREADS=n` | (M45) the records' threads (3; 0: the main thread makes every chunk) |
+| `RAC3_PERF_REPLICA_PREP_PF=n` | (M45, testing) the primitives the records' threads read ahead (4; 0: none) |
