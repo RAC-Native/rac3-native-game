@@ -159,9 +159,21 @@ _WSAMP = {"uArr": (1, 1), "uShMap": (2, 1), "uPtMap": (2, 2)}
 _WLOC = {"vColor": 0, "vTex": 1, "vFog": 2, "vClamp": 3, "vShW": 4, "vShKind": 5}
 
 
-def world_vs(kind, lit, cast=False, replay=False, world=False, merged=False, cmerged=False):
+def world_vs(kind, lit, cast=False, replay=False, world=False, merged=False, cmerged=False, orig=None):
     """(M34) cast: the casters' first pass, its vertices kept (MRP_CAST); replay: the passes after it (kVsReplay); world: the world's
-    lit passes from them (kVsReplayW); (M41) merged: kVsReplayWM"""
+    lit passes from them (kVsReplayW); (M41) merged: kVsReplayWM. (M42) orig: Original's (no lighting) - "store" the kind's own main
+    keeping its vertices (sh_store) with every vertex then put outside the clip volume (nothing rasterised: the store pass), "world"
+    kVsReplayW and "merged" kVsReplayWM without the lighting's parts. The C++'s raw strings are not edited for these: the lighting's
+    gShWp (sh_store's world point; none without the lighting: 0) declared here, before the VU's GLSL"""
+    if orig is not None:
+        main = VS_MAINS[kind] if orig == "store" else VS_REPLAY_W if orig == "world" else VS_REPLAY_WM
+        if orig == "store":
+            assert main.count("void main() {") == 1
+            main = main.replace("void main() {", "void kind_main() {") + "void main() {\n    kind_main();\n    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n}\n"
+        src = VS_HEAD + "vec3 gShWp = vec3(0.0);\n" + VU_GLSL + VS_EMIT + main
+        nl = src.index("\n") + 1
+        src = src[:nl] + "#define MRP_CAST 1\n" + ("" if orig == "store" else "#define MRP_REPLAY 1\n") + src[nl:]
+        return vk_form(src, [_WBLOCK], _WSAMP, _WLOC, _WPUSH_DECL, {"uByte": _BYTES})
     src = VS_HEAD + (LIT_VS if lit else "") + VU_GLSL + VS_EMIT + (VS_REPLAY_M if cmerged else VS_REPLAY_WM if merged else VS_REPLAY_W if world else VS_REPLAY if replay else VS_MAINS[kind])
     if lit:
         nl = src.index("\n") + 1
@@ -194,6 +206,10 @@ for _k, _n in enumerate(("Stream", "Tfrag", "Shrub", "Tie", "Moby")):
         SHADERS.append((f"kMrpw{_n}WReplMVs", "vert", world_vs(_k, True, replay=True, world=True, merged=True)))
         if _k <= 3:
             SHADERS.append((f"kMrpw{_n}ReplMVs", "vert", world_vs(_k, True, replay=True, cmerged=True)))
+        # (M42: Original's world, no lighting - the store pass's program and the world's replays, one draw a run / a subrange)
+        SHADERS.append((f"kMrpw{_n}OStoreVs", "vert", world_vs(_k, False, orig="store")))
+        SHADERS.append((f"kMrpw{_n}OWReplVs", "vert", world_vs(_k, False, orig="world")))
+        SHADERS.append((f"kMrpw{_n}OWReplMVs", "vert", world_vs(_k, False, orig="merged")))
 SHADERS += [
     ("kMrpwFs", "frag", world_fs(False, False)),
     ("kMrpwEarlyFs", "frag", world_fs(True, False)),

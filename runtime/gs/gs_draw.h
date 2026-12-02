@@ -82,6 +82,8 @@ struct RtPicture {
     std::vector<uint8_t> px;
 };
 void rt_read(std::map<uint32_t, RtPicture>& out);
+// (M42) the same targets as rt_read takes: `pixels` false their sizes only (px empty); `only` >= 0 that page's alone (sizes and pixels)
+void rt_read(std::map<uint32_t, RtPicture>& out, bool pixels, int only);
 // The GS Z of the w x h area at (x, y) of the Z buffer at page `zbp`, as the host drew it (the GS's local -> host transfer of a Z
 // format, gs_store.h): the depth buffer of the render target drawn last with that ZBUF, its window depth d mapped back to
 // Z = (1 - d) / s (draw(): s 2^-32 / 2^-24 / 2^-16 by ZBUF's PSM), rows from row y, 0 outside the target; false when no target
@@ -93,6 +95,18 @@ bool rt_read_z(uint32_t zbp, int x, int y, int w, int h, std::vector<uint32_t>& 
 // Only while the game reads the GS back (a read in the last second: elsewhere each submit's GPU cost for nothing).
 // RAC3_PERF_SPLIT_SUBMIT=0: never (one submit a frame); =2 (testing): every frame. On the GL's thread.
 void gpu_split();
+// (M42, RAC3_PERF_READ_EARLY) the host's GS -> EE Z read (the lens flare's, gs_display.cpp store_z_hook) served inside the frame's
+// drawing as soon as nothing after the point drawn can change what it reads: `live` the waiting request's serial (0: none; cheap, every
+// primitive), `block` its Z buffer's page (the request's own; asked once a request; 0xffffffff: a read of the render targets' sizes,
+// rt_read's without pixels), `serve` runs it there (the drawing's state set
+// again after it). Set by the host around the pipelined frame's drawing only (nullptr: none - the request served after the frame as
+// before). On the GL's thread
+struct ZReadEarly {
+    uint64_t (*live)() = nullptr;
+    uint32_t (*block)() = nullptr;
+    void (*serve)(uint64_t serial) = nullptr;
+};
+void set_zread_early(const ZReadEarly* hooks);
 // (testing) set by the MRP when its batches come with their kicks' primitives (Primitive::twin): the host draws the frame
 // both ways and compares the pictures
 extern bool g_mrp_dual;

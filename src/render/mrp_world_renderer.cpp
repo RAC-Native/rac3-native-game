@@ -684,7 +684,13 @@ constexpr int kDepthProgs = kAllProgs, kStoreD = kAllProgs + kProgs, kStoreF = k
 constexpr int kWReplM = kAllProgs + 7 * kProgs, kWReplME = kAllProgs + 8 * kProgs;
 // (M41, Vulkan, RAC3_PERF_MERGE_DRAWS) [kReplMD / kReplMF + i]: kVsReplayM, the casters' later passes' subrange as one draw (shrub, tie)
 constexpr int kReplMD = kAllProgs + 9 * kProgs, kReplMF = kAllProgs + 10 * kProgs;
-constexpr int kProgSlots = kAllProgs + 11 * kProgs;
+// (M42, Vulkan, RAC3_PERF_ORIG_REPLAY) Original's world (no lighting): [kOStore + i] the store pass's program (the kind's own main
+// keeping its vertices, sh_store, nothing rasterised), [kOWRepl / kOWReplE + i] the world's passes from them (kVsReplayW without the
+// lighting; late / early tests), [kOWReplM / kOWReplME + i] the same a subrange as one draw (kVsReplayWM); shrub, tie, moby
+constexpr int kOStore = kAllProgs + 11 * kProgs, kOWRepl = kAllProgs + 12 * kProgs, kOWReplE = kAllProgs + 13 * kProgs, kOWReplM = kAllProgs + 14 * kProgs,
+              kOWReplME = kAllProgs + 15 * kProgs;
+constexpr int kProgSlots = kAllProgs + 16 * kProgs;
+static_assert(kProgSlots < 256, "VkPipeKey::packed keeps the program in 8 bits");
 GLuint g_prog[kProgSlots] = {};
 Locs g_loc[kProgSlots];
 LitLocs g_lit_loc[kProgSlots];
@@ -745,7 +751,7 @@ bool init_gl() {
         // shrub, tie and moby only
         const int var = i < kAllProgs ? -1 : (i - kAllProgs) / kProgs;
         if (var >= 1 && i % kProgs < kProgShrub) continue;
-        if (var >= 7) continue;  // (M41: Vulkan's only)
+        if (var >= 7) continue;  // (M41, M42: Vulkan's only)
         const bool lit = i >= 2 * kProgs, early = var == 6 || (var < 0 && (i / kProgs) % 2 == 1), depth_only = var == 0 || var == 1 || var == 3;
         const bool cast = var >= 1, replay = var >= 3;
         std::string vs = std::string(kVsHead) + (lit ? kLitVs : "") + mrp::kVuGlsl + kVsEmit + (var >= 5 ? kVsReplayW : replay ? kVsReplay : mains[i % kProgs]);
@@ -821,6 +827,7 @@ struct VkWorld {
     bool tried = false, ok = false;
     VkShaderModule vs[2][kProgs] = {}, fs[4] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early
     VkShaderModule cast_vs[kProgs] = {}, repl_vs[kProgs] = {}, wrepl_vs[kProgs] = {}, wreplm_vs[kProgs] = {}, replm_vs[kProgs] = {};  // (M34) the casters' first pass's / the others' / the world's (shrub, tie, moby)
+    VkShaderModule ostore_vs[kProgs] = {}, owrepl_vs[kProgs] = {}, owreplm_vs[kProgs] = {};  // (M42) Original's store pass's, its world replays (shrub, tie, moby)
     vk::GpuBuffer wpc;  // (M34) the casters' kept vertices (set 0's binding 5)
     VkDescriptorSetLayout set0 = VK_NULL_HANDLE, set1 = VK_NULL_HANDLE, set2 = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -888,6 +895,13 @@ bool vk_world_init() {
     RAC3_MRPW_CVS(kProgTie, Tie);
     RAC3_MRPW_CVS(kProgMoby, Moby);
 #undef RAC3_MRPW_CVS
+#define RAC3_MRPW_OVS(i, N)                                                                                                                  \
+    g_vkw.ostore_vs[i] = mod(sh::kMrpw##N##OStoreVs, sizeof sh::kMrpw##N##OStoreVs), g_vkw.owrepl_vs[i] = mod(sh::kMrpw##N##OWReplVs, sizeof sh::kMrpw##N##OWReplVs), \
+    g_vkw.owreplm_vs[i] = mod(sh::kMrpw##N##OWReplMVs, sizeof sh::kMrpw##N##OWReplMVs)
+    RAC3_MRPW_OVS(kProgShrub, Shrub);  // (M42)
+    RAC3_MRPW_OVS(kProgTie, Tie);
+    RAC3_MRPW_OVS(kProgMoby, Moby);
+#undef RAC3_MRPW_OVS
     g_vkw.replm_vs[kProgShrub] = mod(sh::kMrpwShrubReplMVs, sizeof sh::kMrpwShrubReplMVs);  // (M41; the moby's reads its record: none)
     g_vkw.replm_vs[kProgTie] = mod(sh::kMrpwTieReplMVs, sizeof sh::kMrpwTieReplMVs);
     g_vkw.fs[0] = mod(sh::kMrpwFs, sizeof sh::kMrpwFs);
@@ -952,8 +966,14 @@ VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d) {
     // (M34) past kAllProgs the casters' variants (init_gl's `var`): depth only (no fragment stage), the first pass's, the others'
     const int var = pi < kAllProgs ? -1 : (pi - kAllProgs) / kProgs, kind = pi % kProgs;
     const bool lit = pi >= 2 * kProgs, early = var == 6 || var == 8 || (var < 0 && (pi / kProgs) % 2 == 1);
+    if (var >= 11) {  // (M42) Original's: the store pass's (no fragment stage), the world's replays with the plain fragment program
+        const bool oearly = var == 13 || var == 15;
+        x.vs = var >= 14 ? g_vkw.owreplm_vs[kind] : var >= 12 ? g_vkw.owrepl_vs[kind] : g_vkw.ostore_vs[kind];
+        x.fs = var == 11 ? VK_NULL_HANDLE : g_vkw.fs[oearly ? 1 : 0];
+    } else {
     x.vs = var >= 9 ? g_vkw.replm_vs[kind] : var >= 7 ? g_vkw.wreplm_vs[kind] : var >= 5 ? g_vkw.wrepl_vs[kind] : var >= 3 ? g_vkw.repl_vs[kind] : var >= 1 ? g_vkw.cast_vs[kind] : g_vkw.vs[lit ? 1 : 0][kind];
     x.fs = var == 0 || var == 1 || var == 3 || var == 9 ? VK_NULL_HANDLE : var == 10 ? g_vkw.fs[2] : var >= 5 ? g_vkw.fs[early ? 3 : 2] : var >= 2 ? g_vkw.fs[2] : g_vkw.fs[(lit ? 2 : 0) + (early ? 1 : 0)];
+    }
     if (x.vs == VK_NULL_HANDLE) return VK_NULL_HANDLE;
     x.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     x.cull_mode = VK_CULL_MODE_NONE;
@@ -1140,6 +1160,8 @@ VkSampler vk_sampler(uint32_t s) {
 struct Stats {
     uint64_t frames = 0, marks = 0, marks_missed = 0, batches = 0, segs = 0, triangles = 0, tex_missing = 0, splits = 0, draw_calls = 0;
     uint64_t merged_subs = 0, merged_runs = 0;  // (M41) the subranges drawn as one draw, their runs
+    uint64_t omerged_subs = 0, omerged_runs = 0;  // (M42) Original's: the same
+    uint64_t ostore_frames = 0, ostore_draws = 0, ostore_runs = 0, orepl_subs = 0, ofull_subs = 0;  // (M42) the store passes, their draws and runs; the world's keepable subranges replayed / in full
     uint64_t gs_tex_batches = 0, gs_tex_mipmapped = 0, gs_tex_uploads = 0, moby_marks = 0;
     uint64_t tv_frames = 0, tv_verts = 0, tv_vbad = 0, tv_tris = 0, tv_tbad = 0;
     double ms_prep = 0, ms_draw = 0;
@@ -2001,6 +2023,7 @@ void bind_run_texture(const RunKey& k, bool tme, int& white, float& layer, int& 
 }
 
 bool world_replay(const SceneFrame& S, RunKind kind, uint32_t first, uint32_t last);  // (M34, below)
+bool orig_replay(const SceneFrame& S, RunKind kind, uint32_t first, uint32_t last);   // (M42, below)
 // (M41) RAC3_PERF_MERGE_DRAWS (Vulkan): the world's lit passes from the kept vertices drawn one draw a subrange (kVsReplayWM); =0 a draw
 // command a run as before (on the 890M a run is some 4 triangles: the GPU's time went in the commands, not the vertices)
 int perf_merge_draws() {
@@ -2134,10 +2157,12 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
                      (e != 0 ? kProgs : 0) + (g_lit_now ? 2 * kProgs : 0);
             if (world_replay(S, kind, runs[i], runs[j - 1])) pi = (e != 0 ? kWReplE : kWRepl) + pi % kProgs;  // (M34)
+            else if (orig_replay(S, kind, runs[i], runs[j - 1])) pi = (e != 0 ? kOWReplE : kOWRepl) + pi % kProgs;  // (M42)
             Sub sb{i, j, pi, kind == RunKind::Tfrag, VK_NULL_HANDLE, VK_NULL_HANDLE};
             // (M41) a subrange of the kept vertices' runs whose commands are one triangle list each (instance 1, a multiple of 3
             // vertices) or nothing: one draw of their slots, the merged program (RAC3_PERF_MERGE_DRAWS=0: their commands as before)
-            if ((pi >= kWRepl && pi < kWReplE + kProgs) && perf_merge_draws() != 0) {
+            const bool orepl = pi >= kOWRepl && pi < kOWReplE + kProgs;  // (M42: Original's, the same merge)
+            if (((pi >= kWRepl && pi < kWReplE + kProgs) || orepl) && perf_merge_draws() != 0) {
                 const uint32_t first = runs[i], last = runs[j - 1];
                 uint32_t tot = 0;
                 bool ok = 4 * static_cast<size_t>(last) + 3 < g_vkw.cmda.size() && 8 * static_cast<size_t>(first) + 7 < g_vkw.desc.size();
@@ -2148,8 +2173,9 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
                 }
                 if (ok && tot != 0) {
                     sb.mv = tot, sb.ms = g_vkw.desc[8 * first + 7];
-                    sb.pi = pi + (kWReplM - kWRepl);
-                    ++g_st.merged_subs, g_st.merged_runs += last - first + 1;
+                    sb.pi = pi + (orepl ? kOWReplM - kOWRepl : kWReplM - kWRepl);
+                    if (orepl) ++g_st.omerged_subs, g_st.omerged_runs += last - first + 1;  // (M42)
+                    else ++g_st.merged_subs, g_st.merged_runs += last - first + 1;
                 }
             }
             sb.zp = hs.split ? vk_world_pipe(sb.pi, zd) : VK_NULL_HANDLE;
@@ -2690,6 +2716,104 @@ void cast_keep_end() {
     g_cast_phase = 0;
 }
 
+// ---- (M42, Vulkan, RAC3_PERF_ORIG_REPLAY) Original's world from its kept vertices -------------------------------------------------
+// Without the lighting (Graphics Original, or a frame the lighting is off for) there is no caster pass: every world batch drew its
+// shrub / tie / moby runs with the kind's own program, the VU arithmetic per vertex done in each of its passes (nearly every batch is
+// an AFAIL split: the Z pass, then the colour). Here the frame's first place draws every such run once with the store program
+// (kOStore: the kind's own main and sh_store, every vertex then outside the clip volume - nothing rasterised, into a 1 x 1 target of
+// its own), then a barrier; the world's passes draw those runs from what it kept (kOWRepl, kVsReplayW without the lighting: the same
+// words through the same emit, the tie's drop; M41's merged draws the same way). `=0` the kinds' own programs, as before
+int perf_orig_replay() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_ORIG_REPLAY");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+std::vector<uint8_t> g_orig_kept;
+uint64_t g_orig_kept_serial = 0;  // (the scene whose runs g_orig_kept names)
+vk::GpuImage g_orig_target;       // (the store pass's 1 x 1 depth target: a render pass to draw in; nothing reaches it)
+bool orig_replay(const SceneFrame& S, RunKind kind, uint32_t first, uint32_t last) {
+    if (g_lit_now || !keepable(kind) || g_orig_kept_serial == 0) return false;
+    bool ok = g_orig_kept_serial == S.serial && last < g_orig_kept.size();
+    for (uint32_t x = first; ok && x <= last; ++x) ok = g_orig_kept[x] != 0;
+    ++(ok ? g_st.orepl_subs : g_st.ofull_subs);
+    return ok;
+}
+// orig: (none) the store pass, at the frame's first place when its lighting is off (nothing of the frame drawn yet); the replica's
+// target unbound (the places bind theirs again, as after the shadow maps)
+void orig_keep(const SceneFrame& S) {
+    g_orig_kept_serial = 0;
+    if (!vk::is_active() || perf_orig_replay() == 0 || !vk::has_vertex_stores() || g_wpc_slots == 0) return;
+    if (g_vkw.frame != vk::frame_number()) vk_frame_words(S);
+    const size_t m = std::min(S.runs.size(), g_vkw.cmda.size() / 4);
+    // (the buffer at the frame's slots: as cast_keep_begin's; the last frame's reads of it done first - the same queue)
+    const size_t bytes = static_cast<size_t>(g_wpc_slots) * 64;
+    vk::GpuBuffer& b = g_vkw.wpc;
+    if (b.buffer == VK_NULL_HANDLE || b.size < bytes) {
+        vk::destroy_buffer(b);
+        vk::create_buffer(std::max<size_t>(bytes, static_cast<size_t>(b.size) * 3 / 2), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, b);
+    }
+    if (b.buffer == VK_NULL_HANDLE) return;
+    if (g_orig_target.image == VK_NULL_HANDLE &&
+        !vk::create_image(1, 1, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, g_orig_target))
+        return;
+    const prof::Zone sz(prof::kGpuOrigStore);
+    gs::vk_unbind();
+    vk_vs_barrier(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+    if (g_orig_target.layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) vk::transition_image(vk::cmd(), g_orig_target, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    vk::RenderTarget t{};
+    t.depth_view = g_orig_target.view;
+    t.depth_format = g_orig_target.format;
+    t.width = t.height = 1;
+    vk::set_scissor(false);
+    vk::set_viewport(0, 0, 1, 1);
+    vk::push_target(t);
+    vk_bind_words();  // (set 0: binding 5 the buffer as it is now)
+    g_vkw.tex = VK_NULL_HANDLE, g_vkw.smp = VK_NULL_HANDLE;
+    vk_bind_batch([](uint8_t* p) {
+        namespace U = vk::shaders::ubo;
+        const UboW w{p};
+        w.f(U::kWorld_uFb, 1.0f), w.f(U::kWorld_uFb + 4, 1.0f);
+    });
+    vk::GraphicsPipelineDesc d{};
+    d.depth_test = false;
+    d.depth_write = false;
+    d.blend_enable = false;
+    d.color_write_mask = 0;
+    const VkCommandBuffer cb = vk::cmd();
+    const int32_t push[2] = {0, 0};
+    g_orig_kept.assign(S.runs.size(), 0);
+    bool pushed = false;
+    // (each stretch of one kind's runs - a run between that draws nothing, of any kind, in it -: one multi-draw of their commands)
+    for (size_t i = 0; i < m;) {
+        const RunKind kind = S.runs[i].kind;
+        if (!keepable(kind)) {
+            ++i;
+            continue;
+        }
+        size_t j = i + 1;
+        while (j < m && (S.runs[j].kind == kind || g_vkw.cmda[4 * j] == 0 || g_vkw.cmda[4 * j + 1] == 0)) ++j;
+        const int k = kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby;
+        const VkPipeline pipe = vk_world_pipe(kOStore + k, d);
+        if (pipe == VK_NULL_HANDLE) {
+            vk::pop_target();
+            return;
+        }
+        vk::ensure_rendering();
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        if (!pushed) vkCmdPushConstants(cb, g_vkw.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, push), pushed = true;
+        vkCmdDrawIndirect(cb, g_vkw.cmda_buf, g_vkw.cmda_off + static_cast<VkDeviceSize>(i) * 16, static_cast<uint32_t>(j - i), 16);
+        std::fill(g_orig_kept.begin() + static_cast<std::ptrdiff_t>(i), g_orig_kept.begin() + static_cast<std::ptrdiff_t>(j), uint8_t{1});
+        ++g_st.ostore_draws, g_st.ostore_runs += j - i;
+        i = j;
+    }
+    vk::pop_target();
+    vk_vs_barrier(VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+    g_orig_kept_serial = S.serial;
+    ++g_st.ostore_frames;
+}
+
 // orig: (none) the projection's depth and screen scales: the frame's first moby record's (mrp_lighting.h lighting_set_depth)
 void scene_depth(const SceneFrame& S) {
     for (const SceneRun& r : S.runs)
@@ -2862,6 +2986,8 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         g_post_target = PostTarget{};
         const prof::Zone shadows_zone(prof::kGpuShadows);
         lit_frame(c, wf, wm->regs);
+        if (!lighting_active()) orig_keep(S);  // (M42: Original's world - no caster pass -: its vertices kept once)
+        else g_orig_kept_serial = 0;
         gs::gpu_split();  // (M36: the shadow maps to the GPU while the places are recorded; vk_bind_words below binds again)
         // (M14) the ambient particles: the frame's depth mapping (the lit frame's already) and its target kept
         // (none in a frame without the level's terrain: a flight through space, a scene of mobys alone)
@@ -3288,6 +3414,11 @@ void mrp_world_report() {
                  static_cast<unsigned long long>(g_st.tex_missing), static_cast<unsigned long long>(g_st.splits), g_st.ms_prep / n, g_st.ms_draw / n);
     std::fprintf(stderr, "[perf] the world's lit passes from the kept vertices (M41, RAC3_PERF_MERGE_DRAWS=%d): %.1f subranges a frame drawn as one draw, %.1f runs in them\n",
                  perf_merge_draws(), static_cast<double>(g_st.merged_subs) / n, static_cast<double>(g_st.merged_runs) / n);
+    std::fprintf(stderr, "[perf] Original's world from its kept vertices (M42, RAC3_PERF_ORIG_REPLAY=%d): %llu frames' store passes (%.1f draws, %.1f runs a frame); "
+                         "the unlit world's shrub / tie / moby subranges: %llu from the kept vertices, %llu in full; %.1f subranges a frame drawn as one draw, %.1f runs in them\n",
+                 perf_orig_replay(), static_cast<unsigned long long>(g_st.ostore_frames), g_st.ostore_frames != 0 ? static_cast<double>(g_st.ostore_draws) / static_cast<double>(g_st.ostore_frames) : 0.0,
+                 g_st.ostore_frames != 0 ? static_cast<double>(g_st.ostore_runs) / static_cast<double>(g_st.ostore_frames) : 0.0, static_cast<unsigned long long>(g_st.orepl_subs),
+                 static_cast<unsigned long long>(g_st.ofull_subs), static_cast<double>(g_st.omerged_subs) / n, static_cast<double>(g_st.omerged_runs) / n);
     std::fprintf(stderr, "[perf] the world's runs by their alpha test (RAC3_PERF_OPAQUE=%d): %llu with it off, %llu that cannot fail it, %llu that can; the first two "
                          "drawn with the early fragment tests%s\n",
                  perf_opaque(), static_cast<unsigned long long>(g_st.opq_runs[0]), static_cast<unsigned long long>(g_st.opq_runs[1]),

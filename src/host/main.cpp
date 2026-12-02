@@ -1009,6 +1009,13 @@ int main(int /*argc*/, char** /*argv*/) {
                 uint64_t hsh = 0xcbf29ce484222325ull;
                 for (unsigned char c : px) hsh = (hsh ^ c) * 0x100000001b3ull;
                 std::fprintf(stderr, "[fbhash] %llu %016llx\n", static_cast<unsigned long long>(j.frame), static_cast<unsigned long long>(hsh));
+            } else if (fbhash_from != 0 && j.frame >= fbhash_from) {  // (M42, testing: Vulkan's - the frame's main image read back, as its shots)
+                std::vector<unsigned char> px(static_cast<size_t>(fb_w) * fb_h * 4);
+                vk::read_image_rgba(vk::main_color_image(), fb_w, fb_h, px.data());
+                uint64_t hsh = 0xcbf29ce484222325ull;
+                for (size_t i = 0; i < px.size(); i += 4)
+                    for (size_t c = 0; c < 3; ++c) hsh = (hsh ^ px[i + c]) * 0x100000001b3ull;
+                std::fprintf(stderr, "[fbhash] %llu %016llx\n", static_cast<unsigned long long>(j.frame), static_cast<unsigned long long>(hsh));
             }
             if (shots.count(j.frame) != 0) {
                 RAC3_PROF_ZONE(kScreenshots);

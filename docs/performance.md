@@ -3628,13 +3628,230 @@ level 26 **main's GPU busy still holds the split's idle and M41's does not**: co
   flags cover the whole range, the kind does not): a kind check was added (a run of another kind with vertices between: the commands as
   before), proved again below ("After the kind check"), the gate run again.
 
+## M42: Original's world from kept vertices; level 26's stall was a colour read (2026-12-02)
+
+Vulkan at 1920 x 1080 on the 890M (every Vulkan run logged names `AMD Radeon 890M (RADV STRIX1)`, none an NVIDIA device; OpenGL runs with
+mesa's GLX / EGL vendor forced, no NVIDIA string in any log), headless, one run at a time, M35's free-play windows (`scratch/m42`, not
+committed: `tm.sh`, `same.sh`, `fbpair.sh`, `proofB.sh`, `proofM.sh`, `queue.sh`, `timing.sh`, `timingB.sh`, `profC.sh`, `tools/ptab.py`,
+`tools/ttab.py`, `tools/incl.py`, the logs, `runs.txt`, `fb.txt`, `same.txt`). Main's binary: 8cf7c87's (sha256 `65b1226569b2`); M42's:
+36a66e0's (`1eeee197b5b8`). **The machine was loaded again** (rac1's oracles beside, 5 to 8 other cores busy): only interleaved pairs compare.
+
+### A: Original's world from its kept vertices (Vulkan, `RAC3_PERF_ORIG_REPLAY`)
+
+- **Why Original's world cost more than Enhanced's**: level 1's counters (`[mrpw] drawn`, Original widened) say 1,818 batches a frame of
+  which 1,786 are AFAIL splits (a Z pass, then the colour pass): every shrub / tie / moby vertex had its VU arithmetic (the transforms,
+  the divisions, the tie's culling) done twice a frame, each time through a multi-draw of a command a run (~22,400 runs, ~4 triangles a
+  run). Enhanced does that arithmetic once (M34: cascade 0 keeps the vertices) and draws the world's passes from the kept ones (M41: a
+  subrange as one draw).
+- **The store pass** (`orig_keep`, mrp_world_renderer.cpp): at the frame's first place, when the frame has no lighting (Graphics
+  Original; also an Enhanced frame the lighting is off for - menus, a projection that is not the game's), every shrub / tie / moby run of
+  the frame's scene is drawn once with a store program: the kind's own main and M34's `sh_store` (the same 64 bytes a vertex: the drop,
+  the colour both ways, S T Q, X Y Z F, gW; the world point 0), every vertex then put outside the clip volume, no fragment stage, into
+  a 1 x 1 depth target of its own (nothing rasterised). One multi-draw of the frame's commands per stretch of one kind (7 a frame on
+  level 1). Before it a barrier after the last frame's reads of the buffer, after it the vertex-shader write -> read barrier: one pair a
+  frame, not one a batch (M34 found per-batch barriers too costly).
+- **The replays**: the world's batches draw those runs' subranges with `kVsReplayW` / `kVsReplayWM` without the lighting (the same
+  words through the same `emit`, the tie's drop), M41's merge check unchanged (one `vkCmdDraw` a subrange of one-triangle-list runs).
+  The tfrag (its own compute pass already) and the streams are as before.
+- **The shaders**: the C++'s raw strings are not edited; `tools/gen_vk_shaders_world.py` puts `MRP_CAST` / `MRP_REPLAY` and a `gShWp`
+  of 0 before them for nine new modules (`kMrpw{Shrub,Tie,Moby}{OStore,OWRepl,OWReplM}Vs`); the generated file's existing 46 modules are
+  byte for byte main's. OpenGL runs none of it (its programs are unchanged).
+- Profiler: the store pass is the GPU stage `GPU: Original's world vertices kept`; counters at exit (`[perf] Original's world from its
+  kept vertices`).
+
+### B: level 26's stall was the store hook's colour read, not the Z read
+
+- M36 / M41 named the lens flare's Z read (`store_z_hook`) as level 26's "wait for a GL call". New counters (`[perf] the other GL calls`,
+  `[perf] the Z reads`) show what the game thread waits for: a Z-format store (the lens flare's 16 x 8 Z at block 4480, every frame)
+  first runs the colour store hook (`store_hook`), which read **every render target's pixels** back (`gs::rt_read`) to see whether the
+  store falls in one, then the Z hook. Level 26 EW (main's paths): the colour read asked 1,160 times, ask to serve 15.0 ms (the main
+  thread still recording the frame before), **the serve 35.5 ms** (the GPU's wait for the frame before, then the targets' images read
+  back and scaled); the Z read after it: ask to serve 0.02 ms, its serve 0.16 ms. The store falls in no target (block 4480 is the Z
+  buffer): those pixels were never used.
+- **`RAC3_PERF_STORE_LAZY`** (gs_display.cpp): at a frame's first store the targets' sizes only (`rt_read(out, false, -1)`: the same
+  targets, their sizes); a target's pixels read (`rt_read(out, true, page)`) when a store falls in it. Exact: the host's thread draws
+  nothing between the reads of one game frame (it serves them from `game_thread_wait`), so a target read later holds what the full read
+  held; the bands, the picture area and the rest of the hook as before. `=2`: the full read too, the sizes and each pixel read compared.
+- **`RAC3_PERF_READ_EARLY`** (gs_draw.cpp, frame_pipe.cpp): the sizes read and the Z read go through `gl_call_z` (a request with its
+  kind: a Z buffer's page, or the targets' sizes). The pipelined frame's drawing (`gs_display_draw` -> `gs::draw`) checks at every
+  primitive whether one waits (an atomic serial); at a new one it scans the frame's primitive list once for the last one that may change
+  what it reads, and serves it right after that one (the batch closed, the replica's state set again as after a world place):
+  - the sizes: a world place, a host 3D place, a batch, any primitive into a page that is not the screen's (it may make or remake a
+    target);
+  - a Z read at page z: a world place, a host 3D place, a batch, a Z-tested primitive (TEST.ZTE) with ZBUF at z, a primitive into page z
+    (the Z views), a primitive into the page of a target holding z now or Z-tested with z in this frame (remade at another size).
+  None found in the frame: served after it as before. `=2`: read there and kept, the game held, read again at the frame's end, compared.
+
+### Proof
+
+Two kinds of pair, each run with RAM hashed every frame unmasked, the behaviour trace's digest and three shots in the window (its start +
+300, its end - 100, its end + 50; level 1: 3300, 3500, 3650): **switch pairs** inside M42's binary with the picture hashed every frame too
+(`RAC3_FBHASH_FROM=1`, which M42 gives Vulkan: the main image read back after each frame, as its shots), and **main's binary against M42's**
+(defaults).
+
+| pair | renderer | RAM lines (differ) | trace lines (differ) | shots (differ) | picture hashes (differ) | A's counters (M42's run): store draws / runs a frame; subranges replayed (in full); merged a frame |
+|---|---|---|---|---|---|---|
+| L1 OW, `ORIG_REPLAY` 0 / 1 (A's binary) | Vulkan | 3700 (0) | 3702 (0) | 3 (0) | 3700 (0) | 7.0 / 10,620; 1,733,823 (0); 1,494.6 |
+| L1 O4, the same | Vulkan | 3700 (0) | 3702 (0) | 3 (0) | 3700 (0) | 7.0 / 9,410; 1,484,272 (0); 1,279.5 |
+| L23 OW, the same | Vulkan | 8500 (0) | 8502 (0) | 3 (0) | 8500 (0) | 4.9 / 10,522; 6,535,517 (0); 1,190.0 |
+| L26 OW, the same | Vulkan | 4900 (0) | 4902 (0) | 3 (0) | 4900 (0) | 5.3 / 17,968; 4,561,689 (0); 2,551.2 |
+| L14 OW, the same | Vulkan | 6700 (0) | 6702 (0) | 3 (0) | 6700 (0) | 6.5 / 6,198; 3,606,663 (0); 968.4 |
+| L1 EW, the same | Vulkan | 3700 (0) | 3702 (0) | 3 (0) | 3700 (1: frame 3120) | no store pass ran (0 frames) |
+| L26 OW, `ORIG_REPLAY` 0 / 1 (M42's binary) | Vulkan | 4900 (0) | 4902 (0) | 3 (0) | 4900 (0) | as above |
+| L1 O4, the same | Vulkan | 3700 (0) | 3702 (0) | 3 (0) | 3700 (0) | as above |
+| L26 EW, `READ_EARLY` 0 / 1 | Vulkan | 4900 (0) | 4902 (0) | 3 (0) | 4900 (1: frame 3770) | - |
+| L26 EW, `STORE_LAZY` 0 / 1 | Vulkan | 4900 (0) | 4902 (0) | 3 (0) | 4900 (1: frame 3776) | - |
+| L26 OW, `READ_EARLY` 0 / 1 | Vulkan | 4900 (0) | 4902 (0) | 3 (0) | 4900 (0) | - |
+| L16 OW, `READ_EARLY` 0 / 1 | Vulkan | 9100 (0) | 9102 (0) | 3 (0) | 9100 (0) | - |
+| L26 EW, `READ_EARLY` 0 / 1 | OpenGL | 4900 (0) | 4902 (0) | 3 (0) | 4900 (2: frames 2991, 3037) | - |
+| L26 EW, `STORE_LAZY` 0 / 1 | OpenGL | 4900 (0) | 4902 (0) | 3 (0) | 4900 (0) | - |
+| L1 EW, the same binary and settings twice (control) | Vulkan | 3700 (0) | 3702 (0) | 3 (0) | 3700 (2: frames 2672, 2954) | - |
+| main / M42: L1 OW, L1 O4, L5 OW, L16 OW, L22 OW, L23 OW, L26 OW, L29 OW, L1 EW, L26 EW, L14 EW, L2 E4 | Vulkan | all 0 | all 0 | all 0 | - | - |
+| main / M42: L1 OW, L26 OW, L26 EW | OpenGL | all 0 | all 0 | all 0 | - | - |
+| main / M42's final binary (eb6b465, `4cd3615b0cd4`, early serve off): L26 EW, L26 OW, L1 OW; L26 OW | Vulkan; OpenGL | all 0 | all 0 | all 0 | - | - |
+
+- **Original (every OW / O4 pair): every frame's picture identical**, with the store pass on 1,160 to 1,787 frames a run and every keepable
+  subrange replayed (none drawn in full). `RAC3_PERF_ORIG_REPLAY` has no `=2` mode: these per-frame picture pairs are its check.
+- **Enhanced's pairs show one or two frames' pictures differing a run, in every arrangement**: the control (the same binary and settings
+  twice) differs in two; A's L1 EW pair (no store pass ran in it) in one; on level 26 the odd run out is a different one at each frame
+  (frame 3770: `READ_EARLY=0`'s, the three others agree; frame 3776: `STORE_LAZY=0`'s). All of them fall in the cutscene / level-load
+  stretch (level 1's 2600..3120, level 26's arrival 3770..3776): a timing race that shows with every M42 path inert (A's binary without
+  Part B, no store pass; the same-settings control). Whether it predates M42 is not shown on Vulkan (main's binary cannot hash its
+  picture every frame there; the hash's own read-back mid-present is new); like M23's "scene / sink timing race" and M28a's l4_w. RAM,
+  traces and shots identical in all. Open.
+- **The read-early check (`=2`)**: level 26 EW, the sizes read 1,159 times read early and held, 0 differ from the frame end's. **The Z
+  read was never served inside the drawing** (0 on levels 26 and 16, both renderers): by the time the game asks it the drawing is past
+  its last writer only at the frame's end - the mid-frame `flush_cmd` path of a Z read is built but not exercised; the sizes read (no
+  GPU work) is served early on every frame that asks it.
+- **`STORE_LAZY=2`** on level 26 EW (M42's final binary): 1,161 compared (1,160 frames' sizes, the one target whose pixels a store needed),
+  0 differ; on the reference run (status.md, both renderers) its one store compared, 0 differ. The pixel path is rare in these windows;
+  the gate's tours run it against the goldens.
+- **The gate PASS** on eb6b465 (`scratch/m42/gate`, the binary's sha1 `318f9e255e0c`, 1,284 s): codegen fingerprint 38603b01f036, build up
+  to date, the oracle, the 14 tours (trace, RAM hash every frame and shots as `scratch/native/golden`, 1,194 s), views 7 the same, the
+  guard's census and trap; and again with `--ramhash-mask packets` against `scratch/native/golden_packets` (`scratch/m42/gate_packets`, the 14 tours
+  PASS, 3,030 s). The gate's tours run headless on OpenGL (the renderer's default there): they check Part B's
+  store-hook change and that OpenGL is unchanged, not Part A (Vulkan's), which the pairs above check.
+
+### Results
+
+Main's binary against M42's (`1eeee197b5b8`: 36a66e0, `RAC3_PERF_READ_EARLY` still on by default there; its own pairs below show it
+within the noise, and eb6b465 turned it off), interleaved, the order swapped in round 2; 4.6 to 7.5 other cores. `store + world + mobys`:
+the GPU stages (ms a frame): the store pass, the world's places, the mobys' places. `game`: the game's update (ms), `GL wait`: the game
+thread waiting for a GL call (ms).
+
+| level | round | main fps (frame ms) | GPU busy / kernel | store + world + mobys | game | GL wait | other cores | M42 fps (frame ms) | GPU busy / kernel | store + world + mobys | game | GL wait | other cores | fps change |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| L1 OW | 1 | 61.6 (16.22) | 12.78 / 12.72 | 0.00 + 8.11 + 0.94 | 16.1 | 0.0 | 5.7 | 61.6 (16.21) | 11.00 / 11.55 | 2.83 + 3.87 + 0.32 | 16.0 | 0.0 | 6.0 | +0 % |
+| L1 OW | 2 | 64.9 (15.38) | 13.36 / 13.30 | 0.00 + 8.58 + 0.99 | 15.3 | 0.0 | 6.8 | 66.9 (14.93) | 11.42 / 11.76 | 2.96 + 4.02 + 0.33 | 14.8 | 0.0 | 7.1 | +3 % |
+| L5 OW | 1 | 56.0 (17.85) | 14.04 / 14.88 | 0.00 + 8.88 + 0.68 | 16.2 | 0.0 | 5.9 | 58.7 (17.03) | 11.30 / 11.36 | 2.66 + 3.62 + 0.22 | 15.5 | 0.0 | 5.7 | +5 % |
+| L5 OW | 2 | 62.3 (16.04) | 13.43 / 14.23 | 0.00 + 8.30 + 0.64 | 14.3 | 0.0 | 7.1 | 68.2 (14.64) | 10.66 / 10.94 | 2.35 + 3.33 + 0.22 | 13.5 | 0.0 | 7.1 | +9 % |
+| L16 OW | 1 | 51.0 (19.59) | 12.11 / 15.41 | 0.00 + 7.12 + 1.36 | 15.7 | 3.7 | 5.5 | 54.1 (18.45) | 8.87 / 9.78 | 2.24 + 2.49 + 0.46 | 16.6 | 1.6 | 5.4 | +6 % |
+| L16 OW | 2 | 56.2 (17.79) | 11.56 / 14.22 | 0.00 + 6.61 + 1.26 | 13.8 | 3.8 | 6.8 | 60.7 (16.45) | 10.00 / 10.40 | 2.66 + 2.91 + 0.51 | 14.6 | 1.7 | 6.7 | +8 % |
+| L22 OW | 1 | 61.2 (16.31) | 12.91 / 12.71 | 0.00 + 7.10 + 1.25 | 15.7 | 0.0 | 5.8 | 54.7 (18.27) | 12.37 / 12.56 | 2.94 + 3.78 + 0.39 | 17.4 | 0.0 | 6.1 | -11 % |
+| L22 OW | 2 | 54.9 (18.18) | 14.47 / 14.34 | 0.00 + 8.24 + 1.45 | 17.3 | 0.0 | 6.8 | 59.8 (16.69) | 11.65 / 11.82 | 2.67 + 3.48 + 0.36 | 16.1 | 0.0 | 7.0 | +9 % |
+| L23 OW | 1 | 54.0 (18.50) | 16.22 / 16.80 | 0.00 + 7.28 + 5.47 | 18.1 | 0.0 | 5.9 | 60.1 (16.62) | 11.95 / 10.61 | 3.89 + 2.84 + 1.49 | 16.4 | 0.0 | 5.3 | +11 % |
+| L23 OW | 2 | 57.4 (17.40) | 15.24 / 15.84 | 0.00 + 6.72 + 5.08 | 16.8 | 0.0 | 6.8 | 65.0 (15.38) | 11.13 / 11.01 | 3.47 + 2.64 + 1.36 | 15.1 | 0.0 | 6.7 | +13 % |
+| L26 OW | 1 | 16.7 (59.70) | 22.95 / 21.52 | 0.00 + 18.30 + 0.41 | 14.9 | 44.5 | 4.8 | 25.0 (39.90) | 14.92 / 14.83 | 4.37 + 6.43 + 0.10 | 14.2 | 25.4 | 4.6 | +50 % |
+| L26 OW | 2 | 16.2 (61.35) | 25.40 / 25.04 | 0.00 + 20.66 + 0.44 | 14.8 | 46.3 | 6.7 | 22.7 (43.90) | 16.71 / 17.80 | 4.92 + 7.54 + 0.11 | 15.0 | 28.6 | 6.4 | +40 % |
+| L29 OW | 1 | 56.7 (17.62) | 14.33 / 14.71 | 0.00 + 7.62 + 0.62 | 15.4 | 0.0 | 5.2 | 65.8 (15.19) | 11.99 / 12.36 | 1.01 + 4.34 + 0.17 | 13.5 | 0.0 | 7.5 | +16 % |
+| L29 OW | 2 | 60.6 (16.48) | 13.72 / 14.11 | 0.00 + 7.14 + 0.59 | 14.3 | 0.0 | 6.9 | 62.3 (16.03) | 12.23 / 12.42 | 1.04 + 4.49 + 0.17 | 14.2 | 0.0 | 7.2 | +3 % |
+| L26 EW | 1 | 15.5 (64.36) | 28.09 / 29.45 | 0.00 + 10.34 + 0.14 | 15.6 | 48.5 | 6.9 | 17.8 (56.04) | 29.20 / 30.85 | 0.00 + 10.79 + 0.14 | 14.8 | 40.9 | 6.6 | +15 % |
+| L26 EW | 2 | 16.2 (61.72) | 28.22 / 27.61 | 0.00 + 10.41 + 0.14 | 14.9 | 46.5 | 6.7 | 18.6 (53.51) | 27.69 / 27.95 | 0.00 + 10.09 + 0.14 | 14.3 | 38.9 | 6.9 | +15 % |
+
+- **The Original world's GPU time about halves**: store + world + mobys 9.0 -> 7.0 ms on level 1 (the store pass 2.8 of it), 9.6 -> 6.5 on
+  5, 8.5 -> 5.2 on 16, 8.4 -> 7.1 on 22, 12.8 -> 8.2 on 23 (its mobys 5.5 -> 1.5), 18.7 -> 10.9 on 26 (round 1), 8.2 -> 5.5 on 29; GPU busy
+  0.5 to 4.3 ms lower (level 26 8 ms).
+- **fps**: level 26 Original +50 / +40 % (16.7 -> 25.0, 16.2 -> 22.7: both parts), 23 +11 / +13 % (54 -> 60, 57 -> 65: the GPU was its
+  limit), 29 +16 / +3 %, 5 +5 / +9 %, 16 +6 / +8 %, 1 +0 / +3 %, 22 -11 / +9 % (round 1's game thread 17.4 against 15.7 ms: the load; its
+  GPU 0.5 / 2.8 ms lower). Levels 1, 5, 16 and 22 are bound by the game thread (15 to 17 ms), so their GPU's drop shows little in
+  fps, as expected. **OW 60 on this loaded machine**: 1 (62 / 67), 5 (59 / 68), 16 (54 / 61), 22 (55 / 60), 23 (60 / 65), 29 (66 / 62); 26
+  still 23 to 25.
+- **Level 26 widened Enhanced +15 / +15 %** (15.5 -> 17.8, 16.2 -> 18.6): Part B alone (no store pass runs in a lit frame).
+
+Part B's own pairs (M42's binary, the switch 0 against 1, interleaved, two rounds; `reads`: ask to serve + the serve, ms on average, of
+the colour read / the sizes read / the Z read):
+
+`RAC3_PERF_STORE_LAZY`:
+
+| level | round | =0 fps (frame ms) | GPU busy / kernel | store + world + mobys | game | GL wait | other cores | reads =0 (colour / sizes / Z: ask+serve ms) | =1 fps (frame ms) | GPU busy / kernel | store + world + mobys | game | GL wait | other cores | reads =1 | fps change |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| L26 EW | 1 | 15.2 (65.45) | 28.11 / 25.55 | 0.00 + 10.43 + 0.15 | 15.9 | 49.3 | 7.1 | 24.9+24.0/-/0.0+0.2 | 18.2 (54.79) | 26.69 / 28.12 | 0.00 + 9.78 + 0.14 | 15.1 | 39.4 | 6.3 | 0.0+12.7/22.8+0.0/0.1+16.5 | +20 % |
+| L26 EW | 2 | 14.1 (70.91) | 31.91 / 35.12 | 0.00 + 12.19 + 0.15 | 15.9 | 54.7 | 7.5 | 22.4+31.8/-/0.0+0.2 | 15.8 (62.89) | 33.28 / 33.64 | 0.00 + 12.90 + 0.15 | 15.8 | 46.7 | 7.8 | 0.1+12.4/20.9+0.0/0.2+25.1 | +12 % |
+| L26 OW | 1 | 17.8 (56.03) | 18.80 / 19.66 | 5.49 + 8.92 + 0.12 | 15.8 | 39.9 | 7.9 | 20.4+20.0/-/0.0+0.2 | 21.1 (47.35) | 18.97 / 20.50 | 5.46 + 9.12 + 0.12 | 15.5 | 31.6 | 7.8 | 0.0+7.8/20.3+0.0/0.1+10.5 | +19 % |
+| L26 OW | 2 | 20.1 (49.69) | 18.78 / 20.65 | 5.54 + 8.87 + 0.11 | 13.6 | 35.8 | 7.8 | 16.9+18.6/-/0.0+0.2 | 21.6 (46.16) | 19.29 / 16.84 | 5.69 + 9.17 + 0.12 | 15.1 | 30.8 | 7.4 | 0.0+6.9/19.2+0.0/0.1+11.7 | +7 % |
+
+`RAC3_PERF_READ_EARLY`:
+
+| level | round | =0 fps (frame ms) | GPU busy / kernel | store + world + mobys | game | GL wait | other cores | reads =0 (colour / sizes / Z: ask+serve ms) | =1 fps (frame ms) | GPU busy / kernel | store + world + mobys | game | GL wait | other cores | reads =1 | fps change |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| L26 EW | 1 | 17.0 (58.82) | 31.84 / 31.32 | 0.00 + 12.22 + 0.15 | 14.4 | 44.2 | 7.8 | 0.0+11.8/20.6+0.0/0.0+23.9 | 16.6 (59.95) | 31.39 / 32.75 | 0.00 + 11.84 + 0.14 | 15.3 | 44.4 | 7.9 | 0.0+12.2/20.6+0.0/0.1+23.4 | -2 % |
+| L26 EW | 2 | 17.9 (55.62) | 29.24 / 29.77 | 0.00 + 11.00 + 0.14 | 14.9 | 40.4 | 6.6 | 0.0+11.8/19.9+0.0/0.0+20.7 | 18.2 (54.68) | 29.36 / 27.74 | 0.00 + 10.72 + 0.13 | 14.0 | 40.4 | 7.7 | 0.0+13.2/18.9+0.0/0.1+20.8 | +2 % |
+| L26 OW | 1 | 21.2 (47.05) | 19.33 / 21.14 | 5.62 + 9.30 + 0.12 | 15.2 | 31.5 | 7.6 | 0.0+7.0/19.6+0.0/0.0+11.5 | 21.6 (46.16) | 19.54 / 18.76 | 5.75 + 9.39 + 0.12 | 14.9 | 31.0 | 7.4 | 0.1+11.4/19.2+0.0/0.1+11.5 | +2 % |
+| L26 OW | 2 | 23.8 (41.92) | 16.68 / 16.70 | 4.93 + 7.49 + 0.11 | 14.6 | 27.1 | 6.7 | 0.0+6.6/19.2+0.0/0.0+8.5 | 24.2 (41.31) | 16.64 / 19.23 | 4.85 + 7.54 + 0.11 | 14.2 | 26.8 | 7.1 | 0.0+9.0/18.0+0.0/0.1+8.5 | +2 % |
+
+- **The lazy read: +20 / +12 % on level 26 Enhanced, +19 / +7 % Original**: the game thread's GL wait 49 / 55 -> 40 / 45 ms (Enhanced).
+  The serve of the colour read was 35 ms (main's paths: 15 ms ask to serve, the main thread still recording the frame before; then the
+  GPU's wait for that frame and every target's pixels read and scaled, about 6 ms of it the copies); now the sizes read serves in 0.01 ms and
+  the Z read after it carries the GPU's wait (18 to 21 ms). Single runs: lazy 0 16.3 fps, 1 21.1, 1 + early 23.0.
+- **The early serve: -2 to +2 %**, within the noise: the sizes read is served inside the drawing on every frame, but its last writer (the
+  frame's last primitive into a target) is late in the frame (ask to serve 13 ms against 14 to 15 at the frame's end); the Z read is never
+  served early. **Off by default** (eb6b465); `=1` keeps it for testing, `=2` its check.
+- **What is left of level 26's stall** is the PS2's own order: the game reads frame N-1's Z in its update of frame N, so it waits for the
+  main thread to record N-1 and the GPU to finish it (Original: 14 + 9 ms; Enhanced: 15 + 19); reading N-2's would remove it but is not
+  exact (M36). The GPU's own time (Enhanced 28 ms: world 10, cascade 0 8) and the main thread's recording are the levers there.
+
+### Part C: the widened Original game thread on levels 5, 16, 22
+
+The sampler on the game thread's stacks (`RAC3_SAMPLE_STACKS=rac3-game`, from the window's first frame), M42's binary, OW, one run each
+(`scratch/m42/prof`, `tools/parts.py`): inclusive shares x the game's update (15.6 / 14.8 / 15.5 ms a frame on 5 / 16 / 22).
+
+| part (inclusive) | L5 | L16 | L22 |
+|---|---|---|---|
+| the game's draw frame, both runs (`render_frame`) | 10.6 ms | 11.0 | 11.9 |
+| the moby pass | 3.3 | 4.4 | 4.0 |
+| - its skinning on the game thread (`moby_skin_all`) | 2.1 | 2.8 | 2.8 |
+| - waiting for the skinning workers (`jobs_sync`) | 0.5 | 0.7 | 0.6 |
+| - the pose | 0.2 | 0.4 | 0.3 |
+| the packet's kick (`on_kick`: the widened parts walked, `part_walk_overlay` -> `hw_dma_walk_copy` -> `dma_chain`) | 2.7 | 2.1 | 2.7 |
+| the DMA waits holding it (`dma_wait_*`: the interrupt's handler runs the kick) | 2.6 | 2.2 | 2.8 |
+| the world's culls (M29's hand ports) | 1.5 | 2.0 | 1.2 |
+| the double run's journal + picture pages | 0.8 | 0.9 | 1.0 |
+| VU0 programs + MMI on the interpreter | 0.5 | 0.4 | 0.8 |
+| sound (the IOP at the vsync) | 0.2 | 0.2 | 0.1 |
+
+- Level 16's "GL wait 4 ms" (M40) is the store hook's colour read too: 3.7 / 3.8 -> 1.6 / 1.7 ms on main / M42 (the lazy read).
+- **The top items for a later milestone**: (1) the packet's kick walk of the widened parts (about 2.1 to 2.7 ms: the DMAC walk and its copy,
+  in the DMA interrupt's handler; M31 / M38 left it); (2) the moby skinning still on the game thread (2.1 to 2.8 ms: the records the workers
+  do not take - the shadow-mesh ones, M28d - and the loop's own); (3) the world culls (1.2 to 2.0 ms, already hand ports); the rest of the
+  draw frame is spread thin (the stores the slow way through `sw_slow`, the reads, the journal). Nothing cheap and exact was found: not
+  fixed.
+
+### Left (M42)
+
+- **Level 26's stall**: the frame before's recording and GPU (above); not M42's to remove exactly.
+- **The Z read's mid-frame serve** (`RAC3_PERF_READ_EARLY=1`) never triggered: its path (`flush_cmd` inside the drawing) is unexercised.
+- **Enhanced's one-or-two-frame picture flake** in the cutscene / load stretch (the control pair has it, every M42 path inert): a timing
+  race; whether it predates M42 is not shown on Vulkan (an OpenGL same-vs-same control on main's binary would settle it). Open.
+- **Part C's items** (above) for the game thread; Original's GPU is now 10 to 12 ms on levels 1-29 (26: 15 to 17).
+- The world's store pass draws every keepable run of the scene, some not drawn by any place (the shrubs with ADC); and Enhanced frames
+  whose lighting is off take the path too (none in these windows).
+
+### Slips
+
+- Waiting: twice a second wait loop ran beside one already waiting on the same job (a Monitor and an `until` loop on the first proof; an
+  auto-backgrounded bounded wait and a foreground one), and once a bounded check loop beside a backgrounded run command; each stopped when
+  noticed. One status command called `pgrep -f` (its loop never ran; the result unused).
+- The first two builds' and runs' order was right (no build during a run), but the Part B design followed M36 / M41's attribution (the Z
+  read) until the counters showed the colour read: the Z read's early serve was built first and does not matter.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
 Enhanced's drawing (the GPU's world pass, the main thread's CPU) with level 26's GL stall. M36 took a third of that sink (the replica's
 primitives, not the program; left: the IMAGE uploads, the CT32 image copies, the GIF / VIF decode) and part of level 26's stall (the
 frame handed to the GPU in parts; left: the main thread's recording and the GPU's tail, which an exact read of the frame before must
-wait for). M37 took the sink's T8 uploads and CT32 copies (the sink 17-30 % lower, now 9-14 ms: no longer near the frame) and level
+wait for; M42 found the stall was the store hook's colour read of every target for the lens flare's Z store, not the Z read:
+now lazy). M37 took the sink's T8 uploads and CT32 copies (the sink 17-30 % lower, now 9-14 ms: no longer near the frame) and level
 12's scaled pictures; on levels 2, 4, 14 and 17 the game thread is now the limit. M38 split the widened game thread (run 2, the game's
 own draw frame, 4-7 ms; the packet's walks; the picture's making; run 1's wider world) and took the double run's host work down (the
 HUD's notes indexed, the picture's page images kept, the common MMI instructions without the interpreter; the side thread and the
@@ -3667,7 +3884,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   work (no caster pass there): a compute pass making the frame's vertices once is the next step for both modes. M41 split the GPU by
   pass (`RAC3_PROF_DETAIL`): widened Enhanced is 16.6 to 19.7 ms on the levels below 60 (shadow maps 5-7, the world's lit passes 3-4,
   AO ~2, the replica's draws 2-3, full-target copies ~2); four exact Vulkan changes took 1.3 to 1.8 ms on level 1, little elsewhere;
-  Original's world (6-9 ms, level 26 28) is the largest exact lever left (a store-and-replay as Enhanced's casters).
+  Original's world (6-9 ms, level 26 28) is the largest exact lever left (a store-and-replay as Enhanced's casters). M42 built it (Vulkan): Original's world + mobys GPU 8-13 ms -> 5-8 ms (level 26 19 -> 11).
 - **The main thread's drawing** (M28a): on the levels the VU1 port freed it is the limit (CPU 11 to 23 ms a frame: the world
   renderer's preparing and drawing, the GS replica's own primitives). M28b took the frame's freeing off it and two of Vulkan's
   per-batch costs; M28c the scene's lateness (level 4), the batches' and commands' making and the casters' batches made three or
@@ -3752,3 +3969,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_DEPTH_SHARE=0` | (M41, Vulkan) the ambient particles copy the target's depth themselves (by default they read the post pass's copy, made just before) |
 | `RAC3_PERF_MERGE_DRAWS=0` | (M41, Vulkan) the world's lit passes and the casters' later passes from the kept vertices draw a command a run (by default a subrange of one-triangle-list runs as one draw) |
 | `RAC3_PROF_DETAIL=1` | (M41, testing) the profiler's finer GPU stages: in-frame uploads, the replica's and the DATE copies, the post's copies, rays, AO pyramid and blurs (two timestamps each) |
+| `RAC3_PERF_ORIG_REPLAY=0` | (M42, Vulkan) the world without lighting (Original) draws its shrub / tie / moby runs with the kinds' own programs in every pass (by default the frame's first place keeps their vertices once - a store pass - and the passes draw from them, a subrange as one draw) |
+| `RAC3_PERF_STORE_LAZY=0` | (M42) the store hook reads every render target's pixels back at a frame's first store (by default their sizes, a target's pixels only when a store falls in it; `=2` testing: both, the sizes and pixels compared) |
+| `RAC3_PERF_READ_EARLY=1` | (M42, off by default: no gain measured) the game's reads of the targets' sizes and of a Z buffer served inside the frame's drawing once no primitive left may change them (`=2` testing: read there and at the frame's end, compared; the game given the end's) |
+| `RAC3_FBHASH_FROM=<frame>` (Vulkan) | (M42, testing) as OpenGL's since M28b: the picture's hash every frame from there (`[fbhash]`; the main image read back) |

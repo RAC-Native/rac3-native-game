@@ -442,14 +442,17 @@ struct RtCopy {
 std::map<uint32_t, RtCopy> g_rt_copy;
 }  // namespace
 
-void rt_read(std::map<uint32_t, RtPicture>& out) {
+void rt_read(std::map<uint32_t, RtPicture>& out) { rt_read(out, true, -1); }
+void rt_read(std::map<uint32_t, RtPicture>& out, bool pixels, int only) {
     g_read_at = std::chrono::steady_clock::now();
     if (vk::is_active()) {  // (M23) the targets' colour images read back (waited for), rows from row 0 as GL's
         for (auto& [page, r] : g_rt) {
             if (r.vc.image == VK_NULL_HANDLE) continue;
+            if (only >= 0 && page != static_cast<uint32_t>(only)) continue;
             RtPicture& p = out[page];
             p.w = r.lw;
             p.h = r.lh;
+            if (!pixels) continue;
             std::vector<uint8_t> phys(static_cast<size_t>(r.w) * static_cast<size_t>(r.h) * 4);
             vk::read_image_region(r.vc, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, r.w, r.h, 4, phys.data());
             if (r.w == r.lw && r.h == r.lh) {
@@ -470,9 +473,11 @@ void rt_read(std::map<uint32_t, RtPicture>& out) {
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     for (const auto& [page, r] : g_rt) {
         if (r.fbo == 0) continue;
+        if (only >= 0 && page != static_cast<uint32_t>(only)) continue;
         RtPicture& p = out[page];
         p.w = r.lw;
         p.h = r.lh;
+        if (!pixels) continue;
         std::vector<uint8_t> phys(static_cast<size_t>(r.w) * static_cast<size_t>(r.h) * 4);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, r.fbo);
         glReadPixels(0, 0, r.w, r.h, GL_RGBA, GL_UNSIGNED_BYTE, phys.data());
@@ -549,6 +554,11 @@ void gpu_split() {
     else glFlush();
     prof::split_gap(false);
 }
+
+namespace {
+const ZReadEarly* g_zre = nullptr;  // (M42) the host's early Z read, while the pipelined frame is drawn
+}  // namespace
+void set_zread_early(const ZReadEarly* hooks) { g_zre = hooks; }
 
 void rt_snapshot(bool restore) {
     if (vk::is_active()) return;  // (M23: the dual check is OpenGL's only)
@@ -2262,7 +2272,70 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         restore();
         return j - i;
     };
+    // (M42, RAC3_PERF_READ_EARLY) the host's Z read waiting (the lens flare's, of the frame drawn here): served before primitive `at`
+    // once no primitive from there on may change what it reads - the depth of the target holding its Z buffer, or which target that
+    // is (rt_read_z: the last one drawn with that ZBUF). A primitive that may: a world place (its batches, its post pass), a host 3D
+    // place or a batch, one Z-tested on that Z buffer (ZBUF's base, TEST.ZTE: its target's depth made, written, its use counted), one
+    // drawing into that Z buffer's pages (the Z views, zfx_try), one into the page of a target holding that Z buffer (made again at
+    // another size). Served only past such a primitive of this frame (none: the read is the frame before's as it was, served after the
+    // frame as before); the batch open closed first, the state set again after it as after a world place
+    const ZReadEarly* const zre = g_zre != nullptr && from == 0 && prim_end == prims.size() ? g_zre : nullptr;
+    uint64_t zr_seen = 0, zr_done = 0;  // (the request scanned for: its serial, its last writer - -1 none -; the one served here)
+    long zr_last = -1;
+    auto zread_try = [&](size_t at) {
+        const uint64_t live = zre->live();
+        if (live == 0 || live == zr_done) return;
+        if (live != zr_seen) {
+            zr_seen = live;
+            zr_last = -1;
+            const uint32_t zbp = zre->block();
+            if (zbp == 0xffffffffu) {  // (the targets' sizes, rt_read's: a primitive that may make or remake a target - one into a page not
+                                       // the screen's, a world place, a host 3D place, a batch)
+                for (size_t k = from; k < prim_end; ++k) {
+                    const Primitive& p = prims[k];
+                    if (p.type != 11 && (p.type == 8 || p.type == 9 || p.type == 10 || static_cast<int>(field(p.st.frame, 0, 9)) != v.screen_fbp)) zr_last = static_cast<long>(k);
+                }
+            } else {
+            // (the pages of the targets that hold that Z buffer now or may in this frame: the ones its Z-tested primitives draw into)
+            std::vector<uint32_t> pages;
+            for (const auto& [pg, r] : g_rt)
+                if (r.zbp == static_cast<int>(zbp)) pages.push_back(pg);
+            for (size_t k = from; k < prim_end; ++k) {
+                const Primitive& p = prims[k];
+                if (p.type != 11 && field(p.st.zbuf, 0, 9) == zbp && field(p.st.test, 16, 1) != 0) {
+                    const uint32_t fb = field(p.st.frame, 0, 9);
+                    if (std::find(pages.begin(), pages.end(), fb) == pages.end()) pages.push_back(fb);
+                }
+            }
+            for (size_t k = from; k < prim_end; ++k) {
+                const Primitive& p = prims[k];
+                if (p.type == 11) continue;
+                const uint32_t fb = field(p.st.frame, 0, 9);
+                const bool w = p.type == 8 || p.type == 9 || p.type == 10 || (field(p.st.zbuf, 0, 9) == zbp && field(p.st.test, 16, 1) != 0) || fb == zbp ||
+                               std::find(pages.begin(), pages.end(), fb) != pages.end();
+                if (w) zr_last = static_cast<long>(k);
+            }
+            }
+        }
+        if (zr_last < 0 || static_cast<long>(at) <= zr_last) return;
+        close_batch();
+        zre->serve(live);
+        zr_done = live;  // (served, or held by the check: not again)
+        cur_rt = -2;
+        dirty = true;
+        screen_bound = false;
+        last_tex_valid = false;
+        host_run_fbp = -1;
+        if (!vkon) {
+            glUseProgram(g_prog);
+            cur_prog = g_prog;
+            glBindVertexArray(g_vao);
+            glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
+            glActiveTexture(GL_TEXTURE0);
+        }
+    };
     for (size_t pi = from; pi < prim_end; ++pi) {
+        if (zre != nullptr) zread_try(pi);
         if (s_fast) {  // (M28c) the primitives ahead and their vertices read in early: some 20,000 a frame on levels 2, 4, 14, 17
             if (pi + 8 < prim_end) {
                 const char* q = reinterpret_cast<const char*>(&prims[pi + 8]);
@@ -3162,6 +3235,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         }
     }
     close_batch();
+    if (zre != nullptr) zread_try(prim_end);  // (M42: past the frame's last primitive)
     if (!vkon && cur_prog != g_prog) glUseProgram(g_prog);
     ++g_draw_calls;
     static const bool s_stats = std::getenv("RAC3_FRAME_PROF") != nullptr;

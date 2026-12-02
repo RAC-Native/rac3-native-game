@@ -428,6 +428,16 @@ the boot ELF's loader, which unpacks the game.
     15 pairs RAM / traces / shots identical (Vulkan and OpenGL), shadow-map hashes identical, the gate PASS (6c67807, and ee02240 after a
     review's kind check on the merged draws). The ~14 ms target is not
     reached; level 26's early Z read and Original's store-and-replay are left.
+  - **M42: Original's world from kept vertices; level 26's stall was a colour read (2026-12-02)**, [performance.md](performance.md) "M42".
+    Vulkan `RAC3_PERF_ORIG_REPLAY`: without the lighting the frame's first place keeps every shrub / tie / moby vertex once (a store pass,
+    one barrier pair a frame), the world's passes draw from them (M41's merged draws): Original's world + mobys GPU 8-13 -> 5-8 ms (level
+    26 19 -> 11). Level 26's GL wait was the store hook reading every target's pixels back for the lens flare's Z store, not the Z read:
+    `RAC3_PERF_STORE_LAZY` reads the sizes, a target's pixels only when a store falls in it (L26 EW +12..20 %). The early serve
+    (`RAC3_PERF_READ_EARLY`) measured no gain: off. Main's binary against M42's, two rounds, loaded: OW L26 +40/+50 %, L23 +11/+13, L29
+    +16/+3, L5 +5/+9, L16 +6/+8, L1 0/+3, L22 -11/+9 (load); EW L26 +15/+15. Exact: 19 main-vs-new pairs (Vulkan, OpenGL; 4 on the final
+    binary) and 14 switch pairs plus a same-settings control with the picture hashed every frame (6 of them on Part A's binary): RAM, traces,
+    shots identical, every Original frame's picture identical (Enhanced: a 1-2 frame flake with every M42 path inert, the control too;
+    whether it predates M42 not shown); the gate PASS (golden and golden_packets). Part C: the widened Original game thread's top items listed.
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,
