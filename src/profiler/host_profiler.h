@@ -50,6 +50,7 @@ enum Stage : int {
     kGpuShadowCasc1,    // (M34) the middle cascade's
     kGpuShadowCasc2,    // (M34) the far cascade's
     kGpuShadowCubes,    // (M34) the point lights' cube faces' casters (Dynamic Shadows)
+    kGpuOrigStore,      // (M42) Original's world (no lighting): the store pass keeping the frame's shrub / tie / moby vertices
     kGpuWorld,          // the world's places (tfrag, tie, shrub runs)
     kGpuMobys,          // the mobys' places
     kGpuEffects,        // the effects' places (the sky, the particles' program, set 8)

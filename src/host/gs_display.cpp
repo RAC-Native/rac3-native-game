@@ -550,24 +550,109 @@ void sink_drain() {
 int g_pic_page = -1;    // the render target that is the replica's picture area (-1: none)
 int g_pic_grace = 0;    // frames shown it stays without a picture put back there
 
+// (M42) RAC3_PERF_READ_EARLY: the game's GS reads of the frame before - the Z hook's and the store hook's targets' sizes - served
+// inside the frame's drawing once nothing later in it can change what they read (gs_draw.h set_zread_early); 0 at the frame's end as
+// before; 2 (testing) read there too, kept, and read again at the frame's end - the two compared (a summary at exit), the game given
+// the end's
+int zread_early_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_READ_EARLY");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+struct ZCheck {
+    std::mutex m;
+    uint64_t compared = 0, differ = 0;
+} g_zchk;
+// (M42) RAC3_PERF_STORE_LAZY: the targets' sizes read at a frame's first store, a target's pixels only when a store falls in it (level
+// 26's lens flare stores its Z buffer every frame: the colour of every target was read back for it, 27 ms a frame with the GPU's wait,
+// for nothing). The same answers: within a game frame the host's thread draws nothing between the reads (it serves them from
+// game_thread_wait). =0 every target's pixels at the first store as before; =2 (testing) both, the sizes and the pixels compared
+int store_lazy_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_STORE_LAZY");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+struct StoreLazy {
+    std::mutex m;
+    uint64_t frames = 0, pages = 0, compared = 0, differ = 0;
+} g_slz;
+void store_lazy_report() {
+    if (g_slz.frames == 0) return;
+    std::fprintf(stderr, "[perf] the store hook's targets (M42, RAC3_PERF_STORE_LAZY=%d): %llu frames' first stores, %llu targets' pixels read for a store in them",
+                 store_lazy_mode(), static_cast<unsigned long long>(g_slz.frames), static_cast<unsigned long long>(g_slz.pages));
+    if (store_lazy_mode() == 2) std::fprintf(stderr, "; the check: %llu compared, %llu differ", static_cast<unsigned long long>(g_slz.compared), static_cast<unsigned long long>(g_slz.differ));
+    std::fprintf(stderr, "\n");
+}
+
 void store_hook(uint32_t bp, uint32_t, uint32_t) {
     // the targets' pictures read once per frame shown; each band of 32 rows (a row of CT32 pages) written once, when a store
     // first reads it: only the rows the game stores (level 1's buffer is 416 rows, the memory below them holds textures)
     static uint64_t read_at = ~0ull;
     static std::map<uint32_t, gs::RtPicture> rts;
     static std::set<std::pair<uint32_t, uint32_t>> bands;
+    const int lazy = store_lazy_mode();
     if (read_at != g_shown) {
         rts.clear();
         bands.clear();
-        gl_call([] { gs::rt_read(rts); });  // (the pipelined frame: on the GL's thread, the frame before drawn)
+        if (lazy == 0) gl_call([] { gs::rt_read(rts); });  // (the pipelined frame: on the GL's thread, the frame before drawn)
+        else {  // (M42: their sizes - served inside the frame's drawing once no primitive left may make or remake a target, gl_call_z)
+            std::map<uint32_t, gs::RtPicture> early;
+            bool had2 = false;
+            gl_call_z(kZReadSizes, [&](int phase) {
+                if (phase == 2) had2 = true, gs::rt_read(early, false, -1);
+                else gs::rt_read(rts, false, -1);
+            });
+            if (had2) {  // (the read-early check: the sizes read there against the frame end's)
+                bool same = early.size() == rts.size();
+                for (const auto& [pg, p] : early) {
+                    const auto it = rts.find(pg);
+                    same = same && it != rts.end() && it->second.w == p.w && it->second.h == p.h;
+                }
+                const std::lock_guard<std::mutex> lk(g_zchk.m);
+                ++g_zchk.compared;
+                if (!same) ++g_zchk.differ;
+            }
+        }
         read_at = g_shown;
+        if (lazy == 2) {  // (the check: every target's sizes against the full read's)
+            std::map<uint32_t, gs::RtPicture> all;
+            gl_call([&all] { gs::rt_read(all); });
+            bool same = all.size() == rts.size();
+            for (const auto& [pg, p] : all) {
+                const auto it = rts.find(pg);
+                same = same && it != rts.end() && it->second.w == p.w && it->second.h == p.h;
+            }
+            ++g_slz.compared;
+            if (!same) ++g_slz.differ;
+        }
+        if (lazy != 0) ++g_slz.frames;
     }
-    for (const auto& [page, pic] : rts) {
+    for (auto& [page, pic] : rts) {
         if (pic.w <= 0 || pic.h <= 0 || pic.w % 64 != 0) continue;
         const uint32_t base = page * 32, bw = static_cast<uint32_t>(pic.w) / 64;
         if (bp < base || bp >= base + bw * 32 * static_cast<uint32_t>((pic.h + 31) / 32)) continue;
         const uint32_t band = (bp - base) / 32 / bw, rows = std::min(32u, static_cast<uint32_t>(pic.h) - band * 32);
         if (!bands.insert({page, band}).second) return;
+        if (lazy != 0 && pic.px.empty()) {  // (M42: this target's pixels, now; the check: against the full read's)
+            std::map<uint32_t, gs::RtPicture> one;
+            const uint32_t pg = page;
+            gl_call([&one, pg] { gs::rt_read(one, true, static_cast<int>(pg)); });
+            const auto it = one.find(page);
+            if (it != one.end() && it->second.w == pic.w && it->second.h == pic.h) pic.px = std::move(it->second.px);
+            else pic.px.assign(static_cast<size_t>(pic.w) * static_cast<size_t>(pic.h) * 4, 0);
+            ++g_slz.pages;
+            if (lazy == 2) {
+                std::map<uint32_t, gs::RtPicture> all;
+                gl_call([&all] { gs::rt_read(all); });
+                const auto a = all.find(page);
+                ++g_slz.compared;
+                if (a == all.end() || a->second.px != pic.px) ++g_slz.differ;
+            }
+        }
         std::vector<uint32_t> px(static_cast<size_t>(pic.w) * rows);  // (RGBA bytes: CT32's R | G << 8 | B << 16 | A << 24, rows from row 0)
         std::memcpy(px.data(), pic.px.data() + static_cast<size_t>(band) * 32 * static_cast<size_t>(pic.w) * 4, px.size() * 4);
         gs::Gs& gs = gs::gs_global();
@@ -585,6 +670,49 @@ void store_hook(uint32_t bp, uint32_t, uint32_t) {
     }
 }
 
+void zread_report() {
+    const ZReadStats o = zread_stats(0);
+    if (o.other != 0)
+        std::fprintf(stderr, "[perf] the other GL calls (M42: the store hook's colour reads): %llu asked, ask to serve %.2f ms on average, the serve %.2f ms\n",
+                     static_cast<unsigned long long>(o.other), o.other_wait_ms / static_cast<double>(o.other), o.other_serve_ms / static_cast<double>(o.other));
+    for (int k = 0; k < 2; ++k) {
+        const ZReadStats z = zread_stats(k);
+        if (z.asked == 0) continue;
+        std::fprintf(stderr, "[perf] the %s (M42, RAC3_PERF_READ_EARLY=%d): %llu asked, %llu served inside the frame's drawing, %llu read there by the check; "
+                             "ask to serve %.2f ms on average (the early ones %.2f), the serve %.2f ms\n",
+                     k == 0 ? "Z reads" : "targets' sizes reads", zread_early_mode(), static_cast<unsigned long long>(z.asked), static_cast<unsigned long long>(z.early),
+                     static_cast<unsigned long long>(z.held), z.wait_ms / static_cast<double>(z.asked), z.early != 0 ? z.early_wait_ms / static_cast<double>(z.early) : 0.0,
+                     z.serve_ms / static_cast<double>(z.asked));
+    }
+    if (zread_early_mode() == 2)
+        std::fprintf(stderr, "[perf] the read-early check (M42): %llu compared, %llu differ\n", static_cast<unsigned long long>(g_zchk.compared), static_cast<unsigned long long>(g_zchk.differ));
+}
+// orig: (none) the read through the game's thread's request (gl_call_z): phase 0 / 1 into `out`, 2 the check's into a copy, compared
+bool z_read(uint32_t zbp, int x, int y, int w, int h, std::vector<uint32_t>& out) {
+    bool ok = false, ok2 = false, had2 = false;
+    std::vector<uint32_t> early;
+    gl_call_z(zbp, [&](int phase) {
+        if (phase == 2) {
+            had2 = true;
+            ok2 = gs::rt_read_z(zbp, x, y, w, h, early);
+            return;
+        }
+        ok = gs::rt_read_z(zbp, x, y, w, h, out);
+    });
+    if (had2) {
+        const std::lock_guard<std::mutex> lk(g_zchk.m);
+        ++g_zchk.compared;
+        if (ok != ok2 || (ok && out != early)) ++g_zchk.differ;
+    }
+    return ok;
+}
+void zread_serve(uint64_t serial) {
+    prof::split_gap(true);  // (the GPU's idle while the read is taken and the drawing goes on: not its work)
+    zread_serve_early(serial, zread_early_mode() == 2);
+    prof::split_gap(false);
+}
+const gs::ZReadEarly g_zre_hooks{&zread_live, &zread_block, &zread_serve};
+
 // orig: (none) the Z hook (gs_store.h): the Z buffer at block `bp` as the host drew it (the frame before, as the store hook's
 // pictures): the depth buffer of the render target drawn with that ZBUF, mapped back to GS Z (gs_draw.h rt_read_z)
 bool store_z_hook(uint32_t bp, uint32_t x, uint32_t y, uint32_t w, uint32_t h, std::vector<uint32_t>& z) {
@@ -600,7 +728,7 @@ bool store_z_hook(uint32_t bp, uint32_t x, uint32_t y, uint32_t w, uint32_t h, s
         auto my = [&](uint32_t j) { return static_cast<int>(std::floor(cy + (static_cast<float>(y + j) + 0.5f - cy) / sy)); };
         const int bx0 = mx(0), bx1 = mx(w - 1) + 1, by0 = my(0), by1 = my(h - 1) + 1;
         std::vector<uint32_t> at;
-        gl_call([&] { ok = gs::rt_read_z(bp / 32, bx0, by0, bx1 - bx0, by1 - by0, at); });
+        ok = z_read(bp / 32, bx0, by0, bx1 - bx0, by1 - by0, at);  // (M42: gl_call's, or early)
         if (ok) {
             z.assign(static_cast<size_t>(w) * h, 0u);
             for (uint32_t j = 0; j < h; ++j)
@@ -608,7 +736,7 @@ bool store_z_hook(uint32_t bp, uint32_t x, uint32_t y, uint32_t w, uint32_t h, s
                     z[static_cast<size_t>(j) * w + i] = at[static_cast<size_t>(my(j) - by0) * static_cast<size_t>(bx1 - bx0) + static_cast<size_t>(mx(i) - bx0)];
         }
     } else {
-        gl_call([&] { ok = gs::rt_read_z(bp / 32, static_cast<int>(x), static_cast<int>(y), static_cast<int>(w), static_cast<int>(h), z); });
+        ok = z_read(bp / 32, static_cast<int>(x), static_cast<int>(y), static_cast<int>(w), static_cast<int>(h), z);  // (M42)
     }
     static const bool trace = std::getenv("RAC3_GS_STORE_TRACE") != nullptr;
     if (trace) {
@@ -652,6 +780,8 @@ void gs_display_init(bool async_sink) {
     // (testing, RAC3_GS_STORE_Z=0: no Z hook, a Z format's transfer reads 0 as before)
     const char* sz = std::getenv("RAC3_GS_STORE_Z");
     if (sz == nullptr || std::strcmp(sz, "0") != 0) gs::set_store_z_hook(store_z_hook);
+    std::atexit(zread_report);  // (M42)
+    std::atexit(store_lazy_report);
 }
 
 // orig: (none)
@@ -1005,7 +1135,9 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     if (f.movie) {
         picture_scaled(f.movie_img, picture_box(vp, win_w, win_h), 1.0f, 1.0f);  // (a movie keeps its 4:3 box in a wider view)
     } else {
+        if (zread_early_mode() != 0) gs::set_zread_early(&g_zre_hooks);  // (M42: the game's Z read of this frame served inside its drawing)
         gs::draw(gs::gs_global(), f.prims, f.fx_external, f.tex, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
+        gs::set_zread_early(nullptr);
     }
 }
 

@@ -42,6 +42,7 @@ const StageInfo kStages[kStageCount] = {
     {"GPU: shadow maps, cascade 1", false, true, rgb(190, 190, 80)},
     {"GPU: shadow maps, cascade 2", false, true, rgb(210, 210, 90)},
     {"GPU: shadow maps, point cubes", false, true, rgb(130, 130, 50)},
+    {"GPU: Original's world vertices kept", false, true, rgb(70, 150, 90)},
     {"GPU: world (tfrag, tie, shrub)", false, true, rgb(50, 170, 70)},
     {"GPU: mobys", false, true, rgb(40, 210, 160)},
     {"GPU: effects (sky, particles, set 8)", false, true, rgb(220, 140, 60)},
