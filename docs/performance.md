@@ -3715,8 +3715,10 @@ Two kinds of pair, each run with RAM hashed every frame unmasked, the behaviour 
 - **Enhanced's pairs show one or two frames' pictures differing a run, in every arrangement**: the control (the same binary and settings
   twice) differs in two; A's L1 EW pair (no store pass ran in it) in one; on level 26 the odd run out is a different one at each frame
   (frame 3770: `READ_EARLY=0`'s, the three others agree; frame 3776: `STORE_LAZY=0`'s). All of them fall in the cutscene / level-load
-  stretch (level 1's 2600..3120, level 26's arrival 3770..3776): a timing race that is there without M42 (M23's "scene / sink timing
-  race", M28a's l4_w); RAM, traces and shots identical in all. Open (not M42's).
+  stretch (level 1's 2600..3120, level 26's arrival 3770..3776): a timing race that shows with every M42 path inert (A's binary without
+  Part B, no store pass; the same-settings control). Whether it predates M42 is not shown on Vulkan (main's binary cannot hash its
+  picture every frame there; the hash's own read-back mid-present is new); like M23's "scene / sink timing race" and M28a's l4_w. RAM,
+  traces and shots identical in all. Open.
 - **The read-early check (`=2`)**: level 26 EW, the sizes read 1,159 times read early and held, 0 differ from the frame end's. **The Z
   read was never served inside the drawing** (0 on levels 26 and 16, both renderers): by the time the game asks it the drawing is past
   its last writer only at the frame's end - the mid-frame `flush_cmd` path of a Z read is built but not exercised; the sizes read (no
@@ -3828,7 +3830,8 @@ The sampler on the game thread's stacks (`RAC3_SAMPLE_STACKS=rac3-game`, from th
 
 - **Level 26's stall**: the frame before's recording and GPU (above); not M42's to remove exactly.
 - **The Z read's mid-frame serve** (`RAC3_PERF_READ_EARLY=1`) never triggered: its path (`flush_cmd` inside the drawing) is unexercised.
-- **Enhanced's one-or-two-frame picture flake** in the cutscene / load stretch (the control pair has it): a pre-existing timing race, open.
+- **Enhanced's one-or-two-frame picture flake** in the cutscene / load stretch (the control pair has it, every M42 path inert): a timing
+  race; whether it predates M42 is not shown on Vulkan (an OpenGL same-vs-same control on main's binary would settle it). Open.
 - **Part C's items** (above) for the game thread; Original's GPU is now 10 to 12 ms on levels 1-29 (26: 15 to 17).
 - The world's store pass draws every keepable run of the scene, some not drawn by any place (the shrubs with ADC); and Enhanced frames
   whose lighting is off take the path too (none in these windows).
@@ -3847,7 +3850,8 @@ M35's census (above) ranks what is left: the sink's cost on the 12 levels that r
 Enhanced's drawing (the GPU's world pass, the main thread's CPU) with level 26's GL stall. M36 took a third of that sink (the replica's
 primitives, not the program; left: the IMAGE uploads, the CT32 image copies, the GIF / VIF decode) and part of level 26's stall (the
 frame handed to the GPU in parts; left: the main thread's recording and the GPU's tail, which an exact read of the frame before must
-wait for). M37 took the sink's T8 uploads and CT32 copies (the sink 17-30 % lower, now 9-14 ms: no longer near the frame) and level
+wait for; M42 found the stall was the store hook's colour read of every target for the lens flare's Z store, not the Z read:
+now lazy). M37 took the sink's T8 uploads and CT32 copies (the sink 17-30 % lower, now 9-14 ms: no longer near the frame) and level
 12's scaled pictures; on levels 2, 4, 14 and 17 the game thread is now the limit. M38 split the widened game thread (run 2, the game's
 own draw frame, 4-7 ms; the packet's walks; the picture's making; run 1's wider world) and took the double run's host work down (the
 HUD's notes indexed, the picture's page images kept, the common MMI instructions without the interpreter; the side thread and the
