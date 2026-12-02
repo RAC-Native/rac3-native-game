@@ -6,20 +6,32 @@
 #include <runtime/vk/vk_context.h>
 #include <runtime/vk/vk_shaders.h>
 #include <profiler/host_profiler.h>
+#include <platform/platform.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cfenv>
+#include <condition_variable>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
+
+#if defined(__SSE__) || defined(__x86_64__) || defined(_M_X64)
+#include <xmmintrin.h>
+#define RAC3_PREP_MXCSR 1
+#endif
 
 namespace rac3::gs {
 
@@ -1878,9 +1890,697 @@ void flake_debug_hash(uint64_t frame) {
 }
 
 namespace {
+// orig: (none) (M45) what draw_list keeps of a primitive's GS state between its draws: everything the loop sets before a primitive's
+// draw (the target, the textures, the blending, the Z, the scissor). Consecutive primitives with the same key are one upload and one
+// draw. (Before M45 a struct of draw_list's own; the same members.)
+struct RepKey {
+    int want = -1;
+    bool to_rt = false;
+    float sx = 1.0f;
+    bool lines = false;
+    int fge = 0;
+    std::uint32_t fogcol = 0;
+    int tme = 0, tfx = 0, tcc = 0, ate = 0, atst = 0, aref = 0, afail = 0, datm = 0, scr = 0, dt = 0;
+    std::uint32_t fbmsk = 0;
+    std::uint64_t tex = 0;  // (a GL texture's name; with Vulkan its vk::GpuImage's address)
+    int lin = 0, wrap_s = 0, wrap_t = 0;
+    int mip_n = 0, mip_lo = 0, lcm = 0, mxl = 0, lin_min = 0;
+    float mip_k = 0.0f, mip_l = 0.0f;
+    std::uint64_t mip_id[3] = {0, 0, 0};
+    bool blend = false;
+    std::uint64_t alpha = 0;
+    bool ztest = false, zwrite = false;
+    int ztst = 0;
+    int sc[4] = {0, 0, 0, 0};
+    bool operator==(const RepKey&) const = default;
+};
+
+// orig: (none) (M45, RAC3_PERF_REPLICA_PREP) The replica's primitives prepared for the drawing on threads of their own while the
+// main thread draws (the frame's whole list: draw(gs, prims, ..)). draw_list's per-primitive work splits in two: what follows from the
+// primitive alone and the frame's constants (the viewport, the frame's size, the pages the frame samples, whether its sections are
+// noted) - its vertices as drawn, the key's state but its textures', which of the loop's skips it takes - and what reads or changes the
+// drawing's state (the render targets made, the textures looked up and uploaded, the key against the last one, the draws). The first
+// is made here, a chunk of primitives at a time, in the list's order; the loop takes a chunk's records once they are made and does
+// the second part as before, in the same order. A primitive whose first part reads the drawing's state (one that may sample a render
+// target, a DATE or screen-sampling one, a Z buffer view, the host's places and pictures, a batch) is left to the loop's own path, as is
+// everything with a testing hook that prints. The same computations, in the same order, as the loop's own (the float environment the
+// main thread's: rounding mode, flush-to-zero), so the same vertices and keys bit for bit; `=2` (testing): the loop's own path draws and
+// each record is compared with what it did (a summary at exit).
+int replica_prep_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_REPLICA_PREP");
+        return e != nullptr ? std::atoi(e) : 1;
+    }();
+    return m;
+}
+struct PrepRec {
+    // kind: 0 the loop's own path; 1 nothing more (a skip); 2 drawn (`flags`' kDraw)
+    uint8_t kind = 0;
+    uint8_t flags = 0;  // kHrf: the type-8 run ends (host_run_fbp = -1); kRt: the render target's steps; kTex: the textures' steps; kDraw
+    uint8_t rt_z = 0;
+    uint8_t nv = 0;  // the vertices drawn (kDraw)
+    uint32_t fbp = 0;  // (kRt) FRAME's page, the target's size in GS pixels, ZBUF's base and format
+    int32_t rw = 0, rh = 0;
+    uint32_t zbp = 0, zpsm = 0;
+    uint32_t sid = 0;   // (kDraw) the key's state (without its textures): the chunk's key (chunk << 16 | its index)
+    uint32_t voff = 0;  // (kDraw) the vertices' first in the chunk's
+    int32_t mip_n = 0;  // (kTex) TEX0's picture, TEX0, TEXA, the mip levels
+    const TexImage* img = nullptr;
+    uint64_t tex0 = 0, texa = 0;
+};
+constexpr uint8_t kPrepHrf = 1, kPrepRt = 2, kPrepTex = 4, kPrepDraw = 8;
+constexpr uint8_t kPrepZfx = 16;  // (a sprite that may be a view of a render target's Z buffer: the loop's zfx_try first, the record if it is not)
+// (=2) the frames' sampled pages and sections' marks compared, of them differing; the records compared, of them differing
+uint64_t g_prep_chk[4] = {0, 0, 0, 0};
+struct PrepReport {
+    ~PrepReport() {
+        if (g_prep_chk[0] + g_prep_chk[2] != 0)
+            std::fprintf(stderr, "[replica-prep] at exit: %llu frames' sampled pages compared, %llu differ; %llu records checked, %llu differ\n",
+                         static_cast<unsigned long long>(g_prep_chk[0]), static_cast<unsigned long long>(g_prep_chk[1]),
+                         static_cast<unsigned long long>(g_prep_chk[2]), static_cast<unsigned long long>(g_prep_chk[3]));
+    }
+} g_prep_report;
+constexpr size_t kPrepChunk = 256;  // (primitives a chunk)
+constexpr size_t kPrepMaxChunks = 4096;  // (a longer list: the loop's own path; the chunks' flags never moved, a thread may still notify one)
+// what a chunk's preparing reads besides the primitives: the frame's constants as draw_list has them when its loop starts
+struct PrepCtx {
+    const std::vector<Primitive>* prims = nullptr;
+    size_t n = 0;
+    Viewport v;
+    float FB_W = 0, FB_H = 0;
+    const DepthMap* depth = nullptr;
+    bool fx_external = false;
+    float k255[256] = {};  // (i / 255.0f)
+    float rt_kx = 1.0f, rt_ky = 1.0f;
+    int rt_fbw = -1;
+};
+struct PrepChunk {
+    std::vector<V> verts;
+    std::vector<RepKey> keys;
+};
+// (a chunk's last VU primitive drawn, whose decisions none of its vertices took part in: the next VU primitive with the same state and
+// flags takes them - its record but for its vertices and its texture's picture - and makes only its vertices)
+struct PrepMemo {
+    const Primitive* prev = nullptr;
+    PrepRec R;
+    bool rt_z = false, ztest = false, fst = false;
+    double rt_zs = 0;
+    float tw = 0, th = 0;
+};
+struct PrepFloatEnv {
+    std::fenv_t env{};
+    unsigned csr = 0;
+};
+// the job: its chunks claimed through one ticket (the job's number in the high half, the next chunk in the low; chunks 0..nc-1 the
+// pages the frame samples, nc..2nc-1 the records), as the job pool's (src/jobs/job_pool.cpp)
+struct PrepPool {
+    std::mutex m;
+    std::condition_variable cv;
+    std::vector<std::thread> threads;
+    bool started = false;
+    uint32_t gen = 0;  // (the job's number; under m)
+    size_t job_nc = 0;  // (the job's chunks; under m)
+    PrepCtx ctx;
+    PrepFloatEnv fenv;
+    size_t nc = 0;
+    std::atomic<uint64_t> ticket{0};
+    std::atomic<uint32_t> samp_done{0};  // the first pass's chunks done (this job's: counted from 0 at its start)
+    std::atomic<uint64_t> samp_bits[256];  // (TBP 0..16383) the pages the frame samples
+    std::atomic<uint32_t> hud{0};
+    std::atomic<uint32_t> ready[kPrepMaxChunks];  // a chunk's records made: the job's number (0: never)
+    std::vector<PrepRec> recs;
+    std::vector<PrepChunk> chunks;
+    uint64_t waits = 0;
+    double wait_ms = 0;
+};
+PrepPool& prep_pool() {
+    static PrepPool* p = [] {
+        auto* q = new PrepPool;
+        for (auto& r : q->ready) r.store(0, std::memory_order_relaxed);
+        q->chunks.reserve(kPrepMaxChunks);
+        return q;
+    }();  // (never destroyed: its threads wait on it until the process ends)
+    return *p;
+}
+
+// x * t / t for t a power of two (TEX0's size, 1 to 1024) and the same `d`: x itself for a normal x of magnitude up to 1e30 (both steps
+// exact: no rounding, no overflow, no denormal), the operations as written for the rest (zero's sign, denormals under DAZ, inf, NaN)
+inline float pow2_back(float x, float t, float d) {
+    const float a = std::fabs(x);
+    return a >= 1.17549435e-38f && a <= 1e30f ? x : x * t / d;
+}
+// a primitive's first part (see above): the loop's own computations up to its state's reads, in its order
+void prep_one(const PrepCtx& c, bool hud_marked, size_t pi, PrepRec& R, PrepChunk& out, uint32_t chunk, PrepMemo& memo) {
+    const Primitive& pr = (*c.prims)[pi];
+    const Viewport& v = c.v;
+    const float FB_W = c.FB_W, FB_H = c.FB_H;
+    const DepthMap* depth = c.depth;
+    const float* k255 = c.k255;
+    if (const Primitive* q = memo.prev; q != nullptr && pr.vu && pr.type == q->type && pr.twin == q->twin && pr.fx == q->fx && pr.batch == nullptr &&
+                                         pr.sub == q->sub && pr.wide == q->wide && pr.mip_n == q->mip_n && pr.mip_lo == q->mip_lo &&
+                                         std::memcmp(&pr.st, &q->st, sizeof(DrawState)) == 0) {
+        R = memo.R;  // (kind 2, its flags, its target's, its key)
+        if ((R.flags & kPrepTex) != 0) R.img = pr.tex.get();
+        const bool rt_z = memo.rt_z, ztest = memo.ztest, fst = memo.fst;
+        const double rt_zs = memo.rt_zs;
+        const float tw = memo.tw, th = memo.th, sw = tw, sh = th;
+        auto mk_to = [&](const Vertex& v, V& o) {
+            o.x = v.x;
+            o.y = v.y;
+            o.r = k255[v.r];
+            o.g = k255[v.g];
+            o.b = k255[v.b];
+            o.a = k255[v.a];
+            o.f = static_cast<float>(v.fog);
+            o.c0 = 1.0f, o.c1 = 1.0f, o.c2 = 0.0f, o.c3 = 0.0f;
+            if (rt_z) o.d = static_cast<float>(std::clamp(1.0 - rt_zs * static_cast<double>(v.z), 0.0, 1.0));
+            else if (ztest) o.d = static_cast<float>(std::clamp(depth->a + depth->b * static_cast<double>(v.z), 0.0, 1.0));
+            else o.d = 0.5f;
+            if (fst) { o.s = v.u / sw; o.t = v.v / sh; o.q = 1.0f; }
+            else { o.s = pow2_back(v.s, tw, sw); o.t = pow2_back(v.t, th, sh); o.q = v.q != 0.0f ? v.q : 1.0f; }
+        };
+        R.voff = static_cast<uint32_t>(out.verts.size());
+        if (pr.type == 3) {
+            out.verts.resize(out.verts.size() + 3);
+            V* o = out.verts.data() + R.voff;
+            mk_to(pr.v[0], o[0]), mk_to(pr.v[1], o[1]), mk_to(pr.v[2], o[2]);
+        } else if (pr.type == 1) {
+            out.verts.resize(out.verts.size() + 2);
+            V* o = out.verts.data() + R.voff;
+            mk_to(pr.v[0], o[0]), mk_to(pr.v[1], o[1]);
+        } else {  // (a sprite: as below)
+            V a, b;
+            mk_to(pr.v[0], a), mk_to(pr.v[1], b);
+            V c0 = b, c1 = b, c2 = b, c3 = b;
+            c0.x = a.x; c0.y = a.y; c0.s = a.s / a.q * b.q; c0.t = a.t / a.q * b.q;
+            c1.y = a.y; c1.t = c0.t;
+            c2.x = a.x; c2.s = c0.s;
+            const V six[6] = {c0, c1, c2, c1, c3, c2};
+            out.verts.insert(out.verts.end(), six, six + 6);
+        }
+        memo.prev = &pr;
+        return;
+    }
+    memo.prev = nullptr;
+    R.kind = 0;
+    R.flags = 0;
+    R.mip_n = 0;
+    if (pr.type == 11) { R.kind = 1; return; }
+    if ((v.twins == 1 && pr.twin == 2) || (v.twins == 2 && pr.twin == 1) || (v.twins == 4 && pr.twin != 2) || (v.twins == 5 && pr.twin != 1)) { R.kind = 1; return; }
+    if (pr.fx && c.fx_external) { R.kind = 1; return; }
+    // (zfx_try: nothing but for a sprite of two vertices, not the VU's, not a batch, into a page not the screen's: for one of those the
+    // loop tries it first, the record taken when it draws nothing)
+    const bool zfx = !(pr.type != 6 || pr.v.size() != 2 || pr.vu || pr.batch != nullptr || static_cast<int>(field(pr.st.frame, 0, 9)) == v.screen_fbp);
+    if (pr.type == 7 || pr.type == 8 || pr.type == 9 || pr.type == 10) return;
+    R.flags = kPrepHrf | (zfx ? kPrepZfx : 0);
+    const Primitive& p = pr;
+    const DrawState& st = p.st;
+    const bool tme = field(st.prim, 4, 1) != 0, fst = field(st.prim, 8, 1) != 0;
+    const uint32_t ztst = field(st.test, 17, 2);
+    const uint32_t fbp = field(st.frame, 0, 9);
+    if (v.skip_fbp >= 0 && static_cast<int>(fbp) == v.skip_fbp) { R.kind = 1; return; }
+    auto is_sampled = [&](uint32_t tbp) { return (prep_pool().samp_bits[(tbp >> 6) & 255].load(std::memory_order_relaxed) >> (tbp & 63) & 1) != 0 && tbp < (1u << 14); };
+    auto psm16 = [](uint32_t psm) { return psm == 0x02 || psm == 0x0a; };
+    const bool to_rt = static_cast<int>(fbp) != v.screen_fbp &&
+                       (is_sampled(fbp * 32) || (v.rt_min_fbp >= 0 && static_cast<int>(fbp) >= v.rt_min_fbp) ||
+                        (v.screen_psm >= 0 && psm16(field(st.frame, 24, 6)) && !psm16(static_cast<uint32_t>(v.screen_psm))) ||
+                        (v.screen_fbw > 0 && static_cast<int>(field(st.frame, 16, 6)) != v.screen_fbw));
+    const bool scr_tex = tme && !to_rt && v.screen_fbp >= 0 && field(st.tex0, 0, 14) == static_cast<uint32_t>(v.screen_fbp) * 32 && field(st.tex0, 20, 6) == 0;
+    static const bool s_rt_date = std::getenv("RAC3_GS_RT_DATE") == nullptr || std::atoi(std::getenv("RAC3_GS_RT_DATE")) != 0;
+    const bool date_rt = s_rt_date && to_rt && field(st.test, 14, 1) != 0 && field(st.frame, 24, 6) == 0;
+    const bool date = (!to_rt && field(st.test, 14, 1) != 0) || date_rt;
+    if (scr_tex || date) { R.flags = 0; return; }  // (alone: the screen's or the target's copy)
+    const bool rt_z = to_rt && field(st.test, 16, 1) != 0;
+    const double rt_zs = field(st.zbuf, 24, 4) == 0 ? 1.0 / 4294967296.0 : field(st.zbuf, 24, 4) == 1 ? 1.0 / 16777216.0 : 1.0 / 65536.0;
+    const bool ztest = rt_z || (depth != nullptr && !to_rt && field(st.test, 16, 1) != 0 && ztst != 1);
+    const float tw = static_cast<float>(1 << std::min(10u, field(st.tex0, 26, 4))), th = static_cast<float>(1 << std::min(10u, field(st.tex0, 30, 4)));
+    const bool may_rt = tme && !scr_tex && field(st.tex0, 0, 14) % 32 == 0 && is_sampled(field(st.tex0, 0, 14));
+    if (may_rt) { R.flags = 0; return; }  // (the targets' map: the loop's)
+    const float sw = tw, sh = th;
+    // (the loop's mk, each member written in place: a V made on the stack and copied stalled on its partial stores' forwarding)
+    auto mk_to = [&](const Vertex& v, V& o) {
+        o.x = v.x;
+        o.y = v.y;
+        o.r = k255[v.r];  // (v.r / 255.0f: the job's table, made in the main thread's float environment)
+        o.g = k255[v.g];
+        o.b = k255[v.b];
+        o.a = k255[v.a];
+        o.f = static_cast<float>(v.fog);
+        o.c0 = 1.0f, o.c1 = 1.0f, o.c2 = 0.0f, o.c3 = 0.0f;
+        if (rt_z) o.d = static_cast<float>(std::clamp(1.0 - rt_zs * static_cast<double>(v.z), 0.0, 1.0));
+        else if (ztest) o.d = static_cast<float>(std::clamp(depth->a + depth->b * static_cast<double>(v.z), 0.0, 1.0));
+        else o.d = 0.5f;
+        if (fst) { o.s = v.u / sw; o.t = v.v / sh; o.q = 1.0f; }
+        else { o.s = pow2_back(v.s, tw, sw); o.t = pow2_back(v.t, th, sh); o.q = v.q != 0.0f ? v.q : 1.0f; }
+    };
+    auto mk = [&](const Vertex& v) {
+        V o;
+        mk_to(v, o);
+        return o;
+    };
+    const int want = to_rt ? static_cast<int>(fbp) : -1;
+    int rw = 0, rh = 0;
+    if (to_rt) {
+        rw = std::max(64, static_cast<int>(field(st.frame, 16, 6)) * 64);
+        rh = std::max(rw, 512);
+        R.flags |= kPrepRt;
+        R.fbp = fbp;
+        R.rw = rw;
+        R.rh = rh;
+        R.rt_z = rt_z ? 1 : 0;
+        R.zbp = field(st.zbuf, 0, 9);
+        R.zpsm = field(st.zbuf, 24, 4);
+    }
+    const bool crop_on = !to_rt && (v.crop[0] | v.crop[1] | v.crop[2] | v.crop[3]) != 0;
+    bool proj3d = false;
+    if (!to_rt && (v.xscale_3d != v.xscale || v.xscale < 1.0f || crop_on || v.hide_edge_slivers)) {
+        proj3d = p.vu;
+        if (!proj3d && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
+            for (const Vertex& q : p.v) {
+                const double d = depth->a + depth->b * static_cast<double>(q.z);
+                if (q.z != 0 && d > 0.0 && d < 1.0) proj3d = true;
+            }
+    }
+    const bool rt_frame = to_rt && v.screen_fbw > 0 && rw == v.screen_fbw * 64 && v.xscale < 1.0f && v.xscale_3d != v.xscale;
+    bool rt_2d = false;
+    if (rt_frame) {
+        bool p3 = p.vu;
+        if (!p3 && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
+            for (const Vertex& q : p.v) {
+                const double d = depth->a + depth->b * static_cast<double>(q.z);
+                if (q.z != 0 && d > 0.0 && d < 1.0) p3 = true;
+            }
+        float y0 = 1e9f, y1 = -1e9f;
+        for (const Vertex& q : p.v) {
+            y0 = std::min(y0, q.y);
+            y1 = std::max(y1, q.y);
+        }
+        if (!p.v.empty() && y0 <= 0.0f && y1 >= FB_H * 0.9f) p3 = true;
+        rt_2d = !p3 && (!hud_marked || (p.hud >= 1 && p.hud <= 3));
+    }
+    const bool crop_3d = proj3d;
+    if (!(v.xscale_3d != v.xscale || v.xscale < 1.0f)) proj3d = false;
+    if (p.sub != 0) {
+        bool sub3d = p.vu;
+        if (!sub3d && !to_rt && field(st.test, 16, 1) != 0 && ztst >= 2)
+            for (const Vertex& q : p.v) sub3d = sub3d || (q.z != 0 && q.z < 0xff0000u);
+        if ((p.sub == 1) != sub3d) { R.kind = 1; return; }
+    }
+    const float sx = rt_2d ? v.xscale : to_rt ? 1.0f : proj3d ? v.xscale_3d : v.xscale;
+    V verts[6];
+    uint32_t nv = 0;
+    if (p.type == 6) {
+        const V a = mk(p.v[0]), b = mk(p.v[1]);
+        V c0 = b, c1 = b, c2 = b, c3 = b;
+        c0.x = a.x; c0.y = a.y; c0.s = a.s / a.q * b.q; c0.t = a.t / a.q * b.q;
+        c1.y = a.y; c1.t = c0.t;
+        c2.x = a.x; c2.s = c0.s;
+        verts[0] = c0, verts[1] = c1, verts[2] = c2, verts[3] = c1, verts[4] = c3, verts[5] = c2;
+        nv = 6;
+    } else if (p.type == 3) {
+        mk_to(p.v[0], verts[0]), mk_to(p.v[1], verts[1]), mk_to(p.v[2], verts[2]);
+        nv = 3;
+    } else if (p.type == 1) {
+        mk_to(p.v[0], verts[0]), mk_to(p.v[1], verts[1]);
+        nv = 2;
+    }
+    if (nv == 0) { R.kind = 1; return; }
+    if (v.sprite_clamp && tme && !scr_tex && p.mip_n == 0 && !p.vu && (p.type == 6 || (p.type == 3 && fst))) {
+        bool rect = p.type == 6;
+        if (!rect) {
+            const auto& q = p.v;
+            float bx0 = q[0].x, bx1 = bx0, by0 = q[0].y, by1 = by0;
+            for (int i = 1; i < 3; ++i) {
+                bx0 = std::min(bx0, q[i].x);
+                bx1 = std::max(bx1, q[i].x);
+                by0 = std::min(by0, q[i].y);
+                by1 = std::max(by1, q[i].y);
+            }
+            rect = bx1 > bx0 && by1 > by0;
+            for (int i = 0; i < 3 && rect; ++i) {
+                rect = (q[i].x == bx0 || q[i].x == bx1) && (q[i].y == by0 || q[i].y == by1);
+                for (int j = i + 1; j < 3 && rect; ++j) rect = (q[i].x == q[j].x) == (q[i].u == q[j].u) && (q[i].y == q[j].y) == (q[i].v == q[j].v);
+            }
+        }
+        float s0 = 1e30f, s1 = -1e30f, t0 = 1e30f, t1 = -1e30f;
+        for (uint32_t i = 0; i < nv; ++i) {
+            const V& q = verts[i];
+            s0 = std::min(s0, q.s / q.q * sw);
+            s1 = std::max(s1, q.s / q.q * sw);
+            t0 = std::min(t0, q.t / q.q * sh);
+            t1 = std::max(t1, q.t / q.q * sh);
+        }
+        auto whole = [](float x) { return std::abs(x - std::round(x)) < 1.0f / 32.0f; };
+        const float cw = s1 - s0, ch = t1 - t0;
+        rect = rect && whole(s0) && whole(t0) && std::abs(ch - 16.0f) < 1.0f / 32.0f &&
+               (std::abs(cw - 16.0f) < 1.0f / 32.0f || std::abs(cw - 24.0f) < 1.0f / 32.0f);
+        if (rect) {
+            const float sl = (std::round(s0) + 0.5f) / sw, sr = (std::round(s1) - 0.5f) / sw;
+            const float tl = (std::round(t0) + 0.5f) / sh, tr = (std::round(t1) - 0.5f) / sh;
+            for (uint32_t i = 0; i < nv; ++i) {
+                V& q = verts[i];
+                q.c0 = sl;
+                q.c1 = tl;
+                q.c2 = sr;
+                q.c3 = tr;
+            }
+        }
+    }
+    if (!p.vu && !p.wide && !crop_3d && (p.type == 6 || p.type == 3)) {
+        float bx0 = p.v[0].x, bx1 = bx0, by0 = p.v[0].y, by1 = by0;
+        for (size_t i = 1; i < (p.type == 6 ? 2u : 3u); ++i) {
+            bx0 = std::min(bx0, p.v[i].x);
+            bx1 = std::max(bx1, p.v[i].x);
+            by0 = std::min(by0, p.v[i].y);
+            by1 = std::max(by1, p.v[i].y);
+        }
+        bx0 = std::max(bx0, static_cast<float>(field(st.scissor, 0, 11)));
+        bx1 = std::min(bx1, static_cast<float>(field(st.scissor, 16, 11) + 1));
+        by0 = std::max(by0, static_cast<float>(field(st.scissor, 32, 11)));
+        by1 = std::min(by1, static_cast<float>(field(st.scissor, 48, 11) + 1));
+        if (std::ceil(bx0) >= bx1 || std::ceil(by0) >= by1) { R.kind = 1; return; }
+    }
+    bool to_left = false, to_right = false, full_span = false, edge_fill = false;
+    if ((!to_rt || rt_2d) && (sx < 1.0f || crop_on)) {
+        float x0 = verts[0].x, x1 = x0, y0 = verts[0].y, y1 = y0;
+        for (uint32_t i = 0; i < nv; ++i) {
+            const V& q = verts[i];
+            x0 = std::min(x0, q.x);
+            x1 = std::max(x1, q.x);
+            y0 = std::min(y0, q.y);
+            y1 = std::max(y1, q.y);
+        }
+        full_span = (x0 <= 0.0f && x1 >= FB_W) || (y0 <= 0.0f && y1 >= FB_H);
+        if (crop_on && !tme && (x0 <= 0.0f || x1 >= FB_W || y0 <= 0.0f || y1 >= FB_H)) edge_fill = true;
+        if (full_span && sx < 1.0f) {
+            to_left = x0 <= 0.0f;
+            to_right = x1 >= FB_W;
+            for (uint32_t i = 0; i < nv; ++i) {
+                V& q = verts[i];
+                if (q.x <= 0.0f) q.x = FB_W * 0.5f * (1.0f - 1.0f / sx);
+                else if (q.x >= FB_W) q.x = FB_W * 0.5f * (1.0f + 1.0f / sx);
+            }
+        }
+    }
+    float hud_dx = 0.0f;
+    if (v.hud_widen > 1.0001f && (p.hud == 1 || p.hud == 2) && (!to_rt || rt_2d) && !proj3d && !p.vu && !full_span && sx < 1.0f) {
+        const float shift = FB_W * 0.5f * (std::min(v.hud_widen, 1.0f / sx) - 1.0f);
+        const float kx = sx * static_cast<float>(v.w) / FB_W;
+        hud_dx = std::round(shift * kx) / kx * (p.hud == 1 ? -1.0f : 1.0f);
+        for (uint32_t i = 0; i < nv; ++i) verts[i].x += hud_dx;
+    }
+    RepKey k;
+    k.want = want;
+    k.to_rt = to_rt;
+    k.sx = sx;
+    k.lines = p.type == 1;
+    static const bool s_fog = std::getenv("RAC3_GS_FOG") != nullptr;
+    k.fge = s_fog && field(st.prim, 5, 1) != 0 ? 1 : 0;
+    k.fogcol = k.fge != 0 ? static_cast<std::uint32_t>(st.fogcol & 0xffffffu) : 0;
+    k.tme = tme ? 1 : 0;
+    k.tfx = static_cast<int>(field(st.tex0, 35, 2));
+    k.tcc = static_cast<int>(field(st.tex0, 34, 1));
+    k.ate = static_cast<int>(field(st.test, 0, 1));
+    k.atst = static_cast<int>(field(st.test, 1, 3));
+    k.aref = static_cast<int>(field(st.test, 4, 8));
+    k.afail = static_cast<int>(field(st.test, 12, 2));
+    k.datm = static_cast<int>(field(st.test, 15, 1));
+    k.scr = scr_tex ? 1 : 0;
+    k.dt = date ? 1 : 0;
+    k.fbmsk = field(st.frame, 32, 32);
+    if (tme) {
+        R.flags |= kPrepTex;
+        R.img = p.tex.get();
+        R.tex0 = st.tex0;
+        R.texa = st.texa;
+        R.mip_n = p.mip_n;
+        k.lin = field(st.tex1, 5, 1) != 0 ? 1 : 0;
+        k.wrap_s = field(st.clamp, 0, 2) == 0 ? 1 : 0;
+        k.wrap_t = field(st.clamp, 2, 2) == 0 ? 1 : 0;
+        k.lin_min = field(st.tex1, 6, 3) >= 4 ? 1 : 0;
+        k.mip_n = p.mip_n;
+    }
+    k.mip_lo = p.mip_lo;
+    k.lcm = static_cast<int>(field(st.tex1, 0, 1));
+    k.mxl = static_cast<int>(std::min(field(st.tex1, 2, 3), 3u));
+    k.mip_k = static_cast<float>(static_cast<int32_t>(field(st.tex1, 32, 12) << 20) >> 20) / 16.0f;
+    k.mip_l = static_cast<float>(1u << field(st.tex1, 19, 2));
+    k.blend = field(st.prim, 6, 1) != 0;
+    k.alpha = k.blend ? st.alpha : 0;
+    k.ztest = ztest;
+    k.ztst = static_cast<int>(ztst);
+    k.zwrite = ztest && field(st.zbuf, 32, 1) == 0;
+    int x0 = static_cast<int>(field(st.scissor, 0, 11)), x1 = static_cast<int>(field(st.scissor, 16, 11));
+    int y0 = static_cast<int>(field(st.scissor, 32, 11)), y1 = static_cast<int>(field(st.scissor, 48, 11));
+    if (v.hide_edge_slivers && !to_rt && tme && !crop_3d && !p.vu && !p.wide) {
+        float bx0 = verts[0].x, bx1 = bx0, by0 = verts[0].y, by1 = by0;
+        for (uint32_t i = 0; i < nv; ++i) {
+            const V& q = verts[i];
+            bx0 = std::min(bx0, q.x);
+            bx1 = std::max(bx1, q.x);
+            by0 = std::min(by0, q.y);
+            by1 = std::max(by1, q.y);
+        }
+        constexpr float kSliver = 4.0f;
+        if ((bx1 > FB_W + 0.5f && bx0 >= FB_W - kSliver) || (bx0 < -0.5f && bx1 <= kSliver) || (by0 < -0.5f && by1 <= kSliver)) { R.kind = 1; return; }
+    }
+    if (crop_on && !crop_3d && !p.vu && !p.wide && !full_span && !edge_fill) {
+        const int cw = static_cast<int>(FB_W), ch = static_cast<int>(FB_H);
+        x0 = std::max(x0, v.crop[0]);
+        x1 = std::min(x1, cw - 1 - v.crop[1]);
+        y0 = std::max(y0, v.crop[2]);
+        y1 = std::min(y1, ch - 1 - v.crop[3]);
+        if (x1 < x0 || y1 < y0) { R.kind = 1; return; }
+    }
+    if (to_rt) {
+        // (the target as render_target(fbp, rw, rh) leaves it: its scale rt_scale_of(rw)'s)
+        float rkx = 1.0f, rky = 1.0f;
+        {
+            const bool scl = c.rt_fbw > 0 && rw == c.rt_fbw * 64;
+            rkx = scl ? c.rt_kx : 1.0f;
+            rky = scl ? c.rt_ky : 1.0f;
+        }
+        if (rkx == 1.0f && rky == 1.0f) {
+            k.sc[0] = x0; k.sc[1] = y0; k.sc[2] = x1 - x0 + 1; k.sc[3] = y1 - y0 + 1;
+        } else {
+            const int a0 = static_cast<int>(std::lround(static_cast<float>(x0) * rkx)), a1 = static_cast<int>(std::lround(static_cast<float>(x1 + 1) * rkx));
+            const int b0 = static_cast<int>(std::lround(static_cast<float>(y0) * rky)), b1 = static_cast<int>(std::lround(static_cast<float>(y1 + 1) * rky));
+            k.sc[0] = a0; k.sc[1] = b0; k.sc[2] = a1 - a0; k.sc[3] = b1 - b0;
+        }
+    } else if (hud_dx != 0.0f) {
+        auto wxu = [&](float x) { return static_cast<float>(v.x) + ((x / FB_W * 2.0f - 1.0f) * sx + 1.0f) * 0.5f * static_cast<float>(v.w); };
+        const float sy = static_cast<float>(v.h) / FB_H;
+        const int sx0 = std::clamp(static_cast<int>(wxu(static_cast<float>(x0) + hud_dx)), v.x, v.x + v.w);
+        const int sx1 = std::clamp(static_cast<int>(wxu(static_cast<float>(x1 + 1) + hud_dx)), v.x, v.x + v.w);
+        k.sc[0] = sx0;
+        k.sc[1] = static_cast<int>(static_cast<float>(v.y) + static_cast<float>(v.h) - static_cast<float>(y1 + 1) * sy);
+        k.sc[2] = std::max(0, sx1 - sx0);
+        k.sc[3] = static_cast<int>(static_cast<float>(y1 - y0 + 1) * sy);
+    } else {
+        auto wx = [&](float x) { return static_cast<float>(v.x) + ((std::clamp(x, 0.0f, FB_W) / FB_W * 2.0f - 1.0f) * sx + 1.0f) * 0.5f * static_cast<float>(v.w); };
+        const float sy = static_cast<float>(v.h) / FB_H;
+        const bool wide = (p.wide || proj3d) && sx < 1.0f && !v.cut_3d;
+        const int sx0 = (to_left || wide) && x0 <= 0 ? v.x : static_cast<int>(wx(static_cast<float>(x0)));
+        const int sx1 = (to_right || wide) && static_cast<float>(x1 + 1) >= FB_W ? v.x + v.w : static_cast<int>(wx(static_cast<float>(x1 + 1)));
+        k.sc[0] = sx0;
+        k.sc[1] = static_cast<int>(static_cast<float>(v.y) + static_cast<float>(v.h) - static_cast<float>(y1 + 1) * sy);
+        k.sc[2] = sx1 - sx0;
+        k.sc[3] = static_cast<int>(static_cast<float>(y1 - y0 + 1) * sy);
+    }
+    // drawn: the key's state kept once for a run of the same (its textures' members the loop's)
+    R.kind = 2;
+    R.flags |= kPrepDraw;
+    if (out.keys.empty() || !(out.keys.back() == k)) out.keys.push_back(k);
+    R.sid = (chunk << 16) | static_cast<uint32_t>(out.keys.size() - 1);
+    R.voff = static_cast<uint32_t>(out.verts.size());
+    R.nv = static_cast<uint8_t>(nv);
+    out.verts.insert(out.verts.end(), verts, verts + nv);
+    // (a VU primitive's decisions read none of its vertices but for the full-span 2D's, here not taken: the memo)
+    if (p.vu && p.batch == nullptr && !((!to_rt || rt_2d) && (sx < 1.0f || crop_on))) {
+        memo.prev = &pr;
+        memo.R = R;
+        memo.rt_z = rt_z, memo.ztest = ztest, memo.fst = fst, memo.rt_zs = rt_zs, memo.tw = tw, memo.th = th;
+    }
+}
+
+// the primitives read ahead by the records' loop (RAC3_PERF_REPLICA_PREP_PF=n, testing; 0 none)
+size_t prep_prefetch() {
+    static const size_t n = [] {
+        const char* e = std::getenv("RAC3_PERF_REPLICA_PREP_PF");
+        return e != nullptr ? static_cast<size_t>(std::max(0, std::atoi(e))) : 4u;
+    }();
+    return n;
+}
+// the first pass's chunk: the pages its primitives sample (draw_list's set, as bits) and whether the sections are noted
+void prep_sampled(PrepPool& P, size_t b, size_t e) {
+    const std::vector<Primitive>& prims = *P.ctx.prims;
+    auto frame_format = [](uint32_t psm) { return psm == 0x00 || psm == 0x01 || psm == 0x02 || psm == 0x0a; };
+    auto note = [&](uint32_t tbp) { P.samp_bits[(tbp >> 6) & 255].fetch_or(1ull << (tbp & 63), std::memory_order_relaxed); };
+    bool hud = false;
+    for (size_t i = b; i < e; ++i) {
+        const Primitive& p = prims[i];
+        if (field(p.st.prim, 4, 1) != 0 && frame_format(field(p.st.tex0, 20, 6))) note(field(p.st.tex0, 0, 14));
+        if (p.type == 9 && p.batch)
+            for (const HostBatch::Group& g : p.batch->groups)
+                if (field(g.st.prim, 4, 1) != 0 && frame_format(field(g.st.tex0, 20, 6))) note(field(g.st.tex0, 0, 14));
+        hud = hud || p.type == 11;
+    }
+    if (hud) P.hud.store(1, std::memory_order_relaxed);
+}
+// waits until `done` (a chunk made on another thread: microseconds): spinning, then yielding, then short sleeps; no wake-ups to lose. A
+// wait past 2 s is reported (with the job's state) - a thread lost would show there
+template <class F>
+void prep_until(PrepPool& P, const char* what, F done) {
+    for (int i = 0; i < 4000; ++i) {
+        if (done()) return;
+#ifdef RAC3_PREP_MXCSR
+        _mm_pause();
+#endif
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    bool said = false;
+    for (int i = 0; !done(); ++i) {
+        if (i < 200) std::this_thread::yield();
+        else std::this_thread::sleep_for(std::chrono::microseconds(50));
+        if (!said && (i & 255) == 255 && std::chrono::steady_clock::now() - t0 > std::chrono::seconds(2)) {
+            said = true;
+            const uint64_t t = P.ticket.load();
+            std::fprintf(stderr, "[replica-prep] waiting for %s over 2 s: ticket job %u chunk %llu, chunks %zu, sampled pages done %u\n", what,
+                         static_cast<unsigned>(t >> 32), static_cast<unsigned long long>(t & 0xffffffffu), P.nc, P.samp_done.load());
+        }
+    }
+}
+// claims and runs the job `gen`'s chunks until none is left (a worker, or the main thread helping); `upto` (the main thread): only
+// tickets below it
+void prep_run(PrepPool& P, uint32_t gen, size_t nc, uint64_t upto) {
+    uint64_t t = P.ticket.load(std::memory_order_acquire);
+    for (;;) {
+        if (static_cast<uint32_t>(t >> 32) != gen) return;
+        const uint64_t c = t & 0xffffffffu;
+        if (c >= 2 * nc || c >= upto) return;
+        if (!P.ticket.compare_exchange_weak(t, t + 1, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
+        if (c < nc) {
+            prep_sampled(P, c * kPrepChunk, std::min(P.ctx.n, (c + 1) * kPrepChunk));
+            P.samp_done.fetch_add(1, std::memory_order_acq_rel);
+        } else {
+            const size_t ch = c - nc;
+            // (the sampled pages first: every first-pass chunk done)
+            prep_until(P, "a chunk's sampled pages", [&] { return P.samp_done.load(std::memory_order_acquire) >= nc; });
+            const bool hud_marked = P.hud.load(std::memory_order_relaxed) != 0;
+            PrepChunk& out = P.chunks[ch];
+            out.verts.clear();
+            out.keys.clear();
+            const size_t b = ch * kPrepChunk, e = std::min(P.ctx.n, b + kPrepChunk);
+            const size_t pf = prep_prefetch();
+            const char* base = reinterpret_cast<const char*>(P.ctx.prims->data());
+            PrepMemo memo;
+            for (size_t i = b; i < e; ++i) {
+                if (pf != 0 && i + pf < P.ctx.n) {  // (the primitive `pf` ahead read in early: the sink's thread wrote it, on another core)
+                    const char* q = base + (i + pf) * sizeof(Primitive);
+                    for (size_t o = 0; o < sizeof(Primitive); o += 64) __builtin_prefetch(q + o);
+                }
+                prep_one(P.ctx, hud_marked, i, P.recs[i], out, static_cast<uint32_t>(ch), memo);
+            }
+            P.ready[ch].store(gen, std::memory_order_release);
+        }
+        t = P.ticket.load(std::memory_order_acquire);
+    }
+}
+
+void prep_worker(int lane) {
+    PrepPool& P = prep_pool();
+    platform::set_thread_name("rac3-gsprep");
+    char name[32];
+    std::snprintf(name, sizeof name, "replica prep %d", lane + 1);
+    prof::thread_name(name);
+    platform::place_thread(platform::ThreadKind::Jobs);  // (M39's map: the job pool's cores)
+    uint32_t seen = 0;
+    std::unique_lock<std::mutex> lk(P.m);
+    for (;;) {
+        P.cv.wait(lk, [&] { return P.gen != seen; });
+        seen = P.gen;
+        const size_t nc = P.job_nc;
+        const PrepFloatEnv fe = P.fenv;
+        lk.unlock();
+        std::fesetenv(&fe.env);
+#ifdef RAC3_PREP_MXCSR
+        _mm_setcsr(fe.csr);  // (flush-to-zero, denormals-are-zero: not in every C library's fenv_t)
+#endif
+        {
+            const prof::Job pj(prof::kWorkerReplicaPrep, lane);
+            prep_run(P, seen, nc, UINT64_MAX);
+        }
+        lk.lock();
+    }
+}
+int prep_threads() {
+    static const int n = [] {
+        const char* e = std::getenv("RAC3_PERF_REPLICA_PREP_THREADS");
+        return e != nullptr ? std::clamp(std::atoi(e), 0, 8) : 3;
+    }();
+    return n;
+}
+// a job for `prims` (the frame's whole list) posted to the threads: its number
+uint32_t prep_post(PrepPool& P, const std::vector<Primitive>& prims, const Viewport& v, float FB_W, float FB_H, const DepthMap* depth, bool fx_external) {
+    if (!P.started) {
+        P.started = true;
+        for (int i = 0; i < prep_threads(); ++i) std::thread(prep_worker, i).detach();
+    }
+    const size_t n = prims.size(), nc = (n + kPrepChunk - 1) / kPrepChunk;
+    if (P.recs.size() < n) P.recs.resize(n);
+    if (P.chunks.size() < nc) P.chunks.resize(nc);
+    for (auto& w : P.samp_bits) w.store(0, std::memory_order_relaxed);
+    P.hud.store(0, std::memory_order_relaxed);
+    P.samp_done.store(0, std::memory_order_relaxed);
+    P.ctx.prims = &prims;
+    P.ctx.n = n;
+    P.ctx.v = v;
+    P.ctx.FB_W = FB_W;
+    P.ctx.FB_H = FB_H;
+    P.ctx.depth = depth;
+    P.ctx.fx_external = fx_external;
+    for (int i = 0; i < 256; ++i) P.ctx.k255[i] = static_cast<float>(i) / 255.0f;  // (in this thread's float environment, the records' too)
+    P.ctx.rt_kx = g_rt_kx;
+    P.ctx.rt_ky = g_rt_ky;
+    P.ctx.rt_fbw = g_rt_fbw;
+    P.nc = nc;
+    uint32_t gen = 0;
+    {
+        std::lock_guard<std::mutex> lk(P.m);
+        std::fegetenv(&P.fenv.env);
+#ifdef RAC3_PREP_MXCSR
+        P.fenv.csr = _mm_getcsr();
+#endif
+        if (++P.gen == 0) ++P.gen;  // (0: a chunk never made)
+        gen = P.gen;
+        P.job_nc = nc;
+        P.ticket.store(static_cast<uint64_t>(gen) << 32, std::memory_order_release);
+    }
+    P.cv.notify_all();
+    return gen;
+}
+// the main thread: chunk `ch`'s records, made by it if no thread has taken it yet
+void prep_wait(PrepPool& P, uint32_t gen, size_t ch) {
+    if (P.ready[ch].load(std::memory_order_acquire) == gen) return;
+    prep_run(P, gen, P.nc, P.nc + ch + 1);
+    uint32_t r = P.ready[ch].load(std::memory_order_acquire);
+    if (r == gen) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    prep_until(P, "a chunk's records", [&] { return P.ready[ch].load(std::memory_order_acquire) == gen; });
+    ++P.waits;
+    P.wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
 void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_external, const Gs::TexStats* tex, int win_w, int win_h, float FB_W, float FB_H,
                const DepthMap* depth, const Viewport* vp, int prim_filter, size_t from, size_t to) {
     if (prims.empty() || from >= std::min(to, prims.size())) return;
+    // (M45) the records' pool is one: only the outermost drawing (no call inside another's, none from another thread at once) uses it
+    static std::atomic<int> s_draw_depth{0};
+    struct DepthGuard {
+        bool outer;
+        DepthGuard() : outer(s_draw_depth.fetch_add(1, std::memory_order_acq_rel) == 0) {}
+        ~DepthGuard() { s_draw_depth.fetch_sub(1, std::memory_order_acq_rel); }
+    } depth_guard;
     if (flake_on()) g_flake.mark = -1;
     const auto draw_t0 = std::chrono::steady_clock::now();
     draw_init();
@@ -1934,7 +2634,39 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         return e != nullptr && std::atoi(e) != 0;
     }();
     std::vector<uint8_t> sampled_bit(s_fast ? 1u << 14 : 0u, 0);
-    if (s_fast) {
+    // (M45, RAC3_PERF_REPLICA_PREP) the frame's whole list prepared on the threads (above): the sampled pages from their first pass
+    const int prep_mode = replica_prep_mode();
+    static const bool s_prep_blocked = std::getenv("RAC3_GS_PROBE_SKIP") != nullptr || std::getenv("RAC3_2D_EDGES") != nullptr;  // (testing hooks)
+    PrepPool* P = nullptr;
+    uint32_t pgen = 0;
+    size_t pnc = 0;
+    if (prep_mode != 0 && depth_guard.outer && from == 0 && std::min(to, prims.size()) == prims.size() && prim_filter == 0 && !s_fast && !s_prep_blocked &&
+        prims.size() <= kPrepChunk * kPrepMaxChunks) {
+        P = &prep_pool();
+        pgen = prep_post(*P, prims, v, FB_W, FB_H, depth, fx_external);
+        pnc = P->nc;
+        prep_run(*P, pgen, pnc, pnc);  // (the main thread helps with the first pass)
+        prep_until(*P, "the sampled pages", [&] { return P->samp_done.load(std::memory_order_acquire) >= pnc; });
+        for (uint32_t w = 0; w < 256; ++w)
+            for (uint64_t b = P->samp_bits[w].load(std::memory_order_relaxed); b != 0; b &= b - 1)
+                sampled.insert(sampled.end(), w * 64 + static_cast<uint32_t>(__builtin_ctzll(b)));
+    }
+    if (P != nullptr && prep_mode == 2) {  // (testing: the loop's own set too, compared)
+        std::set<uint32_t> own;
+        for (const Primitive& p : prims) {
+            if (field(p.st.prim, 4, 1) != 0 && frame_format(field(p.st.tex0, 20, 6))) own.insert(field(p.st.tex0, 0, 14));
+            if (p.type == 9 && p.batch)
+                for (const HostBatch::Group& g : p.batch->groups)
+                    if (field(g.st.prim, 4, 1) != 0 && frame_format(field(g.st.tex0, 20, 6))) own.insert(field(g.st.tex0, 0, 14));
+        }
+        ++g_prep_chk[0];
+        if (own != sampled) {
+            ++g_prep_chk[1];
+            std::fprintf(stderr, "[replica-prep] the sampled pages differ (%zu, the loop's %zu)\n", sampled.size(), own.size());
+        }
+    }
+    if (P != nullptr) {
+    } else if (s_fast) {
         auto note = [&](uint32_t tbp) {
             if (sampled_bit[tbp] == 0) sampled_bit[tbp] = 1, sampled.insert(tbp);
         };
@@ -1960,27 +2692,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     // order of the primitives (and so of the blending) is the same; a primitive that copies the
     // screen (DATE / frame sampling) is drawn alone, a texture upload or a render target (re)creation
     // closes the batch before it happens (they would change what the waiting vertices draw with).
-    struct Key {
-        int want = -1;
-        bool to_rt = false;
-        float sx = 1.0f;
-        bool lines = false;
-        int fge = 0;
-        std::uint32_t fogcol = 0;
-        int tme = 0, tfx = 0, tcc = 0, ate = 0, atst = 0, aref = 0, afail = 0, datm = 0, scr = 0, dt = 0;
-        std::uint32_t fbmsk = 0;
-        std::uint64_t tex = 0;  // (a GL texture's name; with Vulkan its vk::GpuImage's address)
-        int lin = 0, wrap_s = 0, wrap_t = 0;
-        int mip_n = 0, mip_lo = 0, lcm = 0, mxl = 0, lin_min = 0;
-        float mip_k = 0.0f, mip_l = 0.0f;
-        std::uint64_t mip_id[3] = {0, 0, 0};
-        bool blend = false;
-        std::uint64_t alpha = 0;
-        bool ztest = false, zwrite = false;
-        int ztst = 0;
-        int sc[4] = {0, 0, 0, 0};
-        bool operator==(const Key&) const = default;
-    };
+    using Key = RepKey;  // (M45: at the file's scope, the records' too)
     std::vector<V> batch;
     Key cur, applied;  // the last primitive's key, and the one the GL state was last set to
     struct ProgState {
@@ -2334,7 +3046,15 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     std::vector<uint8_t> fake_made;
     // (M8) the frame's sections noted (src/render/hud_wide.h): its marker among the primitives
     bool hud_marked = false;
+    if (P != nullptr && prep_mode != 2) {
+        hud_marked = P->hud.load(std::memory_order_relaxed) != 0;  // (M45: the first pass's)
+    } else {
     for (size_t pi = from; pi < std::min(to, prims.size()) && !hud_marked; ++pi) hud_marked = prims[pi].type == 11;
+    }
+    if (P != nullptr && prep_mode == 2 && hud_marked != (P->hud.load(std::memory_order_relaxed) != 0)) {
+        ++g_prep_chk[1];
+        std::fprintf(stderr, "[replica-prep] the sections' mark differs\n");
+    }
     // (testing, RAC3_GS_PROBE_SKIP=<i>,..: those primitives of every drawing not drawn - which of them makes a pixel)
     static const std::vector<size_t> s_skip = [] {
         std::vector<size_t> v;
@@ -2608,8 +3328,265 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         for (size_t i = from; i < prim_end; ++i)
             if (prims[i].type == 10) g_flake.last = static_cast<long>(i);
     }
+    // (M45, RAC3_PERF_REPLICA_PREP) a prepared primitive's second part: the loop's own steps that read or change the drawing's state, in
+    // its order (the render target's, the textures', the key against the last, the draw), from the record and the chunk's key and vertices
+    constexpr uint32_t kNoSid = 0xffffffffu;
+    uint32_t cur_sid = kNoSid;  // the chunk's key `cur` was made from (its textures' members aside); kNoSid: the loop's own
+    size_t prep_ch = SIZE_MAX;
+    uint64_t prep_n[3] = {0, 0, 0};  // (the frame's records by kind)
+    uint64_t prep_keys = 0;          // (keys set from a record)
+    uint64_t prep_rtn = 0, prep_mip = 0;  // (records into a render target; with mip levels)
+    // (the target the last record found made at its size: the same target and size again finds it so - nothing but a record of another
+    // size for it remakes it, and the loop's own path forgets it - without the map's lookups)
+    RenderTarget* rt_c = nullptr;
+    uint32_t rt_c_fbp = 0;
+    int rt_c_w = 0, rt_c_h = 0;
+    auto prep_rt = [&](const PrepRec& R) {
+        const uint32_t fbp = R.fbp;
+        if (rt_c == nullptr || fbp != rt_c_fbp || R.rw != rt_c_w || R.rh != rt_c_h) {
+            const auto it = g_rt.find(fbp);
+            if (it == g_rt.end() || rt_stale(it->second, R.rw, R.rh)) {
+                close_batch();
+                cur_rt = -2;
+                dirty = true;
+            }
+            rt_c = &render_target(fbp, R.rw, R.rh);
+            rt_c_fbp = fbp, rt_c_w = R.rw, rt_c_h = R.rh;
+        }
+        if (R.rt_z != 0) {
+            RenderTarget& r = *rt_c;
+            r.zbp = static_cast<int>(R.zbp);
+            r.zpsm = R.zpsm;
+            r.zuse = ++g_zuse;
+            if (r.depth == 0 || r.depth_w != r.w || r.depth_h != r.h) {
+                close_batch();
+                render_target_depth(r);
+                cur_rt = -2;
+                dirty = true;
+            }
+        }
+    };
+    auto prep_tex = [&](const PrepRec& R, const Primitive& p, uint64_t& ktex, uint64_t* kmip) {
+        if (last_tex_valid && R.img == last_tex_img && R.tex0 == last_tex0 && R.texa == last_texa) {
+            ktex = last_tex_id;
+        } else {
+            if (texture_stale(gs, R.tex0, R.texa, R.img)) {
+                ++g_stat_stale;
+                close_batch();
+                dirty = true;
+            }
+            ktex = texture_for(gs, R.tex0, R.texa, R.img);
+            if (vkon) ktex = reinterpret_cast<std::uint64_t>(&tex_entry(R.tex0 & 0x1fffffffffffffffull, R.texa).img);
+            last_tex_valid = true;
+            last_tex_img = R.img;
+            last_tex0 = R.tex0;
+            last_texa = R.texa;
+            last_tex_id = ktex;
+        }
+        for (int m = 0; m < R.mip_n; ++m) {
+            if (texture_stale(gs, p.mip_tex0[m], R.texa, p.mip_tex[m].get())) {
+                close_batch();
+                dirty = true;
+            }
+            kmip[m] = texture_for(gs, p.mip_tex0[m], R.texa, p.mip_tex[m].get());
+            if (vkon) kmip[m] = reinterpret_cast<std::uint64_t>(&tex_entry(p.mip_tex0[m] & 0x1fffffffffffffffull, R.texa).img);
+            last_tex_valid = false;
+        }
+    };
+    // the loop's state change for a key `k` of a record (not alone: no DATE, no screen copy, no target sampled)
+    auto prep_apply = [&](const Key& k, const PrepRec& R) {
+        close_batch();
+        const bool to_rt = (R.flags & kPrepRt) != 0;
+        const uint32_t fbp = R.fbp;
+        const int want = to_rt ? static_cast<int>(fbp) : -1;
+        auto chg = [&](auto m) { return dirty || k.*m != applied.*m; };
+        if (want != cur_rt) {
+            if (to_rt) {
+                const RenderTarget& r = g_rt[fbp];
+                if (vkon) {
+                    vk_bind(static_cast<int>(fbp));
+                    vk::set_viewport(0, 0, r.w, r.h);
+                } else {
+                    glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
+                    glViewport(0, 0, r.w, r.h);
+                }
+                cur_fbw = static_cast<float>(r.lw);
+                cur_fbh = static_cast<float>(r.lh);
+                cur_rtflag = 1;
+            } else {
+                if (vkon) {
+                    vk_bind(-1);
+                    vk::set_viewport(v.x, v.y, v.w, v.h);
+                } else {
+                    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(screen_fbo));
+                    glViewport(v.x, v.y, v.w, v.h);
+                }
+                cur_fbw = FB_W;
+                cur_fbh = FB_H;
+                cur_rtflag = 0;
+            }
+            cur_rt = want;
+        }
+        if (vkon) {
+            vk::set_scissor(true, k.sc[0], k.sc[1], k.sc[2], k.sc[3]);
+        } else {
+            if (chg(&Key::fbmsk)) glColorMask((k.fbmsk & 0xffu) != 0xffu, (k.fbmsk & 0xff00u) != 0xff00u, (k.fbmsk & 0xff0000u) != 0xff0000u, (k.fbmsk & 0xff000000u) != 0xff000000u);
+            if (k.tme != 0) {
+                if (chg(&Key::tex) || chg(&Key::lin) || chg(&Key::wrap_s) || chg(&Key::wrap_t)) {
+                    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(k.tex));
+                    const bool lin = k.lin != 0;
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, lin ? GL_LINEAR : GL_NEAREST);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, lin ? GL_LINEAR : GL_NEAREST);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, k.wrap_s ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, k.wrap_t ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+                }
+                if (k.mip_n > 0 && (chg(&Key::mip_n) || chg(&Key::lin_min) || chg(&Key::wrap_s) || chg(&Key::wrap_t) || dirty || k.mip_id[0] != applied.mip_id[0] || k.mip_id[1] != applied.mip_id[1] || k.mip_id[2] != applied.mip_id[2])) {
+                    const bool lin_min = k.lin_min != 0;
+                    for (int m = 0; m < k.mip_n; ++m) {
+                        glActiveTexture(GL_TEXTURE2 + m);
+                        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(k.mip_id[m]));
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, lin_min ? GL_LINEAR : GL_NEAREST);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, lin_min ? GL_LINEAR : GL_NEAREST);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, k.wrap_s ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, k.wrap_t ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+                    }
+                    glActiveTexture(GL_TEXTURE0);
+                }
+            }
+            if (chg(&Key::blend) || chg(&Key::alpha) || chg(&Key::to_rt)) {
+                DrawState bs{};  // (blend_state reads PRIM's ABE and ALPHA: the key's)
+                bs.prim = k.blend ? (1ull << 6) : 0;
+                bs.alpha = k.alpha;
+                blend_state(bs, to_rt);
+            }
+            if (chg(&Key::ztest) || chg(&Key::ztst) || chg(&Key::zwrite)) {
+                if (k.ztest) {
+                    glEnable(GL_DEPTH_TEST);
+                    glDepthFunc(k.ztst == 0 ? GL_NEVER : k.ztst == 1 ? GL_ALWAYS : k.ztst == 2 ? GL_LEQUAL : GL_LESS);
+                    glDepthMask(k.zwrite ? GL_TRUE : GL_FALSE);
+                } else {
+                    glDisable(GL_DEPTH_TEST);
+                    glDepthMask(GL_FALSE);
+                }
+            }
+            if (dirty || std::memcmp(k.sc, applied.sc, sizeof k.sc) != 0) glScissor(k.sc[0], k.sc[1], k.sc[2], k.sc[3]);
+            batch_mode = k.lines ? GL_LINES : GL_TRIANGLES;
+        }
+        cur = k;
+        applied = k;
+        dirty = false;
+        have = true;
+    };
+    // (=2, testing) what the loop's own path did with the primitive `chk_pi`, compared with its record at the next one
+    struct PrepChk {
+        bool hrf = false, rt = false, tex = false, drawn = false, zfxn = false;
+        uint32_t fbp = 0, zbp = 0, zpsm = 0;
+        int rw = 0, rh = 0, rt_z = 0;
+        const TexImage* img = nullptr;
+        uint64_t tex0 = 0, texa = 0;
+        int mip_n = 0;
+        Key k;
+        std::vector<V> v;
+    } chk;
+    const bool chk_on = P != nullptr && prep_mode == 2;
+    size_t chk_pi = SIZE_MAX;
+    auto prep_check = [&] {
+        if (chk_pi == SIZE_MAX) return;
+        const PrepRec& R = P->recs[chk_pi];
+        ++prep_n[R.kind];
+        if (R.kind == 0) return;
+        ++g_prep_chk[2];
+        if (chk.zfxn) {  // (drawn as a Z buffer's view: the record must have sent it there first)
+            if ((R.flags & kPrepZfx) == 0 && g_prep_chk[3]++ < 12) std::fprintf(stderr, "[replica-prep] primitive %zu: a Z view without the record's flag\n", chk_pi);
+            chk_pi = SIZE_MAX;
+            return;
+        }
+        bool ok = chk.hrf == ((R.flags & kPrepHrf) != 0) && chk.rt == ((R.flags & kPrepRt) != 0) && chk.tex == ((R.flags & kPrepTex) != 0) &&
+                  chk.drawn == (R.kind == 2);
+        if (ok && chk.rt) ok = chk.fbp == R.fbp && chk.rw == R.rw && chk.rh == R.rh && chk.rt_z == R.rt_z && (R.rt_z == 0 || (chk.zbp == R.zbp && chk.zpsm == R.zpsm));
+        if (ok && chk.tex) ok = chk.img == R.img && chk.tex0 == R.tex0 && chk.texa == R.texa && chk.mip_n == R.mip_n;
+        if (ok && chk.drawn) {
+            Key a = chk.k;
+            a.tex = 0;
+            a.mip_id[0] = a.mip_id[1] = a.mip_id[2] = 0;
+            const PrepChunk& C = P->chunks[R.sid >> 16];
+            const Key& b = C.keys[R.sid & 0xffff];
+            ok = a == b && std::memcmp(&a.sx, &b.sx, sizeof a.sx) == 0 && std::memcmp(&a.mip_k, &b.mip_k, sizeof a.mip_k) == 0 &&
+                 std::memcmp(&a.mip_l, &b.mip_l, sizeof a.mip_l) == 0 && chk.v.size() == R.nv &&
+                 std::memcmp(chk.v.data(), C.verts.data() + R.voff, R.nv * sizeof(V)) == 0;
+        }
+        if (!ok) {
+            if (g_prep_chk[3]++ < 12)
+                std::fprintf(stderr, "[replica-prep] primitive %zu (type %d) differs: kind %d flags %x, the loop's hrf %d rt %d tex %d drawn %d (%zu vertices, the record's %d)\n",
+                             chk_pi, prims[chk_pi].type, R.kind, R.flags, chk.hrf ? 1 : 0, chk.rt ? 1 : 0, chk.tex ? 1 : 0, chk.drawn ? 1 : 0, chk.v.size(), R.nv);
+        }
+        chk_pi = SIZE_MAX;
+    };
     for (size_t pi = from; pi < prim_end; ++pi) {
-        if (zre != nullptr) zread_try(pi);
+        if (zre != nullptr) {
+            zread_try(pi);
+            rt_c = nullptr;
+        }
+        if (P != nullptr) {  // (M45)
+            const size_t ch = pi / kPrepChunk;
+            if (ch != prep_ch) {
+                prep_wait(*P, pgen, ch);
+                prep_ch = ch;
+            }
+            if (chk_on) {
+                prep_check();
+                chk = PrepChk{};
+                chk_pi = pi;
+            } else if (const PrepRec& R = P->recs[pi]; R.kind == 0) {
+                ++prep_n[0];
+                rt_c = nullptr;  // (the loop's own path may make targets: forgotten)
+            } else {
+                if ((R.flags & kPrepZfx) != 0) {  // (a view of a target's Z buffer: drawn so, as the loop's own path)
+                    rt_c = nullptr;
+                    if (const size_t n = zfx_try(pi); n != 0) {
+                        pi += n - 1;
+                        continue;
+                    }
+                }
+                ++prep_n[R.kind];
+                prep_rtn += (R.flags & kPrepRt) != 0 ? 1 : 0;
+                prep_mip += R.mip_n > 0 ? 1 : 0;
+                if ((R.flags & kPrepHrf) != 0) host_run_fbp = -1;
+                if ((R.flags & kPrepRt) != 0) prep_rt(R);
+                uint64_t ktex = 0, kmip[3] = {0, 0, 0};
+                if ((R.flags & kPrepTex) != 0) prep_tex(R, prims[pi], ktex, kmip);
+                if (R.kind != 2) continue;
+                if (!(have && R.sid == cur_sid && ktex == cur.tex && kmip[0] == cur.mip_id[0] && kmip[1] == cur.mip_id[1] && kmip[2] == cur.mip_id[2])) {
+                    Key k = P->chunks[R.sid >> 16].keys[R.sid & 0xffff];
+                    k.tex = ktex;
+                    k.mip_id[0] = kmip[0], k.mip_id[1] = kmip[1], k.mip_id[2] = kmip[2];
+                    if (!have || !(k == cur)) {
+                        prep_apply(k, R);
+                        ++prep_keys;
+                    }
+                    cur_sid = R.sid;
+                }
+                const V* q = P->chunks[R.sid >> 16].verts.data() + R.voff;
+                if (const size_t a = pi + 8; a < prims.size() && a / kPrepChunk == ch) {  // (a later record's vertices read in early)
+                    const PrepRec& Ra = P->recs[a];
+                    if (Ra.kind == 2) {
+                        const char* qa = reinterpret_cast<const char*>(P->chunks[ch].verts.data() + Ra.voff);
+                        __builtin_prefetch(qa);
+                        __builtin_prefetch(qa + 64);
+                        __builtin_prefetch(qa + 128);
+                    }
+                }
+                if (!items.empty() && !items.back().host) items.back().count += R.nv;
+                else {
+                    Item it;
+                    it.first = batch.size();
+                    it.count = R.nv;
+                    items.push_back(it);
+                }
+                batch.insert(batch.end(), q, q + R.nv);
+                continue;
+            }
+        }
         if (s_fast) {  // (M28c) the primitives ahead and their vertices read in early: some 20,000 a frame on levels 2, 4, 14, 17
             if (pi + 8 < prim_end) {
                 const char* q = reinterpret_cast<const char*>(&prims[pi + 8]);
@@ -2623,6 +3600,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         if ((v.twins == 1 && pr.twin == 2) || (v.twins == 2 && pr.twin == 1) || (v.twins == 4 && pr.twin != 2) || (v.twins == 5 && pr.twin != 1)) continue;  // (the dual check's other picture)
         if (pr.fx && fx_external) continue;  // (the MRP's)
         if (const size_t n = zfx_try(pi); n != 0) {  // (a view of a render target's Z buffer: drawn on its depth buffer)
+            if (chk_on) chk.zfxn = true;
             pi += n - 1;
             continue;
         }
@@ -2761,6 +3739,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             continue;
         }
         host_run_fbp = -1;
+        if (chk_on) chk.hrf = true;
         // a batch (type 9): its segments in order, each with its group's drawing state as the replica's triangles of that
         // state would be drawn, by the drawer of its kind
         const HostBatch* hb = nullptr;
@@ -2869,6 +3848,10 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             if (to_rt) {
                 rw = std::max(64, static_cast<int>(field(st.frame, 16, 6)) * 64);
                 rh = std::max(rw, 512);
+                if (chk_on) {
+                    chk.rt = true, chk.fbp = fbp, chk.rw = rw, chk.rh = rh, chk.rt_z = rt_z ? 1 : 0;
+                    chk.zbp = field(st.zbuf, 0, 9), chk.zpsm = field(st.zbuf, 24, 4);
+                }
                 const auto it = g_rt.find(fbp);
                 if (it == g_rt.end() || rt_stale(it->second, rw, rh)) {
                     close_batch();  // (re)creating the target: it binds and clears it
@@ -3097,6 +4080,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             k.dt = date ? 1 : 0;
             k.fbmsk = field(st.frame, 32, 32);  // FBMSK: the channels kept (whole bytes)
             if (tme) {
+                if (chk_on) chk.tex = true, chk.img = p.tex.get(), chk.tex0 = st.tex0, chk.texa = st.texa, chk.mip_n = p.mip_n;
                 if (from_rt && feedback) {
                     const auto cp = g_rt_read.find(fbp);
                     if (cp == g_rt_read.end() || cp->second.w != src_rt->second.w || cp->second.h != src_rt->second.h) {
@@ -3419,6 +4403,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     }
                     vk::set_scissor(true, k.sc[0], k.sc[1], k.sc[2], k.sc[3]);
                     cur = k;
+                    cur_sid = kNoSid;
                     applied = k;
                     dirty = false;
                     have = !alone;
@@ -3473,6 +4458,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 if (dirty || std::memcmp(k.sc, applied.sc, sizeof k.sc) != 0) glScissor(k.sc[0], k.sc[1], k.sc[2], k.sc[3]);
                 batch_mode = k.lines ? GL_LINES : GL_TRIANGLES;
                 cur = k;
+                cur_sid = kNoSid;
                 applied = k;
                 dirty = false;
                 have = !alone;
@@ -3509,10 +4495,31 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 items.push_back(it);
             }
             batch.insert(batch.end(), verts.begin(), verts.end());
+            if (chk_on) chk.drawn = true, chk.k = k, chk.v = verts;
             if (alone) close_batch();
         }
     }
     close_batch();
+    if (P != nullptr) {  // (M45) every chunk made (the threads done with the list) before the list may go
+        if (chk_on) prep_check();
+        for (size_t ch = 0; ch < pnc; ++ch) prep_wait(*P, pgen, ch);
+        static uint64_t s_n[3] = {0, 0, 0}, s_keys = 0, s_calls = 0, s_rtn = 0, s_mip = 0;
+        static const bool s_pstats = std::getenv("RAC3_FRAME_PROF") != nullptr;
+        if (s_pstats) {
+            for (int i = 0; i < 3; ++i) s_n[i] += prep_n[i];
+            s_keys += prep_keys;
+            s_rtn += prep_rtn;
+            s_mip += prep_mip;
+            if (++s_calls == 120) {
+                std::printf("[prof] gs replica prep per frame (M45): %.0f primitives drawn from their records, %.0f skipped, %.0f by the loop's own path; "
+                            "%.0f into render targets, %.0f mipmapped; %.1f keys set; the loop waited for a chunk %.1f times, %.3f ms\n",
+                            s_n[2] / 120.0, s_n[1] / 120.0, s_n[0] / 120.0, s_rtn / 120.0, s_mip / 120.0, s_keys / 120.0, P->waits / 120.0, P->wait_ms / 120.0);
+                s_n[0] = s_n[1] = s_n[2] = s_keys = s_calls = s_rtn = s_mip = 0;
+                P->waits = 0;
+                P->wait_ms = 0;
+            }
+        }
+    }
     if (flake_on() && !vkon && g_flake.mark >= 0) flake_prims(prims, static_cast<size_t>(g_flake.mark) + 1, prim_end);  // (M44, testing)
     if (zre != nullptr) zread_try(prim_end);  // (M42: past the frame's last primitive)
     if (!vkon && cur_prog != g_prog) glUseProgram(g_prog);

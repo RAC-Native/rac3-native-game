@@ -89,8 +89,9 @@ const StageInfo& stage_info(int s);
 // The worker threads whose jobs are timed (their busy wall time and their CPU time, per frame).
 // (kWorkerSink: the DMA sink's thread, its batches of VIF1 / GIF streams; kWorkerGame: the game thread's jobs, the update beside
 // the drawing; kWorkerJobs: the job pool's workers, src/jobs, their times summed; (M28c) kWorkerScene: the world scene's worker,
-// its builds (the mobys' walk beside it waited for, the batches planned); kWorkerMobyScene: the mobys' walk on its own thread)
-enum Worker : int { kWorkerSink, kWorkerGame, kWorkerJobs, kWorkerScene, kWorkerMobyScene, kWorkerCount };
+// its builds (the mobys' walk beside it waited for, the batches planned); kWorkerMobyScene: the mobys' walk on its own thread;
+// (M45) kWorkerReplicaPrep: the GS replica's primitives prepared for the drawing (gs_draw.cpp, RAC3_PERF_REPLICA_PREP), its threads summed)
+enum Worker : int { kWorkerSink, kWorkerGame, kWorkerJobs, kWorkerScene, kWorkerMobyScene, kWorkerReplicaPrep, kWorkerCount };
 const char* worker_name(int w);
 
 namespace detail {

@@ -63,7 +63,7 @@ const StageInfo kStages[kStageCount] = {
     {"Wait: 60 Hz pacing", true, false, rgb(70, 70, 70)},
     {"Present (swap, v-sync)", true, true, rgb(230, 60, 60)},
 };
-const char* const kWorkerNames[kWorkerCount] = {"DMA sink thread", "Game thread", "Job workers", "World scene", "Mobys' scene"};
+const char* const kWorkerNames[kWorkerCount] = {"DMA sink thread", "Game thread", "Job workers", "World scene", "Mobys' scene", "Replica prep"};
 
 double now_ms() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
