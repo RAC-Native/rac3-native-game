@@ -78,6 +78,7 @@ int32_t add_handler(std::vector<KernelState::Handler>& v, uint32_t cause, uint32
 }  // namespace
 
 void kernel_raise_dmac(int channel) { g_k.pending_dmac |= 1u << (channel & 31); }
+uint32_t kernel_dmac_mask() { return g_k.dmac_mask; }
 
 void kernel_raise_intc(int cause) { g_k.pending_intc |= 1u << (cause & 31); }
 

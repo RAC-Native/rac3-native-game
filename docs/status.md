@@ -438,6 +438,20 @@ the boot ELF's loader, which unpacks the game.
     binary) and 14 switch pairs plus a same-settings control with the picture hashed every frame (6 of them on Part A's binary): RAM, traces,
     shots identical, every Original frame's picture identical (Enhanced: a 1-2 frame flake with every M42 path inert, the control too;
     whether it predates M42 not shown); the gate PASS (golden and golden_packets). Part C: the widened Original game thread's top items listed.
+  - **M43: the Enhanced picture flake older than M42; the widened part sends' copies shared (2026-12-02)**, [performance.md](performance.md)
+    "M43". The Enhanced flake (1-2 frames a run whose picture differs by one level in a few pixels, level 1's 2583..3176) predates M42:
+    main's binary before it shows it on OpenGL and Vulkan; RAM, traces and shots never differ; Original shows none (L1 OW 26 runs, L23 /
+    L26 OW long pairs, the picture every frame). Localised with new testing hooks (`RAC3_FBHASH_REF`: the differing frame saved and the
+    lighting's intermediates hashed; `RAC3_INTER_AT`): everything up to and including the post pass's own picture identical in the flaky
+    frames, the ambient particles off still flaky - the divergence is in the later drawing (effects, 2D, presentation), likely GPU-side
+    (as M28b's l4_w; the replica's inputs not compared in a flaky frame); not fixed. radeonsi's optimised shader variants change two frames' OpenGL pixels deterministically (`AMD_DEBUG=nooptvariant`) but are
+    not the flake. B: `RAC3_PERF_WALK_COPY` (M38's) now on by default - the widened parts' sends 0.15-0.43 ms a frame shorter (quiet) and
+    0.17-1.0 (loaded) on levels 5, 16, 22 OW; non-temporal copies tried and taken out (slower); `RAC3_PERF_SKIN_FREE` (new, on) moves
+    the skinning memo's frees to a worker (~0.03 ms); the shadow records' tail census (VU0 registers dead around it, the scratchpad
+    buffers read: off-thread needs a last-writer scratchpad replay, not done); the walk off the thread not exact (74 % live pages).
+    Main's binary against M43's: 22 timing pairs within the noise (mean +0.8 % fps). Exact: 10 main-vs-new pairs (Vulkan 7, OpenGL 3)
+    and 5 switch / control pairs (`RAC3_PERF_WALK_COPY=2`: 90.6 million pieces, 0 differ): RAM every frame, traces, shots identical;
+    the gate PASS (golden).
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,

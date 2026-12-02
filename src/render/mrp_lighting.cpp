@@ -1402,6 +1402,10 @@ struct Post {
     int w = 0, h = 0, aw = 0, ah = 0, rw = 0, rh = 0;
     uint64_t frames = 0;
 } g_post;
+struct PostSnap {  // (M43, testing) the post pass's picture, copied each frame (lighting_debug_hash)
+    GLuint fbo = 0, tex = 0;
+    int w = 0, h = 0;
+} g_post_snap;
 
 void tex2d(GLuint& t, GLenum ifmt, GLenum fmt, GLenum type, int w, int h, GLenum filter) {
     if (t == 0) glGenTextures(1, &t);
@@ -2017,6 +2021,21 @@ void lighting_post_pass(const PostTarget& t, const RenderView& v) {
     glUniform1f(glGetUniformLocation(P.comp, "uRaysMax"), kMax[rs]);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    // (M43, testing: with RAC3_FBHASH_REF or RAC3_INTER_AT) the picture the post pass leaves copied on the GPU every frame (no read back):
+    // lighting_debug_hash reads it at a frame whose picture differs
+    static const bool s_snap = std::getenv("RAC3_FBHASH_REF") != nullptr || std::getenv("RAC3_INTER_AT") != nullptr;
+    if (s_snap) {
+        if (g_post_snap.w != w || g_post_snap.h != h) {
+            g_post_snap.w = w, g_post_snap.h = h;
+            glActiveTexture(GL_TEXTURE0 + kPostUnit + 5);
+            tex2d(g_post_snap.tex, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, w, h, GL_NEAREST);
+            fbo_color(g_post_snap.fbo, g_post_snap.tex);
+        }
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, t.fbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_post_snap.fbo);
+        glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+    }
     static const bool s_hash = std::getenv("RAC3_POST_HASH") != nullptr;  // (testing, M28b: the post pass's textures hashed, a line a frame)
     if (s_hash) {
         auto th = [](GLuint tex, GLenum fmt, GLenum type, int bpp, int lw, int lh, int level) -> unsigned long long {
@@ -2041,6 +2060,68 @@ void lighting_post_pass(const PostTarget& t, const RenderView& v) {
     glUseProgram(0);
     glActiveTexture(GL_TEXTURE0);
     glEnable(GL_SCISSOR_TEST);
+}
+
+// orig: (none) (M43, testing) see mrp_lighting.h
+void lighting_debug_hash(uint64_t frame) {
+    if (vk::is_active()) return;
+    GLint rfb = 0, at = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &rfb);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &at);
+    glActiveTexture(GL_TEXTURE0 + kPostUnit + 5);
+    GLint tb = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &tb);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    auto mix = [](const std::vector<uint8_t>& b) {
+        uint64_t h = 0xcbf29ce484222325ull;
+        for (uint8_t c : b) h = (h ^ c) * 0x100000001b3ull;
+        return static_cast<unsigned long long>(h);
+    };
+    auto th = [&](GLuint tex, GLenum fmt, GLenum type, int bpp, int lw, int lh, int level) -> unsigned long long {
+        if (tex == 0 || lw <= 0 || lh <= 0) return 0;
+        std::vector<uint8_t> b(static_cast<size_t>(lw) * lh * bpp);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glGetTexImage(GL_TEXTURE_2D, level, fmt, type, b.data());
+        return mix(b);
+    };
+    const Post& P = g_post;
+    std::string l;
+    char t[64];
+    auto add = [&](const char* n, unsigned long long h) {
+        std::snprintf(t, sizeof t, " %s %016llx", n, h);
+        l += t;
+    };
+    add("color", th(P.color, GL_RGBA, GL_UNSIGNED_BYTE, 4, P.w, P.h, 0));
+    add("depth", th(P.depth, GL_DEPTH_COMPONENT, GL_FLOAT, 4, P.w, P.h, 0));
+    for (int lv = 0; lv < P.plevels; ++lv) {
+        std::snprintf(t, sizeof t, "pyr%d", lv);
+        const std::string n = t;
+        add(n.c_str(), th(P.p_tex, GL_RGBA, GL_HALF_FLOAT, 8, std::max(1, P.pw >> lv), std::max(1, P.ph >> lv), lv));
+    }
+    add("ao", th(P.ao_tex, GL_RED, GL_UNSIGNED_BYTE, 1, P.aw, P.ah, 0));
+    add("b", th(P.b_tex, GL_RED, GL_UNSIGNED_BYTE, 1, P.bw, P.bh, 0));
+    add("c", th(P.c_tex, GL_RED, GL_UNSIGNED_BYTE, 1, P.bw, P.bh, 0));
+    add("mask", th(P.mask_tex, GL_RGBA, GL_FLOAT, 16, P.rw, P.rh, 0));
+    add("rays", th(P.rays_tex, GL_RGBA, GL_FLOAT, 16, P.rw, P.rh, 0));
+    add("post", th(g_post_snap.tex, GL_RGBA, GL_UNSIGNED_BYTE, 4, g_post_snap.w, g_post_snap.h, 0));
+    if (g.map != 0 && g.res > 0) {  // (the cascades, a layer at a time through a framebuffer of their own)
+        static GLuint fbo = 0;
+        if (fbo == 0) glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+        std::vector<uint8_t> b(static_cast<size_t>(g.res) * g.res * 4);
+        for (int k = 0; k < kCascades; ++k) {
+            glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, g.map, 0, k);
+            glReadPixels(0, 0, g.res, g.res, GL_DEPTH_COMPONENT, GL_FLOAT, b.data());
+            std::snprintf(t, sizeof t, "casc%d", k);
+            const std::string n = t;
+            add(n.c_str(), mix(b));
+        }
+        glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, 0, 0, 0);
+    }
+    std::fprintf(stderr, "[inter] %llu%s\n", static_cast<unsigned long long>(frame), l.c_str());
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(tb));
+    glActiveTexture(static_cast<GLenum>(at));
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(rfb));
 }
 
 bool lighting_interior_here(const LightSnap& L) { return interior_here(L); }

@@ -67,6 +67,9 @@ uint32_t hw_dma_pending();
 // DMAC would, the DMAC's registers left as they are and no interrupt: a copy of it for the picture (the transfer itself still
 // runs later, as before; the host silences it). With `chcr` not 0: the transfer that CHCR and TADR would start instead.
 void hw_dma_walk_copy(int ch, uint32_t tadr = 0, uint32_t chcr = 0);
+// (M43, testing: RAC3_WALK_STATS) the bytes the walks have copied so far
+uint64_t hw_walk_stat_bytes();
+uint64_t hw_walk_stat_copy_ns();  // (the page table's copies' time)
 // The DMA sink set (hw_set_dma_sink).
 DmaSink hw_dma_sink();
 // A channel's CHCR as last written (no transfer run for it).

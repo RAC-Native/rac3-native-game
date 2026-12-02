@@ -41,6 +41,8 @@ void kernel_flush_cache(int32_t mode);
 // (cause, arg), through runtime/kernel/ee_callback.h. Delivered when the EE lets time pass, never inside the access that
 // raised them.
 void kernel_raise_dmac(int channel);
+// (M43, testing) the DMAC interrupts the game enabled (EnableDmac: bit channel)
+uint32_t kernel_dmac_mask();
 void kernel_raise_intc(int cause);
 void kernel_deliver_interrupts();
 

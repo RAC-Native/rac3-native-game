@@ -83,6 +83,24 @@ bool g_gs_finish = false;  // GS CSR's FINISH (hw_gs_finish)
 bool g_keep_sources = false;          // (testing: hw_dma_sources)
 std::vector<DmaSource> g_sources;
 
+// (M43, testing: RAC3_WALK_STATS=1) the walks' copies counted: the bytes, those read from memory's own pages and from the widened view's
+// images (M31's page table), the streams' storage made again (and the bytes moved); at exit
+bool walk_stats_on() {
+    static const bool on = std::getenv("RAC3_WALK_STATS") != nullptr;
+    return on;
+}
+std::atomic<uint64_t> g_ws_copy_ns{0};
+std::atomic<uint64_t> g_ws_walks{0}, g_ws_bytes{0}, g_ws_tab_live{0}, g_ws_tab_img{0}, g_ws_spr{0}, g_ws_words{0}, g_ws_grows{0}, g_ws_grow_bytes{0};
+struct WalkStatsReport {
+    ~WalkStatsReport() {
+        if (walk_stats_on())
+            std::fprintf(stderr, "[ee_hw] (M43) walks %llu: %llu MB copied (by the page table: %llu MB memory's pages, %llu MB images; %llu MB the scratchpad; %llu MB a word at a time); the streams' storage made again %llu times (%llu MB moved)\n",
+                         (unsigned long long)g_ws_walks.load(), (unsigned long long)(g_ws_bytes.load() >> 20), (unsigned long long)(g_ws_tab_live.load() >> 20),
+                         (unsigned long long)(g_ws_tab_img.load() >> 20), (unsigned long long)(g_ws_spr.load() >> 20), (unsigned long long)(g_ws_words.load() >> 20),
+                         (unsigned long long)g_ws_grows.load(), (unsigned long long)(g_ws_grow_bytes.load() >> 20));
+    }
+} g_ws_report;
+
 // (M24) a transfer's stream: bytes appended without zero-filling them first, the storage kept from one transfer to the next
 // (std::vector's resize zero-fills before the copy over it: two passes over every byte a frame's chains carry)
 // (M31) the storage a DmaStream from the walk's pool (ee_hw_observe.h): handed to the stream sink whole, or kept by an observer;
@@ -124,6 +142,7 @@ struct StreamBuf {
     uint8_t* grow(size_t k) {  // (k bytes appended, not initialised: the caller writes them)
         DmaStream& d = *s;
         if (d.n + k > d.cap) {
+            if (walk_stats_on()) g_ws_grows.fetch_add(1, std::memory_order_relaxed), g_ws_grow_bytes.fetch_add(d.n, std::memory_order_relaxed);
             const size_t c = std::max(d.n + k, d.cap * 2 + 4096);
             std::unique_ptr<uint8_t[]> q(new uint8_t[c]);
             if (d.n != 0) std::memcpy(q.get(), d.p.get(), d.n);
@@ -148,16 +167,17 @@ bool handoff_on() {
 // (M38) RAC3_PERF_WALK_COPY: a VIF1 / GIF walk's copies of the transferred bytes into its stream (main memory's, or the widened
 // view's page images: M31) noted as the tags are walked and made at the walk's end, before the stream's observers and the sink have
 // it, by the game's thread and a thread of its own (`rac3-dmacopy`) taking pieces in turn: the same bytes at the same places (the
-// sources are not written while the walk runs: the game's thread is in it). =0: each copy made as its tag is met, as before, the
-// default (M38 measured no gain: docs/performance.md "M38"); =1 on; =2: also every piece compared with its source after (a summary
-// at exit). The game's thread's waits for the copy thread are timed (at exit).
+// sources are not written while the walk runs: the game's thread is in it). =0: each copy made as its tag is met, as before (M38
+// measured no gain then, its threads not placed yet); =1 on, the default since M43 (after M39's placement: the widened view's part sends
+// 0.3-0.4 ms a frame shorter, docs/performance.md "M43"); =2: also every piece compared with its source after (a summary at exit). The
+// game's thread's waits for the copy thread are timed (at exit).
 struct WalkPend {
     size_t at;
     const uint8_t* src;
     uint32_t len;
 };
 int walk_copy_mode() {
-    static const int m = std::getenv("RAC3_PERF_WALK_COPY") == nullptr ? 0 : std::atoi(std::getenv("RAC3_PERF_WALK_COPY"));
+    static const int m = std::getenv("RAC3_PERF_WALK_COPY") == nullptr ? 1 : std::atoi(std::getenv("RAC3_PERF_WALK_COPY"));
     return m;
 }
 struct CopyThread {
@@ -258,6 +278,7 @@ void dma_chain(int ch, uint32_t base) {
         Depth() { ++g_stream_depth; }
         ~Depth() { --g_stream_depth; }
     } depth;
+    if (walk_stats_on()) g_ws_walks.fetch_add(1, std::memory_order_relaxed);
     StreamBuf local;
     StreamBuf& stream = g_stream_depth <= 4 ? g_stream_bufs[g_stream_depth - 1] : local;  // the transfer's data, in order, for the sink
     stream.clear();
@@ -293,6 +314,10 @@ void dma_chain(int ch, uint32_t base) {
         if (sink == nullptr || ch == 0) return;
         const size_t at = stream.size();
         stream.grow(bytes);
+        if (walk_stats_on()) {
+            g_ws_bytes.fetch_add(bytes, std::memory_order_relaxed);
+            if ((addr & 0x80000000u) != 0) g_ws_spr.fetch_add(bytes, std::memory_order_relaxed);
+        }
         // (main memory without its wrap or the null page: its bytes at once, as word_at's words; M24: also while the journal is on -
         // a read saves nothing - but not while a read watch or the access map notes the reads, ee_read_watch.h)
         const uint32_t ram = addr & 0x01fffffcu;
@@ -319,6 +344,17 @@ void dma_chain(int ch, uint32_t base) {
             // (M31) page by page: the table's bytes (memory's page itself where nothing replaces it)
             for (uint32_t o = 0; o < bytes;) {
                 const uint32_t a = ram + o, pn = a / 4096u, in = a & 4095u, len = std::min<uint32_t>(4096u - in, bytes - o);
+                if (walk_stats_on()) {
+                    const uint8_t* src = page_at(pn);
+                    (src == ee_get_ram_base() + static_cast<size_t>(pn) * 4096u ? g_ws_tab_live : g_ws_tab_img).fetch_add(len, std::memory_order_relaxed);
+                    if (wc == 0) {
+                        const auto t0 = std::chrono::steady_clock::now();
+                        copy_out(stream.data() + at + o, src + in, len);
+                        g_ws_copy_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+                        o += len;
+                        continue;
+                    }
+                }
                 if (wc == 0) copy_out(stream.data() + at + o, page_at(pn) + in, len);
                 else pend.push_back({at + o, page_at(pn) + in, len});
                 o += len;
@@ -326,6 +362,7 @@ void dma_chain(int ch, uint32_t base) {
             pend_bytes += bytes;
             return;
         }
+        if (walk_stats_on()) g_ws_words.fetch_add(bytes, std::memory_order_relaxed);
         for (uint32_t k = 0; k < bytes; k += 4) {
             const uint32_t w = word_at((addr & 0x80000000u) | ((addr + k) & 0x7ffffffcu));
             std::memcpy(stream.data() + at + k, &w, 4);
@@ -683,6 +720,9 @@ void hw_dma_silence(uint32_t channels) { g_dma_silent |= channels & g_dma_pendin
 uint32_t hw_dma_pending() { return g_dma_pending; }
 
 uint32_t hw_dma_chcr(int ch) { return reg(base_of(ch)); }
+
+uint64_t hw_walk_stat_bytes() { return g_ws_bytes.load(std::memory_order_relaxed); }
+uint64_t hw_walk_stat_copy_ns() { return g_ws_copy_ns.load(std::memory_order_relaxed); }
 
 void hw_dma_walk_copy(int ch, uint32_t tadr, uint32_t chcr) {
     if (ch < 0 || ch > 2) return;

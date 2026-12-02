@@ -3844,6 +3844,225 @@ The sampler on the game thread's stacks (`RAC3_SAMPLE_STACKS=rac3-game`, from th
 - The first two builds' and runs' order was right (no build during a run), but the Part B design followed M36 / M41's attribution (the Z
   read) until the counters showed the colour read: the Z read's early serve was built first and does not matter.
 
+## M43: the Enhanced picture flake settled as older than M42; the widened part sends' copies shared (2026-12-02)
+
+Vulkan and OpenGL at 1920 x 1080 on the 890M (every Vulkan run logged names `AMD Radeon 890M (RADV STRIX1)`, none an NVIDIA device;
+OpenGL runs with mesa's GLX / EGL vendor forced, no NVIDIA string in any log), headless, one run at a time, M35's free-play windows
+(`scratch/m43`, not committed: `tm.sh`, `same.sh`, `fbpair.sh`, `rep.sh` / `rep2.sh`, `catch.sh`, `refinter.sh`, `census.sh` /
+`census2.sh`, `b1time*.sh`, `round*.sh`, `proof.sh`, `timing.sh`, `tools/` (`tdiff.py`, `imdiff.py`, `intercmp.py`, `sends.py`,
+`m43tab.py`), the logs, `notes.txt`, `rep.txt`, `same.txt`, `fb.txt`, `runs.txt`, `slips.txt`). Main's binary: f4b3381's (sha256
+`4cd3615b0cd4`, eb6b465's code); main before M42: 8cf7c87's code with M42's Vulkan `[fbhash]` branch only (`8b8f27894671`). The
+machine was loaded again (rac1's gates beside, 2 to 8 other cores busy): only interleaved pairs compare.
+
+### Part A: the Enhanced flake
+
+**Verdict: it predates M42, on both renderers; game RAM is never affected; Original shows none; the cause is narrowed to the drawing
+after the lighting's post pass (every intermediate up to its own picture identical in the flaky frames) and not fixed.**
+
+How it was looked at: the same binary and settings run again and again on level 1 widened Enhanced (the stretch where every flaky
+frame so far fell: 2583..3176, the hero's first steps in the level with its subtitles), the picture hashed every frame from 2500
+(`RAC3_FBHASH_FROM`), RAM every frame (`RAC3_RAMHASH`), each run's lines compared with the first run's (`rep.sh`).
+
+| binary | renderer | runs | runs with a frame differing | the frames | RAM |
+|---|---|---|---|---|---|
+| main before M42 (8cf7c87 + the fbhash branch) | OpenGL | 1 pair (1..3700) + 8 | 2 of the 7 compared with the first | 3130, 2629 | identical |
+| main before M42 | Vulkan | 1 pair (1..3700) + 4 | 1 of the 3 compared | 2583 | identical |
+| main (f4b3381) | OpenGL | 1 pair (1..3700) | 1 | 2923, 2924 | identical |
+| M43's testing builds (main + hooks) | OpenGL | 25 (dumps) + 25 + 25 (the two catch rounds; each run against a reference) | 2 + 3 + 1 | 3092, 3054; 2842, 3001, 3050; 2973 | identical |
+| the same, the ambient particles off (`RAC3_PARTICLES=0`) | OpenGL | 25 | 1 of the 24 compared | 3176 | identical |
+| the same, `AMD_DEBUG=nooptvariant` | OpenGL | 20 | 1 of the 19 compared | 2708 | identical |
+| the same | Vulkan | 4 + 16 (against a reference) | 1 of the 3 compared, 0 of 16 | 3104 | identical |
+| the same, heavy per-frame hashing (`RAC3_FBHASH_TILES`, or `RAC3_MRPW_INHASH` + `RAC3_GS_INHASH`) | OpenGL | 6 + 20 | 0 of the 5 + 19 compared | - | identical |
+
+- **Older than M42**: main's binary before M42 flakes on both renderers at the same rate (about one run in four to ten, one or two
+  frames each). The M42 data (the Vulkan control pair, the level 26 pairs) is the same thing.
+- **What differs**: a few pixels by one level of one channel - frame 3092: one pixel (42, 3), green +1; frame 3054: seven pixels in a
+  4 x 4 block at (250..253, 702..705), +1 (a red plant's leaf); Vulkan's frame 3104: one tile of a 4 x 4 grid (bottom left). Never RAM,
+  never the behaviour trace, never a shot in the M26 gate so far.
+- **Original: none.** Level 1 widened Original: 20 OpenGL runs and 6 Vulkan runs, 701 frames each, every picture identical; level
+  23 widened Original two OpenGL pairs of 8,500 frames and level 26 one of 4,900, the picture hashed every frame: identical.
+- **Heavier hashing hides it** (24 compared runs without one): the per-frame tile hashes, or the world renderer's and the replica's inputs
+  hashed every frame (`RAC3_MRPW_INHASH`, `RAC3_GS_INHASH`): those inputs were identical across all 20 runs (the templates' layout
+  `desc` / `tw` aside, M28b's), but no run flaked to compare one with. A timing race between threads or on the GPU, as M28b's l4_w.
+- **The driver's optimised shader variants are not it**: `AMD_DEBUG=nooptvariant` (radeonsi's asynchronously compiled optimised
+  variants off) changes two frames' pictures deterministically (2590 and 2888 differ from the normal runs' in all 20 runs - those
+  variants change OpenGL's pixels, a finding of its own) but the flake stays (run 20: frame 2708).
+- **Localised (OpenGL)**: new testing hooks - `RAC3_FBHASH_REF=<a run's [fbhash] lines>` saves a frame whose picture differs
+  (`fbdiff_<frame>.ppm`) and hashes the lighting's intermediates then (`[inter]`: the target's colour and depth as the post pass
+  copies them, MXAO's pyramid levels, the occlusion, its two blurs, the rays' mask and blur, the three shadow cascades, and the post
+  pass's own picture, copied on the GPU every frame); `RAC3_INTER_AT=<frames>` the same at chosen frames of a good run. Catch round
+  (25 runs): frames 2842, 3001, 3050 flaked; a good run's values at those frames: **every intermediate identical** - the frame's
+  world and mobys before the post pass, the shadow maps, the occlusion and the rays. A second round with the post pass's own picture copied every frame (25 runs: frame 2973) and a
+  good run at it: **that picture identical too** - the composite included. With the ambient particles off (the host's own, drawn right after the post pass) the flake
+  stays (25 runs: frame 3176). The pixels that differ (the caught frames against a good run's shots at them): 2, 4, 2 and 11 pixels,
+  each in a box of 2 x 3 to 4 x 7, by one level - over the 3D, anywhere on the screen.
+- **Not fixed (the budget spent)**: the divergence is in what is drawn after the post pass - the effects' places (the sky, the game's
+  particles, set 8), the 2D, the frame's presentation - not the ambient particles. Likely GPU-side, as M28b's l4_w (whose replica
+  inputs were compared in a bad run and matched); for this one the replica's inputs were never compared in a flaky frame (the heavy
+  hashing hid it). Next steps with these hooks: the target copied after the effects' last place and before the 2D, then the presented
+  frame; the replica's primitives of those places hashed at a mismatch only (cheap enough not to hide it).
+
+### Part B: the widened Original game thread (levels 5, 16, 22)
+
+Measured first (`RAC3_WALK_STATS=1`, new, testing: the walks' bytes by source, the widened parts' sends timed by the wall clock, their
+copies timed, a line every 600 frames; at exit the totals), widened Original, the window (level 5, 4723..5323): 5 parts a frame, their
+sends **2.0 ms a frame**, of which the copies into the streams **0.87 ms** (2.6 MB a frame, ~3 GB/s: cold sources), no page faults;
+over level 16's run 74 % of the parts' bytes come from memory's own pages (textures, models: live, written by the game after the kick
+- any copy-later scheme needs them at the kick) and 26 % from the picture's page images. The rest of a send: the tags' walk, the
+pages' merges, the observers (the world capture `scene_vif1_stream` ~0.13 ms, the HUD's notes), the waits.
+
+1. **The kick's walk: the copies shared** (`RAC3_PERF_WALK_COPY`, M38's switch, **now on by default**). M38 noted the walk's copies and
+   made them at its end, half on a thread of its own (`rac3-dmacopy`), and measured no gain; M39 placed its threads, retimed it by fps
+   and the game's update (noise). Timed now on the sends themselves (wall clock, the waits for the copy thread included), the same
+   binary, the four settings interleaved, two rounds:
+
+   | level | round | base: sends (their copies) ms a frame, MB walked | `RAC3_PERF_WALK_COPY=1` | `RAC3_PERF_PICTURE_THREAD=1` | non-temporal copies (tried, taken out) |
+   |---|---|---|---|---|---|
+   | L5 OW | 1 | 1.986 (0.862), 2.64 | 1.587 (0.000), 2.64 | 2.034 (0.873), 2.64 | 2.927 (0.746), 2.64 |
+   | L5 OW | 2 | 2.069 (0.899), 2.64 | 1.644 (0.000), 2.64 | 2.078 (0.904), 2.64 | 2.919 (0.737), 2.64 |
+   | L16 OW | 1 | 1.319 (0.541), 2.14 | 1.025 (0.000), 2.14 | 1.313 (0.544), 2.14 | 1.823 (0.444), 2.14 |
+   | L16 OW | 2 | 1.264 (0.511), 2.14 | 1.115 (0.000), 2.14 | 1.330 (0.551), 2.14 | 1.904 (0.460), 2.14 |
+   | L22 OW | 1 | 2.278 (1.004), 3.06 | 1.915 (0.000), 3.06 | 2.342 (1.056), 3.06 | 3.167 (0.796), 3.06 |
+   | L22 OW | 2 | 2.266 (1.001), 3.06 | 1.867 (0.000), 3.06 | 2.269 (0.987), 3.06 | 3.000 (0.758), 3.06 |
+
+   (the 600 frames around each window; the copies' own timer reads 0 with the copy thread: they are made at the walk's end)
+
+   Shared copies: the sends **0.15 to 0.43 ms a frame shorter** (L5 -0.40 / -0.43, L16 -0.29 / -0.15, L22 -0.36 / -0.40), in all six
+   pairs; exact by construction (the same bytes at the same places, the sources not written while the walk runs; `=2` compares every
+   piece). The picture's side thread (`RAC3_PERF_PICTURE_THREAD=1`) leaves the sends as they are (it is not about them): off.
+   **Non-temporal copies** (tried: the page table's pieces copied with streaming stores, the stream read next on another core): the
+   copies themselves 0.10 to 0.25 ms faster, the sends 0.5 to 0.9 ms *slower* (likely the partial lines' write-combining flushes: the pieces
+   start anywhere in a line) - taken out.
+   **Moving the walk off the game thread** (asked): the walk reads memory as it is at the kick, and 74 % of its bytes are memory's own
+   pages, which the game writes after it - an exact off-thread walk would need a write barrier on every page the walk may read
+   (memory's inline path, ee_memory.h, a level-unit header) or a copy at the kick (the walk itself). Not done; the shared copy is the
+   exact part.
+2. **The moby skinning on the game thread** (2.1-2.8 ms): what is left there after M28d is (sampler, M42's profiles) the shadow-mesh
+   records in place (`replace_shadow` with its tail on VU0: ~0.45 / 0.57 / 0.60 ms on 5 / 16 / 22), the waits at the loop's syncs, the
+   records' plans and inputs (the game thread's own share of the jobs) and the poses. A census of the shadow records' tail (testing,
+   `RAC3_SKIN_SHADOW_POISON=1..5`, same-vs-same pairs with RAM every frame on L5 OW, L22 OW, L1 EW):
+   - VU0's registers made up after the tail (1) or before it (2, but vf0 and vf25..vf31): RAM identical - the tail reads no register
+     it does not write, and nothing reads what it leaves there;
+   - the scratchpad's buffers 0x2000..0x37ff filled before the tail (3): RAM differs (48 / 446 / 46 frames) - those bytes are read, by
+     the tail or after it; filled after it (4, 0x1c00..0x3fff): RAM differs (that one confounded: it also overwrote bytes the tail did
+     not write);
+   - the scratchpad channels' interrupts are never enabled while the tails run (5: 16,384 tails counted, 0 with them on).
+   So a shadow record on a worker needs the exact scratchpad at its start (the loop's pending records written first, as now) and its
+   writes replayed in order against the poses' and the later records' (a per-byte last writer across the loop: the poses' stores and
+   toSPR transfers tracked) - not done. **Done instead, exact by construction** (`RAC3_PERF_SKIN_FREE`, default on): the records' memo
+   entries pushed out and the jobs' results let go are freed by a skinning worker after the loop, not on the game's thread (4-5 % of
+   the skinning's samples there: `Result` and `JMemo` destructors). Its timer (the loops' writes at the syncs, the waits taken out,
+   whole runs): level 16 1,243 -> 994 ms and 2,140 -> 1,814 ms (0 / 1, two rounds), level 22 549 -> 576 and 635 -> 588 ms - about
+   0.03 ms a frame, within the noise of anything wider; kept on (it only moves frees).
+3. **The world culls** (1.2-2.0 ms, M29's hand ports): nothing cheap found; not touched.
+
+### Proof
+
+Main's binary (f4b3381) against M43's final (71bcbe5, sha256 `0d03fad22290`), defaults - which is `RAC3_PERF_WALK_COPY` and
+`RAC3_PERF_SKIN_FREE` 0 against 1 - each run with RAM hashed every frame unmasked, the behaviour trace's digest and three shots (window
+start + 300 / end - 100 / end + 50; level 1: 3300, 3500, 3650; level 5: 5150, 5350, 5450):
+
+| pair | renderer | RAM lines (differ) | trace lines (differ) | shots (differ) |
+|---|---|---|---|---|
+| main / M43: L1 OW, L5 OW, L16 OW, L22 OW, L1 EW, L14 EW, L2 E4 | Vulkan | 3700, 5500, 9100, 4900, 3700, 6700, 4300 (all 0) | all 0 | 3 each (all 0) |
+| main / M43: L5 OW, L1 EW, L22 OW | OpenGL | 5500, 3700, 4900 (all 0) | all 0 | all 0 |
+| M43: `RAC3_PERF_SKIN_FREE` 0 / 1, L16 OW | Vulkan | 9100 (0) | 9102 (0) | 3 (0) |
+| M43: the same settings twice (control), L5 OW | Vulkan | 5500 (0) | 5502 (0) | 3 (0) |
+| M43: `RAC3_PERF_WALK_COPY` default / `=2` (every piece compared with its source): L5 OW, L22 OW; L1 EW | Vulkan; OpenGL | 5500, 4900; 3700 (all 0) | all 0 | all 0 |
+
+The walk copy's check: 40,311,901 + 31,461,918 + 18,857,625 pieces compared (6.8, 5.7, 3.6 GB), **0 differ**; the game's thread waited
+for the copy thread 38, 29 and 88 ms in all over the runs.
+
+**The gate PASS** on 71bcbe5 (`scratch/m43/gate`, the binary's sha1 `8cd10067c92a`, 1,302 s): codegen fingerprint 38603b01f036, build
+up to date (2 oracle objects compiled: `ee_kernel.h` changed; the one warning is `ee_regs.h`'s existing `-Wclass-memaccess` in the
+oracle's batch 4), the oracle, the 14 tours (trace, RAM hash every frame and shots as `scratch/native/golden`, 1,182 s), views 7 the
+same, the guard's census and trap. The gate's tours run headless on OpenGL with the defaults: `RAC3_PERF_WALK_COPY` and
+`RAC3_PERF_SKIN_FREE` on in all of them.
+
+### Results
+
+**The two defaults against their `=0`, the same binary** (M43's final, interleaved, the order reversed in round 2; `RAC3_WALK_STATS=1`
+in all three; the machine busier than in B1's rounds - the copies alone 1.2-1.8 ms here against 0.5-1.0 ms there):
+
+| level | round | defaults: sends (copies) ms, MB | `RAC3_PERF_WALK_COPY=0` | `RAC3_PERF_SKIN_FREE=0` |
+|---|---|---|---|---|
+| L5 OW | 1 | 2.402 (0.000), 2.64 | 2.614 (1.217), 2.64 | 3.174 (0.000), 2.64 |
+| L5 OW | 2 | 3.378 (0.000), 2.64 | 3.656 (1.748), 2.64 | 3.113 (0.000), 2.64 |
+| L16 OW | 1 | 2.246 (0.000), 2.14 | 2.421 (1.171), 2.14 | 2.246 (0.000), 2.14 |
+| L16 OW | 2 | 1.827 (0.000), 2.14 | 2.314 (1.138), 2.14 | 2.041 (0.000), 2.14 |
+| L22 OW | 1 | 2.849 (0.000), 3.06 | 3.860 (1.842), 3.06 | 3.808 (0.000), 3.06 |
+| L22 OW | 2 | 3.234 (0.000), 3.06 | 3.808 (1.820), 3.06 | 3.726 (0.000), 3.06 |
+
+| level | round | defaults fps (ms) | game | GPU | other | WALK_COPY=0 | game | GPU | other | SKIN_FREE=0 | game | GPU | other |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| L5 OW | 1 | 69.9 (14.29) | 13.43 | 10.04 | 4.7 | 68.0 (14.69) | 13.83 | 10.69 | 4.6 | 57.2 (17.45) | 16.18 | 12.14 | 4.5 |
+| L5 OW | 2 | 55.1 (18.11) | 16.87 | 11.91 | 4.5 | 54.6 (18.28) | 17.05 | 11.84 | 4.6 | 59.1 (16.91) | 15.85 | 11.72 | 4.8 |
+| L16 OW | 1 | 56.5 (17.69) | 15.87 | 8.61 | 4.5 | 56.0 (17.83) | 16.24 | 8.36 | 4.5 | 55.3 (18.05) | 16.31 | 8.32 | 4.5 |
+| L16 OW | 2 | 64.0 (15.60) | 13.80 | 8.70 | 4.5 | 57.5 (17.37) | 15.51 | 8.76 | 4.5 | 57.3 (17.43) | 15.54 | 8.68 | 4.5 |
+| L22 OW | 1 | 62.4 (16.01) | 15.65 | 11.09 | 4.7 | 52.3 (19.10) | 18.61 | 12.69 | 4.8 | 48.0 (20.81) | 20.16 | 12.40 | 4.7 |
+| L22 OW | 2 | 56.9 (17.54) | 17.03 | 11.93 | 4.6 | 51.2 (19.50) | 19.04 | 12.38 | 4.5 | 50.9 (19.60) | 19.16 | 12.26 | 4.6 |
+
+- The walk copy: the sends 0.17 to 1.0 ms a frame shorter with it in all six pairs, the game's update lower in all six (-0.2 to -3.0
+  ms; level 22's differences larger than the sends' share: the load's drift). The skinning's frees: the update with them on the
+  workers lower in five of six, by amounts that cannot be theirs (~0.03 ms): noise. Both stay on (the walk copy measured, the frees
+  exact and only moved).
+
+**Main's binary against M43's** (defaults; interleaved, round 1 main first, round 2 M43 first; ms a frame, the windows):
+
+| level | round | main fps (frame ms) | game | GPU busy | other cores | M43 fps (frame ms) | game | GPU busy | other cores | fps change | game change |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| L1 OW | 1 | 53.3 (18.72) | 18.48 | 10.67 | 4.5 | 52.0 (19.22) | 18.96 | 10.56 | 4.4 | -2 % | +0.48 |
+| L1 OW | 2 | 59.9 (16.66) | 16.50 | 10.58 | 4.6 | 60.1 (16.61) | 16.44 | 10.64 | 4.4 | +0 % | -0.06 |
+| L5 OW | 1 | 54.2 (18.42) | 16.73 | 12.16 | 4.6 | 52.8 (18.93) | 17.17 | 11.95 | 4.7 | -3 % | +0.43 |
+| L5 OW | 2 | 61.0 (16.38) | 14.84 | 11.53 | 4.6 | 65.6 (15.23) | 14.09 | 10.92 | 4.6 | +8 % | -0.75 |
+| L16 OW | 1 | 56.8 (17.58) | 15.79 | 8.65 | 4.5 | 52.9 (18.87) | 17.06 | 8.76 | 4.5 | -7 % | +1.27 |
+| L16 OW | 2 | 60.2 (16.60) | 14.85 | 8.50 | 4.5 | 57.7 (17.31) | 15.50 | 8.72 | 4.5 | -4 % | +0.64 |
+| L22 OW | 1 | 54.3 (18.39) | 17.63 | 12.54 | 4.8 | 53.5 (18.67) | 17.98 | 12.28 | 4.7 | -1 % | +0.34 |
+| L22 OW | 2 | 56.5 (17.68) | 17.05 | 12.12 | 4.7 | 61.2 (16.33) | 15.97 | 11.05 | 4.8 | +8 % | -1.08 |
+| L23 OW | 1 | 61.9 (16.14) | 15.89 | 11.51 | 4.7 | 62.1 (16.08) | 15.84 | 11.50 | 4.7 | +0 % | -0.05 |
+| L23 OW | 2 | 62.4 (16.01) | 15.75 | 11.43 | 4.9 | 63.9 (15.62) | 15.38 | 11.32 | 4.8 | +2 % | -0.37 |
+| L26 OW | 1 | 23.1 (43.21) | 15.54 | 14.41 | 4.4 | 24.5 (40.75) | 14.84 | 14.50 | 4.4 | +6 % | -0.70 |
+| L26 OW | 2 | 23.9 (41.66) | 14.55 | 14.95 | 4.5 | 24.2 (41.30) | 14.96 | 14.63 | 4.4 | +1 % | +0.41 |
+| L29 OW | 1 | 64.3 (15.53) | 13.17 | 11.42 | 4.7 | 68.2 (14.65) | 13.09 | 11.07 | 4.8 | +6 % | -0.08 |
+| L29 OW | 2 | 70.2 (14.22) | 12.29 | 10.76 | 4.6 | 69.1 (14.46) | 13.05 | 10.87 | 4.8 | -2 % | +0.76 |
+| L1 EW | 1 | 47.0 (21.23) | 20.95 | 18.06 | 4.5 | 48.7 (20.51) | 20.21 | 17.59 | 4.6 | +4 % | -0.73 |
+| L1 EW | 2 | 47.6 (20.98) | 20.67 | 17.75 | 4.5 | 51.7 (19.32) | 19.10 | 16.85 | 4.7 | +9 % | -1.57 |
+| L2 EW | 1 | 54.9 (18.21) | 16.50 | 16.12 | 4.7 | 53.5 (18.67) | 16.87 | 16.67 | 4.6 | -3 % | +0.37 |
+| L2 EW | 2 | 56.4 (17.70) | 15.94 | 15.85 | 4.5 | 53.4 (18.69) | 17.05 | 16.55 | 4.7 | -5 % | +1.11 |
+| L14 EW | 1 | 47.7 (20.94) | 19.81 | 17.81 | 4.8 | 48.0 (20.81) | 19.58 | 17.76 | 4.8 | +1 % | -0.23 |
+| L14 EW | 2 | 47.3 (21.10) | 19.86 | 17.83 | 4.9 | 47.0 (21.26) | 20.41 | 17.70 | 4.9 | -1 % | +0.55 |
+| L17 EW | 1 | 45.2 (22.07) | 19.43 | 18.71 | 4.7 | 48.5 (20.59) | 17.60 | 17.98 | 4.7 | +7 % | -1.82 |
+| L17 EW | 2 | 49.9 (20.02) | 17.22 | 17.33 | 4.7 | 46.9 (21.28) | 18.51 | 18.00 | 4.8 | -6 % | +1.29 |
+
+- **No change in fps measurable at this load**: 22 pairs, the mean +0.8 % fps and +0.01 ms of game update, the pairs spread -7 to
+  +9 % both ways (L16 OW and L2 EW lower in both rounds, L1 EW higher in both, L23 OW flat; the same binary's A/B above has L16's
+  update lower with the walk copy). M43's measured gain is the sends' own (0.15-0.43 ms quiet, 0.17-1.0 ms loaded), a tenth to a
+  twentieth of a frame on these levels - below what single runs resolve here.
+
+### Left (M43)
+
+- **The Enhanced flake**: in what is drawn after the post pass (the effects' places, the 2D, the presentation); next step with M43's
+  hooks: the target copied after the effects' last place and before the 2D. Not a fidelity issue for the game (RAM, traces, shots,
+  Original never), but the M26 gate's `ref_w` shot at 2950 is in the flaky stretch: an Enhanced shot alone failing there is this.
+- **radeonsi's optimised shader variants** change OpenGL's pixels on some frames (`AMD_DEBUG=nooptvariant`: frames 2590 and 2888 of
+  level 1 differ in every run): the OpenGL picture depends on when the driver's background compiles finish; not seen to flake, left.
+- **The moby skinning's shadow records off the game thread**: needs the scratchpad replayed by last writer across the poses (census
+  above); about 0.45-0.6 ms a frame on levels 5, 16, 22.
+- **The kick's walk off the game thread**: not exact without a page write barrier (74 % of the bytes are live pages); the copies'
+  share is shared now.
+- **The world culls** (1.2-2.0 ms): untouched.
+
+### Slips
+
+- Waiting: one bounded foreground wait (170 s) hit the Bash tool's 120 s cap and went to the background beside the job's own
+  notification - stopped at once; waits kept at 105 s after.
+- A running script edited: a guard line put into `rep.sh` while an instance ran, then taken out - the running bash read its last line
+  at a shifted place and lost that repeat's summary line (the per-run picture hashes were kept and compared by hand; the per-run RAM
+  comparisons were made but their summary lost). New calls used a copy (`rep2.sh`) after.
+- The proof's switch pair `RAC3_PERF_WALK_NT=0 / 2` was written before the non-temporal copies were taken out: it ran as a
+  same-settings control; the walk copy's check (`=2`) was run apart (above).
+- Two queued experiments stopped early by killing my own script's PID (`nooptvariant` after its flake, the queue before `nopost`).
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
@@ -3867,10 +4086,12 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 - **The second draw frame** (the largest): the host deciding the world as rac1 (`mrp_world_static`, `tfrag_decide`, the direct world:
   RAC3's tie and shrub records, the pictures the same as the widened passes'), then the moby pass as the only shadow - which pays only
   once its skinning leaves the game's thread: since M28d the records' skinning runs on worker threads (the CPU reference, bit for bit
-  the chain's vertices; rac1's GPU skinning is not exact), but for the records with a shadow mesh.
+  the chain's vertices; rac1's GPU skinning is not exact), but for the records with a shadow mesh (M43's census: the scratchpad buffers around their
+  tail are read, by it or after it; off the thread they need its writes replayed by last writer across the poses).
 - **The packet's kick off the game's thread**: done in M31 for the copies (the stream handed to the sink by its buffer, the capture's
   ranges copied by the scene's workers, the parts walked beside memory); its DMAC walk and the walk's own copy stay (the interrupts, the
-  parts' handler 0x4c2908, memory as it is at the kick).
+  parts' handler 0x4c2908, memory as it is at the kick). M43: the walk's copies shared with a thread of their own (`RAC3_PERF_WALK_COPY`
+  on: the widened sends 0.15-0.43 ms shorter); the walk itself stays (74 % of its bytes are live pages the game writes after the kick).
 - **rac1's hand ports**: the copies above took the VU0 operations' share; what is left in those routines is the generated code's own
   form (the GPRs, the accessors), which a hand port organised by what the routine does (rac1's culls, drop shadows, `moby_joints`)
   removes.
@@ -3916,7 +4137,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_TFRAG_SSBO_BARRIER=0` | (M28b, OpenGL) the tfrag compute's barrier without the storage buffers' bit, as before |
 | `RAC3_FBHASH_FROM=<frame>` | (M28b, testing, OpenGL) the picture's hash every frame from there (`[fbhash]`) |
 | `RAC3_MRPW_INHASH=1` | (M28b, testing) the world renderer's inputs hashed a frame at a time (`[inhash]`) |
-| `RAC3_GS_INHASH=1` | (M28b, testing) the GS replica's primitives hashed a frame at a time (`[gshash]`; slow) |
+| `RAC3_GS_INHASH=1` | (M28b, testing) the GS replica's primitives hashed a frame at a time (`[gshash]`; slow; M43: `=<n>` from the n-th drawn frame) |
 | `RAC3_POST_HASH=1` | (M28b, testing, OpenGL) the lighting post pass's textures hashed every frame (`[posthash]`; slow) |
 | `RAC3_GL_ZFX_SCISSOR=1` | (testing) OpenGL's Z buffer views copied under the scissor test, as before M24 (rendering.md "M24") |
 | `RAC3_SAMPLE_STACKS=<thread>` | (testing) the sampler's call stacks of that thread (M32: a sample inside swapcontext / setcontext keeps its pc only) |
@@ -3954,7 +4175,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_HUD_INDEX=0` | (M38) each VIF1 stream piece's HUD note found by a scan of every note (by default an index of the notes' stretches, made again when they change; `=2` testing: both, the spans compared) |
 | `RAC3_PERF_PICTURE_THREAD=1` | (M38, off by default: no gain measured) the widened view's picture pages and both packets' parts made with a side thread `rac3-view` (`=2` testing: both ways, the pictures and parts compared; the game thread's waits for it at exit) |
 | `RAC3_PERF_PAGE_POOL=0` | (M38) the pictures' 8 KB page images freed with their picture and made again zero-filled (by default kept for the next pictures) |
-| `RAC3_PERF_WALK_COPY=1` | (M38, off by default: no gain measured) a DMA walk's bytes noted and copied into its stream at the walk's end, shared with a copy thread `rac3-dmacopy` (`=2` testing: every piece compared with its source; the waits at exit) |
+| `RAC3_PERF_WALK_COPY=0` | (M38; on by default since M43) each of a DMA walk's copies made as its tag is met, as before (by default the bytes noted and copied into the stream at the walk's end, shared with a copy thread `rac3-dmacopy`; `=2` testing: every piece compared with its source; the waits at exit) |
 | `RAC3_PERF_ALU_FAST=0` | (M38) every instruction the generated code hands to `ee_exec_alu` run by the R5900 interpreter (by default the common MMI ones worked out in place; `=2` testing: both, compared) |
 | `RAC3_ALU_CENSUS=1` | (M38, testing) the instructions `ee_exec_alu` still hands to the interpreter, counted, at exit |
 | `RAC3_PERF_AFFINITY=0` | (M39) every thread where the system's scheduler puts it (by default, where the CPU has cores of two kinds, the threads that make a frame on the fast cores: the main thread, the game's, the DMA sink, the skinning and scene workers, the double run's helpers; the job pool, the release thread and the IOP's on the dense ones; nothing placed on a CPU of one kind) |
@@ -3973,3 +4194,9 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_STORE_LAZY=0` | (M42) the store hook reads every render target's pixels back at a frame's first store (by default their sizes, a target's pixels only when a store falls in it; `=2` testing: both, the sizes and pixels compared) |
 | `RAC3_PERF_READ_EARLY=1` | (M42, off by default: no gain measured) the game's reads of the targets' sizes and of a Z buffer served inside the frame's drawing once no primitive left may change them (`=2` testing: read there and at the frame's end, compared; the game given the end's) |
 | `RAC3_FBHASH_FROM=<frame>` (Vulkan) | (M42, testing) as OpenGL's since M28b: the picture's hash every frame from there (`[fbhash]`; the main image read back) |
+| `RAC3_PERF_SKIN_FREE=0` | (M43) the skinning memo's pushed-out entries and the jobs' results freed on the game's thread at once (by default handed to a skinning worker at the loop's end) |
+| `RAC3_WALK_STATS=1` | (M43, testing) the DMA walks' bytes by source (memory's pages, the widened view's images), the widened parts' sends and their copies timed (`[view] (M43)` every 600 frames; totals at exit) |
+| `RAC3_FBHASH_TILES=<n>` | (M43, testing, with `RAC3_FBHASH_FROM`) the picture's n x n tiles hashed too (`[fbtile]`) |
+| `RAC3_FBHASH_REF=<file>` | (M43, testing, with `RAC3_FBHASH_FROM`) a run's `[fbhash]` lines: a frame whose picture differs saved (`fbdiff_<frame>.ppm`) and, on OpenGL, the lighting's intermediates hashed (`[inter]`: the post pass's inputs, MXAO's pyramid, the occlusion and its blurs, the rays, the cascades, the post pass's own picture, copied every frame) |
+| `RAC3_INTER_AT=<f1>,..` | (M43, testing, OpenGL) `[inter]` at those frames (a good run's values) |
+| `RAC3_SKIN_SHADOW_POISON=1..5` | (M43, testing) the shadow records' tail census: VU0's registers made up after it (1) or before it (2), the scratchpad's buffers filled before it (3) or after it (4), the scratchpad channels' interrupt mask counted (5) |

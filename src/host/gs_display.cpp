@@ -1074,8 +1074,12 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
             });
     }
     static const bool s_gshash = std::getenv("RAC3_GS_INHASH") != nullptr;  // (testing, M28b: the replica's primitives hashed, a line a frame)
-    if (s_gshash) {
-        static uint64_t n = 0;
+    // (M43: RAC3_GS_INHASH=<n> from the n-th drawn frame on; 1 every frame, as before)
+    static const uint64_t s_gshash_from = s_gshash ? std::max<uint64_t>(1, std::strtoull(std::getenv("RAC3_GS_INHASH"), nullptr, 10)) : 0;
+    static uint64_t s_gshash_n = 0;
+    if (s_gshash && ++s_gshash_n < s_gshash_from) {
+    } else if (s_gshash) {
+        static uint64_t& n = s_gshash_n;
         std::unordered_map<const gs::TexImage*, uint64_t> th;
         auto mix = [](uint64_t h, const void* p, size_t k) {
             const auto* b = static_cast<const uint8_t*>(p);
@@ -1117,7 +1121,7 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
                     }
                 }
         }
-        std::fprintf(stderr, "[gshash] %llu %zu prims %016llx tex %016llx marks %016llx\n", static_cast<unsigned long long>(++n), f.prims.size(),
+        std::fprintf(stderr, "[gshash] %llu %zu prims %016llx tex %016llx marks %016llx\n", static_cast<unsigned long long>(n), f.prims.size(),
                      static_cast<unsigned long long>(hp), static_cast<unsigned long long>(ht), static_cast<unsigned long long>(hm));
     }
     Display d;

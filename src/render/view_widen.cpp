@@ -38,6 +38,7 @@
 #include <vector>
 
 #include <pthread.h>
+#include <sys/resource.h>
 #include <platform/platform.h>
 
 namespace rac3::mrpw {
@@ -888,6 +889,39 @@ void part_walk_overlay(Picture& pic, size_t k, uint32_t chcr, const std::vector<
 // after the draw frame (packet_tail) after the widened packet's end, then the closing tag - before, the closing tag was put at the
 // widened run's end and that was lost (the level-end cutscene's letterbox bars, missing in any widened view)
 void part_send(Picture& pic, size_t k, uint32_t chcr) {
+    // (M43, testing: RAC3_WALK_STATS=1) the parts' sends timed and their walks' bytes, a line every 600 frames
+    static const bool stats = std::getenv("RAC3_WALK_STATS") != nullptr;
+    struct Timed {
+        bool on;
+        std::chrono::steady_clock::time_point t0;
+        uint64_t b0, c0;
+        long f0;
+        static long minflt() {
+            rusage u{};
+            getrusage(RUSAGE_THREAD, &u);
+            return u.ru_minflt + u.ru_majflt;
+        }
+        ~Timed() {
+            if (!on) return;
+            static double ns = 0;
+            static uint64_t parts = 0, bytes = 0, from = 0, cns = 0, flt = 0;
+            ns += static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+            bytes += hw_walk_stat_bytes() - b0;
+            cns += hw_walk_stat_copy_ns() - c0;
+            flt += static_cast<uint64_t>(minflt() - f0);
+            ++parts;
+            if (g_host_frame >= from + 600) {
+                const double fr = static_cast<double>(g_host_frame - from);
+                std::fprintf(stderr, "[view] (M43) frames %llu..%llu: %.1f parts a frame, their sends %.3f ms a frame (the page table's copies %.3f), %.3f MB walked a frame, %.1f page faults a frame\n",
+                             static_cast<unsigned long long>(from), static_cast<unsigned long long>(g_host_frame), static_cast<double>(parts) / fr, ns / 1e6 / fr,
+                             static_cast<double>(cns) / 1e6 / fr, static_cast<double>(bytes) / 1048576.0 / fr, static_cast<double>(flt) / fr);
+                from = g_host_frame;
+                ns = 0;
+                parts = bytes = cns = flt = 0;
+            }
+        }
+    } timed{stats, stats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{}, stats ? hw_walk_stat_bytes() : 0,
+            stats ? hw_walk_stat_copy_ns() : 0, stats ? Timed::minflt() : 0};
     pic.sent |= 1u << k;
     if (k >= pic.wide_parts.size()) {
         ++g_segs_missing;
