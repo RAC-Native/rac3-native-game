@@ -115,6 +115,7 @@
 #include <mrp/shrub_mrp.h>
 #include <mrp/tfrag_mrp.h>
 #include <mrp/tie_mrp.h>
+#include <render/mrp_lighting.h>
 #include <render/mrp_world_renderer.h>
 #include <render/mrp_world_scene.h>
 #include <platform/platform.h>
@@ -147,6 +148,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <unordered_map>
 #include <iterator>
 #include <set>
 #include <string>
@@ -1002,6 +1004,55 @@ int main(int /*argc*/, char** /*argv*/) {
             wall_acc += (now - last_present) * 1000.0;
             last_present = now;
             static const uint64_t fbhash_from = std::getenv("RAC3_FBHASH_FROM") ? std::strtoull(std::getenv("RAC3_FBHASH_FROM"), nullptr, 10) : 0;
+            // (M43, testing: RAC3_FBHASH_TILES=n, with RAC3_FBHASH_FROM: also the picture's n x n tiles hashed, a line a frame (`[fbtile]`,
+            // tile rows from the bottom on OpenGL, from the top on Vulkan) - where in the picture a frame differs)
+            static const int fbtiles = std::getenv("RAC3_FBHASH_TILES") ? std::atoi(std::getenv("RAC3_FBHASH_TILES")) : 0;
+            auto fb_tiles = [&](const std::vector<unsigned char>& px, size_t bpp) {
+                if (fbtiles <= 0 || fb_w <= 0 || fb_h <= 0) return;
+                std::string l;
+                for (int ty = 0; ty < fbtiles; ++ty)
+                    for (int tx = 0; tx < fbtiles; ++tx) {
+                        uint64_t h = 0xcbf29ce484222325ull;
+                        for (int y = ty * fb_h / fbtiles; y < (ty + 1) * fb_h / fbtiles; ++y)
+                            for (int x = tx * fb_w / fbtiles; x < (tx + 1) * fb_w / fbtiles; ++x)
+                                for (size_t c = 0; c < 3; ++c) h = (h ^ px[(static_cast<size_t>(y) * fb_w + x) * bpp + c]) * 0x100000001b3ull;
+                        char t[24];
+                        std::snprintf(t, sizeof t, " %08x", static_cast<unsigned>(h ^ (h >> 32)));
+                        l += t;
+                    }
+                std::fprintf(stderr, "[fbtile] %llu%s\n", static_cast<unsigned long long>(j.frame), l.c_str());
+            };
+            // (M43, testing: RAC3_FBHASH_REF=<a run's [fbhash] lines>, with RAC3_FBHASH_FROM: a frame whose hash is not that run's saved,
+            // fbdiff_<frame>.ppm)
+            static const std::unordered_map<uint64_t, uint64_t> fb_ref = [] {
+                std::unordered_map<uint64_t, uint64_t> m;
+                if (const char* e = std::getenv("RAC3_FBHASH_REF")) {
+                    std::ifstream in(e);
+                    std::string tag;
+                    uint64_t fr = 0;
+                    std::string hx;
+                    while (in >> tag >> fr >> hx) m[fr] = std::strtoull(hx.c_str(), nullptr, 16);
+                }
+                return m;
+            }();
+            // (M43, testing: RAC3_INTER_AT=<f1>,..: the post pass's textures and the shadow maps hashed at those frames, as at a mismatch)
+            static const std::set<uint64_t> inter_at = [] {
+                std::set<uint64_t> st;
+                if (const char* e = std::getenv("RAC3_INTER_AT"))
+                    for (const char* p = e; *p != '\0';) {
+                        st.insert(std::strtoull(p, nullptr, 10));
+                        const char* c = std::strchr(p, ',');
+                        if (c == nullptr) break;
+                        p = c + 1;
+                    }
+                return st;
+            }();
+            auto fb_check = [&](uint64_t hsh) {
+                const auto it = fb_ref.find(j.frame);
+                const bool differs = it != fb_ref.end() && it->second != hsh;
+                if (differs || inter_at.count(j.frame) != 0) mrpw::lighting_debug_hash(j.frame);
+                if (differs) save_ppm(("fbdiff_" + std::to_string(j.frame) + ".ppm").c_str(), fb_w, fb_h);
+            };
             if (fbhash_from != 0 && j.frame >= fbhash_from && !vk::is_active()) {  // (testing, M28b: the picture's hash every frame from there)
                 std::vector<unsigned char> px(static_cast<size_t>(fb_w) * fb_h * 3);
                 glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -1009,6 +1060,8 @@ int main(int /*argc*/, char** /*argv*/) {
                 uint64_t hsh = 0xcbf29ce484222325ull;
                 for (unsigned char c : px) hsh = (hsh ^ c) * 0x100000001b3ull;
                 std::fprintf(stderr, "[fbhash] %llu %016llx\n", static_cast<unsigned long long>(j.frame), static_cast<unsigned long long>(hsh));
+                fb_tiles(px, 3);
+                fb_check(hsh);
             } else if (fbhash_from != 0 && j.frame >= fbhash_from) {  // (M42, testing: Vulkan's - the frame's main image read back, as its shots)
                 std::vector<unsigned char> px(static_cast<size_t>(fb_w) * fb_h * 4);
                 vk::read_image_rgba(vk::main_color_image(), fb_w, fb_h, px.data());
@@ -1016,6 +1069,8 @@ int main(int /*argc*/, char** /*argv*/) {
                 for (size_t i = 0; i < px.size(); i += 4)
                     for (size_t c = 0; c < 3; ++c) hsh = (hsh ^ px[i + c]) * 0x100000001b3ull;
                 std::fprintf(stderr, "[fbhash] %llu %016llx\n", static_cast<unsigned long long>(j.frame), static_cast<unsigned long long>(hsh));
+                fb_tiles(px, 4);
+                fb_check(hsh);
             }
             if (shots.count(j.frame) != 0) {
                 RAC3_PROF_ZONE(kScreenshots);

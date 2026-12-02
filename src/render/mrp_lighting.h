@@ -122,6 +122,9 @@ void lighting_depth_map(float zab[2], float focal[2]);
 
 // orig: (none) the totals at the run's end
 void lighting_report();
+// orig: (none) (M43, testing, OpenGL) the last frame's post pass textures and shadow maps hashed, a line `[inter] <frame> ...` (the
+// host calls it where a picture differs from a reference run's, RAC3_FBHASH_REF, and at RAC3_INTER_AT's frames)
+void lighting_debug_hash(uint64_t frame);
 
 }  // namespace rac3::mrpw
 

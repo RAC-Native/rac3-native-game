@@ -9,6 +9,7 @@
 #include <game/ovl/moby_skin_shadow.h>
 #include <host/ee_run_state.h>
 #include <runtime/kernel/ee_hw.h>
+#include <runtime/kernel/ee_kernel.h>
 
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/vu/vu0.h>
@@ -789,7 +790,30 @@ void poison_left() {
 // registers the routine's tail reads before writing as the routine leaves them: vf25..vf27 VU0's 0xfc..0xfe (the light rows the
 // routine's start stores there and its program loads back), vf28..vf31 the record's rows 3, 4, 5, 7 (its start's lqc2, which no
 // later instruction writes); returns the next record
+// (M43, testing: RAC3_SKIN_SHADOW_POISON) VU0's registers made up (finite floats, a fixed sequence): 1 after the tail (what it leaves
+// is read by nothing after it, if the RAM hashes stay the run's without it), 2 before it, all but vf0 and vf25..vf31 (the tail reads
+// no other register before writing it); vf, vi, ACC, Q, I, R, P and the flags; 3: the scratchpad's 0x2000..0x37ff filled before it;
+// 4: its 0x1c00..0x3fff filled after it; 5: the DMAC's interrupt mask for channels 8 and 9 counted
+void shadow_poison(VUState& v, bool before) {
+    static uint64_t x = 0x9e3779b97f4a7c15ull;
+    auto rnd = [&]() {
+        x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+        return x;
+    };
+    auto fl = [&]() { return static_cast<uint32_t>(rnd() & 0xbf7fffffu); };  // (finite floats)
+    for (int i = 1; i < 32; ++i) {
+        if (before && i >= 25) continue;
+        for (int l = 0; l < 4; ++l) v.vf[static_cast<size_t>(i)].u[l] = fl();
+    }
+    for (int i = 1; i < 16; ++i) v.vi[static_cast<size_t>(i)] = static_cast<int16_t>(rnd());
+    for (int l = 0; l < 4; ++l) v.acc.u[l] = fl();
+    const uint32_t f4[4] = {fl(), fl(), fl(), fl()};
+    std::memcpy(&v.q, &f4[0], 4), std::memcpy(&v.i, &f4[1], 4), std::memcpy(&v.r, &f4[2], 4), std::memcpy(&v.p, &f4[3], 4);
+    v.macflag = static_cast<uint32_t>(rnd()) & 0xffffu, v.statusflag = static_cast<uint32_t>(rnd()) & 0xfffu, v.clipflag = static_cast<uint32_t>(rnd()) & 0xffffffu;
+    v.mac_visible = static_cast<uint32_t>(rnd()) & 0xffffu, v.status_visible = static_cast<uint32_t>(rnd()) & 0xfffu, v.clip_visible = static_cast<uint32_t>(rnd()) & 0xffffffu;
+}
 uint32_t replace_shadow(Record& r, const eer::Q128& ra) {
+    static const int poison = std::getenv("RAC3_SKIN_SHADOW_POISON") ? std::atoi(std::getenv("RAC3_SKIN_SHADOW_POISON")) : 0;
     replace(r, ra);
     VUState& v = vu0::global().st;
     for (int k = 0; k < 3; ++k) std::memcpy(&v.vf[static_cast<size_t>(25 + k)], &v.mem[16 * static_cast<size_t>(0xfc + k)], 16);
@@ -797,7 +821,18 @@ uint32_t replace_shadow(Record& r, const eer::Q128& ra) {
     std::memcpy(&v.vf[29], ram(r.rec + 0x80), 16);
     std::memcpy(&v.vf[30], ram(r.rec + 0x90), 16);
     std::memcpy(&v.vf[31], ram(r.rec + 0xb0), 16);
-    return moby_skin_shadow_tail();
+    if (poison == 2) shadow_poison(v, true);
+    if (poison == 3) std::memset(spr() + 0x2000, 0x5a, 0x1800);  // (the buffers the tail fills: what the parts left there not read)
+    const uint32_t next = moby_skin_shadow_tail();
+    if (poison == 1) shadow_poison(v, false);
+    if (poison == 4) std::memset(spr() + 0x1c00, 0x5a, 0x2400);  // (what the tail leaves on the scratchpad not read after it)
+    if (poison == 5) {  // (the DMAC's interrupt mask for the scratchpad's channels while the loops run: counted)
+        static uint64_t n = 0, on = 0;
+        ++n;
+        if ((kernel_dmac_mask() & 0x300u) != 0) ++on;
+        if ((n & (n - 1)) == 0) std::fprintf(stderr, "[mrp skin] (M43) shadow tails %llu, with the scratchpad channels' interrupts enabled %llu\n", (unsigned long long)n, (unsigned long long)on);
+    }
+    return next;
 }
 
 // orig: (none) (testing, RAC3_MRP_SKIN_SHADOW=2) the routine and the replacement from the same state, what each leaves compared:
@@ -1115,8 +1150,43 @@ struct SkinPool {
     FEnv env;
     std::atomic<uint32_t> env_epoch{0};
     std::vector<Job*> q;
+    // (M43, RAC3_PERF_SKIN_FREE) the records' memo entries pushed out and the jobs' results let go, handed over at each loop's end:
+    // freed by a worker while the loops are closed (by the game's thread before: 4-5 % of the skinning's time there)
+    std::vector<std::unique_ptr<JMemo>> dead_memo;
+    std::vector<std::shared_ptr<const Result>> dead_res;
 };
 SkinPool& g_pool = *new SkinPool;  // (never destroyed: its threads wait on it until the process ends)
+bool skin_free_on() {
+    static const bool on = std::getenv("RAC3_PERF_SKIN_FREE") == nullptr || std::atoi(std::getenv("RAC3_PERF_SKIN_FREE")) != 0;
+    return on;
+}
+std::vector<std::unique_ptr<JMemo>> g_dead_memo;  // (the game's thread's, until the loop's end)
+std::vector<std::shared_ptr<const Result>> g_dead_res;
+// orig: (none) what the loop let go handed to the workers (their next idle moment frees it)
+void dead_hand_over() {
+    if (g_dead_memo.empty() && g_dead_res.empty()) return;
+    {
+        std::lock_guard<std::mutex> lk(g_pool.m);
+        for (auto& e : g_dead_memo) g_pool.dead_memo.push_back(std::move(e));
+        for (auto& e : g_dead_res) g_pool.dead_res.push_back(std::move(e));
+    }
+    g_dead_memo.clear();
+    g_dead_res.clear();
+    g_pool.cv.notify_one();
+}
+// orig: (none) (a worker) what was handed over freed, outside the lock; the lock held by the caller's `lk`, given back held
+void dead_free(std::unique_lock<std::mutex>& lk) {
+    while (!g_pool.dead_memo.empty() || !g_pool.dead_res.empty()) {
+        std::vector<std::unique_ptr<JMemo>> m;
+        std::vector<std::shared_ptr<const Result>> r;
+        m.swap(g_pool.dead_memo);
+        r.swap(g_pool.dead_res);
+        lk.unlock();
+        m.clear();
+        r.clear();
+        lk.lock();
+    }
+}
 
 // orig: (none) takes and runs a published job; false when none is waiting
 bool pool_take_one(uint64_t& done_by_me) {
@@ -1140,10 +1210,12 @@ void pool_worker() {
     for (;;) {
         if (!g_pool.open.load(std::memory_order_acquire)) {
             std::unique_lock<std::mutex> lk(g_pool.m);
+            dead_free(lk);
             ++g_pool.sleepers;
-            g_pool.cv.wait(lk, [] { return g_pool.quit || g_pool.open.load(std::memory_order_acquire); });
+            g_pool.cv.wait(lk, [] { return g_pool.quit || g_pool.open.load(std::memory_order_acquire) || !g_pool.dead_memo.empty() || !g_pool.dead_res.empty(); });
             --g_pool.sleepers;
             if (g_pool.quit) return;
+            if (!g_pool.open.load(std::memory_order_acquire)) continue;  // (woken to free: back to the top)
         }
         const uint32_t e = g_pool.env_epoch.load(std::memory_order_acquire);
         if (e != env_seen) {
@@ -1261,6 +1333,7 @@ void jmemo_keep(Job& j) {
         }
         if (e->used < (*slot)->used) slot = &e;
     }
+    if (*slot && !g_pool.th.empty() && skin_free_on()) g_dead_memo.push_back(std::move(*slot));  // (M43: freed by a worker)
     auto e = std::make_unique<JMemo>();
     e->pk = j.pk;
     e->w0 = j.w0;
@@ -1383,6 +1456,7 @@ void jobs_close() {
     jobs_sync();
     g_batch = false;
     g_pool.open.store(false, std::memory_order_release);
+    dead_hand_over();  // (M43)
 }
 
 // orig: (none) the pose before the record at `rec` (its toSPR transfer, when the record's +0x10 is not 0: the scratchpad from 0x2000
@@ -1468,6 +1542,7 @@ bool jobs_record(Record& r, const eer::Q128& ra) {
     }
     const bool check = g_jmode == 2;
     j.hit = false;
+    if (j.res && !g_pool.th.empty() && skin_free_on()) g_dead_res.push_back(std::move(j.res));  // (M43: freed by a worker)
     j.res.reset();
     j.ref_out.clear();
     if (g_rec_mode != 0)
