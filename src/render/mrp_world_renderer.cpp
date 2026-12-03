@@ -828,7 +828,16 @@ struct VkWorld {
     VkShaderModule vs[2][kProgs] = {}, fs[4] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early
     VkShaderModule cast_vs[kProgs] = {}, repl_vs[kProgs] = {}, wrepl_vs[kProgs] = {}, wreplm_vs[kProgs] = {}, replm_vs[kProgs] = {};  // (M34) the casters' first pass's / the others' / the world's (shrub, tie, moby)
     VkShaderModule ostore_vs[kProgs] = {}, owrepl_vs[kProgs] = {}, owreplm_vs[kProgs] = {};  // (M42) Original's store pass's, its world replays (shrub, tie, moby)
+    VkShaderModule keep_cs[2][kProgs] = {};  // (M49) RAC3_PERF_KEEP_CS: compute vertex-keep [lit][kind] (shrub, tie, moby)
+    VkPipeline keep_pipe[2][kProgs] = {};
+    VkDescriptorSetLayout keep_set = VK_NULL_HANDLE;
+    VkPipelineLayout keep_layout = VK_NULL_HANDLE;
+    VkShaderModule keep_cmp_cs = VK_NULL_HANDLE;
+    VkPipeline keep_cmp_pipe = VK_NULL_HANDLE;
+    VkDescriptorSetLayout keep_cmp_set = VK_NULL_HANDLE;
+    VkPipelineLayout keep_cmp_layout = VK_NULL_HANDLE;
     vk::GpuBuffer wpc;  // (M34) the casters' kept vertices (set 0's binding 5)
+    vk::GpuBuffer wpc_cmp, keep_cmp_cnt;  // (M49) RAC3_PERF_KEEP_CS=2 live verification buffers
     VkDescriptorSetLayout set0 = VK_NULL_HANDLE, set1 = VK_NULL_HANDLE, set2 = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     std::unordered_map<uint64_t, VkPipeline> pipes;
@@ -852,17 +861,27 @@ void vk_world_shutdown() {
     for (auto& [k, p] : g_vkw.pipes) vkDestroyPipeline(d, p, nullptr);
     for (auto& [k, p] : g_vkw.dpipes) vkDestroyPipeline(d, p, nullptr);  // (M44)
     g_vkw.dpipes.clear();
+    for (auto& a : g_vkw.keep_pipe)
+        for (VkPipeline p : a)
+            if (p != VK_NULL_HANDLE) vkDestroyPipeline(d, p, nullptr);
+    if (g_vkw.keep_cmp_pipe != VK_NULL_HANDLE) vkDestroyPipeline(d, g_vkw.keep_cmp_pipe, nullptr);
     for (auto& v : g_vkw.vs)
         for (VkShaderModule m : v)
             if (m != VK_NULL_HANDLE) vkDestroyShaderModule(d, m, nullptr);
     for (VkShaderModule m : g_vkw.fs)
         if (m != VK_NULL_HANDLE) vkDestroyShaderModule(d, m, nullptr);
-    for (const VkShaderModule* v : {g_vkw.cast_vs, g_vkw.repl_vs, g_vkw.wrepl_vs, g_vkw.wreplm_vs, g_vkw.replm_vs})
+    for (const VkShaderModule* v : {g_vkw.cast_vs, g_vkw.repl_vs, g_vkw.wrepl_vs, g_vkw.wreplm_vs, g_vkw.replm_vs,
+                                    g_vkw.ostore_vs, g_vkw.owrepl_vs, g_vkw.owreplm_vs, g_vkw.keep_cs[0], g_vkw.keep_cs[1]})
         for (int k = 0; k < kProgs; ++k)
             if (v[k] != VK_NULL_HANDLE) vkDestroyShaderModule(d, v[k], nullptr);
+    if (g_vkw.keep_cmp_cs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vkw.keep_cmp_cs, nullptr);
     vk::destroy_buffer_now(g_vkw.wpc);
+    vk::destroy_buffer_now(g_vkw.wpc_cmp);
+    vk::destroy_buffer_now(g_vkw.keep_cmp_cnt);
     if (g_vkw.layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, g_vkw.layout, nullptr);
-    for (VkDescriptorSetLayout l : {g_vkw.set0, g_vkw.set1, g_vkw.set2})
+    if (g_vkw.keep_layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, g_vkw.keep_layout, nullptr);
+    if (g_vkw.keep_cmp_layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, g_vkw.keep_cmp_layout, nullptr);
+    for (VkDescriptorSetLayout l : {g_vkw.set0, g_vkw.set1, g_vkw.set2, g_vkw.keep_set, g_vkw.keep_cmp_set})
         if (l != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(d, l, nullptr);
     vk::destroy_buffer_now(g_vkw.dummy);
     g_vkw = VkWorld{};
@@ -925,6 +944,30 @@ bool vk_world_init() {
     pci.pushConstantRangeCount = 1;
     pci.pPushConstantRanges = &pcr;
     vkCreatePipelineLayout(vk::device(), &pci, nullptr, &g_vkw.layout);
+    const VkShaderStageFlags cs = VK_SHADER_STAGE_COMPUTE_BIT;
+    g_vkw.keep_set = vk_set_layout({{sb, cs}, {sb, cs}, {sb, cs}, {sb, cs}, {sb, cs}, {sb, cs}, {ub, cs}});
+    const VkPushConstantRange cpcr{cs, 0, 8};
+    VkPipelineLayoutCreateInfo kpci{};
+    kpci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    kpci.setLayoutCount = 1;
+    kpci.pSetLayouts = &g_vkw.keep_set;
+    kpci.pushConstantRangeCount = 1;
+    kpci.pPushConstantRanges = &cpcr;
+    vkCreatePipelineLayout(vk::device(), &kpci, nullptr, &g_vkw.keep_layout);
+#define RAC3_MRPW_KCS(i, N)                                                                                            \
+    g_vkw.keep_cs[0][i] = mod(sh::kMrpw##N##KeepCs, sizeof sh::kMrpw##N##KeepCs),                                      \
+    g_vkw.keep_cs[1][i] = mod(sh::kMrpw##N##KeepLitCs, sizeof sh::kMrpw##N##KeepLitCs),                                \
+    g_vkw.keep_pipe[0][i] = vk::create_compute_pipeline(g_vkw.keep_layout, g_vkw.keep_cs[0][i]),                       \
+    g_vkw.keep_pipe[1][i] = vk::create_compute_pipeline(g_vkw.keep_layout, g_vkw.keep_cs[1][i])
+    RAC3_MRPW_KCS(kProgShrub, Shrub);  // (M49)
+    RAC3_MRPW_KCS(kProgTie, Tie);
+    RAC3_MRPW_KCS(kProgMoby, Moby);
+#undef RAC3_MRPW_KCS
+    g_vkw.keep_cmp_set = vk_set_layout({{sb, cs}, {sb, cs}, {sb, cs}, {sb, cs}, {sb, cs}, {sb, cs}});
+    kpci.pSetLayouts = &g_vkw.keep_cmp_set;
+    vkCreatePipelineLayout(vk::device(), &kpci, nullptr, &g_vkw.keep_cmp_layout);
+    g_vkw.keep_cmp_cs = mod(sh::kMrpwKeepCmpCs, sizeof sh::kMrpwKeepCmpCs);
+    g_vkw.keep_cmp_pipe = vk::create_compute_pipeline(g_vkw.keep_cmp_layout, g_vkw.keep_cmp_cs);
     vk::create_buffer(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, g_vkw.dummy);
     vk::register_shutdown_callback(vk_world_shutdown);
     for (const auto& v : g_vkw.vs)
@@ -932,7 +975,10 @@ bool vk_world_init() {
             if (m == VK_NULL_HANDLE) return false;
     for (VkShaderModule m : g_vkw.fs)
         if (m == VK_NULL_HANDLE) return false;
-    return g_vkw.layout != VK_NULL_HANDLE;
+    for (int i : {kProgShrub, kProgTie, kProgMoby})
+        if (g_vkw.keep_pipe[0][i] == VK_NULL_HANDLE || g_vkw.keep_pipe[1][i] == VK_NULL_HANDLE) return false;
+    return g_vkw.layout != VK_NULL_HANDLE && g_vkw.keep_layout != VK_NULL_HANDLE && g_vkw.keep_cmp_layout != VK_NULL_HANDLE &&
+           g_vkw.keep_cmp_pipe != VK_NULL_HANDLE;
 }
 
 // orig: (none) the pipeline of program `pi` (g_prog's index) in the GL state `d` names (vk_pipeline_state's, the pass's changes), for
@@ -1279,6 +1325,7 @@ struct Stats {
     uint64_t merged_subs = 0, merged_runs = 0;  // (M41) the subranges drawn as one draw, their runs
     uint64_t omerged_subs = 0, omerged_runs = 0;  // (M42) Original's: the same
     uint64_t ostore_frames = 0, ostore_draws = 0, ostore_runs = 0, orepl_subs = 0, ofull_subs = 0;  // (M42) the store passes, their draws and runs; the world's keepable subranges replayed / in full
+    uint64_t keep_cs_frames = 0, keep_cs_dispatches = 0, keep_cs_runs = 0, keep_cs_chk_frames = 0, keep_cs_chk_verts = 0, keep_cs_chk_bad = 0;  // (M49)
     uint64_t gs_tex_batches = 0, gs_tex_mipmapped = 0, gs_tex_uploads = 0, moby_marks = 0;
     uint64_t tv_frames = 0, tv_verts = 0, tv_vbad = 0, tv_tris = 0, tv_tbad = 0;
     double ms_prep = 0, ms_draw = 0;
@@ -3006,6 +3053,235 @@ bool vk_store_kept(const SceneFrame& S, size_t m, std::vector<uint8_t>& kept, bo
     ++out_frames;
     return true;
 }
+// (M49, Vulkan, RAC3_PERF_KEEP_CS) compute vertex-keep replacing 1x1 graphics store pass (Original) and cascade-0 / cube-0
+// store passes (Enhanced). 1 = compute (default), 0 = legacy vk_store_kept / CastVs, 2 = live bit-exact compare vs legacy.
+int keep_cs_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_KEEP_CS");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+template <typename JobT>
+void build_wg_first(const std::vector<JobT>& jobs, uint32_t total, std::vector<uint32_t>& wg_first) {
+    const uint32_t num_wg = (total + 63u) / 64u;
+    wg_first.resize(num_wg + 1u);
+    uint32_t j = 0;
+    for (uint32_t wg = 0; wg < num_wg; ++wg) {
+        const uint32_t base = wg * 64u;
+        while (jobs[j].end <= base) ++j;
+        wg_first[wg] = j;
+    }
+    wg_first[num_wg] = static_cast<uint32_t>(jobs.size() - 1u);
+}
+bool vk_keep_cs(const SceneFrame& S, const RenderView* v, bool lit, std::vector<uint8_t>& kept, vk::GpuBuffer& dst_wpc,
+                uint64_t* out_dispatches = nullptr, uint64_t* out_runs = nullptr) {
+    const size_t m = std::min({S.runs.size(), g_vkw.cmda.size() / 4, g_vkw.desc.size() / 8});
+    kept.assign(S.runs.size(), 0);
+    if (m == 0 || g_wpc_slots == 0) return false;
+    const size_t bytes = static_cast<size_t>(g_wpc_slots) * 64;
+    if (dst_wpc.buffer == VK_NULL_HANDLE || dst_wpc.size < bytes) {
+        vk::destroy_buffer(dst_wpc);
+        vk::create_buffer(std::max<size_t>(bytes, static_cast<size_t>(dst_wpc.size) * 3 / 2),
+                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, dst_wpc);
+    }
+    if (dst_wpc.buffer == VK_NULL_HANDLE) return false;
+
+    struct Job {
+        uint32_t run_idx, end;
+    };
+    struct KindBatch {
+        int prog_idx = 0;
+        std::vector<Job> jobs;
+        std::vector<uint32_t> wg_first;
+        uint32_t total = 0;
+    };
+    static thread_local KindBatch batches[3];
+    batches[0].prog_idx = kProgTie;
+    batches[1].prog_idx = kProgShrub;
+    batches[2].prog_idx = kProgMoby;
+    for (KindBatch& kb : batches) {
+        kb.jobs.clear();
+        kb.wg_first.clear();
+        kb.total = 0;
+    }
+    uint64_t n_runs = 0;
+    for (size_t r = 0; r < m; ++r) {
+        const RunKind kind = S.runs[r].kind;
+        const uint32_t cnt = g_vkw.cmda[4 * r], inst = g_vkw.cmda[4 * r + 1];
+        if ((kind == RunKind::Tfrag && S.runs[r].c == 0) || (kind != RunKind::Tfrag && (cnt == 0 || inst == 0))) {
+            kept[r] = 1;
+            continue;
+        }
+        if (kind == RunKind::Tie && cnt > 0 && inst == 1 && cnt % 3 == 0) {
+            batches[0].total += cnt / 3u;
+            batches[0].jobs.push_back({static_cast<uint32_t>(r), batches[0].total});
+            kept[r] = 1;
+            ++n_runs;
+        } else if (kind == RunKind::Shrub && cnt > 0 && inst == 1) {
+            batches[1].total += cnt;
+            batches[1].jobs.push_back({static_cast<uint32_t>(r), batches[1].total});
+            kept[r] = 1;
+            ++n_runs;
+        } else if (kind == RunKind::Moby && cnt > 0 && inst == 1) {
+            batches[2].total += cnt;
+            batches[2].jobs.push_back({static_cast<uint32_t>(r), batches[2].total});
+            kept[r] = 1;
+            ++n_runs;
+        }
+    }
+    if (batches[0].total == 0 && batches[1].total == 0 && batches[2].total == 0) return false;
+    for (KindBatch& kb : batches)
+        if (kb.total != 0) build_wg_first(kb.jobs, kb.total, kb.wg_first);
+
+    const vk::RingAlloc lit_ra = vk::alloc_ring(vk::shaders::ubo::kLit_size, 256);
+    if (lit && v != nullptr) {
+        std::memset(lit_ra.ptr, 0, vk::shaders::ubo::kLit_size);
+        lighting_vk_block(static_cast<uint8_t*>(lit_ra.ptr), *v, nullptr, nullptr);
+    }
+    const VkBuffer tw = reinterpret_cast<VkBuffer>(tpl_words().vk_buffer(vk::frame_index()));
+    VkDescriptorBufferInfo base_bi[7]{};
+    base_bi[0] = {tw != VK_NULL_HANDLE ? tw : g_vkw.dummy.buffer, 0, VK_WHOLE_SIZE};
+    base_bi[1] = g_vkw.rec;
+    base_bi[2] = g_vkw.dsc;
+    base_bi[3] = {dst_wpc.buffer, 0, VK_WHOLE_SIZE};
+    base_bi[6] = {lit_ra.buffer, lit_ra.offset, vk::shaders::ubo::kLit_size};
+
+    const prof::Zone sz(prof::kGpuOrigStore);
+    vk::end_rendering();
+    const VkCommandBuffer cb = vk::cmd();
+    {
+        VkMemoryBarrier mb{};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+        prof::count(prof::kCntBarrier);
+    }
+    uint64_t n_disp = 0;
+    for (const KindBatch& kb : batches) {
+        if (kb.total == 0) continue;
+        const vk::RingAlloc jra = vk::alloc_ring(kb.jobs.size() * sizeof(Job), 16);
+        std::memcpy(jra.ptr, kb.jobs.data(), kb.jobs.size() * sizeof(Job));
+        const vk::RingAlloc wra = vk::alloc_ring(kb.wg_first.size() * sizeof(uint32_t), 16);
+        std::memcpy(wra.ptr, kb.wg_first.data(), kb.wg_first.size() * sizeof(uint32_t));
+        VkDescriptorBufferInfo bi[7] = {
+            base_bi[0], base_bi[1], base_bi[2], base_bi[3],
+            {jra.buffer, jra.offset, kb.jobs.size() * sizeof(Job)},
+            {wra.buffer, wra.offset, kb.wg_first.size() * sizeof(uint32_t)},
+            base_bi[6],
+        };
+        const VkDescriptorSet set = vk::alloc_descriptor_set(g_vkw.keep_set);
+        VkWriteDescriptorSet w[7]{};
+        for (uint32_t i = 0; i < 7; ++i) {
+            w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[i].dstSet = set;
+            w[i].dstBinding = i;
+            w[i].descriptorCount = 1;
+            w[i].descriptorType = i == 6 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            w[i].pBufferInfo = &bi[i];
+        }
+        vkUpdateDescriptorSets(vk::device(), 7, w, 0, nullptr);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vkw.keep_pipe[lit ? 1 : 0][kb.prog_idx]);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vkw.keep_layout, 0, 1, &set, 0, nullptr);
+        const uint32_t push[2] = {kb.total, static_cast<uint32_t>(kb.jobs.size())};
+        vkCmdPushConstants(cb, g_vkw.keep_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, push);
+        vkCmdDispatch(cb, (kb.total + 63u) / 64u, 1, 1);
+        ++n_disp;
+    }
+    {
+        VkMemoryBarrier mb{};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 1, &mb, 0, nullptr, 0, nullptr);
+        prof::count(prof::kCntBarrier);
+    }
+    if (out_dispatches != nullptr) *out_dispatches += n_disp;
+    if (out_runs != nullptr) *out_runs += n_runs;
+    return true;
+}
+void vk_keep_cmp(const SceneFrame& S, const std::vector<uint8_t>& kept_a, const std::vector<uint8_t>& kept_b) {
+    const size_t m = std::min({S.runs.size(), g_vkw.cmda.size() / 4, g_vkw.desc.size() / 8, kept_a.size(), kept_b.size()});
+    if (m == 0) return;
+    struct Job {
+        uint32_t run_idx, end;
+    };
+    static thread_local std::vector<Job> jobs;
+    static thread_local std::vector<uint32_t> wg_first;
+    jobs.clear();
+    wg_first.clear();
+    uint32_t total = 0;
+    for (size_t r = 0; r < m; ++r) {
+        if (kept_a[r] == 0 || kept_b[r] == 0 || !keepable(S.runs[r].kind)) continue;
+        const uint32_t cnt = g_vkw.cmda[4 * r], inst = g_vkw.cmda[4 * r + 1];
+        if (cnt == 0 || inst != 1) continue;
+        total += cnt;
+        jobs.push_back({static_cast<uint32_t>(r), total});
+    }
+    if (total == 0) return;
+    build_wg_first(jobs, total, wg_first);
+
+    if (g_vkw.keep_cmp_cnt.buffer == VK_NULL_HANDLE)
+        vk::create_buffer(16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                          vk::readback_memory_flags(), g_vkw.keep_cmp_cnt, true);
+    if (g_vkw.keep_cmp_cnt.buffer == VK_NULL_HANDLE || g_vkw.keep_cmp_cnt.mapped == nullptr) return;
+
+    const vk::RingAlloc jra = vk::alloc_ring(jobs.size() * sizeof(Job), 16);
+    std::memcpy(jra.ptr, jobs.data(), jobs.size() * sizeof(Job));
+    const vk::RingAlloc wra = vk::alloc_ring(wg_first.size() * sizeof(uint32_t), 16);
+    std::memcpy(wra.ptr, wg_first.data(), wg_first.size() * sizeof(uint32_t));
+    VkDescriptorBufferInfo bi[6] = {
+        {g_vkw.wpc.buffer, 0, VK_WHOLE_SIZE},
+        {g_vkw.wpc_cmp.buffer, 0, VK_WHOLE_SIZE},
+        g_vkw.dsc,
+        {jra.buffer, jra.offset, jobs.size() * sizeof(Job)},
+        {wra.buffer, wra.offset, wg_first.size() * sizeof(uint32_t)},
+        {g_vkw.keep_cmp_cnt.buffer, 0, 16},
+    };
+    const VkDescriptorSet set = vk::alloc_descriptor_set(g_vkw.keep_cmp_set);
+    VkWriteDescriptorSet w[6]{};
+    for (uint32_t i = 0; i < 6; ++i) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].dstSet = set;
+        w[i].dstBinding = i;
+        w[i].descriptorCount = 1;
+        w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        w[i].pBufferInfo = &bi[i];
+    }
+    vkUpdateDescriptorSets(vk::device(), 6, w, 0, nullptr);
+
+    vk::submit_immediate([&](VkCommandBuffer cb) {
+        vkCmdFillBuffer(cb, g_vkw.keep_cmp_cnt.buffer, 0, 16, 0u);
+        VkMemoryBarrier mb{};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vkw.keep_cmp_pipe);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vkw.keep_cmp_layout, 0, 1, &set, 0, nullptr);
+        const uint32_t push[2] = {total, static_cast<uint32_t>(jobs.size())};
+        vkCmdPushConstants(cb, g_vkw.keep_cmp_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, push);
+        vkCmdDispatch(cb, (total + 63u) / 64u, 1, 1);
+        VkMemoryBarrier rb{};
+        rb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        rb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        rb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                             0, 1, &rb, 0, nullptr, 0, nullptr);
+    });
+    const VkMappedMemoryRange mr{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, g_vkw.keep_cmp_cnt.memory, 0, VK_WHOLE_SIZE};
+    vkInvalidateMappedMemoryRanges(vk::device(), 1, &mr);
+    uint32_t cnt[2] = {};
+    std::memcpy(cnt, g_vkw.keep_cmp_cnt.mapped, sizeof cnt);
+    ++g_st.keep_cs_chk_frames;
+    g_st.keep_cs_chk_verts += cnt[0];
+    g_st.keep_cs_chk_bad += cnt[1];
+}
 // orig: (none) the store pass, at the frame's first place when its lighting is off (nothing of the frame drawn yet); the replica's
 // target unbound (the places bind theirs again, as after the shadow maps)
 void orig_keep(const SceneFrame& S) {
@@ -3014,8 +3290,27 @@ void orig_keep(const SceneFrame& S) {
     if (g_vkw.frame != vk::frame_number()) vk_frame_words(S);
     const size_t m = std::min(S.runs.size(), g_vkw.cmda.size() / 4);
     g_orig_kept.assign(S.runs.size(), 0);
+    const int kmode = keep_cs_mode();
+    if (kmode == 1) {
+        uint64_t disp = 0, runs = 0;
+        if (vk_keep_cs(S, nullptr, false, g_orig_kept, g_vkw.wpc, &disp, &runs)) {
+            ++g_st.keep_cs_frames;
+            g_st.keep_cs_dispatches += disp;
+            g_st.keep_cs_runs += runs;
+            ++g_st.ostore_frames;
+            g_st.ostore_draws += disp;
+            g_st.ostore_runs += runs;
+            g_orig_kept_serial = S.serial;
+        }
+        return;
+    }
     if (vk_store_kept(S, m, g_orig_kept, false, g_st.ostore_frames, g_st.ostore_draws, g_st.ostore_runs))
         g_orig_kept_serial = S.serial;
+    if (kmode == 2 && g_orig_kept_serial == S.serial) {
+        static thread_local std::vector<uint8_t> tmp_kept;
+        if (vk_keep_cs(S, nullptr, false, tmp_kept, g_vkw.wpc_cmp))
+            vk_keep_cmp(S, g_orig_kept, tmp_kept);
+    }
 }
 // (M47, Vulkan, RAC3_PERF_LIT_STORE) in lit frames without directional cascades (point-light-only levels like L23/L3), keep any
 // shrub/tie/moby vertices not already stored by the first caster pass so world_replay can reuse them in the lit world passes.
@@ -3098,6 +3393,7 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
         }
     }
     const bool vkon = vk::is_active();
+    const int kmode = keep_cs_mode();
     if (hs_ok) {
         if (vkon) {  // (M23) the frame's words in this Vulkan frame's ring (set 0 bound again by each caster target's batches)
             if (g_vkw.frame != vk::frame_number()) vk_frame_words(S);
@@ -3111,7 +3407,20 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tfrag_gpu_ibo());
         }
         float vp[16], sph[4];
-        cast_keep_begin(S);
+        bool used_keep_cs = false;
+        if (vkon && kmode == 1 && vk::has_vertex_stores() && g_wpc_slots > 0 && (replay_on() || world_replay_on())) {
+            g_cast_phase = 0;
+            g_cast_kept.clear();
+            g_cast_kept_serial = 0;
+            if (vk_keep_cs(S, &v, true, g_cast_kept, g_vkw.wpc, &g_st.keep_cs_dispatches, &g_st.keep_cs_runs)) {
+                ++g_st.keep_cs_frames;
+                ++g_cst.keep_frames;
+                g_cast_kept_serial = S.serial;
+                g_cast_phase = replay_on() ? 2 : 0;
+            }
+            used_keep_cs = true;
+        }
+        if (!used_keep_cs) cast_keep_begin(S);
         for (int k = 0; k < lighting_cascades(); ++k) {
             const prof::Zone cz(static_cast<prof::Stage>(prof::kGpuShadowCasc0 + std::min(k, 2)));  // (M34: each cascade's GPU time)
             lighting_cascade_begin(k, vp);
@@ -3131,6 +3440,11 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
     }
     lighting_casters_end();
     if (vkon) {  // (M23) the receivers' set 2: their block, the maps
+        if (hs_ok && kmode == 2 && g_cast_kept_serial == S.serial) {
+            static thread_local std::vector<uint8_t> tmp_kept;
+            if (vk_keep_cs(S, &v, true, tmp_kept, g_vkw.wpc_cmp))
+                vk_keep_cmp(S, g_cast_kept, tmp_kept);
+        }
         if (hs_ok && lighting_cascades() == 0) lit_store_unkept(S);
         g_vkw.lit_set = vk_lit_set(v, nullptr, nullptr);
         g_vkw.lit_frame = vk::frame_number();
@@ -3654,6 +3968,16 @@ void mrp_world_report() {
                  g_cst.lit_store_frames != 0 ? static_cast<double>(g_cst.lit_store_draws) / static_cast<double>(g_cst.lit_store_frames) : 0.0,
                  static_cast<unsigned long long>(g_cst.lit_store_runs),
                  g_cst.lit_store_frames != 0 ? static_cast<double>(g_cst.lit_store_runs) / static_cast<double>(g_cst.lit_store_frames) : 0.0);
+    if (keep_cs_mode() == 2)
+        std::fprintf(stderr, "[perf] keep compute (M49, RAC3_PERF_KEEP_CS=2): %llu frames, %llu verts checked, %llu differ\n",
+                     static_cast<unsigned long long>(g_st.keep_cs_chk_frames),
+                     static_cast<unsigned long long>(g_st.keep_cs_chk_verts),
+                     static_cast<unsigned long long>(g_st.keep_cs_chk_bad));
+    else
+        std::fprintf(stderr, "[perf] keep compute (M49, RAC3_PERF_KEEP_CS=%d): %llu frames, %llu runs (%llu dispatches)\n",
+                     keep_cs_mode(), static_cast<unsigned long long>(g_st.keep_cs_frames),
+                     static_cast<unsigned long long>(g_st.keep_cs_runs),
+                     static_cast<unsigned long long>(g_st.keep_cs_dispatches));
     std::fprintf(stderr, "[perf] the world's runs by their alpha test (RAC3_PERF_OPAQUE=%d): %llu with it off, %llu that cannot fail it, %llu that can; the first two "
                          "drawn with the early fragment tests%s\n",
                  perf_opaque(), static_cast<unsigned long long>(g_st.opq_runs[0]), static_cast<unsigned long long>(g_st.opq_runs[1]),
