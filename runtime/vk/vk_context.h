@@ -184,6 +184,9 @@ void push_target(const RenderTarget& rt, bool clear_color = false, const float r
 void pop_target();
 void ensure_rendering();
 void end_rendering();
+bool state_cache_enabled();
+uint64_t render_pass_id();
+void state_cache_stats(uint64_t* vp_skip, uint64_t* vp_emit, uint64_t* sc_skip, uint64_t* sc_emit);
 void set_viewport(int x, int y, int w, int h, float min_depth = 0.0f, float max_depth = 1.0f);
 void get_viewport(int out_vp[4]);
 void set_scissor(bool enable, int x = 0, int y = 0, int w = 0, int h = 0);

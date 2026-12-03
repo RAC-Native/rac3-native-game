@@ -174,6 +174,11 @@ struct RenderTarget {
 uint64_t g_zuse = 0;
 // (M23) the Vulkan target bound by the replica's drawing (vk_bind): -1 the frame's own (the screen), else a render target's page
 int g_vk_bound = -1;
+RenderTarget* g_vk_bound_rt = nullptr;
+uint64_t g_rt_gen = 1;
+uint64_t g_sampled_gen = 1;
+uint64_t g_vk_blend_rpid = 0;
+float g_vk_blend_fix = -1.0f;
 void vk_bind(int want);
 // (M23) a new image cleared whole (colour 0, depth 1), left in `final`
 void vk_clear_new(vk::GpuImage& img, bool depth, VkImageLayout final) {
@@ -316,6 +321,7 @@ void render_target_depth(RenderTarget& r) {
         vk_clear_new(r.vd, true, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         r.depth_w = r.w;
         r.depth_h = r.h;
+        ++g_rt_gen;
         if (bound) vk_bind(page);
         return;
     }
@@ -328,6 +334,7 @@ void render_target_depth(RenderTarget& r) {
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, r.depth);
         r.depth_w = r.w;
         r.depth_h = r.h;
+        ++g_rt_gen;
         clear_whole(GL_DEPTH_BUFFER_BIT);  // (a new renderbuffer's contents are undefined, as a new texture's)
     }
 }
@@ -352,6 +359,7 @@ bool rt_stale(const RenderTarget& r, int w, int h) {
 RenderTarget& render_target(uint32_t fbp, int w, int h) {
     RenderTarget& r = g_rt[fbp];
     if (!rt_stale(r, w, h)) return r;
+    ++g_rt_gen;
     if (vk::is_active()) {  // (M23) its colour image made (again), cleared whole; its depth image with it
         if (g_vk_bound == static_cast<int>(fbp)) vk_bind(-1);
         r.fbo = 1;
@@ -653,6 +661,7 @@ void rt_snapshot(bool restore) {
                 glDeleteTextures(1, &t.tex);
                 if (t.depth != 0) glDeleteRenderbuffers(1, &t.depth);
                 g_rt.erase(page);
+                ++g_rt_gen;
                 continue;
             }
             if (page != 0xffffffffu && !k->second.depth && r.depth != 0) {  // (its depth buffer made since: made anew)
@@ -1012,11 +1021,50 @@ bool host_bind(const HostDrawCtx& c, const DrawState& st, HostState& o) {
     const uint32_t fbp = field(st.frame, 0, 9);
     if (v.skip_fbp >= 0 && static_cast<int>(fbp) == v.skip_fbp) return false;
     auto psm16 = [](uint32_t psm) { return psm == 0x02 || psm == 0x0a; };
-    const bool sampled = c.sampled != nullptr && c.sampled->count(fbp * 32) != 0;
-    o.to_rt = static_cast<int>(fbp) != v.screen_fbp &&
-              (sampled || (v.rt_min_fbp >= 0 && static_cast<int>(fbp) >= v.rt_min_fbp) ||
-               (v.screen_psm >= 0 && psm16(field(st.frame, 24, 6)) && !psm16(static_cast<uint32_t>(v.screen_psm))) ||
-               (v.screen_fbw > 0 && static_cast<int>(field(st.frame, 16, 6)) != v.screen_fbw));
+    const bool vkon = vk::is_active();
+    const uint32_t f_fbw = field(st.frame, 16, 6);
+    const uint32_t f_psm = field(st.frame, 24, 6);
+    const int rw = std::max(64, static_cast<int>(f_fbw) * 64), rh = std::max(rw, 512);
+    RenderTarget* cached_rt = nullptr;
+    if (vkon && vk::state_cache_enabled()) {
+        struct HbSlot {
+            bool valid = false;
+            uint32_t fbp = 0, f_fbw = 0, f_psm = 0;
+            const std::set<uint32_t>* sampled_ptr = nullptr;
+            uint64_t sampled_gen = 0, rt_gen = 0;
+            int screen_fbp = 0, rt_min_fbp = 0, screen_psm = 0, screen_fbw = 0;
+            float rt_kx = 0, rt_ky = 0;
+            int rt_fbw = 0;
+            bool to_rt = false;
+            RenderTarget* rt = nullptr;
+        };
+        static HbSlot s_hb[4];
+        HbSlot& sl = s_hb[(fbp ^ f_fbw) & 3u];
+        if (sl.valid && sl.fbp == fbp && sl.f_fbw == f_fbw && sl.f_psm == f_psm &&
+            sl.sampled_ptr == c.sampled && sl.sampled_gen == g_sampled_gen && sl.rt_gen == g_rt_gen &&
+            sl.screen_fbp == v.screen_fbp && sl.rt_min_fbp == v.rt_min_fbp && sl.screen_psm == v.screen_psm &&
+            sl.screen_fbw == v.screen_fbw && sl.rt_kx == g_rt_kx && sl.rt_ky == g_rt_ky && sl.rt_fbw == g_rt_fbw &&
+            (!sl.to_rt || (sl.rt != nullptr && !rt_stale(*sl.rt, rw, rh)))) {
+            o.to_rt = sl.to_rt;
+            cached_rt = sl.rt;
+        } else {
+            const bool sampled = c.sampled != nullptr && c.sampled->count(fbp * 32) != 0;
+            o.to_rt = static_cast<int>(fbp) != v.screen_fbp &&
+                      (sampled || (v.rt_min_fbp >= 0 && static_cast<int>(fbp) >= v.rt_min_fbp) ||
+                       (v.screen_psm >= 0 && psm16(f_psm) && !psm16(static_cast<uint32_t>(v.screen_psm))) ||
+                       (v.screen_fbw > 0 && static_cast<int>(f_fbw) != v.screen_fbw));
+            cached_rt = o.to_rt ? &render_target(fbp, rw, rh) : nullptr;
+            sl = {true, fbp, f_fbw, f_psm, c.sampled, g_sampled_gen, g_rt_gen,
+                  v.screen_fbp, v.rt_min_fbp, v.screen_psm, v.screen_fbw, g_rt_kx, g_rt_ky, g_rt_fbw,
+                  o.to_rt, cached_rt};
+        }
+    } else {
+        const bool sampled = c.sampled != nullptr && c.sampled->count(fbp * 32) != 0;
+        o.to_rt = static_cast<int>(fbp) != v.screen_fbp &&
+                  (sampled || (v.rt_min_fbp >= 0 && static_cast<int>(fbp) >= v.rt_min_fbp) ||
+                   (v.screen_psm >= 0 && psm16(f_psm) && !psm16(static_cast<uint32_t>(v.screen_psm))) ||
+                   (v.screen_fbw > 0 && static_cast<int>(f_fbw) != v.screen_fbw));
+    }
     const uint32_t ztst = field(st.test, 17, 2);
     const bool rt_z = o.to_rt && field(st.test, 16, 1) != 0;
     const double rt_zs = field(st.zbuf, 24, 4) == 0 ? 1.0 / 4294967296.0 : field(st.zbuf, 24, 4) == 1 ? 1.0 / 16777216.0 : 1.0 / 65536.0;
@@ -1043,7 +1091,6 @@ bool host_bind(const HostDrawCtx& c, const DrawState& st, HostState& o) {
     }
     int x0 = static_cast<int>(field(st.scissor, 0, 11)), x1 = static_cast<int>(field(st.scissor, 16, 11));
     int y0 = static_cast<int>(field(st.scissor, 32, 11)), y1 = static_cast<int>(field(st.scissor, 48, 11));
-    const bool vkon = vk::is_active();  // (M23: the target bound and the state named for Vulkan, gs_draw_vk.h)
     auto scissor = [vkon](int sx, int sy, int sw, int sh) {
         if (vkon) vk::set_scissor(true, sx, sy, sw, sh);
         else {
@@ -1052,8 +1099,7 @@ bool host_bind(const HostDrawCtx& c, const DrawState& st, HostState& o) {
         }
     };
     if (o.to_rt) {
-        const int rw = std::max(64, static_cast<int>(field(st.frame, 16, 6)) * 64), rh = std::max(rw, 512);
-        RenderTarget& r = render_target(fbp, rw, rh);
+        RenderTarget& r = cached_rt != nullptr ? *cached_rt : render_target(fbp, rw, rh);
         if (rt_z) {
             r.zbp = static_cast<int>(field(st.zbuf, 0, 9));
             r.zpsm = field(st.zbuf, 24, 4);
@@ -1174,6 +1220,7 @@ void vk_draw_shutdown() {
         vk::destroy_image_now(r.vd);
     }
     g_rt.clear();
+    ++g_rt_gen;
     for (PooledImage& pi : g_rt_pool) vk::destroy_image_now(pi.img);  // (M28b)
     g_rt_pool.clear();
     for (auto& [p, c] : g_rt_read) vk::destroy_image_now(c.img);
@@ -1181,6 +1228,9 @@ void vk_draw_shutdown() {
     for (auto& [k, e] : g_tex) vk::destroy_image_now(e.img);
     g_tex.clear();
     g_vk_bound = -1;
+    g_vk_bound_rt = nullptr;
+    g_vk_blend_rpid = 0;
+    g_vk_blend_fix = -1.0f;
 }
 VkDescriptorSetLayout vk_set_layout(int n) {
     std::vector<VkDescriptorSetLayoutBinding> b(static_cast<size_t>(n));
@@ -1229,7 +1279,7 @@ void vk_target_formats(VkPipeKey& k) {
         k.stencil = true;
         return;
     }
-    const RenderTarget& r = g_rt[static_cast<uint32_t>(g_vk_bound)];
+    const RenderTarget& r = (vk::state_cache_enabled() && g_vk_bound_rt != nullptr) ? *g_vk_bound_rt : g_rt[static_cast<uint32_t>(g_vk_bound)];
     k.dfmt = r.vd.image != VK_NULL_HANDLE ? static_cast<int>(VK_FORMAT_D32_SFLOAT) : 0;
     k.stencil = false;
 }
@@ -1400,6 +1450,7 @@ void vk_bind(int want) {
     if (g_vk_bound == want) return;
     if (g_vk_bound >= 0) vk::pop_target();
     g_vk_bound = -1;
+    g_vk_bound_rt = nullptr;
     if (want < 0) return;
     RenderTarget& r = g_rt[static_cast<uint32_t>(want)];
     if (r.vc.image == VK_NULL_HANDLE) return;
@@ -1414,17 +1465,22 @@ void vk_bind(int want) {
     t.height = static_cast<uint32_t>(r.h);
     vk::push_target(t);
     g_vk_bound = want;
+    g_vk_bound_rt = &r;
 }
 }  // namespace
 
 // orig: (none) gs_draw_vk.h
 int vk_bound_page() { return g_vk_bound; }
 // orig: (none)
-vk::GpuImage* vk_bound_color() { return g_vk_bound < 0 ? &vk::active_color_image() : &g_rt[static_cast<uint32_t>(g_vk_bound)].vc; }
+vk::GpuImage* vk_bound_color() {
+    if (g_vk_bound < 0) return &vk::active_color_image();
+    RenderTarget& r = (vk::state_cache_enabled() && g_vk_bound_rt != nullptr) ? *g_vk_bound_rt : g_rt[static_cast<uint32_t>(g_vk_bound)];
+    return &r.vc;
+}
 // orig: (none)
 vk::GpuImage* vk_bound_depth() {
     if (g_vk_bound < 0) return &vk::active_depth_image();
-    RenderTarget& r = g_rt[static_cast<uint32_t>(g_vk_bound)];
+    RenderTarget& r = (vk::state_cache_enabled() && g_vk_bound_rt != nullptr) ? *g_vk_bound_rt : g_rt[static_cast<uint32_t>(g_vk_bound)];
     return r.vd.image != VK_NULL_HANDLE ? &r.vd : nullptr;
 }
 // orig: (none)
@@ -1451,8 +1507,13 @@ void vk_ready(float fix) {
         vk::transition_image(vk::cmd(), *d, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     vk::ensure_rendering();
     if (fix >= 0.0f) {
-        const float bc[4] = {0.0f, 0.0f, 0.0f, fix};
-        vkCmdSetBlendConstants(vk::cmd(), bc);
+        const uint64_t rpid = vk::render_pass_id();
+        if (!vk::state_cache_enabled() || rpid != g_vk_blend_rpid || fix != g_vk_blend_fix) {
+            const float bc[4] = {0.0f, 0.0f, 0.0f, fix};
+            vkCmdSetBlendConstants(vk::cmd(), bc);
+            g_vk_blend_rpid = rpid;
+            g_vk_blend_fix = fix;
+        }
     }
 }
 // orig: (none)
@@ -2685,6 +2746,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     }
     }
     auto is_sampled = [&](uint32_t tbp) { return s_fast ? sampled_bit[tbp & 0x3fff] != 0 && tbp < (1u << 14) : sampled.count(tbp) != 0; };
+    ++g_sampled_gen;
     int cur_rt = -1;  // the target bound: -1 the screen (-2: not known, set again)
     std::vector<V> verts;
     // Consecutive primitives with the same GL state are one buffer upload and one draw: `key` holds

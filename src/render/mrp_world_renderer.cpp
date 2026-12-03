@@ -842,6 +842,11 @@ struct VkWorld {
     VkPipelineLayout layout = VK_NULL_HANDLE;
     std::unordered_map<uint64_t, VkPipeline> pipes;
     std::unordered_map<uint64_t, VkPipeline> dpipes;  // (M44) the same with the depth's write and test and the colour writes dynamic
+    struct PipeSlot {
+        uint64_t pk = ~0ull;
+        VkPipeline pipe = VK_NULL_HANDLE;
+    };
+    PipeSlot pipe_cache[2][32]{};  // (M49) direct-mapped pipeline lookup cache, cleared on shutdown
     vk::GpuBuffer dummy;  // (a storage buffer standing for one not made: the tfrag compute's vertices without the program)
     // the frame's words (prepare's; put in the ring again when a mark of the same scene is drawn in a later Vulkan frame)
     uint64_t frame = ~0ull;
@@ -1003,14 +1008,13 @@ VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d, bool dyn = f
     k.bias = d.depth_bias_enable ? 1 : 0;
     k.clamp = d.depth_clamp ? 1 : 0;
     const uint64_t pk = k.packed();
-    static uint64_t s_last[2] = {~0ull, ~0ull};  // (the last one asked: most runs of a batch use one)
-    static VkPipeline s_last_p[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
-    if (pk == s_last[dyn] && s_last_p[dyn] != VK_NULL_HANDLE) return s_last_p[dyn];
+    const size_t cidx = vk::state_cache_enabled() ? static_cast<size_t>((pk ^ (pk >> 17)) & 31u) : 0u;
+    VkWorld::PipeSlot& csl = g_vkw.pipe_cache[dyn ? 1 : 0][cidx];
+    if (pk == csl.pk && csl.pipe != VK_NULL_HANDLE) return csl.pipe;
     auto& pipes = dyn ? g_vkw.dpipes : g_vkw.pipes;
     const auto it = pipes.find(pk);
     if (it != pipes.end()) {
-        s_last[dyn] = pk;
-        s_last_p[dyn] = it->second;
+        csl = {pk, it->second};
         return it->second;
     }
     vk::GraphicsPipelineDesc x = d;
@@ -1040,6 +1044,7 @@ VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d, bool dyn = f
     x.vertex_attribs.clear();
     const VkPipeline p = vk::create_graphics_pipeline(x);
     pipes[pk] = p;
+    csl = {pk, p};
     return p;
 }
 // orig: (none) (M44, RAC3_PERF_WORLD_DYN) a batch's two passes (the AFAIL split: the Z, then the colour) with one pipeline: the Z pass's
@@ -1195,8 +1200,139 @@ SetSlot* set_flat_find(const SetKey& k, uint64_t frame, bool& found) {
         }
     }
 }
+struct VkStateCacheStats {
+    uint64_t pipe_skip = 0, pipe_emit = 0, set1_skip = 0, set1_emit = 0;
+    uint64_t set2_skip = 0, set2_emit = 0, dyn_skip = 0, dyn_emit = 0;
+    uint64_t push_skip = 0, push_emit = 0;
+} g_vk_sc;
+struct VkDrawState {
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    uint64_t rpid = 0;
+    VkDescriptorSet set1 = VK_NULL_HANDLE, set2 = VK_NULL_HANDLE;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    bool dyn_valid = false;
+    int push_pass = -1, depth_write = -1, depth_cmp = -1, color_write = -1;
+    void sync_cmd(VkCommandBuffer cb) {
+        if (cmd != cb) {
+            cmd = cb;
+            rpid = 0;
+            set1 = VK_NULL_HANDLE;
+            set2 = VK_NULL_HANDLE;
+            pipe = VK_NULL_HANDLE;
+            dyn_valid = false;
+            push_pass = -1;
+            depth_write = -1;
+            depth_cmp = -1;
+            color_write = -1;
+        }
+    }
+    void sync_pass(VkCommandBuffer cb, uint64_t id) {
+        sync_cmd(cb);
+        if (rpid != id) {
+            rpid = id;
+            pipe = VK_NULL_HANDLE;
+            dyn_valid = false;
+            push_pass = -1;
+            depth_write = -1;
+            depth_cmp = -1;
+            color_write = -1;
+        }
+    }
+};
+void vk_bind_set1(VkDescriptorSet set, VkDrawState* ds) {
+    const VkCommandBuffer cb = vk::cmd();
+    if (ds != nullptr && vk::state_cache_enabled()) {
+        ds->sync_cmd(cb);
+        if (ds->set1 == set) {
+            ++g_vk_sc.set1_skip;
+            return;
+        }
+        ds->set1 = set;
+    }
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkw.layout, 1, 1, &set, 0, nullptr);
+    if (ds != nullptr) ++g_vk_sc.set1_emit;
+}
+void vk_bind_set2(VkDescriptorSet set, VkDrawState* ds) {
+    const VkCommandBuffer cb = vk::cmd();
+    if (ds != nullptr && vk::state_cache_enabled()) {
+        ds->sync_cmd(cb);
+        if (ds->set2 == set) {
+            ++g_vk_sc.set2_skip;
+            return;
+        }
+        ds->set2 = set;
+    }
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkw.layout, 2, 1, &set, 0, nullptr);
+    if (ds != nullptr) ++g_vk_sc.set2_emit;
+}
+void vk_bind_pipe(VkCommandBuffer cb, VkPipeline pipe, bool is_dyn, VkDrawState* ds) {
+    if (ds != nullptr && vk::state_cache_enabled()) {
+        ds->sync_pass(cb, vk::render_pass_id());
+        if (ds->pipe == pipe) {
+            ++g_vk_sc.pipe_skip;
+            return;
+        }
+        ds->pipe = pipe;
+        if (!is_dyn) {
+            ds->dyn_valid = false;
+            ds->depth_write = -1;
+            ds->depth_cmp = -1;
+            ds->color_write = -1;
+        }
+    }
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    if (ds != nullptr) ++g_vk_sc.pipe_emit;
+}
+void vk_push_pass(VkCommandBuffer cb, int pass, VkDrawState* ds) {
+    if (ds != nullptr && vk::state_cache_enabled()) {
+        ds->sync_pass(cb, vk::render_pass_id());
+        if (ds->push_pass == pass) {
+            ++g_vk_sc.push_skip;
+            return;
+        }
+        ds->push_pass = pass;
+    }
+    const int32_t push[2] = {pass, 0};
+    vkCmdPushConstants(cb, g_vkw.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, push);
+    if (ds != nullptr) ++g_vk_sc.push_emit;
+}
+void vk_set_dyn_state(VkCommandBuffer cb, bool dw, VkCompareOp cmp, bool cw, VkDrawState* ds) {
+    const int dwi = dw ? 1 : 0, cmpi = static_cast<int>(cmp), cwi = cw ? 1 : 0;
+    if (ds != nullptr && vk::state_cache_enabled()) {
+        ds->sync_pass(cb, vk::render_pass_id());
+        if (!ds->dyn_valid || ds->depth_write != dwi) {
+            vkCmdSetDepthWriteEnable(cb, dw ? VK_TRUE : VK_FALSE);
+            ds->depth_write = dwi;
+            ++g_vk_sc.dyn_emit;
+        } else {
+            ++g_vk_sc.dyn_skip;
+        }
+        if (!ds->dyn_valid || ds->depth_cmp != cmpi) {
+            vkCmdSetDepthCompareOp(cb, cmp);
+            ds->depth_cmp = cmpi;
+            ++g_vk_sc.dyn_emit;
+        } else {
+            ++g_vk_sc.dyn_skip;
+        }
+        if (!ds->dyn_valid || ds->color_write != cwi) {
+            const VkBool32 bcw = cw ? VK_TRUE : VK_FALSE;
+            vkCmdSetColorWriteEnableEXT(cb, 1, &bcw);
+            ds->color_write = cwi;
+            ++g_vk_sc.dyn_emit;
+        } else {
+            ++g_vk_sc.dyn_skip;
+        }
+        ds->dyn_valid = true;
+        return;
+    }
+    const VkBool32 bcw = cw ? VK_TRUE : VK_FALSE;
+    vkCmdSetDepthWriteEnable(cb, dw ? VK_TRUE : VK_FALSE);
+    vkCmdSetDepthCompareOp(cb, cmp);
+    vkCmdSetColorWriteEnableEXT(cb, 1, &bcw);
+    if (ds != nullptr) g_vk_sc.dyn_emit += 3;
+}
 template <typename F>
-void vk_bind_batch(F&& fill) {
+void vk_bind_batch(F&& fill, VkDrawState* ds = nullptr) {
     SetKey key;
     VkSampler def_smp = VK_NULL_HANDLE;
     SetSlot* flat_slot = nullptr;
@@ -1222,7 +1358,7 @@ void vk_bind_batch(F&& fill) {
             }
             if (found) {
                 ++g_set_cache.hits;
-                vkCmdBindDescriptorSets(vk::cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkw.layout, 1, 1, &sl->set, 0, nullptr);
+                vk_bind_set1(sl->set, ds);
                 return;
             }
             flat_slot = sl;
@@ -1230,7 +1366,7 @@ void vk_bind_batch(F&& fill) {
         const auto it = g_set_cache.sets.find(key);
         if (it != g_set_cache.sets.end()) {
             ++g_set_cache.hits;
-            vkCmdBindDescriptorSets(vk::cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkw.layout, 1, 1, &it->second, 0, nullptr);
+            vk_bind_set1(it->second, ds);
             return;
         }
         }
@@ -1269,7 +1405,7 @@ void vk_bind_batch(F&& fill) {
     w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     w[1].pImageInfo = &ii;
     vkUpdateDescriptorSets(vk::device(), 2, w, 0, nullptr);
-    vkCmdBindDescriptorSets(vk::cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkw.layout, 1, 1, &set, 0, nullptr);
+    vk_bind_set1(set, ds);
 }
 // orig: (none) (M23) a lit programs' set 2: the lighting's block (mrp_lighting.h lighting_vk_block: the receivers' with `vp` null, else
 // a caster pass's) and the maps (the cascades' and the cubes', compared LEQUAL with a linear filter, as the GL's textures)
@@ -2002,9 +2138,9 @@ bool prepare(WorldFrame& wf) {
         make_commands(S, g_tf, P->cmd_runs, S.runs.size(), cmda, cmde, desc);
         assign_slots(S, cmda, desc);  // (M34)
         if (vk::is_active()) {
-            g_vkw.cmda = cmda;
-            g_vkw.cmde = cmde;
-            g_vkw.desc = desc;
+            g_vkw.cmda.swap(cmda);
+            g_vkw.cmde.swap(cmde);
+            g_vkw.desc.swap(desc);
         } else {
             upload(g_desc_buf, g_desc_cap, desc.data(), desc.size() * 4);
             glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmda_buf);
@@ -2105,9 +2241,9 @@ bool prepare(WorldFrame& wf) {
         if (P != nullptr && plan_mode() == 2) assign_slots(S, P->cmda, P->desc);  // (M34; the check below: the workers' commands with the same slots)
         assign_slots(S, cmda, desc);  // (M34)
         if (vk::is_active()) {  // (M23: kept for the frame's ring, vk_frame_words)
-            g_vkw.cmda = cmda;
-            g_vkw.cmde = cmde;
-            g_vkw.desc = desc;
+            g_vkw.cmda.swap(cmda);
+            g_vkw.cmde.swap(cmde);
+            g_vkw.desc.swap(desc);
         } else {
         upload(g_desc_buf, g_desc_cap, desc.data(), desc.size() * 4);
         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, g_cmda_buf);
@@ -2151,7 +2287,8 @@ bool prepare(WorldFrame& wf) {
         hd = inh_mix(hd, g_tf.vu_views.data(), g_tf.vu_views.size() * 4);
         hd = inh_mix(hd, g_tf.consts.data(), g_tf.consts.size() * 4);
         hd = inh_mix(hd, g_tf.colours.data(), g_tf.colours.size() * 4);
-        uint64_t hc = inh_mix(0xcbf29ce484222325ull, desc_dbg().data(), desc_dbg().size() * 4);
+        const auto& desc_h = vk::is_active() ? g_vkw.desc : desc_dbg();
+        uint64_t hc = inh_mix(0xcbf29ce484222325ull, desc_h.data(), desc_h.size() * 4);
         std::fprintf(stderr, "[inhash] %llu prep recs %016llx sv %016llx wr %016llx runs %016llx tf %016llx desc %016llx tw %u %016llx | prev batches %016llx tex %016llx n %llu\n",
                      static_cast<unsigned long long>(++n), static_cast<unsigned long long>(hr), static_cast<unsigned long long>(hs), static_cast<unsigned long long>(hw),
                      static_cast<unsigned long long>(ht), static_cast<unsigned long long>(hd), static_cast<unsigned long long>(hc), tpl_words().size(), static_cast<unsigned long long>(tpl_words().debug_hash(0xffffffffu)),
@@ -2233,7 +2370,8 @@ int perf_merge_draws() {
     return m;
 }
 GLuint g_wpc_buf_gl();
-void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uint32_t>& runs, const std::vector<uint8_t>& early, const SceneFrame& S) {
+void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uint32_t>& runs, const std::vector<uint8_t>& early, const SceneFrame& S,
+                VkDrawState* ds = nullptr) {
     if (runs.empty()) return;
     gs::HostState hs;
     if (!gs::host_bind(c, k.st, hs)) return;
@@ -2346,9 +2484,9 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             w.f(U::kWorld_uMipK, static_cast<float>(static_cast<int32_t>(fld(st.tex1, 32, 12) << 20) >> 20) / 16.0f);
             w.f(U::kWorld_uMipL, static_cast<float>(1u << fld(st.tex1, 19, 2)));
             w.u(U::kWorld_uLaunder, 0u);
-        });
+        }, ds);
         if (g_lit_now && g_vkw.lit_set != VK_NULL_HANDLE)
-            vkCmdBindDescriptorSets(vk::cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkw.layout, 2, 1, &g_vkw.lit_set, 0, nullptr);
+            vk_bind_set2(g_vkw.lit_set, ds);
         // the passes' states (issue()'s): the Z pass (split: no colour), the colour pass (split: no Z writes, LEQUAL; RGB_ONLY: no alpha)
         vk::GraphicsPipelineDesc zd{}, cd{};
         gs::vk_pipeline_state(hs, cd);
@@ -2418,19 +2556,15 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
         gs::vk_ready((hs.vk_blend && !no_blend) ? hs.vk_fix : -1.0f);
         const VkCommandBuffer cb = vk::cmd();
         auto draw_all_vk = [&](int pass) {
-            const int32_t push[2] = {pass, 0};
-            vkCmdPushConstants(cb, g_vkw.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, push);
+            vk_push_pass(cb, pass, ds);
             for (const Sub& sb : subs) {
                 const uint32_t first = runs[sb.i], last = runs[sb.j - 1];
                 const uint32_t n = last - first + 1;
                 g_st.segs += static_cast<uint64_t>(sb.j - sb.i), ++g_st.draw_calls;
-                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pass == 1 ? sb.zp : sb.cp);
+                vk_bind_pipe(cb, pass == 1 ? sb.zp : sb.cp, dyn, ds);
                 if (dyn) {  // (M44: zd's or cd's states; set before every draw - a pipeline bound elsewhere with them static undoes them)
                     const vk::GraphicsPipelineDesc& pd = pass == 1 ? zd : cd;
-                    const VkBool32 cw = pass == 1 ? VK_FALSE : VK_TRUE;
-                    vkCmdSetDepthWriteEnable(cb, pd.depth_write ? VK_TRUE : VK_FALSE);
-                    vkCmdSetDepthCompareOp(cb, pd.depth_compare);
-                    vkCmdSetColorWriteEnableEXT(cb, 1, &cw);
+                    vk_set_dyn_state(cb, pd.depth_write, pd.depth_compare, pass != 1, ds);
                 }
                 if (sb.mv != 0) vkCmdDraw(cb, sb.mv, 1, sb.ms, first);  // (M41)
                 else if (sb.tfrag) vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(first) * 20, n, 20);
@@ -2645,7 +2779,7 @@ int cast_phase(RunKind kind, uint32_t first, uint32_t last) {
     return 2;
 }
 void caster_batch(const RunKey& k, bool solid, const std::vector<uint32_t>& runs, const SceneFrame& S, const gs::HostState& hs, const RenderView& v,
-                  const float* vp, const float* cube) {
+                  const float* vp, const float* cube, VkDrawState* ds = nullptr) {
     if (runs.empty()) return;
     const gs::DrawState& st = k.st;
     ++g_cst.batches;
@@ -2687,7 +2821,7 @@ void caster_batch(const RunKey& k, bool solid, const std::vector<uint32_t>& runs
             } else {
                 w.i(U::kWorld_uTme, 0);
             }
-        });
+        }, ds);
         vk::GraphicsPipelineDesc d{};
         d.depth_test = true;
         d.depth_write = true;
@@ -2699,7 +2833,6 @@ void caster_batch(const RunKey& k, bool solid, const std::vector<uint32_t>& runs
         d.depth_bias_constant = 2.0f;
         d.depth_bias_slope = 1.5f;
         const VkCommandBuffer cb = vk::cmd();
-        const int32_t push[2] = {0, 0};
         for (size_t i = 0; i < runs.size();) {
             const RunKind kind = S.runs[runs[i]].kind;
             size_t j = i + 1;
@@ -2717,8 +2850,8 @@ void caster_batch(const RunKey& k, bool solid, const std::vector<uint32_t>& runs
             }
             const VkPipeline pipe = vk_world_pipe(pi, d);
             vk::ensure_rendering();
-            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-            vkCmdPushConstants(cb, g_vkw.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, push);
+            vk_bind_pipe(cb, pipe, false, ds);
+            vk_push_pass(cb, 0, ds);
             if (mv != 0) vkCmdDraw(cb, mv, 1, ms, first);  // (M41)
             else if (kind == RunKind::Tfrag) vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(first) * 20, n, 20);
             else vkCmdDrawIndirect(cb, g_vkw.cmda_buf, g_vkw.cmda_off + static_cast<VkDeviceSize>(first) * 16, n, 16);
@@ -2790,10 +2923,11 @@ void caster_batch(const RunKey& k, bool solid, const std::vector<uint32_t>& runs
 // or tests none casts nothing; consecutive runs casting whole drawn together, the alpha-tested ones by their state
 void draw_casters(const SceneFrame& S, const uint64_t* regs0, const gs::HostState& hs, const RenderView& v, const float* vp, const float* cube, bool mobys_only = false) {
     std::fill(std::begin(g_caster_set), std::end(g_caster_set), false);
+    VkDrawState ds;
     if (vk::is_active()) {  // (M23) the pass's sets: the words (set 0), the casters' block (set 2: lighting_bind_caster's)
         vk_bind_words();
         const VkDescriptorSet ls = vk_lit_set(v, vp, cube);
-        vkCmdBindDescriptorSets(vk::cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkw.layout, 2, 1, &ls, 0, nullptr);
+        vk_bind_set2(ls, &ds);
     }
     // (M28c, RAC3_PERF_CASTER_MEMO) the batches depend on the scene and the registers alone, not on the cascade or cube drawn into:
     // made once a frame (each of the two lists: every pass's, the mobys'), drawn into every target from the list - the same
@@ -2819,7 +2953,7 @@ void draw_casters(const SceneFrame& S, const uint64_t* regs0, const gs::HostStat
         static thread_local std::vector<uint32_t> b;
         for (const CasterList::B& x : L.batches) {
             b.assign(L.runs.begin() + x.first, L.runs.begin() + x.first + x.n);
-            caster_batch(x.key, x.solid, b, S, hs, v, vp, cube);
+            caster_batch(x.key, x.solid, b, S, hs, v, vp, cube, &ds);
         }
         g_cst.skipped += L.skipped;
         return;
@@ -2846,7 +2980,7 @@ void draw_casters(const SceneFrame& S, const uint64_t* regs0, const gs::HostStat
             L.batches.push_back({cur, cur_solid, static_cast<uint32_t>(L.runs.size()), static_cast<uint32_t>(batch.size())});
             L.runs.insert(L.runs.end(), batch.begin(), batch.end());
         }
-        caster_batch(cur, cur_solid, batch, S, hs, v, vp, cube);
+        caster_batch(cur, cur_solid, batch, S, hs, v, vp, cube, &ds);
         batch.clear();
     };
     for (const ScenePass& sp : S.passes) {
@@ -3542,6 +3676,7 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
     g_lit_now = lighting_active() && sp->pass <= kPassMobyRange;
     g_part_now = g_part_frame && sp->pass <= kPassMobyRange;
     const bool vkon = vk::is_active();
+    VkDrawState ds;
     if (vkon) {  // (M23) the frame's words (in this Vulkan frame's ring), set 0 and the index buffer
         if (g_vkw.frame != vk::frame_number()) vk_frame_words(S);
         vk_bind_words();
@@ -3577,7 +3712,7 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         for (const WorldPlan::Batch& B : pp->batches) {
             batch.assign(pp->runs.begin() + B.first, pp->runs.begin() + B.first + B.n);
             plan_early(*pp, B, early, true);
-            draw_batch(c, B.key, batch, early, S);
+            draw_batch(c, B.key, batch, early, S, &ds);
         }
         g_st.triangles += pp->triangles;
         g_st.memo_gdraws += pp->memo_gdraws, g_st.memo_hits += pp->memo_hits, g_st.memo_checked += pp->memo_checked, g_st.memo_bad += pp->memo_bad;
@@ -3675,7 +3810,7 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         if (!same) {
             if (chk && !batch.empty()) chk_b.push_back({cur, static_cast<uint32_t>(chk_runs.size()), static_cast<uint32_t>(batch.size())}),
                 chk_runs.insert(chk_runs.end(), batch.begin(), batch.end()), chk_early.insert(chk_early.end(), early.begin(), early.end());
-            draw_batch(c, cur, batch, early, S);
+            draw_batch(c, cur, batch, early, S, &ds);
             batch.clear();
             early.clear();
             cur = *kp;
@@ -3688,7 +3823,7 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
     }
     if (chk && !batch.empty()) chk_b.push_back({cur, static_cast<uint32_t>(chk_runs.size()), static_cast<uint32_t>(batch.size())}),
         chk_runs.insert(chk_runs.end(), batch.begin(), batch.end()), chk_early.insert(chk_early.end(), early.begin(), early.end());
-    draw_batch(c, cur, batch, early, S);
+    draw_batch(c, cur, batch, early, S, &ds);
     if (chk) {
         ++g_plan_st.chk_places;
         bool same = chk_b.size() == pp->batches.size() && chk_runs == pp->runs;
@@ -3978,6 +4113,20 @@ void mrp_world_report() {
                      keep_cs_mode(), static_cast<unsigned long long>(g_st.keep_cs_frames),
                      static_cast<unsigned long long>(g_st.keep_cs_runs),
                      static_cast<unsigned long long>(g_st.keep_cs_dispatches));
+    if (vk::is_active()) {
+        uint64_t vp_s = 0, vp_e = 0, sc_s = 0, sc_e = 0;
+        vk::state_cache_stats(&vp_s, &vp_e, &sc_s, &sc_e);
+        std::fprintf(stderr,
+                     "[perf] vk state cache (M49, RAC3_PERF_VK_STATE_CACHE=%d): pipe %llu/%llu, set1 %llu/%llu, set2 %llu/%llu, dyn %llu/%llu, push %llu/%llu; vk vp %llu/%llu sc %llu/%llu\n",
+                     vk::state_cache_enabled() ? 1 : 0,
+                     static_cast<unsigned long long>(g_vk_sc.pipe_skip), static_cast<unsigned long long>(g_vk_sc.pipe_skip + g_vk_sc.pipe_emit),
+                     static_cast<unsigned long long>(g_vk_sc.set1_skip), static_cast<unsigned long long>(g_vk_sc.set1_skip + g_vk_sc.set1_emit),
+                     static_cast<unsigned long long>(g_vk_sc.set2_skip), static_cast<unsigned long long>(g_vk_sc.set2_skip + g_vk_sc.set2_emit),
+                     static_cast<unsigned long long>(g_vk_sc.dyn_skip), static_cast<unsigned long long>(g_vk_sc.dyn_skip + g_vk_sc.dyn_emit),
+                     static_cast<unsigned long long>(g_vk_sc.push_skip), static_cast<unsigned long long>(g_vk_sc.push_skip + g_vk_sc.push_emit),
+                     static_cast<unsigned long long>(vp_s), static_cast<unsigned long long>(vp_s + vp_e),
+                     static_cast<unsigned long long>(sc_s), static_cast<unsigned long long>(sc_s + sc_e));
+    }
     std::fprintf(stderr, "[perf] the world's runs by their alpha test (RAC3_PERF_OPAQUE=%d): %llu with it off, %llu that cannot fail it, %llu that can; the first two "
                          "drawn with the early fragment tests%s\n",
                  perf_opaque(), static_cast<unsigned long long>(g_st.opq_runs[0]), static_cast<unsigned long long>(g_st.opq_runs[1]),
