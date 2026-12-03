@@ -4528,6 +4528,127 @@ mean fps change -0.3 % (median -1.0), main CPU -1.53 ms (range -3.26..-0.03), re
 - No build overlapped a run; `free -g` and `pgrep -a cc1plus` before every other build, run, sweep and the gate (logged per run in
   `cc1plus.log`); no `pkill`, no `pgrep -f`; no code generator, `~/.config` or other project touched.
 
+## M46: post-M45 census (13 M40 sub-60 levels) and quiet-machine affinity pairs (2026-12-03)
+
+Measurement only, zero code changed: `main` `f8ad505` (`build/rac3-native`, sha256 `cc2018f326e35a1f78ce8360bb499c8b9c9a80cf8cf0a13c186d531401592872`,
+`make -C build -n rac3-native` zero compile steps). Scripts and logs in `scratch/m46` (on the NAS, not committed): `tm.sh`, `part1_census.sh`,
+`part2_affinity.sh`, `tools/parse.py`, `windows.txt`, `runs.txt`, `cc1plus.log`. Vulkan at 1920 x 1080, Render Resolution x1.00, on the 890M
+(every logged run exits 0 and names `AMD Radeon 890M (RADV STRIX1)`; no NVIDIA string in any log), headless, one run at a time,
+`RAC3_CLOCK=1762400000`, `RAC3_FRAME_PROF=1`, `RAC3_PROFILER_DUMP=600`, `RAC3_CRASH_REPORT=gdb`, 600 s run cap, M35/M40 free-play windows
+(level 1 its reference window `3001..3600`).
+
+**Two differences from M40's census**:
+1. **Quiet machine**: `otherCPUcores` was **0.1** on all 26 Part 1 runs and **0.1 to 1.2** (median **0.1**, <= 4.0 on all 28/28 runs) on Part 2
+   (M40 had median 6.0 other cores with rac1's oracles running beside).
+2. **Screenshot after the window**: `RAC3_SHOTS` is taken 50 frames after the 600-frame window (`3650` on level 1, `E+50` on the others;
+   M35 and M40 took a screenshot 300 frames before the window's end), so `1% low` measures true gameplay (about 10-15 % higher from removing
+   the screenshot frame itself, plus the M41-M45 speedups and quiet CPU/GPU package).
+
+### Part 1: the 13 M40 sub-60 levels (EW and OW interleaved, order alternating per level)
+
+Enhanced widened (`EW`):
+
+| level | window | fps | 1% low | frame | game | GL wait | GPU | sink | main CPU | prep CPU | scene wait | wscene | verdict | other cores |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|
+| 1 | 3001..3600 | 68.2 | 60.5 | 14.64 | 14.6 | 0.0 | 11.9 | 3.4 | 5.6 | 0.2 | 2.2 | 8.2 | game | 0.1 |
+| 2 | 3601..4200 | 73.9 | 52.0 | 13.51 | 13.1 | 0.0 | 12.3 | 8.0 | 7.2 | 5.1 | 1.1 | 7.1 | GPU | 0.1 |
+| 3 | 7801..8400 | 62.7 | 49.9 | 15.92 | 10.4 | 0.0 | 12.9 | 2.1 | 4.1 | 0.1 | 11.8 | 15.9 | none/GPU | 0.1 |
+| 4 | 4201..4800 | 74.7 | 55.9 | 13.37 | 13.1 | 0.0 | 12.1 | 9.0 | 8.1 | 5.0 | 0.4 | 7.7 | GPU | 0.1 |
+| 5 | 4801..5400 | 71.2 | 56.4 | 14.04 | 13.4 | 0.0 | 12.1 | 8.8 | 8.2 | 4.8 | 3.4 | 11.0 | GPU | 0.1 |
+| 12 | 4201..4800 | 82.1 | 36.0 | 12.16 | 9.7 | 0.0 | 10.7 | 6.4 | 9.0 | 4.1 | 1.7 | 8.6 | GPU | 0.1 |
+| 14 | 6001..6600 | 64.9 | 52.7 | 15.39 | 15.2 | 0.0 | 13.6 | 10.1 | 8.6 | 5.9 | 0.1 | 8.0 | GPU | 0.1 |
+| 16 | 8401..9000 | 68.8 | 46.1 | 14.51 | 12.7 | 1.6 | 10.5 | 2.4 | 3.6 | 0.1 | 1.0 | 6.4 | game | 0.1 |
+| 17 | 4201..4800 | 67.5 | 56.3 | 14.80 | 14.4 | 0.0 | 13.8 | 9.5 | 10.6 | 5.8 | 1.5 | 9.4 | GPU | 0.1 |
+| 22 | 4201..4800 | 68.4 | 57.2 | 14.61 | 14.5 | 0.0 | 12.6 | 9.0 | 7.7 | 5.9 | 1.9 | 9.7 | GPU | 0.1 |
+| 23 | 7801..8400 | 55.2 | 32.6 | 18.11 | 16.9 | 0.0 | 16.9 | 3.8 | 11.8 | 0.2 | 4.8 | 14.2 | GPU | 0.1 |
+| 26 | 4201..4800 | 33.6 | 30.5 | 29.72 | 9.6 | 20.0 | 14.2 | 2.8 | 4.8 | 0.4 | 3.7 | 7.5 | game (GL wait 20.0) | 0.1 |
+| 29 | 4201..4800 | 73.4 | 47.6 | 13.61 | 13.3 | 0.0 | 12.1 | 8.8 | 9.9 | 4.9 | 0.0 | 6.1 | GPU | 0.1 |
+
+Original widened (`OW`):
+
+| level | window | fps | 1% low | frame | game | GL wait | GPU | sink | main CPU | prep CPU | scene wait | wscene | verdict | other cores |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|
+| 1 | 3001..3600 | 102.7 | 81.8 | 9.73 | 9.7 | 0.0 | 6.8 | 2.2 | 2.7 | 0.2 | 1.4 | 5.7 | game | 0.1 |
+| 2 | 3601..4200 | 122.4 | 80.9 | 8.16 | 8.1 | 0.0 | 6.0 | 4.9 | 3.6 | 5.2 | 0.8 | 4.6 | game | 0.1 |
+| 3 | 7801..8400 | 112.1 | 94.5 | 8.91 | 6.8 | 0.0 | 6.0 | 1.2 | 1.5 | 0.1 | 7.4 | 8.9 | none/game | 0.1 |
+| 4 | 4201..4800 | 124.0 | 86.2 | 8.06 | 7.9 | 0.0 | 6.1 | 5.6 | 3.6 | 5.0 | 0.1 | 4.6 | game | 0.1 |
+| 5 | 4801..5400 | 105.2 | 91.7 | 9.50 | 9.4 | 0.0 | 7.4 | 6.4 | 5.1 | 4.8 | 1.7 | 7.3 | sink | 0.1 |
+| 12 | 4201..4800 | 119.6 | 49.2 | 8.35 | 7.0 | 0.0 | 6.9 | 4.8 | 5.8 | 4.0 | 1.5 | 6.2 | GPU | 0.1 |
+| 14 | 6001..6600 | 106.2 | 85.1 | 9.41 | 9.3 | 0.0 | 7.0 | 6.1 | 3.5 | 5.9 | 0.1 | 5.3 | game | 0.1 |
+| 16 | 8401..9000 | 103.0 | 64.5 | 9.69 | 8.7 | 0.9 | 5.8 | 1.6 | 1.6 | 0.1 | 0.7 | 4.5 | game | 0.1 |
+| 17 | 4201..4800 | 107.5 | 90.5 | 9.29 | 9.2 | 0.0 | 7.4 | 6.0 | 4.8 | 5.7 | 0.5 | 5.5 | game | 0.1 |
+| 22 | 4201..4800 | 95.5 | 78.0 | 10.46 | 10.4 | 0.0 | 7.7 | 6.2 | 4.5 | 6.1 | 1.7 | 7.2 | game | 0.1 |
+| 23 | 7801..8400 | 97.9 | 55.8 | 10.20 | 10.1 | 0.0 | 7.5 | 2.1 | 2.9 | 0.2 | 3.0 | 7.4 | game | 0.1 |
+| 26 | 4201..4800 | 44.6 | 38.6 | 22.37 | 8.1 | 14.2 | 9.6 | 2.4 | 3.9 | 0.3 | 3.5 | 6.8 | game (GL wait 14.2) | 0.1 |
+| 29 | 4201..4800 | 106.2 | 54.9 | 9.41 | 9.3 | 0.0 | 7.6 | 6.2 | 6.5 | 4.9 | 0.0 | 4.1 | game | 0.1 |
+
+### M40 against M46 (across M41-M45, quiet machine 0.1 vs M40's 6.0 other cores, and shots after the window)
+
+| level | mode | M40 fps (low) | M46 fps (low) | fps delta | main CPU M40 -> M46 | GPU M40 -> M46 | game M40 -> M46 | other cores M40 -> M46 |
+|---|---|---:|---:|---:|---|---|---|---|
+| 1 | EW | 47 (32) | 68.2 (60.5) | +45.1 % | 11.8 -> 5.6 | 18.2 -> 11.9 | 20.7 -> 14.6 | 6.4 -> 0.1 |
+| 1 | OW | 59 (41) | 102.7 (81.8) | +74.1 % | 7.0 -> 2.7 | 14.2 -> 6.8 | 16.8 -> 9.7 | 6.2 -> 0.1 |
+| 2 | EW | 55 (18) | 73.9 (52.0) | +34.4 % | 15.1 -> 7.2 | 16.2 -> 12.3 | 17.0 -> 13.1 | 7.1 -> 0.1 |
+| 2 | OW | 67 (18) | 122.4 (80.9) | +82.7 % | 11.6 -> 3.6 | 11.3 -> 6.0 | 14.0 -> 8.1 | 7.0 -> 0.1 |
+| 3 | EW | 54 (19) | 62.7 (49.9) | +16.1 % | 8.5 -> 4.1 | 15.4 -> 12.9 | 14.4 -> 10.4 | 7.1 -> 0.1 |
+| 3 | OW | 60 (17) | 112.1 (94.5) | +86.8 % | 5.3 -> 1.5 | 12.3 -> 6.0 | 11.4 -> 6.8 | 7.3 -> 0.1 |
+| 4 | EW | 51 (20) | 74.7 (55.9) | +46.5 % | 17.0 -> 8.1 | 16.6 -> 12.1 | 16.9 -> 13.1 | 7.0 -> 0.1 |
+| 4 | OW | 70 (22) | 124.0 (86.2) | +77.1 % | 11.0 -> 3.6 | 11.4 -> 6.1 | 13.3 -> 7.9 | 7.2 -> 0.1 |
+| 5 | EW | 48 (17) | 71.2 (56.4) | +48.3 % | 16.5 -> 8.2 | 17.1 -> 12.1 | 18.1 -> 13.4 | 7.2 -> 0.1 |
+| 5 | OW | 54 (16) | 105.2 (91.7) | +94.8 % | 14.0 -> 5.1 | 14.7 -> 7.4 | 16.4 -> 9.4 | 7.1 -> 0.1 |
+| 12 | EW | 52 (14) | 82.1 (36.0) | +57.9 % | 17.7 -> 9.0 | 15.7 -> 10.7 | 12.6 -> 9.7 | 6.0 -> 0.1 |
+| 12 | OW | 63 (17) | 119.6 (49.2) | +89.8 % | 14.2 -> 5.8 | 13.1 -> 6.9 | 10.7 -> 7.0 | 5.8 -> 0.1 |
+| 14 | EW | 47 (19) | 64.9 (52.7) | +38.1 % | 19.0 -> 8.6 | 18.4 -> 13.6 | 19.5 -> 15.2 | 6.0 -> 0.1 |
+| 14 | OW | 63 (25) | 106.2 (85.1) | +68.6 % | 11.7 -> 3.5 | 12.4 -> 7.0 | 15.4 -> 9.3 | 5.9 -> 0.1 |
+| 16 | EW | 47 (15) | 68.8 (46.1) | +46.4 % | 8.4 -> 3.6 | 15.5 -> 10.5 | 16.6 -> 12.7 | 5.9 -> 0.1 |
+| 16 | OW | 54 (16) | 103.0 (64.5) | +90.7 % | 6.7 -> 1.6 | 12.2 -> 5.8 | 14.4 -> 8.7 | 5.9 -> 0.1 |
+| 17 | EW | 45 (18) | 67.5 (56.3) | +50.0 % | 20.3 -> 10.6 | 18.8 -> 13.8 | 18.5 -> 14.4 | 6.2 -> 0.1 |
+| 17 | OW | 61 (21) | 107.5 (90.5) | +76.2 % | 14.4 -> 4.8 | 13.6 -> 7.4 | 14.6 -> 9.2 | 6.0 -> 0.1 |
+| 22 | EW | 48 (20) | 68.4 (57.2) | +42.5 % | 17.4 -> 7.7 | 16.9 -> 12.6 | 19.3 -> 14.5 | 6.0 -> 0.1 |
+| 22 | OW | 54 (19) | 95.5 (78.0) | +76.9 % | 14.4 -> 4.5 | 14.4 -> 7.7 | 17.8 -> 10.4 | 5.9 -> 0.1 |
+| 23 | EW | 44 (15) | 55.2 (32.6) | +25.5 % | 16.5 -> 11.8 | 20.1 -> 16.9 | 20.5 -> 16.9 | 6.0 -> 0.1 |
+| 23 | OW | 56 (18) | 97.9 (55.8) | +74.8 % | 8.5 -> 2.9 | 15.5 -> 7.5 | 16.9 -> 10.1 | 6.1 -> 0.1 |
+| 26 | EW | 16 (10) | 33.6 (30.5) | +110.0 % | 22.5 -> 4.8 | 38.3 -> 14.2 | 14.3 -> 9.6 | 5.9 -> 0.1 |
+| 26 | OW | 15 (8) | 44.6 (38.6) | +197.3 % | 22.3 -> 3.9 | 40.1 -> 9.6 | 15.7 -> 8.1 | 5.6 -> 0.1 |
+| 29 | EW | 50 (21) | 73.4 (47.6) | +46.8 % | 19.3 -> 9.9 | 16.6 -> 12.1 | 15.8 -> 13.3 | 6.1 -> 0.1 |
+| 29 | OW | 59 (24) | 106.2 (54.9) | +80.0 % | 16.6 -> 6.5 | 13.0 -> 7.6 | 13.8 -> 9.3 | 6.1 -> 0.1 |
+
+- **Enhanced widened**: **11 of the 13** M40 sub-60 levels now reach **>= 60 fps** mean (62.7 to 82.1 fps; median **+46.4 %** over M40, range
+  +16.1 to +110.0 %), and level 1 holds 60 in `1% low` (**60.5** fps; 1% low median across the 13 is 52.0 fps). Only **level 23 (55.2 fps,
+  1% low 32.6)** and **level 26 (33.6 fps, 1% low 30.5)** remain below 60 mean. `main CPU` dropped across all 13 (median **-8.7 ms**,
+  now 3.6 to 11.8 ms; no level has `main` as its profiler verdict: `GPU` on 9, `none/GPU` on L3 with `wscene` 15.9 / `scene wait` 11.8 ms,
+  `game` on L1, L16, L26).
+- **Original widened**: **12 of the 13** M40 sub-60 levels now reach **>= 60 fps** mean (**95.5 to 124.0 fps**; median **+80.0 %** over
+  M40, range +68.6 to +197.3 %), and **9 of 13 hold >= 60 even in `1% low`** (64.5 to 94.5 fps on L1, L2, L3, L4, L5, L14, L16, L17, L22;
+  below 60 in 1% low: L12 49.2, L29 54.9, L23 55.8, L26 38.6). Only **level 26 (44.6 fps, 1% low 38.6)** remains below 60 mean (M42's
+  `ORIG_REPLAY` + `STORE_LAZY` + quiet machine lifted it from 15 to 44.6 fps, leaving the 14.2 ms GL wait for frame N-1's Z read).
+
+### Part 2: quiet-machine affinity pairs (`RAC3_PERF_AFFINITY=1`, the default, against `=0`; interleaved, order swapped in round 2)
+
+| mode | level | round | A=1 fps (low) | game | main | prep | sink | GPU | oc | A=0 fps (low) | game | main | prep | sink | GPU | oc | 1 vs 0 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| EW | 1 | 1 | 68.6 (62.0) | 14.5 | 5.5 | 0.2 | 3.3 | 11.9 | 0.1 | 66.8 (43.2) | 14.9 | 5.7 | 0.2 | 3.4 | 12.0 | 0.1 | +2.7 % |
+| EW | 1 | 2 | 68.5 (61.2) | 14.5 | 5.6 | 0.2 | 3.4 | 12.0 | 0.1 | 66.8 (45.6) | 14.9 | 5.5 | 0.2 | 3.4 | 12.0 | 0.1 | +2.5 % |
+| EW | 4 | 1 | 75.5 (56.4) | 13.0 | 8.2 | 5.0 | 9.0 | 12.1 | 0.1 | 73.4 (52.9) | 13.3 | 8.4 | 4.4 | 8.1 | 12.1 | 0.1 | +2.9 % |
+| EW | 4 | 2 | 74.2 (55.9) | 13.2 | 8.1 | 5.0 | 9.1 | 12.1 | 0.1 | 70.3 (49.1) | 14.0 | 7.9 | 4.6 | 8.4 | 12.1 | 0.1 | +5.5 % |
+| EW | 17 | 1 | 66.5 (54.5) | 14.8 | 10.5 | 5.8 | 10.0 | 13.8 | 0.1 | 64.3 (49.6) | 15.3 | 10.0 | 5.1 | 9.2 | 13.7 | 0.1 | +3.4 % |
+| EW | 17 | 2 | 67.7 (58.5) | 14.4 | 10.7 | 5.8 | 9.6 | 13.7 | 0.1 | 65.6 (50.4) | 14.9 | 10.4 | 5.2 | 9.2 | 13.8 | 0.1 | +3.2 % |
+| EW | 22 | 1 | 69.1 (55.9) | 14.3 | 8.1 | 5.9 | 9.2 | 12.6 | 0.1 | 65.3 (40.7) | 14.8 | 8.7 | 5.1 | 9.0 | 12.6 | 0.1 | +5.8 % |
+| EW | 22 | 2 | 67.6 (53.9) | 14.6 | 7.6 | 6.0 | 8.9 | 12.6 | 0.1 | 65.9 (43.3) | 14.9 | 8.0 | 4.3 | 8.2 | 12.6 | 0.1 | +2.6 % |
+| EW | 23 | 1 | 55.0 (33.4) | 17.2 | 11.6 | 0.2 | 3.9 | 17.0 | 0.1 | 53.8 (29.8) | 16.7 | 11.8 | 0.2 | 3.8 | 17.1 | 0.4 | +2.2 % |
+| EW | 23 | 2 | 55.2 (33.5) | 17.0 | 11.4 | 0.2 | 3.9 | 16.9 | 0.1 | 54.2 (32.8) | 16.8 | 11.6 | 0.2 | 3.7 | 16.9 | 0.1 | +1.8 % |
+| OW | 1 | 1 | 103.0 (87.6) | 9.6 | 2.6 | 0.2 | 2.3 | 6.8 | 0.1 | 94.1 (45.8) | 10.5 | 2.7 | 0.2 | 2.1 | 6.9 | 0.1 | +9.5 % |
+| OW | 1 | 2 | 101.8 (85.9) | 9.7 | 2.6 | 0.2 | 2.3 | 6.8 | 0.1 | 99.8 (47.4) | 9.9 | 2.6 | 0.2 | 2.2 | 6.8 | 0.1 | +2.0 % |
+| OW | 23 | 1 | 98.4 (56.4) | 10.0 | 2.9 | 0.2 | 2.0 | 8.0 | 1.2 | 96.6 (41.3) | 10.1 | 3.1 | 0.2 | 2.2 | 7.5 | 0.1 | +1.9 % |
+| OW | 23 | 2 | 99.4 (57.0) | 9.9 | 3.0 | 0.2 | 2.0 | 7.5 | 0.1 | 90.6 (39.7) | 10.6 | 3.0 | 0.2 | 2.0 | 7.5 | 0.1 | +9.7 % |
+
+- **Quiet-machine verdict: `RAC3_PERF_AFFINITY=1` won all 14 of 14 pairs** (`otherCPUcores` 0.1 to 1.2, median 0.1): EW **10/10** (+1.8 to +5.8 %,
+  median **+2.8 %**), OW **4/4** (+1.9 to +9.7 %, median **+5.7 %**), overall median **+2.8 %**.
+- **`1% low` is markedly higher with `=1`**: L1 OW 87.6 / 85.9 vs 45.8 / 47.4, L1 EW 62.0 / 61.2 vs 43.2 / 45.6, L22 EW 55.9 / 53.9 vs 40.7 /
+  43.3, L23 OW 56.4 / 57.0 vs 41.3 / 39.7. Keeping the frame threads pinned to the 5.30 GHz fast cores (`F`) prevents OS migration onto
+  the 3.35 GHz dense cores (`D`) even when nothing else is running (leaving `prep` on `D`, 5.0-6.0 vs 4.3-5.2 ms CPU, at zero fps cost).
+  M39's unmeasured quiet-machine risk shows no loss anywhere; the default stays on.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
