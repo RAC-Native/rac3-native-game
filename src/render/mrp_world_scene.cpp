@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <deque>
 #include <filesystem>
 #include <functional>
@@ -527,6 +528,10 @@ struct WorldAssets {
     std::unordered_map<const void*, std::unique_ptr<GpuTpl>> moby_tpl;  // (the mobys': their walk's own, on its thread)
     std::unordered_map<const ShrubPacket*, std::vector<uint8_t>> shrub_wr;  // the qwords each shrub packet's VIF list writes
     std::unordered_map<const ShrubPacket*, int> shrub_class_of;              // its class's position in the core's table
+    struct CmpSpan {
+        uint32_t q0 = 0, nq = 0;
+    };
+    std::vector<std::array<std::vector<CmpSpan>, 3>> tfrag_spans;  // (M48) contiguous compare spans per (tfrag, lod)
 };
 
 const TfragLevel& world_assets_tfrag(const WorldAssets* a) { return a->tl; }
@@ -572,10 +577,32 @@ const WorldAssets* world_assets_for(int level) {
         return nullptr;
     }
     tfrag_level_build(A.tl, A.w);
+    A.tfrag_spans.resize(A.w.tfrags.size());
     for (size_t c = 0; c < A.w.tfrags.size(); ++c)
         for (int l = 0; l < 3; ++l) {
-            const auto& im = A.w.tfrags[c].lods[static_cast<size_t>(l)].image;
-            if (im.size() >= 80) A.tfrag_idx.insert({tfrag_key(im.data(), l), {static_cast<int>(c), l}});
+            const TfragEntry& te = A.w.tfrags[c];
+            const TfragImage& im = te.lods[static_cast<size_t>(l)];
+            if (im.image.size() >= 80) {
+                A.tfrag_idx.insert({tfrag_key(im.image.data(), l), {static_cast<int>(c), l}});
+                const uint32_t texaddr = r32(im.image.data() + 16 * 4 + 12) & 0xffff;
+                const size_t tex0 = texaddr, tex1 = tex0 + 5 * te.textures.size();
+                auto& spans = A.tfrag_spans[c][static_cast<size_t>(l)];
+                size_t cur_q0 = 0;
+                bool in_span = false;
+                for (size_t q = 0; q < im.written.size(); ++q) {
+                    const bool keep = im.written[q] != 0 && !(q >= tex0 && q < tex1) &&
+                                      !(q >= im.colour_addr && q < im.colour_addr + 2u * im.colour_count && ((q - im.colour_addr) & 1) == 0) &&
+                                      !(q >= 5 && q <= 8);
+                    if (keep && !in_span) {
+                        cur_q0 = q;
+                        in_span = true;
+                    } else if (!keep && in_span) {
+                        spans.push_back({static_cast<uint32_t>(cur_q0), static_cast<uint32_t>(q - cur_q0)});
+                        in_span = false;
+                    }
+                }
+                if (in_span) spans.push_back({static_cast<uint32_t>(cur_q0), static_cast<uint32_t>(im.written.size() - cur_q0)});
+            }
         }
     for (const ShrubClass& c : A.w.shrubs)
         for (const ShrubPacket& p : c.packets)
@@ -974,18 +1001,72 @@ struct Walker {
         vu1::ProgramFn fn = nullptr;
         uint32_t start = 0;
         std::unique_ptr<VUState> st;
-        std::bitset<0x400> vif;  // the qwords the VIF's UNPACKs wrote between the draw before and this one's start
+        std::bitset<0x400> vif;      // the qwords the VIF's UNPACKs wrote between the draw before and this one's start
+        std::bitset<0x400> vif_chk;  // (=2 check) legacy vif_dirty
     };
-    std::bitset<0x400> vif_dirty;  // (the qwords the VIF wrote since the last A draw's start)
+    std::bitset<0x400> vif_dirty;      // (the qwords the VIF wrote since the last A draw's start)
+    std::bitset<0x400> vif_dirty_chk;  // (=2 check) legacy vif_dirty
     std::vector<TfaDraw> tfa;  // (a pool: tfa_n in use)
     size_t tfa_n = 0;
     std::unique_ptr<VUState> tfa_c, tfa_d;  // (the replay's copies)
     bool tfa_last = false;
+    // (M48, RAC3_PERF_WSCENE_FAST) per-walker sorted class tables & direct-mapped lookup/tex caches
+    const Capture* cls_cap = nullptr;
+    std::vector<uint32_t> cls_tie_src, cls_shrub_src;
+    std::vector<std::pair<uint32_t, int>> cls_tie_sorted, cls_shrub_sorted;
+    struct TfragCacheEntry {
+        const WorldAssets* assets = nullptr;
+        uint64_t key = 0;
+        int lod = -1;
+        int cls = -1;
+    };
+    std::array<TfragCacheEntry, 1024> tfrag_cache{};
+    struct TieCacheEntry {
+        const WorldAssets* assets = nullptr;
+        uint64_t key = 0;
+        int want = -2;
+        const void* tv = nullptr;
+    };
+    std::array<TieCacheEntry, 4096> tie_cache{};
+    struct TieTexCacheEntry {
+        uint64_t key = UINT64_MAX;
+        int32_t tex = -1;
+    };
+    std::array<TieTexCacheEntry, 256> tie_tex_cache{};
+    void sync_classes(const Capture* c) {
+        if (cls_cap == c) return;
+        cls_cap = c;
+        if (c == nullptr) return;
+        auto build_sorted = [](const std::vector<uint32_t>& src, std::vector<uint32_t>& cached, std::vector<std::pair<uint32_t, int>>& out) {
+            if (cached == src) return;
+            cached = src;
+            out.clear();
+            out.reserve(src.size());
+            for (size_t k = 0; k < src.size(); ++k)
+                if (src[k] != 0) out.emplace_back(src[k], static_cast<int>(k));
+            std::sort(out.begin(), out.end());
+        };
+        build_sorted(c->tie_class_ee, cls_tie_src, cls_tie_sorted);
+        build_sorted(c->shrub_class_ee, cls_shrub_src, cls_shrub_sorted);
+    }
     Program prev_prog = Program::None;  // (testing, RAC3_MRPW_TFBDBG) the start before
     uint32_t prev_start = 0;
     std::deque<std::string> trail;  // (testing, the check) the last starts walked, for a differing draw's report
 };
 Walker* g_walker = nullptr;
+int wscene_fast_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_WSCENE_FAST");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+std::atomic<uint64_t> g_ws_chk_class{0}, g_ws_bad_class{0};
+std::atomic<uint64_t> g_ws_chk_tfrag{0}, g_ws_bad_tfrag{0};
+std::atomic<uint64_t> g_ws_chk_tie{0}, g_ws_bad_tie{0};
+std::atomic<uint64_t> g_ws_chk_tietex{0}, g_ws_bad_tietex{0};
+std::atomic<uint64_t> g_ws_chk_vif{0}, g_ws_bad_vif{0};
+std::atomic<uint64_t> g_ws_tfrag_hits{0}, g_ws_tie_hits{0}, g_ws_tietex_skips{0};
 uint64_t g_tfa_flag_runs = 0, g_tfa_flag_changed = 0, g_tfa_replayed = 0;  // (the report: tfrag B starts given the state of the A draws before them)
 size_t tfa_max() {  // (RAC3_MRPW_TFA_REPLAY: the A draws kept for the replay, the oldest dropped past it; 0 none)
     static const size_t n = [] {
@@ -1291,10 +1372,54 @@ struct Build {
             }
         return best;
     }
+    static int class_at_sorted(const std::vector<std::pair<uint32_t, int>>& sorted, uint32_t a) {
+        if (sorted.empty()) return -1;
+        auto it = std::upper_bound(sorted.begin(), sorted.end(), std::pair<uint32_t, int>{a, std::numeric_limits<int>::max()});
+        return it == sorted.begin() ? -1 : (--it)->second;
+    }
+    int class_at_use(bool is_tie, uint32_t a) {
+        if (cap == nullptr) return -1;
+        const auto& tbl = is_tie ? cap->tie_class_ee : cap->shrub_class_ee;
+        const int mode = wscene_fast_mode();
+        if (mode == 0) return class_at(tbl, a);
+        W.sync_classes(cap);
+        const int r = class_at_sorted(is_tie ? W.cls_tie_sorted : W.cls_shrub_sorted, a);
+        if (mode == 2) {
+            const int r0 = class_at(tbl, a);
+            ++g_ws_chk_class;
+            if (r != r0) ++g_ws_bad_class;
+        }
+        return r;
+    }
     const Capture* cap = nullptr;
 
     // ---- tfrag A ----
-    bool find_tfrag(const uint8_t* mem, uint32_t base, int lod, int& cls) const {
+    static bool tfrag_matches_legacy(const TfragEntry& te, const TfragImage& im, const uint8_t* mem, uint32_t base) {
+        const uint32_t texaddr = r32(im.image.data() + 16 * 4 + 12) & 0xffff;
+        const size_t tex0 = texaddr, tex1 = tex0 + 5 * te.textures.size();
+        for (size_t q = 0; q < im.written.size(); ++q) {
+            if (im.written[q] == 0) continue;
+            if (q >= tex0 && q < tex1) continue;  // (the texture prims' A+D: the frame rewrites them)
+            if (q >= im.colour_addr && q < im.colour_addr + 2u * im.colour_count && ((q - im.colour_addr) & 1) == 0) continue;  // (the colours)
+            if (q >= 5 && q <= 8) continue;  // (the view matrix)
+            if (std::memcmp(im.image.data() + 16 * q, mem + (((base + q) & 0x3ff) << 4), 16) != 0) return false;
+        }
+        return true;
+    }
+    static bool tfrag_matches_spans(const TfragImage& im, const std::vector<WorldAssets::CmpSpan>& spans, const uint8_t* mem, uint32_t base) {
+        for (const WorldAssets::CmpSpan& sp : spans) {
+            uint32_t q = sp.q0, rem = sp.nq;
+            while (rem > 0) {
+                const uint32_t dst = (base + q) & 0x3ff;
+                const uint32_t chunk = std::min(rem, 0x400u - dst);
+                if (std::memcmp(im.image.data() + 16u * q, mem + (dst << 4), 16u * chunk) != 0) return false;
+                q += chunk;
+                rem -= chunk;
+            }
+        }
+        return true;
+    }
+    bool find_tfrag_legacy(const uint8_t* mem, uint32_t base, int lod, int& cls) const {
         uint8_t q5[80];
         for (uint32_t q = 0; q < 5; ++q) std::memcpy(q5 + 16 * q, mem + (((base + q) & 0x3ff) << 4), 16);
         auto [a, b] = A->tfrag_idx.equal_range(tfrag_key(q5, lod));
@@ -1302,22 +1427,57 @@ struct Build {
             if (it->second.second != lod) continue;
             const TfragEntry& te = A->w.tfrags[static_cast<size_t>(it->second.first)];
             const TfragImage& im = te.lods[static_cast<size_t>(lod)];
-            const uint32_t texaddr = r32(im.image.data() + 16 * 4 + 12) & 0xffff;
-            const size_t tex0 = texaddr, tex1 = tex0 + 5 * te.textures.size();
-            bool same = true;
-            for (size_t q = 0; q < im.written.size() && same; ++q) {
-                if (im.written[q] == 0) continue;
-                if (q >= tex0 && q < tex1) continue;  // (the texture prims' A+D: the frame rewrites them)
-                if (q >= im.colour_addr && q < im.colour_addr + 2u * im.colour_count && ((q - im.colour_addr) & 1) == 0) continue;  // (the colours)
-                if (q >= 5 && q <= 8) continue;  // (the view matrix)
-                same = std::memcmp(im.image.data() + 16 * q, mem + (((base + q) & 0x3ff) << 4), 16) == 0;
-            }
-            if (same) {
+            if (tfrag_matches_legacy(te, im, mem, base)) {
                 cls = it->second.first;
                 return true;
             }
         }
         return false;
+    }
+    bool find_tfrag(const uint8_t* mem, uint32_t base, int lod, int& cls) {
+        const int mode = wscene_fast_mode();
+        if (mode == 0) return find_tfrag_legacy(mem, base, lod, cls);
+        uint8_t q5[80];
+        if ((base & 0x3ff) + 5 <= 0x400) {
+            std::memcpy(q5, mem + ((base & 0x3ff) << 4), 80);
+        } else {
+            for (uint32_t q = 0; q < 5; ++q) std::memcpy(q5 + 16 * q, mem + (((base + q) & 0x3ff) << 4), 16);
+        }
+        const uint64_t hk = tfrag_key(q5, lod);
+        bool ok = false;
+        int fast_cls = -1;
+        Walker::TfragCacheEntry& ce = W.tfrag_cache[hk & 1023u];
+        if (ce.assets == A && ce.key == hk && ce.lod == lod && ce.cls >= 0) {
+            const size_t ci = static_cast<size_t>(ce.cls);
+            const TfragImage& im = A->w.tfrags[ci].lods[static_cast<size_t>(lod)];
+            if (tfrag_matches_spans(im, A->tfrag_spans[ci][static_cast<size_t>(lod)], mem, base)) {
+                fast_cls = ce.cls;
+                ok = true;
+                ++g_ws_tfrag_hits;
+            }
+        }
+        if (!ok) {
+            auto [a, b] = A->tfrag_idx.equal_range(hk);
+            for (auto it = a; it != b; ++it) {
+                if (it->second.second != lod) continue;
+                const size_t ci = static_cast<size_t>(it->second.first);
+                const TfragImage& im = A->w.tfrags[ci].lods[static_cast<size_t>(lod)];
+                if (tfrag_matches_spans(im, A->tfrag_spans[ci][static_cast<size_t>(lod)], mem, base)) {
+                    fast_cls = it->second.first;
+                    ok = true;
+                    ce = {A, hk, lod, fast_cls};
+                    break;
+                }
+            }
+        }
+        if (mode == 2) {
+            int cls0 = -1;
+            const bool ok0 = find_tfrag_legacy(mem, base, lod, cls0);
+            ++g_ws_chk_tfrag;
+            if (ok != ok0 || (ok && fast_cls != cls0)) ++g_ws_bad_tfrag;
+        }
+        if (ok) cls = fast_cls;
+        return ok;
     }
     bool draw_tfrag(uint32_t start) {
         VUState& st = W.vu.st;
@@ -1424,7 +1584,7 @@ struct Build {
         uint8_t img[16 * 8];
         for (uint32_t q = 0; q < 8; ++q) std::memcpy(img + 16 * q, mem + (((base + q) & 0x3ff) << 4), 16);
         const ShrubPacket* hit = nullptr;
-        const int want = cap != nullptr ? class_at(cap->shrub_class_ee, W.unpack_src[base]) : -1;
+        const int want = class_at_use(false, W.unpack_src[base]);
         auto [a, b] = A->shrub_idx.equal_range(shrub_key(img, sizeof img));
         for (auto it = a; it != b && (hit == nullptr || (want >= 0 && A->shrub_class_of.at(hit) != want)); ++it) {
             const ShrubPacket& p = *it->second;
@@ -1610,46 +1770,95 @@ struct Build {
         const char* why = nullptr;
         if (!mrpt::layout_of(st, L, why)) return false;
         if (w32(m, L.inst + 4, 1) != 0x80) return false;  // (0x15f: the colours rewritten with the alpha first: the program's)
-        std::vector<uint32_t> regs;
+        const int ws_fast = wscene_fast_mode();
+        static thread_local std::vector<uint32_t> tls_regs;
+        std::vector<uint32_t> local_regs;
+        std::vector<uint32_t>& regs = ws_fast == 0 ? local_regs : tls_regs;
+        regs.clear();
         mrpt::key_regs(st, start, regs);
         uint8_t l4[64] = {};
-        for (uint32_t q = 0; q < 4; ++q) std::memcpy(l4 + 16 * q, m + (((L.l0 + q) & 0x3ff) << 4), 16);
+        if ((L.l0 & 0x3ff) + 4 <= 0x400) {
+            std::memcpy(l4, m + ((L.l0 & 0x3ff) << 4), 64);
+        } else {
+            for (uint32_t q = 0; q < 4; ++q) std::memcpy(l4 + 16 * q, m + (((L.l0 + q) & 0x3ff) << 4), 16);
+        }
+        const uint64_t tkey = tie_key(regs, L.l0, l4, 4);
         const TieDraw* hit = nullptr;
         bool dyn = false;
-        auto [a, b] = A->tie_idx.equal_range(tie_key(regs, L.l0, l4, 4));
         // (the same draw in two classes, their textures apart: the class whose data the list's UNPACK read)
-        const int want = cap != nullptr ? class_at(cap->tie_class_ee, W.unpack_src[L.l0 & 0x3ff]) : -1;
+        const int want = class_at_use(true, W.unpack_src[L.l0 & 0x3ff]);
         const int fast = tie_fast_mode();
         const TieClass* cls = nullptr;
         const TiePacket* pk = nullptr;
-        for (auto it = a; it != b; ++it) {
-            const WorldAssets::TieView& tv = *it->second;
-            const TieDraw& d = tv.d;
-            if (d.regs != regs || d.list.size() < 64) continue;
-            bool dy = false;
-            if (fast == 0) {
-                if (!tie_matches(d, m, L, dy)) continue;
-            } else {
-                const bool yes = tie_matches_view(tv, m, L, dy);
-                if (fast == 2) {  // (the check: the same answer and the same dyn as tie_matches')
-                    bool dy0 = false;
-                    const bool yes0 = tie_matches(d, m, L, dy0);
-                    ++g_tie_fast_checked;
-                    if (yes0 != yes || (yes && dy0 != dy)) ++g_tie_fast_bad;
+        auto match_tv = [&](const WorldAssets::TieView& tv, bool& dy) -> bool {
+            if (fast == 0) return tie_matches(tv.d, m, L, dy);
+            const bool yes = tie_matches_view(tv, m, L, dy);
+            if (fast == 2) {  // (the check: the same answer and the same dyn as tie_matches')
+                bool dy0 = false;
+                const bool yes0 = tie_matches(tv.d, m, L, dy0);
+                ++g_tie_fast_checked;
+                if (yes0 != yes || (yes && dy0 != dy)) ++g_tie_fast_bad;
+            }
+            return yes;
+        };
+        Walker::TieCacheEntry* tce = nullptr;
+        if (ws_fast != 0) {
+            const uint32_t slot = static_cast<uint32_t>((tkey ^ (static_cast<uint64_t>(static_cast<uint32_t>(want)) * 0x9e3779b97f4a7c15ull)) & 4095u);
+            tce = &W.tie_cache[slot];
+            if (tce->assets == A && tce->key == tkey && tce->want == want && tce->tv != nullptr) {
+                const WorldAssets::TieView& tv = *static_cast<const WorldAssets::TieView*>(tce->tv);
+                bool dy = false;
+                if (tv.d.regs == regs && tv.d.list.size() >= 64 && (want < 0 || static_cast<int>(tv.cls->index) == want) && match_tv(tv, dy)) {
+                    hit = &tv.d;
+                    dyn = dy;
+                    cls = tv.cls;
+                    pk = tv.pk;
+                    ++g_ws_tie_hits;
                 }
-                if (!yes) continue;
             }
-            const bool right = want < 0 || static_cast<int>((fast == 0 ? A->tie_of.at(&d).first : tv.cls)->index) == want;
-            if (hit == nullptr || right) {
-                hit = &d;
-                dyn = dy;
-                cls = tv.cls;
-                pk = tv.pk;
+        }
+        auto scan_tie = [&](const TieDraw*& out_hit, bool& out_dyn, const TieClass*& out_cls, const TiePacket*& out_pk, bool use_legacy) {
+            auto [a, b] = A->tie_idx.equal_range(tkey);
+            for (auto it = a; it != b; ++it) {
+                const WorldAssets::TieView& tv = *it->second;
+                const TieDraw& d = tv.d;
+                if (d.regs != regs || d.list.size() < 64) continue;
+                bool dy = false;
+                if (use_legacy) {
+                    if (fast == 0) {
+                        if (!tie_matches(d, m, L, dy)) continue;
+                    } else {
+                        if (!tie_matches_view(tv, m, L, dy)) continue;
+                    }
+                } else if (!match_tv(tv, dy)) {
+                    continue;
+                }
+                const TieClass* tcls = (use_legacy && fast == 0) ? A->tie_of.at(&d).first : tv.cls;
+                const TiePacket* tpk = (use_legacy && fast == 0) ? A->tie_of.at(&d).second : tv.pk;
+                const bool right = want < 0 || static_cast<int>(tcls->index) == want;
+                if (out_hit == nullptr || right) {
+                    out_hit = &d;
+                    out_dyn = dy;
+                    out_cls = tcls;
+                    out_pk = tpk;
+                }
+                if (right) {
+                    if (!use_legacy && tce != nullptr) *tce = {A, tkey, want, &tv};
+                    break;
+                }
             }
-            if (right) break;
+        };
+        if (hit == nullptr) scan_tie(hit, dyn, cls, pk, false);
+        if (ws_fast == 2) {
+            const TieDraw* hit0 = nullptr;
+            bool dyn0 = false;
+            const TieClass* cls0 = nullptr;
+            const TiePacket* pk0 = nullptr;
+            scan_tie(hit0, dyn0, cls0, pk0, true);
+            ++g_ws_chk_tie;
+            if (hit != hit0 || (hit != nullptr && (dyn != dyn0 || cls != cls0 || pk != pk0))) ++g_ws_bad_tie;
         }
         if (hit == nullptr) return false;
-        if (fast == 0) std::tie(cls, pk) = A->tie_of.at(hit);
         const GpuTpl* t = tpl_for(hit, cls, pk);
         if (t == nullptr || !t->ok) return false;
         mrpt::Consts k;
@@ -1662,18 +1871,67 @@ struct Build {
         g.nad = t->nad;
         for (uint16_t off : t->ad_off) f.ad.push_back(q4(m, L.buf + off));
         // a TEX0's texture: the packet's prim whose TEX0 (VU1 1 + 5 k, as the chain sent it) it is
-        g.tex.assign(t->nad, -1);
+        g.tex0 = static_cast<uint32_t>(f.draw_tex.size());
+        g.ntex = t->nad;
+        f.draw_tex.resize(static_cast<size_t>(g.tex0) + g.ntex, -1);
+        int32_t* gtex = g.ntex != 0 ? &f.draw_tex[g.tex0] : nullptr;
         for (uint32_t s = 0; s < t->nad; ++s) {
             const Q4& q = f.ad[g.ad + s];
             if ((q[2] & 0xff) != 0x06 && (q[2] & 0xff) != 0x07) continue;
-            for (size_t kk = 0; kk < t->prim_tex.size(); ++kk)
-                for (uint32_t j = 0; j < 5; ++j) {
-                    const Q4 v = q4(m, 1 + 5 * static_cast<uint32_t>(kk) + j);
-                    if (v[2] == q[2] && v[0] == q[0] && v[1] == q[1] && g.tex[s] < 0) g.tex[s] = t->prim_tex[kk];
+            if (ws_fast == 0) {
+                for (size_t kk = 0; kk < t->prim_tex.size(); ++kk)
+                    for (uint32_t j = 0; j < 5; ++j) {
+                        const Q4 v = q4(m, 1 + 5 * static_cast<uint32_t>(kk) + j);
+                        if (v[2] == q[2] && v[0] == q[0] && v[1] == q[1] && gtex[s] < 0) gtex[s] = t->prim_tex[kk];
+                    }
+            } else {
+                int32_t found = -1;
+                for (size_t kk = 0; kk < t->prim_tex.size() && found < 0; ++kk) {
+                    const int32_t ptex = t->prim_tex[kk];
+                    if (ptex < 0) continue;
+                    const uint32_t base_q = 1 + 5 * static_cast<uint32_t>(kk);
+                    for (uint32_t j = 0; j < 5; ++j) {
+                        const uint8_t* qp = m + (((base_q + j) & 0x3ff) << 4);
+                        if (r32(qp + 8) == q[2] && r32(qp) == q[0] && r32(qp + 4) == q[1]) {
+                            found = ptex;
+                            break;
+                        }
+                    }
                 }
+                gtex[s] = found;
+                if (ws_fast == 2) {
+                    int32_t leg = -1;
+                    for (size_t kk = 0; kk < t->prim_tex.size(); ++kk)
+                        for (uint32_t j = 0; j < 5; ++j) {
+                            const Q4 v = q4(m, 1 + 5 * static_cast<uint32_t>(kk) + j);
+                            if (v[2] == q[2] && v[0] == q[0] && v[1] == q[1] && leg < 0) leg = t->prim_tex[kk];
+                        }
+                    ++g_ws_chk_tietex;
+                    if (found != leg) ++g_ws_bad_tietex;
+                }
+            }
         }
-        for (uint32_t s2 = 0; s2 < t->nad; ++s2)
-            if (g.tex[s2] >= 0) W.tie_tex[ad_data(f.ad[g.ad + s2]) & 0x3fffffffffull] = g.tex[s2];
+        for (uint32_t s2 = 0; s2 < t->nad; ++s2) {
+            if (gtex[s2] < 0) continue;
+            const uint64_t tk = ad_data(f.ad[g.ad + s2]) & 0x3fffffffffull;
+            if (ws_fast == 0) {
+                W.tie_tex[tk] = gtex[s2];
+            } else {
+                const uint32_t ci = static_cast<uint32_t>((tk ^ (tk >> 16) ^ (tk >> 31)) & 255u);
+                Walker::TieTexCacheEntry& tc = W.tie_tex_cache[ci];
+                if (tc.key == tk && tc.tex == gtex[s2]) {
+                    ++g_ws_tietex_skips;
+                    if (ws_fast == 2) {
+                        const auto it = W.tie_tex.find(tk);
+                        ++g_ws_chk_tietex;
+                        if (it == W.tie_tex.end() || it->second != gtex[s2]) ++g_ws_bad_tietex;
+                    }
+                } else {
+                    tc = {tk, gtex[s2]};
+                    W.tie_tex[tk] = gtex[s2];
+                }
+            }
+        }
         g.rec = static_cast<uint32_t>(f.recs.size());
         const uint32_t ncol = hit->ncol;
         g.nrec = kTieRecHead + ncol + (dyn ? 3 * t->ext : 0);
@@ -1961,7 +2219,7 @@ struct Build {
             o.reg = static_cast<uint8_t>(q[2] & 0x7f);
             o.v = ad_data(q);
             if (o.reg == 0x06 || o.reg == 0x07) {
-                o.tex = !g.tex.empty() ? g.tex[w.slot] : (w.slot < t.slot_tex.size() ? t.slot_tex[w.slot] : -1);
+                o.tex = g.ntex != 0 ? f.draw_tex[g.tex0 + w.slot] : (w.slot < t.slot_tex.size() ? t.slot_tex[w.slot] : -1);
                 o.table = table;
             }
         }
@@ -2023,7 +2281,7 @@ struct Build {
             // table + the packet's entry), its prims' textures
             const TiePacket* pk = nullptr;
             const TieClass* tc = nullptr;
-            const int ci = cap != nullptr ? class_at(cap->tie_class_ee, W.unpack_src[48]) : -1;
+            const int ci = class_at_use(true, W.unpack_src[48]);
             if (ci >= 0)
                 for (const TieClass& c : A->w.ties)
                     if (static_cast<int>(c.index) == ci && c.header.size() >= 12) {
@@ -2141,8 +2399,16 @@ struct Build {
                         Walker::TfaDraw& td = W.tfa[W.tfa_n];
                         if (!td.st) td.st = std::make_unique<VUState>();
                         *td.st = W.vu.st;
+                        if (wscene_fast_mode() == 2 && W.tfa_n > 0) {
+                            ++g_ws_chk_vif;
+                            if (W.vif_dirty != W.vif_dirty_chk) ++g_ws_bad_vif;
+                        }
                         td.vif = W.vif_dirty;
                         W.vif_dirty.reset();
+                        if (wscene_fast_mode() == 2) {
+                            td.vif_chk = W.vif_dirty_chk;
+                            W.vif_dirty_chk.reset();
+                        }
                     }
                     done = draw_tfrag(start);
                     if (done && mx != 0) {
@@ -2223,6 +2489,10 @@ struct Build {
         c.xgkick_hook = nullptr;
         W.tfa[0].fn(c, W.tfa[0].start, [](uint32_t) {});
         for (size_t k = 1; k < W.tfa_n; ++k) {
+            if (wscene_fast_mode() == 2) {
+                ++g_ws_chk_vif;
+                if (W.tfa[k].vif != W.tfa[k].vif_chk) ++g_ws_bad_vif;
+            }
             VUState& d = *W.tfa_d;
             d = *W.tfa[k].st;
             d.xgkick_hook = nullptr;
@@ -2233,6 +2503,10 @@ struct Build {
         VUState& st = W.vu.st;
         const VUState& fin = *W.tfa_c;
         if (fin.clipflag != st.clipflag || fin.clip_visible != st.clip_visible || fin.macflag != st.macflag || fin.statusflag != st.statusflag) ++g_tfa_flag_changed;
+        if (wscene_fast_mode() == 2) {
+            ++g_ws_chk_vif;
+            if (W.vif_dirty != W.vif_dirty_chk) ++g_ws_bad_vif;
+        }
         merge(st, W.vif_dirty, fin);
         ++g_tfa_flag_runs;
         g_tfa_replayed += W.tfa_n;
@@ -2310,10 +2584,21 @@ struct Build {
                     const auto& [po, pa] = sp < cr.src.size() ? cr.src[sp] : std::pair<uint32_t, uint32_t>{0, 0};
                     const uint32_t d = ((imm & 0x3ff) + ((imm & 0x8000) != 0 ? vu.tops : 0)) & 0x3ff;
                     W.unpack_src[d] = pa != 0 && i >= po + 16 ? pa + (i - po - 16) : 0;
-                    // (the qwords it writes: the tfrag A draws' replay keeps the VIF's writes, tfa_replay)
+                    // (the qwords it writes: the tfrag A draws' replay keeps the VIF's writes, tfa_replay; when tfa_n == 0, TfragA's first
+                    // draw resets vif_dirty before any merge reads it, so tracking only while tfa_n != 0 is exact)
                     const uint32_t num = ((code >> 16) & 0xff) != 0 ? (code >> 16) & 0xff : 256;
                     const uint32_t cl = vu.cl, wl = vu.wl != 0 ? vu.wl : 1;
-                    for (uint32_t k = 0; k < num; ++k) W.vif_dirty.set((d + (cl >= wl ? (k / wl) * cl + k % wl : k)) & 0x3ff);
+                    const int ws_fast = wscene_fast_mode();
+                    if (ws_fast == 0 || W.tfa_n != 0) {
+                        if (ws_fast != 0 && cl <= wl) {
+                            for (uint32_t k = 0; k < num; ++k) W.vif_dirty.set((d + k) & 0x3ff);
+                        } else {
+                            for (uint32_t k = 0; k < num; ++k) W.vif_dirty.set((d + (cl >= wl ? (k / wl) * cl + k % wl : k)) & 0x3ff);
+                        }
+                    }
+                    if (ws_fast == 2) {
+                        for (uint32_t k = 0; k < num; ++k) W.vif_dirty_chk.set((d + (cl >= wl ? (k / wl) * cl + k % wl : k)) & 0x3ff);
+                    }
                 }
                 vu1::vif1_command(vu, code, p + i, nullptr);
             }
@@ -2403,8 +2688,8 @@ void helper_wait() {
 // orig: (none) the mobys' scene (`m`) appended to the world's (`f`): its indices moved past the world's
 void merge_scene(SceneFrame& f, SceneFrame& m) {
     const uint32_t bw = static_cast<uint32_t>(f.writes.size()), bg = static_cast<uint32_t>(f.gdraws.size()), bsv = static_cast<uint32_t>(f.sverts.size()),
-                   brec = static_cast<uint32_t>(f.recs.size()), bad = static_cast<uint32_t>(f.ad.size()), bruns = static_cast<uint32_t>(f.runs.size()),
-                   bck = static_cast<uint32_t>(f.check.size());
+                   brec = static_cast<uint32_t>(f.recs.size()), bad = static_cast<uint32_t>(f.ad.size()), btex = static_cast<uint32_t>(f.draw_tex.size()),
+                   bruns = static_cast<uint32_t>(f.runs.size()), bck = static_cast<uint32_t>(f.check.size());
     f.writes.insert(f.writes.end(), m.writes.begin(), m.writes.end());
     for (SceneRun r : m.runs) {
         r.wend += bw;
@@ -2416,10 +2701,12 @@ void merge_scene(SceneFrame& f, SceneFrame& m) {
     for (GpuDraw g : m.gdraws) {
         g.rec += brec;
         g.ad += bad;
+        if (g.ntex != 0) g.tex0 += btex;
         f.gdraws.push_back(std::move(g));
     }
     f.recs.insert(f.recs.end(), m.recs.begin(), m.recs.end());
     f.ad.insert(f.ad.end(), m.ad.begin(), m.ad.end());
+    f.draw_tex.insert(f.draw_tex.end(), m.draw_tex.begin(), m.draw_tex.end());
     f.sverts.insert(f.sverts.end(), m.sverts.begin(), m.sverts.end());
     for (ScenePass sp : m.passes) {
         sp.run_first += bruns;
@@ -3046,6 +3333,27 @@ void scene_report() {
     if (tie_fast_mode() == 2)
         std::fprintf(stderr, "[mrpw] tie match check (RAC3_PERF_TIE_MATCH=2): %llu candidates compared, %llu differ\n",
                      static_cast<unsigned long long>(g_tie_fast_checked.load()), static_cast<unsigned long long>(g_tie_fast_bad.load()));
+    {
+        const uint64_t cc = g_ws_chk_class.load(), bc = g_ws_bad_class.load();
+        const uint64_t ct = g_ws_chk_tfrag.load(), bt = g_ws_bad_tfrag.load();
+        const uint64_t cy = g_ws_chk_tie.load(), by = g_ws_bad_tie.load();
+        const uint64_t cx = g_ws_chk_tietex.load(), bx = g_ws_bad_tietex.load();
+        const uint64_t cv = g_ws_chk_vif.load(), bv = g_ws_bad_vif.load();
+        const uint64_t tot_c = cc + ct + cy + cx + cv, tot_b = bc + bt + by + bx + bv;
+        std::fprintf(stderr,
+                     "[perf] wscene fast (M48, RAC3_PERF_WSCENE_FAST=%d): %llu checked, %llu differ "
+                     "(class %llu/%llu, tfrag %llu/%llu, tie %llu/%llu, tietex %llu/%llu, vif %llu/%llu); "
+                     "hits: tfrag %llu, tie %llu, tie_tex dedup %llu\n",
+                     wscene_fast_mode(), static_cast<unsigned long long>(tot_c), static_cast<unsigned long long>(tot_b),
+                     static_cast<unsigned long long>(cc), static_cast<unsigned long long>(bc),
+                     static_cast<unsigned long long>(ct), static_cast<unsigned long long>(bt),
+                     static_cast<unsigned long long>(cy), static_cast<unsigned long long>(by),
+                     static_cast<unsigned long long>(cx), static_cast<unsigned long long>(bx),
+                     static_cast<unsigned long long>(cv), static_cast<unsigned long long>(bv),
+                     static_cast<unsigned long long>(g_ws_tfrag_hits.load()),
+                     static_cast<unsigned long long>(g_ws_tie_hits.load()),
+                     static_cast<unsigned long long>(g_ws_tietex_skips.load()));
+    }
     if (g_check_mode) {
         const CheckTotals& c = g_ck;
         std::fprintf(stderr, "[mrpw check] %llu frames (%llu with another count of draw starts, %llu out of step): %llu draw starts compared (%llu drawn from the "
