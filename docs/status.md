@@ -484,6 +484,14 @@ the boot ELF's loader, which unpacks the game.
     closed). Part 3 (`RAC3_PROF_DETAIL=1` + 3 sampler runs): L23 EW is unkept point-lit `world` (7.83 ms + `cubes` 2.95 ms, no cascade 0;
     vs L23 OW 4.68 ms) plus `moby_pass` (5.62 of 17.15 ms game); L26 OW/EW is frame N-1 Z-read GL wait (14.2 / 20.0 ms); L3 EW `scene wait`
     11.6 ms (`wscene` 15.8 ms). Zero code changed.
+  - **M47: `LIT_STORE` (+22.6 % L23 / +15.4 % L3 EW), `OPAQUE_NOSPLIT`, and L26 Z-read isolation (2026-12-03)**, [performance.md](performance.md) "M47".
+    3 host C++ files (`mrp_world_renderer.cpp`, `gs_store.cpp`, `gs_draw.cpp`; zero shaders, zero level rebuilds, zero codegen).
+    `RAC3_PERF_LIT_STORE=1` (Vulkan, point-light-only lit frames `lighting_cascades() == 0`) keeps unkept runs once after casters (`L23 EW`
+    `58.2 -> 71.3` fps `+22.6 %`, `world` GPU `7.83 -> 3.50 ms`; `L3 EW` `72.2 -> 83.3` fps `+15.4 %`, `d_L3_EW` `75.5` / low `63.5`), lifting all 12 non-L26 EW census
+    levels `>= 60` fps mean; `RAC3_PERF_OPAQUE_NOSPLIT=1` skips AFAIL 2-pass split under exact `ABE == 0` / `ALWAYS|LEQUAL` / `early != 0` (`0`
+    skipped on RAC3 because 3D primitives set `ABE = 1`); `RAC3_PERF_STORE_SKIP_Z=1` skips colour `store_image_hook()` on Z reads (`1160 -> 1`
+    sizes reads on L26); `zread_try` + conditional `rt_c` reset fixed (`RAC3_PERF_READ_EARLY=2`: `0 differ` across `1159` L26 / `316` L16 Z reads),
+    kept `=0` default (no gain). `tools/native/gate.sh`: `GATE: PASS` (`1003s`, 14/14 tours, codegen `38603b01f036`).
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,

@@ -1274,6 +1274,7 @@ VkSampler vk_sampler(uint32_t s) {
 
 struct Stats {
     uint64_t frames = 0, marks = 0, marks_missed = 0, batches = 0, segs = 0, triangles = 0, tex_missing = 0, splits = 0, draw_calls = 0;
+    uint64_t opq_nosplit_batches = 0, opq_nosplit_runs = 0;  // (M47) opaque AFAIL splits skipped
     uint64_t merged_subs = 0, merged_runs = 0;  // (M41) the subranges drawn as one draw, their runs
     uint64_t omerged_subs = 0, omerged_runs = 0;  // (M42) Original's: the same
     uint64_t ostore_frames = 0, ostore_draws = 0, ostore_runs = 0, orepl_subs = 0, ofull_subs = 0;  // (M42) the store passes, their draws and runs; the world's keepable subranges replayed / in full
@@ -1470,6 +1471,15 @@ void gs_texture_frame() {  // (a frame's start: the old GL textures dropped)
 // colour with LEQUAL), both kept: the same depth and colour as before, in the same order. 1 on (default), 0 off, 2 also a check: each
 // such run drawn again, its failing pixels counted (an occlusion query, nothing written) - the report's count must be 0.
 // orig: (none)
+// (M47) RAC3_PERF_OPAQUE_NOSPLIT: skip the AFAIL two-pass Z-only + colour-only split for batches that cannot fail the alpha test
+// (`early` on every run), with blending off, !rgb_only, and ZTST ALWAYS or LEQUAL (not LESS, whose pass 2 switches to LEQUAL)
+int perf_opaque_nosplit() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_OPAQUE_NOSPLIT");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
 int perf_opaque() {
     static const int m = std::getenv("RAC3_PERF_OPAQUE") != nullptr ? std::atoi(std::getenv("RAC3_PERF_OPAQUE")) : 1;
     return m;
@@ -2209,6 +2219,11 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     const bool fog_on = g_mrp_world_fog == 2 ? hs.fog : g_mrp_world_fog != 0;
     const int fge = fog_on && fld(st.prim, 5, 1) != 0 ? 1 : 0;
     const uint32_t fogcol = fge != 0 ? static_cast<uint32_t>(st.fogcol & 0xffffff) : 0;
+    const bool no_split = hs.split && perf_opaque_nosplit() != 0 && perf_opaque() == 1 && !hs.rgb_only &&
+                          (hs.ztst == 1 || hs.ztst == 2) && fld(st.prim, 6, 1) == 0 &&
+                          std::all_of(early.begin(), early.end(), [](uint8_t e) { return e != 0; });
+    const bool do_split = hs.split && !no_split;
+    if (no_split) ++g_st.opq_nosplit_batches, g_st.opq_nosplit_runs += runs.size();
     if (vk::is_active()) {  // (M23) the same draws with Vulkan: the uniforms `use` sets in one block, the passes' GL state in pipelines
         namespace U = vk::shaders::ubo;
         vk_bind_batch([&](uint8_t* p) {
@@ -2249,7 +2264,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
         gs::vk_pipeline_state(hs, cd);
         zd = cd;
         zd.color_write_mask = 0;
-        if (hs.split) {
+        if (do_split) {
             cd.depth_write = false;
             if (hs.ztst >= 2) cd.depth_compare = VK_COMPARE_OP_LESS_OR_EQUAL;
         }
@@ -2296,9 +2311,9 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             }
             if (dyn) {  // (M44) one pipeline, the passes' differences set per draw
                 sb.cp = vk_world_pipe(sb.pi, cd, true);
-                sb.zp = hs.split ? sb.cp : VK_NULL_HANDLE;
+                sb.zp = do_split ? sb.cp : VK_NULL_HANDLE;
             } else {
-            sb.zp = hs.split ? vk_world_pipe(sb.pi, zd) : VK_NULL_HANDLE;
+            sb.zp = do_split ? vk_world_pipe(sb.pi, zd) : VK_NULL_HANDLE;
             sb.cp = vk_world_pipe(sb.pi, cd);
             }
             subs.push_back(sb);
@@ -2326,7 +2341,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
                 else vkCmdDrawIndirect(cb, g_vkw.cmda_buf, g_vkw.cmda_off + static_cast<VkDeviceSize>(first) * 16, n, 16);
             }
         };
-        if (hs.split) {
+        if (do_split) {
             ++g_st.splits;
             draw_all_vk(1);
         }
@@ -2410,7 +2425,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
         }
     };
     // (gs_draw.cpp issue)
-    if (hs.split) {
+    if (do_split) {
         ++g_st.splits;
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
         draw_all(1);
@@ -2428,7 +2443,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
         const uint32_t m = hs.fbmsk;
         glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, (m & 0xff000000u) != 0xff000000u);
     }
-    if (hs.split) {
+    if (do_split) {
         glDepthMask(GL_TRUE);
         glDepthFunc(hs.ztst == 0 ? GL_NEVER : hs.ztst == 1 ? GL_ALWAYS : hs.ztst == 2 ? GL_LEQUAL : GL_LESS);
     }
@@ -2460,6 +2475,7 @@ struct CasterStats {
     // a later pass; the world's lit subranges of those kinds from the kept vertices, in full
     uint64_t depth_draws = 0, fs_draws = 0, stored = 0, replayed = 0, full_later = 0, world_repl = 0, world_full = 0, keep_frames = 0;
     uint64_t merged = 0, merged_runs = 0;  // (M41) the later passes' subranges drawn as one draw, their runs
+    uint64_t lit_store_frames = 0, lit_store_draws = 0, lit_store_runs = 0;  // (M47) lit frames without cascades: unkept vertices stored after casters
 } g_cst;
 
 // orig: (none) one batch of a caster pass: the runs (consecutive) drawn into the bound shadow target through the lit programs (uShPass
@@ -2504,10 +2520,13 @@ uint64_t g_cast_kept_serial = 0;  // (the scene whose runs g_cast_kept names)
 bool keepable(RunKind k) { return k == RunKind::Shrub || k == RunKind::Tie || k == RunKind::Moby; }
 // (M34, RAC3_PERF_WORLD_REPLAY, with RAC3_PERF_CASTER_REPLAY) a lit world subrange (shrub, tie, moby) whose runs the frame's first
 // caster pass drew: drawn from its kept vertices (kVsReplayW); `=0` the kind's own program, as before
-bool world_replay(const SceneFrame& S, RunKind kind, uint32_t first, uint32_t last) {
+bool world_replay_on() {
     static const bool on = std::getenv("RAC3_PERF_WORLD_REPLAY") == nullptr || std::atoi(std::getenv("RAC3_PERF_WORLD_REPLAY")) != 0;
+    return on;
+}
+bool world_replay(const SceneFrame& S, RunKind kind, uint32_t first, uint32_t last) {
     if (!g_lit_now || !keepable(kind)) return false;
-    bool ok = on && g_cast_kept_serial == S.serial && last < g_cast_kept.size();
+    bool ok = world_replay_on() && g_cast_kept_serial == S.serial && last < g_cast_kept.size();
     for (uint32_t x = first; ok && x <= last; ++x) ok = g_cast_kept[x] != 0;
     ++(ok ? g_cst.world_repl : g_cst.world_full);
     return ok;
@@ -2868,24 +2887,20 @@ bool orig_replay(const SceneFrame& S, RunKind kind, uint32_t first, uint32_t las
     ++(ok ? g_st.orepl_subs : g_st.ofull_subs);
     return ok;
 }
-// orig: (none) the store pass, at the frame's first place when its lighting is off (nothing of the frame drawn yet); the replica's
-// target unbound (the places bind theirs again, as after the shadow maps)
-void orig_keep(const SceneFrame& S) {
-    g_orig_kept_serial = 0;
-    if (!vk::is_active() || perf_orig_replay() == 0 || !vk::has_vertex_stores() || g_wpc_slots == 0) return;
-    if (g_vkw.frame != vk::frame_number()) vk_frame_words(S);
-    const size_t m = std::min(S.runs.size(), g_vkw.cmda.size() / 4);
-    // (the buffer at the frame's slots: as cast_keep_begin's; the last frame's reads of it done first - the same queue)
+// Shared Vulkan vertex-store pass into the 1x1 D32 target using kOStore + k: keeps all keepable runs (unkept_only=false, Original)
+// or only unkept non-empty keepable runs (unkept_only=true, lit frames without sun cascades after casters).
+bool vk_store_kept(const SceneFrame& S, size_t m, std::vector<uint8_t>& kept, bool unkept_only,
+                   uint64_t& out_frames, uint64_t& out_draws, uint64_t& out_runs) {
     const size_t bytes = static_cast<size_t>(g_wpc_slots) * 64;
     vk::GpuBuffer& b = g_vkw.wpc;
     if (b.buffer == VK_NULL_HANDLE || b.size < bytes) {
         vk::destroy_buffer(b);
         vk::create_buffer(std::max<size_t>(bytes, static_cast<size_t>(b.size) * 3 / 2), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, b);
     }
-    if (b.buffer == VK_NULL_HANDLE) return;
+    if (b.buffer == VK_NULL_HANDLE) return false;
     if (g_orig_target.image == VK_NULL_HANDLE &&
         !vk::create_image(1, 1, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, g_orig_target))
-        return;
+        return false;
     const prof::Zone sz(prof::kGpuOrigStore);
     gs::vk_unbind();
     vk_vs_barrier(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT);
@@ -2911,35 +2926,70 @@ void orig_keep(const SceneFrame& S) {
     d.color_write_mask = 0;
     const VkCommandBuffer cb = vk::cmd();
     const int32_t push[2] = {0, 0};
-    g_orig_kept.assign(S.runs.size(), 0);
     bool pushed = false;
-    // (each stretch of one kind's runs - a run between that draws nothing, of any kind, in it -: one multi-draw of their commands)
+    auto empty = [&](size_t idx) { return g_vkw.cmda[4 * idx] == 0 || g_vkw.cmda[4 * idx + 1] == 0; };
     for (size_t i = 0; i < m;) {
         const RunKind kind = S.runs[i].kind;
-        if (!keepable(kind)) {
+        if (!keepable(kind) || (unkept_only && (kept[i] != 0 || empty(i)))) {
             ++i;
             continue;
         }
         size_t j = i + 1;
-        while (j < m && (S.runs[j].kind == kind || g_vkw.cmda[4 * j] == 0 || g_vkw.cmda[4 * j + 1] == 0)) ++j;
+        while (j < m && ((S.runs[j].kind == kind && (!unkept_only || kept[j] == 0)) || empty(j))) ++j;
         const int k = kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby;
         const VkPipeline pipe = vk_world_pipe(kOStore + k, d);
         if (pipe == VK_NULL_HANDLE) {
             vk::pop_target();
-            return;
+            return false;
         }
         vk::ensure_rendering();
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         if (!pushed) vkCmdPushConstants(cb, g_vkw.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, push), pushed = true;
         vkCmdDrawIndirect(cb, g_vkw.cmda_buf, g_vkw.cmda_off + static_cast<VkDeviceSize>(i) * 16, static_cast<uint32_t>(j - i), 16);
-        std::fill(g_orig_kept.begin() + static_cast<std::ptrdiff_t>(i), g_orig_kept.begin() + static_cast<std::ptrdiff_t>(j), uint8_t{1});
-        ++g_st.ostore_draws, g_st.ostore_runs += j - i;
+        std::fill(kept.begin() + static_cast<std::ptrdiff_t>(i), kept.begin() + static_cast<std::ptrdiff_t>(j), uint8_t{1});
+        ++out_draws, out_runs += j - i;
         i = j;
     }
     vk::pop_target();
     vk_vs_barrier(VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-    g_orig_kept_serial = S.serial;
-    ++g_st.ostore_frames;
+    ++out_frames;
+    return true;
+}
+// orig: (none) the store pass, at the frame's first place when its lighting is off (nothing of the frame drawn yet); the replica's
+// target unbound (the places bind theirs again, as after the shadow maps)
+void orig_keep(const SceneFrame& S) {
+    g_orig_kept_serial = 0;
+    if (!vk::is_active() || perf_orig_replay() == 0 || !vk::has_vertex_stores() || g_wpc_slots == 0) return;
+    if (g_vkw.frame != vk::frame_number()) vk_frame_words(S);
+    const size_t m = std::min(S.runs.size(), g_vkw.cmda.size() / 4);
+    g_orig_kept.assign(S.runs.size(), 0);
+    if (vk_store_kept(S, m, g_orig_kept, false, g_st.ostore_frames, g_st.ostore_draws, g_st.ostore_runs))
+        g_orig_kept_serial = S.serial;
+}
+// (M47, Vulkan, RAC3_PERF_LIT_STORE) in lit frames without directional cascades (point-light-only levels like L23/L3), keep any
+// shrub/tie/moby vertices not already stored by the first caster pass so world_replay can reuse them in the lit world passes.
+int perf_lit_store() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_LIT_STORE");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+void lit_store_unkept(const SceneFrame& S) {
+    if (!vk::is_active() || perf_lit_store() == 0 || !world_replay_on() || !vk::has_vertex_stores() || g_wpc_slots == 0) return;
+    const size_t m = std::min(S.runs.size(), g_vkw.cmda.size() / 4);
+    const bool had = g_cast_kept_serial == S.serial && g_cast_kept.size() == S.runs.size();
+    bool any = false;
+    for (size_t i = 0; i < m; ++i) {
+        if (keepable(S.runs[i].kind) && (!had || g_cast_kept[i] == 0) && g_vkw.cmda[4 * i] != 0 && g_vkw.cmda[4 * i + 1] != 0) {
+            any = true;
+            break;
+        }
+    }
+    if (!any) return;
+    if (!had) g_cast_kept.assign(S.runs.size(), 0);
+    if (vk_store_kept(S, m, g_cast_kept, true, g_cst.lit_store_frames, g_cst.lit_store_draws, g_cst.lit_store_runs))
+        g_cast_kept_serial = S.serial;
 }
 
 // orig: (none) the projection's depth and screen scales: the frame's first moby record's (mrp_lighting.h lighting_set_depth)
@@ -3030,6 +3080,7 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
     }
     lighting_casters_end();
     if (vkon) {  // (M23) the receivers' set 2: their block, the maps
+        if (hs_ok && lighting_cascades() == 0) lit_store_unkept(S);
         g_vkw.lit_set = vk_lit_set(v, nullptr, nullptr);
         g_vkw.lit_frame = vk::frame_number();
         return;
@@ -3547,10 +3598,19 @@ void mrp_world_report() {
                  perf_orig_replay(), static_cast<unsigned long long>(g_st.ostore_frames), g_st.ostore_frames != 0 ? static_cast<double>(g_st.ostore_draws) / static_cast<double>(g_st.ostore_frames) : 0.0,
                  g_st.ostore_frames != 0 ? static_cast<double>(g_st.ostore_runs) / static_cast<double>(g_st.ostore_frames) : 0.0, static_cast<unsigned long long>(g_st.orepl_subs),
                  static_cast<unsigned long long>(g_st.ofull_subs), static_cast<double>(g_st.omerged_subs) / n, static_cast<double>(g_st.omerged_runs) / n);
+    std::fprintf(stderr, "[perf] lit world kept after casters (M47, RAC3_PERF_LIT_STORE=%d): %llu frames, %llu draws (%.1f/frame), %llu runs (%.1f/frame)\n",
+                 perf_lit_store(), static_cast<unsigned long long>(g_cst.lit_store_frames), static_cast<unsigned long long>(g_cst.lit_store_draws),
+                 g_cst.lit_store_frames != 0 ? static_cast<double>(g_cst.lit_store_draws) / static_cast<double>(g_cst.lit_store_frames) : 0.0,
+                 static_cast<unsigned long long>(g_cst.lit_store_runs),
+                 g_cst.lit_store_frames != 0 ? static_cast<double>(g_cst.lit_store_runs) / static_cast<double>(g_cst.lit_store_frames) : 0.0);
     std::fprintf(stderr, "[perf] the world's runs by their alpha test (RAC3_PERF_OPAQUE=%d): %llu with it off, %llu that cannot fail it, %llu that can; the first two "
                          "drawn with the early fragment tests%s\n",
                  perf_opaque(), static_cast<unsigned long long>(g_st.opq_runs[0]), static_cast<unsigned long long>(g_st.opq_runs[1]),
                  static_cast<unsigned long long>(g_st.opq_runs[2]), perf_opaque() == 0 ? " (off: none)" : "");
+    std::fprintf(stderr, "[perf] opaque AFAIL splits skipped (M47, RAC3_PERF_OPAQUE_NOSPLIT=%d): %llu batches (%.1f/frame), %llu runs (%.1f/frame)\n",
+                 perf_opaque_nosplit(), static_cast<unsigned long long>(g_st.opq_nosplit_batches),
+                 static_cast<double>(g_st.opq_nosplit_batches) / n, static_cast<unsigned long long>(g_st.opq_nosplit_runs),
+                 static_cast<double>(g_st.opq_nosplit_runs) / n);
     if (perf_opaque() == 2)
         std::fprintf(stderr, "[perf] the check: %llu spans of those runs drawn again, %llu with pixels that fail the test (%llu pixels)\n",
                      static_cast<unsigned long long>(g_st.opq_chk_runs), static_cast<unsigned long long>(g_st.opq_chk_bad), static_cast<unsigned long long>(g_st.opq_chk_px));

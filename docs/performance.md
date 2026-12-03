@@ -4733,6 +4733,46 @@ Targeted sampler runs (`RAC3_SAMPLE_PROF`, symbols `scratch/m45/sym_new.txt` ver
 - All 64 runs exited 0 on `AMD Radeon 890M (RADV STRIX1)` (zero NVIDIA, zero `cc1plus` overlaps, zero hangs/crashes/timeouts,
   `otherCPUcores` 0.1 to 1.2, median 0.1). No code, codegen, `~/.config`, or other project touched; no `pkill` or `pgrep -f`.
 
+## M47: `LIT_STORE` (+22.6 % L23 / +15.4 % L3 EW), `OPAQUE_NOSPLIT`, and L26 Z-read isolation (2026-12-03)
+
+On `wip/m47` (from `main` `b4785c0`; Vulkan and OpenGL headless on `AMD Radeon 890M (RADV STRIX1)` / `radeonsi`, `0` NVIDIA): three exactness-preserving paths targeting the bottlenecks identified in M46's breakdown (`src/render/mrp_world_renderer.cpp`, `runtime/gs/gs_store.cpp`, `runtime/gs/gs_draw.cpp`; zero shader regen, zero level-unit rebuilds):
+
+1. **`RAC3_PERF_LIT_STORE=1` (default `1`, Vulkan)**: factors `world_replay_on()` and a shared `vk_store_kept()` helper out of `orig_keep` and calls `lit_store_unkept()` inside `lit_frame()` right after `lighting_casters_end()` when `hs_ok && lighting_cascades() == 0`. Point-light-only Enhanced levels have no directional shadow cascades, so caster passes only store vertices for mobys inside shadow-cube frusta, leaving unkept shrub/tie runs on the slow per-run shader path. Reusing the existing `kOStore + k` pipelines and 1x1 `g_orig_target` (preserving already-stored moby slots in `g_vkw.wpc`), M47 stores any remaining unkept keepable runs once and replays all lit world passes from kept vertices (`RAC3_PERF_ORIG_REPLAY=1`).
+   - `L23 EW` (`t_r1_L23_EW_m47`): `4458` frames, `12077` store draws (`2.7/frame`), `39146685` runs (`8781.2/frame`); `MERGE_DRAWS` rises `663.5 -> 1190.0` subranges/frame (`2622.2 -> 9750.2` runs). Quiet `RAC3_PROF_DETAIL=1` (`otherCPUcores 0.1`): `world` GPU drops `7.83 -> 1.31 (store) + 2.19 (world) = 3.50 ms`, total GPU `16.87 -> 12.90 ms`, `66.4` fps (low `38.9`). Interleaved (`otherCPUcores 1.2..1.3`): **`58.2 (33.4) -> 71.3 (40.8)` fps (`+22.6 %`)**, GPU `16.7 -> 13.0 ms`, main CPU `10.6 -> 8.9 ms`, game `15.5 -> 13.3 ms`.
+   - `L3 EW` (`t_r1_L3_EW_m47`): `4964` frames, `104673` store draws (`21.0/frame`), `14176472` runs (`2855.8/frame`); `MERGE_DRAWS` rises `160.8 -> 351.7` subranges/frame (`1352.0 -> 3917.4` runs). Quiet `RAC3_PROF_DETAIL=1` (`otherCPUcores 0.1`): `orig/lit store` `0.87 ms` + `world` `1.97 ms = 2.84 ms` (vs `5.37 ms`), GPU `10.42 ms`, **`75.5` fps (low `63.5`)**. Interleaved (`otherCPUcores 1.2..1.3`): **`72.2 (57.8) -> 83.3 (55.2)` fps (`+15.4 %`)**, GPU `12.6 -> 10.3 ms`, main CPU `3.9 -> 3.2 ms`, game `9.4 -> 8.4 ms`.
+   - Levels with directional cascades (`L1, L4, L14, L17, L22, L26 EW`) report `0` `lit_store` frames because cascade passes already keep all keepable world runs. With `L23 EW` now at `71.3` fps, **all 12 non-L26 sub-60 EW census levels exceed 60 fps mean**.
+
+2. **`RAC3_PERF_OPAQUE_NOSPLIT=1` (default `1`)**: skips the two-pass AFAIL Z-only + colour-only split (`do_split = false`) in `draw_batch` (Vulkan and OpenGL) when `hs.split && perf_opaque_nosplit() != 0 && perf_opaque() == 1 && !hs.rgb_only && (hs.ztst == 1 || hs.ztst == 2) && fld(st.prim, 6, 1) == 0` and every run has `early[r] != 0`. Packet inspection on L1 frame 3010 confirmed RAC3's 3D VU1/GIF batches emit `PRIM.ABE = 1` (`0x40`) across all 3D primitives (`fld(st.prim, 6, 1) == 0` never holds), so `0` batches/runs are skipped under the exact guard (preserving same-depth/blend tie-breaking at zero cost).
+
+3. **`RAC3_PERF_STORE_SKIP_Z=1` (default `1`) and `RAC3_PERF_READ_EARLY` diagnostic (kept `0`)**:
+   - `runtime/gs/gs_store.cpp`: `store_image_read` skips `store_image_hook()` when `perf_store_skip_z() != 0 && is_z(spsm) && g_z_hook != nullptr && w != 0 && h != 0`, removing `1159` spurious `targets' sizes reads` stalls on `L26` (`1160 -> 1` sizes reads; `1159` skipped colour store hooks; `RAC3_PERF_STORE_LAZY=2`: `2 compared, 0 differ` on `L26 OW`, `ref_d` PASS). Net L26 fps stays flat (`OW 42.3 -> 42.3`, `EW 30.6 -> 30.5`) because the same frame N-1 wait moves cleanly into `g_z_hook` (`GL wait` `14.28 ms` OW / `19.94 ms` EW at `oc 0.1`).
+   - `runtime/gs/gs_draw.cpp`: updated `zread_try(size_t at)` to return `bool`, track render-target `{lw, lh}` / `ZTE` / FBP via `pg_sz`, and invalidate `rt_c = nullptr; cur_sid = kNoSid;` only when `zre->serve(live)` ran. Diagnostic `RAC3_PERF_READ_EARLY=2` matched `0 differ` across `1159/1159` Z reads on `L26 OW` (Vulkan + OpenGL) and `L26 EW`, `315/315` on `L16 OW`, and `316/316` on `L16 EW` (`1158/1159` served early on `L26`). Default remains `0` because `L26`'s Z read sits right before only the small 2D HUD, so serving inside `draw_list` adds a mid-frame submit stall (`split idle` `4.0..4.2 -> 4.4..4.6 ms` on L26 OW; `44.7/45.5 -> 44.3/44.9` fps; `L4 EW` `75.4/75.6 -> 74.5/74.0` fps).
+
+### Interleaved timing (`bin_main` vs M47, 2 rounds swapped, `otherCPUcores 1.2..1.3`, 600-frame window)
+
+| mode | level | main fps (low) | M47 fps (low) | delta | main CPU | M47 CPU | main GPU | M47 GPU | main GLw | M47 GLw |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| OW | 26 | 42.3 (37.5) | 42.3 (38.0) | +0.0 % | 4.0 | 3.9 | 10.9 | 10.8 | 15.6 | 15.6 |
+| OW | 23 | 98.2 (53.8) | 98.5 (55.8) | +0.3 % | 3.0 | 3.0 | 8.1 | 8.1 | 0.0 | 0.0 |
+| OW | 1 | 101.5 (82.2) | 101.3 (86.0) | -0.1 % | 2.8 | 2.8 | 7.3 | 7.4 | 0.0 | 0.0 |
+| OW | 12 | 120.5 (50.3) | 120.0 (50.0) | -0.4 % | 5.6 | 5.7 | 7.1 | 7.1 | 0.0 | 0.0 |
+| OW | 29 | 109.8 (58.8) | 108.8 (57.7) | -0.9 % | 6.4 | 6.3 | 7.9 | 7.9 | 0.0 | 0.0 |
+| EW | 26 | 30.6 (27.1) | 30.5 (27.2) | -0.5 % | 4.8 | 4.7 | 18.8 | 18.8 | 24.2 | 24.3 |
+| EW | 23 | 58.2 (33.4) | 71.3 (40.8) | **+22.6 %** | 10.6 | 8.9 | 16.7 | 13.0 | 0.0 | 0.0 |
+| EW | 3 | 72.2 (57.8) | 83.3 (55.2) | **+15.4 %** | 3.9 | 3.2 | 12.6 | 10.3 | 0.0 | 0.0 |
+| EW | 1 | 72.8 (59.3) | 74.4 (62.6) | +2.1 % | 5.2 | 4.9 | 12.0 | 12.0 | 0.0 | 0.0 |
+| EW | 4 | 76.9 (57.6) | 77.0 (54.8) | +0.1 % | 7.9 | 7.5 | 12.2 | 12.2 | 0.0 | 0.0 |
+| EW | 14 | 69.3 (56.7) | 68.3 (55.9) | -1.4 % | 8.0 | 8.2 | 13.7 | 13.8 | 0.0 | 0.0 |
+| EW | 17 | 70.9 (58.0) | 70.8 (57.4) | -0.1 % | 9.6 | 9.3 | 13.7 | 13.8 | 0.0 | 0.0 |
+| EW | 22 | 71.7 (58.3) | 70.5 (57.5) | -1.6 % | 7.4 | 7.2 | 12.7 | 12.8 | 0.0 | 0.0 |
+
+OW median delta `-0.1 %` (`-0.9..+0.3 %`); EW median across all 8 levels `0.0 %` (`+22.6 %` L23, `+15.4 %` L3; `-1.6..+2.1 %` elsewhere).
+
+- **Proofs & gate**:
+  - `bin_main` vs M47: `12/12` Original pairs (`9` VK OW/O4 + `3` GL OW) matched `0 differ` across RAM, shots, trace, and all `700/700` `fbhash` frames; `5/6` VK EW + `1/2` GL EW matched `700/700` `fbhash` frames; isolated 1-frame EW `fbhash` diffs (`p_L17_EW` frame 4636; `p_L26_EW_gl` frame 4404 -> `p_L26_EW_gl_retry` frame 4592) did not repeat and match same-vs-same Enhanced control runs (`ctl_main_L17_EW` `1` diff, `ctl_m47_L17_EW` `2` diffs, RAM/shots/trace `0 differ`: M43 flake).
+  - Switch isolation (`RAC3_PERF_OPAQUE_NOSPLIT`, `RAC3_PERF_LIT_STORE`, `RAC3_PERF_STORE_SKIP_Z`): `0 differ` on RAM, shots, trace, and `RAC3_SHADOW_HASH=60` (`shhash` `91 differ 0` on L23 EW, `86 differ 0` on L3 EW).
+  - `tools/native/gate.sh`: `GATE: PASS` (`1003s`, codegen `38603b01f036`, `0` compiled / `0` warnings, oracle `15` checks PASS, `14/14` tours PASS, `views` `7` same, `guard` census `5635886` / `424` + trap PASS).
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
@@ -4792,10 +4832,11 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   the largest parts. M46's quiet-machine post-M45 re-measurement of the 13 M40 sub-60 levels (`otherCPUcores` 0.1, shots after the
   window): **EW >= 60 mean on 11/13** (only L23 55.2 and L26 33.6 remain below; L1 holds 60.5 in 1% low), **OW >= 60 mean on 12/13**
   (95.5-124.0 fps, 9/13 >= 60 in 1% low; only L26 44.6 below), and `RAC3_PERF_AFFINITY=1` won **14/14** quiet-machine pairs (median
-  +2.8 % EW / +5.7 % OW, raising 1% low). Left toward 60 FPS everywhere: Original — L26's 14.2 ms N-1 Z-read GL stall (`wscene` 7.0 +
-  `main` 3.9 + `orig store`/`world` 6.3 ms) and rare 1% low spikes on L12/L29/L23; Enhanced — L26's 20.0 ms GL stall, L23's unkept
-  point-lit world (`world` 7.83 + `cubes` 2.95 ms, no cascade 0) + game thread (`moby_skin_all` 3.21 + `jobs_sync` 1.48 ms), L3/L23
-  `rac3-wscene` (`scene wait` 11.6 / 4.9 ms), and ~2.5 ms fixed AO + full-screen copies for 1% low >= 60.
+  +2.8 % EW / +5.7 % OW, raising 1% low). M47 kept unkept runs once after casters on point-light-only Enhanced levels (`RAC3_PERF_LIT_STORE`:
+  `L23 EW` `58.2 -> 71.3` fps `+22.6 %`, `L3 EW` `72.2 -> 83.3` fps `+15.4 %`) and skipped colour store hooks on Z reads (`RAC3_PERF_STORE_SKIP_Z`),
+  bringing all 12 non-L26 EW census levels >= 60 fps mean. Left toward 60 FPS everywhere: Original — L26's 14.3 ms N-1 Z-read GL wait (`wscene` 7.0 +
+  `main` 3.7 + `orig store`/`world` 6.3 ms) and rare 1% low spikes on L12/L29/L23; Enhanced — L26's 19.9 ms GL wait, L23's 1% low (`cubes` 3.12 +
+  `world` 2.19 ms + game thread `moby_skin_all` 3.21 + `jobs_sync` 1.48 ms), L3/L23 `rac3-wscene` (`scene wait` 11.6 / 4.9 ms), and ~2.5 ms fixed AO + full-screen copies for 1% low >= 60.
 - **The EFU on the VU interpreter and in the ports**: done in M33 (above); the picture of the core's set at 0x116078 changed toward
   the PS2's, and M33b found it closer to PCSX2's (levels 2, 17, 12's large changes; a 1-level part PCSX2 does not show, open).
 
@@ -4878,7 +4919,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PROF_DETAIL=1` | (M41, testing) the profiler's finer GPU stages: in-frame uploads, the replica's and the DATE copies, the post's copies, rays, AO pyramid and blurs (two timestamps each) |
 | `RAC3_PERF_ORIG_REPLAY=0` | (M42, Vulkan) the world without lighting (Original) draws its shrub / tie / moby runs with the kinds' own programs in every pass (by default the frame's first place keeps their vertices once - a store pass - and the passes draw from them, a subrange as one draw) |
 | `RAC3_PERF_STORE_LAZY=0` | (M42) the store hook reads every render target's pixels back at a frame's first store (by default their sizes, a target's pixels only when a store falls in it; `=2` testing: both, the sizes and pixels compared) |
-| `RAC3_PERF_READ_EARLY=1` | (M42, off by default: no gain measured) the game's reads of the targets' sizes and of a Z buffer served inside the frame's drawing once no primitive left may change them (`=2` testing: read there and at the frame's end, compared; the game given the end's) |
+| `RAC3_PERF_READ_EARLY=1` | (M42/M47, off by default: no gain measured — L26 Z reads sit right before 2D HUD so mid-frame submit adds `split idle`) the game's reads of the targets' sizes and of a Z buffer served inside the frame's drawing once no primitive left may change them (M47 fixes `zread_try` target-size/`ZTE`/conditional `rt_c` invalidation; `=2` testing: read there and at the frame's end, compared; the game given the end's) |
 | `RAC3_FBHASH_FROM=<frame>` (Vulkan) | (M42, testing) as OpenGL's since M28b: the picture's hash every frame from there (`[fbhash]`; the main image read back) |
 | `RAC3_PERF_SKIN_FREE=0` | (M43) the skinning memo's pushed-out entries and the jobs' results freed on the game's thread at once (by default handed to a skinning worker at the loop's end) |
 | `RAC3_WALK_STATS=1` | (M43, testing) the DMA walks' bytes by source (memory's pages, the widened view's images), the widened parts' sends and their copies timed (`[view] (M43)` every 600 frames; totals at exit) |
@@ -4897,3 +4938,6 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_REPLICA_PREP=0` | (M45) the replica's primitives prepared by its loop alone, on the main thread (by default the frame's whole list made into records - vertices, the key's state, the skips - a chunk of 256 at a time on three `rac3-gsprep` threads while the loop takes them; `=2` testing: the loop's own path draws, every record compared with what it did, a summary at exit `[replica-prep] at exit`; `=3`: as the default) |
 | `RAC3_PERF_REPLICA_PREP_THREADS=n` | (M45) the records' threads (3; 0: the main thread makes every chunk) |
 | `RAC3_PERF_REPLICA_PREP_PF=n` | (M45, testing) the primitives the records' threads read ahead (4; 0: none) |
+| `RAC3_PERF_OPAQUE_NOSPLIT=0` | (M47) `draw_batch` (Vulkan and OpenGL) always emits the two-pass AFAIL Z-only + colour-only split when `hs.split` is set (by default skips it when `hs.ztst` is `ALWAYS`/`LEQUAL`, `ABE == 0`, and all runs have `early != 0`; `0` skipped on RAC3 because 3D primitives set `ABE = 1`) |
+| `RAC3_PERF_LIT_STORE=0` | (M47, Vulkan) point-light-only lit frames (`lighting_cascades() == 0`) do not run `lit_store_unkept()` after `lighting_casters_end()`, drawing unkept shrub/tie runs on the full per-run shader (by default stores unkept keepable runs once into `g_vkw.wpc` so lit passes replay from kept vertices) |
+| `RAC3_PERF_STORE_SKIP_Z=0` | (M47) Z-format `store_image_read` still calls `store_image_hook()` before `g_z_hook()`, causing redundant `targets' sizes reads` waits on L26 (by default skipped on Z reads since they never read colour pixels) |

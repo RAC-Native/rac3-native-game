@@ -3,6 +3,7 @@
 
 #include <runtime/gs/gs_emu.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -11,6 +12,26 @@ namespace rac3::gs {
 
 namespace {
 uint32_t field(uint64_t v, int lo, int n) { return static_cast<uint32_t>((v >> lo) & ((1ull << n) - 1)); }
+
+// (M47, RAC3_PERF_STORE_SKIP_Z) Z-format GS readbacks use g_z_hook and never read GS colour pixels; skipping store_image_hook()
+// avoids stalling on kZReadSizes until frame N-1 finishes before queueing the Z read. =0: call store_image_hook() as before.
+int perf_store_skip_z() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_STORE_SKIP_Z");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+struct ZStoreStats {
+    std::atomic<uint64_t> reads{0}, skipped{0};
+    ~ZStoreStats() {
+        const uint64_t r = reads.load(std::memory_order_relaxed);
+        if (r != 0)
+            std::fprintf(stderr, "[perf] Z stores (M47, RAC3_PERF_STORE_SKIP_Z=%d): %llu Z reads, %llu skipped colour store hook\n",
+                         perf_store_skip_z(), static_cast<unsigned long long>(r),
+                         static_cast<unsigned long long>(skipped.load(std::memory_order_relaxed)));
+    }
+} g_z_store_st;
 
 struct Store {
     uint64_t seq = ~0ull;  // the transfer (Gs::store_seq) the position is of
@@ -36,8 +57,15 @@ void store_image_read(uint8_t* dst, uint32_t bytes) {
     if (s.seq != gs.store_seq()) {  // a new transfer: from its first pixel, the host's picture put in the memory first
         s = Store{};
         s.seq = gs.store_seq();
-        if (StoreImageHook hook = store_image_hook()) hook(sbp, sbw, spsm);
-        if (is_z(spsm) && g_z_hook != nullptr && w != 0 && h != 0) s.zok = g_z_hook(sbp, sx, sy, w, h, s.z) && s.z.size() == static_cast<size_t>(w) * h;
+        const bool z_read = is_z(spsm) && g_z_hook != nullptr && w != 0 && h != 0;
+        const bool skip_hook = z_read && perf_store_skip_z() != 0;
+        if (z_read) {
+            g_z_store_st.reads.fetch_add(1, std::memory_order_relaxed);
+            if (skip_hook) g_z_store_st.skipped.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (!skip_hook)
+            if (StoreImageHook hook = store_image_hook()) hook(sbp, sbw, spsm);
+        if (z_read) s.zok = g_z_hook(sbp, sx, sy, w, h, s.z) && s.z.size() == static_cast<size_t>(w) * h;
     }
     static const bool trace = std::getenv("RAC3_GS_STORE_TRACE") != nullptr;  // testing: each read
     if (trace)
