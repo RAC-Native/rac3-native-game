@@ -492,6 +492,17 @@ the boot ELF's loader, which unpacks the game.
     skipped on RAC3 because 3D primitives set `ABE = 1`); `RAC3_PERF_STORE_SKIP_Z=1` skips colour `store_image_hook()` on Z reads (`1160 -> 1`
     sizes reads on L26); `zread_try` + conditional `rt_c` reset fixed (`RAC3_PERF_READ_EARLY=2`: `0 differ` across `1159` L26 / `316` L16 Z reads),
     kept `=0` default (no gain). `tools/native/gate.sh`: `GATE: PASS` (`1003s`, 14/14 tours, codegen `38603b01f036`).
+  - **M48: `OPAQUE_NOSPLIT` (`PRIM.ABE=1`), `WSCENE_FAST`, and `VIF_UNPACK` (+16.0 % L26 OW / +20.0 % L3 EW) (2026-12-03)**, [performance.md](performance.md) "M48".
+    4 host files (`mrp_world_renderer.cpp`, `mrp_world_scene.{h,cpp}`, `vu1.cpp`; zero shaders, zero level rebuilds, zero codegen).
+    `RAC3_PERF_OPAQUE_NOSPLIT=1` unlocked for opaque `PRIM.ABE=1` via `blend_is_opaque(st, alpha_is_1)` (Vulkan-only `alpha_is_1` excluding
+    `Tfrag` `form <= 1`; skips `3142.7` batches/frame on L26 OW VK; `RAC3_PERF_OPAQUE_NOBLEND` tested & kept `=0` default, no GPU gain);
+    `RAC3_PERF_WSCENE_FAST=1` flattens `GpuDraw::tex`, guards `vif_dirty` on `tfa_n != 0`, binary-searches classes, and caches `tfrag`/`tie`/`tie_tex`;
+    `RAC3_PERF_VIF_UNPACK=1` accelerates hot VU1 unpacks with runtime-checked SSE4.1/`memcpy`. Interleaved 2-round means (`bin_main` vs M48,
+    AMD Radeon 890M, 0 NVIDIA): **OW +4.4 % mean** across 6 levels (`L26 OW 42.2 -> 49.0` fps `+16.0 %`, `L23 OW 95.1 -> 98.7` `+3.7 %`),
+    **EW +6.9 % mean** across 8 levels (`L3 EW 77.2 -> 92.6` fps `+20.0 %`, `wscene` `12.82 -> 6.60 ms`; `L26 EW 30.3 -> 34.7` `+14.5 %`;
+    `L29 EW 75.6 -> 81.8` `+8.2 %`). `=2` live checks all `0 differ`; `26/26` VK+GL OW/O4 + `5/6` EW + `12/12` switch pairs `0/700` `fbhash` diffs
+    (`L23 EW` VK `4/700` GPU flake matching `4/4` self-controls; `0` RAM/trace/shot diffs); `tools/native/gate.sh`: `GATE: PASS` (`1009s`,
+    14/14 tours, codegen `38603b01f036`).
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,
