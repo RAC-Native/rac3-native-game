@@ -1274,7 +1274,8 @@ VkSampler vk_sampler(uint32_t s) {
 
 struct Stats {
     uint64_t frames = 0, marks = 0, marks_missed = 0, batches = 0, segs = 0, triangles = 0, tex_missing = 0, splits = 0, draw_calls = 0;
-    uint64_t opq_nosplit_batches = 0, opq_nosplit_runs = 0;  // (M47) opaque AFAIL splits skipped
+    uint64_t opq_nosplit_batches = 0, opq_nosplit_runs = 0;  // (M47/M48) opaque AFAIL splits skipped
+    uint64_t opq_noblend_batches = 0, opq_noblend_runs = 0;  // (M48) opaque blend disabled on no_split batches
     uint64_t merged_subs = 0, merged_runs = 0;  // (M41) the subranges drawn as one draw, their runs
     uint64_t omerged_subs = 0, omerged_runs = 0;  // (M42) Original's: the same
     uint64_t ostore_frames = 0, ostore_draws = 0, ostore_runs = 0, orepl_subs = 0, ofull_subs = 0;  // (M42) the store passes, their draws and runs; the world's keepable subranges replayed / in full
@@ -1293,6 +1294,7 @@ float g_ndc[2] = {1.0f, 1.0f};     // (projection 0) the host's NDC over the VU'
 uint64_t g_prepared = 0;           // its serial once its GPU data is up
 TfragGpuFrame g_tf;
 std::vector<uint32_t> g_tf_ntri;  // per tfrag draw its triangles
+std::vector<uint8_t> g_tfrag_alpha1;  // (M48) per tfrag draw: form >= 2 (no morph/scale drop below 0x80)
 
 void upload(GLuint buf, size_t& cap, const void* data, size_t bytes) {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, buf);
@@ -1471,14 +1473,35 @@ void gs_texture_frame() {  // (a frame's start: the old GL textures dropped)
 // colour with LEQUAL), both kept: the same depth and colour as before, in the same order. 1 on (default), 0 off, 2 also a check: each
 // such run drawn again, its failing pixels counted (an occlusion query, nothing written) - the report's count must be 0.
 // orig: (none)
-// (M47) RAC3_PERF_OPAQUE_NOSPLIT: skip the AFAIL two-pass Z-only + colour-only split for batches that cannot fail the alpha test
-// (`early` on every run), with blending off, !rgb_only, and ZTST ALWAYS or LEQUAL (not LESS, whose pass 2 switches to LEQUAL)
+// (M47/M48) RAC3_PERF_OPAQUE_NOSPLIT: skip the AFAIL two-pass Z-only + colour-only split for batches that cannot fail the alpha test
+// (`early` on every run), with opaque GS blending, !rgb_only, and ZTST ALWAYS or LEQUAL (not LESS, whose pass 2 switches to LEQUAL)
 int perf_opaque_nosplit() {
     static const int m = [] {
         const char* e = std::getenv("RAC3_PERF_OPAQUE_NOSPLIT");
         return e == nullptr ? 1 : std::atoi(e);
     }();
     return m;
+}
+// (M48) RAC3_PERF_OPAQUE_NOBLEND: disable GPU blending on no_split batches whose GS blend equation evaluates to Cv = Cs
+int perf_opaque_noblend() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_OPAQUE_NOBLEND");
+        return e == nullptr ? 0 : std::atoi(e);
+    }();
+    return m;
+}
+// (M48) true when GS blending evaluates to Cv = Cs (output alpha = FragColor.a), independent of Cd/Ad.
+// `alpha_is_1` holds only when every pixel in the batch has min(o.a * (255/128), 1.0f) == 1.0f.
+bool blend_is_opaque(const gs::DrawState& st, bool alpha_is_1) {
+    if (fld(st.prim, 6, 1) == 0) return true;  // ABE == 0
+    const uint32_t a = fld(st.alpha, 0, 2), b = fld(st.alpha, 2, 2), c = fld(st.alpha, 4, 2), d = fld(st.alpha, 6, 2);
+    const uint32_t fix = fld(st.alpha, 32, 8);
+    const bool c_is_1 = (c == 0 && alpha_is_1) || (c == 2 && fix >= 0x80u);
+    if (a == 0 && b == 1 && d == 1) return c_is_1;                      // (Cs - Cd) * C + Cd
+    if (a == b && d == 0) return true;                                  // (A - A) * C + Cs = Cs
+    if (a == 0 && b == 2 && d == 2) return c_is_1;                      // (Cs - 0) * C + 0 = Cs
+    if (a == 1 && b == 0 && d == 0 && c == 2 && fix == 0) return true;  // (Cd - Cs) * 0 + Cs = Cs
+    return false;
 }
 int perf_opaque() {
     static const int m = std::getenv("RAC3_PERF_OPAQUE") != nullptr ? std::atoi(std::getenv("RAC3_PERF_OPAQUE")) : 1;
@@ -1909,11 +1932,17 @@ bool prepare(WorldFrame& wf) {
     ++g_st.frames;
     WorldPlan* const P = plan_mode() != 0 && wf.plan && wf.plan->cmds && wf.plan->cmd_runs <= S.runs.size() ? wf.plan.get() : nullptr;
     const TfragLevel& tl = world_assets_tfrag(A);
+    const TfragFrame& T = S.tfrag;
+    g_tfrag_alpha1.resize(T.draws.size());
+    for (size_t d = 0; d < T.draws.size(); ++d) {
+        const TfragDraw& td = T.draws[d];
+        const TfragPlan* pl = td.entry < tl.entries.size() ? tl.entries[td.entry].plan(td.lod, td.code, td.b) : nullptr;
+        g_tfrag_alpha1[d] = (pl != nullptr && pl->form >= 2) ? 1 : 0;
+    }
     if (P != nullptr && plan_mode() == 1) {  // (M28c) the tfrag frame and the commands the scene's workers made; the effects' runs' here
         ++g_plan_st.cmds_used;
         g_tf = std::move(P->tf);
         g_tf_ntri = std::move(P->tf_ntri);
-        const TfragFrame& T = S.tfrag;
         if (!T.draws.empty() && tfrag_gpu_ready()) {
             tfrag_gpu_level(tl);
             tfrag_gpu_dispatch(g_tf, sizeof(TfragGpuVertex));
@@ -1945,8 +1974,6 @@ bool prepare(WorldFrame& wf) {
     // the tfrag draws: their slots (vertices, triangles), the plan's runs
     g_tf = TfragGpuFrame{};
     g_tf_ntri.clear();
-    const TfragFrame& T = S.tfrag;
-    const TfragLevel& tl = world_assets_tfrag(A);
     for (const TfragDraw& d : T.draws) {
         const TfragEntryGpu& e = tl.entries[d.entry];
         const TfragPlan* pl = e.plan(d.lod, d.code, d.b);
@@ -2219,11 +2246,27 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     const bool fog_on = g_mrp_world_fog == 2 ? hs.fog : g_mrp_world_fog != 0;
     const int fge = fog_on && fld(st.prim, 5, 1) != 0 ? 1 : 0;
     const uint32_t fogcol = fge != 0 ? static_cast<uint32_t>(st.fogcol & 0xffffff) : 0;
+    const bool all_early = std::all_of(early.begin(), early.end(), [](uint8_t e) { return e != 0; });
+    // On OpenGL, mrp::set_byte_table runs under FE_TOWARDZERO so uByte[128]=0x3f008080 -> min(o.a*(255/128),1) = 0.99999994 (<1.0);
+    // on Vulkan, gen_vk_shaders_world.py uses nearest rounding (0x3f008081) -> == 1.0f exact. Also exclude Tfrag form <= 1
+    // where LOD color morph/scale in FE_TOWARDZERO can reduce vertex alpha below 0x80.
+    bool alpha_is_1 = vk::is_active() && all_early && fld(st.test, 0, 1) != 0;
+    if (alpha_is_1 && fld(st.prim, 6, 1) != 0 && fld(st.alpha, 4, 2) == 0) {
+        for (uint32_t ri : runs) {
+            const SceneRun& sr = S.runs[ri];
+            if (sr.kind == RunKind::Tfrag && (sr.a >= g_tfrag_alpha1.size() || g_tfrag_alpha1[sr.a] == 0)) {
+                alpha_is_1 = false;
+                break;
+            }
+        }
+    }
+    const bool opq_blend = blend_is_opaque(st, alpha_is_1);
     const bool no_split = hs.split && perf_opaque_nosplit() != 0 && perf_opaque() == 1 && !hs.rgb_only &&
-                          (hs.ztst == 1 || hs.ztst == 2) && fld(st.prim, 6, 1) == 0 &&
-                          std::all_of(early.begin(), early.end(), [](uint8_t e) { return e != 0; });
+                          (hs.ztst == 1 || hs.ztst == 2) && all_early && opq_blend;
     const bool do_split = hs.split && !no_split;
+    const bool no_blend = no_split && perf_opaque_noblend() != 0 && fld(st.prim, 6, 1) != 0;
     if (no_split) ++g_st.opq_nosplit_batches, g_st.opq_nosplit_runs += runs.size();
+    if (no_blend) ++g_st.opq_noblend_batches, g_st.opq_noblend_runs += runs.size();
     if (vk::is_active()) {  // (M23) the same draws with Vulkan: the uniforms `use` sets in one block, the passes' GL state in pipelines
         namespace U = vk::shaders::ubo;
         vk_bind_batch([&](uint8_t* p) {
@@ -2262,6 +2305,12 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
         // the passes' states (issue()'s): the Z pass (split: no colour), the colour pass (split: no Z writes, LEQUAL; RGB_ONLY: no alpha)
         vk::GraphicsPipelineDesc zd{}, cd{};
         gs::vk_pipeline_state(hs, cd);
+        if (no_blend) {
+            cd.blend_enable = false;
+            cd.src_color_blend = VK_BLEND_FACTOR_ONE;
+            cd.dst_color_blend = VK_BLEND_FACTOR_ZERO;
+            cd.color_blend_op = VK_BLEND_OP_ADD;
+        }
         zd = cd;
         zd.color_write_mask = 0;
         if (do_split) {
@@ -2319,7 +2368,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             subs.push_back(sb);
             i = j;
         }
-        gs::vk_ready(hs.vk_blend ? hs.vk_fix : -1.0f);
+        gs::vk_ready((hs.vk_blend && !no_blend) ? hs.vk_fix : -1.0f);
         const VkCommandBuffer cb = vk::cmd();
         auto draw_all_vk = [&](int pass) {
             const int32_t push[2] = {pass, 0};
@@ -2438,7 +2487,9 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
         const uint32_t m = hs.fbmsk;
         glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, GL_FALSE);
     }
+    if (no_blend) glDisable(GL_BLEND);
     draw_all(0);
+    if (no_blend) glEnable(GL_BLEND);
     if (hs.rgb_only) {
         const uint32_t m = hs.fbmsk;
         glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, (m & 0xff000000u) != 0xff000000u);
@@ -3607,10 +3658,14 @@ void mrp_world_report() {
                          "drawn with the early fragment tests%s\n",
                  perf_opaque(), static_cast<unsigned long long>(g_st.opq_runs[0]), static_cast<unsigned long long>(g_st.opq_runs[1]),
                  static_cast<unsigned long long>(g_st.opq_runs[2]), perf_opaque() == 0 ? " (off: none)" : "");
-    std::fprintf(stderr, "[perf] opaque AFAIL splits skipped (M47, RAC3_PERF_OPAQUE_NOSPLIT=%d): %llu batches (%.1f/frame), %llu runs (%.1f/frame)\n",
+    std::fprintf(stderr, "[perf] opaque AFAIL splits skipped (M48, RAC3_PERF_OPAQUE_NOSPLIT=%d): %llu batches (%.1f/frame), %llu runs (%.1f/frame)\n",
                  perf_opaque_nosplit(), static_cast<unsigned long long>(g_st.opq_nosplit_batches),
                  static_cast<double>(g_st.opq_nosplit_batches) / n, static_cast<unsigned long long>(g_st.opq_nosplit_runs),
                  static_cast<double>(g_st.opq_nosplit_runs) / n);
+    std::fprintf(stderr, "[perf] opaque blend disabled (M48, RAC3_PERF_OPAQUE_NOBLEND=%d): %llu batches (%.1f/frame), %llu runs (%.1f/frame)\n",
+                 perf_opaque_noblend(), static_cast<unsigned long long>(g_st.opq_noblend_batches),
+                 static_cast<double>(g_st.opq_noblend_batches) / n, static_cast<unsigned long long>(g_st.opq_noblend_runs),
+                 static_cast<double>(g_st.opq_noblend_runs) / n);
     if (perf_opaque() == 2)
         std::fprintf(stderr, "[perf] the check: %llu spans of those runs drawn again, %llu with pixels that fail the test (%llu pixels)\n",
                      static_cast<unsigned long long>(g_st.opq_chk_runs), static_cast<unsigned long long>(g_st.opq_chk_bad), static_cast<unsigned long long>(g_st.opq_chk_px));
