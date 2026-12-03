@@ -4532,7 +4532,7 @@ mean fps change -0.3 % (median -1.0), main CPU -1.53 ms (range -3.26..-0.03), re
 
 Measurement only, zero code changed: `main` `f8ad505` (`build/rac3-native`, sha256 `cc2018f326e35a1f78ce8360bb499c8b9c9a80cf8cf0a13c186d531401592872`,
 `make -C build -n rac3-native` zero compile steps). Scripts and logs in `scratch/m46` (on the NAS, not committed): `tm.sh`, `part1_census.sh`,
-`part2_affinity.sh`, `tools/parse.py`, `windows.txt`, `runs.txt`, `cc1plus.log`. Vulkan at 1920 x 1080, Render Resolution x1.00, on the 890M
+`part2_affinity.sh`, `part3_detail.sh`, `tools/parse.py`, `windows.txt`, `runs.txt`, `cc1plus.log`. Vulkan at 1920 x 1080, Render Resolution x1.00, on the 890M
 (every logged run exits 0 and names `AMD Radeon 890M (RADV STRIX1)`; no NVIDIA string in any log), headless, one run at a time,
 `RAC3_CLOCK=1762400000`, `RAC3_FRAME_PROF=1`, `RAC3_PROFILER_DUMP=600`, `RAC3_CRASH_REPORT=gdb`, 600 s run cap, M35/M40 free-play windows
 (level 1 its reference window `3001..3600`).
@@ -4649,6 +4649,90 @@ Original widened (`OW`):
   the 3.35 GHz dense cores (`D`) even when nothing else is running (leaving `prep` on `D`, 5.0-6.0 vs 4.3-5.2 ms CPU, at zero fps cost).
   M39's unmeasured quiet-machine risk shows no loss anywhere; the default stays on.
 
+### Part 3: per-pass GPU detail (`RAC3_PROF_DETAIL=1`) and targeted sampler runs
+
+Selected from Part 1: every OW level below 60 (L26 OW) plus L23 OW for comparison, and the five slowest EW levels (L26, L23, L3, L14, L17),
+all on the quiet machine (`otherCPUcores` 0.1 on all 10 runs, ms a frame):
+
+| run | fps | 1% low | main CPU | GPU busy | kernel | oc | replica draws | orig store | casc 0 | casc 1 | casc 2 | cubes | world | mobys | effects | post rest | AO | AO pyr | AO blurs | post copies | rays | amb part | rep copies | DATE copies | split idle |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| d_L26_OW | 44.6 | 39.5 | 3.87 | 9.51 | 10.88 | 0.1 | 2.08 | 2.94 | - | - | - | - | 3.39 | 0.07 | 0.33 | - | - | - | - | - | - | - | 0.35 | 0.35 | 4.18 |
+| d_L23_OW | 99.8 | 54.9 | 2.93 | 7.52 | 7.97 | 0.1 | 2.09 | 2.36 | - | - | - | - | 1.58 | 0.74 | 0.00 | - | - | - | - | - | - | - | 0.38 | 0.36 | - |
+| d_L26_EW | 33.7 | 30.7 | 4.78 | 14.14 | 15.16 | 0.1 | 2.06 | - | 3.16 | 0.75 | 0.68 | - | 4.03 | 0.10 | 0.29 | 0.25 | 0.71 | 0.24 | 0.47 | 0.38 | 0.30 | - | 0.35 | 0.36 | 4.92 |
+| d_L23_EW | 55.5 | 33.0 | 11.58 | 16.87 | 17.42 | 0.1 | 1.90 | - | - | - | - | 2.95 | 7.83 | 1.02 | 0.00 | 0.25 | 1.02 | 0.27 | 0.44 | 0.42 | - | - | 0.39 | 0.38 | - |
+| d_L3_EW | 63.4 | 55.8 | 4.17 | 12.90 | 13.22 | 0.1 | 1.76 | - | - | - | - | 2.57 | 5.37 | 0.29 | 0.24 | 0.25 | 0.58 | 0.24 | 0.47 | 0.38 | - | - | 0.39 | 0.37 | - |
+| d_L14_EW | 65.7 | 56.6 | 8.69 | 13.59 | 13.80 | 0.1 | 2.24 | - | 2.06 | 0.67 | 0.62 | 1.65 | 2.05 | 0.67 | 0.19 | 0.30 | 0.80 | 0.27 | 0.44 | 0.44 | 0.33 | 0.01 | 0.42 | 0.42 | - |
+| d_L17_EW | 67.2 | 55.3 | 10.44 | 13.74 | 14.06 | 0.1 | 2.14 | - | 2.52 | 0.89 | 0.75 | 0.90 | 2.80 | 0.27 | 0.37 | 0.28 | 0.78 | 0.29 | 0.47 | 0.43 | - | 0.00 | 0.42 | 0.41 | - |
+
+- **Why L23 EW (`world` 7.83 ms) and L3 EW (`world` 5.37 ms) spend so much more in `world` than L14 (`2.05`) / L17 (`2.80`)**: L23 and L3
+  have **no directional sun cascades** (`casc 0..2 = -`), only point cubes (`2.95` and `2.57 ms`, 11.6 and 23.9 cube renders a frame).
+  Because Enhanced's `RAC3_PERF_WORLD_REPLAY` reuses vertices kept by cascade 0, **zero** L23 / L3 world runs use kept vertices
+  (`d_L23_EW`: 20,078.7 runs/frame drawn in full, the 2,622.2 merged runs are only the pre-warp level 1 frames). By contrast, `d_L23_OW`
+  runs M42's `ORIG_REPLAY` (`orig store` 2.36 + `world` 1.58 + `mobys` 0.74 = **4.68 ms** vs EW's `cubes` 2.95 + `world` 7.83 + `mobys` 1.02 =
+  **11.80 ms**).
+- **Fixed EW GPU costs across all 5 EW levels**: AO (`AO` + `AO pyr` + `AO blurs`) **1.29 to 1.73 ms** (8.7-8.9 pyramid + 3.8-3.9 blur
+  barriers), three full-screen 2.37 Mpx copies (`rep copies` 1.9 + `DATE copies` 1.9 + `post copies` 1.9 copies = 1.14 to 1.28 ms, 3.8-3.9
+  barriers each), `Draw: GS replica` **1.76 to 2.24 ms** (64.9-66.9 barriers and 27.1-28.0 renders on L3/14/17/23; 4.5 barriers, 6.5 renders
+  and **14.51 splits** + 1.99 shadow splits on L26).
+- **L26's GL wait breakdown (`[perf]` counters)**: `d_L26_OW` (`1,160` sizes reads: ask-to-serve **7.41 ms**, waiting for `rac3-wscene`
+  `6.97` + `main CPU` `3.87` to finish frame N-1; `1,159` Z reads: serve **6.80 ms**, waiting for GPU `orig store` 2.94 + `world` 3.39 + tail;
+  `split idle` 4.18 ms); `d_L26_EW` (`1,160` sizes reads: ask-to-serve **8.49 ms**; `1,159` Z reads: serve **11.43 ms**; `split idle` 4.92 ms).
+
+Targeted sampler runs (`RAC3_SAMPLE_PROF`, symbols `scratch/m45/sym_new.txt` verified identical to `build/rac3-native` `cc2018f326e3`,
+`otherCPUcores` 0.1 on all 3):
+
+- **`s_L26_OW_main` (`rac3-native`, 2,774 samples; 44.6 fps, main CPU 3.87 ms, GL wait 14.31 ms)**: world batches (`draw_batch`) **50.1 %**
+  (32.3 % in `libvulkan_radeon.so`; 43.4 % self+lib), world place **16.4 %** (`draw_mark`, `prepare`, `vk_frame_words`, `make_commands`,
+  `tfrag_gpu_dispatch`), set cache (`set_flat_find`) **6.0 %** -> **72.5 % of main CPU in the world renderer**; frame begin/end/submit
+  **9.8 %** (`submit_split` 3.4 %), replica (`draw_list` 5.1 % + pipelines/ready 2.7 %) **7.8 %**, `save_ppm`/`read_image_rgba` **4.9 %**
+  (the post-window shot at 4850). Flat `rac3-wscene` (`4,229` samples, wscene 6.86 ms, `scene wait` 3.57 ms): `vif1_command` **19.3 %**,
+  `Build::draw_tie` **17.9 %**, `Build::walk` **9.6 %**, `libc` 7.6 %, `Build::find_tfrag` **7.5 %**, `mrp_world_plan_passes` 5.2 %,
+  `Build::draw_tfrag` 4.8 %.
+- **`s_L26_OW_game` (`rac3-game`, 4,758 samples; 45.2 fps, game 7.83 ms, GL wait 14.13 ms)**: `render_frame` **76.0 %** (5.96 ms); world culls
+  (`Cull::`: `classes` 8.0 % self, `records` 7.4 %, `tfrags` 3.0 %, `billboards` 1.6 %) **22.8 %** (1.79 ms); `sw_slow` **22.3 %** (1.74 ms);
+  `dma_chain` **19.6 %** (1.54 ms; `on_kick` 17.7 % / 1.38 ms, `dma_wait_l26` 15.5 % / 1.21 ms); `moby_pass` **11.7 %** (0.92 ms: skin
+  0.57, `jobs_sync` 0.19, pose 0.21); `ee_exec_alu` **4.0 %** (0.31 ms); `vu0d_set_c9` 2.7 % self; `picture_make_pages` **2.9 %** (0.22 ms).
+- **`s_L23_EW_game` (`rac3-game`, 8,547 samples; 55.0 fps, low 32.6, game 17.15 ms, GPU 16.92 / kernel 17.54 ms, main CPU 11.46 ms,
+  wscene 14.19 ms / `scene wait` 4.90 ms)**: `render_frame` **71.0 %** (12.18 ms); **`moby_pass` 32.8 % (5.62 ms)** (`moby_skin_all`
+  **18.7 % / 3.21 ms** on game thread for shadow-mesh records + `jobs_sync` **8.6 % / 1.48 ms** + `pose` **3.9 % / 0.67 ms**); `sw_slow`
+  **18.6 %** (3.19 ms); `dma_chain` **18.4 %** (3.15 ms; `on_kick` 15.5 % / 2.65 ms, `dma_wait_*` 17.2 % / 2.95 ms); `world culls` **6.6 %**
+  (1.14 ms); `picture_make_pages` **3.1 %** (0.54 ms) + `journal_touch` **1.6 %** (0.27 ms); `vu0_*` **1.6 %** (0.28 ms). Flat
+  `rac3-native` (`5,886` samples): `libvulkan_radeon.so` **38.9 %**, `set_flat_find` **14.8 %**, `libc` 14.3 %, `caster_batch` **6.4 %**,
+  `draw_batch` **4.1 %**, `draw_list` **3.3 %**, `draw_casters` 2.2 %. Flat `rac3-wscene` (`7,153` samples): `Build::draw_tie` **26.3 %**,
+  `vu1_tie_b_fast` **24.2 %**, `vif1_command` **10.0 %**, `libc` 6.3 %, `Build::walk` 5.3 %, `mrp_world_plan_passes` 4.2 %.
+
+### Ranked priorities toward 60 FPS (Original first, then Enhanced)
+
+**Original widened (12/13 >= 60 mean, 9/13 >= 60 `1% low`)**:
+1. **Level 26 GL stall (44.6 fps, low 38.6; `GL wait` 14.2 ms)**: only OW level below 60 mean (~5.7 ms over budget). Exact lever: cut
+   frame N-1's critical path before the Z read — `rac3-wscene` (`scene wait` 3.6-3.7 ms; `wscene` 6.8 ms: `vif1_command`, `Build::draw_tie`,
+   `walk`, `find_tfrag`) + `main` world recording (`draw_batch` 50 %, `world place` 16 %) + GPU (`orig store` 2.94 + `world` 3.39 ms via
+   compute vertex keep or fewer draw/state splits) — or break the exact N-1 Z-read dependency (N-2 read, non-exact).
+2. **`1% low` spikes on L12 (49.2), L29 (54.9), L23 (55.8)**: means are already 97.9-119.6 fps.
+
+**Enhanced widened (11/13 >= 60 mean, 1/13 >= 60 `1% low`)**:
+1. **Level 26 GL stall (33.6 fps, low 30.5; `GL wait` 20.0 ms)**: same N-1 Z-read stall as OW plus Enhanced's heavier frame N-1 GPU
+   (`casc 0..2` 4.59 + `world` 4.03 + `AO` 1.42 + `post` 0.93 + `replica` 2.06 = 14.1 ms, `split idle` 4.9 ms).
+2. **Level 23 EW (55.2 fps, low 32.6; `GPU` 16.9 ms, `game` 16.9 ms, `wscene` 14.2 ms)**: only non-L26 EW level below 60 mean, bound on
+   both GPU and game thread:
+   - **Kept-vertex store-and-replay for point-light-only Enhanced frames (or a general compute vertex pass)**: extends M34/M42 to L23
+     (`cubes` 2.95 + `world` 7.83 + `mobys` 1.02 = 11.8 ms vs L23 OW's 4.68 ms) and L3 (`cubes` 2.57 + `world` 5.37 = 7.94 ms), and cuts
+     `casc 0` + `world` on sun levels (L14/L17/L26).
+   - **Shadow-mesh skinning off the game thread (M43's last-writer scratchpad replay)**: L23's `moby_pass` is 5.62 ms (`moby_skin_all` 3.21 +
+     `jobs_sync` 1.48 ms) out of 17.15 ms; also gives game-thread headroom on L14 (15.2 ms), L1 (14.6), L22 (14.5), L17 (14.4).
+3. **GPU + `wscene` + `main` headroom for `1% low >= 60` on the remaining 10 sub-60-low EW levels (L2, L3, L4, L5, L12, L14, L16, L17, L22, L29)**:
+   - **`rac3-wscene` point-cube / tie build** (`Build::draw_tie` + `vu1_tie_b_fast` = 50.5 % on L23): `wscene` 15.75 / `scene wait` **11.61 ms**
+     on L3 EW and 14.19 / 4.90 ms on L23 EW.
+   - **Fixed EW GPU passes (~2.5 ms)**: `AO` (1.29-1.73 ms, ~13 barriers) + full-screen `rep`/`DATE`/`post` copies (1.14-1.28 ms).
+   - **`main CPU` world recording**: `set_flat_find` (14.8 % on L23) + driver `draw_batch` / `caster_batch` (39 % in `libvulkan_radeon.so`).
+
+### Slips
+
+- The first `parse.py` invocation failed with `ValueError` on `r['gpu']` because `r.update(runs[tag])` overwrote the float GPU busy field
+  with the device string `runs[tag]['gpu']`; fixed to `gpu_name` before printing any tables.
+- All 64 runs exited 0 on `AMD Radeon 890M (RADV STRIX1)` (zero NVIDIA, zero `cc1plus` overlaps, zero hangs/crashes/timeouts,
+  `otherCPUcores` 0.1 to 1.2, median 0.1). No code, codegen, `~/.config`, or other project touched; no `pkill` or `pgrep -f`.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
@@ -4705,7 +4789,13 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   again every frame - both gone; left: the replica's loop (29-40 % of the main thread on levels 4, 12, 17, 29), the world batches'
   remaining recording (14-29 %), the casters' (8-10 % on 4 / 17 Enhanced). M45: the replica's loop's per-primitive work made on threads
   (`RAC3_PERF_REPLICA_PREP`): 14-23 % left (the records' vertices copied, the flushes); the world batches (20-46 %) and the casters now
-  the largest parts.
+  the largest parts. M46's quiet-machine post-M45 re-measurement of the 13 M40 sub-60 levels (`otherCPUcores` 0.1, shots after the
+  window): **EW >= 60 mean on 11/13** (only L23 55.2 and L26 33.6 remain below; L1 holds 60.5 in 1% low), **OW >= 60 mean on 12/13**
+  (95.5-124.0 fps, 9/13 >= 60 in 1% low; only L26 44.6 below), and `RAC3_PERF_AFFINITY=1` won **14/14** quiet-machine pairs (median
+  +2.8 % EW / +5.7 % OW, raising 1% low). Left toward 60 FPS everywhere: Original — L26's 14.2 ms N-1 Z-read GL stall (`wscene` 7.0 +
+  `main` 3.9 + `orig store`/`world` 6.3 ms) and rare 1% low spikes on L12/L29/L23; Enhanced — L26's 20.0 ms GL stall, L23's unkept
+  point-lit world (`world` 7.83 + `cubes` 2.95 ms, no cascade 0) + game thread (`moby_skin_all` 3.21 + `jobs_sync` 1.48 ms), L3/L23
+  `rac3-wscene` (`scene wait` 11.6 / 4.9 ms), and ~2.5 ms fixed AO + full-screen copies for 1% low >= 60.
 - **The EFU on the VU interpreter and in the ports**: done in M33 (above); the picture of the core's set at 0x116078 changed toward
   the PS2's, and M33b found it closer to PCSX2's (levels 2, 17, 12's large changes; a 1-level part PCSX2 does not show, open).
 

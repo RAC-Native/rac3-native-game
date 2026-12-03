@@ -476,6 +476,14 @@ the boot ELF's loader, which unpacks the game.
     the threads' 5-6 ms of dense-core CPU measured no loss). Exact: 16 main-vs-new pairs (Vulkan 13, OpenGL 3) and 11 `=0` / `=2` pairs, RAM
     every frame, traces, shots identical, pictures but M43's Enhanced flake (single odd frames in runs drawn by the old path, M45's records off
     included, and in main's own binary: 1 in 10 runs there, 5 in 10 of M45's - not told apart at these counts); the gate PASS. One hang (cause not found; waits made polling, 117 runs since without one).
+  - **M46: post-M45 census (13 sub-60 levels), quiet affinity pairs, bottleneck detail (2026-12-03)**, [performance.md](performance.md) "M46".
+    Measurement-only on `main` `f8ad505` (64 Vulkan headless runs on `AMD Radeon 890M (RADV STRIX1)`, quiet machine `otherCPUcores` 0.1..1.2,
+    shots after the 600-frame window). Part 1 (26 runs): **EW >= 60 fps mean on 11/13** (L1 holds 60.5 in 1% low; only L23 55.2 and L26 33.6
+    remain below), **OW >= 60 fps mean on 12/13** (95.5-124.0 fps, 9/13 >= 60 in 1% low; only L26 44.6 below). Part 2 (28 runs):
+    `RAC3_PERF_AFFINITY=1` won **14/14** quiet-machine pairs (EW 10/10 median +2.8 %, OW 4/4 median +5.7 %, raising 1% lows; M39's quiet risk
+    closed). Part 3 (`RAC3_PROF_DETAIL=1` + 3 sampler runs): L23 EW is unkept point-lit `world` (7.83 ms + `cubes` 2.95 ms, no cascade 0;
+    vs L23 OW 4.68 ms) plus `moby_pass` (5.62 of 17.15 ms game); L26 OW/EW is frame N-1 Z-read GL wait (14.2 / 20.0 ms); L3 EW `scene wait`
+    11.6 ms (`wscene` 15.8 ms). Zero code changed.
 - **Corrected Texts (2026-11-28)**, [settings.md](settings.md#corrected-texts): rac1's row (main menu > Options > Advanced, off by
   default, `corrected_texts` in advanced_options.txt, shown only with the PAL disc as a data disc). The study (scratch/ct/PLAN.md):
   every bank the game relocates compared by id, 1,749 differing strings classed; 324 real corrections taken (English 9, French 99,
