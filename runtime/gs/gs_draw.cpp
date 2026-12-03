@@ -3271,9 +3271,9 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     const ZReadEarly* const zre = g_zre != nullptr && from == 0 && prim_end == prims.size() ? g_zre : nullptr;
     uint64_t zr_seen = 0, zr_done = 0;  // (the request scanned for: its serial, its last writer - -1 none -; the one served here)
     long zr_last = -1;
-    auto zread_try = [&](size_t at) {
+    auto zread_try = [&](size_t at) -> bool {
         const uint64_t live = zre->live();
-        if (live == 0 || live == zr_done) return;
+        if (live == 0 || live == zr_done) return false;
         if (live != zr_seen) {
             zr_seen = live;
             zr_last = -1;
@@ -3285,28 +3285,48 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     if (p.type != 11 && (p.type == 8 || p.type == 9 || p.type == 10 || static_cast<int>(field(p.st.frame, 0, 9)) != v.screen_fbp)) zr_last = static_cast<long>(k);
                 }
             } else {
-            // (the pages of the targets that hold that Z buffer now or may in this frame: the ones its Z-tested primitives draw into)
-            std::vector<uint32_t> pages;
-            for (const auto& [pg, r] : g_rt)
-                if (r.zbp == static_cast<int>(zbp)) pages.push_back(pg);
-            for (size_t k = from; k < prim_end; ++k) {
-                const Primitive& p = prims[k];
-                if (p.type != 11 && field(p.st.zbuf, 0, 9) == zbp && field(p.st.test, 16, 1) != 0) {
-                    const uint32_t fb = field(p.st.frame, 0, 9);
-                    if (std::find(pages.begin(), pages.end(), fb) == pages.end()) pages.push_back(fb);
+                // (the pages of targets that hold that Z buffer now or may in this frame: their GS size, or {-1,-1} if not yet built / stale)
+                auto rt_sz = [](const RenderTarget& r) -> std::pair<int, int> {
+                    return r.fbo != 0 && !rt_stale(r, r.lw, r.lh) ? std::pair<int, int>{r.lw, r.lh} : std::pair<int, int>{-1, -1};
+                };
+                std::unordered_map<uint32_t, std::pair<int, int>> pg_sz;
+                for (const auto& [pg, r] : g_rt)
+                    if (r.zbp == static_cast<int>(zbp)) pg_sz[pg] = rt_sz(r);
+                for (size_t k = from; k < prim_end; ++k) {
+                    const Primitive& p = prims[k];
+                    if (p.type != 11 && field(p.st.zbuf, 0, 9) == zbp && field(p.st.test, 16, 1) != 0) {
+                        const uint32_t fb = field(p.st.frame, 0, 9);
+                        if (pg_sz.find(fb) == pg_sz.end()) {
+                            const auto it = g_rt.find(fb);
+                            pg_sz[fb] = it != g_rt.end() ? rt_sz(it->second) : std::pair<int, int>{-1, -1};
+                        }
+                    }
+                }
+                for (size_t k = from; k < prim_end; ++k) {
+                    const Primitive& p = prims[k];
+                    if (p.type == 11) continue;
+                    bool w = false;
+                    if (p.type == 8 || p.type == 9 || p.type == 10 || p.type == 7) {
+                        w = true;
+                    } else if (p.type < 7) {
+                        const uint32_t fb = field(p.st.frame, 0, 9);
+                        const bool zte = field(p.st.test, 16, 1) != 0;
+                        if ((field(p.st.zbuf, 0, 9) == zbp && zte) || fb == zbp) {
+                            w = true;
+                        } else if (const auto it = pg_sz.find(fb); it != pg_sz.end()) {
+                            // (a 2D primitive into a target holding zbp with ZTE==0 cannot alter depth or zuse unless it resizes/recreates the target)
+                            const int rw = std::max(64, static_cast<int>(field(p.st.frame, 16, 6)) * 64), rh = std::max(rw, 512);
+                            if (zte || it->second.first != rw || it->second.second != rh) {
+                                w = true;
+                                it->second = {rw, rh};
+                            }
+                        }
+                    }
+                    if (w) zr_last = static_cast<long>(k);
                 }
             }
-            for (size_t k = from; k < prim_end; ++k) {
-                const Primitive& p = prims[k];
-                if (p.type == 11) continue;
-                const uint32_t fb = field(p.st.frame, 0, 9);
-                const bool w = p.type == 8 || p.type == 9 || p.type == 10 || (field(p.st.zbuf, 0, 9) == zbp && field(p.st.test, 16, 1) != 0) || fb == zbp ||
-                               std::find(pages.begin(), pages.end(), fb) != pages.end();
-                if (w) zr_last = static_cast<long>(k);
-            }
-            }
         }
-        if (zr_last < 0 || static_cast<long>(at) <= zr_last) return;
+        if (zr_last < 0 || static_cast<long>(at) <= zr_last) return false;
         close_batch();
         zre->serve(live);
         zr_done = live;  // (served, or held by the check: not again)
@@ -3322,6 +3342,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
             glActiveTexture(GL_TEXTURE0);
         }
+        return true;
     };
     if (flake_on()) {  // (M44, testing: the frame's last place)
         g_flake.last = -1;
@@ -3523,9 +3544,9 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         chk_pi = SIZE_MAX;
     };
     for (size_t pi = from; pi < prim_end; ++pi) {
-        if (zre != nullptr) {
-            zread_try(pi);
+        if (zre != nullptr && zread_try(pi)) {
             rt_c = nullptr;
+            cur_sid = kNoSid;
         }
         if (P != nullptr) {  // (M45)
             const size_t ch = pi / kPrepChunk;
