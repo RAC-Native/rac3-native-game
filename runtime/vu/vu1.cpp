@@ -12,6 +12,9 @@
 #include <mutex>
 #include <set>
 #include <vector>
+#if defined(__x86_64__) || defined(__i386__)
+#include <smmintrin.h>
+#endif
 
 namespace rac3::vu1 {
 
@@ -37,6 +40,36 @@ uint32_t r32(const uint8_t* p) {
 uint32_t* mem_word(VUState& st, uint32_t qw, uint32_t lane) {
     return reinterpret_cast<uint32_t*>(&st.mem[((qw & 0x3ff) << 4) + (lane << 2)]);
 }
+
+int perf_vif_unpack() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_VIF_UNPACK");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+std::atomic<uint64_t> g_unpack_fast_calls{0}, g_unpack_fast_qws{0};
+std::atomic<uint64_t> g_unpack_chk{0}, g_unpack_bad{0};
+struct TlsUnpackCounters {
+    uint64_t calls = 0, qws = 0;
+    ~TlsUnpackCounters() {
+        if (calls != 0) {
+            g_unpack_fast_calls.fetch_add(calls, std::memory_order_relaxed);
+            g_unpack_fast_qws.fetch_add(qws, std::memory_order_relaxed);
+        }
+    }
+    void add(uint32_t num) {
+        ++calls;
+        qws += num;
+        if (calls >= 256) {
+            g_unpack_fast_calls.fetch_add(calls, std::memory_order_relaxed);
+            g_unpack_fast_qws.fetch_add(qws, std::memory_order_relaxed);
+            calls = 0;
+            qws = 0;
+        }
+    }
+};
+thread_local TlsUnpackCounters tls_unpack_cnt;
 
 // UNPACK without mask, row mode or filling, one format: the same words as unpack()'s general loop
 template <uint32_t VN, uint32_t EBYTES, bool USN>
@@ -90,16 +123,276 @@ void unpack_plain(Vu1& vu, uint32_t vn, uint32_t vl, bool usn, uint32_t addr, ui
     }
 }
 
-// UNPACK: `num` vectors (0 = 256) of the format vn / vl into data memory from `imm`'s address
-// (+ TOPS with FLG), with the write cycle (CL / WL: skipping or filling), the mode (offset /
-// difference with the row) and, with the M bit, the mask (data / row / column / protected).
-void unpack(Vu1& vu, uint32_t code, const uint8_t* d) {
-    const uint32_t cmd = (code >> 24) & 0x7f, imm = code & 0xffff;
-    const uint32_t num = ((code >> 16) & 0xff) == 0 ? 256 : (code >> 16) & 0xff;
-    const uint32_t vn = (cmd >> 2) & 3, vl = cmd & 3;
-    const bool masked = (cmd & 0x10) != 0, usn = (imm & 0x4000) != 0;
-    uint32_t addr = imm & 0x3ff;
-    if ((imm & 0x8000) != 0) addr += vu.tops;
+#if defined(__GNUC__) && defined(__x86_64__)
+bool has_sse41() {
+    static const bool ok = __builtin_cpu_supports("sse4.1");
+    return ok;
+}
+
+template <uint32_t VN, uint32_t EBYTES, bool USN>
+__attribute__((target("sse4.1"))) inline __m128i unpack_one_sse41(const uint8_t* p) {
+    if constexpr (VN == 3 && EBYTES == 4) {
+        return _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+    } else if constexpr (VN == 2 && EBYTES == 4) {
+        uint32_t x, y, z;
+        std::memcpy(&x, p, 4);
+        std::memcpy(&y, p + 4, 4);
+        std::memcpy(&z, p + 8, 4);
+        return _mm_set_epi32(static_cast<int>(x), static_cast<int>(z), static_cast<int>(y), static_cast<int>(x));
+    } else if constexpr (VN == 1 && EBYTES == 4) {
+        const __m128i v = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(p));
+        return _mm_unpacklo_epi64(v, v);
+    } else if constexpr (VN == 0 && EBYTES == 4) {
+        return _mm_set1_epi32(static_cast<int>(r32(p)));
+    } else if constexpr (VN == 3 && EBYTES == 2) {
+        const __m128i v = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(p));
+        return USN ? _mm_cvtepu16_epi32(v) : _mm_cvtepi16_epi32(v);
+    } else if constexpr (VN == 2 && EBYTES == 2) {
+        uint64_t t = 0;
+        std::memcpy(&t, p, 6);
+        const __m128i raw = _mm_cvtsi64_si128(static_cast<long long>(t));
+        const __m128i ext = USN ? _mm_cvtepu16_epi32(raw) : _mm_cvtepi16_epi32(raw);
+        return _mm_shuffle_epi32(ext, _MM_SHUFFLE(0, 2, 1, 0));
+    } else if constexpr (VN == 1 && EBYTES == 2) {
+        const __m128i raw = _mm_cvtsi32_si128(static_cast<int>(r32(p)));
+        const __m128i ext = USN ? _mm_cvtepu16_epi32(raw) : _mm_cvtepi16_epi32(raw);
+        return _mm_unpacklo_epi64(ext, ext);
+    } else if constexpr (VN == 0 && EBYTES == 2) {
+        uint16_t h;
+        std::memcpy(&h, p, 2);
+        const int32_t s = USN ? static_cast<int32_t>(h) : static_cast<int32_t>(static_cast<int16_t>(h));
+        return _mm_set1_epi32(s);
+    } else if constexpr (VN == 3 && EBYTES == 1) {
+        const __m128i raw = _mm_cvtsi32_si128(static_cast<int>(r32(p)));
+        return USN ? _mm_cvtepu8_epi32(raw) : _mm_cvtepi8_epi32(raw);
+    } else if constexpr (VN == 2 && EBYTES == 1) {
+        const uint32_t w = static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16);
+        const __m128i raw = _mm_cvtsi32_si128(static_cast<int>(w));
+        const __m128i ext = USN ? _mm_cvtepu8_epi32(raw) : _mm_cvtepi8_epi32(raw);
+        return _mm_shuffle_epi32(ext, _MM_SHUFFLE(0, 2, 1, 0));
+    } else if constexpr (VN == 1 && EBYTES == 1) {
+        uint16_t h;
+        std::memcpy(&h, p, 2);
+        const __m128i raw = _mm_cvtsi32_si128(static_cast<int>(h));
+        const __m128i ext = USN ? _mm_cvtepu8_epi32(raw) : _mm_cvtepi8_epi32(raw);
+        return _mm_unpacklo_epi64(ext, ext);
+    } else {
+        const int32_t s = USN ? static_cast<int32_t>(p[0]) : static_cast<int32_t>(static_cast<int8_t>(p[0]));
+        return _mm_set1_epi32(s);
+    }
+}
+
+template <uint32_t VN, uint32_t EBYTES, bool USN, bool ADD_ROW>
+__attribute__((target("sse4.1"))) void unpack_contig_sse41_t(uint8_t* out, const uint8_t* p, uint32_t count, __m128i row_v) {
+    (void)row_v;
+    constexpr uint32_t step = (VN + 1) * EBYTES;
+    if constexpr (VN == 3 && EBYTES == 4 && !ADD_ROW) {
+        std::memcpy(out, p, static_cast<size_t>(count) * 16);
+        return;
+    }
+    uint32_t i = 0;
+    if constexpr (VN == 3 && EBYTES == 2) {
+        for (; i + 2 <= count; i += 2, p += 16, out += 32) {
+            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+            __m128i lo = USN ? _mm_cvtepu16_epi32(v) : _mm_cvtepi16_epi32(v);
+            __m128i hi = USN ? _mm_cvtepu16_epi32(_mm_srli_si128(v, 8)) : _mm_cvtepi16_epi32(_mm_srli_si128(v, 8));
+            if constexpr (ADD_ROW) {
+                lo = _mm_add_epi32(lo, row_v);
+                hi = _mm_add_epi32(hi, row_v);
+            }
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(out), lo);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 16), hi);
+        }
+    } else if constexpr (VN == 3 && EBYTES == 1) {
+        for (; i + 4 <= count; i += 4, p += 16, out += 64) {
+            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+            __m128i v0 = USN ? _mm_cvtepu8_epi32(v) : _mm_cvtepi8_epi32(v);
+            __m128i v1 = USN ? _mm_cvtepu8_epi32(_mm_srli_si128(v, 4)) : _mm_cvtepi8_epi32(_mm_srli_si128(v, 4));
+            __m128i v2 = USN ? _mm_cvtepu8_epi32(_mm_srli_si128(v, 8)) : _mm_cvtepi8_epi32(_mm_srli_si128(v, 8));
+            __m128i v3 = USN ? _mm_cvtepu8_epi32(_mm_srli_si128(v, 12)) : _mm_cvtepi8_epi32(_mm_srli_si128(v, 12));
+            if constexpr (ADD_ROW) {
+                v0 = _mm_add_epi32(v0, row_v);
+                v1 = _mm_add_epi32(v1, row_v);
+                v2 = _mm_add_epi32(v2, row_v);
+                v3 = _mm_add_epi32(v3, row_v);
+            }
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(out), v0);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 16), v1);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 32), v2);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(out + 48), v3);
+        }
+    } else if constexpr (VN == 2 && EBYTES == 2) {
+        for (; i + 1 < count; ++i, p += 6, out += 16) {
+            const __m128i raw = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(p));
+            const __m128i ext = USN ? _mm_cvtepu16_epi32(raw) : _mm_cvtepi16_epi32(raw);
+            __m128i v = _mm_shuffle_epi32(ext, _MM_SHUFFLE(0, 2, 1, 0));
+            if constexpr (ADD_ROW) v = _mm_add_epi32(v, row_v);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(out), v);
+        }
+    }
+    for (; i < count; ++i, p += step, out += 16) {
+        __m128i v = unpack_one_sse41<VN, EBYTES, USN>(p);
+        if constexpr (ADD_ROW) v = _mm_add_epi32(v, row_v);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(out), v);
+    }
+}
+
+template <uint32_t VN, uint32_t EBYTES, bool USN>
+__attribute__((target("sse4.1"))) void unpack_strided_row_sse41_t(Vu1& vu, uint32_t addr, uint32_t num, uint32_t cl, const uint8_t* p) {
+    constexpr uint32_t step = (VN + 1) * EBYTES;
+    const __m128i row_v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(vu.row));
+    uint32_t dst = addr;
+    for (uint32_t i = 0; i < num; ++i, p += step, dst += cl) {
+        const __m128i v = _mm_add_epi32(unpack_one_sse41<VN, EBYTES, USN>(p), row_v);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(&vu.st.mem[(dst & 0x3ff) << 4]), v);
+    }
+}
+
+template <uint32_t VN, uint32_t EBYTES, bool USN>
+__attribute__((target("sse4.1"))) void unpack_masked_contig_sse41_t(Vu1& vu, uint32_t addr, uint32_t num, uint32_t wl, const uint8_t* p) {
+    constexpr uint32_t step = (VN + 1) * EBYTES;
+    __m128i rc_v[4], dmask_v[4], kmask_v[4];
+    bool has_keep[4] = {};
+    for (uint32_t cyc = 0; cyc < wl; ++cyc) {
+        uint32_t rc[4] = {}, dm[4] = {}, km[4] = {};
+        for (uint32_t c = 0; c < 4; ++c) {
+            const uint32_t mk = (vu.mask >> (cyc * 8 + c * 2)) & 3;
+            if (mk == 0) dm[c] = 0xffffffffu;
+            else if (mk == 1) rc[c] = vu.row[c];
+            else if (mk == 2) rc[c] = vu.col[cyc];
+            else {
+                km[c] = 0xffffffffu;
+                has_keep[cyc] = true;
+            }
+        }
+        rc_v[cyc] = _mm_loadu_si128(reinterpret_cast<const __m128i*>(rc));
+        dmask_v[cyc] = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dm));
+        kmask_v[cyc] = _mm_loadu_si128(reinterpret_cast<const __m128i*>(km));
+    }
+    uint32_t dst = addr, cyc = 0;
+    for (uint32_t i = 0; i < num; ++i, p += step, ++dst) {
+        uint8_t* out = &vu.st.mem[(dst & 0x3ff) << 4];
+        const __m128i val = unpack_one_sse41<VN, EBYTES, USN>(p);
+        __m128i res = _mm_blendv_epi8(rc_v[cyc], val, dmask_v[cyc]);
+        if (has_keep[cyc]) res = _mm_blendv_epi8(res, _mm_loadu_si128(reinterpret_cast<const __m128i*>(out)), kmask_v[cyc]);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(out), res);
+        if (++cyc == wl) cyc = 0;
+    }
+}
+
+template <typename Fn>
+__attribute__((target("sse4.1"))) void dispatch_unpack_fmt(uint32_t vn, uint32_t vl, bool usn, Fn&& fn) {
+    auto s = [&](auto vn_c, auto eb_c) {
+        if (usn) fn(vn_c, eb_c, std::true_type{});
+        else fn(vn_c, eb_c, std::false_type{});
+    };
+    auto v = [&](auto vn_c) {
+        if (vl == 0) s(vn_c, std::integral_constant<uint32_t, 4>{});
+        else if (vl == 1) s(vn_c, std::integral_constant<uint32_t, 2>{});
+        else s(vn_c, std::integral_constant<uint32_t, 1>{});
+    };
+    switch (vn) {
+    case 0: v(std::integral_constant<uint32_t, 0>{}); break;
+    case 1: v(std::integral_constant<uint32_t, 1>{}); break;
+    case 2: v(std::integral_constant<uint32_t, 2>{}); break;
+    default: v(std::integral_constant<uint32_t, 3>{}); break;
+    }
+}
+
+__attribute__((target("sse4.1"))) void unpack_contig_wrap(Vu1& vu, uint32_t vn, uint32_t vl, bool usn, bool add_row, uint32_t addr,
+                                                         uint32_t count, const uint8_t* p) {
+    const __m128i row_v = add_row ? _mm_loadu_si128(reinterpret_cast<const __m128i*>(vu.row)) : _mm_setzero_si128();
+    const uint32_t step = (vn + 1) * (4u >> vl);
+    const uint32_t a = addr & 0x3ff;
+    const uint32_t n1 = std::min(count, 0x400u - a);
+    const uint32_t n2 = count - n1;
+    dispatch_unpack_fmt(vn, vl, usn, [&](auto vn_c, auto eb_c, auto usn_c) {
+        constexpr uint32_t VN = decltype(vn_c)::value, EB = decltype(eb_c)::value;
+        constexpr bool USN = decltype(usn_c)::value;
+        if (add_row) {
+            unpack_contig_sse41_t<VN, EB, USN, true>(&vu.st.mem[a << 4], p, n1, row_v);
+            if (n2 != 0) unpack_contig_sse41_t<VN, EB, USN, true>(vu.st.mem.data(), p + static_cast<size_t>(n1) * step, n2, row_v);
+        } else {
+            unpack_contig_sse41_t<VN, EB, USN, false>(&vu.st.mem[a << 4], p, n1, row_v);
+            if (n2 != 0) unpack_contig_sse41_t<VN, EB, USN, false>(vu.st.mem.data(), p + static_cast<size_t>(n1) * step, n2, row_v);
+        }
+    });
+}
+
+__attribute__((target("sse4.1"))) void fill_row_wrap(Vu1& vu, uint32_t addr, uint32_t count) {
+    const __m128i row_v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(vu.row));
+    auto fill_span = [&](uint8_t* out, uint32_t n) {
+        for (uint32_t i = 0; i < n; ++i, out += 16) _mm_storeu_si128(reinterpret_cast<__m128i*>(out), row_v);
+    };
+    const uint32_t a = addr & 0x3ff;
+    const uint32_t n1 = std::min(count, 0x400u - a);
+    const uint32_t n2 = count - n1;
+    fill_span(&vu.st.mem[a << 4], n1);
+    if (n2 != 0) fill_span(vu.st.mem.data(), n2);
+}
+
+bool can_unpack_fast(bool masked, uint32_t mode, uint32_t vl, uint32_t wl, uint32_t cl) {
+    if (!has_sse41() || vl > 2) return false;
+    if (!masked && mode == 0 && wl >= cl) return true;
+    if (!masked && mode == 1 && (wl == cl || wl == 1)) return true;
+    if (masked && mode == 0 && wl == cl && wl <= 4) return true;
+    return false;
+}
+
+__attribute__((target("sse4.1"))) void unpack_fast_sse41(Vu1& vu, uint32_t vn, uint32_t vl, bool masked, bool usn, uint32_t addr,
+                                                         uint32_t num, uint32_t wl, uint32_t cl, const uint8_t* d) {
+    if (!masked && vu.mode == 0) {
+        if (wl == cl) {
+            unpack_contig_wrap(vu, vn, vl, usn, false, addr, num, d);
+        } else {
+            const uint32_t step = (vn + 1) * (4u >> vl);
+            uint32_t cur = addr, rem = num;
+            const uint8_t* p = d;
+            while (rem > 0) {
+                const uint32_t nd = std::min(cl, rem);
+                if (nd != 0) {
+                    unpack_contig_wrap(vu, vn, vl, usn, false, cur, nd, p);
+                    cur += nd;
+                    rem -= nd;
+                    p += static_cast<size_t>(nd) * step;
+                }
+                const uint32_t nf = std::min(wl - cl, rem);
+                if (nf != 0) {
+                    fill_row_wrap(vu, cur, nf);
+                    cur += nf;
+                    rem -= nf;
+                }
+            }
+        }
+        return;
+    }
+    if (!masked && vu.mode == 1) {
+        if (wl == cl) {
+            unpack_contig_wrap(vu, vn, vl, usn, true, addr, num, d);
+        } else {
+            dispatch_unpack_fmt(vn, vl, usn, [&](auto vn_c, auto eb_c, auto usn_c) {
+                unpack_strided_row_sse41_t<decltype(vn_c)::value, decltype(eb_c)::value, decltype(usn_c)::value>(vu, addr, num, cl, d);
+            });
+        }
+        return;
+    }
+    dispatch_unpack_fmt(vn, vl, usn, [&](auto vn_c, auto eb_c, auto usn_c) {
+        unpack_masked_contig_sse41_t<decltype(vn_c)::value, decltype(eb_c)::value, decltype(usn_c)::value>(vu, addr, num, wl, d);
+    });
+}
+#else
+bool can_unpack_fast(bool, uint32_t, uint32_t, uint32_t, uint32_t) { return false; }
+void unpack_fast_sse41(Vu1&, uint32_t, uint32_t, bool, bool, uint32_t, uint32_t, uint32_t, uint32_t, const uint8_t*) {}
+#endif
+
+void unpack_legacy(Vu1& vu, uint32_t vn, uint32_t vl, bool masked, bool usn, uint32_t addr, uint32_t num, uint32_t wl, uint32_t cl,
+                   const uint8_t* d) {
+    // the common case: no mask, no row mode, no filling (every vector has data and is written whole): the same
+    // words as the general loop below, without its per-lane decisions, one loop per format
+    if (!masked && vu.mode == 0 && wl <= cl && vl != 3) {
+        unpack_plain(vu, vn, vl, usn, addr, num, wl, cl, d);
+        return;
+    }
     const bool v45 = vn == 3 && vl == 3;
     const uint32_t ebits = 32u >> vl;
     uint64_t bitpos = 0;
@@ -118,13 +411,6 @@ void unpack(Vu1& vu, uint32_t code, const uint8_t* d) {
         bitpos += ebits;
         return v;
     };
-    const uint32_t cl = vu.cl, wl = vu.wl == 0 ? 1 : vu.wl;
-    // the common case: no mask, no row mode, no filling (every vector has data and is written whole): the same
-    // words as the general loop below, without its per-lane decisions, one loop per format
-    if (!masked && vu.mode == 0 && wl <= cl && vl != 3) {
-        unpack_plain(vu, vn, vl, usn, addr, num, wl, cl, d);
-        return;
-    }
     for (uint32_t n = 0; n < num; ++n) {
         const uint32_t pos = n % wl;
         const uint32_t dest = wl <= cl ? addr + (n / wl) * cl + pos : addr + n;
@@ -164,6 +450,37 @@ void unpack(Vu1& vu, uint32_t code, const uint8_t* d) {
             *mem_word(vu.st, dest, c) = v;
         }
     }
+}
+
+// UNPACK: `num` vectors (0 = 256) of the format vn / vl into data memory from `imm`'s address
+// (+ TOPS with FLG), with the write cycle (CL / WL: skipping or filling), the mode (offset /
+// difference with the row) and, with the M bit, the mask (data / row / column / protected).
+void unpack(Vu1& vu, uint32_t code, const uint8_t* d) {
+    const uint32_t cmd = (code >> 24) & 0x7f, imm = code & 0xffff;
+    const uint32_t num = ((code >> 16) & 0xff) == 0 ? 256 : (code >> 16) & 0xff;
+    const uint32_t vn = (cmd >> 2) & 3, vl = cmd & 3;
+    const bool masked = (cmd & 0x10) != 0, usn = (imm & 0x4000) != 0;
+    uint32_t addr = imm & 0x3ff;
+    if ((imm & 0x8000) != 0) addr += vu.tops;
+    const uint32_t cl = vu.cl, wl = vu.wl == 0 ? 1 : vu.wl;
+    const int pmode = perf_vif_unpack();
+    if (pmode != 0 && can_unpack_fast(masked, vu.mode, vl, wl, cl)) {
+        tls_unpack_cnt.add(num);
+        if (pmode == 2) {
+            std::array<uint8_t, 0x4000> orig_mem = vu.st.mem;
+            unpack_legacy(vu, vn, vl, masked, usn, addr, num, wl, cl, d);
+            std::array<uint8_t, 0x4000> exp_mem = vu.st.mem;
+            vu.st.mem = orig_mem;
+            unpack_fast_sse41(vu, vn, vl, masked, usn, addr, num, wl, cl, d);
+            g_unpack_chk.fetch_add(1, std::memory_order_relaxed);
+            if (std::memcmp(vu.st.mem.data(), exp_mem.data(), 0x4000) != 0)
+                g_unpack_bad.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            unpack_fast_sse41(vu, vn, vl, masked, usn, addr, num, wl, cl, d);
+        }
+        return;
+    }
+    unpack_legacy(vu, vn, vl, masked, usn, addr, num, wl, cl, d);
 }
 
 // Testing (RAC3_VU1_CAPTURE=<dir>): the state a program starts on (registers, data and micro
@@ -234,6 +551,15 @@ std::mutex g_fb_mutex;
 }  // namespace
 
 void fallback_report() {
+    {
+        const uint64_t calls = g_unpack_fast_calls.load(std::memory_order_relaxed);
+        const uint64_t qws = g_unpack_fast_qws.load(std::memory_order_relaxed);
+        const uint64_t chk = g_unpack_chk.load(std::memory_order_relaxed);
+        const uint64_t bad = g_unpack_bad.load(std::memory_order_relaxed);
+        std::fprintf(stderr, "[perf] VIF unpack (M48, RAC3_PERF_VIF_UNPACK=%d): %llu fast calls (%llu qwords); %llu checked, %llu differ\n",
+                     perf_vif_unpack(), static_cast<unsigned long long>(calls), static_cast<unsigned long long>(qws),
+                     static_cast<unsigned long long>(chk), static_cast<unsigned long long>(bad));
+    }
     if (std::getenv("RAC3_VU_FALLBACK") == nullptr) return;
     std::lock_guard<std::mutex> lock(g_fb_mutex);
     for (const auto& kv : vu1_fallbacks())

@@ -219,7 +219,7 @@ struct GpuDraw {
     uint32_t rec = 0, nrec = 0;   // its record's words (SceneFrame::recs)
     uint32_t inst = 0;            // (shrub) the instance in its packet's block
     uint32_t ad = 0, nad = 0;     // its A+D values (SceneFrame::ad)
-    std::vector<int32_t> tex;     // (tie) per A+D slot the level texture of a TEX0
+    uint32_t tex0 = 0, ntex = 0;  // (tie) per A+D slot the level texture of a TEX0 (SceneFrame::draw_tex)
     bool dyn = false;             // (tie) its list from the record
 };
 // A GS stream vertex (a kick's XYZF2 with the STQ / RGBAQ before it, as the GS registers took them)
@@ -242,6 +242,7 @@ struct SceneFrame {
     std::vector<GpuDraw> gdraws;
     std::vector<uint32_t> recs;
     std::vector<std::array<uint32_t, 4>> ad;
+    std::vector<int32_t> draw_tex;
     std::vector<StreamVertex> sverts;
     TfragFrame tfrag;
     // (RAC3_MRPW_TFRAG_VERIFY) per tfrag draw the CPU reference's vertices (tfrag_kick on the walker's VU1 memory): STQ, RGBA, XYZF2
