@@ -139,6 +139,7 @@ double timed_submit(const std::function<void(VkCommandBuffer)>& record);
 bool has_float64();             // shaderFloat64: the tfrag compute shader's doubles
 bool has_vertex_stores();       // (M34) vertexPipelineStoresAndAtomics: the casters' kept vertices (mrp_world_renderer.cpp)
 bool has_color_write_enable();  // (M44) VK_EXT_color_write_enable enabled (RAC3_PERF_WORLD_DYN, mrp_world_renderer.cpp draw_batch)
+bool has_post_storage();        // (M50) R8G8B8A8_UNORM + R8_UNORM optimal storage images (RAC3_PERF_POST_FAST, mrp_lighting.cpp)
 // an Intel GPU of generation 9 (Skylake .. Comet Lake, the UHD 620) or older: its doubles are slow (the tfrags made on the CPU
 // unless RAC3_TFRAG_CPU=0; issue #113)
 bool float64_slow();
@@ -213,6 +214,7 @@ bool create_image(uint32_t w, uint32_t h, VkFormat format, VkImageUsageFlags usa
 void destroy_image(GpuImage& img);
 void destroy_image_now(GpuImage& img);
 void transition_image(VkCommandBuffer cb, GpuImage& img, VkImageLayout new_layout);
+void transition_pair(VkCommandBuffer cb, GpuImage& a, VkImageLayout la, GpuImage& b, VkImageLayout lb);
 // upload_image_2d, blit_image, copy_image: inside a frame, in the frame's command buffer; between frames (a level's load), in the
 // upload batch - one command buffer, its texels in staging chunks, submitted at the next begin_frame without a wait (or waited for
 // by submit_immediate, wait_idle, a destroy_*_now) - never a submit and a wait of their own

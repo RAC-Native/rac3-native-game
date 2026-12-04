@@ -493,6 +493,217 @@ SHADERS.append(("kLitPostVs", "vert", vk_form(POST_VS, [], {}, _PLOC)))
 for _n, _fs in _POST_FS.items():
     SHADERS.append((f"kLitPost{_n}Fs", "frag", vk_form("#version 460 core\n" + POST_COMMON + _fs, [_PBLOCK], _PSAMP, _PLOC)))
 
+_POST_CS_HEAD = (
+    "#version 460\n"
+    + _PBLOCK[0]
+    + "layout(set = 0, binding = 1) uniform sampler2D uDepth;\n"
+    + "layout(set = 0, binding = 2) uniform sampler2D uColor;\n"
+    + "layout(set = 0, binding = 3) uniform sampler2D uAo;\n"
+    + "layout(set = 0, binding = 4) uniform sampler2D uRays;\n"
+    + "float view_w(float d) {\n"
+    + "    float Z = (1.0 - d) / uZ.x;\n"
+    + "    float dz = Z - uZ.y;\n"
+    + "    return dz > 1.0 ? uZ.z / dz : 1e4;\n"
+    + "}\n"
+    + "float rtz_f16(float x) {\n"
+    + "    float cx = clamp(x, 0.0, 1.0);\n"
+    + "    return cx < 6.103515625e-5 ? 0.0 : uintBitsToFloat(floatBitsToUint(cx) & 0xffffe000u);\n"
+    + "}\n"
+)
+
+_POST_BLUR_H_CS = _POST_CS_HEAD + """layout(local_size_x = 32, local_size_y = 4, local_size_z = 1) in;
+layout(set = 0, binding = 5, r8) uniform writeonly image2D uAoOut;
+shared float shD[4][40];
+shared float shW[4][40];
+shared float shA[4][40];
+void main() {
+    ivec2 sz = imageSize(uAoOut);
+    ivec2 aoSz = textureSize(uAo, 0);
+    vec2 invSz = 1.0 / vec2(sz);
+    int baseX = int(gl_WorkGroupID.x) * 32;
+    uint lx = gl_LocalInvocationID.x, ly = gl_LocalInvocationID.y;
+    int px = int(gl_GlobalInvocationID.x);
+    int py = int(gl_GlobalInvocationID.y);
+    float v = (float(py) + 0.5) * invSz.y;
+    bool use_lds = (aoSz.x == sz.x && aoSz.y == sz.y);
+    if (use_lds) {
+        int sx0 = baseX - 4 + int(lx);
+        vec2 uv0 = vec2((float(sx0) + 0.5) * invSz.x, v);
+        float d0s = textureLod(uDepth, uv0, 0.0).r;
+        shD[ly][lx] = d0s;
+        shW[ly][lx] = view_w(d0s);
+        shA[ly][lx] = textureLod(uAo, uv0, 0.0).r;
+        if (lx < 8u) {
+            int sx1 = baseX - 4 + 32 + int(lx);
+            vec2 uv1 = vec2((float(sx1) + 0.5) * invSz.x, v);
+            float d1s = textureLod(uDepth, uv1, 0.0).r;
+            shD[ly][32u + lx] = d1s;
+            shW[ly][32u + lx] = view_w(d1s);
+            shA[ly][32u + lx] = textureLod(uAo, uv1, 0.0).r;
+        }
+        barrier();
+    }
+    if (px >= sz.x || py >= sz.y) return;
+    if (use_lds) {
+        uint c = lx + 4u;
+        float d0 = shD[ly][c];
+        if (d0 >= 1.0) {
+            imageStore(uAoOut, ivec2(px, py), vec4(1.0, 0.0, 0.0, 1.0));
+            return;
+        }
+        float w0 = shW[ly][c];
+        const float gw[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+        float sum = shA[ly][c] * gw[0], w = gw[0];
+        for (int i = 1; i <= 4; ++i) {
+            float k1 = gw[i] * exp(-abs(shW[ly][int(c) + i] - w0) / w0 * 40.0);
+            float k2 = gw[i] * exp(-abs(shW[ly][int(c) - i] - w0) / w0 * 40.0);
+            sum += shA[ly][int(c) + i] * k1 + shA[ly][int(c) - i] * k2;
+            w += k1 + k2;
+        }
+        float ao = w > 1e-5 ? sum / w : 1.0;
+        imageStore(uAoOut, ivec2(px, py), vec4(rtz_f16(ao), 0.0, 0.0, 1.0));
+        return;
+    }
+    vec2 vUv = vec2((float(px) + 0.5) * invSz.x, v);
+    float d0 = textureLod(uDepth, vUv, 0.0).r;
+    if (d0 >= 1.0) {
+        imageStore(uAoOut, ivec2(px, py), vec4(1.0, 0.0, 0.0, 1.0));
+        return;
+    }
+    float w0 = view_w(d0);
+    const float gw[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+    float sum = textureLod(uAo, vUv, 0.0).r * gw[0], w = gw[0];
+    for (int i = 1; i <= 4; ++i) {
+        vec2 off = uTexel * float(i);
+        vec2 uv1 = vUv + off, uv2 = vUv - off;
+        float k1 = gw[i] * exp(-abs(view_w(textureLod(uDepth, uv1, 0.0).r) - w0) / w0 * 40.0);
+        float k2 = gw[i] * exp(-abs(view_w(textureLod(uDepth, uv2, 0.0).r) - w0) / w0 * 40.0);
+        sum += textureLod(uAo, uv1, 0.0).r * k1 + textureLod(uAo, uv2, 0.0).r * k2;
+        w += k1 + k2;
+    }
+    float ao = w > 1e-5 ? sum / w : 1.0;
+    imageStore(uAoOut, ivec2(px, py), vec4(rtz_f16(ao), 0.0, 0.0, 1.0));
+}
+"""
+
+_POST_COMP_BLUR_CS = _POST_CS_HEAD + """layout(local_size_x = 8, local_size_y = 32, local_size_z = 1) in;
+layout(set = 0, binding = 5, rgba8) uniform image2D uOut;
+shared float shD[8][40];
+shared float shW[8][40];
+shared float shA[8][40];
+void main() {
+    ivec2 sz = imageSize(uOut);
+    vec2 invSz = 1.0 / vec2(sz);
+    uint lx = gl_LocalInvocationID.x, ly = gl_LocalInvocationID.y;
+    int px = int(gl_GlobalInvocationID.x);
+    int py = int(gl_GlobalInvocationID.y);
+    int baseY = int(gl_WorkGroupID.y) * 32;
+    float u = (float(px) + 0.5) * invSz.x;
+    int sy0 = baseY - 4 + int(ly);
+    vec2 uv0 = vec2(u, (float(sy0) + 0.5) * invSz.y);
+    float d0s = textureLod(uDepth, uv0, 0.0).r;
+    shD[lx][ly] = d0s;
+    shW[lx][ly] = view_w(d0s);
+    shA[lx][ly] = textureLod(uAo, uv0, 0.0).r;
+    if (ly < 8u) {
+        int sy1 = baseY - 4 + 32 + int(ly);
+        vec2 uv1 = vec2(u, (float(sy1) + 0.5) * invSz.y);
+        float d1s = textureLod(uDepth, uv1, 0.0).r;
+        shD[lx][32u + ly] = d1s;
+        shW[lx][32u + ly] = view_w(d1s);
+        shA[lx][32u + ly] = textureLod(uAo, uv1, 0.0).r;
+    }
+    barrier();
+    if (px >= sz.x || py >= sz.y) return;
+    uint cy = ly + 4u;
+    float d0 = shD[lx][cy];
+    float ao = 1.0;
+    if (d0 < 1.0) {
+        float w0 = shW[lx][cy];
+        const float gw[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+        float sum = shA[lx][cy] * gw[0], w = gw[0];
+        for (int i = 1; i <= 4; ++i) {
+            float k1 = gw[i] * exp(-abs(shW[lx][int(cy) + i] - w0) / w0 * 40.0);
+            float k2 = gw[i] * exp(-abs(shW[lx][int(cy) - i] - w0) / w0 * 40.0);
+            sum += shA[lx][int(cy) + i] * k1 + shA[lx][int(cy) - i] * k2;
+            w += k1 + k2;
+        }
+        ao = w > 1e-5 ? sum / w : 1.0;
+        ao = roundEven(rtz_f16(ao) * 255.0) / 255.0;
+    }
+    vec4 c = imageLoad(uOut, ivec2(px, py));
+    vec3 o = c.rgb * max(mix(1.0, ao, uMode.y), 0.0);
+    if (uMode.z > 0.0) {
+        vec2 vUv = (vec2(px, py) + 0.5) / vec2(sz);
+        vec3 r = min(textureLod(uRays, vUv, 0.0).rgb * uMode.w, vec3(uRaysMax));
+        o = 1.0 - (1.0 - o) * (1.0 - r);
+    }
+    o = vec3(rtz_f16(o.r), rtz_f16(o.g), rtz_f16(o.b));
+    imageStore(uOut, ivec2(px, py), vec4(o, c.a));
+}
+"""
+
+_POST_COMP_CS = _POST_CS_HEAD + """layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(set = 0, binding = 5, rgba8) uniform image2D uOut;
+void main() {
+    ivec2 sz = imageSize(uOut);
+    int px = int(gl_GlobalInvocationID.x);
+    int py = int(gl_GlobalInvocationID.y);
+    if (px >= sz.x || py >= sz.y) return;
+    vec2 vUv = (vec2(px, py) + 0.5) / vec2(sz);
+    vec4 c = imageLoad(uOut, ivec2(px, py));
+    vec3 o = c.rgb;
+    if (uMode.x > 1.5) {
+        o *= max(mix(1.0, textureLod(uAo, vUv, 0.0).r, uMode.y), 0.0);
+    } else if (uMode.x > 0.0) {
+        float d0 = view_w(textureLod(uDepth, vUv, 0.0).r);
+        vec2 ao_px = 1.0 / vec2(textureSize(uAo, 0));
+        float s = 0.0, ws = 0.0;
+        for (int y = -1; y <= 1; ++y)
+            for (int x = -1; x <= 1; ++x) {
+                vec2 uv = vUv + vec2(float(x), float(y)) * ao_px;
+                float dw = view_w(textureLod(uDepth, uv, 0.0).r);
+                float wt = 1.0 / (1.0 + abs(dw - d0) * 4.0);
+                s += textureLod(uAo, uv, 0.0).r * wt;
+                ws += wt;
+            }
+        float ao = s / max(ws, 1e-4);
+        o *= max(mix(1.0, ao, uMode.y), 0.0);
+    }
+    if (uMode.z > 0.0) {
+        vec3 r = min(textureLod(uRays, vUv, 0.0).rgb * uMode.w, vec3(uRaysMax));
+        o = 1.0 - (1.0 - o) * (1.0 - r);
+    }
+    o = vec3(rtz_f16(o.r), rtz_f16(o.g), rtz_f16(o.b));
+    imageStore(uOut, ivec2(px, py), vec4(o, c.a));
+}
+"""
+
+_POST_CMP_CS = """#version 460
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(set = 0, binding = 0, rgba8) uniform readonly image2D uImgA;
+layout(set = 0, binding = 1, rgba8) uniform readonly image2D uImgB;
+layout(std430, set = 0, binding = 2) buffer CmpOut { uint cnt[4]; };
+void main() {
+    ivec2 sz = imageSize(uImgA);
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= sz.x || px.y >= sz.y) return;
+    uvec4 a = uvec4(round(clamp(imageLoad(uImgA, px), 0.0, 1.0) * 255.0));
+    uvec4 b = uvec4(round(clamp(imageLoad(uImgB, px), 0.0, 1.0) * 255.0));
+    uvec4 d = uvec4(abs(ivec4(a) - ivec4(b)));
+    uint mx = max(max(d.r, d.g), max(d.b, d.a));
+    atomicAdd(cnt[0], 1u);
+    if (mx > 0u) atomicAdd(cnt[1], 1u);
+    if (mx > 1u) atomicAdd(cnt[2], 1u);
+    atomicMax(cnt[3], mx);
+}
+"""
+
+SHADERS.append(("kLitPostBlurHCs", "comp", _POST_BLUR_H_CS))
+SHADERS.append(("kLitPostCompBlurCs", "comp", _POST_COMP_BLUR_CS))
+SHADERS.append(("kLitPostCompCs", "comp", _POST_COMP_CS))
+SHADERS.append(("kLitPostCmpCs", "comp", _POST_CMP_CS))
+
 # ---- the ambient particles (mrp_particles.cpp gl_init: "#version" + kCommon + kVs / kFs) ---------------------------------------------
 _P = "src/render/mrp_particles.cpp"
 PART_COMMON = cpp_glsl(_P, "kCommon")

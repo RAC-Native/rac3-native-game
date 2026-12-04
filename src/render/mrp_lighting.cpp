@@ -1480,33 +1480,61 @@ void post_uniforms(GLuint p, const PostTarget& t, const RenderView& v, int w, in
 bool lighting_post_wanted() { return g.active && (g.set.ao != 0 || (g.set.rays != 0 && g.sun_k > 0.01f)); }
 
 namespace {
+// (M50, RAC3_PERF_POST_FAST) Vulkan zero-copy depth/colour post pass with fused compute blur+composite:
+// 1 (default): zero copy + kLitPostBlurHCs + kLitPostCompBlurCs / kLitPostCompCs; 0: legacy raster + copies; 2: live pixel compare
+int post_fast_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_POST_FAST");
+        return e == nullptr ? 1 : std::clamp(std::atoi(e), 0, 2);
+    }();
+    return m;
+}
+uint64_t g_vp_fast_frames = 0, g_vp_cmp_frames = 0, g_vp_cmp_pixels = 0, g_vp_cmp_diff = 0, g_vp_cmp_gt1 = 0, g_vp_cmp_max_lsb = 0;
+
 // ---- (M23) the post pass with Vulkan: the same passes (tools/gen_vk_shaders_world.py: the programs above in Vulkan's form, one
 // layout - set 0 the block of their uniforms, vk_shaders.h ubo::kPost_*, and their six samplers by name), the same images (Vulkan
 // ones), each pass drawn into its image as a target of ours pushed on vk_context's stack; the GL's texture units' bindings as the
 // passes' descriptors
 enum VkPostProg { kVpAo, kVpAoModes, kVpMxPyr, kVpMxAo, kVpBlurSep, kVpRaysMask, kVpRaysBlur, kVpComp, kVpProgs };
+enum VkPostCs { kVpCsBlurH, kVpCsCompBlur, kVpCsComp, kVpCsCount };
 struct VkPost {
-    bool tried = false, ok = false;
+    bool tried = false, ok = false, cs_ok = false;
     VkShaderModule vs = VK_NULL_HANDLE, fs[kVpProgs] = {};
-    VkDescriptorSetLayout set = VK_NULL_HANDLE;
-    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkShaderModule cs[kVpCsCount] = {}, cmp_cs = VK_NULL_HANDLE;
+    VkDescriptorSetLayout set = VK_NULL_HANDLE, cs_set = VK_NULL_HANDLE, cmp_set = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE, cs_layout = VK_NULL_HANDLE, cmp_layout = VK_NULL_HANDLE;
     std::map<std::tuple<int, int, int>, VkPipeline> pipes;  // (program, the target's format, the colour mask)
-    vk::GpuImage color, depth, mask, rays, ao, b, c, pyr;
+    VkPipeline cs_pipes[kVpCsCount] = {}, cmp_pipe = VK_NULL_HANDLE;
+    vk::GpuImage color, depth, mask, rays, ao, b, c, pyr, cmp_c;
+    vk::GpuBuffer cmp_buf;
     VkImageView pyr0 = VK_NULL_HANDLE;  // (the pyramid's level 0 alone: its target)
     int w = 0, h = 0, aw = 0, ah = 0, rw = 0, rh = 0, bw = 0, bh = 0, pw = 0, ph = 0, plevels = 0;
     int dpage = -1;          // (M41) the page whose depth `depth` holds, copied in Vulkan frame `dframe` (lighting_vk_post_depth)
     uint64_t dframe = ~0ull;
+    bool dzero = false;      // (M50) true when `td` itself stays in SHADER_READ_ONLY_OPTIMAL for lighting_vk_post_depth
 } g_vp;
 void vk_post_shutdown() {
     const VkDevice d = vk::device();
     for (auto& [k, p] : g_vp.pipes) vkDestroyPipeline(d, p, nullptr);
+    for (VkPipeline p : g_vp.cs_pipes)
+        if (p != VK_NULL_HANDLE) vkDestroyPipeline(d, p, nullptr);
+    if (g_vp.cmp_pipe != VK_NULL_HANDLE) vkDestroyPipeline(d, g_vp.cmp_pipe, nullptr);
     if (g_vp.vs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vp.vs, nullptr);
     for (VkShaderModule m : g_vp.fs)
         if (m != VK_NULL_HANDLE) vkDestroyShaderModule(d, m, nullptr);
+    for (VkShaderModule m : g_vp.cs)
+        if (m != VK_NULL_HANDLE) vkDestroyShaderModule(d, m, nullptr);
+    if (g_vp.cmp_cs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vp.cmp_cs, nullptr);
     if (g_vp.layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, g_vp.layout, nullptr);
     if (g_vp.set != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(d, g_vp.set, nullptr);
+    if (g_vp.cs_layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, g_vp.cs_layout, nullptr);
+    if (g_vp.cs_set != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(d, g_vp.cs_set, nullptr);
+    if (g_vp.cmp_layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, g_vp.cmp_layout, nullptr);
+    if (g_vp.cmp_set != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(d, g_vp.cmp_set, nullptr);
     if (g_vp.pyr0 != VK_NULL_HANDLE) vkDestroyImageView(d, g_vp.pyr0, nullptr);
-    for (vk::GpuImage* i : {&g_vp.color, &g_vp.depth, &g_vp.mask, &g_vp.rays, &g_vp.ao, &g_vp.b, &g_vp.c, &g_vp.pyr}) vk::destroy_image_now(*i);
+    for (vk::GpuImage* i : {&g_vp.color, &g_vp.depth, &g_vp.mask, &g_vp.rays, &g_vp.ao, &g_vp.b, &g_vp.c, &g_vp.pyr, &g_vp.cmp_c})
+        vk::destroy_image_now(*i);
+    vk::destroy_buffer_now(g_vp.cmp_buf);
     g_vp = VkPost{};
 }
 bool vk_post_init() {
@@ -1539,6 +1567,39 @@ bool vk_post_init() {
     vkCreatePipelineLayout(vk::device(), &pci, nullptr, &g_vp.layout);
     g_vp.ok = g_vp.vs != VK_NULL_HANDLE && g_vp.layout != VK_NULL_HANDLE;
     for (VkShaderModule m : g_vp.fs) g_vp.ok = g_vp.ok && m != VK_NULL_HANDLE;
+    if (g_vp.ok && vk::has_post_storage()) {
+        g_vp.cs[kVpCsBlurH] = mod(sh::kLitPostBlurHCs, sizeof sh::kLitPostBlurHCs);
+        g_vp.cs[kVpCsCompBlur] = mod(sh::kLitPostCompBlurCs, sizeof sh::kLitPostCompBlurCs);
+        g_vp.cs[kVpCsComp] = mod(sh::kLitPostCompCs, sizeof sh::kLitPostCompCs);
+        g_vp.cmp_cs = mod(sh::kLitPostCmpCs, sizeof sh::kLitPostCmpCs);
+        VkDescriptorSetLayoutBinding cb[6]{};
+        cb[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+        for (uint32_t i = 1; i <= 4; ++i) cb[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+        cb[5] = {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo csci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 6, cb};
+        vkCreateDescriptorSetLayout(vk::device(), &csci, nullptr, &g_vp.cs_set);
+        VkPipelineLayoutCreateInfo cpci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &g_vp.cs_set, 0, nullptr};
+        vkCreatePipelineLayout(vk::device(), &cpci, nullptr, &g_vp.cs_layout);
+        bool cs_ok = g_vp.cs_set != VK_NULL_HANDLE && g_vp.cs_layout != VK_NULL_HANDLE;
+        for (int i = 0; i < kVpCsCount; ++i) {
+            g_vp.cs_pipes[i] = g_vp.cs[i] != VK_NULL_HANDLE ? vk::create_compute_pipeline(g_vp.cs_layout, g_vp.cs[i]) : VK_NULL_HANDLE;
+            cs_ok = cs_ok && g_vp.cs_pipes[i] != VK_NULL_HANDLE;
+        }
+        VkDescriptorSetLayoutBinding mb[3]{
+            {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        };
+        VkDescriptorSetLayoutCreateInfo msci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 3, mb};
+        vkCreateDescriptorSetLayout(vk::device(), &msci, nullptr, &g_vp.cmp_set);
+        VkPipelineLayoutCreateInfo mpci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &g_vp.cmp_set, 0, nullptr};
+        vkCreatePipelineLayout(vk::device(), &mpci, nullptr, &g_vp.cmp_layout);
+        g_vp.cmp_pipe = g_vp.cmp_cs != VK_NULL_HANDLE ? vk::create_compute_pipeline(g_vp.cmp_layout, g_vp.cmp_cs) : VK_NULL_HANDLE;
+        if (post_fast_mode() == 2)
+            vk::create_buffer(16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::readback_memory_flags(), g_vp.cmp_buf, true);
+        g_vp.cs_ok = cs_ok && g_vp.cmp_set != VK_NULL_HANDLE && g_vp.cmp_layout != VK_NULL_HANDLE && g_vp.cmp_pipe != VK_NULL_HANDLE &&
+                     (post_fast_mode() != 2 || g_vp.cmp_buf.buffer != VK_NULL_HANDLE);
+    }
     return g_vp.ok;
 }
 // an image the passes draw into and sample (tex2d's), made again at another size
@@ -1649,6 +1710,55 @@ void vk_post_mips(vk::GpuImage& img) {
     vk::transition_image(cb, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
+template <typename F>
+void vk_post_cs_draw(int prog, vk::GpuImage& target, uint32_t gx, uint32_t gy, const VkPostIn& in, F&& fill) {
+    vk::end_rendering();
+    const VkCommandBuffer cb = vk::cmd();
+    vk::GpuImage* pending[4]{};
+    int np = 0;
+    for (int i = 0; i < 4; ++i) {
+        vk::GpuImage* im = in.img[i];
+        if (im != nullptr && im != &target && im->image != VK_NULL_HANDLE && im->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            pending[np++] = im;
+    }
+    for (int i = 0; i < np - 1; ++i) vk::transition_image(cb, *pending[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (np > 0 && target.layout != VK_IMAGE_LAYOUT_GENERAL)
+        vk::transition_pair(cb, *pending[np - 1], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, target, VK_IMAGE_LAYOUT_GENERAL);
+    else {
+        if (np > 0) vk::transition_image(cb, *pending[np - 1], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (target.layout != VK_IMAGE_LAYOUT_GENERAL) vk::transition_image(cb, target, VK_IMAGE_LAYOUT_GENERAL);
+    }
+    const vk::RingAlloc ra = vk::alloc_ring(vk::shaders::ubo::kPost_size, 256);
+    std::memset(ra.ptr, 0, vk::shaders::ubo::kPost_size);
+    fill(static_cast<uint8_t*>(ra.ptr));
+    const VkDescriptorSet set = vk::alloc_descriptor_set(g_vp.cs_set);
+    const VkDescriptorBufferInfo bi{ra.buffer, ra.offset, vk::shaders::ubo::kPost_size};
+    VkDescriptorImageInfo ii[4]{};
+    for (int i = 0; i < 4; ++i) {
+        vk::GpuImage* im = in.img[i];
+        const bool ok = im != nullptr && im != &target && im->image != VK_NULL_HANDLE;
+        ii[i].imageView = ok ? im->view : vk::white_texture().view;
+        ii[i].sampler = vk_post_sampler(i != 0, false);
+        ii[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    const VkDescriptorImageInfo out_ii{VK_NULL_HANDLE, target.view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet wr[6]{};
+    for (uint32_t i = 0; i < 6; ++i) {
+        wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        wr[i].dstSet = set;
+        wr[i].dstBinding = i;
+        wr[i].descriptorCount = 1;
+        wr[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : i == 5 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        if (i == 0) wr[i].pBufferInfo = &bi;
+        else if (i == 5) wr[i].pImageInfo = &out_ii;
+        else wr[i].pImageInfo = &ii[i - 1];
+    }
+    vkUpdateDescriptorSets(vk::device(), 6, wr, 0, nullptr);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vp.cs_pipes[prog]);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vp.cs_layout, 0, 1, &set, 0, nullptr);
+    vkCmdDispatch(cb, gx, gy, 1);
+}
+
 // orig: (none) (M23) lighting_post_pass's Vulkan form: the same decisions, sizes and uniforms
 void vk_post_pass(const PostTarget& t, const RenderView& v) {
     if (t.vk_page < 0 || !vk_post_init()) return;
@@ -1659,17 +1769,27 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
     if (w <= 0 || h <= 0) return;
     ++g_post.frames;
     VkPost& P = g_vp;
+    const int fmode = post_fast_mode();
+    const bool fast = fmode != 0 && vk::has_post_storage() && P.cs_ok;
+    const bool cmp = fast && fmode == 2;
     bool half = false;
     const int mode = g.set.ao != 0 ? ao_mode(g.set.ao, &half) : 0;
     const bool other = mode >= 2;
     if (P.w != w || P.h != h) {
         P.w = w, P.h = h;
-        vk::destroy_image(P.color);
-        vk::create_image(static_cast<uint32_t>(w), static_cast<uint32_t>(h), VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                         VK_IMAGE_ASPECT_COLOR_BIT, P.color);
-        vk::destroy_image(P.depth);
-        vk::create_image(static_cast<uint32_t>(w), static_cast<uint32_t>(h), VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                         VK_IMAGE_ASPECT_DEPTH_BIT, P.depth);
+        if (!fast || cmp) {
+            vk::destroy_image(P.color);
+            vk::create_image(static_cast<uint32_t>(w), static_cast<uint32_t>(h), VK_FORMAT_R8G8B8A8_UNORM,
+                             VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, P.color);
+            vk::destroy_image(P.depth);
+            vk::create_image(static_cast<uint32_t>(w), static_cast<uint32_t>(h), VK_FORMAT_D32_SFLOAT,
+                             VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, P.depth);
+        } else {
+            vk::destroy_image(P.color);
+            vk::destroy_image(P.depth);
+        }
+        if (cmp) vk_post_image(P.cmp_c, VK_FORMAT_R8G8B8A8_UNORM, w, h, 1, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        else vk::destroy_image(P.cmp_c);
         P.aw = 0;
         P.rw = std::max(1, w / 4), P.rh = std::max(1, h / 4);
         vk_post_image(P.mask, VK_FORMAT_R16G16B16A16_SFLOAT, P.rw, P.rh);
@@ -1680,17 +1800,31 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
         P.aw = aw, P.ah = ah;
         vk_post_image(P.ao, VK_FORMAT_R8_UNORM, aw, ah);
     }
-    // the colour and the depth copied (the GL's blit)
     int sc[4];
     const bool sc_on = vk::get_scissor(sc);
     int vp[4];
     vk::get_viewport(vp);
     gs::vk_unbind();
-    const int cz = prof::detail_on() ? prof::begin(prof::kGpuPostCopy) : -1;  // (M41)
-    vk::copy_image(*tc, 0, 0, P.color, 0, 0, w, h, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    vk::copy_image(*td, 0, 0, P.depth, 0, 0, w, h, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    prof::end(cz);
-    P.dpage = t.vk_page;  // (M41: the copy kept for the ambient particles after this pass)
+    if (fast && !cmp) {
+        // (M50) Zero-copy: keep tc and td in place in SHADER_READ_ONLY_OPTIMAL; lighting_vk_post_depth returns td directly.
+        vk::transition_pair(vk::cmd(), *tc, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, *td, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        P.dzero = true;
+        ++g_vp_fast_frames;
+    } else {
+        const int cz = prof::detail_on() ? prof::begin(prof::kGpuPostCopy) : -1;  // (M41)
+        vk::copy_image(*tc, 0, 0, P.color, 0, 0, w, h, VK_IMAGE_ASPECT_COLOR_BIT,
+                       cmp ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (cmp)
+            vk::copy_image(*tc, 0, 0, P.cmp_c, 0, 0, w, h, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        vk::copy_image(*td, 0, 0, P.depth, 0, 0, w, h, VK_IMAGE_ASPECT_DEPTH_BIT,
+                       cmp ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        prof::end(cz);
+        P.dzero = cmp;
+    }
+    P.dpage = t.vk_page;  // (M41: the depth kept for the ambient particles after this pass)
     P.dframe = vk::frame_number();
     namespace U = vk::shaders::ubo;
     const float fx = g_focal[0] > 0.0f ? g_focal[0] : 256.0f / v.tx, fy = g_focal[1] > 0.0f ? g_focal[1] : 208.0f / v.ty;
@@ -1705,8 +1839,8 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
         std::memcpy(b + o, a, 16);
     };
     VkPostIn in;
-    in.img[0] = &P.depth;
-    in.img[1] = &P.color;
+    in.img[0] = (fast && P.dzero) ? td : &P.depth;
+    in.img[1] = (fast && !cmp) ? tc : (fast ? tc : &P.color);
     in.img[2] = &P.ao;
     in.img[3] = &P.rays;
     vk::GpuImage* ao_final = &P.ao;  // (unit + 2 as the picture takes it)
@@ -1755,24 +1889,39 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
         }
         if (P.bw != w || P.bh != h) {
             P.bw = w, P.bh = h;
-            vk_post_image(P.b, VK_FORMAT_R8_UNORM, w, h);
-            vk_post_image(P.c, VK_FORMAT_R8_UNORM, w, h);
+            vk_post_image(P.b, VK_FORMAT_R8_UNORM, w, h, 1, fast ? VK_IMAGE_USAGE_STORAGE_BIT : 0);
+            if (!fast || cmp) vk_post_image(P.c, VK_FORMAT_R8_UNORM, w, h);
+            else vk::destroy_image(P.c);
         }
-        in.img[2] = &P.ao;
-        const int bz = prof::detail_on() ? prof::begin(prof::kGpuAoBlur) : -1;  // (M41)
-        vk_post_draw(kVpBlurSep, P.b, VK_NULL_HANDLE, w, h, 0xf, in, [&](uint8_t* b) {
-            common(b);
-            const float tx[2] = {1.0f / static_cast<float>(aw), 0.0f};
-            std::memcpy(b + U::kPost_uTexel, tx, 8);
-        });
-        in.img[2] = &P.b;
-        vk_post_draw(kVpBlurSep, P.c, VK_NULL_HANDLE, w, h, 0xf, in, [&](uint8_t* b) {
-            common(b);
-            const float tx[2] = {0.0f, 1.0f / static_cast<float>(h)};
-            std::memcpy(b + U::kPost_uTexel, tx, 8);
-        });
-        prof::end(bz);
-        ao_final = &P.c;
+        if (fast && !cmp) {
+            in.img[2] = &P.ao;
+            const int bz = prof::detail_on() ? prof::begin(prof::kGpuAoBlur) : -1;  // (M41)
+            vk_post_cs_draw(kVpCsBlurH, P.b, static_cast<uint32_t>((w + 31) / 32), static_cast<uint32_t>((h + 3) / 4), in, [&](uint8_t* b) {
+                common(b);
+                const float tx[2] = {1.0f / static_cast<float>(aw), 0.0f};
+                std::memcpy(b + U::kPost_uTexel, tx, 8);
+            });
+            prof::end(bz);
+            ao_final = &P.b;
+        } else {
+            VkPostIn leg_in = in;
+            if (cmp) leg_in.img[0] = &P.depth, leg_in.img[1] = &P.color;
+            leg_in.img[2] = &P.ao;
+            const int bz = prof::detail_on() ? prof::begin(prof::kGpuAoBlur) : -1;  // (M41)
+            vk_post_draw(kVpBlurSep, P.b, VK_NULL_HANDLE, w, h, 0xf, leg_in, [&](uint8_t* b) {
+                common(b);
+                const float tx[2] = {1.0f / static_cast<float>(aw), 0.0f};
+                std::memcpy(b + U::kPost_uTexel, tx, 8);
+            });
+            leg_in.img[2] = &P.b;
+            vk_post_draw(kVpBlurSep, P.c, VK_NULL_HANDLE, w, h, 0xf, leg_in, [&](uint8_t* b) {
+                common(b);
+                const float tx[2] = {0.0f, 1.0f / static_cast<float>(h)};
+                std::memcpy(b + U::kPost_uTexel, tx, 8);
+            });
+            prof::end(bz);
+            ao_final = &P.c;
+        }
     }
     prof::end(ao_zone);
     in.img[2] = ao_final;
@@ -1810,14 +1959,86 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
     }
     prof::end(rz);
     in.img[3] = &P.rays;
-    // the picture over the target's colour (its alpha kept)
     in.img[5] = nullptr;
-    vk_post_draw(kVpComp, *tc, VK_NULL_HANDLE, w, h, VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT, in, [&](uint8_t* b) {
+    auto fill_comp = [&](uint8_t* b) {
         common(b);
-        f4(b, U::kPost_uMode, mode == 1 ? 1.0f : other ? 2.0f : 0.0f, other ? 1.0f : static_cast<float>(g.set.ao_intensity) / 100.0f, rays ? 1.0f : 0.0f, kGain[rs] * g.sun_k);
+        f4(b, U::kPost_uMode, mode == 1 ? 1.0f : other ? 2.0f : 0.0f, other ? 1.0f : static_cast<float>(g.set.ao_intensity) / 100.0f,
+           rays ? 1.0f : 0.0f, kGain[rs] * g.sun_k);
         const float mx = kMax[rs];
         std::memcpy(b + U::kPost_uRaysMax, &mx, 4);
-    });
+    };
+    if (fast && !cmp) {
+        if (other) {
+            vk_post_cs_draw(kVpCsCompBlur, *tc, static_cast<uint32_t>((w + 7) / 8), static_cast<uint32_t>((h + 31) / 32), in, fill_comp);
+        } else {
+            vk_post_cs_draw(kVpCsComp, *tc, static_cast<uint32_t>((w + 15) / 16), static_cast<uint32_t>((h + 15) / 16), in, fill_comp);
+        }
+        vk::transition_image(vk::cmd(), *tc, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    } else if (cmp) {
+        // Legacy reference result into P.cmp_c from P.depth / P.color / P.c (or P.ao)
+        VkPostIn leg_in = in;
+        leg_in.img[0] = &P.depth;
+        leg_in.img[1] = &P.color;
+        vk_post_draw(kVpComp, P.cmp_c, VK_NULL_HANDLE, w, h, VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT, leg_in,
+                     fill_comp);
+        // Fast compute result into *tc from *td / P.ao / P.rays
+        if (other) {
+            in.img[2] = &P.ao;
+            vk_post_cs_draw(kVpCsBlurH, P.b, static_cast<uint32_t>((w + 31) / 32), static_cast<uint32_t>((h + 3) / 4), in, [&](uint8_t* b) {
+                common(b);
+                const float tx[2] = {1.0f / static_cast<float>(aw), 0.0f};
+                std::memcpy(b + U::kPost_uTexel, tx, 8);
+            });
+            in.img[2] = &P.b;
+            vk_post_cs_draw(kVpCsCompBlur, *tc, static_cast<uint32_t>((w + 7) / 8), static_cast<uint32_t>((h + 31) / 32), in, fill_comp);
+        } else {
+            vk_post_cs_draw(kVpCsComp, *tc, static_cast<uint32_t>((w + 15) / 16), static_cast<uint32_t>((h + 15) / 16), in, fill_comp);
+        }
+        vk::end_rendering();
+        const VkDescriptorSet cset = vk::alloc_descriptor_set(P.cmp_set);
+        const VkDescriptorImageInfo ia{VK_NULL_HANDLE, tc->view, VK_IMAGE_LAYOUT_GENERAL};
+        const VkDescriptorImageInfo ib{VK_NULL_HANDLE, P.cmp_c.view, VK_IMAGE_LAYOUT_GENERAL};
+        const VkDescriptorBufferInfo cbi{P.cmp_buf.buffer, 0, 16};
+        VkWriteDescriptorSet cwr[3]{};
+        for (uint32_t i = 0; i < 3; ++i) {
+            cwr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            cwr[i].dstSet = cset;
+            cwr[i].dstBinding = i;
+            cwr[i].descriptorCount = 1;
+            cwr[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            if (i == 0) cwr[i].pImageInfo = &ia;
+            else if (i == 1) cwr[i].pImageInfo = &ib;
+            else cwr[i].pBufferInfo = &cbi;
+        }
+        vkUpdateDescriptorSets(vk::device(), 3, cwr, 0, nullptr);
+        vk::submit_immediate([&](VkCommandBuffer cb) {
+            vk::transition_pair(cb, *tc, VK_IMAGE_LAYOUT_GENERAL, P.cmp_c, VK_IMAGE_LAYOUT_GENERAL);
+            vkCmdFillBuffer(cb, P.cmp_buf.buffer, 0, 16, 0u);
+            const VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                                     VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1,
+                                 &mb, 0, nullptr, 0, nullptr);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, P.cmp_pipe);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, P.cmp_layout, 0, 1, &cset, 0, nullptr);
+            vkCmdDispatch(cb, static_cast<uint32_t>((w + 15) / 16), static_cast<uint32_t>((h + 15) / 16), 1);
+            const VkMemoryBarrier rb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &rb, 0, nullptr, 0, nullptr);
+            vk::transition_image(cb, *tc, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        });
+        const VkMappedMemoryRange mr{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, P.cmp_buf.memory, 0, VK_WHOLE_SIZE};
+        vkInvalidateMappedMemoryRanges(vk::device(), 1, &mr);
+        uint32_t cnt[4] = {};
+        std::memcpy(cnt, P.cmp_buf.mapped, sizeof cnt);
+        ++g_vp_cmp_frames;
+        g_vp_cmp_pixels += cnt[0];
+        g_vp_cmp_diff += cnt[1];
+        g_vp_cmp_gt1 += cnt[2];
+        g_vp_cmp_max_lsb = std::max<uint64_t>(g_vp_cmp_max_lsb, cnt[3]);
+    } else {
+        // the picture over the target's colour (its alpha kept)
+        vk_post_draw(kVpComp, *tc, VK_NULL_HANDLE, w, h, VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT, in,
+                     fill_comp);
+    }
     vk::set_viewport(vp[0], vp[1], vp[2], vp[3]);
     vk::set_scissor(sc_on, sc[0], sc[1], sc[2], sc[3]);
 }
@@ -1826,9 +2047,15 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
 void lighting_vk_post_depth_forget() { g_vp.dpage = -1; }
 void* lighting_vk_post_depth(int vk_page, int w, int h) {
     const VkPost& P = g_vp;
-    if (vk_page < 0 || P.dpage != vk_page || P.dframe != vk::frame_number() || P.w != w || P.h != h || P.depth.image == VK_NULL_HANDLE ||
-        P.depth.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-        return nullptr;
+    if (vk_page < 0 || P.dpage != vk_page || P.dframe != vk::frame_number() || P.w != w || P.h != h) return nullptr;
+    if (P.dzero) {
+        vk::GpuImage* td = gs::vk_rt_depth(static_cast<uint32_t>(vk_page));
+        if (td == nullptr || td->image == VK_NULL_HANDLE || static_cast<int>(td->width) != w || static_cast<int>(td->height) != h ||
+            td->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            return nullptr;
+        return td;
+    }
+    if (P.depth.image == VK_NULL_HANDLE || P.depth.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) return nullptr;
     return const_cast<vk::GpuImage*>(&P.depth);
 }
 
@@ -2153,6 +2380,11 @@ void lighting_depth_map(float zab[2], float focal[2]) {
 }
 
 void lighting_report() {
+    if (g_post.frames != 0 && (g_vp_fast_frames != 0 || g_vp_cmp_frames != 0 || vk::is_active()))
+        std::fprintf(stderr, "[perf] post fast (M50, RAC3_PERF_POST_FAST=%d): %llu frames (%llu zero-copy), %llu checked, %llu differ (%llu > 1 LSB)\n",
+                     post_fast_mode(), static_cast<unsigned long long>(g_post.frames), static_cast<unsigned long long>(g_vp_fast_frames),
+                     static_cast<unsigned long long>(g_vp_cmp_pixels), static_cast<unsigned long long>(g_vp_cmp_diff),
+                     static_cast<unsigned long long>(g_vp_cmp_gt1));
     if (g.frames == 0 || g.lit_frames == 0) return;
     if (g_post.frames != 0) std::fprintf(stderr, "[lighting] post pass (occlusion, rays): %llu frames\n", static_cast<unsigned long long>(g_post.frames));
     std::fprintf(stderr, "[lighting] frames %llu lit, %llu with the sun's cascades, %llu with point lights per pixel, %llu with their cube shadows\n",
