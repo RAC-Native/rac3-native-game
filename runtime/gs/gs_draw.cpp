@@ -357,6 +357,16 @@ bool rt_stale(const RenderTarget& r, int w, int h) {
     rt_scale_of(w, kx, ky);
     return r.fbo == 0 || r.lw != w || r.lh != h || r.kx != kx || r.ky != ky;
 }
+// (M51) VK_KHR_dynamic_rendering_local_read for DATE in a render target: off by default (0) because on immediate-mode RADV/Radeon 890M
+// RENDERING_LOCAL_READ_KHR + in-pass COLOR_ATTACHMENT_OUTPUT -> FRAGMENT_SHADER barrier forces CB flush and DCC disable/decompress,
+// costing more than the eliminated DATE copy; keep =1 for TBDR/tiler GPUs where local read stays on-tile.
+int perf_date_local_read() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_DATE_LOCAL_READ");
+        return e == nullptr ? 0 : std::atoi(e);
+    }();
+    return m;
+}
 RenderTarget& render_target(uint32_t fbp, int w, int h) {
     RenderTarget& r = g_rt[fbp];
     if (!rt_stale(r, w, h)) return r;
@@ -375,7 +385,7 @@ RenderTarget& render_target(uint32_t fbp, int w, int h) {
             vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_R8G8B8A8_UNORM,
                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                  (vk::has_post_storage() ? VK_IMAGE_USAGE_STORAGE_BIT : 0) |
-                                 (vk::has_local_read() ? VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT : 0),
+                                 (perf_date_local_read() != 0 && vk::has_local_read() ? VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT : 0),
                              VK_IMAGE_ASPECT_COLOR_BIT, r.vc);
         vk_clear_new(r.vc, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if (r.depth != 0) render_target_depth(r);
@@ -457,13 +467,6 @@ DateRun g_date_run;
 uint64_t g_date_run_st[3] = {0, 0, 0};  // (primitives: whose copy was taken from the run's; copies made whole; made as a box)
 uint64_t g_date_lr_st[4] = {0, 0, 0, 0};  // (local read: in-run no barrier, in-pass barrier, pass-entry transition; legacy copies)
 bool g_date_lr_vk = false;
-int perf_date_local_read() {
-    static const int m = [] {
-        const char* e = std::getenv("RAC3_PERF_DATE_LOCAL_READ");
-        return e == nullptr ? 1 : std::atoi(e);
-    }();
-    return m;
-}
 struct DateRunReport {
     ~DateRunReport() {
         if (g_date_run_st[0] + g_date_run_st[1] + g_date_run_st[2] != 0)
