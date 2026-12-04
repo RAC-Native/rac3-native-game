@@ -61,6 +61,16 @@ struct FrameData {
     size_t split_used = 0;
 };
 
+struct TargetSlot {
+    RenderTarget rt{};
+    bool pending_clear_color = false;
+    float clear_rgba[4] = {};
+    bool pending_clear_depth = false;
+    float clear_depth_val = 1.0f;
+    bool pending_clear_stencil = false;
+    uint32_t clear_stencil_val = 0;
+};
+
 struct Context {
     bool active = false;
     bool headless = false;
@@ -137,7 +147,7 @@ struct Context {
 
     VkDescriptorPool imgui_pool = VK_NULL_HANDLE;
 
-    std::vector<RenderTarget> target_stack;
+    std::vector<TargetSlot> target_stack;
     int vp[4] = {0, 0, 1, 1};
     float vp_min_d = 0.0f;
     float vp_max_d = 1.0f;
@@ -187,6 +197,7 @@ struct Context {
     bool has_vertex_stores = false;  // (M34, vertexPipelineStoresAndAtomics: the casters' kept vertices; without it every caster pass in full)
     bool has_color_write_enable = false;  // (M44, VK_EXT_color_write_enable: the world batches' two passes in one pipeline)
     bool has_post_storage = false;        // (M50, R8G8B8A8_UNORM + R8_UNORM optimal storage images: RAC3_PERF_POST_FAST)
+    bool has_draw_indirect_count = false; // (M51, Vulkan 1.2 drawIndirectCount: RAC3_PERF_CASTER_OPT)
     bool has_anisotropy = false;    // (samplerAnisotropy: without it every sampler is isotropic)
     bool device_lost = false;       // (VK_ERROR_DEVICE_LOST seen: said once in the log)
     // (Water Reflections' RT values) the device's acceleration structures and ray queries, turned on when present (with
@@ -457,7 +468,7 @@ void apply_viewport() {
 
 void apply_scissor() {
     if (g_ctx.cmd == VK_NULL_HANDLE || g_ctx.target_stack.empty()) return;
-    const RenderTarget& rt = g_ctx.target_stack.back();
+    const RenderTarget& rt = g_ctx.target_stack.back().rt;
     VkRect2D sc{};
     if (g_ctx.scissor_enabled) {
         const int x0 = std::clamp(g_ctx.scissor_rect[0], 0, static_cast<int>(rt.width));
@@ -790,6 +801,8 @@ bool check_device(VkPhysicalDevice pd, const HasExt& has_ext, bool fake_missing)
                              fmt_ok(VK_FORMAT_R8_UNORM, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
                                                             VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
     if (!g_ctx.has_post_storage) off += "storage images (the post pass on graphics as before); ";
+    g_ctx.has_draw_indirect_count = f12.drawIndirectCount == VK_TRUE;
+    if (!g_ctx.has_draw_indirect_count) off += "drawIndirectCount (legacy shadow casters); ";
     g_ctx.has_anisotropy = f.samplerAnisotropy == VK_TRUE;
     if (!g_ctx.has_anisotropy) off += "samplerAnisotropy (no anisotropic filtering); ";
     if (!has_ext(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME)) off += "VK_EXT_provoking_vertex; ";
@@ -856,6 +869,7 @@ bool has_float64() { return g_ctx.has_float64; }
 bool has_vertex_stores() { return g_ctx.has_vertex_stores; }
 bool has_color_write_enable() { return g_ctx.has_color_write_enable; }
 bool has_post_storage() { return g_ctx.has_post_storage; }
+bool has_draw_indirect_count() { return g_ctx.has_draw_indirect_count; }
 // orig: (host)
 bool rt_enabled() { return g_ctx.rt_on && g_ctx.device != VK_NULL_HANDLE; }
 // orig: (host)
@@ -1197,6 +1211,7 @@ bool init(GLFWwindow* window, bool vsync, bool headless) {
     v12_feat.pNext = &v13_feat;
     v12_feat.scalarBlockLayout = VK_TRUE;
     v12_feat.hostQueryReset = g_ctx.has_host_query_reset ? VK_TRUE : VK_FALSE;
+    v12_feat.drawIndirectCount = g_ctx.has_draw_indirect_count ? VK_TRUE : VK_FALSE;
     if (g_ctx.rt_on) {  // (the acceleration structures' features after the others in the chain)
         v12_feat.bufferDeviceAddress = VK_TRUE;
         v12_feat.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
@@ -1616,7 +1631,7 @@ void begin_frame(int win_w, int win_h, float clear_r, float clear_g, float clear
     main_rt.height = g_ctx.main_color.height;
 
     g_ctx.target_stack.clear();
-    g_ctx.target_stack.push_back(main_rt);
+    g_ctx.target_stack.push_back(TargetSlot{main_rt});
 
     g_ctx.vp[0] = 0;
     g_ctx.vp[1] = 0;
@@ -2006,14 +2021,14 @@ void set_device_lost_hook(void (*fn)(const char* where)) { g_lost_hook = fn; }
 int main_width() { return static_cast<int>(g_ctx.main_color.width); }
 int main_height() { return static_cast<int>(g_ctx.main_color.height); }
 int current_target_width() {
-    return g_ctx.target_stack.empty() ? main_width() : static_cast<int>(g_ctx.target_stack.back().width);
+    return g_ctx.target_stack.empty() ? main_width() : static_cast<int>(g_ctx.target_stack.back().rt.width);
 }
 int current_target_height() {
-    return g_ctx.target_stack.empty() ? main_height() : static_cast<int>(g_ctx.target_stack.back().height);
+    return g_ctx.target_stack.empty() ? main_height() : static_cast<int>(g_ctx.target_stack.back().rt.height);
 }
 const RenderTarget& current_target() {
     static const RenderTarget kEmpty{};
-    return g_ctx.target_stack.empty() ? kEmpty : g_ctx.target_stack.back();
+    return g_ctx.target_stack.empty() ? kEmpty : g_ctx.target_stack.back().rt;
 }
 
 GpuImage& main_color_image() { return g_ctx.main_color; }
@@ -2075,13 +2090,33 @@ void scaled_scene_end(int win_w, int win_h) {
 void push_target(const RenderTarget& rt, bool clear_color, const float rgba[4],
                  bool clear_depth, float depth_val, bool clear_stencil, uint32_t stencil_val) {
     if (g_ctx.rendering_active) end_rendering();
-    g_ctx.target_stack.push_back(rt);
+    g_ctx.target_stack.push_back(TargetSlot{rt});
     if (clear_color || clear_depth || clear_stencil) {
         begin_rendering_internal(rt, clear_color, rgba, clear_depth, depth_val, clear_stencil, stencil_val);
     }
 }
 
+void push_target_deferred(const RenderTarget& rt, bool clear_color, const float rgba[4],
+                          bool clear_depth, float depth_val, bool clear_stencil, uint32_t stencil_val) {
+    if (g_ctx.rendering_active) end_rendering();
+    TargetSlot slot{};
+    slot.rt = rt;
+    slot.pending_clear_color = clear_color && rt.color_view != VK_NULL_HANDLE;
+    if (slot.pending_clear_color && rgba != nullptr) std::memcpy(slot.clear_rgba, rgba, sizeof slot.clear_rgba);
+    slot.pending_clear_depth = clear_depth && rt.depth_view != VK_NULL_HANDLE;
+    slot.clear_depth_val = depth_val;
+    slot.pending_clear_stencil = clear_stencil && rt.stencil_view != VK_NULL_HANDLE;
+    slot.clear_stencil_val = stencil_val;
+    g_ctx.target_stack.push_back(slot);
+}
+
 void pop_target() {
+    if (!g_ctx.target_stack.empty()) {
+        const TargetSlot& top = g_ctx.target_stack.back();
+        if (!g_ctx.rendering_active && (top.pending_clear_color || top.pending_clear_depth || top.pending_clear_stencil)) {
+            ensure_rendering();
+        }
+    }
     if (g_ctx.rendering_active) end_rendering();
     if (g_ctx.target_stack.size() > 1) g_ctx.target_stack.pop_back();
 }
@@ -2089,7 +2124,15 @@ void pop_target() {
 void ensure_rendering() {
     if (!g_ctx.in_frame || g_ctx.target_stack.empty()) return;
     if (!g_ctx.rendering_active) {
-        begin_rendering_internal(g_ctx.target_stack.back(), false, nullptr, false, 1.0f, false, 0);
+        TargetSlot& slot = g_ctx.target_stack.back();
+        const bool cc = slot.pending_clear_color;
+        const bool cd = slot.pending_clear_depth;
+        const bool cs = slot.pending_clear_stencil;
+        slot.pending_clear_color = false;
+        slot.pending_clear_depth = false;
+        slot.pending_clear_stencil = false;
+        begin_rendering_internal(slot.rt, cc, cc ? slot.clear_rgba : nullptr,
+                                 cd, slot.clear_depth_val, cs, slot.clear_stencil_val);
     }
 }
 
@@ -2157,7 +2200,7 @@ void set_scissor(bool enable, int x, int y, int w, int h) {
 void clear_attachments(bool color, const float rgba[4], bool depth, float depth_val, bool stencil, uint32_t stencil_val) {
     if (!g_ctx.in_frame || g_ctx.target_stack.empty()) return;
     ensure_rendering();
-    const RenderTarget& rt = g_ctx.target_stack.back();
+    const RenderTarget& rt = g_ctx.target_stack.back().rt;
 
     VkClearAttachment atts[2]{};
     uint32_t count = 0;
@@ -2927,7 +2970,7 @@ VkPipeline create_graphics_pipeline(const GraphicsPipelineDesc& desc) {
                         ? dfmt
                         : VK_FORMAT_UNDEFINED;
     if (g_ctx.in_frame && !g_ctx.target_stack.empty() && !desc.formats_from_desc) {
-        const RenderTarget& rt = g_ctx.target_stack.back();
+        const RenderTarget& rt = g_ctx.target_stack.back().rt;
         cfmt = (rt.color_view != VK_NULL_HANDLE) ? rt.color_format : VK_FORMAT_UNDEFINED;
         dfmt = (rt.depth_view != VK_NULL_HANDLE) ? rt.depth_format : VK_FORMAT_UNDEFINED;
         sfmt = (rt.stencil_view != VK_NULL_HANDLE) ? rt.depth_format : VK_FORMAT_UNDEFINED;

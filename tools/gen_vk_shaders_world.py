@@ -241,6 +241,9 @@ layout(std430, set = 0, binding = 3) writeonly buffer Wpc {{ uvec4 wpc[]; }};
 layout(std430, set = 0, binding = 4) readonly buffer Jobs {{ uvec2 jobs[]; }};
 layout(std430, set = 0, binding = 5) readonly buffer WgFirst {{ uint wg_first[]; }};
 {lit_ubo}
+#ifdef MRP_LIT
+layout(std430, set = 0, binding = 7) writeonly buffer WpcPos {{ uvec4 wpc_pos[]; }};
+#endif
 layout(push_constant) uniform KeepPush {{ uint uTotalItems; uint uNumJobs; }};
 int uKv, uLw, uPos, uUv, uRec, uFirst, uDyn, uDynAt, uSlot;
 void load_desc_at(uint r) {{
@@ -277,6 +280,7 @@ vec3 compute_wp(uint X, uint Y, uint z, float gw) {
 void cs_store(int slot, uint drop, uint c_own, uint c_flat, uint s, uint t, uint h, uint X, uint Y, uint z, uint f, float gw) {
 #ifdef MRP_LIT
     vec3 wp = compute_wp(X, Y, z, gw);
+    wpc_pos[slot] = uvec4(floatBitsToUint(wp), drop);
 #else
     vec3 wp = vec3(0.0);
 #endif
@@ -466,6 +470,162 @@ void main() {
 }
 """
 SHADERS.append(("kMrpwKeepCmpCs", "comp", _KEEP_CMP_CS))
+
+# ---- (M51, RAC3_PERF_CASTER_OPT) Solid caster VS from 16B wpc_pos + per-chunk AABB & frustum cull CS -------------------------------
+_CAST_SOLID_VS = (
+    "#version 460\n"
+    "layout(std430, set = 0, binding = 6) readonly buffer WpcPos { uvec4 wpc_pos[]; };\n"
+    + _LBLOCK[0]
+    + """invariant gl_Position;
+void main() {
+    uvec4 a = wpc_pos[gl_VertexIndex];
+    vec4 p = uShLight * vec4(uintBitsToFloat(a.xyz), 1.0);
+    if (a.w != 0u) p = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_Position = p;
+}
+"""
+)
+
+_CAST_AABB_CS = """#version 460
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(std430, set = 0, binding = 0) readonly buffer WpcPos { uvec4 wpc_pos[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Chunks { uvec4 chunks[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Aabbs { vec4 aabbs[]; };
+layout(push_constant) uniform CastAabbPush { uint uNumChunks; };
+shared vec3 s_min[64];
+shared vec3 s_max[64];
+shared uint s_valid[64];
+void main() {
+    uint cid = gl_WorkGroupID.x;
+    uint lid = gl_LocalInvocationID.x;
+    vec3 bmin = vec3(1e30);
+    vec3 bmax = vec3(-1e30);
+    uint valid = 0u;
+    if (cid < uNumChunks) {
+        uvec4 ch = chunks[cid];
+        uint first = ch.x;
+        uint cnt = ch.y;
+        for (uint k = lid; k < cnt; k += 64u) {
+            uvec4 a = wpc_pos[first + k];
+            if (a.w == 0u) {
+                vec3 p = uintBitsToFloat(a.xyz);
+                if (valid == 0u) {
+                    bmin = p;
+                    bmax = p;
+                    valid = 1u;
+                } else {
+                    bmin = min(bmin, p);
+                    bmax = max(bmax, p);
+                }
+            }
+        }
+    }
+    s_min[lid] = bmin;
+    s_max[lid] = bmax;
+    s_valid[lid] = valid;
+    barrier();
+    for (uint s = 32u; s > 0u; s >>= 1u) {
+        if (lid < s && s_valid[lid + s] != 0u) {
+            if (s_valid[lid] == 0u) {
+                s_min[lid] = s_min[lid + s];
+                s_max[lid] = s_max[lid + s];
+                s_valid[lid] = 1u;
+            } else {
+                s_min[lid] = min(s_min[lid], s_min[lid + s]);
+                s_max[lid] = max(s_max[lid], s_max[lid + s]);
+            }
+        }
+        barrier();
+    }
+    if (lid == 0u && cid < uNumChunks) {
+        aabbs[2u * cid] = vec4(s_min[0], s_valid[0] != 0u ? 1.0 : 0.0);
+        aabbs[2u * cid + 1u] = vec4(s_max[0], 0.0);
+    }
+}
+"""
+
+_CAST_CULL_CS = """#version 460
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(std430, set = 0, binding = 0) readonly buffer Aabbs { vec4 aabbs[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Chunks { uvec4 chunks[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer SolidCmds { uvec4 solid_cmds[]; };
+layout(std430, set = 0, binding = 3) buffer SolidCnt { uint solid_cnt; };
+layout(std430, set = 0, binding = 4) writeonly buffer AlphaCmds { uvec4 alpha_cmds[]; };
+layout(std140, set = 0, binding = 5) uniform CullUbo {
+    mat4 uLightVp;
+    vec4 uSphere;
+    uint uNumChunks;
+    uint uDepthClamp;
+    uint uSolidCount;
+    uint uDiag;
+};
+layout(std430, set = 0, binding = 6) buffer DiagCnt { uint diag_cnt[4]; };
+void main() {
+    uint cid = gl_GlobalInvocationID.x;
+    if (cid >= uNumChunks) return;
+    vec4 b0 = aabbs[2u * cid];
+    vec4 b1 = aabbs[2u * cid + 1u];
+    uvec4 ch = chunks[cid];
+    bool visible = b0.w > 0.5;
+    if (visible) {
+        vec3 bmin = b0.xyz;
+        vec3 bmax = b1.xyz;
+        uint all_lt_nx = 1u, all_gt_px = 1u;
+        uint all_lt_ny = 1u, all_gt_py = 1u;
+        uint all_lt_nz = 1u, all_gt_pz = 1u;
+        uint all_le_w0 = 1u;
+        for (int i = 0; i < 8; ++i) {
+            vec3 corner = vec3(
+                (i & 1) != 0 ? bmax.x : bmin.x,
+                (i & 2) != 0 ? bmax.y : bmin.y,
+                (i & 4) != 0 ? bmax.z : bmin.z
+            );
+            vec4 c = uLightVp * vec4(corner, 1.0);
+            float eps = 1e-3 * max(abs(c.w), 1.0) + 1e-3;
+            if (!(c.x < -c.w - eps)) all_lt_nx = 0u;
+            if (!(c.x >  c.w + eps)) all_gt_px = 0u;
+            if (!(c.y < -c.w - eps)) all_lt_ny = 0u;
+            if (!(c.y >  c.w + eps)) all_gt_py = 0u;
+            if (!(c.z < -c.w - eps)) all_lt_nz = 0u;
+            if (!(c.z >  c.w + eps)) all_gt_pz = 0u;
+            if (!(c.w <= 0.0)) all_le_w0 = 0u;
+        }
+        if (all_lt_nx != 0u || all_gt_px != 0u || all_lt_ny != 0u || all_gt_py != 0u) {
+            visible = false;
+        }
+        if (uDepthClamp == 0u) {
+            if (all_le_w0 != 0u || all_lt_nz != 0u || all_gt_pz != 0u) visible = false;
+            if (visible && uSphere.w > 0.0) {
+                vec3 d = max(max(bmin - uSphere.xyz, uSphere.xyz - bmax), vec3(0.0));
+                float lim = 1.73205081 * uSphere.w + 0.05;
+                if (dot(d, d) > lim * lim) visible = false;
+            }
+        } else {
+            if (all_gt_pz != 0u) visible = false;
+        }
+    }
+    if (cid < uSolidCount) {
+        if (visible) {
+            uint dst = atomicAdd(solid_cnt, 1u);
+            solid_cmds[dst] = uvec4(ch.y, 1u, ch.x, 0u);
+        }
+        if (uDiag != 0u) {
+            atomicAdd(diag_cnt[0], 1u);
+            if (visible) atomicAdd(diag_cnt[1], 1u);
+        }
+    } else {
+        alpha_cmds[ch.z] = uvec4(ch.y, visible ? 1u : 0u, ch.x, 0u);
+        if (uDiag != 0u) {
+            atomicAdd(diag_cnt[2], 1u);
+            if (visible) atomicAdd(diag_cnt[3], 1u);
+        }
+    }
+}
+"""
+
+SHADERS.append(("kMrpwCastSolidVs", "vert", _CAST_SOLID_VS))
+SHADERS.append(("kMrpwCastAabbCs", "comp", _CAST_AABB_CS))
+SHADERS.append(("kMrpwCastCullCs", "comp", _CAST_CULL_CS))
 
 # ---- the lighting's post pass (mrp_lighting.cpp post_link: kPostVs, "#version" + kPostCommon + the pass's fragment shader) -------------
 _L = "src/render/mrp_lighting.cpp"

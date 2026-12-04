@@ -140,6 +140,7 @@ bool has_float64();             // shaderFloat64: the tfrag compute shader's dou
 bool has_vertex_stores();       // (M34) vertexPipelineStoresAndAtomics: the casters' kept vertices (mrp_world_renderer.cpp)
 bool has_color_write_enable();  // (M44) VK_EXT_color_write_enable enabled (RAC3_PERF_WORLD_DYN, mrp_world_renderer.cpp draw_batch)
 bool has_post_storage();        // (M50) R8G8B8A8_UNORM + R8_UNORM optimal storage images (RAC3_PERF_POST_FAST, mrp_lighting.cpp)
+bool has_draw_indirect_count(); // (M51) Vulkan 1.2 drawIndirectCount (RAC3_PERF_CASTER_OPT, mrp_world_renderer.cpp)
 // an Intel GPU of generation 9 (Skylake .. Comet Lake, the UHD 620) or older: its doubles are slow (the tfrags made on the CPU
 // unless RAC3_TFRAG_CPU=0; issue #113)
 bool float64_slow();
@@ -182,6 +183,8 @@ bool scaled_scene_active();
 // Dynamic rendering & state
 void push_target(const RenderTarget& rt, bool clear_color = false, const float rgba[4] = nullptr,
                  bool clear_depth = false, float depth_val = 1.0f, bool clear_stencil = false, uint32_t stencil_val = 0);
+void push_target_deferred(const RenderTarget& rt, bool clear_color = false, const float rgba[4] = nullptr,
+                          bool clear_depth = false, float depth_val = 1.0f, bool clear_stencil = false, uint32_t stencil_val = 0);
 void pop_target();
 void ensure_rendering();
 void end_rendering();
