@@ -620,7 +620,7 @@ void vk_caster_target(vk::GpuImage& img, VkImageView layer, int size, int vp) {
     t.width = t.height = static_cast<uint32_t>(size);
     vk::set_scissor(false);
     vk::set_viewport(0, 0, vp, vp);
-    vk::push_target(t, false, nullptr, true, 1.0f);
+    vk::push_target_deferred(t, false, nullptr, true, 1.0f);
     g_vk.pushed = true;
 }
 }  // namespace

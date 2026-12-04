@@ -136,6 +136,19 @@ void main() {
 }
 """
 GS_DRAW_FS = "#version 450\n" + GS_DRAW_PUSH + GS_DRAW_FS_BODY
+GS_DRAW_DATE_FS_BODY = (
+    GS_DRAW_FS_BODY
+    .replace(
+        "layout(set = 0, binding = 4) uniform sampler2D uMip3;",
+        "layout(set = 0, binding = 4) uniform sampler2D uMip3;\n"
+        "layout(input_attachment_index = 0, set = 0, binding = 5) uniform subpassInput uInputColor;",
+    )
+    .replace(
+        "texelFetch(uScreen, ivec2(gl_FragCoord.xy), 0).a;",
+        "subpassLoad(uInputColor).a;",
+    )
+)
+GS_DRAW_DATE_FS = "#version 450\n" + GS_DRAW_PUSH + GS_DRAW_DATE_FS_BODY
 
 # the GS's views of a render target's Z buffer (gs_draw.cpp ZFX_VS / ZFX_FS: level 8's depth haze)
 GS_ZFX_PUSH = """
@@ -214,6 +227,7 @@ void main() { c = vec4(texture(t, uv * s).rgb, 1.0); }
 SHADERS = [
     ("kGsDrawVs", "vert", GS_DRAW_VS),
     ("kGsDrawFs", "frag", GS_DRAW_FS),
+    ("kGsDrawDateFs", "frag", GS_DRAW_DATE_FS),
     ("kGsZfxVs", "vert", GS_ZFX_VS),
     ("kGsZfxFs", "frag", GS_ZFX_FS),
     ("kPicVs", "vert", PIC_VS),

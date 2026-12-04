@@ -689,7 +689,8 @@ constexpr int kReplMD = kAllProgs + 9 * kProgs, kReplMF = kAllProgs + 10 * kProg
 // lighting; late / early tests), [kOWReplM / kOWReplME + i] the same a subrange as one draw (kVsReplayWM); shrub, tie, moby
 constexpr int kOStore = kAllProgs + 11 * kProgs, kOWRepl = kAllProgs + 12 * kProgs, kOWReplE = kAllProgs + 13 * kProgs, kOWReplM = kAllProgs + 14 * kProgs,
               kOWReplME = kAllProgs + 15 * kProgs;
-constexpr int kProgSlots = kAllProgs + 16 * kProgs;
+constexpr int kCastSolidProg = kAllProgs + 16 * kProgs;  // (M51) RAC3_PERF_CASTER_OPT: solid casters from 16B wpc_pos
+constexpr int kProgSlots = kCastSolidProg + 1;
 static_assert(kProgSlots < 256, "VkPipeKey::packed keeps the program in 8 bits");
 GLuint g_prog[kProgSlots] = {};
 Locs g_loc[kProgSlots];
@@ -823,6 +824,74 @@ struct VkPipeKey {
                (f(cfmt) & 0xffff) << 32 | (f(dfmt) & 0x3fff) << 48 | f(sten) << 62 | f(bias) << 63 | (f(clamp) != 0 ? 0x80ull : 0);
     }
 };
+struct CasterAlphaKey {
+    int32_t tex = -1;
+    uint8_t table = 0;
+    uint8_t tme = 0;
+    uint8_t flat = 0;
+    uint8_t fst = 0;
+    uint8_t kind_bucket = 0;  // 0: kept Tie/Shrub/Moby, 1: Tfrag, 2: Stream, 3..7: non-kept
+    uint64_t tex0 = 0;
+    uint64_t clamp = 0;
+    uint64_t tex1 = 0;
+    uint32_t test = 0;
+    gs::DrawState rep_st{};
+    bool operator==(const CasterAlphaKey& o) const {
+        return tex == o.tex && table == o.table && tme == o.tme && flat == o.flat &&
+               fst == o.fst && kind_bucket == o.kind_bucket && tex0 == o.tex0 &&
+               clamp == o.clamp && tex1 == o.tex1 && test == o.test;
+    }
+};
+struct CasterAlphaKeyHash {
+    size_t operator()(const CasterAlphaKey& k) const {
+        uint64_t h = 0xcbf29ce484222325ull;
+        auto mix = [&](uint64_t x) { h = (h ^ x) * 0x100000001b3ull; };
+        mix(static_cast<uint32_t>(k.tex));
+        mix(static_cast<uint64_t>(k.table) | (static_cast<uint64_t>(k.tme) << 8) |
+            (static_cast<uint64_t>(k.flat) << 16) | (static_cast<uint64_t>(k.fst) << 24) |
+            (static_cast<uint64_t>(k.kind_bucket) << 32));
+        mix(k.tex0);
+        mix(k.clamp);
+        mix(k.tex1);
+        mix(k.test);
+        return static_cast<size_t>(h);
+    }
+};
+struct CasterOptPlan {
+    bool valid = false;
+    uint64_t serial = 0;
+    uint64_t vk_frame = ~0ull;
+    const SceneFrame* scene = nullptr;
+    bool mobys_only = false;
+    bool is_cube = false;
+    float moby_dist = 0.0f;
+    uint64_t regs0[0x80] = {};
+    uint64_t skipped = 0;
+
+    uint32_t solid_count = 0;
+    uint32_t alpha_cmd_count = 0;
+    uint32_t total_chunks = 0;
+    uint32_t solid_runs_count = 0;
+    VkDescriptorBufferInfo chunks_bi{};
+    vk::GpuBuffer aabbs;
+    bool aabb_ready = false;
+
+    struct Range {
+        RunKind kind = RunKind::Stream;
+        uint32_t first = 0, count = 0;
+    };
+    std::vector<Range> solid_tfrag_ranges;
+    std::vector<Range> solid_other_ranges;
+    gs::DrawState solid_rep_st{};
+
+    struct AlphaGroup {
+        CasterAlphaKey key;
+        uint32_t cmd_first = 0, cmd_count = 0;
+        uint32_t run_count = 0;
+        std::vector<Range> ranges;
+    };
+    std::vector<AlphaGroup> alpha_groups;
+};
 struct VkWorld {
     bool tried = false, ok = false;
     VkShaderModule vs[2][kProgs] = {}, fs[4] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early
@@ -836,7 +905,16 @@ struct VkWorld {
     VkPipeline keep_cmp_pipe = VK_NULL_HANDLE;
     VkDescriptorSetLayout keep_cmp_set = VK_NULL_HANDLE;
     VkPipelineLayout keep_cmp_layout = VK_NULL_HANDLE;
-    vk::GpuBuffer wpc;  // (M34) the casters' kept vertices (set 0's binding 5)
+    VkShaderModule cast_solid_vs = VK_NULL_HANDLE;  // (M51) RAC3_PERF_CASTER_OPT
+    VkShaderModule cast_aabb_cs = VK_NULL_HANDLE, cast_cull_cs = VK_NULL_HANDLE;
+    VkPipeline cast_aabb_pipe = VK_NULL_HANDLE, cast_cull_pipe = VK_NULL_HANDLE;
+    VkDescriptorSetLayout cast_aabb_set = VK_NULL_HANDLE, cast_cull_set = VK_NULL_HANDLE;
+    VkPipelineLayout cast_aabb_layout = VK_NULL_HANDLE, cast_cull_layout = VK_NULL_HANDLE;
+    vk::GpuBuffer wpc;      // (M34) the casters' kept vertices (set 0's binding 5)
+    vk::GpuBuffer wpc_pos;  // (M51) 16-byte (wp, drop) kept vertices (set 0's binding 6)
+    uint64_t wpc_pos_serial = 0;
+    vk::GpuBuffer cast_solid_cmds, cast_solid_cnt, cast_alpha_cmds, cast_diag_cnt;
+    CasterOptPlan cast_plans[3];
     vk::GpuBuffer wpc_cmp, keep_cmp_cnt;  // (M49) RAC3_PERF_KEEP_CS=2 live verification buffers
     VkDescriptorSetLayout set0 = VK_NULL_HANDLE, set1 = VK_NULL_HANDLE, set2 = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -870,6 +948,8 @@ void vk_world_shutdown() {
         for (VkPipeline p : a)
             if (p != VK_NULL_HANDLE) vkDestroyPipeline(d, p, nullptr);
     if (g_vkw.keep_cmp_pipe != VK_NULL_HANDLE) vkDestroyPipeline(d, g_vkw.keep_cmp_pipe, nullptr);
+    if (g_vkw.cast_aabb_pipe != VK_NULL_HANDLE) vkDestroyPipeline(d, g_vkw.cast_aabb_pipe, nullptr);
+    if (g_vkw.cast_cull_pipe != VK_NULL_HANDLE) vkDestroyPipeline(d, g_vkw.cast_cull_pipe, nullptr);
     for (auto& v : g_vkw.vs)
         for (VkShaderModule m : v)
             if (m != VK_NULL_HANDLE) vkDestroyShaderModule(d, m, nullptr);
@@ -880,13 +960,24 @@ void vk_world_shutdown() {
         for (int k = 0; k < kProgs; ++k)
             if (v[k] != VK_NULL_HANDLE) vkDestroyShaderModule(d, v[k], nullptr);
     if (g_vkw.keep_cmp_cs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vkw.keep_cmp_cs, nullptr);
+    if (g_vkw.cast_solid_vs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vkw.cast_solid_vs, nullptr);
+    if (g_vkw.cast_aabb_cs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vkw.cast_aabb_cs, nullptr);
+    if (g_vkw.cast_cull_cs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vkw.cast_cull_cs, nullptr);
     vk::destroy_buffer_now(g_vkw.wpc);
+    vk::destroy_buffer_now(g_vkw.wpc_pos);
+    vk::destroy_buffer_now(g_vkw.cast_solid_cmds);
+    vk::destroy_buffer_now(g_vkw.cast_solid_cnt);
+    vk::destroy_buffer_now(g_vkw.cast_alpha_cmds);
+    vk::destroy_buffer_now(g_vkw.cast_diag_cnt);
+    for (CasterOptPlan& cp : g_vkw.cast_plans) vk::destroy_buffer_now(cp.aabbs);
     vk::destroy_buffer_now(g_vkw.wpc_cmp);
     vk::destroy_buffer_now(g_vkw.keep_cmp_cnt);
     if (g_vkw.layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, g_vkw.layout, nullptr);
     if (g_vkw.keep_layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, g_vkw.keep_layout, nullptr);
     if (g_vkw.keep_cmp_layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, g_vkw.keep_cmp_layout, nullptr);
-    for (VkDescriptorSetLayout l : {g_vkw.set0, g_vkw.set1, g_vkw.set2, g_vkw.keep_set, g_vkw.keep_cmp_set})
+    if (g_vkw.cast_aabb_layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, g_vkw.cast_aabb_layout, nullptr);
+    if (g_vkw.cast_cull_layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, g_vkw.cast_cull_layout, nullptr);
+    for (VkDescriptorSetLayout l : {g_vkw.set0, g_vkw.set1, g_vkw.set2, g_vkw.keep_set, g_vkw.keep_cmp_set, g_vkw.cast_aabb_set, g_vkw.cast_cull_set})
         if (l != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(d, l, nullptr);
     vk::destroy_buffer_now(g_vkw.dummy);
     g_vkw = VkWorld{};
@@ -935,9 +1026,10 @@ bool vk_world_init() {
     g_vkw.fs[1] = mod(sh::kMrpwEarlyFs, sizeof sh::kMrpwEarlyFs);
     g_vkw.fs[2] = mod(sh::kMrpwLitFs, sizeof sh::kMrpwLitFs);
     g_vkw.fs[3] = mod(sh::kMrpwLitEarlyFs, sizeof sh::kMrpwLitEarlyFs);
+    g_vkw.cast_solid_vs = mod(sh::kMrpwCastSolidVs, sizeof sh::kMrpwCastSolidVs);
     const VkShaderStageFlags vs = VK_SHADER_STAGE_VERTEX_BIT, fs = VK_SHADER_STAGE_FRAGMENT_BIT;
     const VkDescriptorType sb = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, ub = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, ci = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    g_vkw.set0 = vk_set_layout({{sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}});  // (M34: 5 the casters' kept vertices)
+    g_vkw.set0 = vk_set_layout({{sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}});  // (M34: 5 wpc; M51: 6 wpc_pos)
     g_vkw.set1 = vk_set_layout({{ub, vs | fs}, {ci, fs}});
     g_vkw.set2 = vk_set_layout({{ub, vs | fs}, {ci, fs}, {ci, fs}});
     const VkDescriptorSetLayout sets[3] = {g_vkw.set0, g_vkw.set1, g_vkw.set2};
@@ -950,7 +1042,7 @@ bool vk_world_init() {
     pci.pPushConstantRanges = &pcr;
     vkCreatePipelineLayout(vk::device(), &pci, nullptr, &g_vkw.layout);
     const VkShaderStageFlags cs = VK_SHADER_STAGE_COMPUTE_BIT;
-    g_vkw.keep_set = vk_set_layout({{sb, cs}, {sb, cs}, {sb, cs}, {sb, cs}, {sb, cs}, {sb, cs}, {ub, cs}});
+    g_vkw.keep_set = vk_set_layout({{sb, cs}, {sb, cs}, {sb, cs}, {sb, cs}, {sb, cs}, {sb, cs}, {ub, cs}, {sb, cs}});
     const VkPushConstantRange cpcr{cs, 0, 8};
     VkPipelineLayoutCreateInfo kpci{};
     kpci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -973,6 +1065,25 @@ bool vk_world_init() {
     vkCreatePipelineLayout(vk::device(), &kpci, nullptr, &g_vkw.keep_cmp_layout);
     g_vkw.keep_cmp_cs = mod(sh::kMrpwKeepCmpCs, sizeof sh::kMrpwKeepCmpCs);
     g_vkw.keep_cmp_pipe = vk::create_compute_pipeline(g_vkw.keep_cmp_layout, g_vkw.keep_cmp_cs);
+    g_vkw.cast_aabb_set = vk_set_layout({{sb, cs}, {sb, cs}, {sb, cs}});
+    const VkPushConstantRange apcr{cs, 0, 4};
+    VkPipelineLayoutCreateInfo apci{};
+    apci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    apci.setLayoutCount = 1;
+    apci.pSetLayouts = &g_vkw.cast_aabb_set;
+    apci.pushConstantRangeCount = 1;
+    apci.pPushConstantRanges = &apcr;
+    vkCreatePipelineLayout(vk::device(), &apci, nullptr, &g_vkw.cast_aabb_layout);
+    g_vkw.cast_aabb_cs = mod(sh::kMrpwCastAabbCs, sizeof sh::kMrpwCastAabbCs);
+    g_vkw.cast_aabb_pipe = vk::create_compute_pipeline(g_vkw.cast_aabb_layout, g_vkw.cast_aabb_cs);
+    g_vkw.cast_cull_set = vk_set_layout({{sb, cs}, {sb, cs}, {sb, cs}, {sb, cs}, {sb, cs}, {ub, cs}, {sb, cs}});
+    VkPipelineLayoutCreateInfo cpci{};
+    cpci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    cpci.setLayoutCount = 1;
+    cpci.pSetLayouts = &g_vkw.cast_cull_set;
+    vkCreatePipelineLayout(vk::device(), &cpci, nullptr, &g_vkw.cast_cull_layout);
+    g_vkw.cast_cull_cs = mod(sh::kMrpwCastCullCs, sizeof sh::kMrpwCastCullCs);
+    g_vkw.cast_cull_pipe = vk::create_compute_pipeline(g_vkw.cast_cull_layout, g_vkw.cast_cull_cs);
     vk::create_buffer(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, g_vkw.dummy);
     vk::register_shutdown_callback(vk_world_shutdown);
     for (const auto& v : g_vkw.vs)
@@ -983,7 +1094,8 @@ bool vk_world_init() {
     for (int i : {kProgShrub, kProgTie, kProgMoby})
         if (g_vkw.keep_pipe[0][i] == VK_NULL_HANDLE || g_vkw.keep_pipe[1][i] == VK_NULL_HANDLE) return false;
     return g_vkw.layout != VK_NULL_HANDLE && g_vkw.keep_layout != VK_NULL_HANDLE && g_vkw.keep_cmp_layout != VK_NULL_HANDLE &&
-           g_vkw.keep_cmp_pipe != VK_NULL_HANDLE;
+           g_vkw.keep_cmp_pipe != VK_NULL_HANDLE && g_vkw.cast_solid_vs != VK_NULL_HANDLE &&
+           g_vkw.cast_aabb_pipe != VK_NULL_HANDLE && g_vkw.cast_cull_pipe != VK_NULL_HANDLE;
 }
 
 // orig: (none) the pipeline of program `pi` (g_prog's index) in the GL state `d` names (vk_pipeline_state's, the pass's changes), for
@@ -1029,7 +1141,10 @@ VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d, bool dyn = f
     // (M34) past kAllProgs the casters' variants (init_gl's `var`): depth only (no fragment stage), the first pass's, the others'
     const int var = pi < kAllProgs ? -1 : (pi - kAllProgs) / kProgs, kind = pi % kProgs;
     const bool lit = pi >= 2 * kProgs, early = var == 6 || var == 8 || (var < 0 && (pi / kProgs) % 2 == 1);
-    if (var >= 11) {  // (M42) Original's: the store pass's (no fragment stage), the world's replays with the plain fragment program
+    if (pi == kCastSolidProg) {
+        x.vs = g_vkw.cast_solid_vs;
+        x.fs = VK_NULL_HANDLE;
+    } else if (var >= 11) {  // (M42) Original's: the store pass's (no fragment stage), the world's replays with the plain fragment program
         const bool oearly = var == 13 || var == 15;
         x.vs = var >= 14 ? g_vkw.owreplm_vs[kind] : var >= 12 ? g_vkw.owrepl_vs[kind] : g_vkw.ostore_vs[kind];
         x.fs = var == 11 ? VK_NULL_HANDLE : g_vkw.fs[oearly ? 1 : 0];
@@ -1080,7 +1195,7 @@ void vk_frame_words(const SceneFrame& S) {
 
 // orig: (none) (M23) set 0 (the storage buffers: glBindBufferBase 0..4's) and the tfrag triangles' index buffer bound for the draws
 void vk_bind_words() {
-    VkDescriptorBufferInfo bi[6];
+    VkDescriptorBufferInfo bi[7];
     const VkBuffer tw = reinterpret_cast<VkBuffer>(tpl_words().vk_buffer(vk::frame_index()));
     const VkBuffer tv = reinterpret_cast<VkBuffer>(tfrag_gpu_vk_vbo()), ti = reinterpret_cast<VkBuffer>(tfrag_gpu_vk_ibo());
     bi[0] = {tw != VK_NULL_HANDLE ? tw : g_vkw.dummy.buffer, 0, VK_WHOLE_SIZE};
@@ -1089,9 +1204,10 @@ void vk_bind_words() {
     bi[3] = {tv != VK_NULL_HANDLE ? tv : g_vkw.dummy.buffer, 0, VK_WHOLE_SIZE};
     bi[4] = g_vkw.dsc;
     bi[5] = {g_vkw.wpc.buffer != VK_NULL_HANDLE ? g_vkw.wpc.buffer : g_vkw.dummy.buffer, 0, VK_WHOLE_SIZE};  // (M34)
+    bi[6] = {g_vkw.wpc_pos.buffer != VK_NULL_HANDLE ? g_vkw.wpc_pos.buffer : g_vkw.dummy.buffer, 0, VK_WHOLE_SIZE};  // (M51)
     const VkDescriptorSet set = vk::alloc_descriptor_set(g_vkw.set0);
-    VkWriteDescriptorSet w[6]{};
-    for (uint32_t i = 0; i < 6; ++i) {
+    VkWriteDescriptorSet w[7]{};
+    for (uint32_t i = 0; i < 7; ++i) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[i].dstSet = set;
         w[i].dstBinding = i;
@@ -1099,7 +1215,7 @@ void vk_bind_words() {
         w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         w[i].pBufferInfo = &bi[i];
     }
-    vkUpdateDescriptorSets(vk::device(), 6, w, 0, nullptr);
+    vkUpdateDescriptorSets(vk::device(), 7, w, 0, nullptr);
     const VkCommandBuffer cb = vk::cmd();
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkw.layout, 0, 1, &set, 0, nullptr);
     if (ti != VK_NULL_HANDLE) vkCmdBindIndexBuffer(cb, ti, 0, VK_INDEX_TYPE_UINT32);
@@ -2709,6 +2825,20 @@ struct CasterStats {
     uint64_t merged = 0, merged_runs = 0;  // (M41) the later passes' subranges drawn as one draw, their runs
     uint64_t lit_store_frames = 0, lit_store_draws = 0, lit_store_runs = 0;  // (M47) lit frames without cascades: unkept vertices stored after casters
 } g_cst;
+struct CasterOptStats {  // (M51) RAC3_PERF_CASTER_OPT
+    uint64_t plans = 0, passes = 0, casc_passes = 0, cube_passes = 0;
+    uint64_t solid_chunks = 0, solid_runs = 0, alpha_groups = 0, alpha_chunks = 0, alpha_runs = 0;
+    uint64_t tfrag_solid_ranges = 0, tfrag_alpha_ranges = 0, other_ranges = 0;
+    uint64_t diag_casc_solid[2] = {}, diag_casc_alpha[2] = {};  // [vis, tot]
+    uint64_t diag_cube_solid[2] = {}, diag_cube_alpha[2] = {};  // [vis, tot]
+} g_copt_st;
+int caster_opt_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_CASTER_OPT");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
 
 // orig: (none) one batch of a caster pass: the runs (consecutive) drawn into the bound shadow target through the lit programs (uShPass
 // 1 / 2), depth only. `solid`: runs of any states that cast whole (their alpha test off), one batch; else the runs of one GS state with
@@ -2918,10 +3048,553 @@ void caster_batch(const RunKey& k, bool solid, const std::vector<uint32_t>& runs
     }
 }
 
+// (M51, RAC3_PERF_CASTER_OPT) order-independent caster grouping + 16B wpc_pos solid VS + GPU chunk AABB/frustum culling
+bool ensure_cast_buf(vk::GpuBuffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage) {
+    if (b.buffer != VK_NULL_HANDLE && b.size >= bytes) return true;
+    vk::destroy_buffer(b);
+    const VkDeviceSize alloc = std::max<VkDeviceSize>(bytes, std::max<VkDeviceSize>(b.size * 3 / 2, 16));
+    return vk::create_buffer(alloc, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, b);
+}
+void build_caster_opt_plan(CasterOptPlan& plan, const SceneFrame& S, const uint64_t* regs0, bool mobys_only, bool is_cube, float moby_dist) {
+    plan.valid = false;
+    plan.serial = S.serial;
+    plan.vk_frame = vk::frame_number();
+    plan.scene = &S;
+    plan.mobys_only = mobys_only;
+    plan.is_cube = is_cube;
+    plan.moby_dist = moby_dist;
+    std::memcpy(plan.regs0, regs0, sizeof plan.regs0);
+    plan.skipped = 0;
+    plan.solid_count = 0;
+    plan.alpha_cmd_count = 0;
+    plan.total_chunks = 0;
+    plan.solid_runs_count = 0;
+    plan.aabb_ready = false;
+    plan.solid_tfrag_ranges.clear();
+    plan.solid_other_ranges.clear();
+    plan.alpha_groups.clear();
+
+    struct Span {
+        uint32_t first, cnt;
+    };
+    static thread_local std::vector<std::array<uint32_t, 4>> chunks;
+    static thread_local std::vector<std::vector<Span>> alpha_kept_runs;
+    chunks.clear();
+    alpha_kept_runs.clear();
+
+    uint64_t regs[0x80];
+    std::memcpy(regs, regs0, sizeof regs);
+    int32_t tex[2] = {-1, -1};
+    uint8_t table[2] = {0, 0};
+
+    uint32_t solid_cur_first = 0, solid_cur_cnt = 0;
+    auto push_solid_chunks = [&](uint32_t first, uint32_t cnt) {
+        for (uint32_t off = 0; off < cnt;) {
+            const uint32_t n = std::min<uint32_t>(192u, cnt - off);
+            chunks.push_back({first + off, n, 0u, 0u});
+            off += n;
+        }
+    };
+    auto flush_solid_span = [&] {
+        if (solid_cur_cnt != 0) {
+            push_solid_chunks(solid_cur_first, solid_cur_cnt);
+            solid_cur_cnt = 0;
+        }
+    };
+
+    bool have_solid_st = false;
+    std::unordered_map<CasterAlphaKey, size_t, CasterAlphaKeyHash> alpha_map;
+    const size_t cmda_n = g_vkw.cmda.size() / 4, cmde_n = g_vkw.cmde.size() / 5, desc_n = g_vkw.desc.size() / 8;
+
+    auto add_range = [](std::vector<CasterOptPlan::Range>& dst, RunKind kind, uint32_t ri, const uint32_t* cmd_words, size_t stride, size_t n_limit) {
+        if (!dst.empty() && dst.back().kind == kind) {
+            const uint32_t prev_end = dst.back().first + dst.back().count;
+            bool gap_empty = ri >= prev_end && ri < n_limit;
+            for (uint32_t k = prev_end; gap_empty && k < ri; ++k) {
+                if (cmd_words[stride * k] != 0) gap_empty = false;
+            }
+            if (gap_empty) {
+                dst.back().count = ri - dst.back().first + 1u;
+                return;
+            }
+        }
+        dst.push_back({kind, ri, 1u});
+    };
+
+    for (const ScenePass& sp : S.passes) {
+        if (sp.pass > kPassMobyRange || (mobys_only && sp.pass != kPassMobyRange)) continue;
+        uint32_t w = sp.wfirst;
+        for (uint32_t ri = sp.run_first; ri < sp.run_first + sp.run_count; ++ri) {
+            const SceneRun& r = S.runs[ri];
+            for (; w < r.wend && w < S.writes.size(); ++w) {
+                const SceneWrite& sw = S.writes[w];
+                regs[sw.reg & 0x7f] = sw.v;
+                if (sw.reg == 0x06 || sw.reg == 0x07) {
+                    tex[sw.reg - 0x06] = sw.tex;
+                    table[sw.reg - 0x06] = sw.table;
+                }
+            }
+            if ((r.kind == RunKind::Stream && r.b == 0) || (r.kind == RunKind::Tfrag && r.c == 0)) continue;
+            if (r.kind == RunKind::Shrub && S.recs[S.gdraws[r.a].rec + 41] != 0) continue;
+            RunKey made;
+            made.st = state_of(regs);
+            const gs::DrawState& st = made.st;
+            if (fld(st.zbuf, 32, 1) != 0 || fld(st.test, 16, 1) == 0 || fld(st.test, 17, 2) == 0) {
+                ++plan.skipped;
+                continue;
+            }
+            if (!is_cube && moby_dist > 0.0f && r.kind == RunKind::Moby) {
+                float f15 = 0.0f;
+                std::memcpy(&f15, &S.recs[S.gdraws[r.a].rec + 15], 4);
+                if (std::fabs(f15) > moby_dist) continue;
+            }
+            const int ctx = static_cast<int>(fld(st.prim, 9, 1));
+            made.tex = tex[ctx];
+            made.table = table[ctx];
+            bool solid = fld(st.test, 0, 1) == 0 || alpha_state(made, alpha_state_needs_vert(made) && run_vert_opaque(S, r)) <= 1;
+            const bool tme = !solid && fld(st.prim, 4, 1) != 0;
+            if (!solid && tme) {
+                const TexRef* tr = nullptr;
+                if (made.tex >= 0 && made.table < g_level.ref.size() && static_cast<size_t>(made.tex) < g_level.ref[made.table].size() &&
+                    g_level.ref[made.table][static_cast<size_t>(made.tex)].bucket >= 0)
+                    tr = &g_level.ref[made.table][static_cast<size_t>(made.tex)];
+                const gs::TexImage* gimg = tr == nullptr && made.tex == mrpm::kSpecialTexture ? gs_texture(st.tex0) : nullptr;
+                if (tr == nullptr && gimg == nullptr) solid = true;
+            }
+            const bool is_kept = keepable(r.kind) && ri < g_cast_kept.size() && g_cast_kept[ri] != 0 &&
+                                 ri < cmda_n && ri < desc_n && g_vkw.cmda[4 * ri] > 0 && g_vkw.cmda[4 * ri + 1] == 1;
+            if (solid) {
+                if (!have_solid_st) {
+                    plan.solid_rep_st = st;
+                    have_solid_st = true;
+                }
+                if (is_kept) {
+                    const uint32_t slot = g_vkw.desc[8 * ri + 7];
+                    const uint32_t cnt = g_vkw.cmda[4 * ri];
+                    ++plan.solid_runs_count;
+                    if (solid_cur_cnt > 0 && solid_cur_first + solid_cur_cnt == slot && (solid_cur_cnt % 3u) == 0 && (cnt % 3u) == 0) {
+                        solid_cur_cnt += cnt;
+                    } else {
+                        flush_solid_span();
+                        solid_cur_first = slot;
+                        solid_cur_cnt = cnt;
+                    }
+                } else if (r.kind == RunKind::Tfrag) {
+                    add_range(plan.solid_tfrag_ranges, RunKind::Tfrag, ri, g_vkw.cmde.data(), 5, cmde_n);
+                } else {
+                    add_range(plan.solid_other_ranges, r.kind, ri, g_vkw.cmda.data(), 4, cmda_n);
+                }
+                continue;
+            }
+
+            CasterAlphaKey ak;
+            ak.tme = tme ? 1 : 0;
+            ak.flat = fld(st.prim, 3, 1) == 0 ? 1 : 0;
+            ak.test = static_cast<uint32_t>(st.test & 0x3fffu);
+            if (tme) {
+                ak.tex = made.tex;
+                ak.table = made.table;
+                ak.fst = static_cast<uint8_t>(fld(st.prim, 8, 1));
+                ak.tex0 = made.tex == mrpm::kSpecialTexture ? st.tex0 : (st.tex0 & (7ull << 34));
+                ak.clamp = st.clamp;
+                ak.tex1 = st.tex1;
+            }
+            if (is_kept) ak.kind_bucket = 0;
+            else if (r.kind == RunKind::Tfrag) ak.kind_bucket = 1;
+            else if (r.kind == RunKind::Stream) ak.kind_bucket = 2;
+            else ak.kind_bucket = static_cast<uint8_t>(3 + (r.kind == RunKind::Shrub ? 0 : r.kind == RunKind::Tie ? 1 : 2));
+            ak.rep_st = st;
+
+            auto [it, fresh] = alpha_map.emplace(ak, plan.alpha_groups.size());
+            if (fresh) {
+                CasterOptPlan::AlphaGroup g;
+                g.key = ak;
+                plan.alpha_groups.push_back(std::move(g));
+                alpha_kept_runs.emplace_back();
+            }
+            const size_t gi = it->second;
+            CasterOptPlan::AlphaGroup& grp = plan.alpha_groups[gi];
+            ++grp.run_count;
+            if (ak.kind_bucket == 0) {
+                alpha_kept_runs[gi].push_back({g_vkw.desc[8 * ri + 7], g_vkw.cmda[4 * ri]});
+            } else if (ak.kind_bucket == 1) {
+                add_range(grp.ranges, RunKind::Tfrag, ri, g_vkw.cmde.data(), 5, cmde_n);
+            } else {
+                add_range(grp.ranges, r.kind, ri, g_vkw.cmda.data(), 4, cmda_n);
+            }
+        }
+    }
+    flush_solid_span();
+    plan.solid_count = static_cast<uint32_t>(chunks.size());
+
+    // Emit coalesced alpha chunks after all solid chunks in the unified chunks array
+    for (size_t gi = 0; gi < plan.alpha_groups.size(); ++gi) {
+        CasterOptPlan::AlphaGroup& grp = plan.alpha_groups[gi];
+        if (grp.key.kind_bucket != 0) continue;
+        std::vector<Span>& spans = alpha_kept_runs[gi];
+        std::sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) { return a.first < b.first; });
+        grp.cmd_first = plan.alpha_cmd_count;
+        uint32_t cur_first = 0, cur_cnt = 0;
+        auto push_alpha_chunks = [&](uint32_t first, uint32_t cnt) {
+            for (uint32_t off = 0; off < cnt;) {
+                const uint32_t n = std::min<uint32_t>(192u, cnt - off);
+                chunks.push_back({first + off, n, plan.alpha_cmd_count, 0u});
+                ++plan.alpha_cmd_count;
+                off += n;
+            }
+        };
+        for (const Span& sp : spans) {
+            if (cur_cnt > 0 && cur_first + cur_cnt == sp.first && (cur_cnt % 3u) == 0 && (sp.cnt % 3u) == 0) {
+                cur_cnt += sp.cnt;
+            } else {
+                if (cur_cnt != 0) push_alpha_chunks(cur_first, cur_cnt);
+                cur_first = sp.first;
+                cur_cnt = sp.cnt;
+            }
+        }
+        if (cur_cnt != 0) push_alpha_chunks(cur_first, cur_cnt);
+        grp.cmd_count = plan.alpha_cmd_count - grp.cmd_first;
+    }
+
+    // Put kept alpha groups first so pipeline binds are minimal
+    std::stable_sort(plan.alpha_groups.begin(), plan.alpha_groups.end(),
+                     [](const CasterOptPlan::AlphaGroup& a, const CasterOptPlan::AlphaGroup& b) {
+                         return (a.key.kind_bucket == 0) > (b.key.kind_bucket == 0);
+                     });
+
+    plan.total_chunks = static_cast<uint32_t>(chunks.size());
+    if (plan.total_chunks > 0) {
+        const VkDeviceSize ch_bytes = static_cast<VkDeviceSize>(chunks.size()) * 16;
+        const vk::RingAlloc ra = vk::alloc_ring(ch_bytes, 16);
+        std::memcpy(ra.ptr, chunks.data(), ch_bytes);
+        plan.chunks_bi = {ra.buffer, ra.offset, ch_bytes};
+        if (!ensure_cast_buf(plan.aabbs, static_cast<VkDeviceSize>(plan.total_chunks) * 32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT))
+            return;
+    }
+    if (plan.solid_count > 0 &&
+        !ensure_cast_buf(g_vkw.cast_solid_cmds, static_cast<VkDeviceSize>(plan.solid_count) * 16,
+                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT))
+        return;
+    if (!ensure_cast_buf(g_vkw.cast_solid_cnt, 16,
+                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT))
+        return;
+    if (plan.alpha_cmd_count > 0 &&
+        !ensure_cast_buf(g_vkw.cast_alpha_cmds, static_cast<VkDeviceSize>(plan.alpha_cmd_count) * 16,
+                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT))
+        return;
+    plan.valid = true;
+    ++g_copt_st.plans;
+}
+
+void draw_casters_opt(const SceneFrame& S, const uint64_t* regs0, const gs::HostState& hs, const RenderView& v,
+                      const float* vp, const float* cube, bool mobys_only, int copt_mode) {
+    const bool is_cube = cube != nullptr;
+    const float moby_dist = is_cube ? 0.0f : lighting_moby_distance();
+    CasterOptPlan& plan = g_vkw.cast_plans[is_cube ? (mobys_only ? 2 : 1) : 0];
+    if (!plan.valid || plan.serial != S.serial || plan.vk_frame != vk::frame_number() || plan.scene != &S ||
+        plan.mobys_only != mobys_only || plan.is_cube != is_cube || plan.moby_dist != moby_dist ||
+        std::memcmp(plan.regs0, regs0, sizeof plan.regs0) != 0) {
+        build_caster_opt_plan(plan, S, regs0, mobys_only, is_cube, moby_dist);
+        if (!plan.valid) return;
+    }
+    g_cst.skipped += plan.skipped;
+    ++g_copt_st.passes;
+    ++(is_cube ? g_copt_st.cube_passes : g_copt_st.casc_passes);
+    g_copt_st.solid_chunks += plan.solid_count;
+    g_copt_st.solid_runs += plan.solid_runs_count;
+    g_copt_st.alpha_groups += plan.alpha_groups.size();
+    g_copt_st.alpha_chunks += plan.alpha_cmd_count;
+    g_copt_st.tfrag_solid_ranges += plan.solid_tfrag_ranges.size();
+    for (const CasterOptPlan::AlphaGroup& grp : plan.alpha_groups) {
+        g_copt_st.alpha_runs += grp.run_count;
+        if (grp.key.kind_bucket == 1) g_copt_st.tfrag_alpha_ranges += grp.ranges.size();
+        else if (grp.key.kind_bucket != 0) g_copt_st.other_ranges += grp.ranges.size();
+    }
+    g_copt_st.other_ranges += plan.solid_other_ranges.size();
+
+    if (plan.total_chunks == 0 && plan.solid_tfrag_ranges.empty() && plan.solid_other_ranges.empty() && plan.alpha_groups.empty())
+        return;
+
+    const VkCommandBuffer cb = vk::cmd();
+    if (copt_mode == 2 && g_vkw.cast_diag_cnt.buffer == VK_NULL_HANDLE)
+        vk::create_buffer(16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                          vk::readback_memory_flags(), g_vkw.cast_diag_cnt, true);
+
+    if (plan.total_chunks > 0) {
+        vk::end_rendering();
+        if (!plan.aabb_ready) {
+            {
+                VkMemoryBarrier mb{};
+                mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                mb.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+                mb.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     0, 1, &mb, 0, nullptr, 0, nullptr);
+                prof::count(prof::kCntBarrier);
+            }
+            VkDescriptorBufferInfo bi[3] = {
+                {g_vkw.wpc_pos.buffer, 0, VK_WHOLE_SIZE},
+                plan.chunks_bi,
+                {plan.aabbs.buffer, 0, VK_WHOLE_SIZE},
+            };
+            const VkDescriptorSet aset = vk::alloc_descriptor_set(g_vkw.cast_aabb_set);
+            VkWriteDescriptorSet w[3]{};
+            for (uint32_t i = 0; i < 3; ++i) {
+                w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                w[i].dstSet = aset;
+                w[i].dstBinding = i;
+                w[i].descriptorCount = 1;
+                w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                w[i].pBufferInfo = &bi[i];
+            }
+            vkUpdateDescriptorSets(vk::device(), 3, w, 0, nullptr);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vkw.cast_aabb_pipe);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vkw.cast_aabb_layout, 0, 1, &aset, 0, nullptr);
+            vkCmdPushConstants(cb, g_vkw.cast_aabb_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &plan.total_chunks);
+            vkCmdDispatch(cb, plan.total_chunks, 1, 1);
+            {
+                VkMemoryBarrier mb{};
+                mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     0, 1, &mb, 0, nullptr, 0, nullptr);
+                prof::count(prof::kCntBarrier);
+            }
+            plan.aabb_ready = true;
+        }
+        {
+            VkMemoryBarrier mb{};
+            mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            mb.srcAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 1, &mb, 0, nullptr, 0, nullptr);
+            prof::count(prof::kCntBarrier);
+        }
+        vkCmdFillBuffer(cb, g_vkw.cast_solid_cnt.buffer, 0, 16, 0u);
+        const bool do_diag = copt_mode == 2 && g_vkw.cast_diag_cnt.buffer != VK_NULL_HANDLE && g_vkw.cast_diag_cnt.mapped != nullptr;
+        if (do_diag) vkCmdFillBuffer(cb, g_vkw.cast_diag_cnt.buffer, 0, 16, 0u);
+        {
+            VkMemoryBarrier mb{};
+            mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 1, &mb, 0, nullptr, 0, nullptr);
+            prof::count(prof::kCntBarrier);
+        }
+        struct CullUbo {
+            float vp[16];
+            float sphere[4];
+            uint32_t num_chunks, depth_clamp, solid_count, diag;
+        } cu{};
+        static_assert(sizeof(CullUbo) == 96);
+        std::memcpy(cu.vp, vp, sizeof cu.vp);
+        if (cube != nullptr) std::memcpy(cu.sphere, cube, sizeof cu.sphere);
+        cu.num_chunks = plan.total_chunks;
+        cu.depth_clamp = is_cube ? 0u : 1u;
+        cu.solid_count = plan.solid_count;
+        cu.diag = do_diag ? 1u : 0u;
+        const vk::RingAlloc cura = vk::alloc_ring(sizeof cu, 16);
+        std::memcpy(cura.ptr, &cu, sizeof cu);
+
+        VkDescriptorBufferInfo cbi[7] = {
+            {plan.aabbs.buffer, 0, VK_WHOLE_SIZE},
+            plan.chunks_bi,
+            {g_vkw.cast_solid_cmds.buffer != VK_NULL_HANDLE ? g_vkw.cast_solid_cmds.buffer : g_vkw.dummy.buffer, 0, VK_WHOLE_SIZE},
+            {g_vkw.cast_solid_cnt.buffer, 0, 16},
+            {g_vkw.cast_alpha_cmds.buffer != VK_NULL_HANDLE ? g_vkw.cast_alpha_cmds.buffer : g_vkw.dummy.buffer, 0, VK_WHOLE_SIZE},
+            {cura.buffer, cura.offset, sizeof cu},
+            {do_diag ? g_vkw.cast_diag_cnt.buffer : g_vkw.dummy.buffer, 0, do_diag ? 16u : VK_WHOLE_SIZE},
+        };
+        const VkDescriptorSet cset = vk::alloc_descriptor_set(g_vkw.cast_cull_set);
+        VkWriteDescriptorSet cw[7]{};
+        for (uint32_t i = 0; i < 7; ++i) {
+            cw[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            cw[i].dstSet = cset;
+            cw[i].dstBinding = i;
+            cw[i].descriptorCount = 1;
+            cw[i].descriptorType = i == 5 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            cw[i].pBufferInfo = &cbi[i];
+        }
+        vkUpdateDescriptorSets(vk::device(), 7, cw, 0, nullptr);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vkw.cast_cull_pipe);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vkw.cast_cull_layout, 0, 1, &cset, 0, nullptr);
+        vkCmdDispatch(cb, (plan.total_chunks + 63u) / 64u, 1, 1);
+        {
+            VkMemoryBarrier mb{};
+            mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | (do_diag ? VK_ACCESS_HOST_READ_BIT : 0);
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | (do_diag ? VK_PIPELINE_STAGE_HOST_BIT : 0),
+                                 0, 1, &mb, 0, nullptr, 0, nullptr);
+            prof::count(prof::kCntBarrier);
+        }
+        vk::ensure_rendering();
+    } else {
+        vk::ensure_rendering();
+    }
+
+    VkDrawState ds;
+    vk_bind_words();
+    const VkDescriptorSet ls = vk_lit_set(v, vp, cube);
+    vk_bind_set2(ls, &ds);
+    vk_push_pass(cb, 0, &ds);
+
+    vk::GraphicsPipelineDesc d{};
+    d.depth_test = true;
+    d.depth_write = true;
+    d.depth_compare = VK_COMPARE_OP_LESS;
+    d.blend_enable = false;
+    d.color_write_mask = 0;
+    d.depth_clamp = !is_cube;
+    d.depth_bias_enable = true;
+    d.depth_bias_constant = 2.0f;
+    d.depth_bias_slope = 1.5f;
+
+    if (plan.solid_count > 0) {
+        const VkPipeline spipe = vk_world_pipe(kCastSolidProg, d);
+        vk_bind_pipe(cb, spipe, false, &ds);
+        vkCmdDrawIndirectCount(cb, g_vkw.cast_solid_cmds.buffer, 0, g_vkw.cast_solid_cnt.buffer, 0, plan.solid_count, 16);
+        ++g_cst.batches;
+        ++g_cst.draws;
+        ++g_cst.depth_draws;
+        ++g_cst.replayed;
+    }
+
+    if (!plan.solid_tfrag_ranges.empty() || !plan.solid_other_ranges.empty()) {
+        g_vkw.tex = VK_NULL_HANDLE, g_vkw.smp = VK_NULL_HANDLE;
+        namespace U = vk::shaders::ubo;
+        vk_bind_batch([&](uint8_t* p) {
+            const UboW w{p};
+            w.i(U::kWorld_uDepthMode, 0);
+            w.f(U::kWorld_uFb, hs.fbw), w.f(U::kWorld_uFb + 4, hs.fbh);
+            w.i(U::kWorld_uRt, hs.rt);
+            w.f(U::kWorld_uScaleX, hs.sx);
+            w.i(U::kWorld_uProj, 0);
+            w.fv(U::kWorld_uNdc, g_ndc, 2);
+            w.i(U::kWorld_uFge, 0);
+            w.i(U::kWorld_uMipFull, 0);
+            w.f(U::kWorld_uOff, static_cast<float>(fld(plan.solid_rep_st.xyoffset, 0, 16))),
+                w.f(U::kWorld_uOff + 4, static_cast<float>(fld(plan.solid_rep_st.xyoffset, 32, 16)));
+            w.i(U::kWorld_uFlat, fld(plan.solid_rep_st.prim, 3, 1) == 0 ? 1 : 0);
+            w.i(U::kWorld_uAte, 0);
+            w.i(U::kWorld_uTme, 0);
+        }, &ds);
+        ++g_cst.batches;
+        if (!plan.solid_tfrag_ranges.empty()) {
+            const VkPipeline tfpipe = vk_world_pipe(kDepthProgs + kProgTfrag, d);
+            vk_bind_pipe(cb, tfpipe, false, &ds);
+            for (const CasterOptPlan::Range& r : plan.solid_tfrag_ranges) {
+                vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(r.first) * 20, r.count, 20);
+                ++g_cst.draws;
+                ++g_cst.depth_draws;
+            }
+        }
+        for (const CasterOptPlan::Range& r : plan.solid_other_ranges) {
+            const int pk = r.kind == RunKind::Stream ? kProgStream : r.kind == RunKind::Shrub ? kProgShrub : r.kind == RunKind::Tie ? kProgTie : kProgMoby;
+            vk_bind_pipe(cb, vk_world_pipe(kDepthProgs + pk, d), false, &ds);
+            vkCmdDrawIndirect(cb, g_vkw.cmda_buf, g_vkw.cmda_off + static_cast<VkDeviceSize>(r.first) * 16, r.count, 16);
+            ++g_cst.draws;
+            ++g_cst.depth_draws;
+        }
+    }
+
+    for (const CasterOptPlan::AlphaGroup& grp : plan.alpha_groups) {
+        const gs::DrawState& st = grp.key.rep_st;
+        const bool tme = grp.key.tme != 0;
+        int white = 0, mip_n = 0;
+        float layer = 0.0f;
+        if (tme) {
+            RunKey rk{st, grp.key.tex, grp.key.table};
+            bind_run_texture(rk, true, white, layer, mip_n, 0);
+        } else {
+            g_vkw.tex = VK_NULL_HANDLE, g_vkw.smp = VK_NULL_HANDLE;
+        }
+        namespace U = vk::shaders::ubo;
+        vk_bind_batch([&](uint8_t* p) {
+            const UboW w{p};
+            w.i(U::kWorld_uDepthMode, 0);
+            w.f(U::kWorld_uFb, hs.fbw), w.f(U::kWorld_uFb + 4, hs.fbh);
+            w.i(U::kWorld_uRt, hs.rt);
+            w.f(U::kWorld_uScaleX, hs.sx);
+            w.i(U::kWorld_uProj, 0);
+            w.fv(U::kWorld_uNdc, g_ndc, 2);
+            w.i(U::kWorld_uFge, 0);
+            w.i(U::kWorld_uMipFull, 0);
+            w.f(U::kWorld_uOff, static_cast<float>(fld(st.xyoffset, 0, 16))), w.f(U::kWorld_uOff + 4, static_cast<float>(fld(st.xyoffset, 32, 16)));
+            w.i(U::kWorld_uFlat, grp.key.flat);
+            w.i(U::kWorld_uAte, 1);
+            w.f(U::kWorld_uLayer, layer);
+            w.i(U::kWorld_uWhite, white);
+            w.i(U::kWorld_uTme, tme && white == 0 ? 1 : 0);
+            w.i(U::kWorld_uTfx, static_cast<int>(fld(st.tex0, 35, 2)));
+            w.i(U::kWorld_uTcc, static_cast<int>(fld(st.tex0, 34, 1)));
+            w.i(U::kWorld_uAtst, static_cast<int>(fld(st.test, 1, 3)));
+            w.i(U::kWorld_uAref, static_cast<int>(fld(st.test, 4, 8)));
+            w.i(U::kWorld_uAfail, static_cast<int>(fld(st.test, 12, 2)));
+            w.i(U::kWorld_uMipN, mip_n);
+            w.i(U::kWorld_uMipLcm, static_cast<int>(fld(st.tex1, 0, 1)));
+            w.i(U::kWorld_uMipMxl, static_cast<int>(std::min(fld(st.tex1, 2, 3), 3u)));
+            w.f(U::kWorld_uMipK, static_cast<float>(static_cast<int32_t>(fld(st.tex1, 32, 12) << 20) >> 20) / 16.0f);
+            w.f(U::kWorld_uMipL, static_cast<float>(1u << fld(st.tex1, 19, 2)));
+        }, &ds);
+        ++g_cst.batches;
+        if (grp.key.kind_bucket == 0) {
+            vk_bind_pipe(cb, vk_world_pipe(kReplMF + kProgTie, d), false, &ds);
+            vkCmdDrawIndirect(cb, g_vkw.cast_alpha_cmds.buffer, static_cast<VkDeviceSize>(grp.cmd_first) * 16, grp.cmd_count, 16);
+            ++g_cst.draws;
+            ++g_cst.fs_draws;
+            ++g_cst.replayed;
+        } else if (grp.key.kind_bucket == 1) {
+            vk_bind_pipe(cb, vk_world_pipe(kProgTfrag + 2 * kProgs, d), false, &ds);
+            for (const CasterOptPlan::Range& r : grp.ranges) {
+                vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(r.first) * 20, r.count, 20);
+                ++g_cst.draws;
+                ++g_cst.fs_draws;
+            }
+        } else {
+            const int pk = grp.key.kind_bucket == 2 ? kProgStream : grp.key.kind_bucket == 3 ? kProgShrub : grp.key.kind_bucket == 4 ? kProgTie : kProgMoby;
+            vk_bind_pipe(cb, vk_world_pipe(pk + 2 * kProgs, d), false, &ds);
+            for (const CasterOptPlan::Range& r : grp.ranges) {
+                vkCmdDrawIndirect(cb, g_vkw.cmda_buf, g_vkw.cmda_off + static_cast<VkDeviceSize>(r.first) * 16, r.count, 16);
+                ++g_cst.draws;
+                ++g_cst.fs_draws;
+            }
+        }
+    }
+
+    if (copt_mode == 2 && plan.total_chunks > 0 && g_vkw.cast_diag_cnt.buffer != VK_NULL_HANDLE && g_vkw.cast_diag_cnt.mapped != nullptr) {
+        vk::submit_immediate([](VkCommandBuffer) {});
+        const VkMappedMemoryRange mr{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, g_vkw.cast_diag_cnt.memory, 0, VK_WHOLE_SIZE};
+        vkInvalidateMappedMemoryRanges(vk::device(), 1, &mr);
+        uint32_t dcnt[4] = {};
+        std::memcpy(dcnt, g_vkw.cast_diag_cnt.mapped, sizeof dcnt);
+        if (is_cube) {
+            g_copt_st.diag_cube_solid[0] += dcnt[1], g_copt_st.diag_cube_solid[1] += dcnt[0];
+            g_copt_st.diag_cube_alpha[0] += dcnt[3], g_copt_st.diag_cube_alpha[1] += dcnt[2];
+        } else {
+            g_copt_st.diag_casc_solid[0] += dcnt[1], g_copt_st.diag_casc_solid[1] += dcnt[0];
+            g_copt_st.diag_casc_alpha[0] += dcnt[3], g_copt_st.diag_casc_alpha[1] += dcnt[2];
+        }
+    }
+}
+
 // orig: (none) the frame's world and moby draws (the passes 0..3 of its scene; the effects' not) into the bound shadow target: the
 // GS states as the ranges' writes make them (from the first place's registers); a state that writes no Z (glass, the effects' glows)
 // or tests none casts nothing; consecutive runs casting whole drawn together, the alpha-tested ones by their state
 void draw_casters(const SceneFrame& S, const uint64_t* regs0, const gs::HostState& hs, const RenderView& v, const float* vp, const float* cube, bool mobys_only = false) {
+    const int copt = caster_opt_mode();
+    if (vk::is_active() && copt != 0 && g_cast_kept_serial == S.serial && g_cast_phase == 2 &&
+        g_vkw.wpc_pos_serial == S.serial && g_vkw.wpc_pos.buffer != VK_NULL_HANDLE &&
+        vk::has_draw_indirect_count() && g_vkw.cast_solid_vs != VK_NULL_HANDLE &&
+        g_vkw.cast_aabb_pipe != VK_NULL_HANDLE && g_vkw.cast_cull_pipe != VK_NULL_HANDLE) {
+        draw_casters_opt(S, regs0, hs, v, vp, cube, mobys_only, copt);
+        return;
+    }
     std::fill(std::begin(g_caster_set), std::end(g_caster_set), false);
     VkDrawState ds;
     if (vk::is_active()) {  // (M23) the pass's sets: the words (set 0), the casters' block (set 2: lighting_bind_caster's)
@@ -3209,7 +3882,7 @@ void build_wg_first(const std::vector<JobT>& jobs, uint32_t total, std::vector<u
     wg_first[num_wg] = static_cast<uint32_t>(jobs.size() - 1u);
 }
 bool vk_keep_cs(const SceneFrame& S, const RenderView* v, bool lit, std::vector<uint8_t>& kept, vk::GpuBuffer& dst_wpc,
-                uint64_t* out_dispatches = nullptr, uint64_t* out_runs = nullptr) {
+                uint64_t* out_dispatches = nullptr, uint64_t* out_runs = nullptr, vk::GpuBuffer* dst_wpc_pos = nullptr) {
     const size_t m = std::min({S.runs.size(), g_vkw.cmda.size() / 4, g_vkw.desc.size() / 8});
     kept.assign(S.runs.size(), 0);
     if (m == 0 || g_wpc_slots == 0) return false;
@@ -3220,6 +3893,15 @@ bool vk_keep_cs(const SceneFrame& S, const RenderView* v, bool lit, std::vector<
                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, dst_wpc);
     }
     if (dst_wpc.buffer == VK_NULL_HANDLE) return false;
+    if (dst_wpc_pos != nullptr) {
+        const size_t pbytes = static_cast<size_t>(g_wpc_slots) * 16;
+        if (dst_wpc_pos->buffer == VK_NULL_HANDLE || dst_wpc_pos->size < pbytes) {
+            vk::destroy_buffer(*dst_wpc_pos);
+            vk::create_buffer(std::max<size_t>(pbytes, static_cast<size_t>(dst_wpc_pos->size) * 3 / 2),
+                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, *dst_wpc_pos);
+        }
+        if (dst_wpc_pos->buffer == VK_NULL_HANDLE) return false;
+    }
 
     struct Job {
         uint32_t run_idx, end;
@@ -3274,12 +3956,13 @@ bool vk_keep_cs(const SceneFrame& S, const RenderView* v, bool lit, std::vector<
         lighting_vk_block(static_cast<uint8_t*>(lit_ra.ptr), *v, nullptr, nullptr);
     }
     const VkBuffer tw = reinterpret_cast<VkBuffer>(tpl_words().vk_buffer(vk::frame_index()));
-    VkDescriptorBufferInfo base_bi[7]{};
+    VkDescriptorBufferInfo base_bi[8]{};
     base_bi[0] = {tw != VK_NULL_HANDLE ? tw : g_vkw.dummy.buffer, 0, VK_WHOLE_SIZE};
     base_bi[1] = g_vkw.rec;
     base_bi[2] = g_vkw.dsc;
     base_bi[3] = {dst_wpc.buffer, 0, VK_WHOLE_SIZE};
     base_bi[6] = {lit_ra.buffer, lit_ra.offset, vk::shaders::ubo::kLit_size};
+    base_bi[7] = {dst_wpc_pos != nullptr && dst_wpc_pos->buffer != VK_NULL_HANDLE ? dst_wpc_pos->buffer : g_vkw.dummy.buffer, 0, VK_WHOLE_SIZE};
 
     const prof::Zone sz(prof::kGpuOrigStore);
     vk::end_rendering();
@@ -3300,15 +3983,16 @@ bool vk_keep_cs(const SceneFrame& S, const RenderView* v, bool lit, std::vector<
         std::memcpy(jra.ptr, kb.jobs.data(), kb.jobs.size() * sizeof(Job));
         const vk::RingAlloc wra = vk::alloc_ring(kb.wg_first.size() * sizeof(uint32_t), 16);
         std::memcpy(wra.ptr, kb.wg_first.data(), kb.wg_first.size() * sizeof(uint32_t));
-        VkDescriptorBufferInfo bi[7] = {
+        VkDescriptorBufferInfo bi[8] = {
             base_bi[0], base_bi[1], base_bi[2], base_bi[3],
             {jra.buffer, jra.offset, kb.jobs.size() * sizeof(Job)},
             {wra.buffer, wra.offset, kb.wg_first.size() * sizeof(uint32_t)},
             base_bi[6],
+            base_bi[7],
         };
         const VkDescriptorSet set = vk::alloc_descriptor_set(g_vkw.keep_set);
-        VkWriteDescriptorSet w[7]{};
-        for (uint32_t i = 0; i < 7; ++i) {
+        VkWriteDescriptorSet w[8]{};
+        for (uint32_t i = 0; i < 8; ++i) {
             w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w[i].dstSet = set;
             w[i].dstBinding = i;
@@ -3316,7 +4000,7 @@ bool vk_keep_cs(const SceneFrame& S, const RenderView* v, bool lit, std::vector<
             w[i].descriptorType = i == 6 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             w[i].pBufferInfo = &bi[i];
         }
-        vkUpdateDescriptorSets(vk::device(), 7, w, 0, nullptr);
+        vkUpdateDescriptorSets(vk::device(), 8, w, 0, nullptr);
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vkw.keep_pipe[lit ? 1 : 0][kb.prog_idx]);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vkw.keep_layout, 0, 1, &set, 0, nullptr);
         const uint32_t push[2] = {kb.total, static_cast<uint32_t>(kb.jobs.size())};
@@ -3546,15 +4230,20 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
             g_cast_phase = 0;
             g_cast_kept.clear();
             g_cast_kept_serial = 0;
-            if (vk_keep_cs(S, &v, true, g_cast_kept, g_vkw.wpc, &g_st.keep_cs_dispatches, &g_st.keep_cs_runs)) {
+            g_vkw.wpc_pos_serial = 0;
+            if (vk_keep_cs(S, &v, true, g_cast_kept, g_vkw.wpc, &g_st.keep_cs_dispatches, &g_st.keep_cs_runs, &g_vkw.wpc_pos)) {
                 ++g_st.keep_cs_frames;
                 ++g_cst.keep_frames;
                 g_cast_kept_serial = S.serial;
+                g_vkw.wpc_pos_serial = S.serial;
                 g_cast_phase = replay_on() ? 2 : 0;
             }
             used_keep_cs = true;
         }
-        if (!used_keep_cs) cast_keep_begin(S);
+        if (!used_keep_cs) {
+            g_vkw.wpc_pos_serial = 0;
+            cast_keep_begin(S);
+        }
         for (int k = 0; k < lighting_cascades(); ++k) {
             const prof::Zone cz(static_cast<prof::Stage>(prof::kGpuShadowCasc0 + std::min(k, 2)));  // (M34: each cascade's GPU time)
             lighting_cascade_begin(k, vp);
@@ -4054,6 +4743,29 @@ void mrp_world_report() {
     if (g_cst.frames != 0)
         std::fprintf(stderr, "[lighting] casters (M41, RAC3_PERF_MERGE_DRAWS=%d): %llu later passes' shrub / tie subranges drawn as one draw (%llu runs)\n", perf_merge_draws(),
                      static_cast<unsigned long long>(g_cst.merged), static_cast<unsigned long long>(g_cst.merged_runs));
+    if (g_cst.frames != 0 && vk::is_active()) {
+        std::fprintf(stderr,
+                     "[perf] caster opt (M51, RAC3_PERF_CASTER_OPT=%d): %llu passes (%llu casc, %llu cube), %llu plans; solid %llu chunks (%llu runs), "
+                     "alpha %llu groups / %llu chunks (%llu runs), tfrag %llu/%llu, other %llu\n",
+                     caster_opt_mode(), static_cast<unsigned long long>(g_copt_st.passes),
+                     static_cast<unsigned long long>(g_copt_st.casc_passes), static_cast<unsigned long long>(g_copt_st.cube_passes),
+                     static_cast<unsigned long long>(g_copt_st.plans),
+                     static_cast<unsigned long long>(g_copt_st.solid_chunks), static_cast<unsigned long long>(g_copt_st.solid_runs),
+                     static_cast<unsigned long long>(g_copt_st.alpha_groups), static_cast<unsigned long long>(g_copt_st.alpha_chunks),
+                     static_cast<unsigned long long>(g_copt_st.alpha_runs),
+                     static_cast<unsigned long long>(g_copt_st.tfrag_solid_ranges), static_cast<unsigned long long>(g_copt_st.tfrag_alpha_ranges),
+                     static_cast<unsigned long long>(g_copt_st.other_ranges));
+        if (caster_opt_mode() == 2) {
+            auto pct = [](const uint64_t a[2]) -> double { return a[1] != 0 ? 100.0 * (1.0 - static_cast<double>(a[0]) / static_cast<double>(a[1])) : 0.0; };
+            std::fprintf(stderr,
+                         "[perf] caster cull diag (M51): casc solid %llu/%llu (%.1f%% culled), alpha %llu/%llu (%.1f%% culled); "
+                         "cube solid %llu/%llu (%.1f%% culled), alpha %llu/%llu (%.1f%% culled)\n",
+                         static_cast<unsigned long long>(g_copt_st.diag_casc_solid[0]), static_cast<unsigned long long>(g_copt_st.diag_casc_solid[1]), pct(g_copt_st.diag_casc_solid),
+                         static_cast<unsigned long long>(g_copt_st.diag_casc_alpha[0]), static_cast<unsigned long long>(g_copt_st.diag_casc_alpha[1]), pct(g_copt_st.diag_casc_alpha),
+                         static_cast<unsigned long long>(g_copt_st.diag_cube_solid[0]), static_cast<unsigned long long>(g_copt_st.diag_cube_solid[1]), pct(g_copt_st.diag_cube_solid),
+                         static_cast<unsigned long long>(g_copt_st.diag_cube_alpha[0]), static_cast<unsigned long long>(g_copt_st.diag_cube_alpha[1]), pct(g_copt_st.diag_cube_alpha));
+        }
+    }
     if (g_tc.prims != 0) {
         std::fprintf(stderr, "[mrpw texcheck] %llu world triangles textured: %llu (draw, TEX0, picture), the level texture the scene names: %llu the same, %llu "
                              "not (%llu of them another level texture's picture; tfrag A %llu, tie A %llu, tie B %llu, shrub A %llu), %llu with no level texture named\n",
