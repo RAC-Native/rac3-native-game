@@ -4827,6 +4827,69 @@ OW mean `+4.4 %` (`+0.9..+16.0 %` across 6 levels); EW mean `+6.9 %` (`+1.2..+20
   - Isolated switches (`RAC3_PERF_OPAQUE_NOSPLIT`, `RAC3_PERF_WSCENE_FAST`, `RAC3_PERF_VIF_UNPACK`, `=0` vs `=1` on `L26 OW` & `L23 OW`, VK + GL): `12/12` pairs `0 differ` across RAM, shots, trace, and all `700/700` `fbhash` frames.
   - `tools/native/gate.sh --out scratch/m48/gate`: `GATE: PASS` (`1009s`, codegen `38603b01f036`, `0` compiled / `0` warnings, oracle `15` checks PASS, `14/14` tours PASS, `views` `7` same, `guard` census `5635886` / `424` + trap PASS).
 
+## M49: Vulkan Compute Vertex-Keep (`KEEP_CS`), State Caching (`VK_STATE_CACHE`), and AFAIL/Split Audit (+18.9 % L26 OW / +13.0 % L26 EW) (2026-12-04)
+
+On `wip/m49` (from `main` `6b6cbbe`; Vulkan and OpenGL headless on `AMD Radeon 890M (RADV STRIX1)` / `radeonsi`, `0` NVIDIA): five files (`tools/gen_vk_shaders_world.py`, `src/render/mrp_world_renderer.cpp`, `runtime/vk/vk_context.h`, `runtime/vk/vk_context.cpp`, `runtime/gs/gs_draw.cpp`; zero level-unit rebuilds, codegen fingerprint `38603b01f036`):
+
+1. **`RAC3_PERF_KEEP_CS=1` (default `1`, `=0` legacy vertex-shader stores, `=2` live bit-exact compute check) (`tools/gen_vk_shaders_world.py`, `src/render/mrp_world_renderer.cpp`)**:
+   - Adds six Vulkan compute shaders (`layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;`) reusing `VU_GLSL` from `src/mrp/mrp_batch.cpp` (`kMrpwTieKeepCs`, `kMrpwTieKeepLitCs`, `kMrpwShrubKeepCs`, `kMrpwShrubKeepLitCs`, `kMrpwMobyKeepCs`, `kMrpwMobyKeepLitCs`) plus `kMrpwKeepCmpCs` (`ubo_layout()` reuses `ubo::kLit_*` without duplicating constants into `HEADER`).
+   - `Tie` dispatches 1 thread per triangle (`3` `xform` + `3` `vu_div` per triangle instead of `12` in vertex-shader stores), evaluates `culled(kv2)` once per triangle, and reuses `(X, Y)` whenever `ka`/`kb` match `kv0`/`kv1`/`kv2`. `Shrub` (`1` thread/vertex) reuses `P` for `W` when vertex indices match; `Moby` (`1` thread/vertex) reuses `q` for `q1` when bone/order match. Using `precise` and `fma()` in `compute_wp()` matches `CastVs` NIR propagation from `invariant gl_Position` bit-for-bit across all 16 `wpc` words (`0` ULP difference).
+   - `vk_keep_cs()` uploads per-kind `jobs`, workgroup start indices `wg_first`, and (when `lit`) `LitUbo` into `vk::alloc_ring`, issues compute barriers before/after, and dispatches inside `prof::kGpuOrigStore`. In Original (`orig_keep`), replaces `vk_store_kept` (dropping the geometry store render pass). In Enhanced (`lit_frame`), dispatches before `cascade 0` and point cubes when `replay_on() || world_replay_on()` so `cascade 0` and cube face `0` immediately replay via `kMrpw*ReplMVs` merged draws (and `lit_store_unkept()` skips already-kept runs).
+   - Live `=2` verification (`RAC3_PERF_KEEP_CS=2`): `0 differ` across all 6 tested scenes — `L16 OW` (`6122` frames, `904,785,975` verts), `L1 OW` (`1160` frames, `284,188,881` verts), `L23 EW` (`5065` frames, `658,349,883` verts), `L26 EW` (`1787` frames, `496,452,792` verts), `L26 OW` (`1787` frames, `496,452,792` verts), and `L14 OW` (`3037` frames, `353,926,881` verts).
+
+2. **`RAC3_PERF_VK_STATE_CACHE=1` (default `1`, `=0` legacy unconditional Vulkan calls) (`runtime/vk/vk_context.{h,cpp}`, `runtime/gs/gs_draw.cpp`, `src/render/mrp_world_renderer.cpp`)**:
+   - `runtime/vk/vk_context.{h,cpp}` adds `render_pass_id()` (incrementing on `begin_rendering_internal`, `end_rendering`, `submit_split`, `flush_cmd`, `begin_frame`) and per-pass viewport/scissor dedup (`apply_viewport()` / `apply_scissor()`).
+   - `runtime/gs/gs_draw.cpp` tracks `g_vk_bound_rt` in O(1) for `vk_bound_color()`/`vk_bound_depth()`, adds `g_rt_gen`/`g_sampled_gen` + a 4-slot `host_bind()` target lookup cache, and caches emitted blend constants per `render_pass_id()` in `vk_ready()`.
+   - `src/render/mrp_world_renderer.cpp` switches `prepare()` from copy-out to `swap` for `cmda`/`cmde`/`desc`, adds a 32-slot direct-mapped `pipe_cache` to `VkWorld`, and tracks `VkDrawState` (`pipe`, `set1`, `set2`, `dyn`, `push`) across `mrp_world_draw_mark()` and `draw_casters()`.
+   - `vk state cache` skips measured in `same.sh`: `L26 OW` `pipe 7,086,972/7,226,069`, `set1 160,729/6,439,666`, `dyn 18,512,175/21,678,207`, `push 5,650,183/7,225,707`; `L26 EW` `pipe 8,754,777/9,292,787`, `set1 188,500/8,505,982`, `set2 6,413,213/6,427,157`, `dyn 18,512,175/21,678,207`, `push 7,711,540/9,292,425`; `L23 EW` `pipe 39,001,029/40,572,680`, `set1 508,305/37,239,904`, `set2 7,416,970/7,502,557`, `dyn 18,997,938/32,365,023`, `push 33,836,916/40,570,832`.
+
+3. **`gpu_split` & L26 OW AFAIL audit (`src/render/mrp_world_renderer.cpp`)**:
+   - `gpu_split` A/B (`RAC3_PERF_SPLIT_SUBMIT=1` vs `=0`, 2 rounds): disabling mid-frame split submits regressed `L26 OW` (`64.0 -> 57.4` fps, `-10.3%`) and `L26 EW` (`45.6 -> 41.45` fps, `-9.1%`), so `RAC3_PERF_SPLIT_SUBMIT=1` stays untouched.
+   - `L26 OW` remaining `439.6/frame` two-pass AFAIL splits broke down as `~8.5/frame` `rgb_only` (`atst=0, afail=3`), `~312/frame` `not_early` (`abe=1, atst=5, afail=3, a1=0, tcc=1` partial-alpha textures), and `~119.2/frame` `not_opq_blend` (`abe=1, alpha=(0,1,0,1 fix=20), atst=5, afail=3, a1=0` translucent draws) — leaving zero safe `no_split` candidates.
+
+### Interleaved timing (`bin_main` vs M49, 2 rounds swapped, `otherCPUcores 1.2..1.3` [r1 `L23 EW` `1.6`], 600-frame window)
+
+| level, cfg | main fps | M49 fps | delta | 1% low main->M49 | main CPU main->M49 | GPU busy main->M49 | game CPU main->M49 |
+|---|---|---|---|---|---|---|---|
+| L1 OW | 105.2 | 108.7 | +3.3% | 92.7 -> 95.8 | 2.17 -> 1.77 | 6.48 -> 5.71 | 9.45 -> 9.15 |
+| L4 OW | 123.1 | 128.4 | +4.3% | 93.7 -> 100.2 | 3.63 -> 2.85 | 5.96 -> 5.31 | 7.98 -> 7.68 |
+| L16 OW | 106.0 | 107.1 | +1.0% | 68.5 -> 71.8 | 1.49 -> 1.27 | 5.59 -> 4.88 | 8.43 -> 8.40 |
+| L22 OW | 93.6 | 97.5 | +4.2% | 79.1 -> 84.9 | 4.08 -> 3.32 | 7.54 -> 6.69 | 10.59 -> 10.16 |
+| L23 OW | 98.7 | 104.8 | +6.2% | 56.5 -> 62.4 | 2.58 -> 1.87 | 7.34 -> 6.14 | 10.01 -> 9.46 |
+| L26 OW | 54.0 | 64.2 | +18.9% | 45.6 -> 56.3 | 3.42 -> 2.71 | 8.02 -> 5.03 | 7.78 -> 7.80 |
+| L1 EW | 68.3 | 71.8 | +5.1% | 59.6 -> 62.5 | 5.16 -> 4.09 | 11.73 -> 10.75 | 14.54 -> 13.84 |
+| L3 EW | 86.3 | 94.0 | +9.0% | 73.0 -> 79.1 | 4.21 -> 3.45 | 9.82 -> 8.79 | 11.50 -> 10.54 |
+| L4 EW | 74.5 | 79.0 | +6.0% | 56.6 -> 59.8 | 7.60 -> 6.48 | 11.71 -> 11.16 | 13.21 -> 12.46 |
+| L5 EW | 74.3 | 80.3 | +8.1% | 63.6 -> 68.2 | 6.79 -> 5.07 | 11.49 -> 10.29 | 13.35 -> 12.34 |
+| L16 EW | 70.2 | 74.3 | +5.8% | 47.5 -> 50.5 | 3.37 -> 2.65 | 10.25 -> 9.46 | 12.60 -> 11.90 |
+| L22 EW | 69.2 | 74.1 | +7.0% | 59.1 -> 61.7 | 6.67 -> 5.53 | 12.18 -> 11.07 | 14.33 -> 13.39 |
+| L23 EW | 67.7 | 75.7 | +11.9% | 41.1 -> 45.8 | 9.09 -> 6.25 | 12.57 -> 10.68 | 14.58 -> 13.04 |
+| L26 EW | 40.4 | 45.6 | +13.0% | 37.3 -> 40.7 | 4.74 -> 3.90 | 12.63 -> 10.21 | 8.42 -> 8.06 |
+| L29 EW | 77.3 | 84.7 | +9.5% | 51.0 -> 53.4 | 8.60 -> 5.79 | 11.03 -> 9.77 | 12.78 -> 11.70 |
+
+- **OW mean**: **+6.3%** (`+1.0%..+18.9%` across 6 levels; `L26 OW` crosses 60 fps at `64.2`).
+- **EW mean**: **+8.4%** (`+5.1%..+13.0%` across 9 levels).
+
+### Switch isolation (2 rounds swapped on final M49 binary, `otherCPUcores 1.2..1.3`)
+
+- **L26 OW**: `off` `54.8` fps (`8.02 ms` GPU, `3.63 ms` main) -> `keep_cs` `59.1` fps (`+7.9%`, `6.14 ms` GPU) -> `vk_state` `58.0` fps (`+6.0%`, `6.83 ms` GPU, `2.58 ms` main) -> `all` `64.9` fps (`+18.6%`, `4.97 ms` GPU, `2.68 ms` main, `1% low 50.0 -> 58.1`).
+- **L26 EW**: `off` `40.4` fps (`12.62 ms` GPU, `4.95 ms` main) -> `keep_cs` `42.5` fps (`+5.2%`, `11.61 ms` GPU) -> `vk_state` `43.3` fps (`+7.2%`, `11.26 ms` GPU, `3.56 ms` main) -> `all` `45.6` fps (`+12.9%`, `10.21 ms` GPU, `3.93 ms` main, `1% low 37.5 -> 41.5`).
+- **L23 EW**: `off` `67.7` fps (`12.56 ms` GPU, `9.62 ms` main) -> `keep_cs` `73.2` fps (`+8.1%`, `11.18 ms` GPU) -> `vk_state` `70.2` fps (`+3.6%`, `12.00 ms` GPU, `7.15 ms` main) -> `all` `75.6` fps (`+11.6%`, `10.66 ms` GPU, `6.31 ms` main, `1% low 41.6 -> 45.2`).
+- **L3 EW**: `off` `88.5` fps (`9.76 ms` GPU, `4.32 ms` main) -> `keep_cs` `94.0` fps (`+6.3%`, `8.86 ms` GPU) -> `vk_state` `88.2` fps (`-0.2%`, `9.65 ms` GPU, `3.72 ms` main) -> `all` `93.3` fps (`+5.5%`, `8.81 ms` GPU, `3.42 ms` main).
+
+### Per-pass `RAC3_PROF_DETAIL=1` (`bin_main` -> M49) and proofs/gate
+
+- `L26 OW` (`54.3 -> 65.1` fps, GPU busy `7.99 -> 4.98` ms): `GPU: Original's world vertices kept` `2.802 -> 0.770` ms (renders `0.9 -> 0.0` ms), `GPU: world` `2.239 -> 1.173` ms (CPU `2.381 -> 1.607` ms).
+- `L26 EW` (`40.2 -> 45.7` fps, GPU busy `12.66 -> 10.16` ms): `cascade 0` `2.647 -> 0.637` ms + `orig kept` `0.823` ms, `world` GPU `2.853 -> 1.562` ms (CPU `2.739 -> 1.785` ms).
+- `L23 EW` (`68.2 -> 73.9` fps, main CPU `9.25 -> 6.36` ms, GPU busy `12.57 -> 10.66` ms): `point cubes` CPU `4.180 -> 2.971` ms / GPU `3.158 -> 2.415` ms, `orig kept` GPU `1.320 -> 0.509` ms, `world` CPU `1.498 -> 0.777` ms / GPU `1.891 -> 1.652` ms, `mobys` CPU `1.582 -> 0.902` ms.
+- `L3 EW` (`84.9 -> 92.7` fps, GPU busy `9.84 -> 8.79` ms): `point cubes` CPU `1.428 -> 1.124` ms / GPU `2.414 -> 1.979` ms, `orig kept` GPU `0.893 -> 0.408` ms, `world` CPU `1.271 -> 0.859` ms / GPU `1.674 -> 1.534` ms.
+- **Proofs & gate**:
+  - `RAC3_PERF_KEEP_CS=2`: `0 differ` across all 6 tested levels (`L16 OW` `904.8M`, `L1 OW` `284.2M`, `L23 EW` `658.3M`, `L26 EW` `496.5M`, `L26 OW` `496.5M`, `L14 OW` `353.9M` verts checked).
+  - `RAC3_SHADOW_HASH=100` (`bin_main` vs M49): `L26 EW` `shhash 17 differ 0` (`700/700` `fbhash`, `0` RAM/shots/trace); `L23 EW` `shhash 54 differ 0` (`3/700` `fbhash` M43 EW flake, `0` RAM/shots/trace).
+  - `bin_main` vs M49 (`same.sh`): **`26/26`** OW/O4 pairs (`13` VK + `13` GL) matched `0` RAM/shots/trace diffs (`25/26` matched `700/700` `fbhash` on first run; `L14 OW` VK rerun matched `700/700`, `ctrl_L14_OW_vk` `700/700`, and `bin_main` self-control reproduced single-frame flake on `6006`); **`8/8`** EW pairs (`L26/L3/L16/L23` VK + GL) matched `0` RAM/shots/trace diffs (`L26 EW` VK+GL, `L3 EW` VK+GL, `L16 EW` GL matched `700/700` `fbhash`; `L23 EW` VK `3/700`, `L23 EW` GL `1/700` vs control `3/700`, `L16 EW` VK `1/700` in r1/`r2` vs control `0/700`: M43 EW timing flake).
+  - Isolated switches (`RAC3_PERF_KEEP_CS`, `RAC3_PERF_VK_STATE_CACHE`, `=0` vs `=1` on `L26 OW`, `L26 EW`, `L23 OW` VK + GL): **`12/12`** pairs `0 differ` across RAM, shots, trace, and `700/700` `fbhash`.
+  - `tools/native/gate.sh --out scratch/m49/gate`: `GATE: PASS` (`1039s`, codegen `38603b01f036`, `0` compiled / `0` warnings, oracle `15` checks PASS, `14/14` tours PASS, `views` `7` same / `0` differ, `guard` census `5,635,886` / `424` + trap PASS; `AMD Radeon 890M`, `0` NVIDIA).
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
@@ -4888,7 +4951,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   (95.5-124.0 fps, 9/13 >= 60 in 1% low; only L26 44.6 below), and `RAC3_PERF_AFFINITY=1` won **14/14** quiet-machine pairs (median
   +2.8 % EW / +5.7 % OW, raising 1% low). M47 kept unkept runs once after casters on point-light-only Enhanced levels (`RAC3_PERF_LIT_STORE`:
   `L23 EW` `58.2 -> 71.3` fps `+22.6 %`, `L3 EW` `72.2 -> 83.3` fps `+15.4 %`) and skipped colour store hooks on Z reads (`RAC3_PERF_STORE_SKIP_Z`),
-  bringing all 12 non-L26 EW census levels >= 60 fps mean. M48 unlocked `RAC3_PERF_OPAQUE_NOSPLIT` for `PRIM.ABE=1` (`L26 OW` `42.2 -> 49.0` fps `+16.0 %`, `L26 EW` `30.3 -> 34.7` fps `+14.5 %`) and cut `rac3-wscene` / `VIF unpack` CPU via `RAC3_PERF_WSCENE_FAST` and `RAC3_PERF_VIF_UNPACK` (`L3 EW` `77.2 -> 92.6` fps `+20.0 %`, `wscene` `12.82 -> 6.60 ms`; `L23 EW` `72.2`, `wscene` `11.05 -> 7.68 ms`). Left toward 60 FPS everywhere: L26's frame N-1 Z-read `wait for GL` stall (`12.48 ms` OW / `20.56 ms` EW across `1159` Z reads, `RAC3_PERF_READ_EARLY=0` + `2.78 ms` split idle), `orig kept` (`3.40 ms` L26 OW) + remaining `439.6/frame` AFAIL two-pass batches on L26 OW, `cascade 0` (`4.77 ms` L26 EW), and L23 EW's `game thread` (`13.64 ms`) / `cubes` (`3.14 ms`) / ~2.5 ms post+AO for 1% low >= 60.
+  bringing all 12 non-L26 EW census levels >= 60 fps mean. M48 unlocked `RAC3_PERF_OPAQUE_NOSPLIT` for `PRIM.ABE=1` (`L26 OW` `42.2 -> 49.0` fps `+16.0 %`, `L26 EW` `30.3 -> 34.7` fps `+14.5 %`) and cut `rac3-wscene` / `VIF unpack` CPU via `RAC3_PERF_WSCENE_FAST` and `RAC3_PERF_VIF_UNPACK` (`L3 EW` `77.2 -> 92.6` fps `+20.0 %`, `wscene` `12.82 -> 6.60 ms`; `L23 EW` `72.2`, `wscene` `11.05 -> 7.68 ms`). M49 replaced Vulkan Original `vk_store_kept` and Enhanced caster `CastVs` stores with compute shaders (`RAC3_PERF_KEEP_CS`) and cached Vulkan draw/target/viewport/blend state (`RAC3_PERF_VK_STATE_CACHE`), lifting OW mean `+6.3%` and EW mean `+8.4%` (`L26 OW` `54.0 -> 64.2` fps `+18.9%` above 60, `L26 EW` `40.4 -> 45.6` `+13.0%`, `L23 EW` `67.7 -> 75.7` `+11.9%`). Left toward 60 FPS everywhere: `L26 EW` (`45.6` fps) frame N-1 Z-read `wait for GL` stall (`~13.5 ms`, `RAC3_PERF_READ_EARLY=0`) + lighting/AO/post; `L23 EW` `1% low` (`45.8` fps) with `game thread` (`13.04 ms`) / `point cubes` (`2.97 ms` CPU / `2.42 ms` GPU).
 - **The EFU on the VU interpreter and in the ports**: done in M33 (above); the picture of the core's set at 0x116078 changed toward
   the PS2's, and M33b found it closer to PCSX2's (levels 2, 17, 12's large changes; a 1-level part PCSX2 does not show, open).
 
@@ -4996,3 +5059,5 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_STORE_SKIP_Z=0` | (M47) Z-format `store_image_read` still calls `store_image_hook()` before `g_z_hook()`, causing redundant `targets' sizes reads` waits on L26 (by default skipped on Z reads since they never read colour pixels) |
 | `RAC3_PERF_WSCENE_FAST=0` | (M48) `mrp_world_scene` uses per-draw `GpuDraw::tex` heap vectors, unconditional `vif_dirty` updates, linear `class_at()`, uncached `find_tfrag()`, and per-draw `tie_idx` / `tie_tex` map lookups (by default `1`: flattened `SceneFrame::draw_tex`, `tfa_n != 0` `vif_dirty` guard, sorted class binary search, `tfrag_spans` + 1024-slot `tfrag_cache`, hoisted `tls_regs`, 4096-slot `tie_cache`, early-break TEX0 scan, 256-slot `tie_tex_cache` dedup; `=2` testing: live compare, `[perf] wscene fast` at exit) |
 | `RAC3_PERF_VIF_UNPACK=0` | (M48) `vu1::unpack` runs legacy scalar `unpack_plain` / general bit loop (by default `1`: runtime-checked SSE4.1 + `memcpy` fast paths for unmasked `mode=0 wl>=cl`, `mode=1` `wl==cl`/`wl==1`, and masked `mode=0 wl==cl && wl<=4`; `=2` testing: full `0x4000`-byte `memcmp` compare, `[perf] VIF unpack` at exit) |
+| `RAC3_PERF_KEEP_CS=0` | (M49, Vulkan) Original `orig_keep` and Enhanced `cascade 0` / cube `0` keep vertices through legacy `vk_store_kept` / `CastVs` geometry passes (by default `1`: six Vulkan compute shaders `kMrpw{Tie,Shrub,Moby}Keep{,Lit}Cs` store kept `wpc` slots before Original passes and before Enhanced caster passes; `=2` testing: runs both paths and checks all 16 `wpc` words via `kMrpwKeepCmpCs`) |
+| `RAC3_PERF_VK_STATE_CACHE=0` | (M49, Vulkan) `vk::Context`, `gs_draw.cpp`, and `mrp_world_renderer` emit every viewport/scissor, blend constant, descriptor set, pipeline bind, dynamic state, and push constant unconditionally and look up `g_rt` per call (by default `1`: per-pass viewport/scissor/blend dedup, `g_vk_bound_rt` + 4-slot `host_bind` target cache, 32-slot `pipe_cache`, `prepare()` vector `swap`, and `VkDrawState` tracking) |
