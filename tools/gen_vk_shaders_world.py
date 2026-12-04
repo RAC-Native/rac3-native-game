@@ -63,15 +63,22 @@ def uniforms_of(src):
 HEADER = []
 
 
-def ubo_block(block, members, set_, binding):
-    """A block's GLSL declaration (members by alignment, largest first: little padding) and its offsets in HEADER"""
+def ubo_layout(block, members, set_, binding):
+    """A block's GLSL declaration (members by alignment, largest first: little padding), laid-out offsets, and size"""
     order = sorted(members, key=lambda m: -(16 if m[2] else _BASE[m[0]][1]))
     laid, size = std140(order)
     decl = f"layout(std140, set = {set_}, binding = {binding}) uniform {block}Ubo {{\n"
     for t, n, cnt, off in laid:
         decl += f"    {t} {n}{'[' + str(cnt) + ']' if cnt else ''};  // {off}\n"
-        HEADER.append(f"inline constexpr uint32_t k{block}_{n} = {off};")
     decl += "};\n"
+    return decl, laid, size
+
+
+def ubo_block(block, members, set_, binding):
+    """A block's GLSL declaration and its offsets appended to HEADER"""
+    decl, laid, size = ubo_layout(block, members, set_, binding)
+    for _, n, _, off in laid:
+        HEADER.append(f"inline constexpr uint32_t k{block}_{n} = {off};")
     HEADER.append(f"inline constexpr uint32_t k{block}_size = {size};")
     return decl
 
@@ -219,6 +226,246 @@ SHADERS += [
 
 # ---- the terrain's compute program (mrp_tfrag_gpu.cpp kCs) ------------------------------------------------------------------------
 SHADERS.append(("kMrpwTfragCs", "comp", vk_form(cpp_glsl("src/render/mrp_tfrag_gpu.cpp", "kCs"), [], {}, {})))
+
+# ---- (M49, RAC3_PERF_KEEP_CS) Vulkan compute vertex-keep for Shrub (2), Tie (3), Moby (4) + live comparator -------------------------
+_LIT_KEEP_UBO = ubo_layout("Lit", _lu, 0, 6)[0]
+
+_KEEP_CS_HEAD = """#version 460
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#define MRP_KIND {kind}
+{lit_def}
+layout(std430, set = 0, binding = 0) readonly buffer Tw {{ uint tw[]; }};
+layout(std430, set = 0, binding = 1) readonly buffer Rw {{ uint rw[]; }};
+layout(std430, set = 0, binding = 2) readonly buffer Dsc {{ uvec4 dsc[]; }};
+layout(std430, set = 0, binding = 3) writeonly buffer Wpc {{ uvec4 wpc[]; }};
+layout(std430, set = 0, binding = 4) readonly buffer Jobs {{ uvec2 jobs[]; }};
+layout(std430, set = 0, binding = 5) readonly buffer WgFirst {{ uint wg_first[]; }};
+{lit_ubo}
+layout(push_constant) uniform KeepPush {{ uint uTotalItems; uint uNumJobs; }};
+int uKv, uLw, uPos, uUv, uRec, uFirst, uDyn, uDynAt, uSlot;
+void load_desc_at(uint r) {{
+    uvec4 a = dsc[2u * r], b = dsc[2u * r + 1u];
+    uKv = int(a.x);
+    uLw = int(a.y);
+    uPos = int(a.y);
+    uUv = int(a.z);
+    uRec = int(a.w);
+    uFirst = int(b.x);
+    uDyn = int(b.y);
+    uDynAt = int(b.z);
+    uSlot = int(b.w);
+}}
+"""
+
+_KEEP_CS_STORE = """
+#ifdef MRP_LIT
+vec3 compute_wp(uint X, uint Y, uint z, float gw) {
+    precise float dz = float(z) - uShZAB.x;
+    precise float wz = dz > 1.0 ? uShZAB.y / dz : 1e4;
+    precise float wv = (MRP_KIND == 1 || MRP_KIND == 4) ? gw : wz;
+    if (!(wv > 1e-6 && wv < 1e30)) wv = 1.0;
+    precise vec2 nd = (vec2(float(X & 0xffffu), float(Y & 0xffffu)) * 0.0625 - uShScr.xy) / uShScr.zw;
+    precise float px = nd.x * wv;
+    precise float py = nd.y * wv;
+    precise vec3 t2 = uShRot[2] * wv;
+    precise vec3 t1 = fma(uShRot[1], vec3(py), t2);
+    precise vec3 t0 = fma(uShRot[0], vec3(px), t1);
+    precise vec3 wp = uShCamPos + t0;
+    return wp;
+}
+#endif
+void cs_store(int slot, uint drop, uint c_own, uint c_flat, uint s, uint t, uint h, uint X, uint Y, uint z, uint f, float gw) {
+#ifdef MRP_LIT
+    vec3 wp = compute_wp(X, Y, z, gw);
+#else
+    vec3 wp = vec3(0.0);
+#endif
+    int i = 4 * slot;
+    wpc[i] = uvec4(floatBitsToUint(wp), drop);
+    wpc[i + 1] = uvec4(c_own, c_flat, s, t);
+    wpc[i + 2] = uvec4(h, X, Y, z);
+    wpc[i + 3] = uvec4(f, floatBitsToUint(gw), 0u, 0u);
+}
+"""
+
+_KEEP_CS_PROLOGUE = """
+    uint gid = gl_GlobalInvocationID.x;
+    if (gid >= uTotalItems) return;
+    uint lo = wg_first[gl_WorkGroupID.x], hi = wg_first[gl_WorkGroupID.x + 1u];
+    while (lo < hi) {
+        uint mid = (lo + hi) >> 1u;
+        if (jobs[mid].y <= gid) lo = mid + 1u;
+        else hi = mid;
+    }
+    load_desc_at(jobs[lo].x);
+    uint start = lo > 0u ? jobs[lo - 1u].y : 0u;
+    uint item = gid - start;
+"""
+
+_KEEP_CS_MAINS = {
+    2: """
+void main() {
+""" + _KEEP_CS_PROLOGUE + """
+    uint vid_rel = item;
+    uint vid = uint(uFirst) + vid_rel;
+    uint k = tw[uKv + int(tw[vid])];
+    int rec = uRec;
+    uint vp = k & 0xffu, vw = (k >> 8) & 0xffu;
+    uint P[4], W[4];
+    xform(rec, vp, P);
+    if (vw == vp) { W[0] = P[0]; W[1] = P[1]; W[2] = P[2]; W[3] = P[3]; }
+    else xform(rec, vw, W);
+    uint q = floatBitsToUint(vu_div(0x3f800000u, W[3]));
+    int u = uUv + int((k >> 16) & 0xffu) * 4;
+    uint s = vu_mulr(tw[u], q), t = vu_mulr(tw[u + 1], q), h = vu_mulr(tw[u + 2], q);
+    uint X = vu_ftoi4(vu_mulr(P[0], q)), Y = vu_ftoi4(vu_mulr(P[1], q)), Z = vu_ftoi4(vu_mulr(P[2], q));
+    float gw = abs(uintBitsToFloat(W[3]));
+    uint c0 = uint(uFirst) + (vid_rel / 3u) * 3u;
+    uint c_own = rw[rec + 16 + int(k >> 24)];
+    uint c_flat = (vid_rel % 3u == 2u) ? c_own : rw[rec + 16 + int(tw[uKv + int(tw[c0 + 2u])] >> 24)];
+    cs_store(uSlot + int(vid_rel), 0u, c_own, c_flat, s, t, h, X, Y, (Z >> 4) & 0xffffffu, rw[rec + 40], gw);
+}
+""",
+    3: """
+void tie_vert(uint kv, out uint X, out uint Y, out uint z, out float gw, out uint c_own, out uint s, out uint t, out uint h) {
+    int ko = uKv + int(kv) * 5;
+    uint d0 = tw[ko], d1 = tw[ko + 1];
+    uint pos = d0 & 0x7fffu, pm = (d0 >> 15) & 1u, qs = (d0 >> 16) & 0x7fffu, qm = d0 >> 31;
+    uint q1s = d1 & 0x7fffu, q1m = (d1 >> 15) & 1u, uv = d1 >> 16;
+    uint p[3];
+    pos_of(pos, pm, p);
+    uint P[4];
+    xform(p, P);
+    uint q = (qs == pos && qm == pm) ? floatBitsToUint(vu_div(0x3f800000u, P[3])) : qof(qs, qm);
+    X = vu_ftoi4(vu_mulr(P[0], q));
+    Y = vu_ftoi4(vu_mulr(P[1], q));
+    uint Z = vu_ftoi4(vu_mulr(P[2], q));
+    z = (Z >> 4) & 0xffffffu;
+    gw = abs(uintBitsToFloat(P[3]));
+    uint q1 = (q1s == qs && q1m == qm) ? q : qof(q1s, q1m);
+    s = vu_mulr(lwv(uv, 0), q1);
+    t = vu_mulr(lwv(uv, 1), q1);
+    h = vu_mulr(lwv(uv, 2), q1);
+    c_own = rw[R + 20 + int(tw[ko + 2] - 1u)];
+}
+void main() {
+""" + _KEEP_CS_PROLOGUE + """
+    R = uRec;
+    uint vid0 = uint(uFirst) + item * 3u;
+    uint kv0 = tw[vid0], kv1 = tw[vid0 + 1u], kv2 = tw[vid0 + 2u];
+    uint X0, Y0, z0, c0, s0, t0, h0; float gw0;
+    uint X1, Y1, z1, c1, s1, t1, h1; float gw1;
+    uint X2, Y2, z2, c2, s2, t2, h2; float gw2;
+    tie_vert(kv0, X0, Y0, z0, gw0, c0, s0, t0, h0);
+    tie_vert(kv1, X1, Y1, z1, gw1, c1, s1, t1, h1);
+    tie_vert(kv2, X2, Y2, z2, gw2, c2, s2, t2, h2);
+    bool drop = false;
+    int ko2 = uKv + int(kv2) * 5;
+    uint c3 = tw[ko2 + 3];
+    if ((c3 & 1u) != 0u) {
+        uint c4 = tw[ko2 + 4];
+        uint ka = c4 & 0xffffu, kb = c4 >> 16;
+        uint xa, ya, xb, yb;
+        if (ka == kv0) { xa = X0; ya = Y0; }
+        else if (ka == kv1) { xa = X1; ya = Y1; }
+        else if (ka == kv2) { xa = X2; ya = Y2; }
+        else xy_of(ka, xa, ya);
+        if (kb == kv0) { xb = X0; yb = Y0; }
+        else if (kb == kv1) { xb = X1; yb = Y1; }
+        else if (kb == kv2) { xb = X2; yb = Y2; }
+        else xy_of(kb, xb, yb);
+        uint e1x = subw(itof4w(xb), itof4w(xa)), e1y = subw(itof4w(yb), itof4w(ya));
+        uint e2x = subw(itof4w(X2), itof4w(xb)), e2y = subw(itof4w(Y2), itof4w(yb));
+        float pr = (c3 & 2u) != 0u ? vu_mul(vu_cop(e2x), vu_cop(e1y)) : vu_mul(vu_cop(e1x), vu_cop(e2y));
+        uint pat = ((floatBitsToUint(pr) & 0x80000000u) != 0u ? 0x20u : 0u) | (pr == 0.0 ? 0x02u : 0u);
+        uint cs = rw[R + 19], ew = c3 >> 16;
+        drop = pat == ((((cs | ew) & 0xffffu) - ((cs & ew) & 0xffffu)) & 0xffffu);
+    }
+    uint drop_u = drop ? 1u : 0u;
+    uint fog = (rw[R + 17] >> 4) & 0xffu;
+    int base_slot = uSlot + int(item * 3u);
+    cs_store(base_slot,      drop_u, c0, c2, s0, t0, h0, X0, Y0, z0, fog, gw0);
+    cs_store(base_slot + 1,  drop_u, c1, c2, s1, t1, h1, X1, Y1, z1, fog, gw1);
+    cs_store(base_slot + 2,  drop_u, c2, c2, s2, t2, h2, X2, Y2, z2, fog, gw2);
+}
+""",
+    4: """
+void main() {
+""" + _KEEP_CS_PROLOGUE + """
+    uint vid_rel = item;
+    uint vid = uint(uFirst) + vid_rel;
+    uint kv = tw[vid];
+    uint d0 = tw[uKv + int(kv) * 2], d1 = tw[uKv + int(kv) * 2 + 1];
+    uint pos = d0 & 0x7fu, pord = (d0 >> 7) & 1u, qs = (d0 >> 8) & 0x7fu, qord = (d0 >> 15) & 1u, uv = (d0 >> 24) & 0xffu;
+    uint P[4];
+    mxform(pos, pord, P);
+    uint q = (qs == pos && qord == pord) ? floatBitsToUint(vu_div(rw[uRec + 19], P[3])) : mqof(qs, qord);
+    uint X = vu_ftoi4(vu_addr(vu_mulr(P[0], q), rw[uRec + 16]));
+    uint Y = vu_ftoi4(vu_addr(vu_mulr(P[1], q), rw[uRec + 17]));
+    uint Z = vu_ftoi4(vu_addr(vu_mulr(P[2], q), rw[uRec + 18]));
+    float gw = abs(uintBitsToFloat(P[3]));
+    uint f = (d1 & (1u << 17)) != 0u ? rw[uRec + 21] : rw[uRec + 20];
+    uint q1s = d1 & 0x7fu, q1ord = (d1 >> 7) & 1u;
+    uint q1 = (q1s == qs && q1ord == qord) ? q : mqof(q1s, q1ord);
+    bool two = (d1 & (1u << 16)) != 0u;
+    uint q2 = two ? mqof((d1 >> 8) & 0x7fu, (d1 >> 15) & 1u) : 0u;
+    int u = uUv + int(uv - 1u) * 3;
+    uint s = vu_mulr(tw[u], q1), t = vu_mulr(tw[u + 1], q1), h = vu_mulr(tw[u + 2], q1);
+    if (two) {
+        s = vu_mulr(s, q2);
+        t = vu_mulr(t, q2);
+        h = vu_mulr(h, q2);
+    }
+    uint c0 = uint(uFirst) + (vid_rel / 3u) * 3u;
+    int col_base = uRec + int(rw[uRec + 23]);
+    uint c_own = rw[col_base + int(((d0 >> 16) & 0xffu) - 1u)];
+    uint c_flat = (vid_rel % 3u == 2u) ? c_own : rw[col_base + int(((tw[uKv + int(tw[c0 + 2u]) * 2] >> 16) & 0xffu) - 1u)];
+    cs_store(uSlot + int(vid_rel), 0u, c_own, c_flat, s, t, h, X, Y, (Z >> 4) & 0xffffffu, (f >> 4) & 0xffu, gw);
+}
+""",
+}
+
+
+def keep_cs(kind, lit):
+    assert VS_MAINS[kind].count("void main() {") == 1
+    helpers = VS_MAINS[kind].split("void main() {", 1)[0]
+    head = _KEEP_CS_HEAD.format(kind=kind, lit_def="#define MRP_LIT 1" if lit else "", lit_ubo=_LIT_KEEP_UBO)
+    return head + VU_GLSL + _KEEP_CS_STORE + helpers + _KEEP_CS_MAINS[kind]
+
+
+for _k, _n in ((2, "Shrub"), (3, "Tie"), (4, "Moby")):
+    SHADERS.append((f"kMrpw{_n}KeepCs", "comp", keep_cs(_k, False)))
+    SHADERS.append((f"kMrpw{_n}KeepLitCs", "comp", keep_cs(_k, True)))
+
+_KEEP_CMP_CS = """#version 460
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(std430, set = 0, binding = 0) readonly buffer WpcA { uvec4 wpc_a[]; };
+layout(std430, set = 0, binding = 1) readonly buffer WpcB { uvec4 wpc_b[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Dsc { uvec4 dsc[]; };
+layout(std430, set = 0, binding = 3) readonly buffer Jobs { uvec2 jobs[]; };
+layout(std430, set = 0, binding = 4) readonly buffer WgFirst { uint wg_first[]; };
+layout(std430, set = 0, binding = 5) buffer OutCnt { uint out_cnt[2]; };
+layout(push_constant) uniform CmpPush { uint uTotalItems; uint uNumJobs; };
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    if (gid >= uTotalItems) return;
+    uint lo = wg_first[gl_WorkGroupID.x], hi = wg_first[gl_WorkGroupID.x + 1u];
+    while (lo < hi) {
+        uint mid = (lo + hi) >> 1u;
+        if (jobs[mid].y <= gid) lo = mid + 1u;
+        else hi = mid;
+    }
+    uint r = jobs[lo].x;
+    uint start = lo > 0u ? jobs[lo - 1u].y : 0u;
+    uint slot = dsc[2u * r + 1u].w + (gid - start);
+    uint i = 4u * slot;
+    bool same = wpc_a[i] == wpc_b[i] && wpc_a[i + 1u] == wpc_b[i + 1u] &&
+                wpc_a[i + 2u] == wpc_b[i + 2u] && wpc_a[i + 3u] == wpc_b[i + 3u];
+    atomicAdd(out_cnt[0], 1u);
+    if (!same) atomicAdd(out_cnt[1], 1u);
+}
+"""
+SHADERS.append(("kMrpwKeepCmpCs", "comp", _KEEP_CMP_CS))
 
 # ---- the lighting's post pass (mrp_lighting.cpp post_link: kPostVs, "#version" + kPostCommon + the pass's fragment shader) -------------
 _L = "src/render/mrp_lighting.cpp"

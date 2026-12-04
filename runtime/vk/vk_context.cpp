@@ -105,6 +105,12 @@ struct Context {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     bool in_frame = false;
     bool rendering_active = false;
+    uint64_t render_pass_id = 1;
+    uint64_t dyn_vp_rpid = 0, dyn_sc_rpid = 0;
+    bool dyn_vp_valid = false, dyn_sc_valid = false;
+    VkViewport dyn_vp{};
+    VkRect2D dyn_sc{};
+    uint64_t stat_vp_skip = 0, stat_vp_emit = 0, stat_sc_skip = 0, stat_sc_emit = 0;
     ImDrawData* imgui_draw_data = nullptr;
 
     // the immediate command buffers (the upload batch's, submit_immediate's): one recording at a time, the others possibly still
@@ -419,9 +425,14 @@ void ensure_main_targets(int w, int h) {
                  VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, g_ctx.main_depth);
 }
 
-void apply_viewport_and_scissor() {
+void invalidate_dyn_state() {
+    ++g_ctx.render_pass_id;
+    g_ctx.dyn_vp_valid = false;
+    g_ctx.dyn_sc_valid = false;
+}
+
+void apply_viewport() {
     if (g_ctx.cmd == VK_NULL_HANDLE || g_ctx.target_stack.empty()) return;
-    const RenderTarget& rt = g_ctx.target_stack.back();
     VkViewport vp{};
     vp.x = static_cast<float>(g_ctx.vp[0]);
     vp.y = static_cast<float>(g_ctx.vp[1]);
@@ -429,8 +440,22 @@ void apply_viewport_and_scissor() {
     vp.height = static_cast<float>(std::max(1, g_ctx.vp[3]));
     vp.minDepth = g_ctx.vp_min_d;
     vp.maxDepth = g_ctx.vp_max_d;
+    if (state_cache_enabled() && g_ctx.dyn_vp_valid && g_ctx.dyn_vp_rpid == g_ctx.render_pass_id &&
+        vp.x == g_ctx.dyn_vp.x && vp.y == g_ctx.dyn_vp.y && vp.width == g_ctx.dyn_vp.width &&
+        vp.height == g_ctx.dyn_vp.height && vp.minDepth == g_ctx.dyn_vp.minDepth && vp.maxDepth == g_ctx.dyn_vp.maxDepth) {
+        ++g_ctx.stat_vp_skip;
+        return;
+    }
     vkCmdSetViewport(g_ctx.cmd, 0, 1, &vp);
+    g_ctx.dyn_vp = vp;
+    g_ctx.dyn_vp_valid = true;
+    g_ctx.dyn_vp_rpid = g_ctx.render_pass_id;
+    ++g_ctx.stat_vp_emit;
+}
 
+void apply_scissor() {
+    if (g_ctx.cmd == VK_NULL_HANDLE || g_ctx.target_stack.empty()) return;
+    const RenderTarget& rt = g_ctx.target_stack.back();
     VkRect2D sc{};
     if (g_ctx.scissor_enabled) {
         const int x0 = std::clamp(g_ctx.scissor_rect[0], 0, static_cast<int>(rt.width));
@@ -443,12 +468,28 @@ void apply_viewport_and_scissor() {
         sc.offset = {0, 0};
         sc.extent = {rt.width, rt.height};
     }
+    if (state_cache_enabled() && g_ctx.dyn_sc_valid && g_ctx.dyn_sc_rpid == g_ctx.render_pass_id &&
+        sc.offset.x == g_ctx.dyn_sc.offset.x && sc.offset.y == g_ctx.dyn_sc.offset.y &&
+        sc.extent.width == g_ctx.dyn_sc.extent.width && sc.extent.height == g_ctx.dyn_sc.extent.height) {
+        ++g_ctx.stat_sc_skip;
+        return;
+    }
     vkCmdSetScissor(g_ctx.cmd, 0, 1, &sc);
+    g_ctx.dyn_sc = sc;
+    g_ctx.dyn_sc_valid = true;
+    g_ctx.dyn_sc_rpid = g_ctx.render_pass_id;
+    ++g_ctx.stat_sc_emit;
+}
+
+void apply_viewport_and_scissor() {
+    apply_viewport();
+    apply_scissor();
 }
 
 void begin_rendering_internal(const RenderTarget& rt, bool clear_color, const float rgba[4],
                               bool clear_depth, float depth_val, bool clear_stencil, uint32_t stencil_val) {
     if (g_ctx.rendering_active) end_rendering();
+    invalidate_dyn_state();
     prof::count(prof::kCntRenderBegin);  // (M41)
 
     VkRenderingAttachmentInfo color_att{};
@@ -1551,6 +1592,7 @@ void begin_frame(int win_w, int win_h, float clear_r, float clear_g, float clear
     g_ctx.cmd = f.cmd;
     g_ctx.in_frame = true;
     g_ctx.rendering_active = false;
+    invalidate_dyn_state();
     g_ctx.imgui_draw_data = nullptr;
     g_ctx.scaled_active = false;
 
@@ -1747,6 +1789,7 @@ void flush_cmd() {
     cbbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(g_ctx.cmd, &cbbi);
+    invalidate_dyn_state();
 }
 
 // orig: (none) (M36) the frame's commands recorded so far submitted (no fence, no semaphore, no wait) and the frame's recording
@@ -1779,6 +1822,7 @@ void submit_split() {
     cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(nb, &cbbi);
     g_ctx.cmd = nb;
+    invalidate_dyn_state();
 }
 
 void submit_immediate(const std::function<void(VkCommandBuffer)>& fn) {
@@ -2046,7 +2090,25 @@ void end_rendering() {
     if (g_ctx.rendering_active && g_ctx.cmd != VK_NULL_HANDLE) {
         vkCmdEndRendering(g_ctx.cmd);
         g_ctx.rendering_active = false;
+        invalidate_dyn_state();
     }
+}
+
+bool state_cache_enabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_PERF_VK_STATE_CACHE");
+        return e == nullptr || std::atoi(e) != 0;
+    }();
+    return on;
+}
+
+uint64_t render_pass_id() { return g_ctx.render_pass_id; }
+
+void state_cache_stats(uint64_t* vp_skip, uint64_t* vp_emit, uint64_t* sc_skip, uint64_t* sc_emit) {
+    if (vp_skip) *vp_skip = g_ctx.stat_vp_skip;
+    if (vp_emit) *vp_emit = g_ctx.stat_vp_emit;
+    if (sc_skip) *sc_skip = g_ctx.stat_sc_skip;
+    if (sc_emit) *sc_emit = g_ctx.stat_sc_emit;
 }
 
 void set_viewport(int x, int y, int w, int h, float min_depth, float max_depth) {
@@ -2056,7 +2118,10 @@ void set_viewport(int x, int y, int w, int h, float min_depth, float max_depth) 
     g_ctx.vp[3] = std::max(1, h);
     g_ctx.vp_min_d = min_depth;
     g_ctx.vp_max_d = max_depth;
-    if (g_ctx.rendering_active) apply_viewport_and_scissor();
+    if (g_ctx.rendering_active) {
+        if (state_cache_enabled()) apply_viewport();
+        else apply_viewport_and_scissor();
+    }
 }
 
 void get_viewport(int out_vp[4]) {
@@ -2076,7 +2141,10 @@ void set_scissor(bool enable, int x, int y, int w, int h) {
         g_ctx.scissor_rect[2] = std::max(0, w);
         g_ctx.scissor_rect[3] = std::max(0, h);
     }
-    if (g_ctx.rendering_active) apply_viewport_and_scissor();
+    if (g_ctx.rendering_active) {
+        if (state_cache_enabled()) apply_scissor();
+        else apply_viewport_and_scissor();
+    }
 }
 
 void clear_attachments(bool color, const float rgba[4], bool depth, float depth_val, bool stencil, uint32_t stencil_val) {
