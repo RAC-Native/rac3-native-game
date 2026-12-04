@@ -186,6 +186,7 @@ struct Context {
     bool has_float64 = false;       // (shaderFloat64: the tfrag compute's doubles; without it the tfrags are made on the CPU)
     bool has_vertex_stores = false;  // (M34, vertexPipelineStoresAndAtomics: the casters' kept vertices; without it every caster pass in full)
     bool has_color_write_enable = false;  // (M44, VK_EXT_color_write_enable: the world batches' two passes in one pipeline)
+    bool has_post_storage = false;        // (M50, R8G8B8A8_UNORM + R8_UNORM optimal storage images: RAC3_PERF_POST_FAST)
     bool has_anisotropy = false;    // (samplerAnisotropy: without it every sampler is isotropic)
     bool device_lost = false;       // (VK_ERROR_DEVICE_LOST seen: said once in the log)
     // (Water Reflections' RT values) the device's acceleration structures and ray queries, turned on when present (with
@@ -256,6 +257,7 @@ VkDescriptorPool create_transient_pool() {
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16384},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8192},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8192},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2048},
         {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 4096},
         {VK_DESCRIPTOR_TYPE_SAMPLER, 2048},
     };
@@ -784,6 +786,10 @@ bool check_device(VkPhysicalDevice pd, const HasExt& has_ext, bool fake_missing)
     if (!g_ctx.has_float64) off += "shaderFloat64 (the tfrags made on the CPU); ";
     g_ctx.has_vertex_stores = f.vertexPipelineStoresAndAtomics == VK_TRUE;
     if (!g_ctx.has_vertex_stores) off += "vertexPipelineStoresAndAtomics (every caster pass in full); ";
+    g_ctx.has_post_storage = fmt_ok(VK_FORMAT_R8G8B8A8_UNORM, colour | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) &&
+                             fmt_ok(VK_FORMAT_R8_UNORM, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+                                                            VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
+    if (!g_ctx.has_post_storage) off += "storage images (the post pass on graphics as before); ";
     g_ctx.has_anisotropy = f.samplerAnisotropy == VK_TRUE;
     if (!g_ctx.has_anisotropy) off += "samplerAnisotropy (no anisotropic filtering); ";
     if (!has_ext(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME)) off += "VK_EXT_provoking_vertex; ";
@@ -849,6 +855,7 @@ void check_lost(VkResult r, const char* where) {
 bool has_float64() { return g_ctx.has_float64; }
 bool has_vertex_stores() { return g_ctx.has_vertex_stores; }
 bool has_color_write_enable() { return g_ctx.has_color_write_enable; }
+bool has_post_storage() { return g_ctx.has_post_storage; }
 // orig: (host)
 bool rt_enabled() { return g_ctx.rt_on && g_ctx.device != VK_NULL_HANDLE; }
 // orig: (host)

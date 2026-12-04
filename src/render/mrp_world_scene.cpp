@@ -14,6 +14,7 @@
 #include <mrp/world_assets.h>
 #include <mrp/world_mrp.h>
 #include <runtime/ee/ps2_fpu.h>
+#include <bit>
 #include <bitset>
 #include <deque>
 #include <string>
@@ -524,7 +525,8 @@ struct WorldAssets {
     std::unordered_multimap<uint64_t, const TieView*> tie_idx;
     std::unordered_map<const TieDraw*, std::pair<const TieClass*, const TiePacket*>> tie_of;
     // the GPU templates, made at their first draw (by the asset record they are of)
-    std::unordered_map<const void*, std::unique_ptr<GpuTpl>> tpl;
+    std::unordered_map<const ShrubPacket*, std::unique_ptr<GpuTpl>> shrub_tpl;  // (pass=2: rac3-wscene2)
+    std::unordered_map<const TieDraw*, std::unique_ptr<GpuTpl>> tie_tpl;        // (pass=1: rac3-wscene)
     std::unordered_map<const void*, std::unique_ptr<GpuTpl>> moby_tpl;  // (the mobys': their walk's own, on its thread)
     std::unordered_map<const ShrubPacket*, std::vector<uint8_t>> shrub_wr;  // the qwords each shrub packet's VIF list writes
     std::unordered_map<const ShrubPacket*, int> shrub_class_of;              // its class's position in the core's table
@@ -1067,7 +1069,15 @@ std::atomic<uint64_t> g_ws_chk_tie{0}, g_ws_bad_tie{0};
 std::atomic<uint64_t> g_ws_chk_tietex{0}, g_ws_bad_tietex{0};
 std::atomic<uint64_t> g_ws_chk_vif{0}, g_ws_bad_vif{0};
 std::atomic<uint64_t> g_ws_tfrag_hits{0}, g_ws_tie_hits{0}, g_ws_tietex_skips{0};
-uint64_t g_tfa_flag_runs = 0, g_tfa_flag_changed = 0, g_tfa_replayed = 0;  // (the report: tfrag B starts given the state of the A draws before them)
+std::atomic<uint64_t> g_tfa_flag_runs{0}, g_tfa_flag_changed{0}, g_tfa_replayed{0};  // (the report: tfrag B starts given the state of the A draws before them)
+int wscene_mt_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_WSCENE_MT");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+std::atomic<uint64_t> g_wsmt_frames{0}, g_wsmt_parallel{0}, g_wsmt_checked{0}, g_wsmt_differ{0};
 size_t tfa_max() {  // (RAC3_MRPW_TFA_REPLAY: the A draws kept for the replay, the oldest dropped past it; 0 none)
     static const size_t n = [] {
         const char* e = std::getenv("RAC3_MRPW_TFA_REPLAY");
@@ -1736,19 +1746,24 @@ struct Build {
         dyn = false;
         if (d.l0 != L.l0 || d.n != L.n) return false;
         const size_t nq = d.list.size() / 16;
-        for (uint32_t q = 0; q < nq; ++q) {
-            const uint8_t* a = d.list.data() + 16 * q;
-            const uint8_t* b = m + (((L.l0 + q) & 0x3ff) << 4);
-            uint64_t a0, a1, b0, b1;
-            std::memcpy(&a0, a, 8), std::memcpy(&a1, a + 8, 8), std::memcpy(&b0, b, 8), std::memcpy(&b1, b + 8, 8);
-            if (a0 == b0 && a1 == b1) continue;
-            if (q >= d.chain) {
-                if (tv.readq[q] != 0) return false;
-                continue;
+        if (wscene_mt_mode() != 0 && (L.l0 & 0x3ff) + nq <= 0x400 &&
+            std::memcmp(d.list.data(), m + ((L.l0 & 0x3ff) << 4), nq * 16) == 0) {
+            // (all qwords match contiguously: dyn remains false; fall through to skel/cullq checks)
+        } else {
+            for (uint32_t q = 0; q < nq; ++q) {
+                const uint8_t* a = d.list.data() + 16 * q;
+                const uint8_t* b = m + (((L.l0 + q) & 0x3ff) << 4);
+                uint64_t a0, a1, b0, b1;
+                std::memcpy(&a0, a, 8), std::memcpy(&a1, a + 8, 8), std::memcpy(&b0, b, 8), std::memcpy(&b1, b + 8, 8);
+                if (a0 == b0 && a1 == b1) continue;
+                if (q >= d.chain) {
+                    if (tv.readq[q] != 0) return false;
+                    continue;
+                }
+                if ((a1 >> 32) != (b1 >> 32)) return false;
+                if (q + 1 < d.wonly.size() && d.wonly[q + 1] != 0) continue;
+                dyn = true;
             }
-            if ((a1 >> 32) != (b1 >> 32)) return false;
-            if (q + 1 < d.wonly.size() && d.wonly[q + 1] != 0) continue;
-            dyn = true;
         }
         for (size_t i = 0; i < d.skel.size(); ++i) {
             const TieSkel& k = d.skel[i];
@@ -2050,7 +2065,7 @@ struct Build {
 
     const GpuTpl* tpl_for(const ShrubPacket* p) {
         WorldAssets& WA = const_cast<WorldAssets&>(*A);
-        auto& slot = WA.tpl[p];
+        auto& slot = WA.shrub_tpl[p];
         if (!slot) {
             const ShrubClass* cls = nullptr;
             for (const ShrubClass& c : WA.w.shrubs)
@@ -2062,7 +2077,7 @@ struct Build {
     }
     const GpuTpl* tpl_for(const TieDraw* d, const TieClass* c, const TiePacket* p) {
         WorldAssets& WA = const_cast<WorldAssets&>(*A);
-        auto& slot = WA.tpl[d];
+        auto& slot = WA.tie_tpl[d];
         if (!slot) slot = make_tie_tpl(*d, *c, *p);
         return slot.get();
     }
@@ -2636,6 +2651,8 @@ std::mutex g_tot_m;
 // on the world's VU1): the moby program reads nothing the world's ranges leave (the scene check, the ranges walked apart: 0
 // differences), and the moby range uploads its program and constants itself
 Walker* g_moby_walker = nullptr;
+Walker* g_w2_walker = nullptr;
+Walker* g_wseq_walker = nullptr;
 struct Helper {
     std::thread th;
     std::mutex m;
@@ -2644,36 +2661,39 @@ struct Helper {
     bool busy = false;
 };
 Helper* g_helper = nullptr;
-void helper_run(std::function<void()> job) {
-    if (g_helper == nullptr) {
-        g_helper = new Helper;
-        g_helper->th = std::thread([] {
-            platform::set_thread_name("rac3-mscene");
-            platform::place_thread(platform::ThreadKind::Scene);  // (M39: its cores, RAC3_PERF_AFFINITY)
-            ps2fpu::enter_ee_rounding();
-            Helper& h = *g_helper;
-            for (;;) {
-                std::function<void()> j;
-                {
-                    std::unique_lock<std::mutex> lk(h.m);
-                    h.cv.wait(lk, [&h] { return static_cast<bool>(h.job); });
-                    j = std::move(h.job);
-                    h.job = nullptr;
-                }
-                try {
-                    j();
-                } catch (...) {
-                    std::fprintf(stderr, "[mrpw] the mobys' scene build failed\n");
-                }
-                {
-                    std::lock_guard<std::mutex> lk(h.m);
-                    h.busy = false;
-                }
-                h.cv.notify_all();
+Helper* g_w2_helper = nullptr;
+void start_helper(Helper*& hp, const char* name, const char* err_msg) {
+    if (hp != nullptr) return;
+    hp = new Helper;
+    Helper* h = hp;
+    hp->th = std::thread([h, name, err_msg] {
+        platform::set_thread_name(name);
+        platform::place_thread(platform::ThreadKind::Scene);  // (M39: its cores, RAC3_PERF_AFFINITY)
+        ps2fpu::enter_ee_rounding();
+        for (;;) {
+            std::function<void()> j;
+            {
+                std::unique_lock<std::mutex> lk(h->m);
+                h->cv.wait(lk, [h] { return static_cast<bool>(h->job); });
+                j = std::move(h->job);
+                h->job = nullptr;
             }
-        });
-        g_helper->th.detach();
-    }
+            try {
+                j();
+            } catch (...) {
+                std::fprintf(stderr, "%s\n", err_msg);
+            }
+            {
+                std::lock_guard<std::mutex> lk(h->m);
+                h->busy = false;
+            }
+            h->cv.notify_all();
+        }
+    });
+    hp->th.detach();
+}
+void helper_run(std::function<void()> job) {
+    start_helper(g_helper, "rac3-mscene", "[mrpw] the mobys' scene build failed");
     std::lock_guard<std::mutex> lk(g_helper->m);
     g_helper->busy = true;
     g_helper->job = std::move(job);
@@ -2683,6 +2703,18 @@ void helper_wait() {
     if (g_helper == nullptr) return;
     std::unique_lock<std::mutex> lk(g_helper->m);
     g_helper->cv.wait(lk, [] { return !g_helper->busy; });
+}
+void w2_run(std::function<void()> job) {
+    start_helper(g_w2_helper, "rac3-wscene2", "[mrpw] the tfrag/shrub scene build failed");
+    std::lock_guard<std::mutex> lk(g_w2_helper->m);
+    g_w2_helper->busy = true;
+    g_w2_helper->job = std::move(job);
+    g_w2_helper->cv.notify_all();
+}
+void w2_wait() {
+    if (g_w2_helper == nullptr) return;
+    std::unique_lock<std::mutex> lk(g_w2_helper->m);
+    g_w2_helper->cv.wait(lk, [] { return !g_w2_helper->busy; });
 }
 
 // orig: (none) the mobys' scene (`m`) appended to the world's (`f`): its indices moved past the world's
@@ -2731,6 +2763,134 @@ void merge_scene(SceneFrame& f, SceneFrame& m) {
     f.moby_tpl_bad += m.moby_tpl_bad;
 }
 
+bool scenes_equal(const SceneFrame& a, const SceneFrame& b, std::string& why) {
+    auto f32 = [](float x) { return std::bit_cast<uint32_t>(x); };
+    if (a.passes.size() != b.passes.size()) { why = "passes size"; return false; }
+    for (size_t i = 0; i < a.passes.size(); ++i) {
+        const auto &x = a.passes[i], &y = b.passes[i];
+        if (x.pass != y.pass || x.mark != y.mark || x.run_first != y.run_first || x.run_count != y.run_count || x.wfirst != y.wfirst) {
+            why = "pass " + std::to_string(i);
+            return false;
+        }
+    }
+    if (a.runs.size() != b.runs.size()) { why = "runs size"; return false; }
+    for (size_t i = 0; i < a.runs.size(); ++i) {
+        const auto &x = a.runs[i], &y = b.runs[i];
+        if (x.kind != y.kind || x.wend != y.wend || x.a != y.a || x.b != y.b || x.c != y.c || x.check != y.check) {
+            why = "run " + std::to_string(i);
+            return false;
+        }
+    }
+    if (a.writes.size() != b.writes.size()) { why = "writes size"; return false; }
+    for (size_t i = 0; i < a.writes.size(); ++i) {
+        const auto &x = a.writes[i], &y = b.writes[i];
+        if (x.reg != y.reg || x.v != y.v || x.tex != y.tex || x.table != y.table) {
+            why = "write " + std::to_string(i);
+            return false;
+        }
+    }
+    if (a.gdraws.size() != b.gdraws.size()) { why = "gdraws size"; return false; }
+    for (size_t i = 0; i < a.gdraws.size(); ++i) {
+        const auto &x = a.gdraws[i], &y = b.gdraws[i];
+        if (x.tpl != y.tpl || x.shrub != y.shrub || x.tie != y.tie || x.rec != y.rec || x.nrec != y.nrec || x.inst != y.inst ||
+            x.ad != y.ad || x.nad != y.nad || x.tex0 != y.tex0 || x.ntex != y.ntex || x.dyn != y.dyn) {
+            why = "gdraw " + std::to_string(i);
+            return false;
+        }
+    }
+    if (a.recs != b.recs) {
+        if (a.recs.size() != b.recs.size()) {
+            why = "recs size";
+            return false;
+        }
+        size_t g_hint = 0;
+        for (size_t i = 0; i < a.recs.size(); ++i) {
+            if (a.recs[i] == b.recs[i]) continue;
+            int gd_idx = -1, gd_off = -1, gd_kind = -1;
+            if (g_hint < a.gdraws.size() && i < a.gdraws[g_hint].rec) g_hint = 0;
+            while (g_hint < a.gdraws.size() && i >= a.gdraws[g_hint].rec + a.gdraws[g_hint].nrec) ++g_hint;
+            if (g_hint < a.gdraws.size() && i >= a.gdraws[g_hint].rec) {
+                gd_idx = static_cast<int>(g_hint);
+                gd_off = static_cast<int>(i - a.gdraws[g_hint].rec);
+                gd_kind = a.gdraws[g_hint].tie != nullptr ? 2 : a.gdraws[g_hint].shrub != nullptr ? 1 : 0;
+            }
+            if (gd_kind == 2 && a.gdraws[gd_idx].tie != nullptr) {
+                const TieDraw* td = a.gdraws[gd_idx].tie;
+                // (unread r[18] k.startq when no vertex references s==0 and endq!=0)
+                if (gd_off == 18 && td->endq != 0) {
+                    bool uses_q0 = false;
+                    for (const auto& kv : td->verts)
+                        if (kv.q == 0 || kv.q1 == 0) { uses_q0 = true; break; }
+                    if (!uses_q0) continue;
+                }
+                // (unread x/y/z in dynamic Tie list: wonly[s]!=0 or never read by any vertex/morph — e.g. trailing endq_morph past chain)
+                const int lw_off = gd_off - static_cast<int>(kTieRecHead + td->ncol);
+                if (lw_off >= 0) {
+                    const size_t uq = static_cast<size_t>(lw_off / 3);
+                    if (uq + 1 < td->wonly.size() && td->wonly[uq + 1] != 0) continue;
+                    const uint32_t s = static_cast<uint32_t>(uq + 1);
+                    bool slot_read = false;
+                    for (const auto& kv : td->verts) {
+                        if (kv.pos == s || kv.q == s || kv.q1 == s || kv.uv == s ||
+                            ((kv.morph & 1) != 0 && kv.pos == s + 1) ||
+                            ((kv.morph & 2) != 0 && kv.q == s + 1) ||
+                            ((kv.morph & 4) != 0 && kv.q1 == s + 1)) {
+                            slot_read = true;
+                            break;
+                        }
+                    }
+                    if (!slot_read) continue;
+                }
+            }
+            char buf[160];
+            std::snprintf(buf, sizeof buf, "recs[%zu/%zu] gd=%d(kind=%d,off=%d) %08x!=%08x",
+                          i, a.recs.size(), gd_idx, gd_kind, gd_off, a.recs[i], b.recs[i]);
+            why = buf;
+            return false;
+        }
+    }
+    if (a.ad != b.ad) { why = "ad"; return false; }
+    if (a.draw_tex != b.draw_tex) { why = "draw_tex"; return false; }
+    if (a.sverts.size() != b.sverts.size()) { why = "sverts size"; return false; }
+    for (size_t i = 0; i < a.sverts.size(); ++i) {
+        const auto &x = a.sverts[i], &y = b.sverts[i];
+        if (x.x != y.x || x.y != y.y || x.z != y.z || x.f != y.f || x.rgba != y.rgba ||
+            f32(x.s) != f32(y.s) || f32(x.t) != f32(y.t) || f32(x.q) != f32(y.q)) {
+            why = "svert " + std::to_string(i);
+            return false;
+        }
+    }
+    if (a.tfrag.draws.size() != b.tfrag.draws.size()) { why = "tfrag draws size"; return false; }
+    for (size_t i = 0; i < a.tfrag.draws.size(); ++i) {
+        const auto &x = a.tfrag.draws[i], &y = b.tfrag.draws[i];
+        if (x.entry != y.entry || x.lod != y.lod || x.code != y.code || x.b != y.b || x.view != y.view || x.consts != y.consts ||
+            x.colour != y.colour || x.ad != y.ad || x.nad != y.nad || x.texaddr != y.texaddr || x.vopq != y.vopq) {
+            why = "tfrag draw " + std::to_string(i);
+            return false;
+        }
+    }
+    if (a.tfrag.views.size() != b.tfrag.views.size() ||
+        (!a.tfrag.views.empty() && std::memcmp(a.tfrag.views.data(), b.tfrag.views.data(), a.tfrag.views.size() * sizeof(a.tfrag.views[0])) != 0)) {
+        why = "tfrag views";
+        return false;
+    }
+    if (a.tfrag.consts != b.tfrag.consts || a.tfrag.colours != b.tfrag.colours || a.tfrag.ad != b.tfrag.ad) {
+        why = "tfrag data";
+        return false;
+    }
+    if (a.tf_expect != b.tf_expect || a.tf_expect_at != b.tf_expect_at || a.stream_other != b.stream_other ||
+        a.setups != b.setups || a.unknown_program != b.unknown_program || a.draw_starts != b.draw_starts || a.tex_unknown != b.tex_unknown) {
+        why = "scalars";
+        return false;
+    }
+    for (int k = 0; k < kPrograms; ++k)
+        if (a.draws[k] != b.draws[k] || a.unknown[k] != b.unknown[k] || a.programs_run[k] != b.programs_run[k]) {
+            why = "prog counts";
+            return false;
+        }
+    return true;
+}
+
 void build(WorldFrame& wf) {
     const auto t0 = std::chrono::steady_clock::now();
     SceneFrame& f = wf.scene;
@@ -2750,6 +2910,7 @@ void build(WorldFrame& wf) {
     const mrpm::MobyAssets* MA = wf.cap->mobys ? mrpm::moby_assets_for(wf.cap->level) : nullptr;
     // the mobys' range, apart
     SceneFrame mf;
+    mf.serial = wf.cap->serial;
     double moby_ms = 0;
     bool any_moby = false;
     for (const CaptureRange& cr : wf.cap->ranges) any_moby = any_moby || cr.pass == kPassMobyRange;
@@ -2790,25 +2951,140 @@ void build(WorldFrame& wf) {
             if (mplan) mrp_world_plan_passes(*mplan, mf, 0, mf.passes.size());
         });
     }
-    Build b(f, *g_walker);
-    b.A = A;
-    b.cap = wf.cap.get();
-    b.MA = MA;
-    for (CaptureRange& cr : wf.cap->ranges) {
-        if (cr.pass == kPassMobyRange) continue;
-        capture_bytes(cr, true);  // (M31: the slices copied out, here)
+    const int mt = wscene_mt_mode();
+    ++g_wsmt_frames;
+    bool can_parallel = mt != 0 && !g_check_on;
+    bool has_tfrag = false, has_tie = false, has_shrub = false;
+    if (can_parallel) {
+        int stage = 0;
+        for (const CaptureRange& cr : wf.cap->ranges) {
+            if (cr.pass == kPassMobyRange) continue;
+            if (cr.pass == 0) {
+                if (stage > 0) { can_parallel = false; break; }
+                has_tfrag = true;
+            } else if (cr.pass == 1) {
+                if (stage > 1) { can_parallel = false; break; }
+                stage = 1;
+                has_tie = true;
+            } else if (cr.pass == 2) {
+                stage = 2;
+                has_shrub = true;
+            } else {
+                can_parallel = false;
+                break;
+            }
+        }
+        can_parallel = can_parallel && has_tie && (has_tfrag || has_shrub);
+    }
+    auto walk_one = [&](Build& b, SceneFrame& into, CaptureRange& cr, bool cap) {
+        if (cap) capture_bytes(cr, true);  // (M31: the slices copied out, here)
         ScenePass sp;
         sp.pass = cr.pass;
         sp.mark = cr.mark;
-        sp.run_first = static_cast<uint32_t>(f.runs.size());
-        sp.wfirst = static_cast<uint32_t>(f.writes.size());
+        sp.run_first = static_cast<uint32_t>(into.runs.size());
+        sp.wfirst = static_cast<uint32_t>(into.writes.size());
         b.pass = cr.pass;
         b.gs.open = false;
         b.walk(cr);
-        sp.run_count = static_cast<uint32_t>(f.runs.size()) - sp.run_first;
-        f.passes.push_back(sp);
+        sp.run_count = static_cast<uint32_t>(into.runs.size()) - sp.run_first;
+        into.passes.push_back(sp);
+    };
+    if (can_parallel) {
+        ++g_wsmt_parallel;
+        fresh(g_w2_walker);
+        SceneFrame f_tf, f_tie, f_sh;
+        f_tf.serial = f_tie.serial = f_sh.serial = wf.cap->serial;
+        std::shared_ptr<WorldPlan> p_tf = plan && has_tfrag ? mrp_world_plan_new() : nullptr;
+        std::shared_ptr<WorldPlan> p_tie = plan ? mrp_world_plan_new() : nullptr;
+        std::shared_ptr<WorldPlan> p_sh = plan && has_shrub ? mrp_world_plan_new() : nullptr;
+        struct W2Join {
+            bool on = false;
+            ~W2Join() {
+                if (on) w2_wait();
+            }
+        } w2_join;
+        w2_join.on = true;
+        w2_run([&] {
+            if (has_tfrag) {
+                Build bt(f_tf, *g_w2_walker);
+                bt.A = A;
+                bt.cap = wf.cap.get();
+                bt.MA = MA;
+                for (CaptureRange& cr : wf.cap->ranges)
+                    if (cr.pass == 0) walk_one(bt, f_tf, cr, true);
+                if (p_tf) mrp_world_plan_passes(*p_tf, f_tf, 0, f_tf.passes.size());
+            }
+            if (has_shrub) {
+                Build bs(f_sh, *g_w2_walker);
+                bs.A = A;
+                bs.cap = wf.cap.get();
+                bs.MA = MA;
+                for (CaptureRange& cr : wf.cap->ranges)
+                    if (cr.pass == 2) walk_one(bs, f_sh, cr, true);
+                if (p_sh) mrp_world_plan_passes(*p_sh, f_sh, 0, f_sh.passes.size());
+            }
+        });
+        {
+            Build by(f_tie, *g_walker);
+            by.A = A;
+            by.cap = wf.cap.get();
+            by.MA = MA;
+            for (CaptureRange& cr : wf.cap->ranges)
+                if (cr.pass == 1) walk_one(by, f_tie, cr, true);
+            if (p_tie) mrp_world_plan_passes(*p_tie, f_tie, 0, f_tie.passes.size());
+        }
+        w2_wait();
+        w2_join.on = false;
+        if (has_tfrag) {
+            f = std::move(f_tf);
+            if (plan) wplan = std::move(p_tf);
+            const size_t n1 = f.passes.size();
+            const uint32_t r1 = static_cast<uint32_t>(f.runs.size());
+            merge_scene(f, f_tie);
+            if (plan) mrp_world_plan_append(*wplan, std::move(*p_tie), n1, r1);
+            if (has_shrub) {
+                const size_t n2 = f.passes.size();
+                const uint32_t r2 = static_cast<uint32_t>(f.runs.size());
+                merge_scene(f, f_sh);
+                if (plan) mrp_world_plan_append(*wplan, std::move(*p_sh), n2, r2);
+            }
+        } else {
+            f = std::move(f_tie);
+            if (plan) wplan = std::move(p_tie);
+            const size_t n2 = f.passes.size();
+            const uint32_t r2 = static_cast<uint32_t>(f.runs.size());
+            merge_scene(f, f_sh);
+            if (plan) mrp_world_plan_append(*wplan, std::move(*p_sh), n2, r2);
+        }
+        if (mt == 2) {
+            fresh(g_wseq_walker);
+            SceneFrame f_ref;
+            f_ref.serial = wf.cap->serial;
+            Build bs(f_ref, *g_wseq_walker);
+            bs.A = A;
+            bs.cap = wf.cap.get();
+            bs.MA = MA;
+            for (CaptureRange& cr : wf.cap->ranges)
+                if (cr.pass != kPassMobyRange) walk_one(bs, f_ref, cr, false);
+            ++g_wsmt_checked;
+            std::string why;
+            if (!scenes_equal(f, f_ref, why)) {
+                const uint64_t n = g_wsmt_differ.fetch_add(1) + 1;
+                if (n <= 5)
+                    std::fprintf(stderr, "[perf] wscene mt differ frame %llu: %s\n", static_cast<unsigned long long>(wf.cap->serial), why.c_str());
+            }
+        }
+    } else {
+        Build b(f, *g_walker);
+        b.A = A;
+        b.cap = wf.cap.get();
+        b.MA = MA;
+        for (CaptureRange& cr : wf.cap->ranges) {
+            if (cr.pass == kPassMobyRange) continue;
+            walk_one(b, f, cr, true);
+        }
+        if (plan) mrp_world_plan_passes(*wplan, f, 0, f.passes.size());
     }
-    if (plan) mrp_world_plan_passes(*wplan, f, 0, f.passes.size());
     if (any_moby && parallel) helper_wait();
     else if (any_moby) walk_mobys(mf, *g_walker);
     const size_t npass = f.passes.size();
@@ -3066,6 +3342,8 @@ void scene_sync() {
         std::unique_lock<std::mutex> lk(g_fx_thread->m);
         g_fx_thread->cv.wait(lk, [] { return g_fx_thread->q.empty() && !g_fx_thread->busy; });
     }
+    w2_wait();
+    helper_wait();
     if (g_worker == nullptr) return;
     std::unique_lock<std::mutex> lk(g_worker->m);
     g_worker->cv.wait(lk, [] { return g_worker->q.empty() && !g_worker->busy; });
@@ -3333,6 +3611,12 @@ void scene_report() {
     if (tie_fast_mode() == 2)
         std::fprintf(stderr, "[mrpw] tie match check (RAC3_PERF_TIE_MATCH=2): %llu candidates compared, %llu differ\n",
                      static_cast<unsigned long long>(g_tie_fast_checked.load()), static_cast<unsigned long long>(g_tie_fast_bad.load()));
+    std::fprintf(stderr,
+                 "[perf] wscene mt (M50, RAC3_PERF_WSCENE_MT=%d): %llu frames (%llu parallel), %llu checked, %llu differ\n",
+                 wscene_mt_mode(), static_cast<unsigned long long>(g_wsmt_frames.load()),
+                 static_cast<unsigned long long>(g_wsmt_parallel.load()),
+                 static_cast<unsigned long long>(g_wsmt_checked.load()),
+                 static_cast<unsigned long long>(g_wsmt_differ.load()));
     {
         const uint64_t cc = g_ws_chk_class.load(), bc = g_ws_bad_class.load();
         const uint64_t ct = g_ws_chk_tfrag.load(), bt = g_ws_bad_tfrag.load();
@@ -3423,7 +3707,8 @@ void scene_report() {
                      static_cast<unsigned long long>(g_level_change_skips));
     std::fprintf(stderr, "[mrpw] scene: tfrag B starts after tfrag A draws given the state those draws leave (replayed on copies): %llu, %llu draws replayed "
                  "(the flags other than skip_state's: %llu)\n",
-                 static_cast<unsigned long long>(g_tfa_flag_runs), static_cast<unsigned long long>(g_tfa_replayed), static_cast<unsigned long long>(g_tfa_flag_changed));
+                 static_cast<unsigned long long>(g_tfa_flag_runs.load()), static_cast<unsigned long long>(g_tfa_replayed.load()),
+                 static_cast<unsigned long long>(g_tfa_flag_changed.load()));
     if (g_fx_tot.frames != 0)
         std::fprintf(stderr, "[mrpw] scene: effects (M6): %llu frames' effects walked apart, %.3f ms a frame\n", static_cast<unsigned long long>(g_fx_tot.frames),
                      g_fx_tot.ms / static_cast<double>(g_fx_tot.frames));
