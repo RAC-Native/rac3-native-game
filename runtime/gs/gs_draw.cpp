@@ -175,11 +175,12 @@ uint64_t g_zuse = 0;
 // (M23) the Vulkan target bound by the replica's drawing (vk_bind): -1 the frame's own (the screen), else a render target's page
 int g_vk_bound = -1;
 RenderTarget* g_vk_bound_rt = nullptr;
+bool g_vk_bound_lr = false;
 uint64_t g_rt_gen = 1;
 uint64_t g_sampled_gen = 1;
 uint64_t g_vk_blend_rpid = 0;
 float g_vk_blend_fix = -1.0f;
-void vk_bind(int want);
+void vk_bind(int want, bool want_lr = false);
 // (M23) a new image cleared whole (colour 0, depth 1), left in `final`
 void vk_clear_new(vk::GpuImage& img, bool depth, VkImageLayout final) {
     vk::end_rendering();
@@ -373,7 +374,8 @@ RenderTarget& render_target(uint32_t fbp, int w, int h) {
         if (!rt_image_take(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_R8G8B8A8_UNORM, r.vc))
             vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_R8G8B8A8_UNORM,
                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                                 (vk::has_post_storage() ? VK_IMAGE_USAGE_STORAGE_BIT : 0),
+                                 (vk::has_post_storage() ? VK_IMAGE_USAGE_STORAGE_BIT : 0) |
+                                 (vk::has_local_read() ? VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT : 0),
                              VK_IMAGE_ASPECT_COLOR_BIT, r.vc);
         vk_clear_new(r.vc, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if (r.depth != 0) render_target_depth(r);
@@ -449,14 +451,29 @@ struct DateRun {
     int rx0 = 0, ry0 = 0, rx1 = 0, ry1 = 0;  // (what the copy holds)
     std::vector<std::array<int, 4>> px;      // (the pixels each primitive of the run may cover: x0, y0, x1, y1 inclusive)
     bool on = false;
+    bool lr = false;
 };
 DateRun g_date_run;
 uint64_t g_date_run_st[3] = {0, 0, 0};  // (primitives: whose copy was taken from the run's; copies made whole; made as a box)
+uint64_t g_date_lr_st[4] = {0, 0, 0, 0};  // (local read: in-run no barrier, in-pass barrier, pass-entry transition; legacy copies)
+bool g_date_lr_vk = false;
+int perf_date_local_read() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_DATE_LOCAL_READ");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
 struct DateRunReport {
     ~DateRunReport() {
         if (g_date_run_st[0] + g_date_run_st[1] + g_date_run_st[2] != 0)
             std::fprintf(stderr, "[gs_draw] DATE in a render target (M41, Vulkan): %llu primitives read their run's copy, %llu copies of the whole target, %llu of a box\n",
                          static_cast<unsigned long long>(g_date_run_st[0]), static_cast<unsigned long long>(g_date_run_st[1]), static_cast<unsigned long long>(g_date_run_st[2]));
+        if (g_date_lr_vk)
+            std::fprintf(stderr, "[perf] DATE local read (M51, RAC3_PERF_DATE_LOCAL_READ=%d): %llu in-run without barrier, %llu in-pass barriers, %llu pass-entry transitions, %llu legacy copies\n",
+                         perf_date_local_read(), static_cast<unsigned long long>(g_date_lr_st[0]),
+                         static_cast<unsigned long long>(g_date_lr_st[1]), static_cast<unsigned long long>(g_date_lr_st[2]),
+                         static_cast<unsigned long long>(g_date_lr_st[3]));
     }
 } g_date_run_report;
 int perf_date_run() {
@@ -1189,7 +1206,7 @@ struct VkPipeKey {
     uint32_t mask = 0xf;
     int dfmt = 0;
     bool stencil = false;
-    int prog = 0;  // (0 the replica's, 1 the Z buffer views')
+    int prog = 0;  // (0 the replica's, 1 the Z buffer views', 2 the replica's DATE local read)
     uint64_t packed() const {  // (a hash map's key)
         auto f = [](int v) { return static_cast<uint64_t>(static_cast<uint32_t>(v)); };
         return f(topo) | f(zt) << 4 | f(zw) << 5 | f(cmp) << 6 | f(blend) << 9 | f(sf) << 10 | f(df) << 15 | f(op) << 20 | static_cast<uint64_t>(mask) << 24 |
@@ -1197,9 +1214,9 @@ struct VkPipeKey {
     }
     bool dyn = false;  // (M44) the depth's write and compare and the colour writes' enable dynamic (zw, cmp left 0 in the key)
 };
-VkShaderModule g_vvs = VK_NULL_HANDLE, g_vfs = VK_NULL_HANDLE, g_zvs = VK_NULL_HANDLE, g_zfs = VK_NULL_HANDLE;
-VkDescriptorSetLayout g_vset = VK_NULL_HANDLE, g_zset = VK_NULL_HANDLE;
-VkPipelineLayout g_vlayout = VK_NULL_HANDLE, g_zlayout = VK_NULL_HANDLE;
+VkShaderModule g_vvs = VK_NULL_HANDLE, g_vfs = VK_NULL_HANDLE, g_vdate_fs = VK_NULL_HANDLE, g_zvs = VK_NULL_HANDLE, g_zfs = VK_NULL_HANDLE;
+VkDescriptorSetLayout g_vset = VK_NULL_HANDLE, g_vdate_set = VK_NULL_HANDLE, g_zset = VK_NULL_HANDLE;
+VkPipelineLayout g_vlayout = VK_NULL_HANDLE, g_vdate_layout = VK_NULL_HANDLE, g_zlayout = VK_NULL_HANDLE;
 std::unordered_map<uint64_t, VkPipeline> g_vpipes;
 vk::GpuImage g_vscreen;  // the screen's copy (the primitives that read the frame: DATE, the frame as a texture)
 vk::GpuImage g_vzdepth;  // the Z buffer views' copy of a target's depth
@@ -1208,11 +1225,11 @@ void vk_draw_shutdown() {
     const VkDevice d = vk::device();
     for (auto& [k, p] : g_vpipes) vkDestroyPipeline(d, p, nullptr);
     g_vpipes.clear();
-    for (VkShaderModule* m : {&g_vvs, &g_vfs, &g_zvs, &g_zfs})
+    for (VkShaderModule* m : {&g_vvs, &g_vfs, &g_vdate_fs, &g_zvs, &g_zfs})
         if (*m != VK_NULL_HANDLE) vkDestroyShaderModule(d, *m, nullptr), *m = VK_NULL_HANDLE;
-    for (VkPipelineLayout* l : {&g_vlayout, &g_zlayout})
+    for (VkPipelineLayout* l : {&g_vlayout, &g_vdate_layout, &g_zlayout})
         if (*l != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, *l, nullptr), *l = VK_NULL_HANDLE;
-    for (VkDescriptorSetLayout* l : {&g_vset, &g_zset})
+    for (VkDescriptorSetLayout* l : {&g_vset, &g_vdate_set, &g_zset})
         if (*l != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(d, *l, nullptr), *l = VK_NULL_HANDLE;
     vk::destroy_image_now(g_vscreen);
     vk::destroy_image_now(g_vzdepth);
@@ -1230,14 +1247,16 @@ void vk_draw_shutdown() {
     g_tex.clear();
     g_vk_bound = -1;
     g_vk_bound_rt = nullptr;
+    g_vk_bound_lr = false;
     g_vk_blend_rpid = 0;
     g_vk_blend_fix = -1.0f;
 }
-VkDescriptorSetLayout vk_set_layout(int n) {
+VkDescriptorSetLayout vk_set_layout(int n, bool last_input = false) {
     std::vector<VkDescriptorSetLayoutBinding> b(static_cast<size_t>(n));
     for (int i = 0; i < n; ++i) {
         b[static_cast<size_t>(i)].binding = static_cast<uint32_t>(i);
-        b[static_cast<size_t>(i)].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        b[static_cast<size_t>(i)].descriptorType = (last_input && i == n - 1) ? VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT
+                                                                              : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         b[static_cast<size_t>(i)].descriptorCount = 1;
         b[static_cast<size_t>(i)].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     }
@@ -1262,15 +1281,19 @@ VkPipelineLayout vk_pipe_layout(VkDescriptorSetLayout set, uint32_t push) {
     return l;
 }
 void vk_draw_init() {
+    g_date_lr_vk = true;
     if (g_vlayout != VK_NULL_HANDLE) return;
     vk::register_shutdown_callback(vk_draw_shutdown);
     g_vvs = vk::create_shader_module(vk::shaders::kGsDrawVs, sizeof(vk::shaders::kGsDrawVs));
     g_vfs = vk::create_shader_module(vk::shaders::kGsDrawFs, sizeof(vk::shaders::kGsDrawFs));
+    g_vdate_fs = vk::create_shader_module(vk::shaders::kGsDrawDateFs, sizeof(vk::shaders::kGsDrawDateFs));
     g_zvs = vk::create_shader_module(vk::shaders::kGsZfxVs, sizeof(vk::shaders::kGsZfxVs));
     g_zfs = vk::create_shader_module(vk::shaders::kGsZfxFs, sizeof(vk::shaders::kGsZfxFs));
     g_vset = vk_set_layout(5);
+    g_vdate_set = vk_set_layout(6, true);
     g_zset = vk_set_layout(2);
     g_vlayout = vk_pipe_layout(g_vset, sizeof(VkPush));
+    g_vdate_layout = vk_pipe_layout(g_vdate_set, sizeof(VkPush));
     g_zlayout = vk_pipe_layout(g_zset, 64);
 }
 // the bound target's depth format (the frame's own: the window's depth and stencil; a render target's D32, or none yet)
@@ -1288,9 +1311,9 @@ VkPipeline vk_pipe(const VkPipeKey& k) {
     const auto it = g_vpipes.find(k.packed());
     if (it != g_vpipes.end()) return it->second;
     vk::GraphicsPipelineDesc d{};
-    d.layout = k.prog == 0 ? g_vlayout : g_zlayout;
-    d.vs = k.prog == 0 ? g_vvs : g_zvs;
-    d.fs = k.prog == 0 ? g_vfs : g_zfs;
+    d.layout = k.prog == 0 ? g_vlayout : k.prog == 2 ? g_vdate_layout : g_zlayout;
+    d.vs = k.prog != 1 ? g_vvs : g_zvs;
+    d.fs = k.prog == 0 ? g_vfs : k.prog == 2 ? g_vdate_fs : g_zfs;
     d.topology = static_cast<VkPrimitiveTopology>(k.topo);
     d.cull_mode = VK_CULL_MODE_NONE;
     d.depth_test = k.zt;
@@ -1311,7 +1334,7 @@ VkPipeline vk_pipe(const VkPipeKey& k) {
         d.depth_compare = VK_COMPARE_OP_ALWAYS;
         d.extra_dynamic_states = {VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_COLOR_WRITE_ENABLE_EXT};
     }
-    if (k.prog == 0) {
+    if (k.prog != 1) {
         d.vertex_bindings = {{0, sizeof(V), VK_VERTEX_INPUT_RATE_VERTEX}};
         d.vertex_attribs = {
             {0, 0, VK_FORMAT_R32G32_SFLOAT, 0},
@@ -1378,6 +1401,24 @@ struct RepSetReport {
                          static_cast<unsigned long long>(g_rep_set_st[0]), static_cast<unsigned long long>(g_rep_set_st[1]));
     }
 } g_rep_set_report;
+VkDescriptorSet vk_date_set(const VkDescriptorImageInfo* infos, VkImageView input_view) {
+    const VkDescriptorSet set = vk::alloc_descriptor_set(g_vdate_set);
+    VkDescriptorImageInfo in_info{};
+    in_info.sampler = VK_NULL_HANDLE;
+    in_info.imageView = input_view;
+    in_info.imageLayout = VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR;
+    VkWriteDescriptorSet w[6]{};
+    for (int i = 0; i < 6; ++i) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].dstSet = set;
+        w[i].dstBinding = static_cast<uint32_t>(i);
+        w[i].descriptorCount = 1;
+        w[i].descriptorType = i < 5 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+        w[i].pImageInfo = i < 5 ? &infos[i] : &in_info;
+    }
+    vkUpdateDescriptorSets(vk::device(), 6, w, 0, nullptr);
+    return set;
+}
 VkDescriptorSet vk_replica_set(const VkDescriptorImageInfo* infos) {
     const int mode = replica_set_mode();
     auto fresh = [&] {
@@ -1447,11 +1488,12 @@ void vk_sampled(vk::GpuImage& img) {
 namespace {
 // orig: (none) (M23) the Vulkan target the drawing goes to: -1 the frame's own (vk_context's main images, the bottom of its stack),
 // else the render target at that page, pushed on the stack (one at a time)
-void vk_bind(int want) {
-    if (g_vk_bound == want) return;
+void vk_bind(int want, bool want_lr) {
+    if (g_vk_bound == want && (want < 0 || !want_lr || g_vk_bound_lr)) return;
     if (g_vk_bound >= 0) vk::pop_target();
     g_vk_bound = -1;
     g_vk_bound_rt = nullptr;
+    g_vk_bound_lr = false;
     if (want < 0) return;
     RenderTarget& r = g_rt[static_cast<uint32_t>(want)];
     if (r.vc.image == VK_NULL_HANDLE) return;
@@ -1464,9 +1506,11 @@ void vk_bind(int want) {
     }
     t.width = static_cast<uint32_t>(r.w);
     t.height = static_cast<uint32_t>(r.h);
+    t.local_read = want_lr;
     vk::push_target(t);
     g_vk_bound = want;
     g_vk_bound_rt = &r;
+    g_vk_bound_lr = want_lr;
 }
 }  // namespace
 
@@ -1503,7 +1547,10 @@ void vk_unbind() { vk_bind(-1); }
 void vk_ready(float fix) {
     vk::GpuImage* c = vk_bound_color();
     vk::GpuImage* d = vk_bound_depth();
-    if (c != nullptr && c->layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) vk::transition_image(vk::cmd(), *c, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    const VkImageLayout want_cl = vk::current_target().local_read
+        ? VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR
+        : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    if (c != nullptr && c->layout != want_cl) vk::transition_image(vk::cmd(), *c, want_cl);
     if (d != nullptr && d->layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
         vk::transition_image(vk::cmd(), *d, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     vk::ensure_rendering();
@@ -1963,6 +2010,7 @@ struct RepKey {
     int fge = 0;
     std::uint32_t fogcol = 0;
     int tme = 0, tfx = 0, tcc = 0, ate = 0, atst = 0, aref = 0, afail = 0, datm = 0, scr = 0, dt = 0;
+    bool date_lr = false;
     std::uint32_t fbmsk = 0;
     std::uint64_t tex = 0;  // (a GL texture's name; with Vulkan its vk::GpuImage's address)
     int lin = 0, wrap_s = 0, wrap_t = 0;
@@ -2835,6 +2883,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     bool dirty = true;         // the GL state is not `applied`'s (set all of it)
     bool screen_bound = false;  // the screen copy is bound on texture unit 1
     vk::GpuImage* vdate_img = nullptr;  // (M33c, Vulkan) a render target's copy a DATE primitive reads (its run: that primitive alone)
+    bool vdate_lr_barrier = false;      // (M51) local-read pass needs in-pass BY_REGION barrier on !reuse
     // the last primitive's texture (its image, TEX0, TEXA) and the GL texture of it: the next primitive
     // with the same finds it without the lookups
     bool last_tex_valid = false;
@@ -2883,6 +2932,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     // two passes and RGB_ONLY's mask as issue()'s), the replica's runs drawn from the vertices put in the frame's ring
     auto vk_flush_draw = [&] {
         if (batch.empty()) return;
+        const bool active_before = vk::rendering_active();
+        const uint64_t rpid_before = vk::render_pass_id();
         const Key& k = applied;
         vk::GpuImage* tex = k.tme != 0 && k.tex != 0 ? reinterpret_cast<vk::GpuImage*>(k.tex) : nullptr;
         if (tex != nullptr && tex->image != VK_NULL_HANDLE) vk_sampled(*tex);
@@ -2894,7 +2945,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 if (mips[m]->image != VK_NULL_HANDLE) vk_sampled(*mips[m]);
                 else mips[m] = nullptr;
             }
-        const bool scr = k.scr != 0 || k.dt != 0;
+        const bool local_date = k.date_lr;
+        const bool scr = k.scr != 0 || (k.dt != 0 && !local_date);
         // (M33c) a DATE primitive drawn into a render target reads that target's copy (rt_read_copy), else the screen's
         vk::GpuImage& scr_img = k.dt != 0 && k.to_rt && vdate_img != nullptr ? *vdate_img : g_vscreen;
         if (scr && scr_img.image != VK_NULL_HANDLE) vk_sampled(scr_img);
@@ -2904,6 +2956,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         HostState hs;
         vk_blend_of(bs, k.to_rt, hs);
         VkPipeKey pk;
+        pk.prog = local_date ? 2 : 0;
         pk.topo = k.lines ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         pk.zt = k.ztest;
         pk.zw = k.ztest && k.zwrite;
@@ -2934,7 +2987,6 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             vk_image_info(mips[1] != nullptr ? mips[1]->view : white, s1),
             vk_image_info(mips[2] != nullptr ? mips[2]->view : white, s1),
         };
-        const VkDescriptorSet set = vk_replica_set(infos);  // (M44: a set of the frame with these five, else a new one)
         VkPush push{};
         push.uFb[0] = cur_fbw;
         push.uFb[1] = cur_fbh;
@@ -2975,8 +3027,19 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         if (dyn) dk.dyn = true, dk.zw = false, dk.cmp = 0;
         const VkPipeline cpipe = vk_pipe(dk);
         vk_ready(hs.vk_blend ? hs.vk_fix : -1.0f);
+        if (local_date && vdate_lr_barrier) {
+            if (active_before && vk::render_pass_id() == rpid_before) {
+                vk::local_read_barrier();
+                ++g_date_lr_st[1];
+            } else {
+                ++g_date_lr_st[2];
+            }
+            vdate_lr_barrier = false;
+        }
+        const VkPipelineLayout layout = local_date ? g_vdate_layout : g_vlayout;
+        const VkDescriptorSet set = local_date ? vk_date_set(infos, vk_bound_color()->view) : vk_replica_set(infos);  // (M44 / M51)
         const VkCommandBuffer cb = vk::cmd();
-        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vlayout, 0, 1, &set, 0, nullptr);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
         vkCmdBindVertexBuffers(cb, 0, 1, &ra.buffer, &ra.offset);
         auto pass = [&](VkPipeline pipe, int upass) {
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, dyn ? cpipe : pipe);
@@ -2988,7 +3051,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 vkCmdSetColorWriteEnableEXT(cb, 1, &cw);
             }
             push.uPass = upass;
-            vkCmdPushConstants(cb, g_vlayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+            vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
             for (const Item& it : items)
                 if (!it.host) vkCmdDraw(cb, static_cast<uint32_t>(it.count), 1, static_cast<uint32_t>(it.first), 0);
         };
@@ -4162,6 +4225,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             k.datm = static_cast<int>(field(st.test, 15, 1));
             k.scr = scr_tex ? 1 : 0;
             k.dt = date ? 1 : 0;
+            const bool date_lr = vkon && date_rt && perf_date_local_read() != 0 && vk::has_local_read() && !scr_tex && !(from_rt && feedback);
+            k.date_lr = date_lr;
             k.fbmsk = field(st.frame, 32, 32);  // FBMSK: the channels kept (whole bytes)
             if (tme) {
                 if (chk_on) chk.tex = true, chk.img = p.tex.get(), chk.tex0 = st.tex0, chk.texa = st.texa, chk.mip_n = p.mip_n;
@@ -4306,7 +4371,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     if (to_rt) {
                         const RenderTarget& r = g_rt[fbp];
                         if (vkon) {
-                            vk_bind(static_cast<int>(fbp));
+                            vk_bind(static_cast<int>(fbp), date_lr);
                             vk::set_viewport(0, 0, r.w, r.h);
                         } else {
                             glBindFramebuffer(GL_FRAMEBUFFER, r.fbo);
@@ -4342,7 +4407,34 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     }
                     const int bx0 = std::clamp(static_cast<int>(std::floor(px0)) - 1, 0, r.w), bx1 = std::clamp(static_cast<int>(std::ceil(px1)) + 1, 0, r.w);
                     const int by0 = std::clamp(static_cast<int>(std::floor(py0)) - 1, 0, r.h), by1 = std::clamp(static_cast<int>(std::ceil(py1)) + 1, 0, r.h);
-                    if (vkon) {
+                    if (date_lr) {
+                        vk_bind(static_cast<int>(fbp), true);
+                        constexpr float kEps = 1.0f / 64.0f;
+                        const std::array<int, 4> mine = {static_cast<int>(std::ceil(px0 - 0.5f - kEps)), static_cast<int>(std::ceil(py0 - 0.5f - kEps)),
+                                                         static_cast<int>(std::floor(px1 - 0.5f + kEps)), static_cast<int>(std::floor(py1 - 0.5f + kEps))};
+                        DateRun& R = g_date_run;
+                        const bool plain = pp == &prims[pi];
+                        bool reuse = perf_date_run() != 0 && plain && R.on && R.lr && R.list == static_cast<const void*>(prims.data()) && R.frame == vk::frame_number() &&
+                                     R.last_pi + 1 == pi && R.fbp == fbp && R.w == r.w && R.h == r.h && r.vc.layout == VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR && vk::rendering_active();
+                        for (size_t k_i = 0; reuse && k_i < R.px.size(); ++k_i) {
+                            const std::array<int, 4>& o = R.px[k_i];
+                            reuse = mine[2] < o[0] || o[2] < mine[0] || mine[3] < o[1] || o[3] < mine[1];
+                        }
+                        if (reuse) {
+                            vdate_lr_barrier = false;
+                            ++g_date_lr_st[0];
+                        } else {
+                            vdate_lr_barrier = true;
+                            R.on = perf_date_run() != 0 && plain;
+                            R.lr = true;
+                            R.list = prims.data(), R.frame = vk::frame_number(), R.fbp = fbp, R.w = r.w, R.h = r.h;
+                            R.rx0 = 0, R.ry0 = 0, R.rx1 = r.w, R.ry1 = r.h;
+                            R.px.clear();
+                        }
+                        R.px.push_back(mine);
+                        R.last_pi = pi;
+                        vdate_img = nullptr;
+                    } else if (vkon) {
                         RtRead& c = const_cast<RtRead&>(rt_read_copy(fbp, r));
                         // (M41) the pixels this primitive may cover (their centres in its box, a 1/64 pixel more each side: the
                         // rasteriser's snapping), against the run's: a run's next primitive, plain, in the run's target and copy, none of
@@ -4352,7 +4444,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                                                          static_cast<int>(std::floor(px1 - 0.5f + kEps)), static_cast<int>(std::floor(py1 - 0.5f + kEps))};
                         DateRun& R = g_date_run;
                         const bool plain = pp == &prims[pi];
-                        bool reuse = perf_date_run() != 0 && plain && R.on && R.list == static_cast<const void*>(prims.data()) && R.frame == vk::frame_number() &&
+                        bool reuse = perf_date_run() != 0 && plain && R.on && !R.lr && R.list == static_cast<const void*>(prims.data()) && R.frame == vk::frame_number() &&
                                      R.last_pi + 1 == pi && R.fbp == fbp && R.w == r.w && R.h == r.h && bx0 >= R.rx0 && by0 >= R.ry0 && bx1 <= R.rx1 && by1 <= R.ry1;
                         for (size_t k = 0; reuse && k < R.px.size(); ++k) {
                             const std::array<int, 4>& o = R.px[k];
@@ -4371,7 +4463,9 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                             prof::end(dz);
                             ++g_date_run_st[whole ? 1 : 2];
+                            ++g_date_lr_st[3];
                             R.on = perf_date_run() != 0 && plain;
+                            R.lr = false;
                             R.list = prims.data(), R.frame = vk::frame_number(), R.fbp = fbp, R.w = r.w, R.h = r.h;
                             R.rx0 = cx0, R.ry0 = cy0, R.rx1 = cx1, R.ry1 = cy1;
                             R.px.clear();

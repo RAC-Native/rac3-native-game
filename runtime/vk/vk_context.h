@@ -50,6 +50,7 @@ struct RenderTarget {
     VkImageView stencil_view = VK_NULL_HANDLE;
     uint32_t width = 0;
     uint32_t height = 0;
+    bool local_read = false;
 };
 
 struct GraphicsPipelineDesc {
@@ -141,6 +142,7 @@ bool has_vertex_stores();       // (M34) vertexPipelineStoresAndAtomics: the cas
 bool has_color_write_enable();  // (M44) VK_EXT_color_write_enable enabled (RAC3_PERF_WORLD_DYN, mrp_world_renderer.cpp draw_batch)
 bool has_post_storage();        // (M50) R8G8B8A8_UNORM + R8_UNORM optimal storage images (RAC3_PERF_POST_FAST, mrp_lighting.cpp)
 bool has_draw_indirect_count(); // (M51) Vulkan 1.2 drawIndirectCount (RAC3_PERF_CASTER_OPT, mrp_world_renderer.cpp)
+bool has_local_read();          // (M51) VK_KHR_dynamic_rendering_local_read (RAC3_PERF_DATE_LOCAL_READ, gs_draw.cpp)
 // an Intel GPU of generation 9 (Skylake .. Comet Lake, the UHD 620) or older: its doubles are slow (the tfrags made on the CPU
 // unless RAC3_TFRAG_CPU=0; issue #113)
 bool float64_slow();
@@ -188,6 +190,8 @@ void push_target_deferred(const RenderTarget& rt, bool clear_color = false, cons
 void pop_target();
 void ensure_rendering();
 void end_rendering();
+bool rendering_active();
+void local_read_barrier();
 bool state_cache_enabled();
 uint64_t render_pass_id();
 void state_cache_stats(uint64_t* vp_skip, uint64_t* vp_emit, uint64_t* sc_skip, uint64_t* sc_emit);
