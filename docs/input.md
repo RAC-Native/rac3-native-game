@@ -11,12 +11,15 @@ GLFW: keys, mouse buttons, the captured cursor's movement, the wheel, the first 
   -> the pad record *(0x1d52fc): +0x1a0 buttons held, +0x100..+0x10c the sticks (right x, y, left x, y)
 the PC's actions (next / previous weapon) -> src/enhance/controls.h, between game frames
 (M22) Direct: the right stick's mouse movement as angles -> src/enhance/controls.h, the hook at cam0_turn 0x3e7668
-the game's motors (scePadSetActDirect) -> host_pad.cpp vibration_frame -> rumble.h -> the gamepad
+the game's motors (scePadSetActDirect) -> host_pad.cpp vibration_frame -> rumble.h (engine: rac::rumble) -> the gamepad
 ```
 
 Host code only: `src/host/host_input.{h,cpp}` (the bindings, rac1's), `src/host/host_pad.{h,cpp}` (the devices, the
-Controls page), `src/host/rumble.{h,cpp}` and `dualsense.{h,cpp}` (rac1's, as they are), `src/enhance/controls.{h,cpp}`
-(the weapon actions). Nothing under `src/game/` changes but libpad's stand-in (a host file: the motors' counter for the
+Controls page), the rumble and the DualSense's report (rac1's, as they are), `src/enhance/controls.{h,cpp}` (the weapon
+actions). Since stage A0 of the shared engine (2026-12-05) the rumble and the DualSense's report are the engine's:
+`engine/src/rac/pad/{rumble,dualsense}.{h,cpp}` (target `rac::pad`, namespace `rac::rumble` / `rac::dualsense`; the same
+code as M21's `src/host/rumble.*` / `dualsense.*`, which are gone). `src/host/rumble.h` only forwards to it (`rac3::rumble`
+is an alias of `rac::rumble`), and `RAC3_DUALSENSE_OUT` keeps its name (the engine's `RAC_ENV("DUALSENSE_OUT")`). Nothing under `src/game/` changes but libpad's stand-in (a host file: the motors' counter for the
 host, `libpad_host.h`); M21 needed no regeneration, M22's Direct mouse one hook point (below).
 
 ## The bindings, `controls.txt`
@@ -120,7 +123,7 @@ The addresses are level 1's, other levels' through their maps (`LV`); on a level
 RAC3 vibrates its DualShock 2 itself: each frame 0x3a3a00 sends the record's motors (+0x188) with `scePadSetActDirect`
 (the small motor on / off, the big one's level). The game's own Vibration switch (Controls / Camera) stays the game's: when
 it is off the game sends zeros. libpad's stand-in keeps what the game sent (`pad_host_motors`, and how many times,
-`pad_host_motor_sets`); once a host frame `host_pad.cpp` gives them to the gamepad last read through rac1's `rumble.h`: the
+`pad_host_motor_sets`); once a host frame `host_pad.cpp` gives them to the gamepad last read through rac1's `rumble.h` (the engine's `rac::pad` since A0): the
 big motor to the low-frequency (strong) motor, the small one to the high-frequency motor, each times **Vibration Strength**
 (`vibration_strength`); a DualSense's left and right actuators take the same two. The pad is stilled when the game has not
 set the motors for 150 ms (a load, the debug menu's pause, Pause on Focus Loss) and at the game's end. How the pad is

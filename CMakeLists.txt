@@ -39,6 +39,26 @@ add_subdirectory(third_party/989snd EXCLUDE_FROM_ALL)
 # downloaded at configure time: GLFW, GLM, Dear ImGui, miniaudio
 include(cmake/dependencies.cmake)
 
+# ---- engine/ : rac-engine, the engine the native ports share (a git submodule, pinned; its docs/DESIGN.md). It is added
+# after the compile options above, so its targets get them (it adds none of its own), and its modules are linked PRIVATE by
+# the program only, never by the game's or the levels' units. RAC3's description: ----
+set(RAC_GAME_ID 3)
+set(RAC_GAME_NAME rac3)
+set(RAC_GAME_APP_NAME rac3-native)
+set(RAC_GAME_ENV_PREFIX RAC3_)  # (every variable the engine reads keeps its RAC3_ name: RAC_ENV("DUALSENSE_OUT"))
+set(RAC_GAME_NAMESPACE rac3)
+set(RAC_GAME_ENGINE_API 0)
+set(RAC_GAME_REQUIRED_OPTIONS -frounding-math -ffp-contract=off -fno-strict-aliasing)  # (checked by the engine)
+# (local engine work: -DRAC_ENGINE_DIR=<a rac-engine checkout> instead of the submodule; tools/native/gate.sh refuses it)
+set(RAC_ENGINE_DIR "" CACHE PATH "a rac-engine checkout to build instead of the submodule engine/ (local engine work only)")
+if(RAC_ENGINE_DIR)
+    add_subdirectory(${RAC_ENGINE_DIR} engine)
+elseif(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/engine/CMakeLists.txt)
+    add_subdirectory(engine)
+else()
+    message(FATAL_ERROR "engine/ (the submodule rac-engine) is empty: git submodule update --init (./setup.sh does it)")
+endif()
+
 # ---- src/platform/ : the operating system's calls, behind one interface (Linux: POSIX; Windows: Win32) ----
 if(WIN32)
     add_library(rac3_platform STATIC src/platform/platform_win32.cpp)
@@ -196,8 +216,6 @@ set(RAC3_HOST_SOURCES
     src/host/frame_pipe.cpp
     src/host/host_input.cpp
     src/host/host_pad.cpp
-    src/host/rumble.cpp  # (M21: the gamepad's rumble, rac1's; docs/input.md)
-    src/host/dualsense.cpp
     src/host/ee_run_state.cpp  # (what a stretch of code changes beside EE memory, saved and put back: port_check, the widened view)
     src/host/port_check.cpp  # (testing: the hand ports checked in place against the originals, RAC3_PORT_CHECK)
     src/host/crash_report.cpp  # (M32, testing: the crash reporter, RAC3_CRASH_REPORT; docs/native.md)
@@ -257,6 +275,7 @@ if(WIN32)
 endif()
 add_executable(rac3-native ${RAC3_HOST_SOURCES})
 target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_profiler rac3_jobs rac3_formats rac3_vk miniaudio_headers ${CMAKE_DL_LIBS})
+target_link_libraries(rac3-native PRIVATE rac::pad)  # (A0: the gamepad's rumble and a DualSense's report, M21's, in the engine; docs/input.md)
 target_link_libraries(rac3-native PRIVATE ${RAC3_LEVEL_UNITS})  # (the levels after level 1: src/game/CMakeLists.txt)
 if(TARGET rac3_vu0l)
     target_link_libraries(rac3-native PRIVATE rac3_vu0l)  # (M30b: the levels' VU0 copies after level 1 and their index: src/game/CMakeLists.txt)

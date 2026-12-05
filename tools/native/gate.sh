@@ -11,14 +11,16 @@
 #
 # Steps, each a row of the table it prints at the end (PASS / FAIL / INFO):
 #   1. preflight   memory (16 GB available, else it waits up to 30 minutes), other compilers, disk (15 GB), no game running
-#   2. codegen     the generators' fingerprint equals the generated code's (no regeneration hides in the change)
-#   3. build       the level units a build would compile at -j1, then the game and the oracle at -j2 (14 GB cap); both binaries
+#   2. engine      engine/ (the submodule rac-engine, docs/architecture.md): initialised at the commit this checkout pins,
+#                  unmodified, and the build not pointed at another engine (CMakeCache.txt's RAC_ENGINE_DIR empty)
+#   3. codegen     the generators' fingerprint equals the generated code's (no regeneration hides in the change)
+#   4. build       the level units a build would compile at -j1, then the game and the oracle at -j2 (14 GB cap); both binaries
 #                  up to date (make's dry run has nothing left)
-#   4. oracle      build/tests/ovl_oracle, all batches: PASS
-#   5. tours       tools/behav_trace/run_tours.py against the golden directory: per tour the behaviour trace's digest, the RAM
+#   5. oracle      build/tests/ovl_oracle, all batches: PASS
+#   6. tours       tools/behav_trace/run_tours.py against the golden directory: per tour the behaviour trace's digest, the RAM
 #                  hash of every frame and the screenshots' hashes
-#   6. views       (INFO) each level's trace at the defaults against the widened view's (the game's course the same)
-#   7. guard       the bridge guard on the reference run: census (its RAM hash the golden's, the census not empty), and trap on
+#   7. views       (INFO) each level's trace at the defaults against the widened view's (the game's course the same)
+#   8. guard       the bridge guard on the reference run: census (its RAM hash the golden's, the census not empty), and trap on
 #                  the player block (it must trap)
 # Every game run: headless, capped at 8 GB without swap, on the integrated GPU (Mesa / the Radeon driver).
 set -u
@@ -78,13 +80,24 @@ if [ "$disk" -lt 15 ]; then row preflight FAIL "disk ${disk} GB free (< 15)"; ex
 if [ "$avail" -lt 16 ]; then row preflight FAIL "memory ${avail} GB available after waiting ${waited}s"; exit 5; fi
 row preflight PASS "memory ${avail} GB, disk ${disk} GB, other compilers ${cc}, waited ${waited}s"
 
-# 2. codegen fingerprint
+# 2. the engine: the submodule as this checkout pins it, clean, no RAC_ENGINE_DIR override
+es=$(git submodule status engine 2>/dev/null)
+ec=$(echo "$es" | cut -c2- | awk '{print $1}')
+edirty=$(git -C engine status --porcelain 2>/dev/null | wc -l)
+eover=$(sed -n 's/^RAC_ENGINE_DIR:[A-Z]*=\(.*\)$/\1/p' build/CMakeCache.txt 2>/dev/null)
+if [ -z "$es" ]; then row engine FAIL "engine/ is not a submodule of this checkout"
+elif [ "${es:0:1}" != " " ]; then row engine FAIL "engine/ ${ec:0:12}: not the pinned commit, or not initialised (git submodule status: '${es:0:1}')"
+elif [ "$edirty" != 0 ]; then row engine FAIL "engine/ ${ec:0:12} has $edirty local changes"
+elif [ -n "$eover" ]; then row engine FAIL "the build uses RAC_ENGINE_DIR=$eover, not engine/"
+else row engine PASS "engine/ at ${ec:0:12} ($(git -C engine log -1 --format=%cs 2>/dev/null)), pinned, clean, no RAC_ENGINE_DIR"; fi
+
+# 3. codegen fingerprint
 fp_now=$(python3 tools/codegen/generate_all.py --code-inputs 2>/dev/null | head -1)
 fp_gen=$(sed -n 's/^set(RAC3_CODEGEN_FINGERPRINT "\([0-9a-f]*\)").*/\1/p' assets/generated/src/generated_sources.cmake 2>/dev/null)
 if [ -n "$fp_now" ] && [ "$fp_now" = "$fp_gen" ]; then row codegen PASS "fingerprint ${fp_now:0:12} (the generated code's)"
 else row codegen FAIL "fingerprint ${fp_now:0:12} != generated ${fp_gen:0:12}: a regeneration is needed"; fi
 
-# 3. build
+# 4. build
 if [ $BUILD = 1 ]; then
     t0=$(date +%s)
     if [ "$cc" -gt 0 ]; then echo "[gate] note: $cc other compilers running" | tee -a "$LOG"; fi
@@ -116,7 +129,7 @@ else
     row build INFO "skipped (--no-build)"
 fi
 
-# 4. the oracle
+# 5. the oracle
 if [ $ORACLE = 1 ]; then
     t0=$(date +%s)
     systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 timeout 7200 build/tests/ovl_oracle > "$OUT/oracle.log" 2>&1
@@ -128,7 +141,7 @@ else
     row oracle INFO "skipped (--no-oracle)"
 fi
 
-# 5. the tours against the goldens
+# 6. the tours against the goldens
 t0=$(date +%s)
 if [ ! -d "$GOLDEN" ]; then row tours FAIL "no golden directory $GOLDEN (docs/native.md: capturing the goldens)"; else
     sel=(--preset "$PRESET"); [ -n "$ONLY" ] && sel=(--only "$ONLY")
@@ -138,7 +151,7 @@ if [ ! -d "$GOLDEN" ]; then row tours FAIL "no golden directory $GOLDEN (docs/na
     np=$(grep -c "^[a-z0-9_]* *PASS" "$OUT/tours.log"); nf=$(grep -c "^[a-z0-9_]* *FAIL" "$OUT/tours.log")
     if [ $te = 0 ]; then row tours PASS "$np tours: trace, RAM hash${MASK:+ (mask $MASK)} and shots as the goldens ($(secs $t0))"
     else row tours FAIL "$nf of $((np + nf)) tours differ or failed ($OUT/tours.log)"; fi
-    # 6. defaults against the widened view (informative: the widened picture read back can change the game's state)
+    # 7. defaults against the widened view (informative: the widened picture read back can change the game's state)
     same=0; diff=0; dl=""
     for d in "$OUT"/tours/*_d.r1bd; do
         [ -e "$d" ] || continue
@@ -148,7 +161,7 @@ if [ ! -d "$GOLDEN" ]; then row tours FAIL "no golden directory $GOLDEN (docs/na
     row views INFO "defaults vs widened: $same traces the same, $diff differ${dl:+ (}${dl# }${dl:+)}"
 fi
 
-# 7. the bridge guard
+# 8. the bridge guard
 if [ $GUARD = 1 ] && [ -d "$GOLDEN" ] && [ -e "$GOLDEN/ref_d.hash" ]; then
     t0=$(date +%s)
     python3 tools/behav_trace/run_tours.py --binary "$BIN" --out-dir "$OUT/guard" --compare-dir "$GOLDEN" --only ref_d --timeout 3600 \

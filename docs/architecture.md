@@ -28,6 +28,13 @@ tools/
   git-hooks/       the pre-commit hook that keeps the game out of the repository
   ghidra_scripts/  headless Ghidra scripts used for the reverse engineering
 tests/oracle/      the oracle: each port checked against the original code     (later)
+engine/            rac-engine, the engine the native ports share: a git submodule at a pinned commit (../rac-engine.git,
+                   private, next to this repository), added by CMakeLists.txt with RAC3's description (RAC_GAME_*);
+                   its modules under engine/src/rac/<module>/, include <rac/<module>/x.h>, target rac::<module>,
+                   linked PRIVATE by the program only. Since stage A0 (2026-12-05): rac::core (RAC_ENV) and rac::pad
+                   (the gamepad's rumble and a DualSense's report, once src/host/rumble.* and dualsense.*:
+                   docs/input.md). ./setup.sh fetches it (git submodule update --init), setup.py --check reports it,
+                   the gate's engine row refuses a moved, dirty or overridden one (-DRAC_ENGINE_DIR: local engine work)
 docs/reversing/    notes on how the game works, with the evidence for each claim
 assets/generated/src/
                    the generated code, written by the setup from the player's disc (not in the repository)
