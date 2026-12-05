@@ -18,6 +18,25 @@ namespace rac3 {
 namespace {
 std::FILE* g_iso = nullptr;
 
+// (M53) RAC3_PERF_DISC_COPY: 1 (default) the read's sectors put in EE RAM by one copy where ee_write's inline case holds for every
+// byte; 0 byte by byte through ee_write as before; 2 (testing) byte by byte, then compared with the sectors (a summary at exit)
+int disc_copy_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_DISC_COPY");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+uint64_t g_disc_copy_n[4] = {0, 0, 0, 0};  // (reads copied whole; byte by byte; of those compared (=2); differing)
+struct DiscCopyReport {
+    ~DiscCopyReport() {
+        if (g_disc_copy_n[0] + g_disc_copy_n[1] != 0)
+            std::fprintf(stderr, "[perf] disc copy (M53): %llu reads copied whole, %llu byte by byte; compared %llu, %llu differ\n",
+                         static_cast<unsigned long long>(g_disc_copy_n[0]), static_cast<unsigned long long>(g_disc_copy_n[1]),
+                         static_cast<unsigned long long>(g_disc_copy_n[2]), static_cast<unsigned long long>(g_disc_copy_n[3]));
+    }
+} g_disc_copy_report;
+
 // a positional read of whole sectors (pread; ReadFile at an offset on Windows), no shared position
 bool read_sectors(std::FILE* f, uint32_t lba, uint32_t sectors, void* dst) {
     const size_t n = static_cast<size_t>(sectors) * 2048;
@@ -125,6 +144,13 @@ bool disc_read(uint32_t lba, uint32_t sectors, void* dst) {
 }
 
 void disc_will_need(uint32_t lba, uint32_t sectors) {
+    // (M53) RAC3_PERF_DISC_PREFETCH: 1 (default) the hint given (a game's disc read queued to the IOP: its sectors in the system's cache by
+    // the time the IOP's time comes to read them - level 23's 1.2 MB WAD read at its frame 8166 met a cold cache, ~3 ms off the CPU); 0 none
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_PERF_DISC_PREFETCH");
+        return e == nullptr || std::atoi(e) != 0;
+    }();
+    if (!on) return;
     if (g_iso == nullptr && !disc_open()) return;
     platform::will_need(g_iso, static_cast<uint64_t>(lba) * 2048, static_cast<uint64_t>(sectors) * 2048);
 }
@@ -132,7 +158,22 @@ void disc_will_need(uint32_t lba, uint32_t sectors) {
 bool disc_read_ee(uint32_t ee_dst, uint32_t lba, uint32_t sectors) {
     std::vector<uint8_t> buf(static_cast<size_t>(sectors) * 2048);
     if (!disc_read(lba, sectors, buf.data())) return false;
-    for (size_t i = 0; i < buf.size(); ++i) ee_write<uint8_t>(ee_dst + static_cast<uint32_t>(i), buf[i]);
+    // (M53, RAC3_PERF_DISC_COPY) the sectors into EE RAM as one copy where every byte's ee_write is its inline case (RAM 1 ..
+    // g_fast_last: no journal, no watch - the same bytes at the same places); else byte by byte through ee_write as before
+    const int mode = disc_copy_mode();
+    const uint32_t n = static_cast<uint32_t>(buf.size());
+    const bool fast = mode != 0 && n != 0 && ee_dst - 1u < ee_detail::g_fast_last && ee_dst + n - 2u < ee_detail::g_fast_last && ee_dst + n - 1u > ee_dst - 1u;
+    if (fast && mode == 1) {
+        std::memcpy(ee_detail::g_ram + ee_dst, buf.data(), n);
+        ++g_disc_copy_n[0];
+    } else {
+        for (size_t i = 0; i < buf.size(); ++i) ee_write<uint8_t>(ee_dst + static_cast<uint32_t>(i), buf[i]);
+        ++g_disc_copy_n[1];
+        if (fast) {  // (=2, testing: the byte loop's result compared with the copy's - the sectors at the same place)
+            ++g_disc_copy_n[2];
+            if (std::memcmp(ee_detail::g_ram + ee_dst, buf.data(), n) != 0) ++g_disc_copy_n[3];
+        }
+    }
     return true;
 }
 

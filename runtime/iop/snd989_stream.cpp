@@ -475,7 +475,10 @@ bool snd989_stream_command(Snd989Streams* io, snd::Player& p, uint32_t id, const
     case 0x36: result = 1; return true;  // the reader idle (the host reads the streams at once)
     case 0x37: return true;              // a read broken off
     case 0x38:  // a disc read for the game {sector, sectors, EE address}: queued, done in the IOP's time (decision 15)
-        if (!st().mirror) st().reads.push_back({a(0), a(1), a(2) & 0x1fffffffu});  // (the EE's RAM is the game's IOP's to write)
+        if (!st().mirror) {
+            st().reads.push_back({a(0), a(1), a(2) & 0x1fffffffu});  // (the EE's RAM is the game's IOP's to write)
+            disc_will_need(a(0), a(1));  // (M53, RAC3_PERF_DISC_PREFETCH: the system asked to read the sectors ahead; nothing else changes)
+        }
         return true;
     case 0x4f: {  // started
         Stream* s = find(a(0));

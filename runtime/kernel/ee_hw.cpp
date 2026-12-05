@@ -517,6 +517,57 @@ void dma_chain(int ch, uint32_t base) {
     g_regs[base] = chcr & ~0x100u;
 }
 
+// (M53) RAC3_PERF_SPR_SPAN: 1 (default) a scratchpad transfer's quadwords moved as spans - the run of quadwords before the scratchpad's
+// 16 KB wrap and the RAM's 32 MB one, one copy each (toSPR always; fromSPR when every byte of the span is ee_write's inline case: RAM 1 ..
+// g_fast_last, no journal, no watch - else that span quadword by quadword through ee_ram_ptr_write as before); the same bytes to the
+// same places. 0: quadword by quadword as before; 2 (testing): quadword by quadword, each span then compared with its source (a summary
+// at exit)
+int spr_span_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_SPR_SPAN");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+uint64_t g_spr_span_n[4] = {0, 0, 0, 0};  // (spans copied whole; quadword by quadword; compared (=2); differing)
+struct SprSpanReport {
+    ~SprSpanReport() {
+        if (g_spr_span_n[0] + g_spr_span_n[1] != 0)
+            std::fprintf(stderr, "[perf] spr span (M53): %llu spans copied whole, %llu quadword by quadword; compared %llu, %llu differ\n",
+                         static_cast<unsigned long long>(g_spr_span_n[0]), static_cast<unsigned long long>(g_spr_span_n[1]),
+                         static_cast<unsigned long long>(g_spr_span_n[2]), static_cast<unsigned long long>(g_spr_span_n[3]));
+    }
+} g_spr_span_report;
+void spr_span_move(int ch, uint8_t* spr, uint32_t madr, uint32_t sadr, uint32_t qwc) {
+    uint8_t* const ram0 = ee_get_ram_base();
+    const int mode = spr_span_mode();
+    for (uint32_t q = 0; q < qwc;) {
+        const uint32_t ram = ((madr + q * 16) & ~15u) & 0x01ffffffu;
+        const uint32_t sa = (sadr + q * 16) & 0x3ff0u;
+        // (the quadwords up to the scratchpad's wrap and the RAM's: the old loop's addresses run on by 16 there)
+        const uint32_t k = std::min({qwc - q, (0x4000u - sa) / 16u, (0x02000000u - ram) / 16u});
+        const uint32_t n = k * 16u;
+        uint8_t* const sp = spr + sa;
+        const bool fast_w = ch == 9 || (ram - 1u < ee_detail::g_fast_last && ram + n - 2u < ee_detail::g_fast_last);
+        if (mode == 1 && fast_w) {
+            if (ch == 9) std::memcpy(sp, ram0 + ram, n);
+            else std::memcpy(ram0 + ram, sp, n);
+            ++g_spr_span_n[0];
+        } else {
+            for (uint32_t i = 0; i < k; ++i) {
+                if (ch == 9) std::memcpy(sp + 16 * i, ram0 + ram + 16 * i, 16);
+                else std::memcpy(ee_ram_ptr_write(ram + 16 * i, 16), sp + 16 * i, 16);
+            }
+            ++g_spr_span_n[1];
+            if (mode == 2 && fast_w) {
+                ++g_spr_span_n[2];
+                if (std::memcmp(sp, ram0 + ram, n) != 0) ++g_spr_span_n[3];
+            }
+        }
+        q += k;
+    }
+}
+
 // a scratchpad channel's transfer, whole at once (ch 9: RAM -> SPR, normal or source chain; ch 8: SPR -> RAM, normal)
 void dma_spr(int ch) {
     const uint32_t base = ch == 8 ? 0x1000d000u : 0x1000d400u;
@@ -525,6 +576,11 @@ void dma_spr(int ch) {
     uint8_t* spr = ee_get_scratchpad_base();
     // qwc quadwords between RAM at `madr` and the scratchpad at sadr (which wraps at 16 KB)
     auto move = [&](uint32_t madr, uint32_t qwc) {
+        if (spr_span_mode() != 0) {  // (M53, RAC3_PERF_SPR_SPAN: the quadwords in spans, below)
+            spr_span_move(ch, spr, madr, sadr, qwc);
+            sadr = (sadr + qwc * 16) & 0x3ff0u;
+            return;
+        }
         for (uint32_t q = 0; q < qwc; ++q) {
             const uint32_t ram = ((madr + q * 16) & ~15u) & 0x01ffffffu;
             uint8_t* sp = spr + ((sadr + q * 16) & 0x3ff0u);
