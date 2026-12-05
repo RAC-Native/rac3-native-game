@@ -183,7 +183,7 @@ uint64_t g_sampled_gen = 1;
 // last moby place, zread_copy_point), the frame's commands so far handed to the GPU with a fence of their own; taken by the read at the
 // frame's end (rt_read_z) when nothing drawn after the copy wrote that depth: the GPU's post pass, particles and 2D not waited for.
 // What may write it after the copy - each makes the copy not taken (`valid` false; the read then waits for the frame as before): a
-// replica batch writing depth into that target over the area (its vertices' box, two pixels' margin; zcopy_note_batch), a Z buffer view
+// replica batch writing depth into that target over the area (each primitive's box, 2 pixels' margin; vk_flush_draw), a Z buffer view
 // (zfx_draw_vk), a target's depth made or cleared (render_target_depth), a world batch writing depth (zread_copy_note_zwrite); and at
 // the read the target it would read checked the same (page, image, sizes, Z format), the area the same
 struct ZCopy {
