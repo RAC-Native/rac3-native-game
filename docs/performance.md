@@ -5166,6 +5166,10 @@ minutes): absolute fps are 30-45 % under M51's quiet ones, the game thread itsel
 - Two jobs (`ks`, `wad` pairs) were waited for by two polling loops each (a second loop on `runs.txt` beside the task's own notice), not one.
 - The first `bench.sh ab` run (`b_r1_L26_EW_main`, under a quiet-machine wait of up to 5 minutes a run) was stopped by its owner and its
   record dropped so the pairs stayed interleaved; the whole bench then ran without the quiet wait.
+- Several builds and runs went in the foreground with a timeout of 400-900 s (the census rebuilds and runs, the spike's sampler runs, the
+  first `WAD_FAST` pairs - moved to the background by the harness after 180 s) instead of `run_in_background`.
+- In the commands that built then ran, `free -g` was checked again before the run but `pgrep -a cc1plus` only before the build (the
+  scripts' own per-run checks log the compilers' count, `cc1plus.log`).
 
 ## What is left toward 60 frames a second
 
