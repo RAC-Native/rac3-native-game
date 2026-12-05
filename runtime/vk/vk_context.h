@@ -234,6 +234,20 @@ void read_image_rgba(GpuImage& src, int w, int h, void* out_rgba);
 // (M23) the w x h texels at (x, y) of one aspect of `src` (colour: RGBA bytes; depth: 32-bit floats), `texel` bytes each, waited for
 // (M34: `layer`, the array layer read)
 void read_image_region(GpuImage& src, VkImageAspectFlags aspect, int x, int y, int w, int h, size_t texel, void* out, uint32_t layer = 0);
+// (M52, RAC3_PERF_ZREAD_COPY) read_image_region's copy recorded in the frame's commands now, and the frame's commands so far handed to
+// the GPU with a fence of their own (submit_split's way: called where the drawers bind again): the texels are there once that part has
+// run, long before the frame's end. read_fenced_take waits for that fence and copies them out; read_fenced_wait only waits (a copy not
+// taken); read_fenced_free at the end. One read at a time per FencedRead (a second waits for the first's fence first)
+struct FencedRead {
+    GpuBuffer buf{};
+    VkFence fence = VK_NULL_HANDLE;
+    size_t bytes = 0;
+    bool pending = false;
+};
+bool read_image_region_fenced(GpuImage& src, VkImageAspectFlags aspect, int x, int y, int w, int h, size_t texel, FencedRead& fr);
+void read_fenced_take(FencedRead& fr, void* out);
+void read_fenced_wait(FencedRead& fr);
+void read_fenced_free(FencedRead& fr);
 // A same-size copy (vkCmdCopyImage: any format, the depth and the stencil too, unlike a blit), each image left in `final`
 void copy_image(GpuImage& src, int sx, int sy, GpuImage& dst, int dx, int dy, int w, int h, VkImageAspectFlags aspect,
                 VkImageLayout src_final, VkImageLayout dst_final);

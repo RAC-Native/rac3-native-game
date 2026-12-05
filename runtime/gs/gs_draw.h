@@ -107,6 +107,21 @@ struct ZReadEarly {
     void (*serve)(uint64_t serial) = nullptr;
 };
 void set_zread_early(const ZReadEarly* hooks);
+// (M52, RAC3_PERF_ZREAD_COPY, Vulkan) the host's Z read of the frame drawn (the lens flare's): `live` the waiting request's serial (0
+// none), `region` its Z buffer's page and area (false: not a Z read - the targets' sizes). Set by the host around the pipelined frame's
+// drawing only (nullptr: none). zread_copy_point (the world renderer, where the frame's last Z writes end: before the lighting's post
+// pass of its last moby place) copies that area of the depth there, the frame's commands so far handed to the GPU with a fence; the
+// read at the frame's end (rt_read_z) takes it when nothing drawn after it wrote that depth (zread_copy_note_zwrite: the world
+// renderer's batches writing depth). =0 never; =2 (testing): made and compared with the frame end's read, which the game is given.
+// Counts at exit (zread_copy_report). On the GL's thread
+struct ZReadCopy {
+    uint64_t (*live)() = nullptr;
+    bool (*region)(uint32_t& zbp, int& x, int& y, int& w, int& h) = nullptr;
+};
+void set_zread_copy(const ZReadCopy* hooks);
+void zread_copy_point();
+void zread_copy_note_zwrite();
+void zread_copy_report();
 // (testing) set by the MRP when its batches come with their kicks' primitives (Primitive::twin): the host draws the frame
 // both ways and compares the pictures
 extern bool g_mrp_dual;

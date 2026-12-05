@@ -6,7 +6,10 @@
 #include <runtime/kernel/ee_hw.h>
 #include <runtime/kernel/ee_memory.h>
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 
 namespace rac3 {
@@ -15,11 +18,60 @@ namespace {
 
 constexpr uint32_t D9_CHCR = 0x1000d400u;  // toSPR DMA (channel 9): +0x10 MADR, +0x20 QWC, +0x80 SADR
 
+// (M52, RAC3_PERF_WAD_FAST) the decompressor's bytes through the memory's own pointers where its accessors would take them (level
+// 23's mission at frame 8166 decompresses a 2.78 MB WAD inside one game frame: ~20 ms of a ~50, per byte a call of ee_is_valid_addr and
+// ee_read / ee_write): the same bytes read and written in the same order. =0: every byte through the accessors as before
+uint64_t g_wad_fast_n = 0, g_wad_slow_n = 0;  // (M52, testing: RAC3_WAD_LOG) bytes copied by the pointers / by the accessors
+bool wad_fast() {
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_PERF_WAD_FAST");
+        return e == nullptr || std::atoi(e) != 0;
+    }();
+    return on;
+}
+bool g_wf = false;  // (wad_fast(), taken at each decompression's start: the loops' test)
 // a byte of EE memory as the EE's lbu reads it: RAM or the scratchpad (past the scratchpad's end, 0: the read of the
 // trailing-literal step can reach 2 bytes past the second half)
-uint8_t lbu(uint32_t a) { return ee_is_valid_addr(a, 1) ? ee_read<uint8_t>(a) : 0; }
+uint8_t lbu_slow(uint32_t a) { return ee_is_valid_addr(a, 1) ? ee_read<uint8_t>(a) : 0; }
+[[gnu::always_inline]] inline uint8_t lbu(uint32_t a) {
+    // (M52: ee_read's own inline cases, where ee_is_valid_addr holds - the scratchpad (the input), RAM 1 .. g_read_last -; the rest as
+    // before)
+    if (g_wf) {
+        if (a - SPR_BASE < static_cast<uint32_t>(SPR_SIZE) && ee_detail::g_spr != nullptr) return ee_detail::g_spr[a - SPR_BASE];
+        if (a - 1u < ee_detail::g_read_last) return ee_detail::g_ram[a];
+    }
+    return lbu_slow(a);
+}
 void sb(uint32_t a, uint32_t v) { ee_write<uint8_t>(a, static_cast<uint8_t>(v)); }
 uint32_t lw(uint32_t a) { return ee_read<uint32_t>(a); }
+// (M52) `n` bytes at `a` writable as ee_write's inline case writes them (RAM 1 .. g_fast_last: no journal, no watch); readable as
+// ee_read's (RAM 1 .. g_read_last)
+[[gnu::always_inline]] inline bool ram_w(uint32_t a, uint32_t n) { return n != 0 && a - 1u < ee_detail::g_fast_last && a + n - 2u < ee_detail::g_fast_last && a + n - 1u > a - 1u; }
+[[gnu::always_inline]] inline bool ram_r(uint32_t a, uint32_t n) { return n != 0 && a - 1u < ee_detail::g_read_last && a + n - 2u < ee_detail::g_read_last && a + n - 1u > a - 1u; }
+void copy_bytes_slow(uint32_t dst, uint32_t src, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) sb(dst + i, lbu(src + i));
+    g_wad_slow_n += n;
+}
+// (M52) `n` bytes copied one at a time from `src` up to `dst` (the decompressor's loops: lbu then sb, an overlap seeing its own bytes)
+[[gnu::always_inline]] inline void copy_bytes(uint32_t dst, uint32_t src, uint32_t n) {
+    if (g_wf && ram_w(dst, n)) {
+        uint8_t* d = ee_detail::g_ram + dst;
+        if (src - SPR_BASE < static_cast<uint32_t>(SPR_SIZE) && src - SPR_BASE + n <= static_cast<uint32_t>(SPR_SIZE) && ee_detail::g_spr != nullptr) {
+            std::memcpy(d, ee_detail::g_spr + (src - SPR_BASE), n);  // (the scratchpad's input into RAM: never the same bytes)
+            g_wad_fast_n += n;
+            return;
+        }
+        if (ram_r(src, n)) {
+            const uint8_t* q = ee_detail::g_ram + src;
+            if (src < dst && dst - src >= n) std::memcpy(d, q, n);  // (the source ends before the destination begins: no byte read is one written here)
+            else
+                for (uint32_t i = 0; i < n; ++i) d[i] = q[i];
+            g_wad_fast_n += n;
+            return;
+        }
+    }
+    copy_bytes_slow(dst, src, n);
+}
 
 // orig: 0x00800430 — starts one 8 KB toSPR transfer from t3 into the scratchpad half t6, and flips t6 to the other half
 void stub_spr_dma_kick(uint32_t& t6, uint32_t t3) {
@@ -40,6 +92,10 @@ void stub_spr_dma_wait() {
 
 // orig: 0x00800160
 uint32_t stub_wad_decompress(uint32_t a0, uint32_t a1) {
+    g_wf = wad_fast();  // (M52)
+    static const bool wad_log = std::getenv("RAC3_WAD_LOG") != nullptr;  // (M52, testing: each decompression's size and time, the bytes copied each way)
+    const auto log_t0 = std::chrono::steady_clock::now();
+    const uint64_t log_f0 = g_wad_fast_n, log_s0 = g_wad_slow_n;
     // (0x800160 keeps ra in the upper half of ra, and writes 0 to vf0, the VU0 register that always reads (0, 0, 0, 1):
     // nothing to port)
     uint32_t a3 = static_cast<uint32_t>(ee_read<uint16_t>(a0)) ^ 0x4157u;
@@ -68,12 +124,10 @@ uint32_t stub_wad_decompress(uint32_t a0, uint32_t a1) {
     v0 = static_cast<int32_t>(lbu(t7)) - 0x11;
     if (v0 > 0) {
         t7 += 1;
-        do {
-            sb(t5, lbu(t7));
-            t7 += 1;
-            v0 -= 1;
-            t5 += 1;
-        } while (v0 > 0);
+        copy_bytes(t5, t7, static_cast<uint32_t>(v0));  // (M52: the loop's v0 bytes, one at a time; t7, t5 and v0 as it leaves them)
+        t7 += static_cast<uint32_t>(v0);
+        t5 += static_cast<uint32_t>(v0);
+        v0 = 0;
         goto state_b;
     }
 
@@ -97,12 +151,13 @@ state_a:  // 0x800218: after a match without trailing literals, a block switch, 
         sb(t5 + 1, b1);
         sb(t5 + 2, b2);
         t5 += 3;
-        do {
-            sb(t5, lbu(t7));
-            t7 += 1;
-            v0 -= 1;
-            t5 += 1;
-        } while (v0 > 0);
+        {  // (M52: the loop's max(v0, 1) bytes, one at a time; t7, t5 and v0 as it leaves them)
+            const uint32_t n = v0 > 0 ? static_cast<uint32_t>(v0) : 1u;
+            copy_bytes(t5, t7, n);
+            t7 += n;
+            t5 += n;
+            v0 = v0 > 0 ? 0 : v0 - 1;
+        }
     }
 
 state_b:  // 0x800288: after literals, only a match may follow
@@ -183,19 +238,14 @@ far_match:  // 0x800330: 0x10..0x1f, distance 0x4000..0xbfff, or the no-op / blo
     goto state_a;
 
 copy:  // 0x8003b8: 2 bytes, then max(v0, 1) more, from t4 (overlapping allowed)
-    a3 = lbu(t4);
-    t4 += 2;
-    sb(t5, a3);
-    a3 = lbu(t4 - 1);
-    sb(t5 + 1, a3);
-    t5 += 2;
-    do {
-        t0 = lbu(t4);
-        t4 += 1;
-        v0 -= 1;
-        sb(t5, t0);
-        t5 += 1;
-    } while (v0 > 0);
+    {  // (M52: the 2 + max(v0, 1) bytes one at a time, each read after the one before it written; t4, t5 and v0 as the loop leaves
+       // them - a3 and t0, the bytes it read last, are written before they are read again on every path from here)
+        const uint32_t n = 2u + (v0 > 0 ? static_cast<uint32_t>(v0) : 1u);
+        copy_bytes(t5, t4, n);
+        t4 += n;
+        t5 += n;
+        v0 = v0 > 0 ? 0 : v0 - 1;
+    }
 
 trailing:  // 0x8003f0: the low 2 bits of the byte two back: 0..3 literals after the match
     {
@@ -211,6 +261,10 @@ trailing:  // 0x8003f0: the low 2 bits of the byte two back: 0..3 literals after
     }
 
 done:  // 0x800420
+    if (wad_log)
+        std::fprintf(stderr, "[wad] %08x -> %08x: %u bytes in %.3f ms (%llu copied through the memory's pointers, %llu through the accessors)\n", a0, a1, t5 - a1,
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - log_t0).count(), static_cast<unsigned long long>(g_wad_fast_n - log_f0),
+                     static_cast<unsigned long long>(g_wad_slow_n - log_s0));
     return t5 - a1;
 }
 

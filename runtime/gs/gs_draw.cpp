@@ -178,6 +178,41 @@ RenderTarget* g_vk_bound_rt = nullptr;
 bool g_vk_bound_lr = false;
 uint64_t g_rt_gen = 1;
 uint64_t g_sampled_gen = 1;
+// (M52, RAC3_PERF_ZREAD_COPY, Vulkan) the game's Z read of the frame drawn here (the lens flare's, gs_display.cpp store_z_hook): its area
+// of the target's depth copied where the frame's last Z writes end (the world renderer: before the lighting's post pass of the frame's
+// last moby place, zread_copy_point), the frame's commands so far handed to the GPU with a fence of their own; taken by the read at the
+// frame's end (rt_read_z) when nothing drawn after the copy wrote that depth: the GPU's post pass, particles and 2D not waited for.
+// What may write it after the copy - each makes the copy not taken (`valid` false; the read then waits for the frame as before): a
+// replica batch writing depth into that target over the area (each primitive's box, 2 pixels' margin; vk_flush_draw), a Z buffer view
+// (zfx_draw_vk), a target's depth made or cleared (render_target_depth), a world batch writing depth (zread_copy_note_zwrite); and at
+// the read the target it would read checked the same (page, image, sizes, Z format), the area the same
+struct ZCopy {
+    bool armed = false, valid = false;
+    uint32_t zbp = 0;
+    int x = 0, y = 0, w = 0, h = 0;          // the request's area (the target's GS pixels)
+    uint32_t page = 0;
+    VkImage img = VK_NULL_HANDLE;
+    int tw = 0, th = 0, lw = 0, lh = 0;
+    float kx = 1, ky = 1;
+    uint32_t zpsm = 0;
+    int rx = 0, ry = 0, rw = 0, rh = 0;      // the depth image's texels copied
+    vk::FencedRead fr;
+    uint64_t made = 0, used = 0, unused = 0, missed = 0, compared = 0, differ = 0, why[5] = {};
+};
+ZCopy g_zc;
+bool g_zc_drawing = false;  // (the pipelined frame's whole drawing in progress: the copy made there only)
+int zread_copy_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_ZREAD_COPY");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+void zcopy_invalidate(int why) {
+    if (!g_zc.armed || !g_zc.valid) return;
+    g_zc.valid = false;
+    ++g_zc.why[why];
+}
 uint64_t g_vk_blend_rpid = 0;
 float g_vk_blend_fix = -1.0f;
 void vk_bind(int want, bool want_lr = false);
@@ -320,6 +355,7 @@ void render_target_depth(RenderTarget& r) {
                              VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                              VK_IMAGE_ASPECT_DEPTH_BIT, r.vd);
         vk_clear_new(r.vd, true, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        zcopy_invalidate(2);  // (M52)
         r.depth_w = r.w;
         r.depth_h = r.h;
         ++g_rt_gen;
@@ -584,32 +620,96 @@ void rt_read(std::map<uint32_t, RtPicture>& out, bool pixels, int only) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(fb));
 }
 
-bool rt_read_z(uint32_t zbp, int x, int y, int w, int h, std::vector<uint32_t>& z) {
-    g_read_at = std::chrono::steady_clock::now();
+// orig: (none) the target rt_read_z reads for the Z buffer at page `zbp`: the one drawn last with that ZBUF, its depth its size
+const RenderTarget* zread_target(uint32_t zbp, uint32_t* page_out = nullptr) {
     const RenderTarget* t = nullptr;
     for (const auto& [page, r] : g_rt)
-        if (r.fbo != 0 && r.depth != 0 && r.depth_w == r.w && r.depth_h == r.h && r.zbp == static_cast<int>(zbp) && (t == nullptr || r.zuse > t->zuse)) t = &r;
+        if (r.fbo != 0 && r.depth != 0 && r.depth_w == r.w && r.depth_h == r.h && r.zbp == static_cast<int>(zbp) && (t == nullptr || r.zuse > t->zuse)) {
+            t = &r;
+            if (page_out != nullptr) *page_out = page;
+        }
+    return t;
+}
+// orig: (none) the depth image's texels rt_read_z reads for the area w x h at (x, y) of target `t`: the part inside the target (its GS
+// pixels x0..x1, y0..y1) and, for a scaled target, the image's pixels around it (px0..px1, py0..py1); false: none inside
+struct ZRect {
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    bool scaled = false;
+    int px0 = 0, py0 = 0, px1 = 0, py1 = 0;
+};
+bool zread_rect(const RenderTarget& t, int x, int y, int w, int h, ZRect& o) {
+    o.x0 = std::max(x, 0), o.y0 = std::max(y, 0), o.x1 = std::min(x + w, t.lw), o.y1 = std::min(y + h, t.lh);
+    if (o.x1 <= o.x0 || o.y1 <= o.y0) return false;
+    o.scaled = !(t.w == t.lw && t.h == t.lh);
+    if (!o.scaled) {
+        o.px0 = o.x0, o.py0 = o.y0, o.px1 = o.x1, o.py1 = o.y1;
+        return true;
+    }
+    o.px0 = static_cast<int>(static_cast<float>(o.x0) * t.kx), o.py0 = static_cast<int>(static_cast<float>(o.y0) * t.ky);
+    o.px1 = std::min(t.w, static_cast<int>(std::ceil(static_cast<float>(o.x1) * t.kx))), o.py1 = std::min(t.h, static_cast<int>(std::ceil(static_cast<float>(o.y1) * t.ky)));
+    return true;
+}
+// orig: (none) (M52) the depth texels of rect `q` of target `t` (page `page`) from the copy made where the frame's Z writes ended, when it
+// is this read's: 1 taken into `out`, 0 not (the read as before). `=2` (testing): never taken - read as before, then compared with the
+// copy (`chk`: 1 the copy was this read's)
+int zcopy_take(uint32_t zbp, int x, int y, int w, int h, const RenderTarget& t, uint32_t page, const ZRect& q, float* out) {
+    if (!g_zc.armed) return 0;
+    const bool same = g_zc.valid && g_zc.zbp == zbp && g_zc.x == x && g_zc.y == y && g_zc.w == w && g_zc.h == h && g_zc.page == page && g_zc.img == t.vd.image &&
+                      g_zc.tw == t.w && g_zc.th == t.h && g_zc.lw == t.lw && g_zc.lh == t.lh && g_zc.kx == t.kx && g_zc.ky == t.ky && g_zc.zpsm == t.zpsm &&
+                      g_zc.rx == q.px0 && g_zc.ry == q.py0 && g_zc.rw == q.px1 - q.px0 && g_zc.rh == q.py1 - q.py0;
+    if (!same) {
+        if (g_zc.valid) ++g_zc.why[4];
+        vk::read_fenced_wait(g_zc.fr);
+        g_zc.armed = false;
+        ++g_zc.unused;
+        return 0;
+    }
+    vk::read_fenced_take(g_zc.fr, out);
+    g_zc.armed = false;
+    return 1;
+}
+bool rt_read_z(uint32_t zbp, int x, int y, int w, int h, std::vector<uint32_t>& z) {
+    g_read_at = std::chrono::steady_clock::now();
+    uint32_t tpage = 0;
+    const RenderTarget* t = zread_target(zbp, &tpage);
     if (t == nullptr || w <= 0 || h <= 0) return false;
     z.assign(static_cast<size_t>(w) * static_cast<size_t>(h), 0u);
     // (the part inside the target; the rest 0)
-    const int x0 = std::max(x, 0), y0 = std::max(y, 0), x1 = std::min(x + w, t->lw), y1 = std::min(y + h, t->lh);
-    if (x1 <= x0 || y1 <= y0) return true;
+    ZRect q;
+    if (!zread_rect(*t, x, y, w, h, q)) return true;
+    const int x0 = q.x0, y0 = q.y0, x1 = q.x1, y1 = q.y1;
     std::vector<float> d(static_cast<size_t>(x1 - x0) * static_cast<size_t>(y1 - y0));
     const bool vkon = vk::is_active();  // (M23: the depth image read back)
+    // (M52) the texels read back, or taken from the copy made where the frame's Z writes ended (not inside the frame's drawing: the read
+    // early's serve, RAC3_PERF_READ_EARLY); =2 both, compared
+    auto vk_read = [&](int rx, int ry, int rw, int rh, float* out) {
+        const int mode = zread_copy_mode();
+        if (!g_zc_drawing && mode == 1 && zcopy_take(zbp, x, y, w, h, *t, tpage, q, out) != 0) {
+            ++g_zc.used;
+            return;
+        }
+        vk::read_image_region(const_cast<RenderTarget*>(t)->vd, VK_IMAGE_ASPECT_DEPTH_BIT, rx, ry, rw, rh, 4, out);
+        if (!g_zc_drawing && mode == 2) {
+            std::vector<float> c(static_cast<size_t>(rw) * static_cast<size_t>(rh));
+            if (zcopy_take(zbp, x, y, w, h, *t, tpage, q, c.data()) != 0) {
+                ++g_zc.compared;
+                if (std::memcmp(c.data(), out, c.size() * sizeof(float)) != 0) ++g_zc.differ;
+            }
+        }
+    };
     GLint fb = 0;
     if (!vkon) {
         glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &fb);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, t->fbo);
     }
-    if (t->w == t->lw && t->h == t->lh) {
-        if (vkon) vk::read_image_region(const_cast<RenderTarget*>(t)->vd, VK_IMAGE_ASPECT_DEPTH_BIT, x0, y0, x1 - x0, y1 - y0, 4, d.data());
+    if (!q.scaled) {
+        if (vkon) vk_read(x0, y0, x1 - x0, y1 - y0, d.data());
         else glReadPixels(x0, y0, x1 - x0, y1 - y0, GL_DEPTH_COMPONENT, GL_FLOAT, d.data());
     } else {  // (a scaled target: each GS pixel's depth the nearest of its pixels)
-        const int px0 = static_cast<int>(static_cast<float>(x0) * t->kx), py0 = static_cast<int>(static_cast<float>(y0) * t->ky);
-        const int px1 = std::min(t->w, static_cast<int>(std::ceil(static_cast<float>(x1) * t->kx))), py1 = std::min(t->h, static_cast<int>(std::ceil(static_cast<float>(y1) * t->ky)));
+        const int px0 = q.px0, py0 = q.py0, px1 = q.px1, py1 = q.py1;
         std::vector<float> pd(static_cast<size_t>(px1 - px0) * static_cast<size_t>(py1 - py0));
-        if (vkon) vk::read_image_region(const_cast<RenderTarget*>(t)->vd, VK_IMAGE_ASPECT_DEPTH_BIT, px0, py0, px1 - px0, py1 - py0, 4, pd.data());
+        if (vkon) vk_read(px0, py0, px1 - px0, py1 - py0, pd.data());
         else glReadPixels(px0, py0, px1 - px0, py1 - py0, GL_DEPTH_COMPONENT, GL_FLOAT, pd.data());
         for (int yy = y0; yy < y1; ++yy)
             for (int xx = x0; xx < x1; ++xx) {
@@ -648,6 +748,49 @@ namespace {
 const ZReadEarly* g_zre = nullptr;  // (M42) the host's early Z read, while the pipelined frame is drawn
 }  // namespace
 void set_zread_early(const ZReadEarly* hooks) { g_zre = hooks; }
+
+namespace {
+const ZReadCopy* g_zcp = nullptr;  // (M52) the host's Z read waiting, its area
+}  // namespace
+void set_zread_copy(const ZReadCopy* hooks) { g_zcp = hooks; }
+
+// orig: (none) (M52) see gs_draw.h
+void zread_copy_point() {
+    if (zread_copy_mode() == 0 || !vk::is_active() || !g_zc_drawing || g_zcp == nullptr || g_zc.armed) return;
+    if (g_zcp->live() == 0) {
+        ++g_zc.missed;
+        return;
+    }
+    uint32_t zbp = 0;
+    int x = 0, y = 0, w = 0, h = 0;
+    if (!g_zcp->region(zbp, x, y, w, h) || w <= 0 || h <= 0) return;
+    uint32_t page = 0;
+    const RenderTarget* t = zread_target(zbp, &page);
+    ZRect q;
+    if (t == nullptr || !zread_rect(*t, x, y, w, h, q)) return;
+    if (g_vk_bound == static_cast<int>(page)) vk_bind(-1);  // (the target left as its drawing leaves it: bound again by the next key)
+    prof::split_gap(true);  // (as gpu_split: the GPU's idle until the next part begins)
+    const bool ok = vk::read_image_region_fenced(const_cast<RenderTarget*>(t)->vd, VK_IMAGE_ASPECT_DEPTH_BIT, q.px0, q.py0, q.px1 - q.px0, q.py1 - q.py0, 4, g_zc.fr);
+    prof::split_gap(false);
+    if (!ok) return;
+    g_zc.armed = g_zc.valid = true;
+    g_zc.zbp = zbp, g_zc.x = x, g_zc.y = y, g_zc.w = w, g_zc.h = h;
+    g_zc.page = page, g_zc.img = t->vd.image, g_zc.tw = t->w, g_zc.th = t->h, g_zc.lw = t->lw, g_zc.lh = t->lh, g_zc.kx = t->kx, g_zc.ky = t->ky, g_zc.zpsm = t->zpsm;
+    g_zc.rx = q.px0, g_zc.ry = q.py0, g_zc.rw = q.px1 - q.px0, g_zc.rh = q.py1 - q.py0;
+    ++g_zc.made;
+}
+void zread_copy_note_zwrite() { zcopy_invalidate(3); }
+void zread_copy_report() {
+    if (g_zc.made == 0 && g_zc.missed == 0) return;
+    std::fprintf(stderr, "[perf] the Z read's copy (M52, RAC3_PERF_ZREAD_COPY=%d): %llu made where the frame's Z writes end (%llu frames the read not yet asked there), "
+                         "%llu taken by the read, %llu not (%llu replica batches over its area after it, %llu Z buffer views, %llu depths made, %llu world batches "
+                         "writing depth, %llu the read not the copy's)",
+                 zread_copy_mode(), static_cast<unsigned long long>(g_zc.made), static_cast<unsigned long long>(g_zc.missed), static_cast<unsigned long long>(g_zc.used),
+                 static_cast<unsigned long long>(g_zc.unused), static_cast<unsigned long long>(g_zc.why[0]), static_cast<unsigned long long>(g_zc.why[1]),
+                 static_cast<unsigned long long>(g_zc.why[2]), static_cast<unsigned long long>(g_zc.why[3]), static_cast<unsigned long long>(g_zc.why[4]));
+    if (zread_copy_mode() == 2) std::fprintf(stderr, "; the check: %llu compared, %llu differ", static_cast<unsigned long long>(g_zc.compared), static_cast<unsigned long long>(g_zc.differ));
+    std::fprintf(stderr, "\n");
+}
 
 void rt_snapshot(bool restore) {
     if (vk::is_active()) return;  // (M23: the dual check is OpenGL's only)
@@ -1246,6 +1389,8 @@ void vk_draw_shutdown() {
     g_rt_pool.clear();
     for (auto& [p, c] : g_rt_read) vk::destroy_image_now(c.img);
     g_rt_read.clear();
+    vk::read_fenced_free(g_zc.fr);  // (M52)
+    g_zc.armed = g_zc.valid = false;
     for (auto& [k, e] : g_tex) vk::destroy_image_now(e.img);
     g_tex.clear();
     g_vk_bound = -1;
@@ -1775,6 +1920,7 @@ struct ZfxParams {
 // orig: (none) (M23) zfx_draw with Vulkan: the depth image copied (g_vzdepth), the colour image too in mode 1, the quads drawn into the
 // target with the Z buffer views' pipeline
 void zfx_draw_vk(uint32_t page, RenderTarget& r, const std::vector<float>& boxes, int mode, const ZfxParams& zp) {
+    zcopy_invalidate(1);  // (M52: a Z buffer view may write a target's depth)
     if (r.vd.image == VK_NULL_HANDLE || r.vc.image == VK_NULL_HANDLE) return;
     if (g_vzdepth.image == VK_NULL_HANDLE || g_vzdepth.width != static_cast<uint32_t>(r.w) || g_vzdepth.height != static_cast<uint32_t>(r.h)) {
         vk::destroy_image(g_vzdepth);
@@ -2694,6 +2840,23 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         DepthGuard() : outer(s_draw_depth.fetch_add(1, std::memory_order_acq_rel) == 0) {}
         ~DepthGuard() { s_draw_depth.fetch_sub(1, std::memory_order_acq_rel); }
     } depth_guard;
+    // (M52, RAC3_PERF_ZREAD_COPY) the Z read's copy made inside a whole frame's outermost drawing only; one the read of the frame before
+    // did not take given up (its fence waited for: its buffer the next copy's)
+    struct ZcGuard {
+        bool on;
+        explicit ZcGuard(bool o) : on(o) {
+            if (!on) return;
+            if (g_zc.armed) {
+                vk::read_fenced_wait(g_zc.fr);
+                g_zc.armed = false;
+                ++g_zc.unused;
+            }
+            g_zc_drawing = true;
+        }
+        ~ZcGuard() {
+            if (on) g_zc_drawing = false;
+        }
+    } zc_guard(depth_guard.outer && from == 0 && to >= prims.size() && vk::is_active());
     if (flake_on()) g_flake.mark = -1;
     const auto draw_t0 = std::chrono::steady_clock::now();
     draw_init();
@@ -2975,6 +3138,21 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         static const bool no_split = std::getenv("RAC3_GS_AFAIL_SPLIT") != nullptr && std::atoi(std::getenv("RAC3_GS_AFAIL_SPLIT")) == 0;
         const bool split = !no_split && k.ztest && k.zwrite && k.ate != 0 && k.atst != 1 && k.afail != 0;
         const bool rgb_only = k.ate != 0 && k.atst == 0 && k.afail == 3;
+        if (g_zc.armed && g_zc.valid && k.ztest && k.zwrite && !(k.ate != 0 && k.atst == 0 && k.afail != 2) &&
+            g_vk_bound == static_cast<int>(g_zc.page)) {  // (M52) depth written into the copy's target (not by an alpha test NEVER without ZB_ONLY: every pixel discarded where Z is written)
+            // (over the copy's area - the target's GS pixels, as the vertices; two pixels' margin - by each primitive's box)
+            const float ax0 = static_cast<float>(g_zc.x - 2), ax1 = static_cast<float>(g_zc.x + g_zc.w + 2);
+            const float ay0 = static_cast<float>(g_zc.y - 2), ay1 = static_cast<float>(g_zc.y + g_zc.h + 2);
+            const size_t n = k.lines ? 2 : 3;
+            bool over = k.sx != 1.0f || batch.size() % n != 0;
+            for (size_t i = 0; !over && i < batch.size(); i += n) {
+                float bx0 = batch[i].x, bx1 = bx0, by0 = batch[i].y, by1 = by0;
+                for (size_t j = 1; j < n; ++j)
+                    bx0 = std::min(bx0, batch[i + j].x), bx1 = std::max(bx1, batch[i + j].x), by0 = std::min(by0, batch[i + j].y), by1 = std::max(by1, batch[i + j].y);
+                over = !(bx1 < ax0 || bx0 > ax1 || by1 < ay0 || by0 > ay1);
+            }
+            if (over) zcopy_invalidate(0);
+        }
         const vk::RingAlloc ra = vk::alloc_ring(batch.size() * sizeof(V), 16);
         std::memcpy(ra.ptr, batch.data(), batch.size() * sizeof(V));
         const VkSamplerAddressMode ws = k.wrap_s != 0 ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;

@@ -2491,6 +2491,10 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     if (runs.empty()) return;
     gs::HostState hs;
     if (!gs::host_bind(c, k.st, hs)) return;
+    // (M52: a depth written after the Z read's copy: not taken. Not by an alpha test NEVER without ZB_ONLY: its Z pass, or its one pass,
+    // discards every pixel - the shader's `!pass && uPass == 1 && uAfail != 2`, `uPass == 0 && uAfail == 0`; no OPAQUE_NOSPLIT then, its
+    // runs not early)
+    if (hs.ztest && hs.zwrite && !(fld(k.st.test, 0, 1) != 0 && fld(k.st.test, 1, 3) == 0 && fld(k.st.test, 12, 2) != 2)) gs::zread_copy_note_zwrite();
     {  // (testing, RAC3_MRPW_TARGETDBG: where the marks draw, once a few frames)
         static const bool dbg = std::getenv("RAC3_MRPW_TARGETDBG") != nullptr;
         static int n = 0;
@@ -4169,6 +4173,14 @@ void scene_depth(const SceneFrame& S) {
 
 // orig: (none) the frame's lighting, at its first world place (nothing drawn yet): the sun and the cascades (mrp_lighting.h), the
 // shadow maps drawn from the frame's scene, the lit programs' uniforms set for the receivers
+// orig: (none) (M52) RAC3_PERF_KEEP_SPLIT=0: the kept vertices' compute submitted with the casters after them, as before
+bool keep_split_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_PERF_KEEP_SPLIT");
+        return e == nullptr || std::atoi(e) != 0;
+    }();
+    return on;
+}
 void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* regs0) {
     const SceneFrame& S = wf.scene;
     const RenderView& v = wf.cap->view;
@@ -4239,6 +4251,9 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
                 g_cast_phase = replay_on() ? 2 : 0;
             }
             used_keep_cs = true;
+            // (M52, RAC3_PERF_KEEP_SPLIT) the frame's commands so far - the kept vertices' compute - handed to the GPU while the casters
+            // are recorded (gs::gpu_split, M36's: only while the game reads the GS back; the casters bind again what they draw with)
+            if (keep_split_on()) gs::gpu_split();
         }
         if (!used_keep_cs) {
             g_vkw.wpc_pos_serial = 0;
@@ -4526,6 +4541,11 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         if (!same) ++g_plan_st.chk_bad;
     }
     }  // (M28c: the batches made here)
+    if (sp->pass == kPassMobyRange) {  // (M52) after the frame's last moby place's batches (before its post pass): the Z read's copy
+        bool last = true;
+        for (const ScenePass& x : S.passes) last = last && !(x.pass == kPassMobyRange && &x > sp);
+        if (last) gs::zread_copy_point();
+    }
     if (g_lit_now && sp->pass == kPassMobyRange && lighting_post_wanted()) {  // (M12) after the frame's last moby place: the post pass
         bool last = true;
         for (const ScenePass& x : S.passes) last = last && !(x.pass == kPassMobyRange && &x > sp);

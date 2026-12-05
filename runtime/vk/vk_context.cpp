@@ -1844,7 +1844,13 @@ void flush_cmd() {
 // continued in another command buffer of the slot's pool: the GPU starts on them while the CPU records the rest. The same commands
 // in the same order on the one queue (a barrier's first scope is everything earlier in submission order): nothing drawn differently.
 // The bindings are the new buffer's to make: called only where the drawers bind again (gs_draw.h gpu_split)
-void submit_split() {
+namespace {
+void submit_split_fenced(VkFence fence);
+}  // namespace
+void submit_split() { submit_split_fenced(VK_NULL_HANDLE); }
+namespace {
+// orig: (none) (M36) submit_split's work; (M52) `fence` signalled when the part has run (VK_NULL_HANDLE: none, as before)
+void submit_split_fenced(VkFence fence) {
     if (!g_ctx.active || !g_ctx.in_frame || g_ctx.cmd == VK_NULL_HANDLE) return;
     end_rendering();
     vkEndCommandBuffer(g_ctx.cmd);
@@ -1852,7 +1858,7 @@ void submit_split() {
     si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.commandBufferCount = 1;
     si.pCommandBuffers = &g_ctx.cmd;
-    check_lost(vkQueueSubmit(g_ctx.queue, 1, &si, VK_NULL_HANDLE), "a frame part's vkQueueSubmit");
+    check_lost(vkQueueSubmit(g_ctx.queue, 1, &si, fence), "a frame part's vkQueueSubmit");
     FrameData& f = g_ctx.frames[g_ctx.frame_idx];
     if (f.split_used == f.split_cmds.size()) {
         VkCommandBufferAllocateInfo cbai{};
@@ -1872,6 +1878,7 @@ void submit_split() {
     g_ctx.cmd = nb;
     invalidate_dyn_state();
 }
+}  // namespace
 
 void submit_immediate(const std::function<void(VkCommandBuffer)>& fn) {
     if (g_ctx.device == VK_NULL_HANDLE) return;
@@ -2853,6 +2860,62 @@ void read_image_region(GpuImage& src, VkImageAspectFlags aspect, int x, int y, i
     }
     std::memcpy(out, stage.mapped, bytes);
     read_stage_done(own);
+}
+
+// orig: (none) (M52) see vk_context.h
+bool read_image_region_fenced(GpuImage& src, VkImageAspectFlags aspect, int x, int y, int w, int h, size_t texel, FencedRead& fr) {
+    if (!g_ctx.active || !g_ctx.in_frame || g_ctx.cmd == VK_NULL_HANDLE || src.image == VK_NULL_HANDLE || w <= 0 || h <= 0) return false;
+    read_fenced_wait(fr);
+    const size_t bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * texel;
+    if (fr.buf.buffer == VK_NULL_HANDLE || fr.buf.size < bytes) {
+        destroy_buffer_now(fr.buf);
+        if (!create_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, readback_memory_flags(), fr.buf, true)) return false;
+    }
+    if (fr.fence == VK_NULL_HANDLE) {
+        VkFenceCreateInfo fci{};
+        fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        if (vkCreateFence(g_ctx.device, &fci, nullptr, &fr.fence) != VK_SUCCESS) return false;
+    } else {
+        vkResetFences(g_ctx.device, 1, &fr.fence);
+    }
+    end_rendering();
+    const VkCommandBuffer cb = g_ctx.cmd;
+    const VkImageLayout old_layout = src.layout;  // (read_image_region's record)
+    transition_image(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {aspect, 0, 0, 1};
+    copy.imageOffset = {x, y, 0};
+    copy.imageExtent = {static_cast<uint32_t>(w), static_cast<uint32_t>(h), 1};
+    vkCmdCopyImageToBuffer(cb, src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, fr.buf.buffer, 1, &copy);
+    transition_image(cb, src, old_layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : old_layout);
+    submit_split_fenced(fr.fence);
+    fr.bytes = bytes;
+    fr.pending = true;
+    return true;
+}
+void read_fenced_wait(FencedRead& fr) {
+    if (!fr.pending) return;
+    check_lost(vkWaitForFences(g_ctx.device, 1, &fr.fence, VK_TRUE, UINT64_MAX), "a fenced read's fence");
+    fr.pending = false;
+}
+void read_fenced_take(FencedRead& fr, void* out) {
+    const bool had = fr.pending;
+    read_fenced_wait(fr);
+    if (!had && fr.bytes == 0) return;
+    if ((readback_memory_flags() & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0) {
+        VkMappedMemoryRange r{};
+        r.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+        r.memory = fr.buf.memory;
+        r.size = VK_WHOLE_SIZE;
+        vkInvalidateMappedMemoryRanges(g_ctx.device, 1, &r);
+    }
+    std::memcpy(out, fr.buf.mapped, fr.bytes);
+}
+void read_fenced_free(FencedRead& fr) {
+    read_fenced_wait(fr);
+    destroy_buffer_raw(fr.buf);
+    if (fr.fence != VK_NULL_HANDLE) vkDestroyFence(g_ctx.device, fr.fence, nullptr);
+    fr = FencedRead{};
 }
 
 void save_ppm(const char* path, int w, int h) {
