@@ -5007,6 +5007,166 @@ EW mean across all 9 levels: **`+3.78%`** (every single level reduced `shCPU` an
   - VVL + Sync Validation (`RAC3_VK_VALIDATION=1 VK_LAYER_VALIDATE_SYNC=1`): `0` `SYNC-HAZARD` / validation errors on `L26 EW`, `L23 EW` (excl. pre-existing `vk_lit_set` cube `00344`), and `L2 OW` (excl. pre-existing shutdown `05137`).
   - Final `tools/native/gate.sh --out scratch/m51/gate` (`0e5accf wip/m51`, binary `94212d3f541b`): **`GATE: PASS`** (`1038s`, codegen `38603b01f036`, `0` compiled / `0` warnings, oracle `15` checks ok, `14/14` tours PASS `958s`, `views` `7` same `0` differ, `guard` census `5635886` / `424` + trap PASS, `0` NVIDIA).
 
+## M52: level 26's Z read from a copy where the frame's Z writes end; level 23's spike was a WAD decompression (2026-12-05)
+
+On `wip/m52` from `main` `4605f37` (Vulkan and OpenGL headless on `AMD Radeon 890M (RADV STRIX1)` / `radeonsi`, `0` NVIDIA in every
+log; zero level-unit rebuilds, codegen fingerprint `38603b01f036`). Seven files: `runtime/gs/gs_draw.{h,cpp}`, `runtime/vk/vk_context.{h,cpp}`,
+`src/host/gs_display.cpp`, `src/render/mrp_world_renderer.cpp`, `src/game/loader/loader.cpp`. Scripts and logs in `scratch/m52` (not
+committed): `tm.sh` (`BUSYMAX` / `WCAP`: the wait for a quieter machine), `same.sh`, `ab.sh`, `abc.sh`, `bench.sh`, `run_proof.sh`,
+`samp.sh` (the sampler on one thread from a game frame to the run's end), `tools/{sum,stk,chain,tl}.py`, `runs.txt`, `same.txt`.
+
+### Part A: level 26 widened Enhanced — where its frame goes
+
+**The read is the game's first act.** A `RAC3_PROFILER_TRACE` of 12 frames (L26 EW, main's binary) shows the game thread asking for the
+lens flare's Z read 0.03-0.09 ms after its frame begins, then running the rest of its update (~9.5 ms quiet, 11-15 ms loaded) after the
+answer. The frame is serial: the main thread's recording of frame N-1 and the GPU's whole frame N-1 (from the main thread's start: replica
+part 1, a gap, the casters, the world, the mobys, the mid-frame replica effects, the post pass, the 2D), then the game's update of N.
+With the copy below on, the game wakes when the GPU passes the copy's fence: aligning the GPU's timestamps on that wake-up (a constant offset, to 0.03 ms across the 12 frames; `tools/tl.py`, `scratch/m52/tm/trace_zc1_L26_EW.json`, M52's first build):
+
+| from the main thread's drawing start (12 frames, loaded, ms) | median | min | max |
+|---|---:|---:|---:|
+| wait for the world's scene (the workers start 3.3-3.7 ms before the game's end and run ~4.9 ms) | 1.15 | 0.02 | 2.26 |
+| the casters' part submitted (scene wait + `lit_frame`'s recording ~1.1 ms) | 2.93 | 2.08 | 3.85 |
+| the GPU starts that part | 3.19 | 2.19 | 4.59 |
+| the GPU at the end of the frame's last Z write (the last moby place, before its post pass) | 10.44 | 9.56 | 12.33 |
+| the GPU at the frame's end (where the read used to wait) | 13.08 | 12.00 | 14.92 |
+| the main thread's recording ends | 5.86 | 4.71 | 7.53 |
+
+**Who writes the read's area after the 3D.** A testing census (`RAC3_ZREAD_DIAG2`, removed after; `scratch/m52/diag_gs_draw.cpp.txt`) over
+every frame: the replica primitives over the read's 13 x 8 area after the last world place are the refraction triangles and the `-0.25 px`
+blur sprites M51 audited, `TEST` `0x33001` / `0x31001`: ZTE with an alpha test NEVER and AFAIL `RGB_ONLY` / `FB_ONLY` - every pixel fails,
+the Z pass discards it (`!pass && uPass == 1 && uAfail != 2`): **no Z written**. M50's "pass 5 and the HUD write Z up to the frame's end"
+read those registers without the alpha test. By place kind (`[zdiag3]`): the particles' places (pass 5, after the moby places) draw 0
+batches that can write Z (7,567 that cannot); the sky (pass 4, the frame's first) some. The frame's places are `4 0 1 2 3 3 5`: the last Z
+writer is the last moby place, before the lighting's post pass (AO pyramid, AO, its blurs, rays, composite: ~2.0 ms GPU loaded), the
+particles' place and the 2D (~0.8 ms).
+
+### `RAC3_PERF_ZREAD_COPY` (Vulkan, default 1)
+
+- **What**: `gs::zread_copy_point()` (called by the world renderer after the frame's last moby place's batches, before its post pass;
+  `RAC3_PERF_ZREAD_COPY`): when the game's Z read is waiting (its area published by `gs_display.cpp`'s `z_read` before its request:
+  `gs::ZReadCopy` hooks), the target `rt_read_z` would read (`zread_target`, the one drawn last with that ZBUF) and its texels
+  (`zread_rect`: the same rectangle, scaled targets' nearest pixels included) are copied into a host buffer
+  (`vk::read_image_region_fenced`: `read_image_region`'s copy recorded in the frame's commands, then the commands so far submitted with a
+  fence of their own - `submit_split`'s way, always, even with `RAC3_PERF_SPLIT_SUBMIT=0`). At the frame's end the read (`rt_read_z`, from
+  `game_thread_wait`: never inside the frame's drawing) takes the copy - waiting for that fence, not for the frame - when it is this read's
+  (Z buffer, area, the target's page, image, sizes, scale, Z format, rectangle) and nothing drawn after it wrote that depth; the same
+  conversion code then makes the GS Z. Else it waits for the frame and reads as before.
+- **What makes a copy not taken** (each counted at exit, `[perf] the Z read's copy`): a replica batch writing depth into that target with a
+  primitive's box over the area (two GS pixels' margin; not one whose alpha test is NEVER without ZB_ONLY); a Z buffer view (`zfx_draw_vk`);
+  a target's depth made or cleared (`render_target_depth`); a world renderer batch that may write depth (`draw_batch`: ZTE, ZMSK 0, the
+  same alpha-NEVER exception, the world shader's discards being the replica's); the read not the copy's. Nothing else writes a target's
+  depth after the 3D (searched: the post pass and the particles push colour-only targets; the casters and Original's store their own;
+  `vk::clear_attachments` has no depth caller).
+- **Counts** (L26 EW, 4,900 frames): 1,158 copies made (629 frames the read was not yet asked at the copy - the level's loading and the
+  cutscene), 1,150 taken, 8 not (replica batches over the area). `=2` (testing: made, then the frame end's read as before, given to the
+  game, the two compared byte for byte): L26 EW 1,150 compared, 0 differ (twice); L26 OW 1,150 / 0 (Original: the copy after the last moby place, no post pass); L16 EW 4 / 0 and L16 OW 4 / 0 (level 16's ~312 copies mostly not taken: 252 replica batches over the area, 56 depths made - the guards at work).
+
+### `RAC3_PERF_KEEP_SPLIT` (default 1)
+
+The kept vertices' compute (`vk_keep_cs`, M49) handed to the GPU (`gs::gpu_split`) as soon as it is recorded, before the casters: the
+GPU starts its ~0.9 ms while the main thread records cascade 0 (~0.57 ms). The same commands in the same order (M36's split: the casters
+bind again what they draw with; the compute's barrier's second scope reaches the next submit). Through `gpu_split`, so inert unless the
+game read the GS back in the last second (as every M36 split).
+
+### Part B: level 23 widened Enhanced's 1% low
+
+- **The spike is one frame, the same in every run**: frame 8166 (M51's runs: 45.9, 47.7, 52.4 ms; M52's binary with `RAC3_PERF_WAD_FAST=0`: 47.9 to 63.5 ms), with
+  frame 7494 before the window. 1% low is the mean of the window's worst 6 frames: one ~50 ms frame and five of ~17 ms make 1% low ~45 fps.
+- **What it is** (`samp.sh`, the sampler on `rac3-game` from frame 8166 to the run's end; 3 runs aggregated): not the moby pass or the
+  skinning (M51's handoff) but a scripted asset load - `lv23_408330` (from the main loop `3d1bc8` -> `3d2980` -> `40b790`) calls the WAD
+  decompressor `stub_wad_decompress` (the boot loader's 0x800160, which the game's `wad_decompress` uses) on a 2.78 MB stream (`[wad]
+  01b8d3c0 -> 00502000: 2777856 bytes`, `RAC3_WAD_LOG`), then processes it (`lv23_4905a8`, `3eee10`, `4856c8`: generated level code, VU0
+  macro ops), with a sound bank read (`snd989_game_read_finish`). Old: 40 % of the frame's game-thread samples in the decompressor, per byte a call of
+  `ee_is_valid_addr` and `ee_read` / `ee_write`.
+- **`RAC3_PERF_WAD_FAST` (default 1)**: the decompressor's bytes through the memory's own pointers where its accessors would take them -
+  `lbu` inline on the scratchpad (its input) and RAM 1 .. `g_read_last` (exactly `ee_read`'s inline cases, where `ee_is_valid_addr` holds);
+  its three copy loops (`copy_bytes`) as one `memcpy` from the scratchpad, one `memcpy` from RAM when the source ends before the destination
+  begins, else a byte loop on the pointers (an overlapping match sees its own bytes, as the loop's lbu / sb), only when the destination
+  is `ee_write`'s inline case (RAM 1 .. `g_fast_last`: no journal, no watch) - else the accessors byte by byte as before. Each register as
+  the loops leave it (`a3`, `t0`: written before they are read again on every path). `=0`: every byte through the accessors.
+- **Result** (`RAC3_WAD_LOG`, `=0` against `=1`, the same binary, minutes apart): the 2.78 MB call 19.5-22.2 ms -> 4.5-4.8 ms; frame 8166
+  47.95 -> 33.63 ms, frame 7494 50.54 -> 33.63 ms; the level's load (19.4 MB) 118.6 -> 31.9 ms, a 580 KB one 2.5 -> 0.3 ms.
+- **Left in the spike frame** (~35 ms): the decompression ~4.5 ms, the level code processing the asset (`lv23_4905a8` & co., ~4-5 ms), the
+  toSPR DMA kicks through `hw_write32` (~4 % of its samples: a `g_regs` write and `kernel_raise_dmac` per 8 KB block), a normal frame (~17
+  ms). To bring 1% low near 55 fps the spike must fall to ~24 ms: hand-port `lv23_4905a8`, the SPR DMA kick's path.
+
+### Proof
+
+`same.sh` pairs (`run_proof.sh`): RAM hashed every frame unmasked (`RAC3_RAMHASH`), the behaviour trace's digest, the shot after the window,
+the picture hashed every frame of the window (`RAC3_FBHASH_FROM`, 701 frames), exit 0, the 890M named, no NVIDIA string. Main's binary
+(`4605f37`, sha256 `38a94cc7803b`) against M52's (`7805b11`, `a7d3938fd23a`; `5153fe9` only a comment, the binary byte for byte the same):
+
+| pairs | renderer | RAM lines differ | trace differ | shots differ | picture hashes differ |
+|---|---|---|---|---|---|
+| L26 EW, L26 OW, L23 EW, L1 OW (main / M52) | Vulkan and OpenGL (8 pairs) | 0 | 0 | 0 | 0 / 701 each |
+| L16 EW, L1 EW, L3 EW, L14 EW, L17 EW, L22 EW, L23 OW, L2 OW (main / M52) | Vulkan (8 pairs) | 0 | 0 | 0 | 0 / 701 each |
+| L26 EW, L1 EW with `RAC3_SHADOW_HASH=100` (main / M52) | Vulkan | 0 | 0 | 0 | 0 / 701; shadow maps 17 / 17 and 11 / 11 the same |
+| `RAC3_PERF_ZREAD_COPY` 0 / 1 on L26 EW; `RAC3_PERF_KEEP_SPLIT` 0 / 1 on L26 EW (+ `RAC3_SHADOW_HASH=100`, 17 / 17) | Vulkan | 0 | 0 | 0 | 0 / 701 |
+| `RAC3_PERF_WAD_FAST` 0 / 1 on L23 EW; on L1 OW | Vulkan; OpenGL | 0 | 0 | 0 | 0 / 701 |
+
+22 pairs, all identical; M43's Enhanced flake did not show in any. `RAC3_PERF_ZREAD_COPY=2` (above): 0 differ on 2,308 compared reads
+(L26 EW, L26 OW, L16 EW, L16 OW). The gate's tours run on OpenGL: there they prove `RAC3_PERF_WAD_FAST` (the boot's unpack and every
+level load of the 14 tours) and that OpenGL is unchanged; `ZREAD_COPY` and `KEEP_SPLIT` are Vulkan paths (inert on OpenGL - `KEEP_SPLIT`'s
+split is a `glFlush` there), proved by the Vulkan pairs only. `tools/native/gate.sh --out scratch/m52/gate` on `5153fe9` (binary sha1 `7dd04ae2d68d`): **GATE: PASS** (1,394 s; codegen
+`38603b01f036`, build 0 objects / 0 warnings, oracle 15 checks ok, 14 / 14 tours PASS 1,229 s, views 7 the same, guard census 5,635,886 /
+424 and trap PASS; the 890M only). The last commit changes two comments only: the binary byte for byte the same (sha256 `a7d3938fd23a`).
+
+### Timings
+
+**The machine was loaded through all of M52's timings** (rac1's `ovl_oracle` on three cores and another session's app beside: 4.5 to 6.7
+other cores busy on every run, `runs.txt`; a wait for fewer than 4 busy cores was tried and dropped - the machine never got there in 5
+minutes): absolute fps are 30-45 % under M51's quiet ones, the game thread itself slower; only the interleaved pairs compare. Main's binary
+(`38a94cc7803b`) against M52's (`a7d3938fd23a`), `tm.sh`, 600-frame windows, the order swapped in round 2 (`bench.sh ab`); fps (1% low):
+
+| level | round 1 | round 2 | mean |
+|---|---|---|---|
+| L26 EW | 28.5 (20.6) -> 30.2 (21.0) +6.0% GLwait 19.3->16.0 oc 4.7/4.7 | 27.8 (21.1) -> 31.0 (24.2) +11.5% GLwait 19.7->15.0 oc 4.5/4.7 | +8.7 % |
+| L26 OW | 35.0 (24.1) -> 36.0 (25.0) +2.9% GLwait 12.9->11.3 oc 4.7/4.6 | 36.5 (25.3) -> 36.1 (26.1) -1.1% GLwait 12.2->11.6 oc 4.7/4.7 | +0.9 % |
+| L23 EW | 46.7 (30.7) -> 57.0 (34.0) +22.1% oc 4.8/4.9 | 49.1 (31.1) -> 49.9 (34.3) +1.6% oc 4.8/4.9 | +11.8 % |
+| L1 EW | 54.1 (39.7) -> 54.0 (36.0) -0.2% oc 4.8/4.7 | 47.7 (36.1) -> 49.3 (35.3) +3.4% oc 5.0/4.9 | +1.6 % |
+| L3 EW | 68.3 (45.7) -> 63.9 (46.8) -6.4% oc 4.8/4.8 | 68.5 (47.2) -> 56.3 (42.9) -17.8% oc 4.8/4.8 | -12.1 % |
+| L5 EW | 58.9 (36.5) -> 48.9 (36.6) -17.0% oc 4.9/4.8 | 61.7 (46.6) -> 67.6 (42.1) +9.6% oc 6.3/4.9 | -3.7 % |
+| L14 EW | 53.3 (36.3) -> 60.3 (24.9) +13.1% oc 5.0/5.0 | 54.7 (35.6) -> 49.7 (35.8) -9.1% oc 5.0/6.7 | +2.0 % |
+| L17 EW | 54.4 (34.8) -> 63.4 (39.9) +16.5% oc 4.9/5.0 | 59.3 (36.9) -> 62.0 (40.1) +4.6% oc 4.9/4.9 | +10.5 % |
+| L22 EW | 52.0 (34.4) -> 56.0 (34.8) +7.7% oc 5.0/5.1 | 49.5 (34.2) -> 59.3 (37.0) +19.8% oc 5.1/6.0 | +13.7 % |
+| L29 EW | 64.4 (37.7) -> 57.8 (34.7) -10.2% oc 5.0/4.9 | 74.1 (44.8) -> 65.0 (37.4) -12.3% oc 5.2/4.9 | -11.3 % |
+
+- **L26 EW**, a third pair (`b3`): 27.5 (20.9) -> 33.3 (22.0), GL wait 20.0 -> 14.4 ms; over the three pairs **+6.0, +11.5, +21.1 % (median
+  +11.5 %)**, the game thread's wait for the read 19.3-20.0 -> 14.4-16.0 ms. Switch isolation (`bench.sh sw`, M52's binary, 2 rounds):
+  all off 26.9 / 27.9, `ZREAD_COPY` alone 31.3 / 28.9, both 30.7 / 29.9 (GL wait 20.3 / 20.0 -> 15.7 / 16.5 -> 15.6 / 15.7): the copy is the
+  gain; `KEEP_SPLIT` within the noise on this loaded machine (its ~0.5 ms showed on the less loaded `ks` pairs: 49.6 -> 51.6, 44.2 -> 53.4
+  fps, GL wait 10.1 -> 9.6, 11.6 -> 8.9 ms; and copy alone against off there 43.1 -> 49.6 / 34.8 -> 44.2).
+- **L26 EW reaches 60 only on a quiet machine, if at all - not shown**: no quiet minute came during M52. Before M52, quiet, it was 51.2 fps
+  (M51), its read waiting ~10-11 ms; the copy takes ~2.6 ms of it (the GPU's post pass and 2D, the aligned trace above), `KEEP_SPLIT` up
+  to ~0.5 ms: ~17 ms a frame, ~58-59 fps expected, unmeasured. Open.
+- **L23 EW**: +22.1 / +1.6 % (1% low 30.7 -> 34.0, 31.1 -> 34.3); frame 8166 53.6 / 54.7 -> 41.2 / 38.9 ms. `WAD_FAST` isolation: 47.4 (29.7)
+  -> 48.0 (35.1), 47.3 (30.0) -> 52.7 (33.6); frame 8166 63.5 / 57.7 -> 36.0 / 45.7 ms. The 1% low +3.5 to +5.4 fps loaded.
+- **L26 OW**: +2.9 / -1.1 % (GL wait 12.9 -> 11.3, 12.2 -> 11.6): Original's copy saves only the particles and the 2D; kept on.
+- **The other levels** (no Z read in the window: `0` copies made; `KEEP_SPLIT`'s split inert without a read; `WAD_FAST` at their loads and
+  streams): the pairs scatter -17.8 % to +19.8 % with the load; L3 EW and L29 EW came out lower in both rounds, so a 3-way check
+  (`abc.sh nr_*`: main / M52 / M52 with the three switches off, 2 rounds): L3 EW 61.0, 63.8 / 64.9, 60.5 / 64.8, 62.1 (means 62.4 / 62.7 /
+  63.5); L29 EW 65.3, 50.6 / 57.9, 53.9 / 59.5, 56.1 - within each round the first run of three is the fastest (the machine busier minute by
+  minute), and M52 with its switches off as low as M52: no regression from M52's paths, the load's drift.
+
+### Left (M52's handoff)
+
+- **L26 EW**: the frame is the GPU's frame N-1 up to its last Z write, then the game's update of N (~9.5 ms quiet). On the critical path
+  before the copy: the wait for the world's scene at the frame's start (median 1.15 ms, up to 2.6: the workers start 3.3-3.7 ms before the
+  game's frame ends and run ~4.9 ms), `lit_frame`'s recording (~1.1 ms), the GPU from the casters to the copy (~7 ms loaded: keep 0.9,
+  cascades 1.9, sky 0.4, world 2.0, mobys, the mid-frame replica's DATE and feedback copies of the whole 1920 x 1234 target ~0.55 ms -
+  copying only the primitives' boxes is exact and untried). Then the game's update (the read is its first act: nothing of it overlaps).
+- **L23 EW 1% low**: the spike frame 8166 (~34 ms loaded) is the WAD decompression (~4.5 ms), the level code processing the asset
+  (`lv23_4905a8` & co., ~4-5 ms: a hand port), the toSPR kicks (`hw_write32`: `g_regs` and `kernel_raise_dmac` per 8 KB), a normal frame.
+- **A quiet machine's numbers** for M52 (none came in M52's hours).
+
+### Rule slips (M52)
+
+- A wait loop used `pgrep -f` (a read-only check; nothing was killed) while the `ks` pairs ran.
+- Two jobs (`ks`, `wad` pairs) were waited for by two polling loops each (a second loop on `runs.txt` beside the task's own notice), not one.
+- The first `bench.sh ab` run (`b_r1_L26_EW_main`, under a quiet-machine wait of up to 5 minutes a run) was stopped by its owner and its
+  record dropped so the pairs stayed interleaved; the whole bench then ran without the quiet wait.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
@@ -5068,7 +5228,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   (95.5-124.0 fps, 9/13 >= 60 in 1% low; only L26 44.6 below), and `RAC3_PERF_AFFINITY=1` won **14/14** quiet-machine pairs (median
   +2.8 % EW / +5.7 % OW, raising 1% low). M47 kept unkept runs once after casters on point-light-only Enhanced levels (`RAC3_PERF_LIT_STORE`:
   `L23 EW` `58.2 -> 71.3` fps `+22.6 %`, `L3 EW` `72.2 -> 83.3` fps `+15.4 %`) and skipped colour store hooks on Z reads (`RAC3_PERF_STORE_SKIP_Z`),
-  bringing all 12 non-L26 EW census levels >= 60 fps mean. M48 unlocked `RAC3_PERF_OPAQUE_NOSPLIT` for `PRIM.ABE=1` (`L26 OW` `42.2 -> 49.0` fps `+16.0 %`, `L26 EW` `30.3 -> 34.7` fps `+14.5 %`) and cut `rac3-wscene` / `VIF unpack` CPU via `RAC3_PERF_WSCENE_FAST` and `RAC3_PERF_VIF_UNPACK` (`L3 EW` `77.2 -> 92.6` fps `+20.0 %`, `wscene` `12.82 -> 6.60 ms`; `L23 EW` `72.2`, `wscene` `11.05 -> 7.68 ms`). M49 replaced Vulkan Original `vk_store_kept` and Enhanced caster `CastVs` stores with compute shaders (`RAC3_PERF_KEEP_CS`) and cached Vulkan draw/target/viewport/blend state (`RAC3_PERF_VK_STATE_CACHE`), lifting OW mean `+6.3%` and EW mean `+8.4%` (`L26 OW` `54.0 -> 64.2` fps `+18.9%` above 60, `L26 EW` `40.4 -> 45.6` `+13.0%`, `L23 EW` `67.7 -> 75.7` `+11.9%`). M50 parallelized tfrag + shrub world-scene builds across `rac3-wscene` / `rac3-wscene2` (`RAC3_PERF_WSCENE_MT`) and eliminated Vulkan post-pass RT copies + raster blurs via fused shared-memory compute shaders (`RAC3_PERF_POST_FAST`), lifting `L26 OW` `65.0 -> 71.6` fps (`+10.1%`, `1% low 60.1`) and `L26 EW` `45.4 -> 52.0` fps (`+14.5%`, `1% low 46.5`, EW mean `+5.2%` across all 9 EW levels, `L23 EW 78.2` / `L16 EW 78.6` / `L22 EW 74.8`). M51 added order-independent shadow caster grouping (`vkCmdDrawIndirectCount` on 16-byte `wpc_pos` + `CasterAlphaKey` coalescing) and GPU chunk AABB/frustum culling (`RAC3_PERF_CASTER_OPT=1`), cutting `L26 EW` cascades (`0.774 -> 0.556 ms` CPU, `2.377 -> 1.805 ms` GPU; `47.9 -> 51.2` fps clean, `1% low 37.7 -> 42.1`) and `L23 EW` point cubes (`2.602 -> 0.323 ms` CPU, `2.616 -> 0.347 ms` GPU; `71.9 -> 85.2` fps `+18.5%`, `1% low 44.2 -> 50.1` clean) and lifting 9-level EW mean `+3.78%` even under external `rac1` build/oracle throttling (`L3 EW 72.9 -> 83.2` `+14.1%`, `shGPU 2.54 -> 0.62 ms`; `L4 EW 66.1 -> 71.2` `+7.7%`), while `RAC3_PERF_DATE_LOCAL_READ` (`VK_KHR_dynamic_rendering_local_read`) was verified bit-exact and kept `=0` default on desktop/RADV GPUs (since RADV CB/DCC flush overhead `+0.155 ms` net exceeded the `0.452 ms` `DATE copies` saved; available via `=1` for TBDR GPUs) and `from_rt && feedback` (`4739.9 Kpx`/frame) was audited as non-1:1 refraction/bilinear blur draws. Left toward 60 FPS everywhere (for M52): `L26 EW` (`51.2` fps clean) frame N-1 Z-read `wait for GL` stall (`~10-11 ms`) + `world` (`1.78-1.9 ms` GPU / `1.84 ms` CPU clean) + `Draw: GS replica` (`1.86 ms` GPU clean incl. `DATE copies` / `replica copies`) + residual `cascades 0/1/2` (`1.81 ms` GPU clean) + `Original's world vertices kept` (`0.81 ms` GPU clean); `L23 EW` (`85.2` fps, `1% low 50.1` clean) `game thread` (`~11.5 ms` avg / `47.2 ms` max spikes in `moby_pass` + skinning), `Draw: GS replica` (`2.28 ms` GPU clean), and `world` (`1.71 ms` GPU clean).
+  bringing all 12 non-L26 EW census levels >= 60 fps mean. M48 unlocked `RAC3_PERF_OPAQUE_NOSPLIT` for `PRIM.ABE=1` (`L26 OW` `42.2 -> 49.0` fps `+16.0 %`, `L26 EW` `30.3 -> 34.7` fps `+14.5 %`) and cut `rac3-wscene` / `VIF unpack` CPU via `RAC3_PERF_WSCENE_FAST` and `RAC3_PERF_VIF_UNPACK` (`L3 EW` `77.2 -> 92.6` fps `+20.0 %`, `wscene` `12.82 -> 6.60 ms`; `L23 EW` `72.2`, `wscene` `11.05 -> 7.68 ms`). M49 replaced Vulkan Original `vk_store_kept` and Enhanced caster `CastVs` stores with compute shaders (`RAC3_PERF_KEEP_CS`) and cached Vulkan draw/target/viewport/blend state (`RAC3_PERF_VK_STATE_CACHE`), lifting OW mean `+6.3%` and EW mean `+8.4%` (`L26 OW` `54.0 -> 64.2` fps `+18.9%` above 60, `L26 EW` `40.4 -> 45.6` `+13.0%`, `L23 EW` `67.7 -> 75.7` `+11.9%`). M50 parallelized tfrag + shrub world-scene builds across `rac3-wscene` / `rac3-wscene2` (`RAC3_PERF_WSCENE_MT`) and eliminated Vulkan post-pass RT copies + raster blurs via fused shared-memory compute shaders (`RAC3_PERF_POST_FAST`), lifting `L26 OW` `65.0 -> 71.6` fps (`+10.1%`, `1% low 60.1`) and `L26 EW` `45.4 -> 52.0` fps (`+14.5%`, `1% low 46.5`, EW mean `+5.2%` across all 9 EW levels, `L23 EW 78.2` / `L16 EW 78.6` / `L22 EW 74.8`). M51 added order-independent shadow caster grouping (`vkCmdDrawIndirectCount` on 16-byte `wpc_pos` + `CasterAlphaKey` coalescing) and GPU chunk AABB/frustum culling (`RAC3_PERF_CASTER_OPT=1`), cutting `L26 EW` cascades (`0.774 -> 0.556 ms` CPU, `2.377 -> 1.805 ms` GPU; `47.9 -> 51.2` fps clean, `1% low 37.7 -> 42.1`) and `L23 EW` point cubes (`2.602 -> 0.323 ms` CPU, `2.616 -> 0.347 ms` GPU; `71.9 -> 85.2` fps `+18.5%`, `1% low 44.2 -> 50.1` clean) and lifting 9-level EW mean `+3.78%` even under external `rac1` build/oracle throttling (`L3 EW 72.9 -> 83.2` `+14.1%`, `shGPU 2.54 -> 0.62 ms`; `L4 EW 66.1 -> 71.2` `+7.7%`), while `RAC3_PERF_DATE_LOCAL_READ` (`VK_KHR_dynamic_rendering_local_read`) was verified bit-exact and kept `=0` default on desktop/RADV GPUs (since RADV CB/DCC flush overhead `+0.155 ms` net exceeded the `0.452 ms` `DATE copies` saved; available via `=1` for TBDR GPUs) and `from_rt && feedback` (`4739.9 Kpx`/frame) was audited as non-1:1 refraction/bilinear blur draws. Left toward 60 FPS everywhere (for M52): `L26 EW` (`51.2` fps clean) frame N-1 Z-read `wait for GL` stall (`~10-11 ms`) + `world` (`1.78-1.9 ms` GPU / `1.84 ms` CPU clean) + `Draw: GS replica` (`1.86 ms` GPU clean incl. `DATE copies` / `replica copies`) + residual `cascades 0/1/2` (`1.81 ms` GPU clean) + `Original's world vertices kept` (`0.81 ms` GPU clean); `L23 EW` (`85.2` fps, `1% low 50.1` clean) `game thread` (`~11.5 ms` avg / `47.2 ms` max spikes in `moby_pass` + skinning), `Draw: GS replica` (`2.28 ms` GPU clean), and `world` (`1.71 ms` GPU clean). M52 found level 26's read is the game's first act (its frame: the GPU's frame N-1 up to the last Z write, then the game's update) and that no primitive after the last moby place writes the read's area (the refraction and blur primitives' alpha test NEVER keeps their Z), and copies the read's area there with a fence of its own (`RAC3_PERF_ZREAD_COPY`: the read no longer waits for the post pass and the 2D, ~2.6 ms; `L26 EW` loaded pairs `+6.0 / +11.5 / +21.1 %`, the read's wait `19.3-20.0 -> 14.4-16.0 ms`), hands the keep compute to the GPU before the casters are recorded (`RAC3_PERF_KEEP_SPLIT`), and found level 23's 1% low spike (frame 8166, every run) to be a 2.78 MB WAD decompression, not the moby pass (`RAC3_PERF_WAD_FAST`: `19.5-22.2 -> 4.5-4.8 ms` a call, the frame `~48-55 -> ~34-41 ms`, the level's load `118.6 -> 31.9 ms`); left: the frame start's scene wait and `lit_frame` recording, the GPU up to the copy, L23's asset processing (`lv23_4905a8`), quiet-machine numbers (M52 "Left").
 - **The EFU on the VU interpreter and in the ports**: done in M33 (above); the picture of the core's set at 0x116078 changed toward
   the PS2's, and M33b found it closer to PCSX2's (levels 2, 17, 12's large changes; a 1-level part PCSX2 does not show, open).
 
@@ -5182,3 +5342,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_POST_FAST=0` | (M50, Vulkan) Enhanced post pass copies live `*tc` / `*td` RTs into `P.color` / `P.depth`, blurs AO with two `BlurSep` raster passes into `P.c`, and runs raster `Comp` (by default `1`: requires `vk::has_post_storage()`, transitions `*tc` / `*td` in place via `vk::transition_pair()`, returns `*td` directly from `lighting_vk_post_depth()`, blurs horizontally with `kLitPostBlurHCs` into `P.b`, and fuses vertical blur + in-place composite in `kLitPostCompBlurCs` / `kLitPostCompCs`; `=2` testing: live pixel compare `<= 1 LSB` via `kLitPostCmpCs`) |
 | `RAC3_PERF_CASTER_OPT=0` | (M51, Vulkan) shadow cascades and point-cube faces walk passes sequentially and emit per-subrange caster draws via `CastVs` (by default `1`: builds `CasterOptPlan` per `{S.serial, mobys_only, is_cube}` when `vk::has_draw_indirect_count()`, runs `kMrpwCastAabbCs` + per-view `kMrpwCastCullCs` frustum/cube-sphere chunk culling using `vk::push_target_deferred()`, draws kept `Tie`/`Shrub`/`Moby` solid chunks across all passes in one `vkCmdDrawIndirectCount` on `kMrpwCastSolidVs` reading 16B `wpc_pos`, and coalesces alpha-tested casters frame-wide by `CasterAlphaKey` via `vkCmdDrawIndirect`; `=2` testing: prints solid/alpha chunk culling diagnostics) |
 | `RAC3_PERF_DATE_LOCAL_READ=1` | (M51, Vulkan, off by default `=0` on desktop/RADV GPUs) uses `VK_KHR_dynamic_rendering_local_read` (`VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT`, `VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR`, `kGsDrawDateFs` `subpassLoad(uInputColor)`, and in-pass `BY_REGION` `vk::local_read_barrier()`) to read render-target DATE alpha without `DATE copies` (eliminates `~0.45 ms` copy pass, intended for TBDR/mobile GPUs; left `=0` by default on immediate-mode RADV/Radeon 890M where DCC decompress + CB flush costs `+0.155 ms` net vs `rt_read_copy`) |
+| `RAC3_PERF_ZREAD_COPY=0` | (M52, Vulkan) the game's Z read of the frame before (level 26's lens flare) waits for that frame's whole GPU work and reads the target's depth then (by default `1`: where the frame's last Z writes end - after its last moby place's batches, before the lighting's post pass - the read's area of that depth copied into a host buffer and the frame's commands so far submitted with a fence of their own (`vk::read_image_region_fenced`, also with `RAC3_PERF_SPLIT_SUBMIT=0`); the read at the frame's end takes it, waiting for that fence only, when nothing drawn after it wrote that depth - a replica batch over the area, a Z buffer view, a depth made, a world batch writing depth - else reads as before; `=2` testing: made, then read as before and given to the game, the two compared, `[perf] the Z read's copy` at exit) |
+| `RAC3_PERF_KEEP_SPLIT=0` | (M52) the kept vertices' compute (M49) submitted with the casters recorded after it (by default handed to the GPU by `gs::gpu_split` before the casters are recorded; like every M36 split, only while the game read the GS back in the last second) |
+| `RAC3_PERF_WAD_FAST=0` | (M52) the WAD decompressor (`stub_wad_decompress`, 0x800160: the boot's unpack and the game's `wad_decompress`) reads and writes every byte through `ee_is_valid_addr` / `ee_read` / `ee_write` (by default through the memory's own pointers where those accessors' inline cases would take them: its input on the scratchpad, RAM within `g_read_last` / `g_fast_last` - no journal, no watch -; its copies as `memcpy` where no byte read is one written, else byte loops on the pointers) |
+| `RAC3_WAD_LOG=1` | (M52, testing) each WAD decompression's source, destination, size and time, and its bytes copied through the pointers / the accessors (`[wad]`) |

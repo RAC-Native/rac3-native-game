@@ -19,7 +19,7 @@ namespace {
 constexpr uint32_t D9_CHCR = 0x1000d400u;  // toSPR DMA (channel 9): +0x10 MADR, +0x20 QWC, +0x80 SADR
 
 // (M52, RAC3_PERF_WAD_FAST) the decompressor's bytes through the memory's own pointers where its accessors would take them (level
-// 23's mission at frame 8166 decompresses a WAD inside one game frame: 30 ms of a 46 ms frame, per byte a call of ee_is_valid_addr and
+// 23's mission at frame 8166 decompresses a 2.78 MB WAD inside one game frame: ~20 ms of a ~50, per byte a call of ee_is_valid_addr and
 // ee_read / ee_write): the same bytes read and written in the same order. =0: every byte through the accessors as before
 uint64_t g_wad_fast_n = 0, g_wad_slow_n = 0;  // (M52, testing: RAC3_WAD_LOG) bytes copied by the pointers / by the accessors
 bool wad_fast() {
