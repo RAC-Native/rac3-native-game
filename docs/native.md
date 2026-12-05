@@ -179,16 +179,19 @@ This is rac3's equivalent of rac1's `orch/w0/gate_w<n>.sh`. It runs `tools/nativ
 
 1. **preflight**: at least 16 GB of memory available (it waits up to 30 minutes), 15 GB of disk free, no game running. It also
    counts other projects' compilers.
-2. **codegen**: the generators' fingerprint (`generate_all.py --code-inputs`) must equal the generated code's. A change that would
+2. **engine** (stage A0, 2026-12-05): `engine/`, the submodule rac-engine, must be initialised at the commit this checkout pins
+   (`git submodule status` with no `+`, `-` or `U`), without local changes, and `build/CMakeCache.txt`'s `RAC_ENGINE_DIR`
+   must be empty (no local engine checkout built instead). The row prints the engine's commit.
+3. **codegen**: the generators' fingerprint (`generate_all.py --code-inputs`) must equal the generated code's. A change that would
    need a regeneration (a header with an `orig: 0x` line, anything under `tools/codegen/`) shows up here, before the build.
-3. **build**: the level units a build would compile (found with make's dry run) are built first at `-j1`, then the game and the
+4. **build**: the level units a build would compile (found with make's dry run) are built first at `-j1`, then the game and the
    oracle at `-j2`, under a 14 GB cap. Afterwards make's dry run must have nothing left for either binary. The dry run works on
    the makefiles as they are: after a change to a `CMakeLists.txt`, run `cmake build` before the gate.
-4. **oracle**: `build/tests/ovl_oracle` with all batches must print PASS.
-5. **tours**: `run_tours.py --compare-dir <golden>`. Each tour's trace digest, its RAM hash at every frame and its screenshots
+5. **oracle**: `build/tests/ovl_oracle` with all batches must print PASS.
+6. **tours**: `run_tours.py --compare-dir <golden>`. Each tour's trace digest, its RAM hash at every frame and its screenshots
    must match the golden's.
-6. **views** (INFO): each tour's trace at the defaults compared with the widened view's.
-7. **guard**: the bridge guard on `ref_d`, in two runs.
+7. **views** (INFO): each tour's trace at the defaults compared with the widened view's.
+8. **guard**: the bridge guard on `ref_d`, in two runs.
    - In census mode on the built-in sets `all`, the trace, RAM hash and shots must still match the golden's, and the census must
      not be empty.
    - In trap mode on the player block, the run must trap.

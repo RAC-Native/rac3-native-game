@@ -7,6 +7,11 @@ Usage (from the repository's root, through ./setup.sh):
     ./setup.sh --data-iso <path> [--data-iso ..] other discs, as sources of data only (another region's languages:
                                                  not used by the game yet, see docs/setup.md)
     ./setup.sh -j N                              build with N jobs (default 4)
+    ./setup.sh --check                           only report the engine (engine/, the submodule rac-engine): its commit,
+                                                 and whether it is there, at the commit this checkout pins, unmodified
+
+Each run (the first and the ones after a git pull) first brings engine/ to the commit this checkout pins (git submodule
+update --init --recursive); a checkout without git (a release package) must have engine/ already.
 
 Everything it writes goes to assets/ (never committed) and build/: the disc's link and its boot ELF, the game's
 executable unpacked by the ported loader (build/rac3-unpack), the code generated from it (tools/codegen/generate_all.py:
@@ -90,15 +95,62 @@ def link(src, dst):
         return False
 
 
+def engine_check():
+    """engine/ (the submodule rac-engine): (ok, a line saying its state)."""
+    if not os.path.isfile(os.path.join(ROOT, "engine", "CMakeLists.txt")):
+        return False, "engine/ is missing or empty: run ./setup.sh (git submodule update --init)"
+    if not os.path.exists(os.path.join(ROOT, ".git")):
+        return True, "engine/ present (not a git checkout: as packaged)"
+    try:
+        st = subprocess.run(["git", "submodule", "status", "engine"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        dirty = subprocess.run(["git", "status", "--porcelain"], cwd=os.path.join(ROOT, "engine"), capture_output=True,
+                               text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError) as e:
+        return False, f"engine/: git failed ({e})"
+    if not st.strip():
+        return False, "engine/ is not a submodule of this checkout"
+    state, commit = st[0], st[1:].split()[0]
+    if state == "-":
+        return False, "engine/ is not initialised: run ./setup.sh (git submodule update --init)"
+    if state == "+":
+        return False, f"engine/ is at {commit[:12]}, not the commit this checkout pins: run ./setup.sh (git submodule update)"
+    if state == "U":
+        return False, "engine/ has merge conflicts"
+    if dirty.strip():
+        return False, f"engine/ at {commit[:12]} has local changes (engine work belongs in rac-engine: -DRAC_ENGINE_DIR)"
+    return True, f"engine/ at {commit[:12]}, the commit this checkout pins, unmodified"
+
+
+def engine_update():
+    """engine/ brought to the commit this checkout pins (in a git checkout; a release package has it already)."""
+    if os.path.exists(os.path.join(ROOT, ".git")):
+        try:
+            subprocess.run(["git", "submodule", "update", "--init", "--recursive"], cwd=ROOT, check=True)
+        except OSError:
+            sys.exit("[setup] git is needed to fetch engine/ (the submodule rac-engine): install git, or use a release package")
+        except subprocess.CalledProcessError:
+            sys.exit("[setup] git submodule update --init failed: engine/ (the submodule rac-engine) could not be fetched")
+    ok, line = engine_check()
+    print(f"[setup] {line}")
+    if not ok:
+        sys.exit(1)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--iso", help="your disc image (the code disc)")
     ap.add_argument("--data-iso", action="append", default=[], help="another disc, as a source of data only")
     ap.add_argument("-j", type=int, default=4, help="build jobs (default 4)")
     ap.add_argument("--no-build", action="store_true", help="only the disc's steps")
+    ap.add_argument("--check", action="store_true", help="only report the engine (engine/): exit 1 when it is not as pinned")
     a = ap.parse_args()
 
     os.chdir(ROOT)
+    if a.check:
+        ok, line = engine_check()
+        print(f"[setup] {line}")
+        sys.exit(0 if ok else 1)
+    engine_update()
     os.makedirs(os.path.join(ASSETS, "iso"), exist_ok=True)
     os.makedirs(os.path.join(ASSETS, "dumps"), exist_ok=True)
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
