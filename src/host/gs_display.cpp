@@ -687,10 +687,23 @@ void zread_report() {
     if (zread_early_mode() == 2)
         std::fprintf(stderr, "[perf] the read-early check (M42): %llu compared, %llu differ\n", static_cast<unsigned long long>(g_zchk.compared), static_cast<unsigned long long>(g_zchk.differ));
 }
+// (M52, RAC3_PERF_ZREAD_COPY) the Z read waiting's area: written by the game's thread before its request (gl_call_z publishes it), read
+// by the host's drawing while that request waits (gs_draw.h ZReadCopy)
+struct ZRegion {
+    uint32_t zbp = 0;
+    int x = 0, y = 0, w = 0, h = 0;
+} g_zregion;
+bool zread_region(uint32_t& zbp, int& x, int& y, int& w, int& h) {
+    if (zread_block() == kZReadSizes) return false;
+    zbp = g_zregion.zbp, x = g_zregion.x, y = g_zregion.y, w = g_zregion.w, h = g_zregion.h;
+    return true;
+}
+const gs::ZReadCopy g_zcp_hooks{&zread_live, &zread_region};
 // orig: (none) the read through the game's thread's request (gl_call_z): phase 0 / 1 into `out`, 2 the check's into a copy, compared
 bool z_read(uint32_t zbp, int x, int y, int w, int h, std::vector<uint32_t>& out) {
     bool ok = false, ok2 = false, had2 = false;
     std::vector<uint32_t> early;
+    g_zregion = {zbp, x, y, w, h};  // (M52)
     gl_call_z(zbp, [&](int phase) {
         if (phase == 2) {
             had2 = true;
@@ -781,6 +794,7 @@ void gs_display_init(bool async_sink) {
     const char* sz = std::getenv("RAC3_GS_STORE_Z");
     if (sz == nullptr || std::strcmp(sz, "0") != 0) gs::set_store_z_hook(store_z_hook);
     std::atexit(zread_report);  // (M42)
+    std::atexit(gs::zread_copy_report);  // (M52)
     std::atexit(store_lazy_report);
 }
 
@@ -1140,8 +1154,10 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
         picture_scaled(f.movie_img, picture_box(vp, win_w, win_h), 1.0f, 1.0f);  // (a movie keeps its 4:3 box in a wider view)
     } else {
         if (zread_early_mode() != 0) gs::set_zread_early(&g_zre_hooks);  // (M42: the game's Z read of this frame served inside its drawing)
+        gs::set_zread_copy(&g_zcp_hooks);  // (M52: its area copied where the frame's Z writes end)
         gs::draw(gs::gs_global(), f.prims, f.fx_external, f.tex, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
         gs::set_zread_early(nullptr);
+        gs::set_zread_copy(nullptr);
     }
 }
 
