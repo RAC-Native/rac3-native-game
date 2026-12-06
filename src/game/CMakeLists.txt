@@ -120,6 +120,8 @@ else()
     target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/world_cull.cpp" "${CMAKE_SOURCE_DIR}/src/perf/world_shrub_hand.cpp"
                                      "${CMAKE_SOURCE_DIR}/src/perf/world_tfrag_hand.cpp"
                                      "${CMAKE_SOURCE_DIR}/src/perf/world_tie_hand.cpp")
+    # (M54) tfrag's lighting 0x4aec50 by hand on every level, at M54's hook point and the draw frame's step 1 (src/perf/tfrag_light.h)
+    target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/tfrag_light.cpp" "${CMAKE_SOURCE_DIR}/src/perf/tfrag_light_hand.cpp")
     # (M28a) the VU1 programs that had no port, ported at build time from the game image by tools/codegen's own translators
     # (tools/vu1local/gen_vu1l.py; outside tools/codegen/, so the generated code's fingerprint stays; never kept), registered
     # by vu/vu_programs.cpp

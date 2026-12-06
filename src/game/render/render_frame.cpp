@@ -24,6 +24,7 @@
 #include <game/render/packet.h>
 #include <game/render/render_frame.h>
 #include <game/render/render_frame_window.h>
+#include <perf/tfrag_light.h>
 
 #include <cstdlib>
 
@@ -277,7 +278,7 @@ void render_frame(OrigRegs& r) {
     if (r.w(R_V0) != 0) {  // tfrag's lighting and end
         frame_step(1, r, [&] {
             r.set(R_A0, LV(0x0023c180));
-            r.tr(0x004aec50, LV(0x0040172c), 0x407ffff2u);
+            perf::tfrag_light::call(r, LV(0x0040172c), 0x407ffff2u);  // (0x4aec50; M54: by hand, src/perf/tfrag_light.h)
             lve::world_tfrag_end();
         });
     }

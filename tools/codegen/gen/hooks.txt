@@ -53,3 +53,6 @@
 0x00402a10 +main  # the screen fade (rac1's 0x1f9838; a0 its frames): Fades Fast, its vsyncs not shown
 # the player's options of M22 (docs/input.md "Mouse: Direct"; src/enhance/controls.h): the follow camera's turn by the stick
 0x003e7668  # cam0_turn (rac1's 0x2e8bb8; a0 the camera, f12 the yaw input, f13 the pitch input; from cam0_place_frame 0x3e87b0): the Direct mouse
+# M54 (docs/performance.md "M54"): the generated work of a level's load that the host could not reach (the user's one regeneration)
+0x004aec50  # tfrag's lighting (rac1 world_tfrag_lighting; a0 the instances' list, 0xffff-ended): a load's vertex light bake (from 0x4252f0 / 0x4282c0 / 0x4d3460; level 23's 0x4905a8) and the draw frame's step 1; a helper (its caller's s-registers kept in the scratchpad)
+0x0045b1a8  # the new mobys' first update (from 0x3eff28 on a load; level 23's 0x43c910): their list made, then each one's 0x4389d8, its update by address (+0x64) and 0x439610
