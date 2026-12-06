@@ -501,13 +501,72 @@ struct DateRun {
 };
 DateRun g_date_run;
 uint64_t g_date_run_st[3] = {0, 0, 0};  // (primitives: whose copy was taken from the run's; copies made whole; made as a box)
+// (M53) RAC3_PERF_DATE_BOX: 1 (default) a run's copy (above: "whole") of the box its primitives cover, not of the whole target; 0 the whole
+// target as M41
+int perf_date_box() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_DATE_BOX");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+constexpr size_t kDateBoxAhead = 256;  // (the run's next primitives looked at for the box)
+// (M53) RAC3_PERF_FB_BOX (Vulkan): 1 (default) a run sampling its own target (feedback) copies the texels its primitives may read - each
+// one's texture coordinates' box (s / q over its vertices: every pixel's coordinates lie between them, q of one sign), the filter's
+// neighbours and two texels more each side, with its own pixels (the DATE test reads the copy there) - not the whole target; a later
+// primitive of the run whose box the copy does not hold has the copy's box and its own copied again (the third, the whole target), before
+// the run is drawn (the target as the run found it, as the whole copy held it). A box not worked out (q of both signs, a repeat that
+// wraps) copies the whole target. 0: the whole target as before
+int perf_fb_box() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_FB_BOX");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+struct FbCopy {
+    bool on = false;
+    uint32_t fbp = 0;
+    int w = 0, h = 0;
+    int misses = 0;  // (the run's later primitives that needed more: the second copies its box with the run's, the third the whole)
+    std::vector<std::array<int, 4>> rects;  // (x0, y0, x1, y1: what the run's copy holds)
+};
+FbCopy g_fbc;
+constexpr size_t kFbBoxAhead = 1u << 16;  // (the run's next primitives looked at for its box)
+constexpr uint64_t kFbTex0Mask = (0x3fffull) | (0xfull << 26) | (0xfull << 30);  // (TEX0's TBP0, TW, TH: the target sampled, its texel scale)
+uint64_t g_fb_box_st[5] = {0, 0, 0, 0, 0};  // (runs' first copies as a box; as the whole target; made whole later; px copied as boxes; boxes widened later)
+struct FbBoxReport {
+    ~FbBoxReport() {
+        if (g_fb_box_st[0] + g_fb_box_st[1] + g_fb_box_st[2] != 0)
+            std::fprintf(stderr, "[perf] fb box (M53, RAC3_PERF_FB_BOX=%d): %llu runs' copies as a box, %llu whole, %llu widened later, %llu made whole later; %llu Kpx copied as first boxes\n",
+                         perf_fb_box(), static_cast<unsigned long long>(g_fb_box_st[0]), static_cast<unsigned long long>(g_fb_box_st[1]),
+                         static_cast<unsigned long long>(g_fb_box_st[4]), static_cast<unsigned long long>(g_fb_box_st[2]), static_cast<unsigned long long>(g_fb_box_st[3] / 1000));
+    }
+} g_fb_box_report;
+// a texel box of a w x h target from coordinates s0..s1 / t0..t1 (normalised) and pixels px0..px1 / py0..py1 (false: the whole)
+bool fb_rect(float s0, float s1, float t0, float t1, float px0, float px1, float py0, float py1, bool rep_s, bool rep_t, int w, int h, std::array<int, 4>& o) {
+    if (!(s0 <= s1 && t0 <= t1 && px0 <= px1 && py0 <= py1)) return false;  // (NaN, none)
+    const float fw = static_cast<float>(w), fh = static_cast<float>(h);
+    if (rep_s && (s0 * fw < 2.0f || s1 * fw > fw - 2.0f)) return false;  // (a repeat that may wrap: its far edge read)
+    if (rep_t && (t0 * fh < 2.0f || t1 * fh > fh - 2.0f)) return false;
+    const float lim = 1e5f;  // (coordinates past this: the whole target; their texels as ints without overflow)
+    if (!(std::abs(s0) < lim && std::abs(s1) < lim && std::abs(t0) < lim && std::abs(t1) < lim)) return false;
+    auto cl = [](float v, int hi) { return std::clamp(static_cast<int>(v), 0, hi); };
+    const int x0 = std::min(cl(std::floor(s0 * fw) - 2.0f, w), cl(std::floor(px0) - 2.0f, w)), x1 = std::max(cl(std::ceil(s1 * fw) + 2.0f, w), cl(std::ceil(px1) + 2.0f, w));
+    const int y0 = std::min(cl(std::floor(t0 * fh) - 2.0f, h), cl(std::floor(py0) - 2.0f, h)), y1 = std::max(cl(std::ceil(t1 * fh) + 2.0f, h), cl(std::ceil(py1) + 2.0f, h));
+    o = {x0, y0, x1, y1};
+    return x1 > x0 && y1 > y0;
+}
+
+uint64_t g_date_box_n = 0;  // (the runs' copies made as their primitives' box: counted among the "whole" ones)
 uint64_t g_date_lr_st[4] = {0, 0, 0, 0};  // (local read: in-run no barrier, in-pass barrier, pass-entry transition; legacy copies)
 bool g_date_lr_vk = false;
 struct DateRunReport {
     ~DateRunReport() {
         if (g_date_run_st[0] + g_date_run_st[1] + g_date_run_st[2] != 0)
-            std::fprintf(stderr, "[gs_draw] DATE in a render target (M41, Vulkan): %llu primitives read their run's copy, %llu copies of the whole target, %llu of a box\n",
-                         static_cast<unsigned long long>(g_date_run_st[0]), static_cast<unsigned long long>(g_date_run_st[1]), static_cast<unsigned long long>(g_date_run_st[2]));
+            std::fprintf(stderr, "[gs_draw] DATE in a render target (M41, Vulkan): %llu primitives read their run's copy, %llu copies of the whole target (M53: %llu of them its run's box), %llu of a box\n",
+                         static_cast<unsigned long long>(g_date_run_st[0]), static_cast<unsigned long long>(g_date_run_st[1]), static_cast<unsigned long long>(g_date_box_n),
+                         static_cast<unsigned long long>(g_date_run_st[2]));
         if (g_date_lr_vk)
             std::fprintf(stderr, "[perf] DATE local read (M51, RAC3_PERF_DATE_LOCAL_READ=%d): %llu in-run without barrier, %llu in-pass barriers, %llu pass-entry transitions, %llu legacy copies\n",
                          perf_date_local_read(), static_cast<unsigned long long>(g_date_lr_st[0]),
@@ -3281,6 +3340,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     auto close_batch = [&] {
         flush();
         have = false;
+        g_fbc.on = false;  // (M53: a feedback run's copies are one batch's)
     };
     static const bool prim_dbg = std::getenv("RAC3_GS_PRIMDBG") != nullptr;  // testing: the frame's 3D primitives' extents
     if (prim_dbg) {
@@ -4543,6 +4603,26 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 ++g_stat_seg_skip;
                 continue;
             }
+            // (M53, RAC3_PERF_FB_BOX) this primitive's texture coordinates' box (normalised) and its pixels' (in a w x h target)
+            auto fb_box_of = [&](int w, int h, float& s0, float& s1, float& t0, float& t1, float& px0, float& px1, float& py0, float& py1) {
+                s0 = t0 = px0 = py0 = 1e30f;
+                s1 = t1 = px1 = py1 = -1e30f;
+                bool pos = true, neg = true;
+                for (const V& q : verts) {
+                    if (!(q.q > 0.0f)) pos = false;
+                    if (!(q.q < 0.0f)) neg = false;
+                }
+                if (!pos && !neg) return false;
+                for (const V& q : verts) {
+                    const float us = q.s / q.q, ut = q.t / q.q;
+                    s0 = std::min(s0, us), s1 = std::max(s1, us), t0 = std::min(t0, ut), t1 = std::max(t1, ut);
+                    if (q.c0 <= q.c2) s0 = std::min(s0, q.c0), s1 = std::max(s1, q.c2), t0 = std::min(t0, q.c1), t1 = std::max(t1, q.c3);  // (a glyph's clamp)
+                    const float tx = ((q.x / cur_fbw * 2.0f - 1.0f) * sx + 1.0f) * 0.5f * static_cast<float>(w), ty = q.y / cur_fbh * static_cast<float>(h);
+                    px0 = std::min(px0, tx), px1 = std::max(px1, tx), py0 = std::min(py0, ty), py1 = std::max(py1, ty);
+                }
+                return s0 <= s1 && t0 <= t1;
+            };
+            bool fb_done = false;
             if (alone || !have || !(k == cur)) {
                 close_batch();
                 // the GL state the key names: only what differs from the last primitive's is set (all of it
@@ -4638,7 +4718,27 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                             // shadows' 16 strips -, else this primitive's box as before)
                             const bool whole = perf_date_run() != 0 && plain && pi + 1 < prim_end && prims[pi + 1].type == p.type && prims[pi + 1].batch == nullptr &&
                                                prims[pi + 1].st.test == st.test && prims[pi + 1].st.frame == st.frame && prims[pi + 1].st.alpha == st.alpha;
-                            const int cx0 = whole ? 0 : bx0, cy0 = whole ? 0 : by0, cx1 = whole ? r.w : bx1, cy1 = whole ? r.h : by1;
+                            int cx0 = whole ? 0 : bx0, cy0 = whole ? 0 : by0, cx1 = whole ? r.w : bx1, cy1 = whole ? r.h : by1;
+                            if (whole && perf_date_box() != 0) {
+                                // (M53, RAC3_PERF_DATE_BOX) not the whole target: this primitive's box and the boxes the run's next primitives of the
+                                // same state would have (their vertices placed as this one's), a pixel more each side. A later primitive the copy
+                                // does not hold whole is not taken from the run (the test above, bx0 >= R.rx0 ..): a copy of its own, as before -
+                                // what each primitive reads is the target as it finds it either way
+                                float ux0 = px0, ux1 = px1, uy0 = py0, uy1 = py1;
+                                for (size_t qi = pi + 1; qi < prim_end && qi < pi + 1 + kDateBoxAhead; ++qi) {
+                                    const auto& o = prims[qi];
+                                    if (!(o.type == p.type && o.batch == nullptr && o.st.test == st.test && o.st.frame == st.frame && o.st.alpha == st.alpha)) break;
+                                    const size_t nv = o.type == 6 ? 2u : o.type == 3 ? 3u : o.type == 1 ? 2u : 0u;
+                                    for (size_t vi = 0; vi < nv && vi < o.v.size(); ++vi) {
+                                        const float tx = ((o.v[vi].x / cur_fbw * 2.0f - 1.0f) * sx + 1.0f) * 0.5f * static_cast<float>(r.w);
+                                        const float ty = o.v[vi].y / cur_fbh * static_cast<float>(r.h);
+                                        ux0 = std::min(ux0, tx), ux1 = std::max(ux1, tx), uy0 = std::min(uy0, ty), uy1 = std::max(uy1, ty);
+                                    }
+                                }
+                                cx0 = std::clamp(static_cast<int>(std::floor(ux0)) - 1, 0, r.w), cx1 = std::clamp(static_cast<int>(std::ceil(ux1)) + 1, 0, r.w);
+                                cy0 = std::clamp(static_cast<int>(std::floor(uy0)) - 1, 0, r.h), cy1 = std::clamp(static_cast<int>(std::ceil(uy1)) + 1, 0, r.h);
+                                ++g_date_box_n;
+                            }
                             const int dz = prof::detail_on() ? prof::begin(prof::kGpuRepDate) : -1;  // (M41)
                             vk::copy_image(r.vc, cx0, cy0, c.img, cx0, cy0, cx1 - cx0, cy1 - cy0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -4752,13 +4852,60 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     scr_map[3] = by * th0;
                 }
                 if (vkon) {  // (M23: the copy of a target sampling itself; the scissor; the rest is the pipeline's, at flush())
+                    g_fbc.on = false;
                     if (from_rt && feedback) {
                         RenderTarget& r = g_rt[fbp];
                         RtRead& c = const_cast<RtRead&>(rt_read_copy(fbp, r));
+                        std::array<int, 4> box{0, 0, r.w, r.h};
+                        bool boxed = false;
+                        if (perf_fb_box() != 0 && hb == nullptr && !verts.empty()) {  // (M53: this primitive's box and the run's next ones', below)
+                            float s0, s1, t0, t1, px0, px1, py0, py1;
+                            if (fb_box_of(r.w, r.h, s0, s1, t0, t1, px0, px1, py0, py1)) {
+                                // the next primitives of the same state (their vertices placed as this one's; at the turn of one outside the
+                                // box, the whole target)
+                                const float tw0 = tw, th0 = th;
+                                for (size_t qi = pi + 1; !alone && qi < prim_end && qi < pi + 1 + kFbBoxAhead; ++qi) {  // (a primitive alone: a run of its own)
+                                    const auto& o = prims[qi];
+                                    // (the primitives after it that sample this target and draw into it, of the same kind: those the run may
+                                    // hold, and some it will not - a larger box, never a wrong one)
+                                    if (!(o.type == p.type && o.batch == nullptr && (o.st.tex0 & kFbTex0Mask) == (st.tex0 & kFbTex0Mask) &&
+                                          o.st.frame == st.frame && ((o.st.prim ^ st.prim) & 0x100u) == 0))
+                                        break;
+                                    const size_t nv = o.type == 6 ? 2u : o.type == 3 ? 3u : 0u;
+                                    bool ok = nv != 0;
+                                    float a0 = 1e30f, a1 = -1e30f, b0 = 1e30f, b1 = -1e30f, c0 = 1e30f, c1 = -1e30f, d0 = 1e30f, d1 = -1e30f;
+                                    for (size_t vi = 0; ok && vi < nv && vi < o.v.size(); ++vi) {
+                                        const auto& q = o.v[vi];
+                                        float us, ut;
+                                        if (fst) us = q.u / sw, ut = q.v / sh;
+                                        else {
+                                            const float qq = q.q != 0.0f ? q.q : 1.0f;
+                                            if (!(qq > 0.0f)) ok = false;
+                                            us = q.s * tw0 / sw / qq, ut = q.t * th0 / sh / qq;
+                                        }
+                                        a0 = std::min(a0, us), a1 = std::max(a1, us), b0 = std::min(b0, ut), b1 = std::max(b1, ut);
+                                        const float tx = ((q.x / cur_fbw * 2.0f - 1.0f) * sx + 1.0f) * 0.5f * static_cast<float>(r.w), ty = q.y / cur_fbh * static_cast<float>(r.h);
+                                        c0 = std::min(c0, tx), c1 = std::max(c1, tx), d0 = std::min(d0, ty), d1 = std::max(d1, ty);
+                                    }
+                                    if (!ok || !(a0 <= a1)) break;
+                                    s0 = std::min(s0, a0), s1 = std::max(s1, a1), t0 = std::min(t0, b0), t1 = std::max(t1, b1);
+                                    px0 = std::min(px0, c0), px1 = std::max(px1, c1), py0 = std::min(py0, d0), py1 = std::max(py1, d1);
+                                }
+                                boxed = fb_rect(s0, s1, t0, t1, px0, px1, py0, py1, k.wrap_s != 0, k.wrap_t != 0, r.w, r.h, box);
+                                if (!boxed) box = {0, 0, r.w, r.h};
+                            }
+                        }
                         const int dz = prof::detail_on() ? prof::begin(prof::kGpuRepCopy) : -1;  // (M41)
-                        vk::copy_image(r.vc, 0, 0, c.img, 0, 0, r.w, r.h, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                        vk::copy_image(r.vc, box[0], box[1], c.img, box[0], box[1], box[2] - box[0], box[3] - box[1], VK_IMAGE_ASPECT_COLOR_BIT,
+                                       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                         prof::end(dz);
+                        ++g_fb_box_st[boxed ? 0 : 1];
+                        if (boxed) g_fb_box_st[3] += static_cast<uint64_t>(box[2] - box[0]) * static_cast<uint64_t>(box[3] - box[1]);
+                        g_fbc.on = perf_fb_box() != 0;
+                        g_fbc.fbp = fbp, g_fbc.w = r.w, g_fbc.h = r.h;
+                        g_fbc.rects.assign(1, box);
+                        g_fbc.misses = 0;
+                        fb_done = true;
                     }
                     vk::set_scissor(true, k.sc[0], k.sc[1], k.sc[2], k.sc[3]);
                     cur = k;
@@ -4821,6 +4968,34 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 applied = k;
                 dirty = false;
                 have = !alone;
+                }
+            }
+            if (vkon && from_rt && feedback && !fb_done && g_fbc.on && g_fbc.fbp == fbp) {
+                // (M53) a later primitive of the run: the whole target copied unless the run's copy holds its box (the run not drawn yet: the
+                // target as the run found it, as the whole copy at its start held it); then the run's copy is whole
+                RenderTarget& r = g_rt[fbp];
+                std::array<int, 4> box{0, 0, r.w, r.h};
+                float s0, s1, t0, t1, px0, px1, py0, py1;
+                if (!(hb == nullptr && !verts.empty() && g_fbc.w == r.w && g_fbc.h == r.h && fb_box_of(r.w, r.h, s0, s1, t0, t1, px0, px1, py0, py1) &&
+                      fb_rect(s0, s1, t0, t1, px0, px1, py0, py1, k.wrap_s != 0, k.wrap_t != 0, r.w, r.h, box)))
+                    box = {0, 0, r.w, r.h};
+                bool held = false;
+                for (const auto& h : g_fbc.rects) held = held || (box[0] >= h[0] && box[1] >= h[1] && box[2] <= h[2] && box[3] <= h[3]);
+                if (!held && g_fbc.rects.size() == 1 && g_fbc.misses < 2) {  // (the box of the copy and this one's, copied again whole: the target is as the run found it)
+                    const auto& h = g_fbc.rects[0];
+                    box = {std::min(box[0], h[0]), std::min(box[1], h[1]), std::max(box[2], h[2]), std::max(box[3], h[3])};
+                } else {
+                    box = {0, 0, r.w, r.h};
+                }
+                if (!held) {
+                    ++g_fbc.misses;
+                    RtRead& c = const_cast<RtRead&>(rt_read_copy(fbp, r));
+                    const int dz = prof::detail_on() ? prof::begin(prof::kGpuRepCopy) : -1;
+                    vk::copy_image(r.vc, box[0], box[1], c.img, box[0], box[1], box[2] - box[0], box[3] - box[1], VK_IMAGE_ASPECT_COLOR_BIT,
+                                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    prof::end(dz);
+                    ++g_fb_box_st[box[0] == 0 && box[1] == 0 && box[2] == r.w && box[3] == r.h ? 2 : 4];
+                    g_fbc.rects.assign(1, box);
                 }
             }
             if (hb != nullptr) {  // the drawer's triangles, drawn in the run with the replica's of this state
