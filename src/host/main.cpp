@@ -106,6 +106,7 @@
 #include <perf/vu0l.h>
 #include <perf/world_cull.h>
 #include <perf/tfrag_light.h>
+#include <perf/tie_light.h>
 #include <render/hud_wide.h>
 #include <runtime/kernel/ee_read_watch.h>
 #include <mrp/moby_draw_mrp.h>
@@ -813,6 +814,7 @@ int main(int /*argc*/, char** /*argv*/) {
     perf::pose::install();  // (M30a: the pose 0x439e00 by hand on every level: src/perf/pose.h)
     perf::world_cull::install();  // (M29a: the world passes' culls by hand on every level, over M25's copies: src/perf/world_cull.h)
     perf::tfrag_light::install();  // (M54: tfrag's lighting 0x4aec50 by hand on every level, at M54's hook point: src/perf/tfrag_light.h)
+    perf::tie_light::install();  // (M55: the ties' lighting 0x4b3368 by hand on every level, at the draw frame's step 2: src/perf/tie_light.h)
     {  // (M7) the Options page without the game's own 16:9 and Progressive Scan rows: with the enhancements (not headless; testing:
        // RAC3_OPTIONS_TRIM=1 / 0), src/game/ovl/options_page.h
         const char* t = std::getenv("RAC3_OPTIONS_TRIM");
@@ -1303,6 +1305,7 @@ int main(int /*argc*/, char** /*argv*/) {
     rac3::perf::pose::report();
     rac3::perf::world_cull::report();
     rac3::perf::tfrag_light::report();
+    rac3::perf::tie_light::report();
     rac3::ee_read_watch_report();
     rac3::mrpw::mrp_world_report();
     rac3::host::port_check_report();

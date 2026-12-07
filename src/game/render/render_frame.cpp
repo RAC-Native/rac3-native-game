@@ -25,6 +25,7 @@
 #include <game/render/render_frame.h>
 #include <game/render/render_frame_window.h>
 #include <perf/tfrag_light.h>
+#include <perf/tie_light.h>
 
 #include <cstdlib>
 
@@ -294,7 +295,7 @@ void render_frame(OrigRegs& r) {
             eer::sq(LV(0x002eeb20), r.r[R_A0]);
             eer::sq(LV(0x002eeb00), r.r[R_A1]);
             eer::sq(LV(0x002eeb10), r.r[R_A2]);
-            r.tr(0x004b3368, LV(0x00401778), 0x4307fff2u);
+            perf::tie_light::call(r, LV(0x00401778), 0x4307fff2u);  // (0x4b3368; M55: by hand, src/perf/tie_light.h)
             lve::world_tie_end();
         });
     }
