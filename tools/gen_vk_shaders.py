@@ -283,7 +283,7 @@ def main():
     # Usage: gen_vk_shaders.py <out_dir> [<glslc or glslangValidator>]
     # Writes <out_dir>/runtime/vk/vk_shaders.h (the arrays' declarations, with their sizes) and <out_dir>/vk_shaders.cpp
     # (their SPIR-V). Without a compiler the arrays are one word each and kAvailable is false: the renderer then does not
-    # start (vk::init fails, the game stays on OpenGL).
+    # start (main.cpp calls vk::init_no_shaders, the game stays on OpenGL).
     if len(sys.argv) < 2:
         print("usage: gen_vk_shaders.py <out_dir> [glslc|glslangValidator]", file=sys.stderr)
         sys.exit(2)

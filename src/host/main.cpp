@@ -130,6 +130,7 @@
 #include <runtime/gs/gs_draw.h>
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/vk/vk_context.h>
+#include <runtime/vk/vk_shaders.h>
 #include <rac/vk/vk_safety.h>  // (A1: the Vulkan safety net, in the engine)
 #include <host/crash_report.h>
 #include <runtime/vu/vu0.h>
@@ -739,7 +740,8 @@ int main(int /*argc*/, char** /*argv*/) {
         window = glfwCreateWindow(fs_mode != nullptr ? fs_mode->width : g0.win_w, fs_mode != nullptr ? fs_mode->height : g0.win_h,
                                   "Ratchet & Clank: Up Your Arsenal", fs_mode != nullptr ? fs_monitor : nullptr, nullptr);
         if (vk_by_row) rac::vk_safety::starting();
-        if (window != nullptr && vk::init(window, !headless && g0.vsync, headless)) {
+        // (A2: the shaders are RAC3's, built here: the engine's context is told when the build has none)
+        if (window != nullptr && (vk::shaders::kAvailable ? vk::init(window, !headless && g0.vsync, headless) : vk::init_no_shaders())) {
             if (vk_by_row) vk::set_device_lost_hook(rac::vk_safety::device_lost);
             if (vk_auto) std::printf("[renderer] auto: Vulkan (Options > Graphics > Renderer to choose)\n");
         } else {

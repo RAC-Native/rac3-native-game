@@ -619,7 +619,7 @@ rac1's Lights, Sun, Textures and Unlocks tabs, its hoverboard and its free camer
 what each waits for.
 
 The debug menu's code is in `src/_devtools/` and can be left out of the build entirely with `-DRAC3_DEVTOOLS=OFF`; the
-profiler (`src/profiler/`) stays in the program, its zones one atomic load each while nothing records.
+profiler (the engine's `rac::profiler`) stays in the program, its zones one atomic load each while nothing records.
 
 **Environment variables a player may use** (always honoured: `PLAYER_ENV` in `src/host/main.cpp`): `RAC3_ISO` (the disc
 image's path), `RAC3_WINDOW`, `RAC3_FULLSCREEN`, `RAC3_VSYNC`, `RAC3_NO_AUDIO`, `RAC3_PIPELINE`,

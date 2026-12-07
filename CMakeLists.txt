@@ -41,7 +41,7 @@ include(cmake/dependencies.cmake)
 
 # ---- engine/ : rac-engine, the engine the native ports share (a git submodule, pinned; its docs/DESIGN.md). It is added
 # after the compile options above, so its targets get them (it adds none of its own), and its modules are linked PRIVATE by
-# the program only, never by the game's or the levels' units. RAC3's description: ----
+# the program and the host libraries, never by the game's or the levels' units. RAC3's description: ----
 set(RAC_GAME_ID 3)
 set(RAC_GAME_NAME rac3)
 set(RAC_GAME_APP_NAME rac3-native)
@@ -49,9 +49,14 @@ set(RAC_GAME_ENV_PREFIX RAC3_)  # (every variable the engine reads keeps its RAC
 set(RAC_GAME_NAMESPACE rac3)
 set(RAC_GAME_ENGINE_API 0)
 set(RAC_GAME_REQUIRED_OPTIONS -frounding-math -ffp-contract=off -fno-strict-aliasing)  # (checked by the engine)
-# (the knobs, RAC3's behaviour where rac1-native-game's differs: the engine's src/rac/platform/CMakeLists.txt)
+set(RAC_GAME_RENDERER_ROW "Options > Graphics > Renderer")  # (A2: the log's words when the GPU is lost)
+# (A2: the profiler's stages, workers and counters; RAC3's own code finds the file by src/ on its include path)
+set(RAC_GAME_PROFILER_ZONES ${CMAKE_CURRENT_SOURCE_DIR}/src/rac_game/profiler_zones.def)
+# (the knobs, RAC3's behaviour where rac1-native-game's differs: the engine's src/rac/<module>/CMakeLists.txt)
 set(RAC_KNOB_COROUTINE 0)          # (the game's coroutine: ucontext; Windows: the fiber resumed from the thread that started it)
 set(RAC_KNOB_WIN32_THREAD_LIST 0)  # (Windows: the profiler's thread list a system snapshot at each sample)
+set(RAC_KNOB_JOBS_ONE_CALLER 0)    # (the job pool: no mutex for two callers at once)
+set(RAC_KNOB_VK_RAY_TRACING 0)     # (the device's ray queries left off: RAC3 has no Water Reflections)
 # (local engine work: -DRAC_ENGINE_DIR=<a rac-engine checkout> instead of the submodule; tools/native/gate.sh refuses it)
 set(RAC_ENGINE_DIR "" CACHE PATH "a rac-engine checkout to build instead of the submodule engine/ (local engine work only)")
 if(RAC_ENGINE_DIR)
@@ -71,9 +76,9 @@ add_library(rac3_platform INTERFACE)
 target_include_directories(rac3_platform INTERFACE src)
 target_link_libraries(rac3_platform INTERFACE $<LINK_ONLY:rac::platform>)
 
-# ---- (M23) the Vulkan renderer (docs/vulkan.md): its context (runtime/vk, rac1-native-game's) and its shaders, GLSL in
-# tools/gen_vk_shaders.py compiled to SPIR-V here, at build time, by glslc (shaderc, the Vulkan SDK) or glslangValidator, with
-# Python. RAC3_VULKAN: AUTO (a bare cmake: without a compiler the shaders are left out and the renderer never starts, OpenGL only)
+# ---- (M23) the Vulkan renderer (docs/vulkan.md): its context is the engine's rac::vk (A2; runtime/vk/vk_context.h forwards), its
+# shaders are here, rac3_vk: GLSL in tools/gen_vk_shaders.py compiled to SPIR-V at build time by glslc (shaderc, the Vulkan SDK)
+# or glslangValidator, with Python (main.cpp tells the engine when there are none). RAC3_VULKAN: AUTO (a bare cmake: without a compiler the shaders are left out and the renderer never starts, OpenGL only)
 # or REQUIRED (no compiler: an error). Nothing generated is kept in the repository. A library of its own, linked PRIVATE by
 # runtime/ and the program: its definitions (VK_NO_PROTOTYPES, the include paths) never reach the game's units ----
 set(RAC3_VULKAN AUTO CACHE STRING "the Vulkan renderer's shaders: AUTO (left out without glslc) or REQUIRED (no glslc: an error)")
@@ -112,11 +117,9 @@ if(NOT RAC3_GLSLC)
     message(STATUS "Vulkan renderer: no glslc / glslangValidator found - built without its shaders (OpenGL only)")
 endif()
 add_custom_target(rac3_vk_shaders DEPENDS ${RAC3_VK_SHADERS_CPP})
-add_library(rac3_vk STATIC runtime/vk/vk_context.cpp ${RAC3_VK_SHADERS_CPP})
+add_library(rac3_vk STATIC ${RAC3_VK_SHADERS_CPP})
 target_include_directories(rac3_vk PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src ${RAC3_VK_SHADERS_DIR})
-target_link_libraries(rac3_vk PUBLIC volk glfw imgui rac3_platform rac3_profiler)
-# (A1: no engine include path here, so the generated shaders' unit keeps its flags: vk_context.cpp reaches the engine's
-# platform.h by src/platform/platform.h's path into the submodule)
+target_link_libraries(rac3_vk PUBLIC volk glfw imgui)
 add_dependencies(rac3_vk rac3_vk_shaders)
 
 # ---- runtime/ : the PS2 hardware layer only (EE / VU / GS), no game logic ----
@@ -148,8 +151,9 @@ add_library(rac3_runtime STATIC
 target_include_directories(rac3_runtime PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(rac3_runtime PUBLIC rac3_platform glad glfw glm_headers OpenGL::GL opengoal_989snd)
 target_link_libraries(rac3_runtime PRIVATE rac::platform)  # (A1: the engine's include path for runtime/'s own .cpp files, never its users')
-# (M23: the GS replica's drawing with Vulkan, gs_draw.cpp; PRIVATE: nothing of it reaches the game's units' flags)
-target_link_libraries(rac3_runtime PRIVATE rac3_vk)
+# (M23: the GS replica's drawing with Vulkan, gs_draw.cpp; PRIVATE: nothing of it reaches the game's units' flags. A2: the device
+# context and the profiler are the engine's)
+target_link_libraries(rac3_runtime PRIVATE rac3_vk rac::vk rac::profiler)
 
 # The movies' MPEG-2 pictures (runtime/ipu/movie_hw.cpp, standing in for the game's movie player): FFmpeg's libavcodec
 # when pkg-config finds it (optional). Without it the game's player finds a movie that cannot be opened.
@@ -172,20 +176,6 @@ if(RAC3_MOVIES)
         message(STATUS "Movies: libavcodec not found (pkg-config): the game's movies cannot be opened")
     endif()
 endif()
-
-# ---- src/profiler/ : the host's frame profiler (the debug menu's Profiler tab, RAC3_PROFILER_*; openly invented tooling,
-# after rac1-native-game's). Linked by the program and the debug tools only: not by runtime/ or src/game/ ----
-add_library(rac3_profiler STATIC src/profiler/host_profiler.cpp)
-target_include_directories(rac3_profiler PUBLIC src)
-target_link_libraries(rac3_profiler PUBLIC rac3_platform glad glfw)
-target_link_libraries(rac3_profiler PRIVATE rac::platform)
-
-# ---- src/jobs/ : the host's job pool (rac1-native-game's: its renderer's scene building spread over the cores; deterministic;
-# openly invented tooling). For the renderer carried over (docs/renderer-port.md); not linked by runtime/ or src/game/ ----
-add_library(rac3_jobs STATIC src/jobs/job_pool.cpp)
-target_include_directories(rac3_jobs PUBLIC src)
-target_link_libraries(rac3_jobs PUBLIC rac3_profiler)
-target_link_libraries(rac3_jobs PRIVATE rac::platform)
 
 # ---- src/formats/ : decoders for the game's file formats (the level container and core; docs/formats/level-core.md).
 # Host code for the setup's export and the dev tools; not linked by the game ----
@@ -280,9 +270,10 @@ if(WIN32)
     list(APPEND RAC3_HOST_SOURCES src/platform/win32/rac3-native.rc)
 endif()
 add_executable(rac3-native ${RAC3_HOST_SOURCES})
-target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_profiler rac3_jobs rac3_formats rac3_vk miniaudio_headers ${CMAKE_DL_LIBS})
+target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_formats rac3_vk miniaudio_headers ${CMAKE_DL_LIBS})
 target_link_libraries(rac3-native PRIVATE rac::pad)  # (A0: the gamepad's rumble and a DualSense's report, M21's, in the engine; docs/input.md)
-target_link_libraries(rac3-native PRIVATE rac::platform rac::audio rac::vk)  # (A1: the OS, the mix's limiter, the Vulkan safety net)
+target_link_libraries(rac3-native PRIVATE rac::platform rac::audio rac::vk)  # (A1: the OS, the mix's limiter, the Vulkan safety net; A2: the Vulkan device context)
+target_link_libraries(rac3-native PRIVATE rac::profiler rac::jobs)  # (A2: the frame profiler, RAC3_PROFILER_*; the job pool, which nothing calls yet)
 target_link_libraries(rac3-native PRIVATE ${RAC3_LEVEL_UNITS})  # (the levels after level 1: src/game/CMakeLists.txt)
 if(TARGET rac3_vu0l)
     target_link_libraries(rac3-native PRIVATE rac3_vu0l)  # (M30b: the levels' VU0 copies after level 1 and their index: src/game/CMakeLists.txt)

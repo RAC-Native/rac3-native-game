@@ -7,8 +7,8 @@
 // RAC_ENV with RAC3's prefix). The coroutine stays ucontext (CMakeLists.txt: RAC_KNOB_COROUTINE 0).
 //
 // The engine's include path is given only to the targets outside the game's units (rac::platform linked PRIVATE): src/game's
-// rac3_game, linked by the generated level units, keeps its flags, so its one user here (lib/libmc.cpp) reaches the header
-// by its place in the submodule. (With -DRAC_ENGINE_DIR that one stays the submodule's: local engine work only.)
+// rac3_game, linked by the level units, keeps its flags: its one user here (lib/libmc.cpp) reaches the header by its place in
+// the submodule, as the setup's exporters do by src/io/mapped_file.h. (-DRAC_ENGINE_DIR: those stay the submodule's.)
 #if __has_include(<rac/platform/platform.h>)
 #include <rac/platform/platform.h>
 #else

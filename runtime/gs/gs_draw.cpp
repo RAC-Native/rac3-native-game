@@ -2313,7 +2313,7 @@ struct PrepFloatEnv {
     unsigned csr = 0;
 };
 // the job: its chunks claimed through one ticket (the job's number in the high half, the next chunk in the low; chunks 0..nc-1 the
-// pages the frame samples, nc..2nc-1 the records), as the job pool's (src/jobs/job_pool.cpp)
+// pages the frame samples, nc..2nc-1 the records), as the job pool's (the engine's rac/jobs/job_pool.cpp)
 struct PrepPool {
     std::mutex m;
     std::condition_variable cv;

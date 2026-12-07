@@ -25,7 +25,7 @@ menu), carried over to RAC3 tab by tab, its addresses RAC3's. How to open it and
 | file | what |
 |---|---|
 | `dev_menu.{h,cpp}` | the menu: its tabs, the per-frame cheats, the requests done between game frames, `RAC3_DEVMENU_DO` |
-| `dev_profiler.{h,cpp}` | the Profiler tab and its overlay (the measuring: `src/profiler/host_profiler.{h,cpp}`) |
+| `dev_profiler.{h,cpp}` | the Profiler tab and its overlay (the measuring: the engine's `engine/src/rac/profiler/host_profiler.{h,cpp}`) |
 | `sample_prof.{h,cpp}` | `RAC3_SAMPLE_PROF`: a sampling profiler of the process (not in the menu) |
 
 ## The tabs
@@ -90,14 +90,14 @@ menu's own actions through `RAC3_DEVMENU_DO`), in level 1 from frame ~2950 of th
 
 ## The profiler
 
-The **Profiler** tab (`dev_profiler.cpp`; the measuring is `src/profiler/host_profiler.{h,cpp}`, rac1's, which the host's
+The **Profiler** tab (`dev_profiler.cpp`; the measuring is the engine's `rac::prof`, `engine/src/rac/profiler/`, once rac1's, which the host's
 loop, the GS replica's sink and the MRP's drawers call) shows where a host frame's time goes. It records only while the tab
 is shown or its **Overlay** is on: closed, every zone is one relaxed atomic load and no GL query is made.
 `RAC3_PROFILER_DUMP`, `RAC3_PROFILER_CSV` and `RAC3_PROFILER_TRACE` (`src/host/main.cpp`'s header) record without the menu,
 also headless (and `RAC3_DEVMENU_SHOT=Profiler RAC3_PROFILER_OVERLAY=1` shows the tab and the overlay in a headless
 screenshot).
 
-The stages are RAC3's host as it is (`host_profiler.h`): the events and input; on the game thread (the pipelined frame,
+The stages are RAC3's host as it is (`src/rac_game/profiler_zones.def`): the events and input; on the game thread (the pipelined frame,
 `src/host/frame_pipe.h`) the game's code (`ee_thread_run`), the audio step, the game's waits for the DMA sink's thread, the
 frame taken, the debug menu's per-frame work and the testing hooks; on the main thread the wait for the game thread, the wait
 for the sink's thread to reach the frame's end, the GS replica's drawing (GPU-timed: the MRP's batches' GPU time is in it),
