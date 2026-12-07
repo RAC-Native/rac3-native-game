@@ -13,6 +13,7 @@
 #include <cstring>
 #include <ctime>
 #include <string>
+#include <vector>
 
 namespace rac3::perf::tie_light {
 
@@ -33,6 +34,8 @@ int g_check_level = -1;
 bool g_log = false;
 int g_notes = 0;
 uint64_t g_calls = 0, g_hand = 0, g_old = 0, g_checked = 0, g_differ = 0;
+bool g_blend_test = false;
+uint64_t g_blend_checked = 0, g_blend_differ = 0, g_blend_ties = 0;
 double g_cpu_ms = 0.0, g_cpu_max = 0.0;
 uint32_t g_gen = 0;
 bool g_same = false;
@@ -122,6 +125,53 @@ eer::TrRet hand_call(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_
     return ret;
 }
 
+// (testing, RAC3_PERF_TIE_LIGHT=2 with RAC3_PERF_TIE_LIGHT_BLEND=1) the blend of two matrices, which no level's run takes: before
+// the call's own check, from the call's state, every listed tie's +0x18 given a blend (its high byte a weight 0x11..0xf0, its
+// second nibble a second matrix), the generated routine and the port run from that state and compared, then the call's state put
+// back whole (EE RAM, the scratchpad, the run state: the game never sees the forced blend)
+template <class Gen, class Hand>
+void blend_check(Gen gen, Hand hand, int ov) {
+    host::EeRunState st0;
+    host::ee_run_save(st0);
+    const std::vector<uint8_t> ram0(ee_get_ram_base(), ee_get_ram_base() + 0x02000000u);
+    const std::vector<uint8_t> spr0(ee_get_scratchpad_base(), ee_get_scratchpad_base() + 0x4000);
+    uint8_t* const ram = ee_get_ram_base();
+    auto rd32 = [&](uint32_t a) { uint32_t v; std::memcpy(&v, ram + (a & 0x01ffffffu), 4); return v; };
+    const uint32_t ties = rd32(lv_addr(0x001e0f54u));
+    int forced = 0;
+    const uint32_t lists[2][2] = {{lv_addr(0x001e0f78u), lv_addr(0x00242c80u)}, {lv_addr(0x001e0f70u), lv_addr(0x00241880u)}};
+    for (int k = 0; k < 2; ++k) {
+        const uint32_t n = rd32(lists[k][0]) / 2;
+        for (uint32_t i = 0; i < n && i < 4096; ++i) {
+            uint16_t idx;
+            std::memcpy(&idx, ram + ((lists[k][1] + 2 * i) & 0x01ffffffu), 2);
+            idx &= 0x7fff;
+            if (idx >= 0x4000) continue;
+            const uint32_t at = (ties + 32u * idx + 0x18u) & 0x01ffffffu;
+            uint16_t h;
+            std::memcpy(&h, ram + at, 2);
+            const uint16_t w = static_cast<uint16_t>(0x11u + (idx * 37u) % 0xe0u);
+            h = static_cast<uint16_t>((w << 8) | (((h & 0xfu) + 1u + idx % 7u) & 0xfu) << 4 | (h & 0xfu));
+            std::memcpy(ram + at, &h, 2);
+            ++forced;
+        }
+    }
+    if (forced != 0) {
+        const uint64_t blends0 = tie_light_hand::g_paths.blend;
+        eer::TrRet out;
+        const std::string d = port_check(gen, hand, out);
+        ++g_blend_checked;
+        g_blend_ties += tie_light_hand::g_paths.blend - blends0;
+        if (!d.empty()) {
+            ++g_blend_differ;
+            if (g_notes++ < 40) std::fprintf(stderr, "[tielight] level %d call %llu (forced blend) differs:%s\n", ov, static_cast<unsigned long long>(g_calls), d.c_str());
+        }
+    }
+    std::memcpy(ee_get_ram_base(), ram0.data(), ram0.size());
+    std::memcpy(ee_get_scratchpad_base(), spr0.data(), spr0.size());
+    host::ee_run_restore(st0);
+}
+
 eer::TrRet light(OrigRegs& r) {
     const uint64_t a0 = r.r[R_A0].lo, a1 = r.r[R_A1].lo, a2 = r.r[R_A2].lo, a3 = r.r[R_A3].lo, t0 = r.r[R_T0].lo, t1 = r.r[R_T1].lo,
                    t2 = r.r[R_T2].lo, t3 = r.r[R_T3].lo;
@@ -144,6 +194,7 @@ eer::TrRet light(OrigRegs& r) {
         return hand_call(a0, a1, a2, a3, t0, t1, t2, t3, f0);
     };
     if (g_mode != 2 || g_calls % g_every != 0 || (g_check_level >= 0 && ov != g_check_level)) return hand();
+    if (g_blend_test) blend_check(gen, [&]() { return hand_call(a0, a1, a2, a3, t0, t1, t2, t3, f0); }, ov);
     eer::TrRet out;
     const std::string d = port_check(gen, hand, out);
     ++g_checked;
@@ -164,6 +215,7 @@ void install() {
     if (const char* e = std::getenv("RAC3_PERF_TIE_LIGHT_EVERY")) g_every = std::max<uint64_t>(1, std::strtoull(e, nullptr, 10));
     if (const char* e = std::getenv("RAC3_PERF_TIE_LIGHT_LEVEL")) g_check_level = std::atoi(e);
     if (const char* e = std::getenv("RAC3_LOAD_LOG")) g_log = std::atoi(e) != 0;
+    if (const char* e = std::getenv("RAC3_PERF_TIE_LIGHT_BLEND")) g_blend_test = std::atoi(e) != 0;
     if (g_mode != 0)
         std::printf("[tielight] the ties' lighting 0x4b3368 by hand (%s)\n", g_mode == 2 ? "checked against the generated one" : "on");
 }
@@ -208,6 +260,10 @@ void report() {
                  static_cast<unsigned long long>(p.tail_copy), static_cast<unsigned long long>(p.tail_pairs),
                  static_cast<unsigned long long>(p.tail_quads), static_cast<unsigned long long>(p.tail_triples),
                  static_cast<unsigned long long>(p.tail_zero));
+    if (g_blend_test)
+        std::fprintf(stderr, "[tielight] forced blends: %llu calls checked (%llu ties blended), %llu differ\n",
+                     static_cast<unsigned long long>(g_blend_checked), static_cast<unsigned long long>(g_blend_ties),
+                     static_cast<unsigned long long>(g_blend_differ));
     if (g_log) std::fprintf(stderr, "[tielight] the calls' CPU time %.3f ms (max %.3f ms)\n", g_cpu_ms, g_cpu_max);
     for (int l = 0; l < 40; ++l)
         if (g_level[l].hash != 0) std::fprintf(stderr, "[tielight]   level %d: hash %016llx\n", l, static_cast<unsigned long long>(g_level[l].hash));

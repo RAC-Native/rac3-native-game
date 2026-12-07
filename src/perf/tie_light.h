@@ -13,7 +13,10 @@
 //                       1   the hand port (the default)
 //                       2   at every call (RAC3_PERF_TIE_LIGHT_EVERY=n: one in n) the generated routine and the port from the same
 //                           state, what each leaves compared (src/perf/port_cmp.h), the port's kept; a summary at exit with the
-//                           paths the port took (RAC3_PERF_TIE_LIGHT_LEVEL=n: the check on level n only)
+//                           paths the port took (RAC3_PERF_TIE_LIGHT_LEVEL=n: the check on level n only); with
+//                           RAC3_PERF_TIE_LIGHT_BLEND=1 also, before each checked call, the same comparison from the call's state
+//                           with every listed tie given a blend of two matrices (a path no level's run takes), then the state put
+//                           back whole
 //   RAC3_LOAD_LOG=1         (testing, M54's switch) each call longer than 0.2 ms timed on the game's thread ([load] tie_light:
 //                           wall and the thread's CPU ms), and the calls' CPU time summed at exit
 // (The routine keeps its caller's s0..s8, sp and ra in their upper halves while it runs: pcpyld / pcpyud.) Host code (no address
