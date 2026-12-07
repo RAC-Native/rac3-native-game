@@ -1,0 +1,137 @@
+// src/rac_game/profiler_zones.def — RAC3's stages, workers and counters for the engine's frame profiler (stage A2 of the shared
+// engine, docs/architecture.md, engine/; rac::prof, engine/src/rac/profiler/host_profiler.h). X-macro lines only: their format,
+// and the ids the engine's own code needs, are in engine/src/rac/profiler/zones.def, the one file that includes this one. The
+// engine finds it by CMakeLists.txt's RAC_GAME_PROFILER_ZONES, RAC3's code by src/ on its include path.
+// The CSV's columns and the summary's rows follow the order here.
+//
+// The stages of a host frame, in the order they usually run. A zone inside another (an MRP drawer inside the GS replica's
+// drawing) counts in its own stage only: each stage's time is its "self" time, so the stages add up to the frame.
+// RAC3's host (src/host/main.cpp): the game's update on the game thread (src/host/frame_pipe.h) while the main thread draws
+// the frame before; the DMA's VIF1 / VU1 / GS replica / MRP batch building on the sink's thread (src/host/gs_display.h);
+// the frame drawn by the GS replica with the MRP's batches inside its order (src/mrp). The game's own passes have no
+// sub-stages yet: the game code is generated (tools/codegen) and has no hook points for them (rac1's kGame* sub-stages
+// come back when the game's update gets its zones).
+
+// the window's events, the input, the debug menu's poll (the loop's top)
+RAC_PROF_STAGE(kEvents, "Events & input", false, false, false, 120, 120, 120)
+// the game frames' host side: the debug menu's per-frame cheats, the testing hooks, the RAM dumps
+RAC_PROF_STAGE(kGameFrames, "Game frames (host side)", false, false, false, 95, 140, 200)
+// the game's own update: the EE code on its coroutine (ee_thread_run), the DMA sent to the sink
+RAC_PROF_STAGE(kGameCode, "Game code (EE update)", false, false, true, 60, 110, 230)
+// the IOP's mirror and the audio queue stepped
+RAC_PROF_STAGE(kAudioStep, "Audio step (IOP mirror)", false, false, false, 150, 110, 220)
+// the game's code waiting for the DMA sink's thread (a GS -> EE transfer, CSR, the frame's end)
+RAC_PROF_STAGE(kSinkDrain, "Game: wait for the DMA sink", true, false, false, 240, 170, 40)
+// the frame taken for the drawing (gs_display_take: the replica's primitives, the display)
+RAC_PROF_STAGE(kFrameTake, "Frame taken (gs_display_take)", false, false, false, 70, 180, 190)
+// the main thread waiting for the game thread's update (src/host/frame_pipe.h)
+RAC_PROF_STAGE(kGameThreadWait, "Wait: game thread", true, false, false, 120, 170, 230)
+// the game thread waiting for the main thread (a GL call it asked, gl_call)
+RAC_PROF_STAGE(kGameDrawWait, "Game thread: wait for a GL call", true, false, false, 100, 100, 160)
+// the main thread waiting for the sink's thread to reach the frame's end (gs_display_wait)
+RAC_PROF_STAGE(kSinkTakeWait, "Wait: DMA sink (the frame's end)", true, false, false, 230, 210, 60)
+// (M28b) the drawing waiting for the world's scene (its workers' build: mrp_world_renderer.cpp prepare)
+RAC_PROF_STAGE(kSceneWait, "Wait: the world's scene (workers)", true, false, false, 200, 170, 40)
+// the frame's drawing: the GS replica's primitives (the 2D, the HUD, what no MRP drawer draws) and the
+//   GPU's time of the MRP's batches (their CPU side in the stages below)
+RAC_PROF_STAGE(kDraw, "Draw: GS replica (2D, HUD, MRP's GPU)", false, true, false, 80, 120, 250)
+// the MRP's terrain batches (src/mrp/tfrag_mrp.cpp): their draws' CPU side
+RAC_PROF_STAGE(kMrpTfrag, "MRP: terrain batches", false, false, false, 80, 190, 80)
+// the MRP's tie batches (tie_mrp.cpp)
+RAC_PROF_STAGE(kMrpTie, "MRP: tie batches", false, false, false, 40, 150, 160)
+// the MRP's shrub batches (shrub_mrp.cpp)
+RAC_PROF_STAGE(kMrpShrub, "MRP: shrub batches", false, false, false, 110, 200, 170)
+// the MRP's moby batches (moby_draw_mrp.cpp)
+RAC_PROF_STAGE(kMrpMoby, "MRP: moby batches", false, false, false, 60, 220, 140)
+
+// ---- (M28a) the world renderer's GPU passes inside kDraw (src/render/mrp_world_renderer.cpp, both APIs): each a GPU stage of its
+// own, so the GPU's time of a frame is split by pass (what is left in kDraw: the GS replica's own primitives, the 2D, the HUD) ----
+// the frame's lighting set-up at its first place: the shadow maps' casters (cascades, point cubes); (M34) what
+//   the four stages below (inside it) leave: the set-up, the targets' transitions
+RAC_PROF_STAGE(kGpuShadows, "GPU: shadow maps (set-up)", false, true, false, 150, 150, 60)
+// (M34) the sun's near cascade's casters (its clear included)
+RAC_PROF_STAGE(kGpuShadowCasc0, "GPU: shadow maps, cascade 0", false, true, false, 170, 170, 70)
+// (M34) the middle cascade's
+RAC_PROF_STAGE(kGpuShadowCasc1, "GPU: shadow maps, cascade 1", false, true, false, 190, 190, 80)
+// (M34) the far cascade's
+RAC_PROF_STAGE(kGpuShadowCasc2, "GPU: shadow maps, cascade 2", false, true, false, 210, 210, 90)
+// (M34) the point lights' cube faces' casters (Dynamic Shadows)
+RAC_PROF_STAGE(kGpuShadowCubes, "GPU: shadow maps, point cubes", false, true, false, 130, 130, 50)
+// (M42) Original's world (no lighting): the store pass keeping the frame's shrub / tie / moby vertices
+RAC_PROF_STAGE(kGpuOrigStore, "GPU: Original's world vertices kept", false, true, false, 70, 150, 90)
+// the world's places (tfrag, tie, shrub runs)
+RAC_PROF_STAGE(kGpuWorld, "GPU: world (tfrag, tie, shrub)", false, true, false, 50, 170, 70)
+// the mobys' places
+RAC_PROF_STAGE(kGpuMobys, "GPU: mobys", false, true, false, 40, 210, 160)
+// the effects' places (the sky, the particles' program, set 8)
+RAC_PROF_STAGE(kGpuEffects, "GPU: effects (sky, particles, set 8)", false, true, false, 220, 140, 60)
+// the lighting's post pass after the last moby place (AO, its blurs, the rays, the composite); (M34) what the
+//   stage below leaves: the copies, the rays, the composite
+RAC_PROF_STAGE(kGpuPost, "GPU: post (copies, rays, composite)", false, true, false, 180, 90, 200)
+// (M34) the post pass's ambient occlusion (its pyramid, the occlusion, its blurs)
+RAC_PROF_STAGE(kGpuPostAo, "GPU: post: AO (+ its blurs)", false, true, false, 160, 70, 180)
+// the ambient particles after it
+RAC_PROF_STAGE(kGpuParticles, "GPU: ambient particles", false, true, false, 230, 230, 120)
+
+// ---- (M41) finer GPU stages, inside the ones above: the uploads and copies only with RAC3_PROF_DETAIL=1 (two timestamps each; off,
+// their time stays in the stage around them); the split's idle always (the profiler's own account, nothing drawn differently) ----
+// (M41, detail) a texture's upload inside the frame (vk::upload_image_2d: the rendering ended, two barriers)
+RAC_PROF_STAGE(kGpuUpload, "GPU: uploads in the frame (detail)", false, true, false, 240, 120, 120)
+// (M41, detail) the replica's copies of a target: a run sampling its own target, the screen's, the Z effect's
+RAC_PROF_STAGE(kGpuRepCopy, "GPU: replica copies (detail)", false, true, false, 100, 140, 255)
+// (M41, detail) the replica's DATE box copies in a render target (M33c)
+RAC_PROF_STAGE(kGpuRepDate, "GPU: replica DATE copies (detail)", false, true, false, 120, 160, 255)
+// (M41, detail) the post pass's colour and depth copies
+RAC_PROF_STAGE(kGpuPostCopy, "GPU: post: copies (detail)", false, true, false, 190, 110, 210)
+// (M41, detail) the post pass's sun rays (mask, blur)
+RAC_PROF_STAGE(kGpuPostRays, "GPU: post: rays (detail)", false, true, false, 200, 130, 220)
+// (M41, detail) MXAO's pyramid (its level 1 and mips)
+RAC_PROF_STAGE(kGpuAoPyr, "GPU: post: AO pyramid (detail)", false, true, false, 150, 60, 170)
+// (M41, detail) the occlusion's two blurs
+RAC_PROF_STAGE(kGpuAoBlur, "GPU: post: AO blurs (detail)", false, true, false, 140, 50, 160)
+// (M41) the GPU's idle between two parts of a frame (M36's split submit): from the part's last command done
+//   to the next part's first; not in the GPU's busy time (before M41 it was charged to the stage open)
+RAC_PROF_STAGE(kGpuSplitGap, "GPU: idle between parts (split)", true, true, false, 60, 60, 60)
+// (M56) the main thread handing a part of the frame to the GPU (M36's split: the submit, or OpenGL's flush)
+RAC_PROF_STAGE(kSplitSubmit, "Split: a part submitted (CPU)", false, false, false, 90, 90, 120)
+// the debug menu (ImGui) and this profiler's own view
+RAC_PROF_STAGE(kDebugMenu, "Debug menu / profiler view", false, true, false, 200, 200, 200)
+// the profiler's own work: the GPU's results read back, the threads and memory sampled
+RAC_PROF_STAGE(kProfiler, "Profiler (readback, sampling)", false, false, false, 255, 0, 255)
+// testing: screenshots
+RAC_PROF_STAGE(kScreenshots, "Screenshots", false, true, false, 110, 110, 110)
+// the 60 Hz pacing's wait (src/host/main.cpp Pacer)
+RAC_PROF_STAGE(kPacing, "Wait: 60 Hz pacing", true, false, false, 70, 70, 70)
+// the swap (the present: the v-sync's wait, the driver's queue full)
+RAC_PROF_STAGE(kPresent, "Present (swap, v-sync)", true, true, false, 230, 60, 60)
+
+// The worker threads whose jobs are timed
+// the DMA sink's thread, its batches of VIF1 / GIF streams
+RAC_PROF_WORKER(kWorkerSink, "DMA sink thread")
+// the game thread's jobs, the update beside the drawing
+RAC_PROF_WORKER(kWorkerGame, "Game thread")
+// the job pool's workers (the engine's rac::jobs), their times summed
+RAC_PROF_WORKER(kWorkerJobs, "Job workers")
+// (M28c) the world scene's worker, its builds (the mobys' walk beside it waited for, the batches planned)
+RAC_PROF_WORKER(kWorkerScene, "World scene")
+// (M28c) the mobys' walk on its own thread
+RAC_PROF_WORKER(kWorkerMobyScene, "Mobys' scene")
+// (M45) the GS replica's primitives prepared for the drawing (gs_draw.cpp, RAC3_PERF_REPLICA_PREP), its threads summed
+RAC_PROF_WORKER(kWorkerReplicaPrep, "Replica prep")
+
+// (M41) the frame's Vulkan / GL events counted
+RAC_PROF_COUNTER(kCntBarrier, "barriers", "%9.1f")
+RAC_PROF_COUNTER(kCntRenderBegin, "renders", "%9.1f")
+RAC_PROF_COUNTER(kCntCopy, "copies", "%9.1f")
+RAC_PROF_COUNTER(kCntCopyKpx, "copy Kpx", "%9.1f")
+RAC_PROF_COUNTER(kCntUpload, "uploads", "%9.1f")
+RAC_PROF_COUNTER(kCntUploadKB, "upload KB", "%9.1f")
+RAC_PROF_COUNTER(kCntSplit, "splits", "%9.2f")
+
+// The bottleneck of RAC3's own: the sink's thread
+RAC_PROF_BOUND(SinkThread, kSinkTakeWait, kWorkerSink,
+               "Bound by the DMA sink's thread: the main thread waits %.2f ms a frame for the frame's end (%.2f ms busy)")
+
+// A Chrome trace's named worker tracks
+RAC_PROF_TRACK("DMA sink thread")
+RAC_PROF_TRACK("game thread")

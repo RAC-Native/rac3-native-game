@@ -66,7 +66,7 @@ enum class RendererWhy { kNone, kNoShaders, kNoDriver, kNoVulkan13, kNoDevice, k
 void graphics_set_renderer_running(bool vulkan, RendererWhy why);
 bool graphics_renderer_running_vulkan();
 RendererWhy graphics_renderer_why();
-// The host's function called when the player chooses the Renderer row (the safety net's markers removed: src/host/vk_safety.h)
+// The host's function called when the player chooses the Renderer row (the safety net's markers removed: the engine's rac/vk/vk_safety.h)
 void graphics_set_renderer_chosen_hook(void (*fn)());
 
 // The lists the rows step through (rac1's)
