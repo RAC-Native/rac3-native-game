@@ -181,7 +181,8 @@ This is rac3's equivalent of rac1's `orch/w0/gate_w<n>.sh`. It runs `tools/nativ
    counts other projects' compilers.
 2. **engine** (stage A0, 2026-12-05): `engine/`, the submodule rac-engine, must be initialised at the commit this checkout pins
    (`git submodule status` with no `+`, `-` or `U`), without local changes, and `build/CMakeCache.txt`'s `RAC_ENGINE_DIR`
-   must be empty (no local engine checkout built instead). The row prints the engine's commit.
+   must be empty (no local engine checkout built instead), and (since A1, 2026-12-07) the engine's
+   `tools/checks/game_names.py` must find no game name in its code. The row prints the engine's commit.
 3. **codegen**: the generators' fingerprint (`generate_all.py --code-inputs`) must equal the generated code's. A change that would
    need a regeneration (a header with an `orig: 0x` line, anything under `tools/codegen/`) shows up here, before the build.
 4. **build**: the level units a build would compile (found with make's dry run) are built first at `-j1`, then the game and the

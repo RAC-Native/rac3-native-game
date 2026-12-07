@@ -130,7 +130,7 @@
 #include <runtime/gs/gs_draw.h>
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/vk/vk_context.h>
-#include <host/vk_safety.h>
+#include <rac/vk/vk_safety.h>  // (A1: the Vulkan safety net, in the engine)
 #include <host/crash_report.h>
 #include <runtime/vu/vu0.h>
 #include <runtime/vu/vu1.h>
@@ -569,7 +569,7 @@ void frame_begin(int fb_w, int fb_h) {
 void frame_present() {
     if (vk::is_active()) {
         vk::end_frame();
-        vk_safety::frame_shown();
+        rac::vk_safety::frame_shown();
         return;
     }
     glfwSwapBuffers(g_window);
@@ -703,7 +703,7 @@ int main(int /*argc*/, char** /*argv*/) {
     const GLFWvidmode* fs_mode = fs_monitor != nullptr ? glfwGetVideoMode(fs_monitor) : nullptr;
     // (M23) Options > Graphics > Renderer (docs/vulkan.md, rac1's): the Vulkan renderer, read once, here; OpenGL when Vulkan cannot
     // start (no driver, no Vulkan 1.3, no device with what it needs, the build without its shaders) or when the last Vulkan run crashed
-    // in its start or lost its GPU (vk_safety.h: the row's choice or auto only). The row never chosen (`renderer auto`, the default):
+    // in its start or lost its GPU (rac/vk/vk_safety.h: the row's choice or auto only). The row never chosen (`renderer auto`, the default):
     // Vulkan in a window, OpenGL headless (the tests' renderer). RAC3_RENDERER=vulkan|opengl|auto for one run (auto: the auto path
     // headless too, the safety net included); its other words (batch, mrp1) choose the MRP, not the renderer
     bool env_vk = false, env_gl = false, env_auto = false;
@@ -723,13 +723,13 @@ int main(int /*argc*/, char** /*argv*/) {
     const bool vk_by_row = want_vk && !env_vk;
     enhance::RendererWhy renderer_why = enhance::RendererWhy::kNone;
     std::string renderer_text;
-    vk_safety::start(headless);
-    enhance::graphics_set_renderer_chosen_hook(vk_safety::cleared);
+    rac::vk_safety::start(headless);
+    enhance::graphics_set_renderer_chosen_hook(rac::vk_safety::cleared);
     if (vk_by_row) {
-        const vk_safety::Marker m = vk_safety::found(&renderer_text);
-        if (m != vk_safety::Marker::kNone) {
+        const rac::vk_safety::Marker m = rac::vk_safety::found(&renderer_text);
+        if (m != rac::vk_safety::Marker::kNone) {
             want_vk = false;
-            renderer_why = m == vk_safety::Marker::kDeviceLost ? enhance::RendererWhy::kDeviceLost : enhance::RendererWhy::kStartFailed;
+            renderer_why = m == rac::vk_safety::Marker::kDeviceLost ? enhance::RendererWhy::kDeviceLost : enhance::RendererWhy::kStartFailed;
             renderer_text += ". Options > Graphics > Renderer: choose Vulkan again to try it";
         }
     }
@@ -738,12 +738,12 @@ int main(int /*argc*/, char** /*argv*/) {
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
         window = glfwCreateWindow(fs_mode != nullptr ? fs_mode->width : g0.win_w, fs_mode != nullptr ? fs_mode->height : g0.win_h,
                                   "Ratchet & Clank: Up Your Arsenal", fs_mode != nullptr ? fs_monitor : nullptr, nullptr);
-        if (vk_by_row) vk_safety::starting();
+        if (vk_by_row) rac::vk_safety::starting();
         if (window != nullptr && vk::init(window, !headless && g0.vsync, headless)) {
-            if (vk_by_row) vk::set_device_lost_hook(vk_safety::device_lost);
+            if (vk_by_row) vk::set_device_lost_hook(rac::vk_safety::device_lost);
             if (vk_auto) std::printf("[renderer] auto: Vulkan (Options > Graphics > Renderer to choose)\n");
         } else {
-            vk_safety::start_over();  // (vk::init's own checks: they fall back at every start)
+            rac::vk_safety::start_over();  // (vk::init's own checks: they fall back at every start)
             static_assert(static_cast<int>(vk::InitFailure::kNoShaders) == static_cast<int>(enhance::RendererWhy::kNoShaders) &&
                               static_cast<int>(vk::InitFailure::kOther) == static_cast<int>(enhance::RendererWhy::kOther),
                           "RendererWhy follows vk::InitFailure");
@@ -1319,7 +1319,7 @@ int main(int /*argc*/, char** /*argv*/) {
     host::host_pad_shutdown();  // (M21: the gamepad's motors stilled)
     movie_hw_close();  // (a movie still playing: its file's loader stopped)
     if (vulkan) vk::shutdown();
-    vk_safety::start_over();  // (M23: closed normally, not a crash of the start)
+    rac::vk_safety::start_over();  // (M23: closed normally, not a crash of the start)
     glfwDestroyWindow(window);
     glfwTerminate();
     shutdown_memory();

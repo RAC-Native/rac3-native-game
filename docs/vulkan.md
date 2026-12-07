@@ -30,7 +30,7 @@ blending, subgroup ballot, 128 bytes of push constants, the target formats); a d
 
 ## When Vulkan cannot start
 
-rac1's safety net (`src/host/vk_safety.{h,cpp}`), as rac1's docs/vulkan.md describes it: the shaders built (glslc), a Vulkan 1.3
+rac1's safety net (since stage A1 the engine's `engine/src/rac/vk/vk_safety.{h,cpp}`, `rac::vk_safety`, once `src/host/vk_safety.{h,cpp}`; `RAC3_VK_MARKERS` and `RAC3_VK_FAIL` keep their names), as rac1's docs/vulkan.md describes it: the shaders built (glslc), a Vulkan 1.3
 loader and driver, a device that passes the check, and the last Vulkan run's markers in the settings' folder (`vk_start_pending`,
 written before the start and removed after 600 frames or a normal close; `vk_failed`, written when the device is lost): either sends
 every start to OpenGL until the player chooses the Renderer row again. The log's line:

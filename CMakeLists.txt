@@ -49,6 +49,9 @@ set(RAC_GAME_ENV_PREFIX RAC3_)  # (every variable the engine reads keeps its RAC
 set(RAC_GAME_NAMESPACE rac3)
 set(RAC_GAME_ENGINE_API 0)
 set(RAC_GAME_REQUIRED_OPTIONS -frounding-math -ffp-contract=off -fno-strict-aliasing)  # (checked by the engine)
+# (the knobs, RAC3's behaviour where rac1-native-game's differs: the engine's src/rac/platform/CMakeLists.txt)
+set(RAC_KNOB_COROUTINE 0)          # (the game's coroutine: ucontext; Windows: the fiber resumed from the thread that started it)
+set(RAC_KNOB_WIN32_THREAD_LIST 0)  # (Windows: the profiler's thread list a system snapshot at each sample)
 # (local engine work: -DRAC_ENGINE_DIR=<a rac-engine checkout> instead of the submodule; tools/native/gate.sh refuses it)
 set(RAC_ENGINE_DIR "" CACHE PATH "a rac-engine checkout to build instead of the submodule engine/ (local engine work only)")
 if(RAC_ENGINE_DIR)
@@ -59,18 +62,14 @@ else()
     message(FATAL_ERROR "engine/ (the submodule rac-engine) is empty: git submodule update --init (./setup.sh does it)")
 endif()
 
-# ---- src/platform/ : the operating system's calls, behind one interface (Linux: POSIX; Windows: Win32) ----
-if(WIN32)
-    add_library(rac3_platform STATIC src/platform/platform_win32.cpp)
-    target_link_libraries(rac3_platform PUBLIC winmm psapi)  # (timeBeginPeriod; GetProcessMemoryInfo, the profiler)
-else()
-    add_library(rac3_platform STATIC src/platform/platform_posix.cpp)
-endif()
-target_include_directories(rac3_platform PUBLIC src)
-
-add_library(rac3_io INTERFACE)
-target_include_directories(rac3_io INTERFACE src)
-target_link_libraries(rac3_io INTERFACE rac3_platform)
+# ---- the operating system: the engine's rac::platform (A1; engine/src/rac/platform, its docs/DESIGN.md section 7). rac3_platform
+# keeps the name for the targets that link it: src/ on the include path (src/platform/platform.h forwards to the engine's) and
+# the engine's library at the link only ($<LINK_ONLY:>), so the engine's include path never reaches the game's units (rac3_game
+# and the levels link it through rac3_runtime: their flags stay as they were). A target that includes platform.h outside them
+# links rac::platform PRIVATE. The Windows manifest stays here: src/platform/win32/ ----
+add_library(rac3_platform INTERFACE)
+target_include_directories(rac3_platform INTERFACE src)
+target_link_libraries(rac3_platform INTERFACE $<LINK_ONLY:rac::platform>)
 
 # ---- (M23) the Vulkan renderer (docs/vulkan.md): its context (runtime/vk, rac1-native-game's) and its shaders, GLSL in
 # tools/gen_vk_shaders.py compiled to SPIR-V here, at build time, by glslc (shaderc, the Vulkan SDK) or glslangValidator, with
@@ -116,6 +115,8 @@ add_custom_target(rac3_vk_shaders DEPENDS ${RAC3_VK_SHADERS_CPP})
 add_library(rac3_vk STATIC runtime/vk/vk_context.cpp ${RAC3_VK_SHADERS_CPP})
 target_include_directories(rac3_vk PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src ${RAC3_VK_SHADERS_DIR})
 target_link_libraries(rac3_vk PUBLIC volk glfw imgui rac3_platform rac3_profiler)
+# (A1: no engine include path here, so the generated shaders' unit keeps its flags: vk_context.cpp reaches the engine's
+# platform.h by src/platform/platform.h's path into the submodule)
 add_dependencies(rac3_vk rac3_vk_shaders)
 
 # ---- runtime/ : the PS2 hardware layer only (EE / VU / GS), no game logic ----
@@ -145,7 +146,8 @@ add_library(rac3_runtime STATIC
     runtime/gs/gs_draw.cpp
 )
 target_include_directories(rac3_runtime PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(rac3_runtime PUBLIC rac3_platform rac3_io glad glfw glm_headers OpenGL::GL opengoal_989snd)
+target_link_libraries(rac3_runtime PUBLIC rac3_platform glad glfw glm_headers OpenGL::GL opengoal_989snd)
+target_link_libraries(rac3_runtime PRIVATE rac::platform)  # (A1: the engine's include path for runtime/'s own .cpp files, never its users')
 # (M23: the GS replica's drawing with Vulkan, gs_draw.cpp; PRIVATE: nothing of it reaches the game's units' flags)
 target_link_libraries(rac3_runtime PRIVATE rac3_vk)
 
@@ -176,12 +178,14 @@ endif()
 add_library(rac3_profiler STATIC src/profiler/host_profiler.cpp)
 target_include_directories(rac3_profiler PUBLIC src)
 target_link_libraries(rac3_profiler PUBLIC rac3_platform glad glfw)
+target_link_libraries(rac3_profiler PRIVATE rac::platform)
 
 # ---- src/jobs/ : the host's job pool (rac1-native-game's: its renderer's scene building spread over the cores; deterministic;
 # openly invented tooling). For the renderer carried over (docs/renderer-port.md); not linked by runtime/ or src/game/ ----
 add_library(rac3_jobs STATIC src/jobs/job_pool.cpp)
 target_include_directories(rac3_jobs PUBLIC src)
 target_link_libraries(rac3_jobs PUBLIC rac3_profiler)
+target_link_libraries(rac3_jobs PRIVATE rac::platform)
 
 # ---- src/formats/ : decoders for the game's file formats (the level container and core; docs/formats/level-core.md).
 # Host code for the setup's export and the dev tools; not linked by the game ----
@@ -194,7 +198,10 @@ add_library(rac3_formats STATIC
     src/formats/moby_mrp.cpp
 )
 target_include_directories(rac3_formats PUBLIC src)
-target_link_libraries(rac3_formats PUBLIC rac3_io)
+target_link_libraries(rac3_formats PUBLIC rac3_platform)
+# (A1: MappedFile is the engine's, rac/io/mapped_file.h; its include path for the decoders' own .cpp files only: the setup's
+# exporters, which link this and compile generated VU units of their own, keep their flags; src/io/mapped_file.h)
+target_link_libraries(rac3_formats PRIVATE rac::io)
 
 # ---- src/game/ : the game's code, ported (`// orig: 0xADDR`) ----
 add_subdirectory(src/game)
@@ -268,7 +275,6 @@ set(RAC3_HOST_SOURCES
     src/enhance/corrected_texts.cpp  # (Corrected Texts: the PAL disc's corrections of the North American texts; docs/settings.md)
     src/enhance/corrected_texts_list.cpp  # (its allow-list: numbers only, generated by scratch/ct/gen_list.py)
     src/host/audio_out.cpp
-    src/host/vk_safety.cpp  # (M23: the Vulkan renderer's safety net, rac1's; docs/vulkan.md)
 )
 if(WIN32)
     list(APPEND RAC3_HOST_SOURCES src/platform/win32/rac3-native.rc)
@@ -276,6 +282,7 @@ endif()
 add_executable(rac3-native ${RAC3_HOST_SOURCES})
 target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_profiler rac3_jobs rac3_formats rac3_vk miniaudio_headers ${CMAKE_DL_LIBS})
 target_link_libraries(rac3-native PRIVATE rac::pad)  # (A0: the gamepad's rumble and a DualSense's report, M21's, in the engine; docs/input.md)
+target_link_libraries(rac3-native PRIVATE rac::platform rac::audio rac::vk)  # (A1: the OS, the mix's limiter, the Vulkan safety net)
 target_link_libraries(rac3-native PRIVATE ${RAC3_LEVEL_UNITS})  # (the levels after level 1: src/game/CMakeLists.txt)
 if(TARGET rac3_vu0l)
     target_link_libraries(rac3-native PRIVATE rac3_vu0l)  # (M30b: the levels' VU0 copies after level 1 and their index: src/game/CMakeLists.txt)
