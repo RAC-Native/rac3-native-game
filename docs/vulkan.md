@@ -44,17 +44,18 @@ Each path can be tried headless with fake failures, rac1's: `RAC3_VK_FAIL=loader
 
 ## How it is built
 
-- `runtime/vk/vk_context.{h,cpp}`: rac1's, as it is (ray queries left off: RAC3 has no Water Reflections), plus `read_image_region`
+- The device context, since stage A2 the engine's `engine/src/rac/vk/vk_context.{h,cpp}` (`rac::vk`; once `runtime/vk/vk_context.*`,
+  whose header forwards): rac1's at first (ray queries left off: RAC3 has no Water Reflections), plus `read_image_region`
   (any aspect, any rectangle: the depth the occlusion queries read). The scene is drawn into an RGBA8 image with a D32S8 depth in
   OpenGL's orientation (row 0 the bottom; depth -1..1 by `VK_EXT_depth_clip_control`; the last vertex provokes), blitted onto the
   swapchain at the present, so every viewport, scissor and `gl_Position` of the OpenGL code carries over unchanged.
-- The loader is volk, the headers Vulkan-Headers (rac1's releases, `cmake/dependencies.cmake`), in a library of their own (`rac3_vk`)
-  linked PRIVATE by `runtime/` and the program: the definitions never reach the game's generated units, whose flags do not change.
+- The loader is volk, the headers Vulkan-Headers (rac1's releases, `cmake/dependencies.cmake`), in the engine's `rac::vk` and RAC3's
+  `rac3_vk` (the shaders alone since A2), linked PRIVATE by `runtime/`, the debug tools and the program: the definitions never reach the game's generated units, whose flags do not change.
 - The shaders: `tools/gen_vk_shaders.py` (the GS replica's program, the Z buffer views', the picture) and
   `tools/gen_vk_shaders_world.py` (the world renderer's, the terrain's compute, the lighting's passes, the ambient particles: read
   from the C++ sources' GLSL and made Vulkan's, one source for both APIs), compiled to SPIR-V at build time by `glslc` into
   `build/generated_vk/`. `RAC3_VULKAN=REQUIRED` stops the configuration without a compiler; a bare `cmake` builds without them (the
-  renderer then never starts).
+  renderer then never starts: `main.cpp` calls `vk::init_no_shaders` instead of `vk::init`).
 - `runtime/gs/gs_draw.cpp` (the GS replica's drawing) keeps its OpenGL code and gains a Vulkan branch beside each GL call: the same
   decisions, the targets on vk_context's stack (`vk_bind`), a pipeline per GL state the replica sets (blend, colour mask, depth,
   the target's formats), the uniforms as push constants. `runtime/gs/gs_draw_vk.h` is the contract for the drawers at the replica's
@@ -63,7 +64,7 @@ Each path can be tried headless with fake failures, rac1's: `RAC3_VK_FAIL=loader
   (rac1's way: `vk::is_active()`, the GL calls only wrapped).
 - `src/host/main.cpp`: the choice, the fallback, the frame begun and presented (`frame_begin` / `frame_present`), the screenshots
   read back from the frame's image; the pacing's V-Sync is the present mode (a picture held for several refreshes is paced by the
-  clock). `src/profiler`: rac1's `GpuApi` (Vulkan's timestamps for the GPU stages). The debug menu: ImGui's Vulkan backend.
+  clock). `rac::profiler` (the engine's): rac1's `GpuApi` (Vulkan's timestamps for the GPU stages). The debug menu: ImGui's Vulkan backend.
 
 Requirements: Vulkan 1.3 with rac1's features (above).
 

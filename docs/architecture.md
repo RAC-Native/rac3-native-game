@@ -14,7 +14,10 @@ src/
   host/            main, the frame loop, window and input, audio output
   setup/           the setup's programs: rac3-unpack (the game's executable unpacked by the ported loader),
                    rac3-levelcore (the levels' cores: the MRP's assets, the core's inspection)
-  profiler/        the host's frame profiler (openly invented tooling: the debug menu's Profiler tab, RAC3_PROFILER_*)
+  profiler/        host_profiler.h only: forwards to the engine's rac::profiler (stage A2: the host's frame profiler, the
+                   debug menu's Profiler tab, RAC3_PROFILER_*)
+  rac_game/        what RAC3 supplies to the engine's headers: profiler_zones.def, the profiler's stages, workers and
+                   counters (stage A2)
   _devtools/       the debug menu (openly invented, never part of the port)
 runtime/           the PS2 hardware layer, no game logic
   ee/              EE: the coroutine, timer 1, float rounding, the R5900 interpreter
@@ -32,16 +35,20 @@ tests/oracle/      the oracle: each port checked against the original code     (
 engine/            rac-engine, the engine the native ports share: a git submodule at a pinned commit (../rac-engine.git,
                    private, next to this repository), added by CMakeLists.txt with RAC3's description (RAC_GAME_*);
                    its modules under engine/src/rac/<module>/, include <rac/<module>/x.h>, target rac::<module>,
-                   linked PRIVATE by the program only. Since stage A0 (2026-12-05): rac::core (RAC_ENV) and rac::pad
+                   linked PRIVATE by the program and the host libraries. Since stage A0 (2026-12-05): rac::core (RAC_ENV) and rac::pad
                    (the gamepad's rumble and a DualSense's report, once src/host/rumble.* and dualsense.*:
                    docs/input.md). Since stage A1 (2026-12-07): rac::platform (once src/platform/*.cpp; RAC3's
                    knobs RAC_KNOB_COROUTINE 0 = ucontext, RAC_KNOB_WIN32_THREAD_LIST 0), rac::io (src/io/),
                    rac::audio (the mix's limiter, once src/host/audio_limiter.h: docs/audio.md) and rac::vk (the
-                   Vulkan safety net, once src/host/vk_safety.*: docs/vulkan.md). src/platform/platform.h and
-                   src/io/mapped_file.h forward (rac3::platform, rac3::MappedFile). The engine's include path is
-                   never given to the game's units: rac3_game (libmc.cpp), the exporters (they compile generated
-                   VU units) and rac3_vk (its generated shaders) reach those two headers by their path into
-                   engine/, so their flags stay as they were. ./setup.sh fetches it (git submodule update --init;
+                   Vulkan safety net, once src/host/vk_safety.*: docs/vulkan.md). Since stage A2 (2026-12-07):
+                   rac::profiler (once src/profiler/), rac::jobs (the job pool, once src/jobs/: nothing calls it yet;
+                   RAC_KNOB_JOBS_ONE_CALLER 0) and rac::vk's device context (once runtime/vk/vk_context.*;
+                   RAC_KNOB_VK_RAY_TRACING 0). src/platform/platform.h, src/io/mapped_file.h,
+                   src/profiler/host_profiler.h and runtime/vk/vk_context.h forward (rac3::platform, rac3::MappedFile,
+                   rac3::prof, rac3::vk). The engine's include path is
+                   never given to the game's units: rac3_game (libmc.cpp) and the exporters (they compile generated
+                   VU units) reach the first two headers by their path into engine/, so their flags stay as they
+                   were, and rac3_vk is the built shaders alone. ./setup.sh fetches it (git submodule update --init;
                    --update is the launcher's name for a plain run), setup.py --check reports it, the gate's engine
                    row refuses a moved, dirty or overridden one (-DRAC_ENGINE_DIR: local engine work) and one with
                    game names in its code (engine/tools/checks/game_names.py)
