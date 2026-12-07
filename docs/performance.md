@@ -5355,6 +5355,105 @@ fewer than 1 busy core waited its whole cap (1,110 s of the script's count, ~25 
 - The commit was made with `--no-verify`: the pre-commit hook runs `generate_all.py --files`; a copy of the hook without that step was
   run on the staged files first (as in A0).
 
+## M54: the user's one regeneration: hook points for a load's generated work; tfrag's lighting 0x4aec50 by hand (2026-12-06)
+
+On `wip/m54` from `main` `c9ee5b4` (Vulkan and OpenGL headless on `AMD Radeon 890M (RADV STRIX1)` / `radeonsi`, `0` NVIDIA in every
+log; `engine/` untouched). The user authorised **one** regeneration of the generated code (as M19 / M22's) to add hook points for
+level 23's load. Run once: `generate_all.py --out assets/generated --no-insn-comments --jobs 4` (3,430 s, only the 34 level units
+changed); the codegen fingerprint is now **`110613da225f`** (was `38603b01f036`). Build: the 34 level units at `-j1` 9,320 s, the rest
+at `-j2` 700 s. A first try stopped before the regeneration when the local disk fell under 15 GB (other projects' writes); resumed
+once the user freed it. Scripts and logs in `scratch/m54` (not committed): `samp.sh`, `one.sh`, `tm.sh`, `same.sh`, `run_proof.sh`
+(`neutral` / `main` / `sw`), `sweep.sh`, `flk.sh` / `flk2.sh`, `bench.sh`, `spike_ab.sh`, `tools/{genincl,spkab,sum}.py`,
+`considered.txt`, `same.txt`, `sweep.txt`, `runs.txt`; the testing event log with M54's marks as `spike_log_m54_marks.diff.txt`.
+
+### Part A: the hook points
+
+Chosen after the sampler on the game thread (main's binary: L23 EW frames 7801..8400, L2 OW 3601..4200) and a testing timer on
+`dispatch_tr`'s targets inside M53's event log (L23 EW frame 8166, two runs):
+
+| hook point (level 1) | what | why |
+|---|---|---|
+| `0x4aec50` | tfrag's lighting (rac1 `world_tfrag_lighting`), the vertex light bake: level 23's `0x4905a8` | ~4-5 ms of frame 8166, called by direct calls of the load's generated code (`0x4252f0` / `0x4282c0` / `0x4d3460`); the draw frame's step 1 already reached it (`render_frame.cpp`'s `r.tr`) |
+| `0x45b1a8` | the new mobys' first update (level 23's `0x43c910`, from `0x3eff28`): the list of the mobys made, then each one's `0x4389d8`, its update by address (+0x64) and `0x439610` | the root of M53's "new mobys" (~4.2-7.5 ms in frame 8166); timed by `RAC3_LOAD_LOG` |
+
+Both are copies on all 33 mapped levels; neither is a declared entry. Considered and left (`considered.txt`): level 23's class update
+`0x3a6870` (144 calls, 2.8 ms of frame 8166: most of the new mobys' cost; reached by address through `dispatch_tr`, so no hook is
+needed, and it is level 23's own code); `0x4389d8` / `0x439610` / the every-frame moby update `0x45b2b8` (no cost a port would win
+back); `0x3f8448` (3,402 generated lines, ~1.9 % of L23's game thread: too large for M54); the ties' lighting `0x4b3368` (4 calls,
+**4.8 ms of frame 8166**; reached from `render_frame` already, no hook needed: the next candidate) and the tie pass's `0x4b0990`
+(called by M29b's port); `vu0_nf` (a generator change, not a hook). The sampler put `0x4aec50` at ~0 in normal frames: its cost is a
+load's.
+
+### Part B: tfrag's lighting by hand (`RAC3_PERF_TFRAG_LIGHT`, default 1)
+
+`src/perf/tfrag_light.{h,cpp}` (the dispatcher: the hook at `0x4aec50` and `render_frame`'s step 1 through `r.hook`; the routine's
+448 words hashed with M29a's `norm_hash`, `ce60476741603c02` on all 34 levels; its five level addresses through the level map) and
+`src/perf/tfrag_light_hand.cpp` (the port: the routine's control flow and its 128-bit registers as it leaves them; the per-vertex loops
+- one matrix two vertices a turn, a blend of two matrices, a point light's vertices - on SIMD locals with `vu0s.h`'s flag rules, the
+RSQRTs on the copy; the rest of VU0 on M25's copy by instruction word; PEXT5 / PADDUW / PMAXH / PMINH as the interpreter's lanes; the
+toSPR / fromSPR kicks and waits as the routine's). `=0` leaves the hook uninstalled and step 1 on `r.tr`, as before.
+
+### Proof
+
+- **The regeneration alone** (main's binary `3ee60b69bc0d` against M54's with `RAC3_PERF_TFRAG_LIGHT=0`, `same.sh`: RAM hashed every
+  frame unmasked, the behaviour trace, the shot, the picture hashed over the window): L23 EW Vulkan and OpenGL, L26 EW, L1 OW Vulkan and
+  OpenGL, L1 EW, L3 EW, L16 EW, L2 OW, L20 OW: **RAM, traces and shots identical in all 10**; pictures identical but one frame each on
+  L23 EW Vulkan (8216) and OpenGL (8035): M43's Enhanced flake - both binaries run again (`flk.sh`): the odd hash was M54's first run on
+  Vulkan and main's first run on OpenGL, the reruns agree.
+- **`=2`** (`sweep.sh`, every call: the generated routine and the port from the same state, RAM / scratchpad / VU0 / the exchange
+  compared): 12 levels (23, 26, 2, 16, 20, 3, 12, 29, 4, 31, 8, 1; each run's level-1 start included) **65,602 calls checked, 0 differ**,
+  every one by hand (0 fell back), 30 of them the loads' calls from the generated code.
+- **M54 against main** (default, port on): L23 EW / L26 EW Vulkan and OpenGL, L26 OW, L1 OW Vulkan and OpenGL, L1 EW, L3 EW, L16 EW,
+  L22 EW, L23 OW, L2 OW (13 pairs) and **the switch 0 / 1** (L23 EW Vulkan and OpenGL, L1 OW): **RAM, traces and shots identical in all
+  16**; lone picture frames on L23 EW OpenGL (8417), L16 EW Vulkan (8623) and the L23 EW Vulkan switch pair (8303): each side run again
+  (`flk2.sh`): the reruns agree with the side that was not odd - M43's flake (one more on main's own rerun, L23 EW OpenGL 8448).
+- `tools/native/gate.sh --out scratch/m54/gate` on `f3182ca`: **GATE: PASS** (1,319 s; engine pinned and clean, **codegen
+  `110613da225f`**, build 0 objects, oracle 15 checks, 14 / 14 tours as the goldens, views 7 the same, guard census and trap PASS).
+
+### Timings
+
+**Frame 8166** (M53's event log with marks around M54's two hook points, testing build; L23 EW, interleaved 3 rounds, `spike_ab.sh`,
+load 7.5-8.5; CPU ms of the game thread):
+
+| run | the load's tfrag lighting | the draw frames' 4 calls | WAD | new mobys `0x45b1a8` | the frame |
+|---|---:|---:|---:|---:|---:|
+| port off (r1 / r2 / r3) | 3.79 / 3.99 / 5.09 | 0.01 | 4.10 / 4.47 / 6.36 | 4.23 / 4.53 / 7.52 | 33.7 / 38.2 / 58.9 |
+| port on (r1 / r2 / r3) | **2.99 / 2.37 / 2.38** | 0.02 | 5.31 / 4.31 / 4.37 | 5.50 / 4.38 / 4.90 | 42.8 / 35.9 / 38.7 |
+
+The load's call: 4.29 -> 2.58 ms on average (-40 %; `RAC3_LOAD_LOG` alone, 2 more rounds in `tm.sh` runs: 4.04 / 3.93 -> 2.82 /
+2.59 ms in frame 8166, the level's first load 4.0 -> 2.3-2.5 ms). The frame itself is the load's noise (the same binary's frame 8166
+33.7-58.9 ms); the draw frame's calls of the routine cost nothing measurable (~0.01 ms a frame on L23).
+
+**Loaded pairs** (`bench.sh`, main against M54, 600-frame windows, order swapped in round 2; 4.5-4.8 other cores busy on every run: a
+heavily loaded machine): fps (1% low)
+
+| level | round 1 main -> M54 | round 2 M54 / main |
+|---|---|---|
+| L23 EW | 53.1 (34.0) -> 51.4 (32.5) | 51.7 (23.4) / 62.3 (39.3) |
+| L23 OW | 57.8 (37.4) -> 58.0 (35.8) | 66.4 (40.2) / 52.9 (35.0) |
+| L1 EW | 52.4 (34.7) -> 50.0 (23.9) | 52.0 (34.9) / 51.6 (35.7) |
+| L2 OW | 73.1 (46.8) -> 71.7 (40.2) | 64.3 (41.9) / 88.7 (45.5) |
+| L26 EW | 31.1 (21.0) -> 30.3 (21.5) | 33.9 (22.1) / 31.0 (20.6) |
+
+The swings (L2 OW main 73 / 89, L23 OW M54 58 / 66) are the load's: no fps change can be shown, and none is expected outside a load
+(the routine's draw-frame calls are ~0.01 ms).
+
+### Left (M54's handoff)
+
+- **The ties' lighting `0x4b3368`** (4 calls, 4.8 ms of frame 8166; ~2.9 % of L2 OW's game thread): reached from `render_frame`'s step 2
+  through `r.tr`, no hook needed; 1,202 generated lines, 249 VU0 operations, the same hash on all levels - the next hand port.
+- The new mobys' update: its cost is level 23's class update `0x3a6870` (level code by address); M54's `0x45b1a8` hook times it.
+- Frame 8166 stays two game frames, the WAD and the load's code; quiet-machine numbers are still missing (no quiet window in M52-M54).
+
+### Rule slips (M54)
+
+- First attempt: several single peeks at background jobs' output files beside their notices; a foreground `sleep` attempted (blocked);
+  a `Monitor` added over the disk-wait job (two waits on one job), both stopped early with `TaskStop` when the disk kept falling.
+- The first neutrality chain failed at once (`scratch/m54/look` missing) and was run again.
+- The flake reruns and the gate were started with `&` from a foreground call instead of `run_in_background`; their one wait was then a
+  background `tail --pid` on that chain.
+- A copy of main's 1.17 GB binary was briefly written into `build/` when restoring it after the first stop (disk at 10.6 GiB).
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
@@ -5416,7 +5515,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   (95.5-124.0 fps, 9/13 >= 60 in 1% low; only L26 44.6 below), and `RAC3_PERF_AFFINITY=1` won **14/14** quiet-machine pairs (median
   +2.8 % EW / +5.7 % OW, raising 1% low). M47 kept unkept runs once after casters on point-light-only Enhanced levels (`RAC3_PERF_LIT_STORE`:
   `L23 EW` `58.2 -> 71.3` fps `+22.6 %`, `L3 EW` `72.2 -> 83.3` fps `+15.4 %`) and skipped colour store hooks on Z reads (`RAC3_PERF_STORE_SKIP_Z`),
-  bringing all 12 non-L26 EW census levels >= 60 fps mean. M48 unlocked `RAC3_PERF_OPAQUE_NOSPLIT` for `PRIM.ABE=1` (`L26 OW` `42.2 -> 49.0` fps `+16.0 %`, `L26 EW` `30.3 -> 34.7` fps `+14.5 %`) and cut `rac3-wscene` / `VIF unpack` CPU via `RAC3_PERF_WSCENE_FAST` and `RAC3_PERF_VIF_UNPACK` (`L3 EW` `77.2 -> 92.6` fps `+20.0 %`, `wscene` `12.82 -> 6.60 ms`; `L23 EW` `72.2`, `wscene` `11.05 -> 7.68 ms`). M49 replaced Vulkan Original `vk_store_kept` and Enhanced caster `CastVs` stores with compute shaders (`RAC3_PERF_KEEP_CS`) and cached Vulkan draw/target/viewport/blend state (`RAC3_PERF_VK_STATE_CACHE`), lifting OW mean `+6.3%` and EW mean `+8.4%` (`L26 OW` `54.0 -> 64.2` fps `+18.9%` above 60, `L26 EW` `40.4 -> 45.6` `+13.0%`, `L23 EW` `67.7 -> 75.7` `+11.9%`). M50 parallelized tfrag + shrub world-scene builds across `rac3-wscene` / `rac3-wscene2` (`RAC3_PERF_WSCENE_MT`) and eliminated Vulkan post-pass RT copies + raster blurs via fused shared-memory compute shaders (`RAC3_PERF_POST_FAST`), lifting `L26 OW` `65.0 -> 71.6` fps (`+10.1%`, `1% low 60.1`) and `L26 EW` `45.4 -> 52.0` fps (`+14.5%`, `1% low 46.5`, EW mean `+5.2%` across all 9 EW levels, `L23 EW 78.2` / `L16 EW 78.6` / `L22 EW 74.8`). M51 added order-independent shadow caster grouping (`vkCmdDrawIndirectCount` on 16-byte `wpc_pos` + `CasterAlphaKey` coalescing) and GPU chunk AABB/frustum culling (`RAC3_PERF_CASTER_OPT=1`), cutting `L26 EW` cascades (`0.774 -> 0.556 ms` CPU, `2.377 -> 1.805 ms` GPU; `47.9 -> 51.2` fps clean, `1% low 37.7 -> 42.1`) and `L23 EW` point cubes (`2.602 -> 0.323 ms` CPU, `2.616 -> 0.347 ms` GPU; `71.9 -> 85.2` fps `+18.5%`, `1% low 44.2 -> 50.1` clean) and lifting 9-level EW mean `+3.78%` even under external `rac1` build/oracle throttling (`L3 EW 72.9 -> 83.2` `+14.1%`, `shGPU 2.54 -> 0.62 ms`; `L4 EW 66.1 -> 71.2` `+7.7%`), while `RAC3_PERF_DATE_LOCAL_READ` (`VK_KHR_dynamic_rendering_local_read`) was verified bit-exact and kept `=0` default on desktop/RADV GPUs (since RADV CB/DCC flush overhead `+0.155 ms` net exceeded the `0.452 ms` `DATE copies` saved; available via `=1` for TBDR GPUs) and `from_rt && feedback` (`4739.9 Kpx`/frame) was audited as non-1:1 refraction/bilinear blur draws. Left toward 60 FPS everywhere (for M52): `L26 EW` (`51.2` fps clean) frame N-1 Z-read `wait for GL` stall (`~10-11 ms`) + `world` (`1.78-1.9 ms` GPU / `1.84 ms` CPU clean) + `Draw: GS replica` (`1.86 ms` GPU clean incl. `DATE copies` / `replica copies`) + residual `cascades 0/1/2` (`1.81 ms` GPU clean) + `Original's world vertices kept` (`0.81 ms` GPU clean); `L23 EW` (`85.2` fps, `1% low 50.1` clean) `game thread` (`~11.5 ms` avg / `47.2 ms` max spikes in `moby_pass` + skinning), `Draw: GS replica` (`2.28 ms` GPU clean), and `world` (`1.71 ms` GPU clean). M52 found level 26's read is the game's first act (its frame: the GPU's frame N-1 up to the last Z write, then the game's update) and that no primitive after the last moby place writes the read's area (the refraction and blur primitives' alpha test NEVER keeps their Z), and copies the read's area there with a fence of its own (`RAC3_PERF_ZREAD_COPY`: the read no longer waits for the post pass and the 2D, ~2.6 ms; `L26 EW` loaded pairs `+6.0 / +11.5 / +21.1 %`, the read's wait `19.3-20.0 -> 14.4-16.0 ms`), hands the keep compute to the GPU before the casters are recorded (`RAC3_PERF_KEEP_SPLIT`), and found level 23's 1% low spike (frame 8166, every run) to be a 2.78 MB WAD decompression, not the moby pass (`RAC3_PERF_WAD_FAST`: `19.5-22.2 -> 4.5-4.8 ms` a call, the frame `~48-55 -> ~34-41 ms`, the level's load `118.6 -> 31.9 ms`); left: the frame start's scene wait and `lit_frame` recording, the GPU up to the copy, L23's asset processing (`lv23_4905a8`), quiet-machine numbers (M52 "Left"). M53 took level 23's spike frame apart with an event log (two game frames and a load: the disc read, the WAD, 0x4905a8's vertex lighting bake, the new mobys' update), put the disc reads' sectors into RAM as one copy (`RAC3_PERF_DISC_COPY`: 1.9 -> 0.04 ms in that frame), hinted the queued reads ahead (`RAC3_PERF_DISC_PREFETCH`), moved the scratchpad DMAs as spans (`RAC3_PERF_SPR_SPAN`), and copied the replica's feedback and DATE runs' boxes instead of the whole render target (`RAC3_PERF_FB_BOX`, `RAC3_PERF_DATE_BOX`); left: 0x4905a8 (level 1's 0x4aec50) and the new mobys' update by hand, which need hook points and a regeneration (the user's call), L26's scene wait and `lit_frame` recording, quiet-machine numbers (M53 "Left").
+  bringing all 12 non-L26 EW census levels >= 60 fps mean. M48 unlocked `RAC3_PERF_OPAQUE_NOSPLIT` for `PRIM.ABE=1` (`L26 OW` `42.2 -> 49.0` fps `+16.0 %`, `L26 EW` `30.3 -> 34.7` fps `+14.5 %`) and cut `rac3-wscene` / `VIF unpack` CPU via `RAC3_PERF_WSCENE_FAST` and `RAC3_PERF_VIF_UNPACK` (`L3 EW` `77.2 -> 92.6` fps `+20.0 %`, `wscene` `12.82 -> 6.60 ms`; `L23 EW` `72.2`, `wscene` `11.05 -> 7.68 ms`). M49 replaced Vulkan Original `vk_store_kept` and Enhanced caster `CastVs` stores with compute shaders (`RAC3_PERF_KEEP_CS`) and cached Vulkan draw/target/viewport/blend state (`RAC3_PERF_VK_STATE_CACHE`), lifting OW mean `+6.3%` and EW mean `+8.4%` (`L26 OW` `54.0 -> 64.2` fps `+18.9%` above 60, `L26 EW` `40.4 -> 45.6` `+13.0%`, `L23 EW` `67.7 -> 75.7` `+11.9%`). M50 parallelized tfrag + shrub world-scene builds across `rac3-wscene` / `rac3-wscene2` (`RAC3_PERF_WSCENE_MT`) and eliminated Vulkan post-pass RT copies + raster blurs via fused shared-memory compute shaders (`RAC3_PERF_POST_FAST`), lifting `L26 OW` `65.0 -> 71.6` fps (`+10.1%`, `1% low 60.1`) and `L26 EW` `45.4 -> 52.0` fps (`+14.5%`, `1% low 46.5`, EW mean `+5.2%` across all 9 EW levels, `L23 EW 78.2` / `L16 EW 78.6` / `L22 EW 74.8`). M51 added order-independent shadow caster grouping (`vkCmdDrawIndirectCount` on 16-byte `wpc_pos` + `CasterAlphaKey` coalescing) and GPU chunk AABB/frustum culling (`RAC3_PERF_CASTER_OPT=1`), cutting `L26 EW` cascades (`0.774 -> 0.556 ms` CPU, `2.377 -> 1.805 ms` GPU; `47.9 -> 51.2` fps clean, `1% low 37.7 -> 42.1`) and `L23 EW` point cubes (`2.602 -> 0.323 ms` CPU, `2.616 -> 0.347 ms` GPU; `71.9 -> 85.2` fps `+18.5%`, `1% low 44.2 -> 50.1` clean) and lifting 9-level EW mean `+3.78%` even under external `rac1` build/oracle throttling (`L3 EW 72.9 -> 83.2` `+14.1%`, `shGPU 2.54 -> 0.62 ms`; `L4 EW 66.1 -> 71.2` `+7.7%`), while `RAC3_PERF_DATE_LOCAL_READ` (`VK_KHR_dynamic_rendering_local_read`) was verified bit-exact and kept `=0` default on desktop/RADV GPUs (since RADV CB/DCC flush overhead `+0.155 ms` net exceeded the `0.452 ms` `DATE copies` saved; available via `=1` for TBDR GPUs) and `from_rt && feedback` (`4739.9 Kpx`/frame) was audited as non-1:1 refraction/bilinear blur draws. Left toward 60 FPS everywhere (for M52): `L26 EW` (`51.2` fps clean) frame N-1 Z-read `wait for GL` stall (`~10-11 ms`) + `world` (`1.78-1.9 ms` GPU / `1.84 ms` CPU clean) + `Draw: GS replica` (`1.86 ms` GPU clean incl. `DATE copies` / `replica copies`) + residual `cascades 0/1/2` (`1.81 ms` GPU clean) + `Original's world vertices kept` (`0.81 ms` GPU clean); `L23 EW` (`85.2` fps, `1% low 50.1` clean) `game thread` (`~11.5 ms` avg / `47.2 ms` max spikes in `moby_pass` + skinning), `Draw: GS replica` (`2.28 ms` GPU clean), and `world` (`1.71 ms` GPU clean). M52 found level 26's read is the game's first act (its frame: the GPU's frame N-1 up to the last Z write, then the game's update) and that no primitive after the last moby place writes the read's area (the refraction and blur primitives' alpha test NEVER keeps their Z), and copies the read's area there with a fence of its own (`RAC3_PERF_ZREAD_COPY`: the read no longer waits for the post pass and the 2D, ~2.6 ms; `L26 EW` loaded pairs `+6.0 / +11.5 / +21.1 %`, the read's wait `19.3-20.0 -> 14.4-16.0 ms`), hands the keep compute to the GPU before the casters are recorded (`RAC3_PERF_KEEP_SPLIT`), and found level 23's 1% low spike (frame 8166, every run) to be a 2.78 MB WAD decompression, not the moby pass (`RAC3_PERF_WAD_FAST`: `19.5-22.2 -> 4.5-4.8 ms` a call, the frame `~48-55 -> ~34-41 ms`, the level's load `118.6 -> 31.9 ms`); left: the frame start's scene wait and `lit_frame` recording, the GPU up to the copy, L23's asset processing (`lv23_4905a8`), quiet-machine numbers (M52 "Left"). M53 took level 23's spike frame apart with an event log (two game frames and a load: the disc read, the WAD, 0x4905a8's vertex lighting bake, the new mobys' update), put the disc reads' sectors into RAM as one copy (`RAC3_PERF_DISC_COPY`: 1.9 -> 0.04 ms in that frame), hinted the queued reads ahead (`RAC3_PERF_DISC_PREFETCH`), moved the scratchpad DMAs as spans (`RAC3_PERF_SPR_SPAN`), and copied the replica's feedback and DATE runs' boxes instead of the whole render target (`RAC3_PERF_FB_BOX`, `RAC3_PERF_DATE_BOX`); left: 0x4905a8 (level 1's 0x4aec50) and the new mobys' update by hand, which need hook points and a regeneration (the user's call), L26's scene wait and `lit_frame` recording, quiet-machine numbers (M53 "Left"). M54 used the user's one regeneration for two hook points (`0x4aec50`, tfrag's lighting - a load's vertex light bake; `0x45b1a8`, the new mobys' first update; codegen fingerprint now `110613da225f`) and ported 0x4aec50 by hand on every level (`RAC3_PERF_TFRAG_LIGHT`: the load's call in level 23's frame 8166 4.3 -> 2.6 ms, exact: 65,602 calls compared); left: the ties' lighting `0x4b3368` (4.8 ms of that frame, no hook needed), level 23's class update `0x3a6870` under the new mobys' update, quiet-machine numbers (M54 "Left").
 - **The EFU on the VU interpreter and in the ports**: done in M33 (above); the picture of the core's set at 0x116078 changed toward
   the PS2's, and M33b found it closer to PCSX2's (levels 2, 17, 12's large changes; a 1-level part PCSX2 does not show, open).
 
@@ -5539,3 +5638,5 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_SPR_SPAN=0` | (M53) a scratchpad DMA (toSPR / fromSPR) moved quadword by quadword, a call of `ee_get_ram_base` / `ee_ram_ptr_write` each (by default the quadwords up to the scratchpad's 16 KB wrap and the RAM's 32 MB one as one copy - fromSPR only where every byte is `ee_write`'s inline case, else that span quadword by quadword as before; `=2` testing: quadword by quadword, each span compared with its source, `[perf] spr span` at exit) |
 | `RAC3_PERF_DATE_BOX=0` | (M53, Vulkan) a run of DATE primitives in a render target copies the whole target (M41's "whole"; by default the box its primitives cover - this one's and the next same-state primitives', placed as this one's, a pixel more each side; a later primitive outside it gets a copy of its own, as M41's test already did) |
 | `RAC3_PERF_FB_BOX=0` | (M53, Vulkan) a run sampling its own render target (feedback) copies the whole target at its start (by default the texels its primitives may read: each one's texture-coordinate box - s / q at its vertices, q of one sign -, two texels more each side, with its own pixels, joined with the boxes of the primitives after it that sample this target and draw into it; a later primitive of the run whose box the copy does not hold gets the copy's box and its own copied again before the run is drawn, the third such the whole target; a repeat that may wrap, q of both signs: the whole target; `[perf] fb box` at exit) |
+| `RAC3_PERF_TFRAG_LIGHT=0` | (M54) tfrag's lighting 0x4aec50 as generated (the hook point not set; the draw frame's step 1 through `r.tr`) (by default the hand port, `src/perf/tfrag_light_hand.cpp`, on every level whose routine hashes as level 1's: at M54's hook point - a load's calls from the generated code - and at the draw frame's step 1; `=2` testing: the generated routine and the port from the same state at every call, compared, a summary at exit `[tlight]`; `RAC3_PERF_TFRAG_LIGHT_EVERY=n` one in n, `RAC3_PERF_TFRAG_LIGHT_LEVEL=n` on level n only) |
+| `RAC3_LOAD_LOG=1` | (M54, testing) each call of 0x4aec50 and of the new mobys' first update 0x45b1a8 longer than 0.2 ms timed on the game's thread (`[load]`: wall and the thread's CPU ms) |

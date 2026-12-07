@@ -200,7 +200,7 @@ Run on 2026-11-27 on wip/m26 c74d413. On main after the merge (47ad817) it passe
 
 ```
 preflight  PASS  memory 43 GB, disk 63 GB, other compilers 0, waited 0s
-codegen    PASS  fingerprint 38603b01f036 (the generated code's)
+codegen    PASS  fingerprint 110613da225f (the generated code's)
 build      PASS  0 objects compiled, 0 warnings, both binaries up to date (23s)
 oracle     PASS  all batches, 15 checks ok (13s)
 tours      PASS  14 tours: trace, RAM hash and shots as the goldens (1468s)
