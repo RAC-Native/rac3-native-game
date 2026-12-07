@@ -140,7 +140,7 @@ sum clamped to 16 bits once, then the master volume (the SPU2's own output is 16
 - the sums in float (`Synth::Tick`'s `hp` / `hpMulti`): core 0's output not clamped before core 1, the reverb run a second time in
   float on an effect area of its own (`StepReverb`'s `hpIn`), the reverb depth and the master volume in float; the 5.1 / 7.1
   speakers the same way; the movie's sound added in float (`movie_hw_audio_add_f`);
-- at the end a look-ahead peak limiter (`src/host/audio_limiter.h`, rac1's as it is): untouched under -0.2 dBFS, above it the
+- at the end a look-ahead peak limiter (rac1's as it is; since stage A1 the engine's `engine/src/rac/audio/limiter.h`, `rac::audio::AudioLimiter`, once `src/host/audio_limiter.h`): untouched under -0.2 dBFS, above it the
   channels' gain lowered together over 1 ms of look-ahead, released over ~80 ms;
 - the device in f32. RAC3's streams (the music, the dialogue, the announcer) are synth voices here, so they take the same path;
   RAC3's group volumes and duckers act on the voices' volumes, which both mixes read.

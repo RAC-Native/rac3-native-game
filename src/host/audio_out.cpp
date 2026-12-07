@@ -20,7 +20,7 @@
 
 #include <host/audio_out.h>
 
-#include <host/audio_limiter.h>
+#include <rac/audio/limiter.h>  // (A1: the high-precision mix's limiter, in the engine)
 
 #include <runtime/iop/snd989_iop.h>
 #include <platform/platform.h>
@@ -37,6 +37,7 @@
 
 namespace rac3::host {
 namespace {
+using ::rac::audio::AudioLimiter;
 using Clock = std::chrono::steady_clock;
 double now_ms() { return std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count(); }
 
@@ -75,7 +76,7 @@ struct Reader {
 inline double at(uint64_t i, int c) { return g_ring[(i & (kCap - 1)) * static_cast<uint64_t>(g_ch) + static_cast<uint64_t>(c)]; }
 
 // A device sample: s16 as the queue's value rounded and clamped (the original's exactly), or f32 (the high-precision mix, already
-// limited: audio_limiter.h) at full scale 32768
+// limited: rac/audio/limiter.h) at full scale 32768
 struct DeviceOut {
     void* p;
     void put(int i, double v) const {

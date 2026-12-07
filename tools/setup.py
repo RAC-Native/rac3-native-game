@@ -7,6 +7,7 @@ Usage (from the repository's root, through ./setup.sh):
     ./setup.sh --data-iso <path> [--data-iso ..] other discs, as sources of data only (another region's languages:
                                                  not used by the game yet, see docs/setup.md)
     ./setup.sh -j N                              build with N jobs (default 4)
+    ./setup.sh --update                          the same as a plain run, by the name the launcher uses (after its git pull)
     ./setup.sh --check                           only report the engine (engine/, the submodule rac-engine): its commit,
                                                  and whether it is there, at the commit this checkout pins, unmodified
 
@@ -142,6 +143,8 @@ def main():
     ap.add_argument("--data-iso", action="append", default=[], help="another disc, as a source of data only")
     ap.add_argument("-j", type=int, default=4, help="build jobs (default 4)")
     ap.add_argument("--no-build", action="store_true", help="only the disc's steps")
+    ap.add_argument("--update", action="store_true",
+                    help="after a git pull (the launcher's name for it): the same as a plain run, engine/ brought to its pin first")
     ap.add_argument("--check", action="store_true", help="only report the engine (engine/): exit 1 when it is not as pinned")
     a = ap.parse_args()
 

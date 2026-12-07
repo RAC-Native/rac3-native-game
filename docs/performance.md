@@ -3073,7 +3073,7 @@ other work, which stays there), and moves them between the clusters dozens of ti
 its time on the 3.35 GHz cores. With the threads placed (all on the fast cores, below) the same run's game thread took 15.9 s of CPU
 for the same frames (28.5 unpinned), 100 % on the fast cores, no moves.
 
-### A: the placement (`RAC3_PERF_AFFINITY`, src/platform/platform_posix.cpp)
+### A: the placement (`RAC3_PERF_AFFINITY`, src/platform/platform_posix.cpp; since stage A1 the engine's engine/src/rac/platform/platform_posix.cpp)
 
 `platform::place_thread(kind)`: every thread of the host calls it as it starts (the main thread after the renderer's and the sound's
 threads are made, before the game's thread: a thread inherits its creator's CPUs, so each kind's set, the "all" set too, is put

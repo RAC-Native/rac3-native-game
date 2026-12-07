@@ -4,7 +4,7 @@
 #include <game/lib/libpad.h>
 #include <game/lib/libpad_host.h>
 #include <host/host_input.h>
-#include <host/rumble.h>
+#include <rac/pad/rumble.h>
 #include <runtime/kernel/ee_memory.h>
 
 #include <GLFW/glfw3.h>
@@ -302,14 +302,14 @@ void vibration_frame(uint64_t frame) {
     using Clock = std::chrono::steady_clock;
     static uint64_t sets = 0;
     static Clock::time_point when{};
-    static rumble::Output last;
+    static rac::rumble::Output last;
     const uint64_t n = pad_host_motor_sets();
     const Clock::time_point now = Clock::now();
     if (n != sets) {
         sets = n;
         when = now;
     }
-    rumble::Output out;
+    rac::rumble::Output out;
     if (n != 0 && (g_headless || now - when < std::chrono::milliseconds(150))) {  // (a headless run: not by the clock)
         const PadMotors m = pad_host_motors();
         out.low = g_bindings.vibration * static_cast<float>(m.big) / 255.0f;
@@ -323,8 +323,8 @@ void vibration_frame(uint64_t frame) {
     last = out;
     // (testing) RAC3_DUALSENSE_OUT in a headless run: a DualSense taken as connected, its output reports appended to that file
     static const bool fake_pad = g_headless && std::getenv("RAC3_DUALSENSE_OUT") != nullptr;
-    if (fake_pad) rumble::set("fake-dualsense", out);
-    else if (g_ready) rumble::set(g_pad_guid, out);
+    if (fake_pad) rac::rumble::set("fake-dualsense", out);
+    else if (g_ready) rac::rumble::set(g_pad_guid, out);
 }
 
 }  // namespace
@@ -346,7 +346,7 @@ void host_pad_init(GLFWwindow* win, bool headless) {
     g_ready = true;
 }
 
-void host_pad_shutdown() { rumble::shutdown(); }
+void host_pad_shutdown() { rac::rumble::shutdown(); }
 
 void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
     PadState s;

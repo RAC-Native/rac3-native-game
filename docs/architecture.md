@@ -8,8 +8,9 @@ the parts that do not exist here yet are marked *(later)*.
 src/
   game/            the port: the game's code, function by function (`// orig: 0xADDR`)
   formats/         decoders for the game's file formats (docs/formats/)
-  io/              memory-mapped files, byte readers
-  platform/        the operating system's calls (Linux, Windows) behind one small interface
+  io/              mapped_file.h only: forwards to the engine's rac::io (stage A1; the byte reader is the engine's too)
+  platform/        platform.h only: forwards to the engine's rac::platform (stage A1: the operating system's calls,
+                   Linux and Windows, behind one small interface); win32/ the program's manifest
   host/            main, the frame loop, window and input, audio output
   setup/           the setup's programs: rac3-unpack (the game's executable unpacked by the ported loader),
                    rac3-levelcore (the levels' cores: the MRP's assets, the core's inspection)
@@ -33,8 +34,17 @@ engine/            rac-engine, the engine the native ports share: a git submodul
                    its modules under engine/src/rac/<module>/, include <rac/<module>/x.h>, target rac::<module>,
                    linked PRIVATE by the program only. Since stage A0 (2026-12-05): rac::core (RAC_ENV) and rac::pad
                    (the gamepad's rumble and a DualSense's report, once src/host/rumble.* and dualsense.*:
-                   docs/input.md). ./setup.sh fetches it (git submodule update --init), setup.py --check reports it,
-                   the gate's engine row refuses a moved, dirty or overridden one (-DRAC_ENGINE_DIR: local engine work)
+                   docs/input.md). Since stage A1 (2026-12-07): rac::platform (once src/platform/*.cpp; RAC3's
+                   knobs RAC_KNOB_COROUTINE 0 = ucontext, RAC_KNOB_WIN32_THREAD_LIST 0), rac::io (src/io/),
+                   rac::audio (the mix's limiter, once src/host/audio_limiter.h: docs/audio.md) and rac::vk (the
+                   Vulkan safety net, once src/host/vk_safety.*: docs/vulkan.md). src/platform/platform.h and
+                   src/io/mapped_file.h forward (rac3::platform, rac3::MappedFile). The engine's include path is
+                   never given to the game's units: rac3_game (libmc.cpp), the exporters (they compile generated
+                   VU units) and rac3_vk (its generated shaders) reach those two headers by their path into
+                   engine/, so their flags stay as they were. ./setup.sh fetches it (git submodule update --init;
+                   --update is the launcher's name for a plain run), setup.py --check reports it, the gate's engine
+                   row refuses a moved, dirty or overridden one (-DRAC_ENGINE_DIR: local engine work) and one with
+                   game names in its code (engine/tools/checks/game_names.py)
 docs/reversing/    notes on how the game works, with the evidence for each claim
 assets/generated/src/
                    the generated code, written by the setup from the player's disc (not in the repository)

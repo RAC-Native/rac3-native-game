@@ -13,6 +13,7 @@
 #   1. preflight   memory (16 GB available, else it waits up to 30 minutes), other compilers, disk (15 GB), no game running
 #   2. engine      engine/ (the submodule rac-engine, docs/architecture.md): initialised at the commit this checkout pins,
 #                  unmodified, and the build not pointed at another engine (CMakeCache.txt's RAC_ENGINE_DIR empty)
+#                  and no game names in the engine's code (engine/tools/checks/game_names.py, when the pin has it)
 #   3. codegen     the generators' fingerprint equals the generated code's (no regeneration hides in the change)
 #   4. build       the level units a build would compile at -j1, then the game and the oracle at -j2 (14 GB cap); both binaries
 #                  up to date (make's dry run has nothing left)
@@ -80,7 +81,7 @@ if [ "$disk" -lt 15 ]; then row preflight FAIL "disk ${disk} GB free (< 15)"; ex
 if [ "$avail" -lt 16 ]; then row preflight FAIL "memory ${avail} GB available after waiting ${waited}s"; exit 5; fi
 row preflight PASS "memory ${avail} GB, disk ${disk} GB, other compilers ${cc}, waited ${waited}s"
 
-# 2. the engine: the submodule as this checkout pins it, clean, no RAC_ENGINE_DIR override
+# 2. the engine: the submodule as this checkout pins it, clean, no RAC_ENGINE_DIR override, no game names in its code
 es=$(git submodule status engine 2>/dev/null)
 ec=$(echo "$es" | cut -c2- | awk '{print $1}')
 edirty=$(git -C engine status --porcelain 2>/dev/null | wc -l)
@@ -89,7 +90,9 @@ if [ -z "$es" ]; then row engine FAIL "engine/ is not a submodule of this checko
 elif [ "${es:0:1}" != " " ]; then row engine FAIL "engine/ ${ec:0:12}: not the pinned commit, or not initialised (git submodule status: '${es:0:1}')"
 elif [ "$edirty" != 0 ]; then row engine FAIL "engine/ ${ec:0:12} has $edirty local changes"
 elif [ -n "$eover" ]; then row engine FAIL "the build uses RAC_ENGINE_DIR=$eover, not engine/"
-else row engine PASS "engine/ at ${ec:0:12} ($(git -C engine log -1 --format=%cs 2>/dev/null)), pinned, clean, no RAC_ENGINE_DIR"; fi
+elif [ -f engine/tools/checks/game_names.py ] && ! enames=$(python3 engine/tools/checks/game_names.py engine 2>&1); then
+    row engine FAIL "engine/ ${ec:0:12}: $(echo "$enames" | tail -1) (engine/tools/checks/game_names.py)"
+else row engine PASS "engine/ at ${ec:0:12} ($(git -C engine log -1 --format=%cs 2>/dev/null)), pinned, clean, no RAC_ENGINE_DIR, no game names in its code"; fi
 
 # 3. codegen fingerprint
 fp_now=$(python3 tools/codegen/generate_all.py --code-inputs 2>/dev/null | head -1)

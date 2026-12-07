@@ -18,8 +18,8 @@ Host code only: `src/host/host_input.{h,cpp}` (the bindings, rac1's), `src/host/
 Controls page), the rumble and the DualSense's report (rac1's, as they are), `src/enhance/controls.{h,cpp}` (the weapon
 actions). Since stage A0 of the shared engine (2026-12-05) the rumble and the DualSense's report are the engine's:
 `engine/src/rac/pad/{rumble,dualsense}.{h,cpp}` (target `rac::pad`, namespace `rac::rumble` / `rac::dualsense`; the same
-code as M21's `src/host/rumble.*` / `dualsense.*`, which are gone). `src/host/rumble.h` only forwards to it (`rac3::rumble`
-is an alias of `rac::rumble`), and `RAC3_DUALSENSE_OUT` keeps its name (the engine's `RAC_ENV("DUALSENSE_OUT")`). Nothing under `src/game/` changes but libpad's stand-in (a host file: the motors' counter for the
+code as M21's `src/host/rumble.*` / `dualsense.*`, which are gone). `host_pad.cpp` includes `<rac/pad/rumble.h>` and calls
+`rac::rumble::` (since A1; A0's forwarding `src/host/rumble.h` is gone), and `RAC3_DUALSENSE_OUT` keeps its name (the engine's `RAC_ENV("DUALSENSE_OUT")`). Nothing under `src/game/` changes but libpad's stand-in (a host file: the motors' counter for the
 host, `libpad_host.h`); M21 needed no regeneration, M22's Direct mouse one hook point (below).
 
 ## The bindings, `controls.txt`
