@@ -118,7 +118,8 @@ runs `orig` as it is (an observer: `src/mrp/frame_hooks.h` notes each pass's ran
 passes (sky, tfrag, tie, shrub, the moby pass and its mode-2 form, the draw loop, the moby and drop shadows), its effects
 (particles, decals, lens flare, screen effects, set 8's setup, the five draw lists), the GUI's draw and the camera update
 (`docs/renderer-port.md`, M0); the player's options' (the Options pages, M7 / M10; the asset lookup and the screen fade, M19's Voice
-and Fades: `docs/settings.md`).
+and Fades: `docs/settings.md`). M54's two: tfrag's lighting 0x4aec50 (a level load's vertex light bake from the generated code, and the draw frame's
+step 1: `src/perf/tfrag_light.h`) and the new mobys' first update 0x45b1a8 (a load's; timed by `RAC3_LOAD_LOG`).
 
 - A hook point must be a helper of its unit (the uniform ABI): an entry is called through its declaration, where no hook
   can go, and the generator refuses a hook point that is one.
