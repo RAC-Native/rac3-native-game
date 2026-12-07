@@ -2260,7 +2260,7 @@ int mrp_world_plans_same(const WorldPlan& a, const WorldPlan& b, size_t lo, size
             continue;
         }
         const WorldPlan::Pass &x = a.passes[i], &y = b.passes[i];
-        if (x.ok != y.ok) { ++differ; continue; }
+        if (x.ok != y.ok) { ++other_regs; continue; }  // (planned or not by the registers known then: g_pred's first entry of a place)
         if (!x.ok) continue;
         if (std::memcmp(x.regs, y.regs, sizeof x.regs) != 0) { ++other_regs; continue; }
         ++compared;

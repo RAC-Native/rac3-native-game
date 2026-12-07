@@ -3135,7 +3135,7 @@ void build(WorldFrame& wf) {
                 const size_t lo = n1, n = f_tie.passes.size();
                 wf.plan_late_lo = lo;
                 wf.plan_late_hi = lo + n;
-                WorldPlan* const P = wplan.get();
+                const std::shared_ptr<WorldPlan> P = wplan;  // (held by the job: the frame takes it at the build's end)
                 const uint64_t serial = wf.cap->serial;
                 wf.late = [f_tie_sp, p_tie, p_tie_ref, P, lo, n, r1, serial] {
                     mrp_world_plan_passes(*p_tie, *f_tie_sp, 0, n);
@@ -3220,7 +3220,7 @@ void build(WorldFrame& wf) {
                 join.h = true;
                 helper_run([&P, &S, a, b] { mrp_world_plan_commands_range(P, S, a, b); });
             }
-            mrp_world_plan_commands_range(P, S, b, n);
+            mrp_world_plan_commands_range(P, S, a != 0 ? b : 0, n);  // (under three runs: all here)
             if (join.w2) w2_wait(), join.w2 = false;
             if (join.h) helper_wait(), join.h = false;
             mrp_world_plan_commands_end(P, S);
@@ -3302,6 +3302,8 @@ void worker_loop() {
             build(*wf);
         } catch (...) {
             std::fprintf(stderr, "[mrpw] the scene's build failed\n");
+            wf->late = nullptr;  // (M56: no late plan of a failed build)
+            wf->plan_late_done.store(true);
         }
         {
             std::lock_guard<std::mutex> lk(g_done_m);
