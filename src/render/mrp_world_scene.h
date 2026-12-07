@@ -32,6 +32,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -293,6 +294,12 @@ struct WorldFrame {
     std::atomic<bool> merged{false};
     // (M28c, RAC3_PERF_PLAN_THREAD) its batches and draw commands made by the scene's workers (mrp_world_renderer.h)
     std::shared_ptr<WorldPlan> plan;
+    // (M56, RAC3_PERF_SCENE_TAIL) the places [plan_late_lo, plan_late_hi) (the tie places) planned by the scene's worker after the
+    // scene is handed over (`late`, its job): their plans read only once done (plan_wait)
+    size_t plan_late_lo = 0, plan_late_hi = 0;
+    std::atomic<bool> plan_late_done{true};
+    std::function<void()> late;
+    void plan_wait() const;
     void wait() const;
     // orig: (none) both scenes built and the effects' merged into `scene` (the drawing's thread, or the check's: one at a time)
     void ready();

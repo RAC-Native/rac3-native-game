@@ -798,8 +798,11 @@ void gpu_split() {
     // (1: only while the game reads the GS back - a read in the last second; 2, testing: every frame)
     if (mode == 1 && (g_read_at.time_since_epoch().count() == 0 || std::chrono::steady_clock::now() - g_read_at > std::chrono::seconds(1))) return;
     prof::split_gap(true);  // (M41: the GPU's idle until the next part begins, a segment of its own in the profiler)
-    if (vk::is_active()) vk::submit_split();
-    else glFlush();
+    {
+        RAC3_PROF_ZONE(kSplitSubmit);  // (M56: the submit's CPU time and moment, the trace's)
+        if (vk::is_active()) vk::submit_split();
+        else glFlush();
+    }
     prof::split_gap(false);
 }
 

@@ -62,8 +62,21 @@ std::shared_ptr<WorldPlan> mrp_world_plan_new();
 void mrp_world_plan_passes(WorldPlan& P, const SceneFrame& S, size_t lo, size_t hi);
 // orig: (none) the passes planned on the mobys' own scene (`from`) put after P's first `at`, their runs moved by `run_shift` (merge_scene's)
 void mrp_world_plan_append(WorldPlan& P, WorldPlan&& from, size_t at, uint32_t run_shift);
+// orig: (none) (M56) `from`'s first n passes put into P's slots [at, at + n) (P's passes already that many), their runs moved by `run_shift`
+void mrp_world_plan_move(WorldPlan& P, WorldPlan&& from, size_t at, size_t n, uint32_t run_shift);
+// orig: (none) (M56) P's passes made n (the new ones not planned)
+void mrp_world_plan_size(WorldPlan& P, size_t n);
 // orig: (none) the draw commands of every run of `S` (the world's and the mobys'; the effects', merged at the drawing, made there)
 void mrp_world_plan_commands(WorldPlan& P, const SceneFrame& S, int level);
+// orig: (none) (M56, RAC3_PERF_SCENE_TAIL) the same in parts: the tfrag frame and the vectors sized (false: no assets), the runs
+// [from, to)'s commands (ranges apart may be made on threads side by side), the plan marked as having them
+bool mrp_world_plan_commands_begin(WorldPlan& P, const SceneFrame& S, int level);
+void mrp_world_plan_commands_range(WorldPlan& P, const SceneFrame& S, size_t from, size_t to);
+void mrp_world_plan_commands_end(WorldPlan& P, const SceneFrame& S);
+// orig: (none) (M56, testing: RAC3_PERF_SCENE_TAIL=2) two plans' passes [lo, hi) compared (those planned from other registers only
+// counted): the count that differ; their commands the same
+int mrp_world_plans_same(const WorldPlan& a, const WorldPlan& b, size_t lo, size_t hi, uint64_t& compared, uint64_t& other_regs);
+bool mrp_world_plan_cmds_same(const WorldPlan& a, const WorldPlan& b);
 // orig: (none) the totals at the run's end (the host, after the sink and the scene's worker are done)
 void mrp_world_report();
 

@@ -1947,6 +1947,9 @@ struct WorldPlan {
     size_t cmd_runs = 0;
     TfragGpuFrame tf;
     std::vector<uint32_t> tf_ntri, cmda, cmde, desc;
+    // (M56, RAC3_PERF_SCENE_TAIL) the runs [0, cmd_runs)' kept-vertex slots (assign_slots', in desc's word 7) made too, their count
+    bool slots = false;
+    uint32_t wpc_slots = 0;
 };
 
 namespace {
@@ -2098,16 +2101,9 @@ void make_tfrag_frame(const SceneFrame& S, const TfragLevel& tl, TfragGpuFrame& 
     for (const auto& c : T.consts) tf.consts.insert(tf.consts.end(), c.begin(), c.end());
     tf.colours = T.colours;
 }
-// orig: (none) the draw commands and words of the runs [from, to) (arrays: stream / shrub / tie / moby; elements: tfrag; the run's
-// index its baseInstance), the vectors at their sizes for `to` runs (prepare's, before M28c there)
-void make_commands(const SceneFrame& S, const TfragGpuFrame& tf, size_t from, size_t to, std::vector<uint32_t>& cmda, std::vector<uint32_t>& cmde,
-                   std::vector<uint32_t>& desc) {
-    cmda.resize(4 * to, 0);
-    cmde.resize(5 * to, 0);
-    desc.resize(8 * to, 0);
-    std::fill(cmda.begin() + static_cast<std::ptrdiff_t>(4 * from), cmda.end(), 0u);
-    std::fill(cmde.begin() + static_cast<std::ptrdiff_t>(5 * from), cmde.end(), 0u);
-    std::fill(desc.begin() + static_cast<std::ptrdiff_t>(8 * from), desc.end(), 0u);
+// orig: (none) (M56) make_commands' loop alone: the runs [from, to)'s words (the vectors already at their sizes, the range's words zero)
+void make_commands_runs(const SceneFrame& S, const TfragGpuFrame& tf, size_t from, size_t to, std::vector<uint32_t>& cmda, std::vector<uint32_t>& cmde,
+                        std::vector<uint32_t>& desc) {
     for (size_t i = from; i < to; ++i) {
         const SceneRun& r = S.runs[i];
         uint32_t* a = &cmda[4 * i];
@@ -2151,6 +2147,18 @@ void make_commands(const SceneFrame& S, const TfragGpuFrame& tf, size_t from, si
         }
     }
 }
+// orig: (none) the draw commands and words of the runs [from, to) (arrays: stream / shrub / tie / moby; elements: tfrag; the run's
+// index its baseInstance), the vectors at their sizes for `to` runs (prepare's, before M28c there)
+void make_commands(const SceneFrame& S, const TfragGpuFrame& tf, size_t from, size_t to, std::vector<uint32_t>& cmda, std::vector<uint32_t>& cmde,
+                   std::vector<uint32_t>& desc) {
+    cmda.resize(4 * to, 0);
+    cmde.resize(5 * to, 0);
+    desc.resize(8 * to, 0);
+    std::fill(cmda.begin() + static_cast<std::ptrdiff_t>(4 * from), cmda.end(), 0u);
+    std::fill(cmde.begin() + static_cast<std::ptrdiff_t>(5 * from), cmde.end(), 0u);
+    std::fill(desc.begin() + static_cast<std::ptrdiff_t>(8 * from), desc.end(), 0u);
+    make_commands_runs(S, tf, from, to, cmda, cmde, desc);
+}
 // orig: (none) (M34, RAC3_PERF_CASTER_REPLAY) each shrub / tie / moby run's first slot of the casters' kept vertices (its command's word
 // b.w, desc's 7: a prefix sum of the runs' vertex counts in run order); the frame's count of slots
 uint32_t g_wpc_slots = 0;
@@ -2167,6 +2175,7 @@ void assign_slots(const SceneFrame& S, const std::vector<uint32_t>& cmda, std::v
 }
 struct PlanStats {
     std::atomic<uint64_t> planned{0}, used{0}, other_regs{0}, none{0}, cmds_used{0}, chk_places{0}, chk_bad{0}, chk_cmds{0}, chk_cmds_bad{0};
+    std::atomic<uint64_t> chk_slots{0}, chk_slots_bad{0};  // (M56, RAC3_PERF_SCENE_TAIL=2) the workers' slots against assign_slots'
 } g_plan_st;
 }  // namespace
 
@@ -2188,6 +2197,14 @@ void mrp_world_plan_passes(WorldPlan& P, const SceneFrame& S, size_t lo, size_t 
         ++g_plan_st.planned;
     }
 }
+void mrp_world_plan_size(WorldPlan& P, size_t n) { P.passes.resize(n); }
+void mrp_world_plan_move(WorldPlan& P, WorldPlan&& from, size_t at, size_t n, uint32_t run_shift) {
+    for (size_t k = 0; k < n && k < from.passes.size() && at + k < P.passes.size(); ++k) {
+        WorldPlan::Pass& x = from.passes[k];
+        for (uint32_t& r : x.runs) r += run_shift;
+        P.passes[at + k] = std::move(x);
+    }
+}
 void mrp_world_plan_append(WorldPlan& P, WorldPlan&& from, size_t at, uint32_t run_shift) {
     P.passes.resize(at);
     for (WorldPlan::Pass& x : from.passes) {
@@ -2202,6 +2219,65 @@ void mrp_world_plan_commands(WorldPlan& P, const SceneFrame& S, int level) {
     make_commands(S, P.tf, 0, S.runs.size(), P.cmda, P.cmde, P.desc);
     P.cmd_runs = S.runs.size();
     P.cmds = true;
+}
+
+// (M56, RAC3_PERF_SCENE_TAIL) mrp_world_plan_commands in parts: the tfrag frame and the vectors at their sizes (zeroed), then the
+// runs' commands by ranges (each range's words its own: the workers make them side by side), then the plan marked as having them
+bool mrp_world_plan_commands_begin(WorldPlan& P, const SceneFrame& S, int level) {
+    const WorldAssets* A = world_assets_for(level);
+    if (A == nullptr) return false;
+    make_tfrag_frame(S, world_assets_tfrag(A), P.tf, P.tf_ntri);
+    const size_t n = S.runs.size();
+    P.cmda.assign(4 * n, 0u);
+    P.cmde.assign(5 * n, 0u);
+    P.desc.assign(8 * n, 0u);
+    return true;
+}
+void mrp_world_plan_commands_range(WorldPlan& P, const SceneFrame& S, size_t from, size_t to) {
+    make_commands_runs(S, P.tf, from, to, P.cmda, P.cmde, P.desc);
+}
+void mrp_world_plan_commands_end(WorldPlan& P, const SceneFrame& S) {
+    P.cmd_runs = S.runs.size();
+    P.cmds = true;
+    // (assign_slots' loop on these runs: the drawing takes it when the effects' runs merged after them have no slots - their kinds)
+    uint32_t n = 0;
+    for (size_t i = 0; i < P.cmd_runs; ++i) {
+        const RunKind k = S.runs[i].kind;
+        if (k != RunKind::Shrub && k != RunKind::Tie && k != RunKind::Moby) continue;
+        P.desc[8 * i + 7] = n;
+        n += P.cmda[4 * i];
+    }
+    P.wpc_slots = n;
+    P.slots = true;
+}
+// (M56, RAC3_PERF_SCENE_TAIL=2) two plans' passes [lo, hi) the same (those planned from the same registers; the others counted apart)
+int mrp_world_plans_same(const WorldPlan& a, const WorldPlan& b, size_t lo, size_t hi, uint64_t& compared, uint64_t& other_regs) {
+    int differ = 0;
+    for (size_t i = lo; i < hi; ++i) {
+        const bool ia = i < a.passes.size(), ib = i < b.passes.size();
+        if (!ia || !ib) {
+            differ += ia != ib ? 1 : 0;
+            continue;
+        }
+        const WorldPlan::Pass &x = a.passes[i], &y = b.passes[i];
+        if (x.ok != y.ok) { ++differ; continue; }
+        if (!x.ok) continue;
+        if (std::memcmp(x.regs, y.regs, sizeof x.regs) != 0) { ++other_regs; continue; }
+        ++compared;
+        bool same = x.runs == y.runs && x.vopq == y.vopq && x.batches.size() == y.batches.size() && x.triangles == y.triangles;
+        for (size_t k = 0; same && k < x.batches.size(); ++k)
+            same = x.batches[k].key == y.batches[k].key && x.batches[k].first == y.batches[k].first && x.batches[k].n == y.batches[k].n;
+        differ += same ? 0 : 1;
+    }
+    return differ;
+}
+bool mrp_world_plan_cmds_same(const WorldPlan& a, const WorldPlan& b) {
+    // (the slots' words, desc's 7, made by mrp_world_plan_commands_end alone: checked at the drawing, prepare)
+    if (!(a.cmds == b.cmds && a.cmd_runs == b.cmd_runs && a.cmda == b.cmda && a.cmde == b.cmde && a.tf_ntri == b.tf_ntri && a.desc.size() == b.desc.size()))
+        return false;
+    for (size_t i = 0; i < a.desc.size(); ++i)
+        if ((i & 7) != 7 && a.desc[i] != b.desc[i]) return false;
+    return true;
 }
 
 namespace {
@@ -2252,7 +2328,27 @@ bool prepare(WorldFrame& wf) {
         cmda = std::move(P->cmda);
         cmde = std::move(P->cmde);
         make_commands(S, g_tf, P->cmd_runs, S.runs.size(), cmda, cmde, desc);
-        assign_slots(S, cmda, desc);  // (M34)
+        // (M34) the slots; (M56, RAC3_PERF_SCENE_TAIL) the workers' for the runs they made the commands of, when the effects' runs after
+        // them take none (assign_slots skips their kinds: the same words and count)
+        bool slots = P->slots;
+        for (size_t i = P->cmd_runs; slots && i < S.runs.size(); ++i) {
+            const RunKind k = S.runs[i].kind;
+            slots = k != RunKind::Shrub && k != RunKind::Tie && k != RunKind::Moby;
+        }
+        if (slots) {
+            g_wpc_slots = P->wpc_slots;
+            static const bool chk = std::getenv("RAC3_PERF_SCENE_TAIL") != nullptr && std::atoi(std::getenv("RAC3_PERF_SCENE_TAIL")) == 2;
+            if (chk) {  // (testing, =2: assign_slots on a copy, compared)
+                static std::vector<uint32_t> d2;
+                d2 = desc;
+                assign_slots(S, cmda, d2);
+                ++g_plan_st.chk_slots;
+                if (d2 != desc || g_wpc_slots != P->wpc_slots) ++g_plan_st.chk_slots_bad;
+                g_wpc_slots = P->wpc_slots;
+            }
+        } else {
+            assign_slots(S, cmda, desc);
+        }
         if (vk::is_active()) {
             g_vkw.cmda.swap(cmda);
             g_vkw.cmde.swap(cmde);
@@ -4337,6 +4433,10 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
     const int pmode = plan_mode();
     const WorldPlan::Pass* pp = nullptr;
     if (pmode != 0 && !fx_range(sp->pass)) {
+        if (sp_idx >= wf.plan_late_lo && sp_idx < wf.plan_late_hi && !wf.plan_late_done.load()) {  // (M56: a tie place planned late)
+            const prof::Zone wait_zone(prof::kSceneWait);
+            wf.plan_wait();
+        }
         if (wf.plan && sp_idx < wf.plan->passes.size() && wf.plan->passes[sp_idx].ok) {
             if (state_regs_same(wf.plan->passes[sp_idx].regs, wm->regs)) pp = &wf.plan->passes[sp_idx];
             else {
@@ -4887,6 +4987,9 @@ void mrp_world_report() {
         if (plan_mode() == 2)
             std::fprintf(stderr, "[perf] the plans' check: %llu places compared, %llu differ; %llu frames' commands compared, %llu differ\n", u(q.chk_places), u(q.chk_bad),
                          u(q.chk_cmds), u(q.chk_cmds_bad));
+        if (q.chk_slots.load() != 0)
+            std::fprintf(stderr, "[perf] scene tail's slots (M56, RAC3_PERF_SCENE_TAIL=2): %llu frames' workers' slots compared with assign_slots', %llu differ\n",
+                         u(q.chk_slots), u(q.chk_slots_bad));
     }
     if (g_set_cache.hits + g_set_cache.misses != 0)
         std::fprintf(stderr, "[perf] the batches' sets (RAC3_PERF_SET_CACHE, Vulkan): %llu bound again, %llu made\n", static_cast<unsigned long long>(g_set_cache.hits),

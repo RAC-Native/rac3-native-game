@@ -57,6 +57,7 @@ const StageInfo kStages[kStageCount] = {
     {"GPU: post: AO pyramid (detail)", false, true, rgb(150, 60, 170)},
     {"GPU: post: AO blurs (detail)", false, true, rgb(140, 50, 160)},
     {"GPU: idle between parts (split)", true, true, rgb(60, 60, 60)},
+    {"Split: a part submitted (CPU)", false, false, rgb(90, 90, 120)},
     {"Debug menu / profiler view", false, true, rgb(200, 200, 200)},
     {"Profiler (readback, sampling)", false, false, rgb(255, 0, 255)},
     {"Screenshots", false, true, rgb(110, 110, 110)},
