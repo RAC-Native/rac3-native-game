@@ -5580,8 +5580,10 @@ one is the smallest lever there.
 
 - One background build's output file read before its notice arrived; while the long chains ran, about a dozen process-status /
   `runs.txt` checks (polling) and one background `sleep` as a pacing timer.
-- Two short builds (the warning fix, 74 s; the dependency settle after the testing patch's revert) and the CMake reconfigure were
-  run in the foreground with a timeout instead of `run_in_background`.
+- One short build (the warning fix, 74 s) and the CMake reconfigure were run in the foreground with a timeout instead of
+  `run_in_background`.
+- Two builds skipped part of the pre-build check: `spike_revert.sh`'s build checked for runs and compilers (by its launch command)
+  but not `free -g`; the dependency-settle make after it checked for runs only (no `free -g`, no `pgrep -a cc1plus`).
 - The first sweep used `one.sh`'s default 600 s cap: level 23's `=2` run was cut (exit 124, no summary); the sweep chain (own PIDs)
   was stopped and the remaining levels run again with a 2,700 s cap.
 - The sweep, the proof pairs, the sampler and the coverage runs were queued as separate chains on the run lock (one run at a time,
