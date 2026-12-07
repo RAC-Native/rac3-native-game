@@ -5592,6 +5592,124 @@ one is the smallest lever there.
   (`1715c6a3e1d9`) differs from it by that testing code only (default path unchanged; four pairs, the forced-blend runs and the gate
   on it).
 
+## M56: level 26's frame start: the world scene's tail after the tie walk; the GPU up to the Z read's copy (2026-12-07)
+
+On `wip/m56` from `main` `f8b0f56` (Vulkan and OpenGL headless on `AMD Radeon 890M (RADV STRIX1)` / `radeonsi`, `0` NVIDIA in every
+log; `engine/` untouched; codegen fingerprint `110613da225f`, `0` level units rebuilt). Seven files: `src/render/mrp_world_scene.{h,cpp}`,
+`src/render/mrp_world_renderer.{h,cpp}`, `runtime/gs/gs_draw.cpp`, `src/profiler/host_profiler.{h,cpp}`. Scripts and logs in
+`scratch/m56` (not committed): `one.sh`, `tm.sh`, `same.sh`, `run_proof.sh`, `final.sh`, `proof2.sh`, `vvl.sh`, `bench.sh`, `traces.sh`,
+`quiet.sh`, `tools/{al,lat,seg,gaps}.py`, `same.txt`, `runs.txt`.
+
+### Part A: the frame start
+
+- **Tools**: `RAC3_PROFILER_TRACE` with the GPU's clock put on the game's wake from the Z read (M52's way; `tools/al.py`); a profiler
+  stage `Split: a part submitted (CPU)` around `gs::gpu_split`'s submit, so that a trace shows when each part was handed over;
+  `RAC3_WSCENE_TIMES=1` (testing), the scene build's parts (`[wst]`).
+- **The scene** (L26 EW, main's paths): the build starts at the game's packet kick, 3-4 ms before the drawing. The tie walk on
+  `rac3-wscene` takes 3.1-3.3 ms; after it, on the same thread, the tie places' plan 0.46-0.49, the merges 0.31-0.35, the draw commands
+  0.24-0.28: **~1.05 ms of serial tail**, 4.1-4.4 ms in all. `rac3-wscene2` (tfrag 2.4, shrub 0.2) and `rac3-mscene` (0.7) are done before the walk is.
+- **The main thread after the wait**: `prepare`'s rest ~0.35 ms, `lit_frame` up to the keep's submit ~0.1. The casters' recording
+  (0.6-0.7 ms) runs while the GPU does the keep (M52's `KEEP_SPLIT`): already off the path. Nothing material can be recorded during
+  the wait: the replica's part before the first place is submitted before it (M36), and the tfrag compute, the keep and the casters read the scene.
+
+### `RAC3_PERF_SCENE_TAIL` (default 1)
+
+- **The tie places' plan after the hand-over**: M28c's plans are needed only where their place is drawn, and the tie place comes after
+  the lighting and the first places. The scene is marked done without them; the worker then plans them from the tie scene (kept: the
+  merge copied it) into their slots, and the drawing waits for them only at a tie place (`WorldFrame::plan_wait`, counted as the
+  scene's wait). Exact: the same function on the same scene, and a plan is drawn only where its registers are the place's (M28c).
+- **The merges** reserve their vectors once; **the draw commands** are made by ranges on the three scene threads (each run's words are
+  its own); **the kept vertices' slots** (M34's prefix sum) are made with them, taken by the drawing unless an effects run merged later has one.
+- `=0` the old tail; `=2` (testing) the late plans against plans made before the merges, the commands against one loop, the slots against `assign_slots`.
+- The build 4.1-4.4 -> 3.7-3.8 ms. **An independent review of the code found two bugs before the proofs below**: a scene of exactly
+  two runs lost its first run's command (no pair had such a scene), and a build that throws could leave the late plan a freed plan. Both fixed (`a99f938`).
+
+Traces, main / M56 interleaved (2 runs each, 60 frames each; medians, ms from the main thread's drawing start; load 4.3-6.1):
+
+| | main | M56 |
+|---|---:|---:|
+| the scene's wait ends | 0.90 | **0.27** |
+| `lit_frame` ends (main thread) | 1.93 | 1.58 |
+| the GPU starts the keep | 1.78 | 1.57 |
+| the GPU starts cascade 0 | 2.78 | 2.58 |
+| the GPU starts the sky | 4.64 | 4.55 |
+| the GPU starts the world | 5.11 | 5.08 |
+| the GPU at the copy | 8.50 | 8.86 |
+| the main thread's recording ends | 4.49 | 4.06 |
+
+**The traces do not show the copy earlier**: the 0.6 ms the scene gives is gone by the world, and from there the GPU took longer in
+M56's 60 frames (3.8 against 3.4 ms, the same commands). The 600-frame pairs below have the read's wait shorter in all four; they are the larger sample.
+
+### Part B: the GPU up to the copy
+
+Per pass (`RAC3_PROF_DETAIL=1`, 30 traced frames, medians): **7.23 ms** from the frame's first submit: world 1.96 (tfrag 0.56, tie 1.29,
+shrub 0.12), the replica 1.49 (its first part ~0.57: 32 sprites copying a picture into the display buffer and the 3D target's clear;
+the tfrag compute 0.25-0.38, counted there; ~0.55 between the shrub and moby places), keep 0.81, cascades 0.46 / 0.70 / 0.60, sky 0.38,
+DATE copies 0.30, idle between parts 0.22, mobys 0.13. After the copy (off the game's path): AO 1.43 with its pyramid and blurs, the
+rest of the post pass 0.53, the 2D 0.67. A submit that finds the GPU idle starts in 0.11-0.17 ms, rarely 1.7-2.2 (the 890M is shared: another session's game and the desktop).
+
+Three exact changes built, measured on L26 EW (the read's wait, interleaved runs of one binary) and **removed**:
+
+| tried | the read's wait with / without (ms) |
+|---|---|
+| a long place handed over in parts, every ~0.3 ms of its recording (~4 a frame) | 8.88, 8.83 / 8.33, 8.26: worse |
+| the tfrag and keep computes side by side (the tfrag dispatch inside the keep's barriers) | 8.56, 8.15, 8.78 / 8.65, 8.34, 8.49: the same mean (8.50 / 8.49) |
+| no submit before the frame's first place when its scene is ready | 8.77, 8.58, 8.75 / 8.56, 8.15, 8.78: worse or the same (8.70 / 8.50) |
+
+No exact GPU saving came out of M56.
+
+### Proof
+
+All on the final code (`a99f938`, binary sha256 `4f243812579c`): **30 pairs, RAM hashed every frame unmasked, behaviour traces and shots identical in all 30**:
+
+- main against M56 (16): L26 EW / OW, L1 EW / OW and L23 EW on Vulkan and OpenGL, L23 OW, L3 EW, L16 EW, L2 OW, L22 EW, L17 EW on Vulkan.
+- with `RAC3_SHADOW_HASH=100` (3): L26, L1, L23 EW: shadow maps 17 / 17, 11 / 11, 54 / 54 the same.
+- the switch 0 / 1 (4): L26 EW (shadow maps 17 / 17), L26 OW OpenGL, L1 OW, and `=0` against main on L26 EW.
+- the checks against the default (7): `SCENE_TAIL=2` on L26 EW, L1 OW (OpenGL), L23 EW: 8,421 tie places' plans (9 more from other
+  registers), 8,440 frames' commands and slots, **0 differ**; `PLAN_THREAD=2` on OpenGL, L1 OW and L26 EW: 14,294 places, 2,948 frames' commands, 0 differ; `WSCENE_MT=2` on L26 EW and L3 EW: 7,311 scenes, 0 differ.
+- **Pictures** (701 frames a pair): 28 pairs identical; a lone frame in two L23 EW Vulkan pairs, 8478 on M56's side and 7926 on main's; at each the other five L23 EW Vulkan runs agree: M43's flake, on both binaries.
+- Two L26 Vulkan pairs were first reported 701 / 701 different by `same.sh`; the same logs read again strictly (701 whole hash lines a
+  side) differ in 0. The script's text match failed on the NAS (it has shown NUL bytes in a fresh log before); it now matches whole lines.
+- `PLAN_THREAD=2` **on Vulkan segfaults, on main too**: its check in `prepare` compares the vectors M49's `VK_STATE_CACHE` swap has just
+  replaced. Left as it is (a testing mode); run on OpenGL above.
+- Validation (`RAC3_VK_VALIDATION=1 VK_LAYER_VALIDATE_SYNC=1`, L26 EW to frame 4,350): main and M56 alike, 0 hazards and the known shutdown message.
+- `tools/native/gate.sh` on `a99f938`: **GATE: PASS** (1,073 s; codegen `110613da225f`, build 0 objects, oracle 15 checks, 14 / 14 tours, views 7 the same, guard census and trap).
+
+### Timings
+
+Loaded pairs (`bench.sh ab`, 600-frame windows, the order swapped in round 2, 1.7-2.7 other cores busy): fps (1% low)
+
+| level | round 1 main -> M56 | round 2 main -> M56 | the read's wait, ms | the scene's wait, ms |
+|---|---|---|---|---|
+| L26 EW | 55.3 (47.2) -> 57.3 (47.0) | 56.4 (42.8) -> 57.7 (47.4) | 9.05 -> 8.60, 8.77 -> 8.43 | 0.71 -> 0.25, 0.61 -> 0.28 |
+| L26 OW | 65.8 (51.6) -> 65.9 (50.6) | 66.7 (52.3) -> 68.3 (53.9) | 6.70 -> 6.25, 6.34 -> 5.96 | 0.70 -> 0.26, 0.78 -> 0.25 |
+| L23 EW | 88.8 (59.0) -> 87.3 (57.7) | 86.5 (59.2) -> 86.8 (59.0) | - | 0.57 -> 0.29, 0.53 -> 0.22 |
+| L1 EW | 79.6 (64.7) -> 79.2 (63.2) | 79.8 (66.3) -> 79.6 (64.8) | - | 0.04 -> 0.08, 0.04 -> 0.08 |
+| L16 EW | 78.1 (44.7) -> 82.1 (53.7) | 79.4 (53.1) -> 80.1 (51.1) | 1.51 -> 1.40, 1.54 -> 1.70 | 0.38 -> 0.41, 0.40 -> 0.29 |
+| L3 EW | 112.9 (63.1) -> 111.1 (84.5) | 111.3 (83.7) -> 114.6 (87.2) | - | 0.81 -> 0.46, 0.81 -> 0.47 |
+
+**L26 EW +3.6 / +2.3 %, still under 60**; the rest within the noise. Where the scene was not late (L1) the late plan adds ~0.04 ms of wait.
+
+**Quiet: none.** `quiet.sh` waited its whole hour for the other processes to use under one core; the lowest 5-second sample was 1.21. The numbers above are
+the lightest load seen.
+
+### Left (M56's handoff)
+
+- **L26 EW**: 16.7 ms needs ~0.7 ms more on this load. The frame is the GPU to the copy (~8.4-8.6 ms with its start), then the game's
+  update (~8.8 ms). The scene's wait has ~0.25 ms left in it, so a faster scene alone will not do it.
+- **The tie walk**: an exact split on two threads looks feasible from the code, untried: cut at a packet head of the tie A section, the
+  second walker walking the first half for its VU1 state alone (what crosses a head: vf21 / vf22, the double buffer, the last draw's Q, list words past the chain), a check at the join.
+- **The GPU**: DATE by stencil instead of by copies (0.3 ms), the keep's own cost (0.8): untried.
+- `RAC3_PERF_PLAN_THREAD=2` on Vulkan (above): compare with `g_vkw`'s vectors.
+
+### Rule slips (M56)
+
+- One job's output file read before its notice; progress checks while jobs ran (`runs.txt`, a log's tail, an `ls` of the results); and
+  well over a hundred no-op calls (`echo`, `date`, `true`) made to pass the time instead of ending the turn and waiting for the notice.
+- `build.sh` first ended with status 0 on a failed compile: one chained run measured the previous binary (discarded; fixed).
+- The first proof chain was started before the code's review and stopped after six pairs (own task, nothing left running) when the
+  review found the two-run bug; none of its results are used.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
@@ -5653,7 +5771,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
   (95.5-124.0 fps, 9/13 >= 60 in 1% low; only L26 44.6 below), and `RAC3_PERF_AFFINITY=1` won **14/14** quiet-machine pairs (median
   +2.8 % EW / +5.7 % OW, raising 1% low). M47 kept unkept runs once after casters on point-light-only Enhanced levels (`RAC3_PERF_LIT_STORE`:
   `L23 EW` `58.2 -> 71.3` fps `+22.6 %`, `L3 EW` `72.2 -> 83.3` fps `+15.4 %`) and skipped colour store hooks on Z reads (`RAC3_PERF_STORE_SKIP_Z`),
-  bringing all 12 non-L26 EW census levels >= 60 fps mean. M48 unlocked `RAC3_PERF_OPAQUE_NOSPLIT` for `PRIM.ABE=1` (`L26 OW` `42.2 -> 49.0` fps `+16.0 %`, `L26 EW` `30.3 -> 34.7` fps `+14.5 %`) and cut `rac3-wscene` / `VIF unpack` CPU via `RAC3_PERF_WSCENE_FAST` and `RAC3_PERF_VIF_UNPACK` (`L3 EW` `77.2 -> 92.6` fps `+20.0 %`, `wscene` `12.82 -> 6.60 ms`; `L23 EW` `72.2`, `wscene` `11.05 -> 7.68 ms`). M49 replaced Vulkan Original `vk_store_kept` and Enhanced caster `CastVs` stores with compute shaders (`RAC3_PERF_KEEP_CS`) and cached Vulkan draw/target/viewport/blend state (`RAC3_PERF_VK_STATE_CACHE`), lifting OW mean `+6.3%` and EW mean `+8.4%` (`L26 OW` `54.0 -> 64.2` fps `+18.9%` above 60, `L26 EW` `40.4 -> 45.6` `+13.0%`, `L23 EW` `67.7 -> 75.7` `+11.9%`). M50 parallelized tfrag + shrub world-scene builds across `rac3-wscene` / `rac3-wscene2` (`RAC3_PERF_WSCENE_MT`) and eliminated Vulkan post-pass RT copies + raster blurs via fused shared-memory compute shaders (`RAC3_PERF_POST_FAST`), lifting `L26 OW` `65.0 -> 71.6` fps (`+10.1%`, `1% low 60.1`) and `L26 EW` `45.4 -> 52.0` fps (`+14.5%`, `1% low 46.5`, EW mean `+5.2%` across all 9 EW levels, `L23 EW 78.2` / `L16 EW 78.6` / `L22 EW 74.8`). M51 added order-independent shadow caster grouping (`vkCmdDrawIndirectCount` on 16-byte `wpc_pos` + `CasterAlphaKey` coalescing) and GPU chunk AABB/frustum culling (`RAC3_PERF_CASTER_OPT=1`), cutting `L26 EW` cascades (`0.774 -> 0.556 ms` CPU, `2.377 -> 1.805 ms` GPU; `47.9 -> 51.2` fps clean, `1% low 37.7 -> 42.1`) and `L23 EW` point cubes (`2.602 -> 0.323 ms` CPU, `2.616 -> 0.347 ms` GPU; `71.9 -> 85.2` fps `+18.5%`, `1% low 44.2 -> 50.1` clean) and lifting 9-level EW mean `+3.78%` even under external `rac1` build/oracle throttling (`L3 EW 72.9 -> 83.2` `+14.1%`, `shGPU 2.54 -> 0.62 ms`; `L4 EW 66.1 -> 71.2` `+7.7%`), while `RAC3_PERF_DATE_LOCAL_READ` (`VK_KHR_dynamic_rendering_local_read`) was verified bit-exact and kept `=0` default on desktop/RADV GPUs (since RADV CB/DCC flush overhead `+0.155 ms` net exceeded the `0.452 ms` `DATE copies` saved; available via `=1` for TBDR GPUs) and `from_rt && feedback` (`4739.9 Kpx`/frame) was audited as non-1:1 refraction/bilinear blur draws. Left toward 60 FPS everywhere (for M52): `L26 EW` (`51.2` fps clean) frame N-1 Z-read `wait for GL` stall (`~10-11 ms`) + `world` (`1.78-1.9 ms` GPU / `1.84 ms` CPU clean) + `Draw: GS replica` (`1.86 ms` GPU clean incl. `DATE copies` / `replica copies`) + residual `cascades 0/1/2` (`1.81 ms` GPU clean) + `Original's world vertices kept` (`0.81 ms` GPU clean); `L23 EW` (`85.2` fps, `1% low 50.1` clean) `game thread` (`~11.5 ms` avg / `47.2 ms` max spikes in `moby_pass` + skinning), `Draw: GS replica` (`2.28 ms` GPU clean), and `world` (`1.71 ms` GPU clean). M52 found level 26's read is the game's first act (its frame: the GPU's frame N-1 up to the last Z write, then the game's update) and that no primitive after the last moby place writes the read's area (the refraction and blur primitives' alpha test NEVER keeps their Z), and copies the read's area there with a fence of its own (`RAC3_PERF_ZREAD_COPY`: the read no longer waits for the post pass and the 2D, ~2.6 ms; `L26 EW` loaded pairs `+6.0 / +11.5 / +21.1 %`, the read's wait `19.3-20.0 -> 14.4-16.0 ms`), hands the keep compute to the GPU before the casters are recorded (`RAC3_PERF_KEEP_SPLIT`), and found level 23's 1% low spike (frame 8166, every run) to be a 2.78 MB WAD decompression, not the moby pass (`RAC3_PERF_WAD_FAST`: `19.5-22.2 -> 4.5-4.8 ms` a call, the frame `~48-55 -> ~34-41 ms`, the level's load `118.6 -> 31.9 ms`); left: the frame start's scene wait and `lit_frame` recording, the GPU up to the copy, L23's asset processing (`lv23_4905a8`), quiet-machine numbers (M52 "Left"). M53 took level 23's spike frame apart with an event log (two game frames and a load: the disc read, the WAD, 0x4905a8's vertex lighting bake, the new mobys' update), put the disc reads' sectors into RAM as one copy (`RAC3_PERF_DISC_COPY`: 1.9 -> 0.04 ms in that frame), hinted the queued reads ahead (`RAC3_PERF_DISC_PREFETCH`), moved the scratchpad DMAs as spans (`RAC3_PERF_SPR_SPAN`), and copied the replica's feedback and DATE runs' boxes instead of the whole render target (`RAC3_PERF_FB_BOX`, `RAC3_PERF_DATE_BOX`); left: 0x4905a8 (level 1's 0x4aec50) and the new mobys' update by hand, which need hook points and a regeneration (the user's call), L26's scene wait and `lit_frame` recording, quiet-machine numbers (M53 "Left"). M54 used the user's one regeneration for two hook points (`0x4aec50`, tfrag's lighting - a load's vertex light bake; `0x45b1a8`, the new mobys' first update; codegen fingerprint now `110613da225f`) and ported 0x4aec50 by hand on every level (`RAC3_PERF_TFRAG_LIGHT`: the load's call in level 23's frame 8166 4.3 -> 2.6 ms, exact: 65,602 calls compared); left: the ties' lighting `0x4b3368` (4.8 ms of that frame, no hook needed), level 23's class update `0x3a6870` under the new mobys' update, quiet-machine numbers (M54 "Left"). M55 ported the ties' lighting 0x4b3368 by hand on every level (`RAC3_PERF_TIE_LIGHT`, no hook point, no regeneration: -25 % a call, its 4 calls in level 23's frame 8166 4.7 -> 2.9 ms, exact: 65,572 calls compared, the blend path from forced input) and found level 23's class update `0x3a6870` not worth a port (~0 a frame, 2.8 ms once a load, level 23's own behaviour code); left: the micro programs the routine starts (0xb0 on the step function), the DMAC register writes, Original's rare lone picture frame, quiet-machine numbers (M55 "Left").
+  bringing all 12 non-L26 EW census levels >= 60 fps mean. M48 unlocked `RAC3_PERF_OPAQUE_NOSPLIT` for `PRIM.ABE=1` (`L26 OW` `42.2 -> 49.0` fps `+16.0 %`, `L26 EW` `30.3 -> 34.7` fps `+14.5 %`) and cut `rac3-wscene` / `VIF unpack` CPU via `RAC3_PERF_WSCENE_FAST` and `RAC3_PERF_VIF_UNPACK` (`L3 EW` `77.2 -> 92.6` fps `+20.0 %`, `wscene` `12.82 -> 6.60 ms`; `L23 EW` `72.2`, `wscene` `11.05 -> 7.68 ms`). M49 replaced Vulkan Original `vk_store_kept` and Enhanced caster `CastVs` stores with compute shaders (`RAC3_PERF_KEEP_CS`) and cached Vulkan draw/target/viewport/blend state (`RAC3_PERF_VK_STATE_CACHE`), lifting OW mean `+6.3%` and EW mean `+8.4%` (`L26 OW` `54.0 -> 64.2` fps `+18.9%` above 60, `L26 EW` `40.4 -> 45.6` `+13.0%`, `L23 EW` `67.7 -> 75.7` `+11.9%`). M50 parallelized tfrag + shrub world-scene builds across `rac3-wscene` / `rac3-wscene2` (`RAC3_PERF_WSCENE_MT`) and eliminated Vulkan post-pass RT copies + raster blurs via fused shared-memory compute shaders (`RAC3_PERF_POST_FAST`), lifting `L26 OW` `65.0 -> 71.6` fps (`+10.1%`, `1% low 60.1`) and `L26 EW` `45.4 -> 52.0` fps (`+14.5%`, `1% low 46.5`, EW mean `+5.2%` across all 9 EW levels, `L23 EW 78.2` / `L16 EW 78.6` / `L22 EW 74.8`). M51 added order-independent shadow caster grouping (`vkCmdDrawIndirectCount` on 16-byte `wpc_pos` + `CasterAlphaKey` coalescing) and GPU chunk AABB/frustum culling (`RAC3_PERF_CASTER_OPT=1`), cutting `L26 EW` cascades (`0.774 -> 0.556 ms` CPU, `2.377 -> 1.805 ms` GPU; `47.9 -> 51.2` fps clean, `1% low 37.7 -> 42.1`) and `L23 EW` point cubes (`2.602 -> 0.323 ms` CPU, `2.616 -> 0.347 ms` GPU; `71.9 -> 85.2` fps `+18.5%`, `1% low 44.2 -> 50.1` clean) and lifting 9-level EW mean `+3.78%` even under external `rac1` build/oracle throttling (`L3 EW 72.9 -> 83.2` `+14.1%`, `shGPU 2.54 -> 0.62 ms`; `L4 EW 66.1 -> 71.2` `+7.7%`), while `RAC3_PERF_DATE_LOCAL_READ` (`VK_KHR_dynamic_rendering_local_read`) was verified bit-exact and kept `=0` default on desktop/RADV GPUs (since RADV CB/DCC flush overhead `+0.155 ms` net exceeded the `0.452 ms` `DATE copies` saved; available via `=1` for TBDR GPUs) and `from_rt && feedback` (`4739.9 Kpx`/frame) was audited as non-1:1 refraction/bilinear blur draws. Left toward 60 FPS everywhere (for M52): `L26 EW` (`51.2` fps clean) frame N-1 Z-read `wait for GL` stall (`~10-11 ms`) + `world` (`1.78-1.9 ms` GPU / `1.84 ms` CPU clean) + `Draw: GS replica` (`1.86 ms` GPU clean incl. `DATE copies` / `replica copies`) + residual `cascades 0/1/2` (`1.81 ms` GPU clean) + `Original's world vertices kept` (`0.81 ms` GPU clean); `L23 EW` (`85.2` fps, `1% low 50.1` clean) `game thread` (`~11.5 ms` avg / `47.2 ms` max spikes in `moby_pass` + skinning), `Draw: GS replica` (`2.28 ms` GPU clean), and `world` (`1.71 ms` GPU clean). M52 found level 26's read is the game's first act (its frame: the GPU's frame N-1 up to the last Z write, then the game's update) and that no primitive after the last moby place writes the read's area (the refraction and blur primitives' alpha test NEVER keeps their Z), and copies the read's area there with a fence of its own (`RAC3_PERF_ZREAD_COPY`: the read no longer waits for the post pass and the 2D, ~2.6 ms; `L26 EW` loaded pairs `+6.0 / +11.5 / +21.1 %`, the read's wait `19.3-20.0 -> 14.4-16.0 ms`), hands the keep compute to the GPU before the casters are recorded (`RAC3_PERF_KEEP_SPLIT`), and found level 23's 1% low spike (frame 8166, every run) to be a 2.78 MB WAD decompression, not the moby pass (`RAC3_PERF_WAD_FAST`: `19.5-22.2 -> 4.5-4.8 ms` a call, the frame `~48-55 -> ~34-41 ms`, the level's load `118.6 -> 31.9 ms`); left: the frame start's scene wait and `lit_frame` recording, the GPU up to the copy, L23's asset processing (`lv23_4905a8`), quiet-machine numbers (M52 "Left"). M53 took level 23's spike frame apart with an event log (two game frames and a load: the disc read, the WAD, 0x4905a8's vertex lighting bake, the new mobys' update), put the disc reads' sectors into RAM as one copy (`RAC3_PERF_DISC_COPY`: 1.9 -> 0.04 ms in that frame), hinted the queued reads ahead (`RAC3_PERF_DISC_PREFETCH`), moved the scratchpad DMAs as spans (`RAC3_PERF_SPR_SPAN`), and copied the replica's feedback and DATE runs' boxes instead of the whole render target (`RAC3_PERF_FB_BOX`, `RAC3_PERF_DATE_BOX`); left: 0x4905a8 (level 1's 0x4aec50) and the new mobys' update by hand, which need hook points and a regeneration (the user's call), L26's scene wait and `lit_frame` recording, quiet-machine numbers (M53 "Left"). M54 used the user's one regeneration for two hook points (`0x4aec50`, tfrag's lighting - a load's vertex light bake; `0x45b1a8`, the new mobys' first update; codegen fingerprint now `110613da225f`) and ported 0x4aec50 by hand on every level (`RAC3_PERF_TFRAG_LIGHT`: the load's call in level 23's frame 8166 4.3 -> 2.6 ms, exact: 65,602 calls compared); left: the ties' lighting `0x4b3368` (4.8 ms of that frame, no hook needed), level 23's class update `0x3a6870` under the new mobys' update, quiet-machine numbers (M54 "Left"). M55 ported the ties' lighting 0x4b3368 by hand on every level (`RAC3_PERF_TIE_LIGHT`, no hook point, no regeneration: -25 % a call, its 4 calls in level 23's frame 8166 4.7 -> 2.9 ms, exact: 65,572 calls compared, the blend path from forced input) and found level 23's class update `0x3a6870` not worth a port (~0 a frame, 2.8 ms once a load, level 23's own behaviour code); left: the micro programs the routine starts (0xb0 on the step function), the DMAC register writes, Original's rare lone picture frame, quiet-machine numbers (M55 "Left"). M56 took the world scene's serial tail off level 26's frame start (`RAC3_PERF_SCENE_TAIL`: the scene's wait `0.6-0.7 -> 0.25-0.3 ms`, `L26 EW` `55.3 -> 57.3` and `56.4 -> 57.7` fps loaded) and measured the GPU up to the copy (7.2 ms; three exact changes tried, none faster); left: ~0.7 ms on `L26 EW`, the tie walk on two threads, DATE by stencil, quiet-machine numbers (M56 "Left").
 - **The EFU on the VU interpreter and in the ports**: done in M33 (above); the picture of the core's set at 0x116078 changed toward
   the PS2's, and M33b found it closer to PCSX2's (levels 2, 17, 12's large changes; a 1-level part PCSX2 does not show, open).
 
@@ -5779,3 +5897,5 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_TFRAG_LIGHT=0` | (M54) tfrag's lighting 0x4aec50 as generated (the hook point not set; the draw frame's step 1 through `r.tr`) (by default the hand port, `src/perf/tfrag_light_hand.cpp`, on every level whose routine hashes as level 1's: at M54's hook point - a load's calls from the generated code - and at the draw frame's step 1; `=2` testing: the generated routine and the port from the same state at every call, compared, a summary at exit `[tlight]`; `RAC3_PERF_TFRAG_LIGHT_EVERY=n` one in n, `RAC3_PERF_TFRAG_LIGHT_LEVEL=n` on level n only) |
 | `RAC3_PERF_TIE_LIGHT=0` | (M55) the ties' lighting 0x4b3368 as generated (the draw frame's step 2 through `r.tr`) (by default the hand port, `src/perf/tie_light_hand.cpp`, on every level whose routine hashes as level 1's; `=2` testing: the generated routine and the port from the same state at every call, compared, a summary at exit `[tielight]` with the paths the port took; `RAC3_PERF_TIE_LIGHT_EVERY=n` one in n, `RAC3_PERF_TIE_LIGHT_LEVEL=n` on level n only; `RAC3_PERF_TIE_LIGHT_BLEND=1` with `=2`: also each checked call compared from its state with every listed tie given a blend of two matrices, then the state put back; with `RAC3_LOAD_LOG=1` each call over 0.2 ms timed, `[load] tie_light`, and the calls' CPU time summed at exit) |
 | `RAC3_LOAD_LOG=1` | (M54, testing) each call of 0x4aec50 and of the new mobys' first update 0x45b1a8 longer than 0.2 ms timed on the game's thread (`[load]`: wall and the thread's CPU ms) |
+| `RAC3_PERF_SCENE_TAIL=0` | (M56) the world scene's tail as before: the tie places' plan before the scenes' merges, the draw commands in one loop, the kept vertices' slots at the drawing (by default `1`: that plan made after the scene is handed over - the drawing waits for it at a tie place -, the merged vectors reserved once, the commands by ranges on the three scene threads, the slots with them; `=2` testing: the plans, commands and slots also made the old way, compared, a summary at exit `[perf] scene tail`) |
+| `RAC3_WSCENE_TIMES=1` | (M56, testing) the world scene build's parts timed (`[wst]`, a line every 300 builds) |
