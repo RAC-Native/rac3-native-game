@@ -69,6 +69,7 @@ enum Stage : int {
     kGpuAoBlur,         // (M41, detail) the occlusion's two blurs
     kGpuSplitGap,       // (M41) the GPU's idle between two parts of a frame (M36's split submit): from the part's last command done
                         // to the next part's first; not in the GPU's busy time (before M41 it was charged to the stage open)
+    kSplitSubmit,       // (M56) the main thread handing a part of the frame to the GPU (M36's split: the submit, or OpenGL's flush)
     kDebugMenu,         // the debug menu (ImGui) and this profiler's own view
     kProfiler,          // the profiler's own work: the GPU's results read back, the threads and memory sampled
     kScreenshots,       // testing: screenshots

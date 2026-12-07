@@ -38,6 +38,7 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -1070,6 +1071,20 @@ std::atomic<uint64_t> g_ws_chk_tietex{0}, g_ws_bad_tietex{0};
 std::atomic<uint64_t> g_ws_chk_vif{0}, g_ws_bad_vif{0};
 std::atomic<uint64_t> g_ws_tfrag_hits{0}, g_ws_tie_hits{0}, g_ws_tietex_skips{0};
 std::atomic<uint64_t> g_tfa_flag_runs{0}, g_tfa_flag_changed{0}, g_tfa_replayed{0};  // (the report: tfrag B starts given the state of the A draws before them)
+// (M56) RAC3_PERF_SCENE_TAIL: the build's tail after the tie walk (the scene's last part before the drawing may start). 1 (default):
+// the tie places' plan made after the scene is handed over (worker_loop, WorldFrame::late; the drawing waits for it at those places,
+// WorldFrame::plan_wait), the merged vectors reserved once at their sizes, the draw commands made by ranges on rac3-wscene,
+// rac3-wscene2 and rac3-mscene side by side, the kept vertices' slots made with them (mrp_world_plan_commands_end); 0 as before (the
+// tie plan on rac3-wscene before the merges, the commands in one loop, the slots at the drawing); 2 (testing) 1, with the tie plan
+// also made before the merges and the commands in one loop, compared (`[perf] scene tail`; the slots at the drawing, prepare)
+int scene_tail_mode() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_SCENE_TAIL");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+std::atomic<uint64_t> g_st_frames{0}, g_st_late{0}, g_st_plan_cmp{0}, g_st_plan_other{0}, g_st_plan_bad{0}, g_st_cmd_cmp{0}, g_st_cmd_bad{0};
 int wscene_mt_mode() {
     static const int m = [] {
         const char* e = std::getenv("RAC3_PERF_WSCENE_MT");
@@ -2717,6 +2732,27 @@ void w2_wait() {
     g_w2_helper->cv.wait(lk, [] { return !g_w2_helper->busy; });
 }
 
+// orig: (none) (M56, RAC3_PERF_SCENE_TAIL) the vectors merge_scene appends to reserved at once for the scenes `parts` (null: none) and
+// some room more (an eighth, at least 1024) for the effects' scene merged at the drawing: the merges copy each part once
+void reserve_merged(SceneFrame& f, std::initializer_list<const SceneFrame*> parts) {
+    size_t w = f.writes.size(), r = f.runs.size(), g = f.gdraws.size(), rc = f.recs.size(), ad = f.ad.size(), dt = f.draw_tex.size(), sv = f.sverts.size(),
+           ps = f.passes.size(), ck = f.check.size();
+    for (const SceneFrame* m : parts) {
+        if (m == nullptr) continue;
+        w += m->writes.size(), r += m->runs.size(), g += m->gdraws.size(), rc += m->recs.size(), ad += m->ad.size(), dt += m->draw_tex.size();
+        sv += m->sverts.size(), ps += m->passes.size(), ck += m->check.size();
+    }
+    auto room = [](size_t n) { return n + std::max<size_t>(n / 8, 1024); };
+    f.writes.reserve(room(w));
+    f.runs.reserve(room(r));
+    f.gdraws.reserve(room(g));
+    f.recs.reserve(room(rc));
+    f.ad.reserve(room(ad));
+    f.draw_tex.reserve(room(dt));
+    f.sverts.reserve(room(sv));
+    f.passes.reserve(room(ps));
+    f.check.reserve(ck);
+}
 // orig: (none) the mobys' scene (`m`) appended to the world's (`f`): its indices moved past the world's
 void merge_scene(SceneFrame& f, SceneFrame& m) {
     const uint32_t bw = static_cast<uint32_t>(f.writes.size()), bg = static_cast<uint32_t>(f.gdraws.size()), bsv = static_cast<uint32_t>(f.sverts.size()),
@@ -2891,8 +2927,21 @@ bool scenes_equal(const SceneFrame& a, const SceneFrame& b, std::string& why) {
     return true;
 }
 
+// (M56, testing: RAC3_WSCENE_TIMES=1) the build's parts timed, summed, a line `[wst]` every 300 builds: where a frame's scene goes
+const bool g_wst_on = std::getenv("RAC3_WSCENE_TIMES") != nullptr;
+enum { kWsTie, kWsTfrag, kWsShrub, kWsW2Wait, kWsMobys, kWsHelperWait, kWsMerge, kWsCommands, kWsTotal, kWsW2Start, kWsTiePlan, kWsMerge3, kWsN };
+std::atomic<uint64_t> g_ready_ns{0}, g_ready_n{0};
+struct WsTimes {
+    std::mutex m;
+    uint64_t n = 0;
+    double v[kWsN] = {};
+} g_wst;
+inline double ws_ms(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+    return std::chrono::duration<double, std::milli>(b - a).count();
+}
 void build(WorldFrame& wf) {
     const auto t0 = std::chrono::steady_clock::now();
+    double wst[kWsN] = {};
     SceneFrame& f = wf.scene;
     f.serial = wf.cap->serial;
     const WorldAssets* A = world_assets_for(wf.cap->level);
@@ -2947,8 +2996,10 @@ void build(WorldFrame& wf) {
         helper_join.on = true;
         helper_run([&] {
             const prof::Job pj(prof::kWorkerMobyScene);
+            const auto a = std::chrono::steady_clock::now();
             walk_mobys(mf, *g_moby_walker);
             if (mplan) mrp_world_plan_passes(*mplan, mf, 0, mf.passes.size());
+            if (g_wst_on) wst[kWsMobys] = ws_ms(a, std::chrono::steady_clock::now());
         });
     }
     const int mt = wscene_mt_mode();
@@ -2989,14 +3040,20 @@ void build(WorldFrame& wf) {
         sp.run_count = static_cast<uint32_t>(into.runs.size()) - sp.run_first;
         into.passes.push_back(sp);
     };
+    const int tail = scene_tail_mode();
+    ++g_st_frames;
     if (can_parallel) {
         ++g_wsmt_parallel;
         fresh(g_w2_walker);
-        SceneFrame f_tf, f_tie, f_sh;
+        SceneFrame f_tf, f_sh;
+        // (M56: the tie scene kept by its late plan, RAC3_PERF_SCENE_TAIL, after the build's end)
+        const std::shared_ptr<SceneFrame> f_tie_sp = std::make_shared<SceneFrame>();
+        SceneFrame& f_tie = *f_tie_sp;
         f_tf.serial = f_tie.serial = f_sh.serial = wf.cap->serial;
         std::shared_ptr<WorldPlan> p_tf = plan && has_tfrag ? mrp_world_plan_new() : nullptr;
         std::shared_ptr<WorldPlan> p_tie = plan ? mrp_world_plan_new() : nullptr;
         std::shared_ptr<WorldPlan> p_sh = plan && has_shrub ? mrp_world_plan_new() : nullptr;
+        const bool late = tail != 0 && has_tfrag && p_tie != nullptr;  // (M56: the tie places planned after the hand-over)
         struct W2Join {
             bool on = false;
             ~W2Join() {
@@ -3005,6 +3062,8 @@ void build(WorldFrame& wf) {
         } w2_join;
         w2_join.on = true;
         w2_run([&] {
+            const auto a = std::chrono::steady_clock::now();
+            if (g_wst_on) wst[kWsW2Start] = ws_ms(t0, a);
             if (has_tfrag) {
                 Build bt(f_tf, *g_w2_walker);
                 bt.A = A;
@@ -3014,6 +3073,8 @@ void build(WorldFrame& wf) {
                     if (cr.pass == 0) walk_one(bt, f_tf, cr, true);
                 if (p_tf) mrp_world_plan_passes(*p_tf, f_tf, 0, f_tf.passes.size());
             }
+            const auto b = std::chrono::steady_clock::now();
+            if (g_wst_on) wst[kWsTfrag] = ws_ms(a, b);
             if (has_shrub) {
                 Build bs(f_sh, *g_w2_walker);
                 bs.A = A;
@@ -3023,7 +3084,9 @@ void build(WorldFrame& wf) {
                     if (cr.pass == 2) walk_one(bs, f_sh, cr, true);
                 if (p_sh) mrp_world_plan_passes(*p_sh, f_sh, 0, f_sh.passes.size());
             }
+            if (g_wst_on) wst[kWsShrub] = ws_ms(b, std::chrono::steady_clock::now());
         });
+        const auto ty0 = std::chrono::steady_clock::now();
         {
             Build by(f_tie, *g_walker);
             by.A = A;
@@ -3031,22 +3094,62 @@ void build(WorldFrame& wf) {
             by.MA = MA;
             for (CaptureRange& cr : wf.cap->ranges)
                 if (cr.pass == 1) walk_one(by, f_tie, cr, true);
-            if (p_tie) mrp_world_plan_passes(*p_tie, f_tie, 0, f_tie.passes.size());
+            const auto tp = std::chrono::steady_clock::now();
+            if (p_tie && !late) mrp_world_plan_passes(*p_tie, f_tie, 0, f_tie.passes.size());
+            if (g_wst_on) wst[kWsTiePlan] = ws_ms(tp, std::chrono::steady_clock::now());
         }
+        const auto ty1 = std::chrono::steady_clock::now();
         w2_wait();
         w2_join.on = false;
+        const auto tm3 = std::chrono::steady_clock::now();
+        if (g_wst_on) wst[kWsTie] = ws_ms(ty0, ty1), wst[kWsW2Wait] = ws_ms(ty1, tm3);
         if (has_tfrag) {
+            if (late) ++g_st_late;
+            // (M56: the tie scene's plan made with RAC3_PERF_SCENE_TAIL=2's check: before the merges, as =0 makes it, compared with the late one)
+            std::shared_ptr<WorldPlan> p_tie_ref;
+            if (late && tail == 2) {
+                p_tie_ref = mrp_world_plan_new();
+                mrp_world_plan_passes(*p_tie_ref, f_tie, 0, f_tie.passes.size());
+            }
             f = std::move(f_tf);
             if (plan) wplan = std::move(p_tf);
+            if (tail != 0) {  // (M56: the merged vectors at their sizes once - the mobys' and, roughly, the effects' room included)
+                if (any_moby && parallel) helper_wait();
+                reserve_merged(f, {&f_tie, has_shrub ? &f_sh : nullptr, any_moby ? &mf : nullptr});
+            }
             const size_t n1 = f.passes.size();
             const uint32_t r1 = static_cast<uint32_t>(f.runs.size());
             merge_scene(f, f_tie);
-            if (plan) mrp_world_plan_append(*wplan, std::move(*p_tie), n1, r1);
+            if (plan && !late) mrp_world_plan_append(*wplan, std::move(*p_tie), n1, r1);
+            if (late) mrp_world_plan_size(*wplan, f.passes.size());  // (the tie places' plans: empty until the late plan fills them)
             if (has_shrub) {
                 const size_t n2 = f.passes.size();
                 const uint32_t r2 = static_cast<uint32_t>(f.runs.size());
                 merge_scene(f, f_sh);
                 if (plan) mrp_world_plan_append(*wplan, std::move(*p_sh), n2, r2);
+            }
+            if (late) {
+                // (M56) the tie places' plans made once the scene is handed over (the build's end, worker_loop): they are needed only at the
+                // tie places, after the frame's first places and its lighting; the drawing waits for them there (WorldFrame::plan_wait).
+                // Made from the tie scene (kept: the merge copied it), their runs moved by the merge's shift, into the places' slots
+                const size_t lo = n1, n = f_tie.passes.size();
+                wf.plan_late_lo = lo;
+                wf.plan_late_hi = lo + n;
+                const std::shared_ptr<WorldPlan> P = wplan;  // (held by the job: the frame takes it at the build's end)
+                const uint64_t serial = wf.cap->serial;
+                wf.late = [f_tie_sp, p_tie, p_tie_ref, P, lo, n, r1, serial] {
+                    mrp_world_plan_passes(*p_tie, *f_tie_sp, 0, n);
+                    if (p_tie_ref) {  // (=2: the late plan against the one made before the merges)
+                        uint64_t cmp = 0, other = 0;
+                        const int bad = mrp_world_plans_same(*p_tie, *p_tie_ref, 0, n, cmp, other);
+                        g_st_plan_cmp += cmp;
+                        g_st_plan_other += other;
+                        if (bad != 0 && g_st_plan_bad.fetch_add(static_cast<uint64_t>(bad)) < 5)
+                            std::fprintf(stderr, "[perf] scene tail: frame %llu: %d tie places' plans differ\n", static_cast<unsigned long long>(serial), bad);
+                    }
+                    mrp_world_plan_move(*P, std::move(*p_tie), lo, n, r1);
+                };
+                wf.plan_late_done.store(false);  // (after the job is set: worker_loop runs it, then marks it done)
             }
         } else {
             f = std::move(f_tie);
@@ -3056,6 +3159,7 @@ void build(WorldFrame& wf) {
             merge_scene(f, f_sh);
             if (plan) mrp_world_plan_append(*wplan, std::move(*p_sh), n2, r2);
         }
+        if (g_wst_on) wst[kWsMerge3] = ws_ms(tm3, std::chrono::steady_clock::now());
         if (mt == 2) {
             fresh(g_wseq_walker);
             SceneFrame f_ref;
@@ -3085,18 +3189,74 @@ void build(WorldFrame& wf) {
         }
         if (plan) mrp_world_plan_passes(*wplan, f, 0, f.passes.size());
     }
+    const auto th0 = std::chrono::steady_clock::now();
     if (any_moby && parallel) helper_wait();
     else if (any_moby) walk_mobys(mf, *g_walker);
+    const auto th1 = std::chrono::steady_clock::now();
     const size_t npass = f.passes.size();
     const uint32_t nrun = static_cast<uint32_t>(f.runs.size());
     if (any_moby) merge_scene(f, mf);
+    const auto th2 = std::chrono::steady_clock::now();
     if (plan) {
         if (mplan) mrp_world_plan_append(*wplan, std::move(*mplan), npass, nrun);
         else mrp_world_plan_passes(*wplan, f, npass, f.passes.size());
-        mrp_world_plan_commands(*wplan, f, wf.cap->level);
+        if (tail == 0) {
+            mrp_world_plan_commands(*wplan, f, wf.cap->level);
+        } else if (mrp_world_plan_commands_begin(*wplan, f, wf.cap->level)) {
+            // (M56) the commands by ranges: a third on rac3-wscene2, a third on rac3-mscene, the rest here (each run's words its own)
+            const size_t n = f.runs.size(), a = n / 3, b = 2 * n / 3;
+            WorldPlan& P = *wplan;
+            const SceneFrame& S = f;
+            struct Join {
+                bool w2 = false, h = false;
+                ~Join() {
+                    if (w2) w2_wait();
+                    if (h) helper_wait();
+                }
+            } join;
+            if (a != 0) {
+                join.w2 = true;
+                w2_run([&P, &S, a] { mrp_world_plan_commands_range(P, S, 0, a); });
+                join.h = true;
+                helper_run([&P, &S, a, b] { mrp_world_plan_commands_range(P, S, a, b); });
+            }
+            mrp_world_plan_commands_range(P, S, a != 0 ? b : 0, n);  // (under three runs: all here)
+            if (join.w2) w2_wait(), join.w2 = false;
+            if (join.h) helper_wait(), join.h = false;
+            mrp_world_plan_commands_end(P, S);
+            if (tail == 2) {  // (testing: the commands made again in one loop, compared)
+                std::shared_ptr<WorldPlan> r = mrp_world_plan_new();
+                mrp_world_plan_commands(*r, f, wf.cap->level);
+                ++g_st_cmd_cmp;
+                if (!mrp_world_plan_cmds_same(P, *r) && g_st_cmd_bad.fetch_add(1) < 5)
+                    std::fprintf(stderr, "[perf] scene tail: frame %llu: the commands differ\n", static_cast<unsigned long long>(wf.cap->serial));
+            }
+        }
         wf.plan = std::move(wplan);
     }
     f.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (g_wst_on) {
+        wst[kWsHelperWait] = ws_ms(th0, th1);
+        wst[kWsMerge] = ws_ms(th1, th2);
+        wst[kWsCommands] = ws_ms(th2, std::chrono::steady_clock::now());
+        wst[kWsTotal] = f.ms;
+        const std::lock_guard<std::mutex> lk(g_wst.m);
+        ++g_wst.n;
+        for (int k = 0; k < kWsN; ++k) g_wst.v[k] += wst[k];
+        if (g_wst.n == 300) {  // (a line every 300 builds: the last capture's serial and level)
+            const double n = static_cast<double>(g_wst.n);
+            std::fprintf(stderr, "[wst] serial %llu level %d: 300 builds, ms each: tie %.3f (its plan %.3f), tfrag %.3f, shrub %.3f (w2 started at %.3f), w2 wait %.3f, "
+                                 "merges %.3f, mobys %.3f, their wait %.3f, merge %.3f, commands %.3f, total %.3f\n", static_cast<unsigned long long>(wf.cap->serial),
+                         wf.cap->level, g_wst.v[kWsTie] / n, g_wst.v[kWsTiePlan] / n, g_wst.v[kWsTfrag] / n, g_wst.v[kWsShrub] / n, g_wst.v[kWsW2Start] / n,
+                         g_wst.v[kWsW2Wait] / n, g_wst.v[kWsMerge3] / n, g_wst.v[kWsMobys] / n, g_wst.v[kWsHelperWait] / n, g_wst.v[kWsMerge] / n,
+                         g_wst.v[kWsCommands] / n, g_wst.v[kWsTotal] / n);
+            const uint64_t rn = g_ready_n.exchange(0), rns = g_ready_ns.exchange(0);
+            std::fprintf(stderr, "[wst] the effects' merge on the drawing's thread: %.3f ms (%llu)\n", rn != 0 ? static_cast<double>(rns) / 1e6 / static_cast<double>(rn) : 0.0,
+                         static_cast<unsigned long long>(rn));
+            g_wst.n = 0;
+            for (double& x : g_wst.v) x = 0;
+        }
+    }
     f.ok = true;
     std::lock_guard<std::mutex> lk(g_tot_m);
     ++g_tot.frames;
@@ -3142,12 +3302,28 @@ void worker_loop() {
             build(*wf);
         } catch (...) {
             std::fprintf(stderr, "[mrpw] the scene's build failed\n");
+            wf->late = nullptr;  // (M56: no late plan of a failed build)
+            wf->plan_late_done.store(true);
         }
         {
             std::lock_guard<std::mutex> lk(g_done_m);
             wf->done.store(true);
         }
         g_done_cv.notify_all();
+        if (wf->late) {  // (M56: the tie places' plans, after the scene is handed over; a failure leaves them unplanned - drawn as before M28c)
+            try {
+                const prof::Job pj(prof::kWorkerScene);
+                wf->late();
+            } catch (...) {
+                std::fprintf(stderr, "[mrpw] the tie places' late plan failed\n");
+            }
+            wf->late = nullptr;
+            {
+                std::lock_guard<std::mutex> lk(g_done_m);
+                wf->plan_late_done.store(true);
+            }
+            g_done_cv.notify_all();
+        }
         {
             std::lock_guard<std::mutex> lk(w.m);
             w.busy = false;
@@ -3283,6 +3459,11 @@ void fx_close() {
 
 }  // namespace
 
+void WorldFrame::plan_wait() const {
+    if (plan_late_done.load()) return;
+    std::unique_lock<std::mutex> lk(g_done_m);
+    g_done_cv.wait(lk, [this] { return plan_late_done.load(); });
+}
 void WorldFrame::wait() const {
     std::unique_lock<std::mutex> lk(g_done_m);
     g_done_cv.wait(lk, [this] { return done.load() && fx_done.load(); });
@@ -3291,8 +3472,13 @@ void WorldFrame::wait() const {
 void WorldFrame::ready() {
     wait();
     if (merged.load()) return;
+    const auto t0 = std::chrono::steady_clock::now();
     if (scene.ok && fx.ok) merge_scene(scene, fx);
     merged.store(true);
+    if (g_wst_on) {  // (M56, testing: the effects' merge on the drawing's thread)
+        g_ready_ns += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        ++g_ready_n;
+    }
 }
 
 mrp::GpuWords& tpl_words() { return g_tw; }
@@ -3608,9 +3794,22 @@ bool scene_installed() { return g_installed; }
 void scene_report() {
     if (!g_installed) return;
     scene_sync();
+    if (g_wst_on && g_wst.n != 0) {
+        const double n = static_cast<double>(g_wst.n);
+        std::fprintf(stderr, "[wst] %llu builds, ms each: tie %.3f, tfrag %.3f, shrub %.3f (w2 started at %.3f), w2 wait %.3f, mobys %.3f, their wait %.3f, "
+                             "merge %.3f, commands %.3f, total %.3f\n", static_cast<unsigned long long>(g_wst.n), g_wst.v[kWsTie] / n, g_wst.v[kWsTfrag] / n,
+                     g_wst.v[kWsShrub] / n, g_wst.v[kWsW2Start] / n, g_wst.v[kWsW2Wait] / n, g_wst.v[kWsMobys] / n, g_wst.v[kWsHelperWait] / n,
+                     g_wst.v[kWsMerge] / n, g_wst.v[kWsCommands] / n, g_wst.v[kWsTotal] / n);
+    }
     if (tie_fast_mode() == 2)
         std::fprintf(stderr, "[mrpw] tie match check (RAC3_PERF_TIE_MATCH=2): %llu candidates compared, %llu differ\n",
                      static_cast<unsigned long long>(g_tie_fast_checked.load()), static_cast<unsigned long long>(g_tie_fast_bad.load()));
+    std::fprintf(stderr, "[perf] scene tail (M56, RAC3_PERF_SCENE_TAIL=%d): %llu builds, %llu with the tie places planned after the hand-over; =2: %llu tie places' plans "
+                         "compared (%llu from other registers), %llu differ; %llu frames' commands compared, %llu differ\n",
+                 scene_tail_mode(), static_cast<unsigned long long>(g_st_frames.load()), static_cast<unsigned long long>(g_st_late.load()),
+                 static_cast<unsigned long long>(g_st_plan_cmp.load()), static_cast<unsigned long long>(g_st_plan_other.load()),
+                 static_cast<unsigned long long>(g_st_plan_bad.load()), static_cast<unsigned long long>(g_st_cmd_cmp.load()),
+                 static_cast<unsigned long long>(g_st_cmd_bad.load()));
     std::fprintf(stderr,
                  "[perf] wscene mt (M50, RAC3_PERF_WSCENE_MT=%d): %llu frames (%llu parallel), %llu checked, %llu differ\n",
                  wscene_mt_mode(), static_cast<unsigned long long>(g_wsmt_frames.load()),
