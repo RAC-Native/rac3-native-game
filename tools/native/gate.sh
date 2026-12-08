@@ -21,8 +21,10 @@
 #   6. tours       tools/behav_trace/run_tours.py against the golden directory: per tour the behaviour trace's digest, the RAM
 #                  hash of every frame and the screenshots' hashes
 #   7. views       (INFO) each level's trace at the defaults against the widened view's (the game's course the same)
-#   8. guard       the bridge guard on the reference run: census (its RAM hash the golden's, the census not empty), and trap on
-#                  the player block (it must trap)
+#   8. guard       the bridge guard on the reference run: census (its RAM hash the golden's, the census and its report not empty),
+#                  and trap on the player block (it must trap)
+# The traces' comparer and the census's report are the shared engine's: engine/tools/ (behav_trace/verify_trace.py, which
+# run_tours.py imports; bridge/guard_report.py).
 # Every game run: headless, capped at 8 GB without swap, on the integrated GPU (Mesa / the Radeon driver).
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -159,7 +161,7 @@ if [ ! -d "$GOLDEN" ]; then row tours FAIL "no golden directory $GOLDEN (docs/na
     for d in "$OUT"/tours/*_d.r1bd; do
         [ -e "$d" ] || continue
         w=${d%_d.r1bd}_w.r1bd; [ -e "$w" ] || continue
-        if python3 tools/behav_trace/verify_trace.py "$d" "$w" > /dev/null 2>&1; then same=$((same + 1)); else diff=$((diff + 1)); dl="$dl $(basename "${d%_d.r1bd}")"; fi
+        if python3 engine/tools/behav_trace/verify_trace.py "$d" "$w" > /dev/null 2>&1; then same=$((same + 1)); else diff=$((diff + 1)); dl="$dl $(basename "${d%_d.r1bd}")"; fi
     done
     row views INFO "defaults vs widened: $same traces the same, $diff differ${dl:+ (}${dl# }${dl:+)}"
 fi
@@ -171,10 +173,10 @@ if [ $GUARD = 1 ] && [ -d "$GOLDEN" ] && [ -e "$GOLDEN/ref_d.hash" ]; then
         --set RAC3_BRIDGE_GUARD=census:"$ROOT/$OUT/guard/census.bin" --set RAC3_BRIDGE_RANGES=all "${MASKSET[@]}" > "$OUT/guard_census.log" 2>&1
     ge=$?
     counted=$(python3 -c "import struct,sys; d=open(sys.argv[1],'rb').read(0x400); print(struct.unpack_from('<Q',d,0x3f8)[0])" "$OUT/guard/census.bin" 2>/dev/null || echo 0)
-    python3 tools/bridge/guard_report.py census "$OUT/guard/census.bin" --binary "$BIN" > "$OUT/guard_report.txt" 2>/dev/null
+    python3 engine/tools/bridge/guard_report.py census "$OUT/guard/census.bin" --binary "$BIN" > "$OUT/guard_report.txt" 2> "$OUT/guard_report.err"
     fns=$(($(wc -l < "$OUT/guard_report.txt") - 1))
-    if [ $ge = 0 ] && [ "$counted" -gt 0 ]; then row guard PASS "census on ref_d: trace, RAM hash and shots as the goldens; $counted accesses, $fns (range, function) rows ($(secs $t0))"
-    else row guard FAIL "census run exit $ge, $counted accesses counted ($OUT/guard_census.log)"; fi
+    if [ $ge = 0 ] && [ "$counted" -gt 0 ] && [ $fns -gt 0 ]; then row guard PASS "census on ref_d: trace, RAM hash and shots as the goldens; $counted accesses, $fns (range, function) rows ($(secs $t0))"
+    else row guard FAIL "census run exit $ge, $counted accesses counted, $fns rows in the report ($OUT/guard_census.log, guard_report.err)"; fi
     rm -f "$OUT/guard/census.bin"
     t0=$(date +%s)
     env RAC3_BRIDGE_GUARD=trap RAC3_BRIDGE_RANGES=player RAC3_FRAMES=3000 \
