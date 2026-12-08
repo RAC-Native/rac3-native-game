@@ -5723,8 +5723,24 @@ A driver or a GPU found not to have the fault can have the compression back.
 
 Not for speed: [rendering.md](rendering.md) "M58". With Graphics Original on AMD's GPUs the render targets' colour is no longer compressed, as a
 compressed one now and then lost a few pixels of a draw on the 890M: level 26 71.0 -> 69.3 fps, 29 114.1 -> 103.3 (its 1 % low 59.6 -> 47.7), 16 99.5 -> 94.7,
-2 114.5 -> 107.9, 1 101.2 -> 94.7. Enhanced keeps the compression (without it level 26 59.6 -> 57.0, level 1 77.8 -> 71.9) and is as it was. The barriers
-for the re-begun renderings cost nothing that can be measured.
+2 114.5 -> 107.9, 1 101.2 -> 94.7 (3 rounds). Enhanced keeps the compression (without it level 26 59.6 -> 57.0, level 1 77.8 -> 71.9) and is as it was. The barriers
+for the re-begun renderings cost nothing that can be measured. `RAC3_COLOR_COMPRESSION=1` (testing) forces the compression back on in Original.
+
+**Level 29 Original no longer holds 60** in two bursts of heavy blended effects, frames 4541..4557 and 4720..4734 of the census window. Four more interleaved
+pairs (1.4 to 1.5 other cores busy):
+
+| | main | M58 |
+|---|---|---|
+| 1 % low, fps | 60.1, 62.3, 61.1, 61.5 | 49.0, 48.8, 47.4, 46.8 |
+| frames over 16.67 ms, of 600 | 2, 2, 3, 1 | 17, 19, 18, 17 |
+| frame time in the bursts / outside, ms | 13.45 / 8.79 | 16.58 / 9.22 |
+| the effects' GPU time in the bursts, ms | 8.45 | 11.24 |
+
+They are the same frames, slow on main too: 18 of M58's 20 slowest are among main's 20. The cause is the compression: M58 with it back on gives 1 % lows of 54.0 and
+60.6; with the barriers off instead, 47.7 and 48.7. It is not images made during play: 1,493 made, 22,468 taken from the pool and 184 missed on both
+sides, and no target is converted.
+
+Left: a cheaper way to draw heavy blended effects on uncompressed targets; the rest in rendering.md "M58".
 
 ## What is left toward 60 frames a second
 

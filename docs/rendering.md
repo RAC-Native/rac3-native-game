@@ -923,16 +923,17 @@ runs it. Fixed: level 1, 760 frames compared, 0 differ.
 | L2 Original | 114.5, 79.8, 6.63 | 107.9, 72.5, 7.20 |
 | L1 Original | 101.2, 81.8, 6.80 | 94.7, 78.1, 7.41 |
 
-Every Original mean stays over 60; level 29's 1 % low falls from 59.6 to 47.7.
+Every Original mean stays over 60, but **level 29 Original no longer holds 60** in two bursts of effects (performance.md "M58").
 
 **What is left**:
 
-- Level 29's 1 % low (not looked into: it makes targets again every frame, and an uncompressed one may cost more to clear).
+- A cheaper way to draw heavy blended effects on uncompressed targets (level 29's bursts).
 - `vk_targets_original`: if no image can be made when Graphics changes (video memory short), the old kind's pooled images are not freed
   and the making is tried every frame with no line in the log. The picture stays right.
-- After Enhanced and back, Original's bottom edge differs from a run never switched (level 2: 4,866 pixels, up to 70 levels), on main too. Probably
-  rows of the target outside the drawn area, which keep what they held.
-- Enhanced's flake.
+- After Enhanced and back, Original's bottom edge differs from a run never switched (level 2: 4,866 pixels, up to 70 levels), on main too. The cause
+  is not proved; probably rows of the target outside the drawn area, which keep what they held.
+- Level 23's Enhanced flake: the cause not found (above). Level 26 Enhanced's frame 4866: odd once, not repeated in two more runs.
+- The shadow maps' check is only 2,400 draws.
 
 ## Switches
 
