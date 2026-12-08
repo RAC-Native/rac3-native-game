@@ -128,6 +128,7 @@
 #include <runtime/ipu/movie_hw.h>
 #include <runtime/kernel/disc.h>
 #include <runtime/gs/gs_draw.h>
+#include <runtime/gs/gs_draw_vk.h>
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/vk/vk_context.h>
 #include <runtime/vk/vk_shaders.h>
@@ -154,6 +155,7 @@
 #include <unordered_map>
 #include <iterator>
 #include <set>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -567,6 +569,65 @@ void frame_begin(int fb_w, int fb_h) {
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 }
+// orig: (none) (M57, testing, Vulkan, the pipelined frames: RAC3_REDRAW=<n>:<from>-<to>) each of those host frames drawn n more times before its
+// own drawing, the render targets' depth read back after each: the same primitives and the same scene, so every one should be the same
+// (`[redraw]`: the depths that came out, how many times each, and where each differs from the commonest one, in 8 x 8 tiles:
+// page:(x,y)xpixels). What varies in the GPU's rasterising with nothing of ours varying, many times a run. The scene's other work (the
+// terrain's vertices, the kept ones, the shadow maps) is done for the first alone, and the targets start each from the one before: the
+// first may differ where a depth is not wholly drawn again, and those frames' pictures are not a normal run's
+void redraw_check(host::DisplayFrame& df, uint64_t frame, int fb_w, int fb_h) {
+    static int times = 0;
+    static const std::pair<unsigned long long, unsigned long long> range = [] {
+        unsigned long long a = 1, b = 0;
+        if (const char* e = std::getenv("RAC3_REDRAW"); e != nullptr && std::sscanf(e, "%d:%llu-%llu", &times, &a, &b) != 3) times = 0;
+        return std::pair{a, b};
+    }();
+    if (times <= 0 || frame < range.first || frame > range.second || !vk::is_active()) return;
+    struct Depth {
+        int count = 0;
+        std::map<uint32_t, std::vector<uint32_t>> px;  // (by page; its width after its pixels)
+    };
+    std::map<uint64_t, Depth> seen;
+    for (int k = 0; k < times; ++k) {
+        host::gs_display_draw(df, fb_w, fb_h);
+        std::map<uint32_t, std::vector<uint32_t>> px;
+        uint64_t h = 0xcbf29ce484222325ull;
+        for (uint32_t page = 0; page < 512; ++page) {
+            vk::GpuImage* d = gs::vk_rt_depth(page);
+            if (d == nullptr) continue;
+            std::vector<uint32_t>& z = px[page];
+            z.resize(static_cast<size_t>(d->width) * d->height);
+            vk::read_image_region(*d, VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, static_cast<int>(d->width), static_cast<int>(d->height), 4, z.data());
+            z.push_back(d->width);
+            for (uint32_t u : z) h = (h ^ u) * 0x100000001b3ull;
+        }
+        Depth& s = seen[h];
+        if (s.count++ == 0) s.px = std::move(px);
+        vk::end_frame();
+        frame_begin(fb_w, fb_h);
+    }
+    const auto top = std::max_element(seen.begin(), seen.end(), [](const auto& a, const auto& b) { return a.second.count < b.second.count; });
+    std::fprintf(stderr, "[redraw] frame %llu: %d draws, %zu depths, the commonest %016llx x %d\n", static_cast<unsigned long long>(frame), times, seen.size(),
+                 static_cast<unsigned long long>(top->first), top->second.count);
+    for (const auto& [h, s] : seen) {
+        if (h == top->first) continue;
+        std::string l;
+        size_t tiles = 0;
+        for (const auto& [page, z] : s.px) {
+            const auto it = top->second.px.find(page);
+            if (it == top->second.px.end() || it->second.size() != z.size()) {  // (a target the commonest has not, or of another size)
+                l += " " + std::to_string(page) + ":another target";
+                continue;
+            }
+            std::map<std::pair<size_t, size_t>, int> t;
+            for (size_t i = 0; i + 1 < z.size(); ++i)
+                if (z[i] != it->second[i]) ++t[{i % z.back() / 8, i / z.back() / 8}];
+            for (const auto& [at, n] : t)
+                if (tiles++ < 12) l += " " + std::to_string(page) + ":(" + std::to_string(at.first) + "," + std::to_string(at.second) + ")x" + std::to_string(n);
+        }
+        std::fprintf(stderr, "[redraw]   %016llx x %d: %zu tiles%s\n", static_cast<unsigned long long>(h), s.count, tiles, l.c_str());
+    }
+}
 void frame_present() {
     if (vk::is_active()) {
         vk::end_frame();
@@ -976,6 +1037,7 @@ int main(int /*argc*/, char** /*argv*/) {
             const double t1 = glfwGetTime();
             j.take_wait_ms = (t1 - tw) * 1000.0;
             prim_dump(j.df.prims, j.frame);  // (testing: RAC3_GS_PRIMDUMP)
+            redraw_check(j.df, j.frame, fb_w, fb_h);  // (testing: RAC3_REDRAW)
             {
                 RAC3_PROF_ZONE(kDraw);
                 host::gs_display_draw(j.df, fb_w, fb_h);
