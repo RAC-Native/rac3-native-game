@@ -43,7 +43,9 @@ engine/            rac-engine, the engine the native ports share: a git submodul
                    Vulkan safety net, once src/host/vk_safety.*: docs/vulkan.md). Since stage A2 (2026-12-07):
                    rac::profiler (once src/profiler/), rac::jobs (the job pool, once src/jobs/: nothing calls it yet;
                    RAC_KNOB_JOBS_ONE_CALLER 0) and rac::vk's device context (once runtime/vk/vk_context.*;
-                   RAC_KNOB_VK_RAY_TRACING 0). src/platform/platform.h, src/io/mapped_file.h,
+                   RAC_KNOB_VK_RAY_TRACING 0). Since stage A3 (2026-12-08): rac::verify (the behaviour trace's file and the
+                   bridge guard's core, whose RAC3 parts are src/host/behav_trace.* and src/game/bridge/guard.*), with
+                   engine/tools/ (verify_trace.py, guard_report.py): docs/native.md. src/platform/platform.h, src/io/mapped_file.h,
                    src/profiler/host_profiler.h and runtime/vk/vk_context.h forward (rac3::platform, rac3::MappedFile,
                    rac3::prof, rac3::vk). The engine's include path is
                    never given to the game's units: rac3_game (libmc.cpp) and the exporters (they compile generated
