@@ -776,8 +776,83 @@ caster passes (`kVsReplay`) and the world's lit passes (`kVsReplayW`) take them:
 emit. Casters that cannot discard have no fragment stage. Original's programs are the old ones. The pictures, the shadow maps, RAM and
 the traces are main's (Vulkan and OpenGL); level 1 High on Vulkan: GPU 17.4 to about 10.4 ms a frame.
 
+## M57: the depth targets without the driver's compression (2026-12-08)
+
+**Original's picture on Vulkan varied from run to run.** A2 found it in the 4:3 tour (frames 6027, 9069..9085); RAM never varied. What
+varied: single 8 x 8 tiles of the render target (512 x 512 there) in which a tie's face was missing, the terrain behind it showing, by
+up to 84 levels.
+
+**The cause: a compressed depth tile goes wrong, on the Radeon 890M with Mesa's RADV 26.0.8; the fault is the driver's or the GPU's**
+(which of the two is not known). Observed:
+
+- The depth left in a bad tile is the plane of one tie triangle over the whole tile, past that triangle's edges, where nothing was drawn
+  at that depth; the colour is the terrain's, drawn before. What is drawn there later fails the depth test. That is what a tile stored
+  as one plane with its coverage lost looks like (the last step is inference: the tiles' stored form cannot be read).
+- With the tiles' compression off (`RADV_DEBUG=nohiz`) it is never seen. The colour's compression, the binning and the NGG culling do
+  not matter (`nodcc`, `nobinning`, `nonggc`: bad in 4 runs of 4).
+- The sky, the terrain and the ties are drawn in one rendering instance, where Vulkan keeps their order. Barriers for the depth, the
+  colour or both at every rendering's beginning change nothing (12 runs of 12 bad).
+- The same frame drawn over and over from the same data (`RAC3_REDRAW`, below) gives different depths.
+
+Enhanced has it too. It is older than it looked: M48's unsplit batches (`RAC3_PERF_OPAQUE_NOSPLIT`) and M49's state cache made it common
+at the tour's frames (either one off and those are right, 4 runs of 4), but with the unsplit batches off two other frames still varied.
+A depth barrier after the terrain, tried first, cured 9069..9085 and left 6027.
+
+| the same frames drawn 60 times each (frames 4256..4295 after a teleport to the tour's 9050 place, and the tour's 5990..6035) | draws | wrong |
+|---|---:|---:|
+| as before, 512 x 512 (the default, Original's resolution) | 5,160 | 175 |
+| as before, 960 x 617 (widened, Render Resolution x0.50) | 5,160 | 21 |
+| as before, 960 x 823, 1440 x 1234, 1920 x 1234 Original, 1920 x 1234 Enhanced | 5,160 each | 0 |
+| as before, `RAC3_PERF_OPAQUE_NOSPLIT=0`, 512 x 512 | 5,160 | 9 |
+| `RADV_DEBUG=nohiz`, 512 x 512 and 960 x 617 | 10,320 | 0 |
+| **M57**, 512 x 512 Original and Enhanced, 960 x 617 | 15,480 | 0 |
+
+At 1920 x 1080 it was not seen in 26,640 more draws of 1,776 frames on levels 1, 2, 3 and 26. That does not show it cannot happen: at
+512 x 512 only some 7 of the tour's 6,300 frames are touched, and none of 2,000 on each of eleven other levels.
+
+**The fix**: the render targets' depth images are made without the driver's compression (`VK_EXT_image_compression_control`: the
+engine's `vk::create_image_uncompressed`) on AMD's GPUs, at every size. Exact: a depth buffer's compression is not meant to change its
+contents. The shadow maps keep theirs: they were not looked at for the fault. `RAC3_DEPTH_COMPRESSION=1` (testing): as before; `=0`:
+uncompressed on any GPU that can. A driver without the extension: as before, with a line in the log.
+
+**Which picture is right**: the one with no such tile, the one picture every stable configuration gives (HiZ off, shader waits, every
+`RAC3_PERF_` switch off, `OPAQUE_NOSPLIT=0`, `VK_STATE_CACHE=0`: 20 runs, the same frame for frame). OpenGL's agrees: at frames
+4268..4273 of the reproducer, on the pixels where main's picture and M57's differ by more than 2 levels, OpenGL's is within 1 level of
+M57's and up to 43 off main's.
+
+**Proof** (main's binary `3df3b68fd6dd` against M57's `94fcb52e4e04`, interleaved, the 890M, no NVIDIA string in any log):
+
+- The short reproducer: main 15 runs of 15 wrong, M57 0 of 15. The tour's frames 6000..6040: M57 0 of 24. The tour to 9200, every
+  picture from 2900 and the RAM every frame: main 6 of 6 wrong, M57 0 of 6; RAM the same in all twelve. The tour at 4:3 Enhanced: M57 0 of 3.
+- Eleven levels at 4:3 (2, 3, 4, 8, 12, 16, 20, 22, 26, 29, 31), 2,001 pictures each: M57's the same as with HiZ off, and as main's.
+- Nine main / M57 pairs (Vulkan: L1, L2, L26 Original widened, L1 Original 4:3 at 1080, L1, L23, L26 Enhanced; OpenGL: L1 both modes): RAM
+  unmasked every frame, traces and shots the same; 701 pictures each the same but one on L23 Enhanced (below).
+- `tools/native/gate.sh` PASS (1,011 s). Its tours draw with OpenGL, which M57 does not reach.
+
+**The cost** (the same binary, `RAC3_DEPTH_COMPRESSION=1` then the default, order swapped in round 2; 1.3 to 1.8 other cores busy; fps, GPU ms;
+means of two rounds):
+
+| | compressed | M57 |
+|---|---|---|
+| L26 Original / Enhanced | 74.5 (5.38) / 61.4 (9.88) | 71.8 (5.72) / 59.4 (10.28) |
+| L1 Original / Enhanced | 103.4 (6.39) / 82.5 (9.83) | 100.5 (6.82) / 77.1 (10.79) |
+| L3 Original | 138.8 (5.10) | 128.7 (5.53) |
+| L23 Enhanced | 88.4 (8.79) | 85.5 (9.44) |
+
+**Not this**: M55's lone Original frames on level 2 (one such frame, 4145, came in a run with HiZ off: another cause, open) and M43's
+Enhanced flake (it shows on OpenGL too, predates M48, and is a few pixels by one level). The flake is as it was: the L23 Enhanced pair's odd frame is
+one, and with repeats 3 of main's 10 runs there and 4 of M57's 10 had one (1 to 15 pixels by one level; in the five saved, all at x 220 to 253).
+
+**Also found**: rendering begun again on a target with no barrier since it last ended is a hazard by Vulkan's rules
+(`SYNC-HAZARD-READ-AFTER-WRITE` at `vkCmdBeginRendering`: colour, depth, stencil). The validation layer reports it only with
+`khronos_validation.syncval_load_op_after_store_op_validation = true` in its settings file, off by default: the "0 hazards" of M51,
+M56 and A2 were without it. No effect seen on RADV; not changed here.
+
 ## Switches
 
+- M57's: `RAC3_DEPTH_COMPRESSION=1|0` (testing: the render targets' depth images compressed as before / uncompressed on any GPU);
+  `RAC3_REDRAW=<n>:<from>-<to>` (testing, Vulkan: each of those frames drawn n more times before its own drawing, the render targets'
+  depths compared, `[redraw]` lines; slow; those frames' pictures are not a normal run's).
 - M33c's: `RAC3_GS_RT_DATE=0` (testing: the destination alpha test left out in render targets, as before M33c);
   `RAC3_GS_PRIMDUMP=<f1>,..` (`RAC3_GS_PRIMDUMP_DIR`; testing: the replica's primitives of those frames as text, every register
   and vertex as the GS takes them); `RAC3_GS_PCRTC=1` (testing: PMODE, SMODE1 / 2, DISPFB / DISPLAY 1 and 2, EXTBUF, EXTDATA,
