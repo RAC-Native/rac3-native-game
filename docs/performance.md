@@ -5004,7 +5004,7 @@ EW mean across all 9 levels: **`+3.78%`** (every single level reduced `shCPU` an
 - **Proofs, VVL & gate**:
   - Final `0e5accf` spot equivalence (`same.sh` `bin_main` vs `0e5accf` VK): `L26 OW`, `L26 EW`, `L2 OW`, and `L23 EW` (`fin_L23_EW_vk_re` `0/701` after `1/701` M43 frame-`8281` flake on initial `fin_L23_EW_vk`) all passed **`0/701` `fbhash` diffs**, `0` RAM/shots/trace diffs; `RAC3_SHADOW_HASH=100` (`L26 EW` `17/17`, `L23 EW` `54/54`) **`0 differ`**.
   - Full `b239f39` verification sweep (same code with `DATE_LOCAL_READ=1` default): `26/26` OW/O4 (`13` VK + `13` GL) `0/701` `fbhash`; `4/4` VK EW (`L26, L23, L3, L16`) `0/701`; `3/4` GL EW `0/701` (`L23 EW GL` `1/701`/`2/701` isolated-frame flake matching M43; `sc_main` & `sc_m51` `0/701`); `RAC3_SHADOW_HASH=100` on `L3 EW` (`51/51`) and `L1 EW` (`m51_sh_L1_EW_re` `11/11`) `0 differ`; `6/6` VK switch-isolation (`copt0`, `datelr0`) `0/701`.
-  - VVL + Sync Validation (`RAC3_VK_VALIDATION=1 VK_LAYER_VALIDATE_SYNC=1`): `0` `SYNC-HAZARD` / validation errors on `L26 EW`, `L23 EW` (excl. pre-existing `vk_lit_set` cube `00344`), and `L2 OW` (excl. pre-existing shutdown `05137`).
+  - VVL + Sync Validation (`RAC3_VK_VALIDATION=1 VK_LAYER_VALIDATE_SYNC=1`): `0` `SYNC-HAZARD` / validation errors on `L26 EW`, `L23 EW` (excl. pre-existing `vk_lit_set` cube `00344`), and `L2 OW` (excl. pre-existing shutdown `05137`). (Without the layer's check of a load after a store, off by default: M58 found and fixed what it reports.)
   - Final `tools/native/gate.sh --out scratch/m51/gate` (`0e5accf wip/m51`, binary `94212d3f541b`): **`GATE: PASS`** (`1038s`, codegen `38603b01f036`, `0` compiled / `0` warnings, oracle `15` checks ok, `14/14` tours PASS `958s`, `views` `7` same `0` differ, `guard` census `5635886` / `424` + trap PASS, `0` NVIDIA).
 
 ## M52: level 26's Z read from a copy where the frame's Z writes end; level 23's spike was a WAD decompression (2026-12-05)
@@ -5672,7 +5672,7 @@ All on the final code (`a99f938`, binary sha256 `4f243812579c`): **30 pairs, RAM
   side) differ in 0. The script's text match failed on the NAS (it has shown NUL bytes in a fresh log before); it now matches whole lines.
 - `PLAN_THREAD=2` **on Vulkan segfaults, on main too**: its check in `prepare` compares the vectors M49's `VK_STATE_CACHE` swap has just
   replaced. Left as it is (a testing mode); run on OpenGL above.
-- Validation (`RAC3_VK_VALIDATION=1 VK_LAYER_VALIDATE_SYNC=1`, L26 EW to frame 4,350): main and M56 alike, 0 hazards and the known shutdown message.
+- Validation (`RAC3_VK_VALIDATION=1 VK_LAYER_VALIDATE_SYNC=1`, L26 EW to frame 4,350): main and M56 alike, 0 hazards and the known shutdown message. (Without the layer's check of a load after a store, off by default: M58 found and fixed what it reports.)
 - `tools/native/gate.sh` on `a99f938`: **GATE: PASS** (1,073 s; codegen `110613da225f`, build 0 objects, oracle 15 checks, 14 / 14 tours, views 7 the same, guard census and trap).
 
 ### Timings
@@ -5718,6 +5718,29 @@ depth is no longer compressed on AMD's GPUs (the shadow maps' still is). It cost
 compression off for every image (level 1 Enhanced 63.8), the unsplit batches off (level 26 Enhanced 50.8; two frames still varied), those
 batches with the late-tested program (level 26 -2 to -3 fps; nothing wrong seen, but the split paths it leaves had shown the fault).
 A driver or a GPU found not to have the fault can have the compression back.
+
+## M58: Original's colour targets without the driver's compression: what it costs (2026-12-08)
+
+Not for speed: [rendering.md](rendering.md) "M58". With Graphics Original on AMD's GPUs the render targets' colour is no longer compressed, as a
+compressed one now and then lost a few pixels of a draw on the 890M: level 26 71.0 -> 69.3 fps, 29 114.1 -> 103.3 (its 1 % low 59.6 -> 47.7), 16 99.5 -> 94.7,
+2 114.5 -> 107.9, 1 101.2 -> 94.7 (3 rounds). Enhanced keeps the compression (without it level 26 59.6 -> 57.0, level 1 77.8 -> 71.9) and is as it was. The barriers
+for the re-begun renderings cost nothing that can be measured. `RAC3_COLOR_COMPRESSION=1` (testing) forces the compression back on in Original.
+
+**Level 29 Original no longer holds 60** in two bursts of heavy blended effects, frames 4541..4557 and 4720..4734 of the census window. Four more interleaved
+pairs (1.4 to 1.5 other cores busy):
+
+| | main | M58 |
+|---|---|---|
+| 1 % low, fps | 60.1, 62.3, 61.1, 61.5 | 49.0, 48.8, 47.4, 46.8 |
+| frames over 16.67 ms, of 600 | 2, 2, 3, 1 | 17, 19, 18, 17 |
+| frame time in the bursts / outside, ms | 13.45 / 8.79 | 16.58 / 9.22 |
+| the effects' GPU time in the bursts, ms | 8.45 | 11.24 |
+
+They are the same frames, slow on main too: 18 of M58's 20 slowest are among main's 20. The cause is the compression: M58 with it back on gives 1 % lows of 54.0 and
+60.6; with the barriers off instead, 47.7 and 48.7. It is not images made during play: 1,493 made, 22,468 taken from the pool and 184 missed on both
+sides, and no target is converted.
+
+Left: a cheaper way to draw heavy blended effects on uncompressed targets; the rest in rendering.md "M58".
 
 ## What is left toward 60 frames a second
 
@@ -5909,4 +5932,6 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_SCENE_TAIL=0` | (M56) the world scene's tail as before: the tie places' plan before the scenes' merges, the draw commands in one loop, the kept vertices' slots at the drawing (by default `1`: that plan made after the scene is handed over - the drawing waits for it at a tie place -, the merged vectors reserved once, the commands by ranges on the three scene threads, the slots with them; `=2` testing: the plans, commands and slots also made the old way, compared, a summary at exit `[perf] scene tail`) |
 | `RAC3_WSCENE_TIMES=1` | (M56, testing) the world scene build's parts timed (`[wst]`, a line every 300 builds) |
 | `RAC3_DEPTH_COMPRESSION=1` | (M57, Vulkan, testing) the render targets' depth images with the driver's compression, as before M57: 3 to 7 % faster on the 890M, single 8 x 8 tiles wrong now and then (rendering.md "M57") |
-| `RAC3_REDRAW=<n>:<from>-<to>` | (M57, testing, Vulkan) those frames drawn n more times each, the depths compared (`[redraw]`; rendering.md "M57") |
+| `RAC3_REDRAW=<n>:<from>-<to>` | (M57, testing, Vulkan) those frames drawn n more times each, the targets' depths and (M58) colours and the picture compared (`[redraw]`; rendering.md "M57", "M58") |
+| `RAC3_COLOR_COMPRESSION=1` | (M58, testing, Vulkan) the render targets' colour compressed with Graphics Original too, as before; `=0` with neither (rendering.md "M58") |
+| `RAC3_VK_BEGIN_BARRIER=0` | (M58, testing, Vulkan) no barrier where a rendering begins on what another stored (rendering.md "M58") |

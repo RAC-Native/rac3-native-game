@@ -51,6 +51,8 @@ bool mrp_world_install();
 void mrp_world_set_frame(std::shared_ptr<WorldFrame> wf);
 // orig: (none) gs_draw.h Viewport::world_3d
 void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c);
+// (M58, testing: RAC3_REDRAW_LIT) the frame's kept vertices and shadow maps made again at its next drawing
+void mrp_world_redraw();
 // orig: (none) testing (RAC3_MRPW_TEXCHECK): the replica's world triangles' textures against the scene's level textures
 void mrp_world_texcheck(const std::vector<gs::Primitive>& prims, const std::shared_ptr<WorldFrame>& wf);
 // (M28c, RAC3_PERF_PLAN_THREAD) the frame's batches and draw commands made on the scene's workers (rac1's build_triangles there):

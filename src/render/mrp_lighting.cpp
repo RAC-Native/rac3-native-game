@@ -616,6 +616,7 @@ void vk_caster_target(vk::GpuImage& img, VkImageView layer, int size, int vp) {
     if (img.layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) vk::transition_image(vk::cmd(), img, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     vk::RenderTarget t{};
     t.depth_view = layer;
+    t.depth_image = img.image;  // (M58)
     t.depth_format = img.format;
     t.width = t.height = static_cast<uint32_t>(size);
     vk::set_scissor(false);
@@ -1626,6 +1627,7 @@ void vk_post_draw(int prog, vk::GpuImage& target, VkImageView view, int w, int h
     if (target.layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) vk::transition_image(vk::cmd(), target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     vk::RenderTarget t{};
     t.color_view = view != VK_NULL_HANDLE ? view : target.view;
+    t.color_image = target.image;  // (M58)
     t.color_format = target.format;
     t.width = static_cast<uint32_t>(std::max(1, w));
     t.height = static_cast<uint32_t>(std::max(1, h));

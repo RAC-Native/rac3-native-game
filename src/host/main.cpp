@@ -570,11 +570,14 @@ void frame_begin(int fb_w, int fb_h) {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 }
 // orig: (none) (M57, testing, Vulkan, the pipelined frames: RAC3_REDRAW=<n>:<from>-<to>) each of those host frames drawn n more times before its
-// own drawing, the render targets' depth read back after each: the same primitives and the same scene, so every one should be the same
-// (`[redraw]`: the depths that came out, how many times each, and where each differs from the commonest one, in 8 x 8 tiles:
-// page:(x,y)xpixels). What varies in the GPU's rasterising with nothing of ours varying, many times a run. The scene's other work (the
-// terrain's vertices, the kept ones, the shadow maps) is done for the first alone, and the targets start each from the one before: the
-// first may differ where a depth is not wholly drawn again, and those frames' pictures are not a normal run's
+// own drawing, the render targets' depths and colours and the frame's own picture read back after each: the same primitives and the same
+// scene, so every one should be the same (`[redraw]`: an image that came out in more than one way, how many times each, and the pixels
+// that differ from the commonest). What varies in the GPU's work with nothing of ours varying, many times a run. The scene's
+// other work (the terrain's vertices, the kept ones, the shadow maps) is done for the first alone (M58: RAC3_REDRAW_LIT=1, the kept
+// vertices and the shadow maps each time - and with them the lighting's own steps, the sun's turn: a place where those have settled),
+// and the targets start each from the one before: the first 24 are left out, and those frames'
+// pictures are not a normal run's. The images: z<page> and c<page> a target's depth and colour, k<page> the copy of it its own
+// primitives sample, picture the frame's own (M58: RAC3_REDRAW_IMAGES=<name>,.. those alone, faster)
 void redraw_check(host::DisplayFrame& df, uint64_t frame, int fb_w, int fb_h) {
     static int times = 0;
     static const std::pair<unsigned long long, unsigned long long> range = [] {
@@ -583,49 +586,131 @@ void redraw_check(host::DisplayFrame& df, uint64_t frame, int fb_w, int fb_h) {
         return std::pair{a, b};
     }();
     if (times <= 0 || frame < range.first || frame > range.second || !vk::is_active()) return;
-    struct Depth {
+    static const bool lit = std::getenv("RAC3_REDRAW_LIT") != nullptr;
+    static const std::string images = std::getenv("RAC3_REDRAW_IMAGES") != nullptr ? "," + std::string(std::getenv("RAC3_REDRAW_IMAGES")) + "," : "";
+    struct Way {
         int count = 0;
-        std::map<uint32_t, std::vector<uint32_t>> px;  // (by page; its width after its pixels)
+        std::vector<uint32_t> px;
     };
-    std::map<uint64_t, Depth> seen;
-    for (int k = 0; k < times; ++k) {
+    struct Image {
+        uint32_t w = 0;
+        std::vector<Way> ways;
+        int more = 0;  // (draws of ways past the sixth, not kept)
+    };
+    struct Read {
+        std::string name;
+        uint32_t w = 0;
+        size_t at = 0, n = 0;  // (in the draw's part of the buffer, 32-bit texels)
+    };
+    // (each draw's images copied on the GPU into its part of a buffer, compared here once kParts draws are done: the draws follow each
+    // other as a run's frames do)
+    constexpr size_t kParts = 8;
+    static vk::GpuBuffer buf;
+    size_t part = 0;  // (a draw's part, in texels: what the first draw's images need)
+    std::map<std::string, Image> seen;  // ("z<page>", "c<page>", "k<page>", "picture")
+    std::vector<std::vector<Read>> reads;
+    auto compare = [&] {
+        vk::wait_idle();
+        for (size_t i = 0; i < reads.size(); ++i)
+            for (const Read& r : reads[i]) {
+                const uint32_t* px = static_cast<const uint32_t*>(buf.mapped) + i * part + r.at;
+                Image& im = seen[r.name];
+                im.w = r.w;
+                Way* w = nullptr;
+                for (Way& x : im.ways)
+                    if (x.px.size() == r.n && std::memcmp(x.px.data(), px, r.n * 4) == 0) {
+                        w = &x;
+                        break;
+                    }
+                if (w == nullptr && im.ways.size() >= 6) {
+                    ++im.more;
+                    continue;
+                }
+                if (w == nullptr) {
+                    im.ways.push_back({0, std::vector<uint32_t>(px, px + r.n)});
+                    w = &im.ways.back();
+                }
+                ++w->count;
+            }
+        reads.clear();
+    };
+    constexpr int kSettle = 24;  // (the draws left out: what a target keeps from the draw before - its edge rows - has settled by then)
+    for (int k = 1 - kSettle; k <= times; ++k) {
+        if (lit) mrpw::mrp_world_redraw();
         host::gs_display_draw(df, fb_w, fb_h);
-        std::map<uint32_t, std::vector<uint32_t>> px;
-        uint64_t h = 0xcbf29ce484222325ull;
+        struct Want {
+            std::string name;
+            vk::GpuImage* img;
+            VkImageAspectFlags aspect;
+        };
+        std::vector<Want> want;
+        auto note = [&](const std::string& name, vk::GpuImage* img, VkImageAspectFlags aspect) {
+            if (img != nullptr && (images.empty() || images.find("," + name + ",") != std::string::npos)) want.push_back({name, img, aspect});
+        };
         for (uint32_t page = 0; page < 512; ++page) {
-            vk::GpuImage* d = gs::vk_rt_depth(page);
-            if (d == nullptr) continue;
-            std::vector<uint32_t>& z = px[page];
-            z.resize(static_cast<size_t>(d->width) * d->height);
-            vk::read_image_region(*d, VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, static_cast<int>(d->width), static_cast<int>(d->height), 4, z.data());
-            z.push_back(d->width);
-            for (uint32_t u : z) h = (h ^ u) * 0x100000001b3ull;
+            note("z" + std::to_string(page), gs::vk_rt_depth(page), VK_IMAGE_ASPECT_DEPTH_BIT);
+            note("c" + std::to_string(page), gs::vk_rt_color(page), VK_IMAGE_ASPECT_COLOR_BIT);
+            note("k" + std::to_string(page), gs::vk_rt_copy(page), VK_IMAGE_ASPECT_COLOR_BIT);
         }
-        Depth& s = seen[h];
-        if (s.count++ == 0) s.px = std::move(px);
+        note("picture", &vk::main_color_image(), VK_IMAGE_ASPECT_COLOR_BIT);
+        if (k < 0) {
+        } else if (k == 0) {
+            for (const Want& w : want) part += static_cast<size_t>(w.img->width) * w.img->height;
+            if (part != 0 && buf.size < part * 4 * kParts) {
+                vk::wait_idle();
+                vk::destroy_buffer(buf);
+                vk::create_buffer(part * 4 * kParts, VK_BUFFER_USAGE_TRANSFER_DST_BIT, vk::readback_memory_flags(), buf, true);
+            }
+            if (part == 0 || buf.mapped == nullptr) {
+                std::fprintf(stderr, "[redraw] frame %llu: NOTHING COMPARED (no image of RAC3_REDRAW_IMAGES, or no memory)\n", static_cast<unsigned long long>(frame));
+                return;
+            }
+        } else {
+            std::vector<Read>& mine = reads.emplace_back();
+            size_t at = 0;
+            for (const Want& w : want) {
+                const size_t n = static_cast<size_t>(w.img->width) * w.img->height;
+                if (at + n > part) {
+                    std::fprintf(stderr, "[redraw] frame %llu: draw %d's images do not fit the first's: some not compared\n", static_cast<unsigned long long>(frame), k);
+                    break;
+                }
+                const VkImageLayout was = w.img->layout;
+                vk::transition_image(vk::cmd(), *w.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                VkBufferImageCopy c{};
+                c.bufferOffset = ((reads.size() - 1) * part + at) * 4;
+                c.imageSubresource = {w.aspect, 0, 0, 1};
+                c.imageExtent = {w.img->width, w.img->height, 1};
+                vkCmdCopyImageToBuffer(vk::cmd(), w.img->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf.buffer, 1, &c);
+                vk::transition_image(vk::cmd(), *w.img, was == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : was);
+                mine.push_back({w.name, w.img->width, at, n});
+                at += n;
+            }
+        }
         vk::end_frame();
+        if (reads.size() == kParts || k == times) compare();
         frame_begin(fb_w, fb_h);
     }
-    const auto top = std::max_element(seen.begin(), seen.end(), [](const auto& a, const auto& b) { return a.second.count < b.second.count; });
-    std::fprintf(stderr, "[redraw] frame %llu: %d draws, %zu depths, the commonest %016llx x %d\n", static_cast<unsigned long long>(frame), times, seen.size(),
-                 static_cast<unsigned long long>(top->first), top->second.count);
-    for (const auto& [h, s] : seen) {
-        if (h == top->first) continue;
-        std::string l;
-        size_t tiles = 0;
-        for (const auto& [page, z] : s.px) {
-            const auto it = top->second.px.find(page);
-            if (it == top->second.px.end() || it->second.size() != z.size()) {  // (a target the commonest has not, or of another size)
-                l += " " + std::to_string(page) + ":another target";
-                continue;
-            }
-            std::map<std::pair<size_t, size_t>, int> t;
-            for (size_t i = 0; i + 1 < z.size(); ++i)
-                if (z[i] != it->second[i]) ++t[{i % z.back() / 8, i / z.back() / 8}];
-            for (const auto& [at, n] : t)
-                if (tiles++ < 12) l += " " + std::to_string(page) + ":(" + std::to_string(at.first) + "," + std::to_string(at.second) + ")x" + std::to_string(n);
+    std::string l;
+    for (const auto& [name, im] : seen) l += " " + name + (im.ways.size() > 1 ? ":" + std::to_string(im.ways.size()) : "");
+    std::fprintf(stderr, "[redraw] frame %llu: %d draws;%s\n", static_cast<unsigned long long>(frame), times, l.c_str());
+    for (const auto& [name, im] : seen) {
+        if (im.ways.size() < 2) continue;
+        const auto top = std::max_element(im.ways.begin(), im.ways.end(), [](const Way& a, const Way& b) { return a.count < b.count; });
+        for (const Way& w : im.ways) {
+            if (&w == &*top) continue;
+            std::string d;
+            size_t n = 0;
+            if (top->px.size() == w.px.size())
+                for (size_t i = 0; i < w.px.size(); ++i)
+                    if (top->px[i] != w.px[i] && n++ < 8) {
+                        char t[64];
+                        std::snprintf(t, sizeof t, " (%zu,%zu) %08x>%08x", i % im.w, i / im.w, top->px[i], w.px[i]);
+                        d += t;
+                    }
+            std::fprintf(stderr, "[redraw]   %s of %d: x %d (the commonest x %d): %zu pixels%s\n", name.c_str(), times, w.count, top->count, n,
+                         top->px.size() == w.px.size() ? d.c_str() : " (of another size)");
         }
-        std::fprintf(stderr, "[redraw]   %016llx x %d: %zu tiles%s\n", static_cast<unsigned long long>(h), s.count, tiles, l.c_str());
+        if (im.more != 0) std::fprintf(stderr, "[redraw]   %s of %d: %d more draws, of still other ways\n", name.c_str(), times, im.more);
     }
 }
 void frame_present() {

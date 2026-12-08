@@ -846,13 +846,105 @@ one, and with repeats 3 of main's 10 runs there and 4 of M57's 10 had one (1 to 
 **Also found**: rendering begun again on a target with no barrier since it last ended is a hazard by Vulkan's rules
 (`SYNC-HAZARD-READ-AFTER-WRITE` at `vkCmdBeginRendering`: colour, depth, stencil). The validation layer reports it only with
 `khronos_validation.syncval_load_op_after_store_op_validation = true` in its settings file, off by default: the "0 hazards" of M51,
-M56 and A2 were without it. No effect seen on RADV; not changed here.
+M56 and A2 were without it. No effect seen on RADV; fixed in M58.
+
+## M58: the re-begun renderings' barriers; Original's colour targets without the driver's compression (2026-12-08)
+
+**The hazards.** The validation layer's whole list, its limit of ten messages of a kind off
+(`khronos_validation.enable_message_limit = false`) and its shader accesses on: eleven runs on levels 1, 2, 12, 23 and 26, Original and Enhanced,
+widened and 4:3, a pause menu, a teleport. Two causes, both in every run or in every Enhanced one:
+
+- A rendering begun on a target another one stored, with no barrier between (the replica's, the world's places, the frame's parts handed
+  over early, a target kept from the frame before). Real: the order Vulkan keeps is one rendering instance's own. The engine's
+  context now keeps the attachments stored since a transition of their image, and a rendering that begins on one gets a memory barrier
+  (attachment writes before it, reads and writes after); the others get none. `RAC3_VK_BEGIN_BARRIER=0` (testing): none. Some 20 a frame on level 26.
+- The shadow maps' casters reported as sampling the map they draw into. Not real: their programs return before any sampling (`uShPass`
+  not 0), and the layer tells by what a shader names, not by what it does. Their set now holds placeholder maps, so the list is clean.
+
+Left: the two hazards the testing mode plants, caught in every run, and the known message at the close about objects not freed. The cost is
+within the noise (the same binary, the barrier off / on, 3 rounds: level 26 Enhanced 59.5 / 59.2, Original 71.2 / 71.4, level 1 Enhanced 77.5 / 77.3 fps).
+The barriers change no picture: they did not cure anything below.
+
+**Original's rare odd frame on level 2 (M55's, M57's).** Observed:
+
+- The same frame drawn over from the same data varies (`RAC3_REDRAW`): 8 times in 148,400 draws of level 2, never in 200,000 of levels 1,
+  16, 26 and 29. Nothing of ours varies, so it is the GPU's side.
+- What varies is a target's colour, a few pixels (a 4 x 2 block most often). In the odd draws looked at closely these are
+  pixels of the game's last full-screen draw, the 3D's target drawn over itself a quarter of a pixel aside; its source was right. One of the eight looks lost before that draw.
+- That draw alone, repeated: 2 to 8 passes in 100,000 leave 2 x 2 to 4 x 4 pixels **as they were before it**, and they stay so when read again.
+- It stays with the GPU idle before the draw, with no depth test, with no `discard` in the program, with the copy before it left out, with HiZ or the
+  binning off, and without the target's storage usage. With a blend that changes nothing it is five times as frequent.
+- It is gone with the colour's compression (DCC) off for every image (0 of 240,000) and for the render targets alone (0 of 200,000, where the
+  rate predicts 16).
+
+Inferred: a compressed colour block loses part of a write, the driver's fault or the GPU's, as M57's depth tiles. Drawing that one draw
+twice cures what can be seen of it (0 of 400,000), but blended draws lose pixels too, so only the visible case would be gone.
+
+**The fix**: the render targets' colour images are made without the driver's compression on AMD's GPUs **with Graphics Original**. Enhanced keeps
+it: there it would cost 4 to 8 %, and level 26 is at 60. The targets follow the setting when it changes (made again with what
+they hold). Level 2, whole frames: 0 odd in 224,000 draws, where the old rate predicts 12. The window's own image stays
+compressed: it never varied alone in 560,000 draws.
+
+**Enhanced's flake (M43's)**, the cause not found:
+
+- It has this fault too: 1 odd draw in 12,000 on level 1, 1 in 42,000 on level 23, of the same kind.
+- Level 23's flake is another: with the colour targets uncompressed 4 runs of 24 still had an odd frame (2 of 12 compressed). Redraws did not
+  show it in 42,000 draws, where its rate predicts about 10, so what varies is not the GPU's work on the same data.
+- Its pixels (3 and 35 in the two saved, by up to 6 levels) are at the edge of a spinning film reel at the top left, as M57's were.
+- 16 runs with the world's inputs hashed had none: the hashing seems to hide it, as M43 and M44 found.
+
+For the proofs (proposed): RAM, traces, shots and every Original picture exact. A lone odd Enhanced picture: both sides run again, a failure only if
+that frame differs again.
+
+**M57's fault on the shadow maps**: 2,400 remade draws (levels 1 and 23, four frames each) gave the same maps. It is not common there; a rare fault
+would not have shown.
+
+**`RAC3_PERF_PLAN_THREAD=2`** (testing) crashed on Vulkan: its check compared the commands left in the vectors M49's swap emptied. Only that mode
+runs it. Fixed: level 1, 760 frames compared, 0 differ.
+
+**Proof** (main's binary `f96a584bb1e0` against M58's `56d0e05b96dc`, the Radeon 890M, no NVIDIA string in any log):
+
+- Nine pairs, RAM unmasked every frame, traces, shots and 701 pictures each: Vulkan Original levels 1, 2, 26 widened and 1 at 4:3, Enhanced 1, 23, 26; OpenGL
+  level 1 both modes. All the same but one picture each on levels 23 and 26 Enhanced. Run twice more on each side: level 23's odd ones are main's,
+  level 26's (4866) is not repeated.
+- The 4:3 tour to 9200, two pairs: RAM and all 6,301 pictures the same. M57's reproducer: 15 runs, no picture varies.
+- Graphics switched four times in one run: the targets made again each time, RAM the same as never switched, the 601 pictures main's own.
+- The validation list above, and that switch, on the final binary.
+
+**The cost** (3 rounds, the order swapped in the second, 1.4 to 1.6 other cores busy; mean fps, 1 % low, GPU ms):
+
+| | main | M58 |
+|---|---|---|
+| L26 Enhanced | 59.0, 50.7, 10.32 | 59.3, 51.3, 10.29 |
+| L1 Enhanced | 77.4, 62.3, 10.81 | 76.6, 60.8, 10.81 |
+| L26 Original | 71.0, 60.5, 5.92 | 69.3, 59.3, 6.32 |
+| L29 Original | 114.1, 59.6, 6.76 | 103.3, **47.7**, 7.65 |
+| L16 Original | 99.5, 62.0, 5.85 | 94.7, 61.0, 6.35 |
+| L2 Original | 114.5, 79.8, 6.63 | 107.9, 72.5, 7.20 |
+| L1 Original | 101.2, 81.8, 6.80 | 94.7, 78.1, 7.41 |
+
+Every Original mean stays over 60, but **level 29 Original no longer holds 60** in two bursts of effects (performance.md "M58").
+
+**What is left**:
+
+- A cheaper way to draw heavy blended effects on uncompressed targets (level 29's bursts).
+- `vk_targets_original`: if no image can be made when Graphics changes (video memory short), the old kind's pooled images are not freed
+  and the making is tried every frame with no line in the log. The picture stays right.
+- After Enhanced and back, Original's bottom edge differs from a run never switched (level 2: 4,866 pixels, up to 70 levels), on main too. The cause
+  is not proved; probably rows of the target outside the drawn area, which keep what they held.
+- Level 23's Enhanced flake: the cause not found (above). Level 26 Enhanced's frame 4866: odd once, not repeated in two more runs.
+- The shadow maps' check is only 2,400 draws.
 
 ## Switches
 
+- M58's: `RAC3_COLOR_COMPRESSION=1|0` (testing: the render targets' colour images compressed with both Graphics settings, as before / with
+  neither, on any GPU); `RAC3_VK_BEGIN_BARRIER=0`; `RAC3_VK_VALIDATION=2` (the layer's errors counted by the calls that led to them; `=3` two hazards
+  planted too: a run that does not report them proves nothing); `RAC3_REDRAW_IMAGES=<name>,..` (`RAC3_REDRAW` of those images alone: `z<page>`, `c<page>`, `k<page>`,
+  `picture`), `RAC3_REDRAW_LIT=1` (the kept vertices and the shadow maps made again each time).
+
 - M57's: `RAC3_DEPTH_COMPRESSION=1|0` (testing: the render targets' depth images compressed as before / uncompressed on any GPU);
   `RAC3_REDRAW=<n>:<from>-<to>` (testing, Vulkan: each of those frames drawn n more times before its own drawing, the render targets'
-  depths compared, `[redraw]` lines; slow; those frames' pictures are not a normal run's).
+  depths (M58: and colours, and the picture) compared, `[redraw]` lines; slow; those frames' pictures are not a normal run's).
 - M33c's: `RAC3_GS_RT_DATE=0` (testing: the destination alpha test left out in render targets, as before M33c);
   `RAC3_GS_PRIMDUMP=<f1>,..` (`RAC3_GS_PRIMDUMP_DIR`; testing: the replica's primitives of those frames as text, every register
   and vertex as the GS takes them); `RAC3_GS_PCRTC=1` (testing: PMODE, SMODE1 / 2, DISPFB / DISPLAY 1 and 2, EXTBUF, EXTDATA,

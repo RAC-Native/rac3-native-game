@@ -1532,6 +1532,10 @@ VkDescriptorSet vk_lit_set(const RenderView& v, const float* vp, const float* cu
     lighting_vk_block(static_cast<uint8_t*>(ra.ptr), v, vp, cube);
     uint64_t map = 0, cmap = 0;
     lighting_vk_maps(&map, &cmap);
+    if (vp != nullptr) {  // (M58) a caster pass: its programs do not sample the maps (uShPass), and one of them is the target drawn into
+        map = reinterpret_cast<uint64_t>(vk::dummy_depth_array().view);
+        cmap = reinterpret_cast<uint64_t>(vk::dummy_depth_cube_array().view);
+    }
     const VkDescriptorSet set = vk::alloc_descriptor_set(g_vkw.set2);
     const VkDescriptorBufferInfo bi{ra.buffer, ra.offset, n};
     const VkSampler cmp = vk::get_sampler(VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, true,
@@ -2472,8 +2476,11 @@ bool prepare(WorldFrame& wf) {
             ++g_plan_st.chk_cmds;
             const size_t m = P->cmd_runs;
             bool same = P->cmda.size() == 4 * m && P->cmde.size() == 5 * m && P->desc.size() == 8 * m && m <= n;
-            same = same && std::equal(P->cmda.begin(), P->cmda.end(), cmda.begin()) && std::equal(P->cmde.begin(), P->cmde.end(), cmde.begin()) &&
-                   std::equal(P->desc.begin(), P->desc.end(), desc.begin());
+            // (M58: with Vulkan those made here were swapped into g_vkw above; `cmda`, `cmde` and `desc` hold an earlier frame's, or nothing)
+            const bool in_vkw = vk::is_active();
+            const std::vector<uint32_t>&ca = in_vkw ? g_vkw.cmda : cmda, &ce = in_vkw ? g_vkw.cmde : cmde, &de = in_vkw ? g_vkw.desc : desc;
+            same = same && std::equal(P->cmda.begin(), P->cmda.end(), ca.begin()) && std::equal(P->cmde.begin(), P->cmde.end(), ce.begin()) &&
+                   std::equal(P->desc.begin(), P->desc.end(), de.begin());
             same = same && P->tf_ntri == g_tf_ntri && P->tf.draws.size() == g_tf.draws.size() && P->tf.nverts == g_tf.nverts && P->tf.nidx == g_tf.nidx &&
                    P->tf.vu_views.size() == g_tf.vu_views.size() && std::memcmp(P->tf.vu_views.data(), g_tf.vu_views.data(), 4 * g_tf.vu_views.size()) == 0 && P->tf.consts == g_tf.consts && P->tf.colours == g_tf.colours && P->tf.runs == g_tf.runs;
             for (size_t k = 0; same && k < g_tf.draws.size(); ++k) same = std::memcmp(&P->tf.draws[k], &g_tf.draws[k], sizeof g_tf.draws[k]) == 0;
@@ -4401,6 +4408,9 @@ void mrp_world_set_frame(std::shared_ptr<WorldFrame> wf) {
     g_ndc[0] = g_ndc[1] = 1.0f;
     if (g_wf && g_wf->cap) render_view_ndc_scale(g_wf->cap->view, g_ndc[0], g_ndc[1]);  // (projection 0's, render_view.h)
 }
+
+// orig: (none) (M58, testing) mrp_world_renderer.h
+void mrp_world_redraw() { g_lit_serial = 0; }
 
 void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
     ++g_st.marks;

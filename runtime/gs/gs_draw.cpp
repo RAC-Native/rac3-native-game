@@ -170,6 +170,7 @@ struct RenderTarget {
     // (M23, Vulkan: docs/vulkan.md) its colour image (RGBA8) and depth image (D32): `fbo`, `tex` and `depth` are then 1 when made (the
     // GL code's tests of them hold), the images these
     vk::GpuImage vc, vd;
+    bool plain = false;  // (M58) vc made without the driver's compression
 };
 uint64_t g_zuse = 0;
 // (M23) the Vulkan target bound by the replica's drawing (vk_bind): -1 the frame's own (the screen), else a render target's page
@@ -258,6 +259,7 @@ std::map<uint32_t, RenderTarget>& g_rt_all();
 struct PooledImage {
     vk::GpuImage img;
     uint64_t freed = 0;
+    bool plain = false;  // (M58) a colour image made without the driver's compression: taken for such a target alone
 };
 std::vector<PooledImage> g_rt_pool;
 // (M44, testing: RAC3_IMAGE_STATS=1) the pool's takes, misses (none kept of that size and format, or none old enough) and the
@@ -295,12 +297,12 @@ bool rt_keep_on() {
     }();
     return on;
 }
-void rt_image_release(vk::GpuImage& img) {
+void rt_image_release(vk::GpuImage& img, bool plain = false) {
     if (!rt_pool_on() || img.image == VK_NULL_HANDLE) {
         vk::destroy_image(img);
         return;
     }
-    g_rt_pool.push_back({img, vk::frame_number()});
+    g_rt_pool.push_back({img, vk::frame_number(), plain});
     ++g_rt_pool_st.release;
     img = vk::GpuImage{};
     if (rt_keep_on()) {  // (M44) kept while young enough to be taken again, within a count and a size
@@ -324,19 +326,19 @@ void rt_image_release(vk::GpuImage& img) {
     }
 }
 // an image of the pool of that size and format no frame in flight may still use, or none
-bool rt_image_take(uint32_t w, uint32_t h, VkFormat fmt, vk::GpuImage& out) {
+bool rt_image_take(uint32_t w, uint32_t h, VkFormat fmt, vk::GpuImage& out, bool plain = false) {
     if (!rt_pool_on()) return false;
     const uint64_t now = vk::frame_number();
     bool young = false;
     for (size_t i = 0; i < g_rt_pool.size(); ++i) {
         const PooledImage& p = g_rt_pool[i];
-        if (p.img.width == w && p.img.height == h && p.img.format == fmt && now >= p.freed + vk::kFramesInFlight + 2) {
+        if (p.img.width == w && p.img.height == h && p.img.format == fmt && p.plain == plain && now >= p.freed + vk::kFramesInFlight + 2) {
             out = p.img;
             g_rt_pool.erase(g_rt_pool.begin() + static_cast<std::ptrdiff_t>(i));
             ++g_rt_pool_st.take;
             return true;
         }
-        if (p.img.width == w && p.img.height == h && p.img.format == fmt) young = true;
+        if (p.img.width == w && p.img.height == h && p.img.format == fmt && p.plain == plain) young = true;
     }
     ++(young ? g_rt_pool_st.miss_young : g_rt_pool_st.miss_none);
     return false;
@@ -420,6 +422,33 @@ int perf_date_local_read() {
     }();
     return m;
 }
+// orig: (none) (M58) the render targets' colour images made without the driver's compression on AMD's GPUs, with Graphics Original. With it
+// (RADV's DCC, the Radeon 890M) a draw now and then left 2 x 2 to 4 x 4 pixels of a target unwritten, as they were before it, the same
+// draw of the same data many times over (docs/rendering.md "M58"): the driver's fault or the GPU's. Graphics Enhanced keeps the
+// compression (without it 4 to 8 % of its frame rate) and with it those rare pixels. RAC3_COLOR_COMPRESSION=1 (testing): compressed with
+// both, as before; =0: with neither, on any GPU that can
+bool g_color_original = false;  // (vk_targets_original: the Graphics setting of the frame drawn)
+bool color_plain() {
+    static const int env = std::getenv("RAC3_COLOR_COMPRESSION") != nullptr ? std::atoi(std::getenv("RAC3_COLOR_COMPRESSION")) : -1;
+    static const bool can = [] {
+        const bool c = vk::has_compression_control();
+        if (!c && (env == 0 || (env < 0 && vk::vendor_id() == 0x1002)))
+            std::fprintf(stderr, "[gs] the driver has no VK_EXT_image_compression_control: the colour targets are compressed\n");
+        return c;
+    }();
+    return can && (env >= 0 ? env == 0 : g_color_original && vk::vendor_id() == 0x1002);
+}
+// a target's colour image of its size (r.w x r.h), from the pool or made; its texels undefined
+void vk_target_color(RenderTarget& r) {
+    r.plain = color_plain();
+    const uint32_t w = static_cast<uint32_t>(r.w), h = static_cast<uint32_t>(r.h);
+    if (rt_image_take(w, h, VK_FORMAT_R8G8B8A8_UNORM, r.vc, r.plain)) return;
+    const VkImageUsageFlags use = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                  (vk::has_post_storage() ? VK_IMAGE_USAGE_STORAGE_BIT : 0) |
+                                  (perf_date_local_read() != 0 && vk::has_local_read() ? VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT : 0);
+    if (r.plain) vk::create_image_uncompressed(w, h, VK_FORMAT_R8G8B8A8_UNORM, use, VK_IMAGE_ASPECT_COLOR_BIT, r.vc);
+    else vk::create_image(w, h, VK_FORMAT_R8G8B8A8_UNORM, use, VK_IMAGE_ASPECT_COLOR_BIT, r.vc);
+}
 RenderTarget& render_target(uint32_t fbp, int w, int h) {
     RenderTarget& r = g_rt[fbp];
     if (!rt_stale(r, w, h)) return r;
@@ -433,13 +462,8 @@ RenderTarget& render_target(uint32_t fbp, int w, int h) {
         r.lh = h;
         r.w = r.kx == 1.0f ? w : static_cast<int>(std::lround(static_cast<float>(w) * r.kx));
         r.h = r.ky == 1.0f ? h : static_cast<int>(std::lround(static_cast<float>(h) * r.ky));
-        rt_image_release(r.vc);  // (M28b: kept for a later target of its size, RAC3_PERF_RT_POOL)
-        if (!rt_image_take(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_R8G8B8A8_UNORM, r.vc))
-            vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_R8G8B8A8_UNORM,
-                             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                                 (vk::has_post_storage() ? VK_IMAGE_USAGE_STORAGE_BIT : 0) |
-                                 (perf_date_local_read() != 0 && vk::has_local_read() ? VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT : 0),
-                             VK_IMAGE_ASPECT_COLOR_BIT, r.vc);
+        rt_image_release(r.vc, r.plain);  // (M28b: kept for a later target of its size, RAC3_PERF_RT_POOL)
+        vk_target_color(r);
         vk_clear_new(r.vc, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if (r.depth != 0) render_target_depth(r);
         return r;
@@ -605,7 +629,9 @@ const RtRead& rt_read_copy(uint32_t page, const RenderTarget& r) {
         if (c.img.image == VK_NULL_HANDLE || c.w != r.w || c.h != r.h) {
             vk::destroy_image(c.img);
             vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_R8G8B8A8_UNORM,
-                             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT, c.img);
+                             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                 (std::getenv("RAC3_REDRAW") != nullptr ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),  // (M58, testing: read back)
+                             VK_IMAGE_ASPECT_COLOR_BIT, c.img);
             vk_clear_new(c.img, false, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             c.w = r.w;
             c.h = r.h;
@@ -1767,6 +1793,43 @@ vk::GpuImage* vk_rt_color(uint32_t fbp, int* lw, int* lh) {
 vk::GpuImage* vk_rt_depth(uint32_t fbp) {
     const auto it = g_rt.find(fbp);
     return it == g_rt.end() || it->second.vd.image == VK_NULL_HANDLE ? nullptr : &it->second.vd;
+}
+// orig: (none) (M58) gs_draw_vk.h
+void vk_targets_original(bool original) {
+    g_color_original = original;
+    if (!vk::is_active()) return;
+    const bool plain = color_plain();
+    int moved = 0;
+    for (auto& [page, r] : g_rt) {
+        if (r.vc.image == VK_NULL_HANDLE || r.plain == plain) continue;
+        if (g_vk_bound >= 0) vk_bind(-1);
+        vk::GpuImage was = r.vc;
+        const bool was_plain = r.plain;
+        r.vc = vk::GpuImage{};
+        vk_target_color(r);
+        if (r.vc.image == VK_NULL_HANDLE) {  // (none could be made: the one it has)
+            r.vc = was;
+            r.plain = was_plain;
+            continue;
+        }
+        const VkImageLayout in = was.layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : was.layout;
+        vk::copy_image(was, 0, 0, r.vc, 0, 0, r.w, r.h, VK_IMAGE_ASPECT_COLOR_BIT, in, in);
+        vk::destroy_image(was);  // (once the frames that may use it are done; not kept: no target takes one of that kind now)
+        ++g_rt_gen;
+        ++moved;
+    }
+    if (moved != 0)
+        std::erase_if(g_rt_pool, [&](PooledImage& p) {
+            if (p.plain == plain || p.img.format != VK_FORMAT_R8G8B8A8_UNORM) return false;
+            vk::destroy_image(p.img);
+            return true;
+        });
+    if (moved != 0) std::fprintf(stderr, "[gs] Graphics %s: %d colour targets made %s the driver's compression\n", original ? "Original" : "Enhanced", moved, plain ? "without" : "with");
+}
+// orig: (none)
+vk::GpuImage* vk_rt_copy(uint32_t fbp) {
+    const auto it = g_rt_read.find(fbp);
+    return it == g_rt_read.end() || it->second.img.image == VK_NULL_HANDLE ? nullptr : &it->second.img;
 }
 // orig: (none)
 void vk_unbind() { vk_bind(-1); }
