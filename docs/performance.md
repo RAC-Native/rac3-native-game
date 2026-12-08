@@ -3879,7 +3879,7 @@ frame so far fell: 2583..3176, the hero's first steps in the level with its subt
 - **What differs**: a few pixels by one level of one channel - frame 3092: one pixel (42, 3), green +1; frame 3054: seven pixels in a
   4 x 4 block at (250..253, 702..705), +1 (a red plant's leaf); Vulkan's frame 3104: one tile of a 4 x 4 grid (bottom left). Never RAM,
   never the behaviour trace, never a shot in the M26 gate so far.
-- **Original: none.** Level 1 widened Original: 20 OpenGL runs and 6 Vulkan runs, 701 frames each, every picture identical; level
+- **Original: none** (seen then; M55 and M57 found Original frames that vary: rendering.md "M57"). Level 1 widened Original: 20 OpenGL runs and 6 Vulkan runs, 701 frames each, every picture identical; level
   23 widened Original two OpenGL pairs of 8,500 frames and level 26 one of 4,900, the picture hashed every frame: identical.
 - **Heavier hashing hides it** (24 compared runs without one): the per-frame tile hashes, or the world renderer's and the replica's inputs
   hashed every frame (`RAC3_MRPW_INHASH`, `RAC3_GS_INHASH`): those inputs were identical across all 20 runs (the templates' layout
@@ -5710,6 +5710,15 @@ the lightest load seen.
 - The first proof chain was started before the code's review and stopped after six pairs (own task, nothing left running) when the
   review found the two-run bug; none of its results are used.
 
+## M57: the depth targets without the driver's compression: what it costs (2026-12-08)
+
+Not for speed: [rendering.md](rendering.md) "M57". On the 890M a compressed depth tile went wrong now and then, so the render targets'
+depth is no longer compressed on AMD's GPUs (the shadow maps' still is). It costs 3 to 7 % (GPU +0.3 to +1.0 ms): level 26 Enhanced
+61.4 -> 59.4 fps, Original 74.5 -> 71.8, level 1 Enhanced 82.5 -> 77.1, level 3 Original 138.8 -> 128.7. Weighed and not taken:
+compression off for every image (level 1 Enhanced 63.8), the unsplit batches off (level 26 Enhanced 50.8; two frames still varied), those
+batches with the late-tested program (level 26 -2 to -3 fps; nothing wrong seen, but the split paths it leaves had shown the fault).
+A driver or a GPU found not to have the fault can have the compression back.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
@@ -5899,3 +5908,5 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_LOAD_LOG=1` | (M54, testing) each call of 0x4aec50 and of the new mobys' first update 0x45b1a8 longer than 0.2 ms timed on the game's thread (`[load]`: wall and the thread's CPU ms) |
 | `RAC3_PERF_SCENE_TAIL=0` | (M56) the world scene's tail as before: the tie places' plan before the scenes' merges, the draw commands in one loop, the kept vertices' slots at the drawing (by default `1`: that plan made after the scene is handed over - the drawing waits for it at a tie place -, the merged vectors reserved once, the commands by ranges on the three scene threads, the slots with them; `=2` testing: the plans, commands and slots also made the old way, compared, a summary at exit `[perf] scene tail`) |
 | `RAC3_WSCENE_TIMES=1` | (M56, testing) the world scene build's parts timed (`[wst]`, a line every 300 builds) |
+| `RAC3_DEPTH_COMPRESSION=1` | (M57, Vulkan, testing) the render targets' depth images with the driver's compression, as before M57: 3 to 7 % faster on the 890M, single 8 x 8 tiles wrong now and then (rendering.md "M57") |
+| `RAC3_REDRAW=<n>:<from>-<to>` | (M57, testing, Vulkan) those frames drawn n more times each, the depths compared (`[redraw]`; rendering.md "M57") |

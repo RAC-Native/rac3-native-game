@@ -341,6 +341,22 @@ bool rt_image_take(uint32_t w, uint32_t h, VkFormat fmt, vk::GpuImage& out) {
     ++(young ? g_rt_pool_st.miss_young : g_rt_pool_st.miss_none);
     return false;
 }
+// orig: (none) (M57) the render targets' depth images made without the driver's compression on AMD's GPUs. With it (RADV's HTILE, the
+// Radeon 890M) an 8 x 8 tile's depth was left now and then as one triangle's plane over the whole tile, and what was drawn there after it
+// failed the depth test: ties with pieces missing, other ones in every run. The draws are in one rendering instance, where Vulkan keeps
+// their order, and the same each time (RAC3_REDRAW): the driver's fault or the GPU's (docs/rendering.md "M57"). The shadow maps keep it:
+// theirs was not looked at, and without any level 1 Enhanced loses a quarter of its frame rate, not a fifteenth.
+// RAC3_DEPTH_COMPRESSION=1 (testing): compressed as before; =0: not, on any GPU that can
+bool depth_uncompressed() {
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_DEPTH_COMPRESSION");
+        const bool want = e != nullptr ? std::atoi(e) == 0 : vk::vendor_id() == 0x1002;
+        if (want && !vk::has_compression_control())
+            std::fprintf(stderr, "[gs] the driver has no VK_EXT_image_compression_control: the depth targets are compressed\n");
+        return want && vk::has_compression_control();
+    }();
+    return on;
+}
 void render_target_depth(RenderTarget& r) {
     if (vk::is_active()) {  // (M23) a D32 image, cleared to the far end; a target bound gets it at once
         r.depth = 1;
@@ -350,10 +366,11 @@ void render_target_depth(RenderTarget& r) {
         const bool bound = page >= 0 && g_vk_bound == page;
         if (bound) vk_bind(-1);
         rt_image_release(r.vd);  // (M28b: kept for a later target of its size, RAC3_PERF_RT_POOL)
-        if (!rt_image_take(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT, r.vd))
-            vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT,
-                             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                             VK_IMAGE_ASPECT_DEPTH_BIT, r.vd);
+        if (!rt_image_take(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT, r.vd)) {
+            const VkImageUsageFlags use = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            if (depth_uncompressed()) vk::create_image_uncompressed(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT, use, VK_IMAGE_ASPECT_DEPTH_BIT, r.vd);  // (M57)
+            else vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT, use, VK_IMAGE_ASPECT_DEPTH_BIT, r.vd);
+        }
         vk_clear_new(r.vd, true, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         zcopy_invalidate(2);  // (M52)
         r.depth_w = r.w;
