@@ -1,9 +1,8 @@
 // The behaviour trace (see behav_trace.h). rac1-native-game's recorder (native/1.0 at 9fa51610) on RAC3's addresses.
 //
-// The R1BT v1 file: a 16-byte header {"R1BT", u32 version 1, u32 flags 0, u32 game (3: R&C3)}, then per frame a 144-byte
-// header, its moby records (48 bytes each) and its sound events (16 bytes each), little endian - rac1's layout, byte for byte
-// (tools/behav_trace/verify_trace.py). What each field holds here (RAC3 NTSC-U; rac1's address after "rac1"; checked in runs,
-// docs/native.md "The trace's fields"):
+// The R1BT v1 file is the engine's since stage A3 (engine/src/rac/verify/trace.{h,cpp}: the layout, the mobys' order, the writing; rac1's
+// layout, byte for byte; engine/tools/behav_trace/verify_trace.py); its header's last word is the game's, RAC_GAME_TRACE_ID (3).
+// What each field holds here (RAC3 NTSC-U; rac1's address after "rac1"; checked in runs, docs/native.md "The trace's fields"):
 //   level_id        0x1d545c (rac1 0x15ed84)                  ovl_unit   the overlay in memory (dispatch_overlay)
 //   game_mode       LV(0x1d6694) (rac1 0x15f5c4), -1 in the boot module (no level's data)
 //   rng_seed        0x1d4d80: the libc rand's state (rand 0x13d3e0, which the game's random helpers 0x440848.. call)
@@ -34,21 +33,18 @@
 #include <runtime/iop/snd989_iop.h>
 #include <runtime/kernel/ee_memory.h>
 
+#include <rac/verify/trace.h>
+
 #include <algorithm>
-#include <bit>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <mutex>
 #include <vector>
 
 namespace rac3 {
 
 namespace {
 
-constexpr uint8_t kMagic[4] = {'R', '1', 'B', 'T'};
-constexpr uint32_t kVersion = 1;
-constexpr uint32_t kGame = 3;  // (the header's last word: rac1's recorder writes 0)
+namespace rv = ::rac::verify;
+
 constexpr uint32_t kRamSize = 32u * 1024u * 1024u;
 
 // ---- RAC3's addresses (level 1's for the level's data: LV()) ----
@@ -67,40 +63,7 @@ constexpr uint32_t RAND_STATE = 0x001d4d80;
 constexpr uint8_t M_STATE = 0x20, M_GROUP = 0x21, M_SCALE = 0x2c, M_DRAWN = 0x31, M_MODE = 0x34, M_ANIM_FRAME = 0x40, M_ANIM_CUR = 0x42,
                   M_ANIM_NEXT = 0x43, M_ANIM_POS = 0x44, M_CLASS = 0xaa, M_UID = 0xb2, M_ROT = 0xf0;
 
-struct AudioEvent {
-    uint16_t kind = 0;
-    uint16_t flags = 0;
-    uint32_t id = 0;
-    int16_t vol = 0;
-    int16_t pan = 0;
-    int16_t pm = 0;
-    int16_t pb = 0;
-};
-static_assert(sizeof(AudioEvent) == 16);
-
-struct MobySnap {
-    int16_t class_id = 0;
-    int16_t uid = -1;
-    uint16_t slot_idx = 0;
-    uint16_t mode_bits = 0;
-    int8_t state = 0;
-    int8_t group_id = -1;
-    uint8_t anim_cur = 0;
-    uint8_t anim_next = 0;
-    uint8_t anim_frame = 0;
-    uint8_t drawn = 0;
-    float pos[3] = {};
-    float rot[3] = {};
-    float scale = 0.0f;
-    float anim_pos = 0.0f;
-};
-
-FILE* g_file = nullptr;
-bool g_active = false;
-std::mutex g_audio_mutex;
-std::vector<AudioEvent> g_audio_events;
-std::vector<MobySnap> g_mobys;
-std::vector<uint8_t> g_out;
+std::vector<rv::TraceMoby> g_mobys;
 
 // EE memory read through the RAM block (0 outside it)
 template <class T>
@@ -115,23 +78,12 @@ bool valid(uint32_t a, uint32_t bytes) { return a >= 0x00100000u && a < kRamSize
 int32_t r32(uint32_t a) { return rd<int32_t>(a); }
 float rf(uint32_t a) { return rd<float>(a); }
 
-inline void put_u8(uint8_t v) { g_out.push_back(v); }
-inline void put_u16(uint16_t v) {
-    g_out.push_back(static_cast<uint8_t>(v));
-    g_out.push_back(static_cast<uint8_t>(v >> 8));
-}
-inline void put_u32(uint32_t v) {
-    for (int i = 0; i < 4; ++i) g_out.push_back(static_cast<uint8_t>(v >> (8 * i)));
-}
-inline void put_i32(int32_t v) { put_u32(static_cast<uint32_t>(v)); }
-inline void put_f32(float v) { put_u32(std::bit_cast<uint32_t>(v)); }
-
 inline int16_t clamp16(int32_t v) { return static_cast<int16_t>(std::clamp(v, -32768, 32767)); }
 
 // the sound driver's commands (the game's IOP, the game's thread)
 void on_command(uint32_t id, const uint32_t* a, int32_t reply) {
-    if (!g_active || ee_journal_active()) return;
-    AudioEvent ev{};
+    if (!rv::trace_active() || ee_journal_active()) return;
+    rv::TraceAudio ev{};
     switch (id) {
     case 0x11:  // a sound played (bank, sound, vol, pan, pitch mod, pitch bend)
         if (reply == 0) return;  // (none played)
@@ -156,49 +108,26 @@ void on_command(uint32_t id, const uint32_t* a, int32_t reply) {
     case 0x18: ev.kind = 5; break;  // every sound stopped
     default: return;
     }
-    std::scoped_lock lock(g_audio_mutex);
-    g_audio_events.push_back(ev);
+    rv::trace_audio(ev);
 }
 
 }  // namespace
 
 void behav_trace_init() {
-    if (g_file != nullptr) return;
-    const char* path = std::getenv("RAC3_BEHAV_TRACE");
-    if (path == nullptr || *path == '\0') return;
-    g_file = std::fopen(path, "wb");
-    if (g_file == nullptr) {
-        std::fprintf(stderr, "[behav_trace] %s cannot be written\n", path);
-        return;
-    }
-    g_out.clear();
-    g_out.insert(g_out.end(), std::begin(kMagic), std::end(kMagic));
-    put_u32(kVersion);
-    put_u32(0);
-    put_u32(kGame);
-    std::fwrite(g_out.data(), 1, g_out.size(), g_file);
-    std::fflush(g_file);
+    if (rv::trace_active() || !rv::trace_open()) return;
     g_mobys.reserve(1024);
-    g_out.reserve(64 * 1024);
-    g_active = true;
     snd989_set_command_hook(&on_command);
-    std::printf("[behav_trace] recording R1BT v%u (game %u) to %s\n", kVersion, kGame, path);
 }
 
 void behav_trace_shutdown() {
     snd989_set_command_hook(nullptr);
-    g_active = false;
-    if (g_file != nullptr) {
-        std::fflush(g_file);
-        std::fclose(g_file);
-        g_file = nullptr;
-    }
+    rv::trace_close();
 }
 
-bool behav_trace_active() { return g_active; }
+bool behav_trace_active() { return rv::trace_active(); }
 
 void behav_trace_frame(uint64_t frame) {
-    if (!g_active || g_file == nullptr) return;
+    if (!rv::trace_active()) return;
     const uint32_t mode_at = LV(0x001d6694);
     const int32_t game_mode = mode_at != 0 ? r32(mode_at) : -1;
     const int32_t item = r32(IN_HAND);
@@ -215,7 +144,7 @@ void behav_trace_frame(uint64_t frame) {
             const int8_t st = rd<int8_t>(m + M_STATE);
             if (st == -1) break;
             if (st < 0) continue;
-            MobySnap s;
+            rv::TraceMoby s;
             s.class_id = rd<int16_t>(m + M_CLASS);
             s.uid = rd<int16_t>(m + M_UID);
             s.slot_idx = static_cast<uint16_t>(slot);
@@ -234,75 +163,37 @@ void behav_trace_frame(uint64_t frame) {
             s.anim_pos = rf(m + M_ANIM_POS);
             g_mobys.push_back(s);
         }
-        std::sort(g_mobys.begin(), g_mobys.end(), [](const MobySnap& a, const MobySnap& b) {  // (rac1's order)
-            const int ad = a.uid >= 0 ? 0 : 1, bd = b.uid >= 0 ? 0 : 1;
-            if (ad != bd) return ad < bd;
-            if (ad == 0 && a.uid != b.uid) return a.uid < b.uid;
-            if (a.slot_idx != b.slot_idx) return a.slot_idx < b.slot_idx;
-            return a.class_id < b.class_id;
-        });
-    }
-    std::vector<AudioEvent> audio;
-    {
-        std::scoped_lock lock(g_audio_mutex);
-        audio.swap(g_audio_events);
     }
 
-    g_out.clear();
-    put_u32(static_cast<uint32_t>(frame));
-    put_u32(static_cast<uint32_t>(frame >> 32));
-    put_i32(r32(LEVEL));
-    put_i32(dispatch_overlay());
-    put_i32(game_mode);
-    put_u32(rd<uint32_t>(RAND_STATE));
-    put_i32(r32(BOLTS));
-    put_i32(r32(HERO_STATE));
-    put_i32(r32(HERO_SUB));
-    put_i32(r32(HEALTH));
-    put_i32(item);
-    put_i32(item >= 0 && item < ITEMS ? r32(AMMO + static_cast<uint32_t>(item) * 4) : 0);
-    for (uint32_t o : {0x80u, 0x84u, 0x88u, 0x90u, 0x94u, 0x98u, 0xf0u, 0xf4u, 0xf8u}) put_f32(rf(P + o));
-    put_f32(has_hero ? rf(hero + M_ANIM_POS) : 0.0f);
-    put_u8(rd<uint8_t>(HERO_MODE));
-    put_u8(has_hero ? rd<uint8_t>(hero + M_ANIM_CUR) : 0);
-    put_u8(has_hero ? rd<uint8_t>(hero + M_ANIM_NEXT) : 0);
-    put_u8(has_hero ? rd<uint8_t>(hero + M_ANIM_FRAME) : 0);
-    put_i32(-1);  // cam_type
-    for (uint32_t o : {0x0u, 0x4u, 0x8u, 0x10u, 0x14u, 0x18u}) put_f32(cam != 0 ? rf(cam + o) : 0.0f);
-    put_f32(fov != 0 ? rf(fov) : 0.0f);
-    put_i32(cursor != 0 ? r32(cursor) : -1);
-    put_i32(-1);  // ui_menu_page: not found yet
-    put_u32(static_cast<uint32_t>(g_mobys.size()));
-    put_u32(static_cast<uint32_t>(audio.size()));
-    put_u32(0);
-    for (const MobySnap& s : g_mobys) {
-        put_u16(static_cast<uint16_t>(s.class_id));
-        put_u16(static_cast<uint16_t>(s.uid));
-        put_u16(s.slot_idx);
-        put_u16(s.mode_bits);
-        put_u8(static_cast<uint8_t>(s.state));
-        put_u8(static_cast<uint8_t>(s.group_id));
-        put_u8(s.anim_cur);
-        put_u8(s.anim_next);
-        put_u8(s.anim_frame);
-        put_u8(s.drawn);
-        put_u16(0);
-        for (float v : s.pos) put_f32(v);
-        for (float v : s.rot) put_f32(v);
-        put_f32(s.scale);
-        put_f32(s.anim_pos);
+    rv::TraceFrame f;
+    f.frame = frame;
+    f.level_id = r32(LEVEL);
+    f.ovl_unit = dispatch_overlay();
+    f.game_mode = game_mode;
+    f.rng_seed = rd<uint32_t>(RAND_STATE);
+    f.bolts = r32(BOLTS);
+    f.hero_state = r32(HERO_STATE);
+    f.hero_substate = r32(HERO_SUB);
+    f.hero_health = r32(HEALTH);
+    f.hero_item = item;
+    f.hero_ammo = item >= 0 && item < ITEMS ? r32(AMMO + static_cast<uint32_t>(item) * 4) : 0;
+    for (uint32_t k = 0; k < 3; ++k) {
+        f.hero_pos[k] = rf(P + 0x80 + 4 * k);
+        f.hero_rot[k] = rf(P + 0x90 + 4 * k);
+        f.hero_vel[k] = rf(P + 0xf0 + 4 * k);
+        f.cam_pos[k] = cam != 0 ? rf(cam + 4 * k) : 0.0f;
+        f.cam_rot[k] = cam != 0 ? rf(cam + 0x10 + 4 * k) : 0.0f;
     }
-    for (const AudioEvent& ev : audio) {
-        put_u16(ev.kind);
-        put_u16(ev.flags);
-        put_u32(ev.id);
-        put_u16(static_cast<uint16_t>(ev.vol));
-        put_u16(static_cast<uint16_t>(ev.pan));
-        put_u16(static_cast<uint16_t>(ev.pm));
-        put_u16(static_cast<uint16_t>(ev.pb));
-    }
-    std::fwrite(g_out.data(), 1, g_out.size(), g_file);
-    std::fflush(g_file);  // (a run cut short still leaves whole frames)
+    f.hero_anim_pos = has_hero ? rf(hero + M_ANIM_POS) : 0.0f;
+    f.hero_mode = rd<uint8_t>(HERO_MODE);
+    f.hero_anim_cur = has_hero ? rd<uint8_t>(hero + M_ANIM_CUR) : 0;
+    f.hero_anim_next = has_hero ? rd<uint8_t>(hero + M_ANIM_NEXT) : 0;
+    f.hero_anim_frame = has_hero ? rd<uint8_t>(hero + M_ANIM_FRAME) : 0;
+    f.cam_type = -1;  // not found yet
+    f.cam_fov = fov != 0 ? rf(fov) : 0.0f;
+    f.ui_menu_state = cursor != 0 ? r32(cursor) : -1;
+    f.ui_menu_page = -1;  // not found yet
+    rv::trace_frame(f, g_mobys);
 }
 
 }  // namespace rac3

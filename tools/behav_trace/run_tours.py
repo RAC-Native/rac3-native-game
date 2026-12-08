@@ -36,7 +36,7 @@ from typing import Dict, List, Optional, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "../.."))
-sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(ROOT, "engine/tools/behav_trace"))  # (the shared engine's, stage A3)
 import verify_trace  # noqa: E402
 
 # ---- the inputs (from the earlier milestones' proof scripts, scratch/pads.txt and scratch/play/t5env.sh) ----

@@ -36,7 +36,8 @@ keeps RAMHASH has to keep the trace too: the trace reads EE memory at the same p
 
 ## The behaviour trace (`RAC3_BEHAV_TRACE`)
 
-`RAC3_BEHAV_TRACE=<file>` (`src/host/behav_trace.{h,cpp}`) writes one record per host frame. It records at the end of the frame,
+`RAC3_BEHAV_TRACE=<file>` writes one record per host frame. RAC3's fields are in `src/host/behav_trace.{h,cpp}`; since stage A3
+(2026-12-08) the file itself is the shared engine's, `engine/src/rac/verify/trace.{h,cpp}`. It records at the end of the frame,
 where `RAC3_RAMHASH` hashes the RAM: on the game's thread, right after it. The format is rac1's **R1BT v1**, byte for byte. The
 file header's last word names the game: rac1's recorder writes 0 there, rac3's writes 3. rac1's own `verify_trace.py` reads rac3's
 traces, and rac3's reads rac1's (both checked: rac1's tool on `ref_d`, rac3's on rac1's baseline `01_veldin_play`).
@@ -96,7 +97,9 @@ the frame and the group. To see the field itself, run the candidate with `--keep
 `verify_trace.py --summary <trace> --dump-frame N`. For a full field-by-field comparison, rebuild the golden's commit (named in the
 golden's `MANIFEST`) and record its trace.
 
-`tools/behav_trace/verify_trace.py` is rac1's tool plus the digests. Its commands are:
+`verify_trace.py` is rac1's tool plus the digests. Since stage A3 it is the shared engine's,
+`engine/tools/behav_trace/verify_trace.py`, which `run_tours.py` and the gate use. `tools/behav_trace/verify_trace.py` is a thin file that
+runs it, so commands and scripts that name the old path still work. Its commands are:
 
 - `<a.r1bt> <b.r1bt>`: field by field
 - `--dir`
@@ -193,8 +196,8 @@ This is rac3's equivalent of rac1's `orch/w0/gate_w<n>.sh`. It runs `tools/nativ
    must match the golden's.
 7. **views** (INFO): each tour's trace at the defaults compared with the widened view's.
 8. **guard**: the bridge guard on `ref_d`, in two runs.
-   - In census mode on the built-in sets `all`, the trace, RAM hash and shots must still match the golden's, and the census must
-     not be empty.
+   - In census mode on the built-in sets `all`, the trace, RAM hash and shots must still match the golden's, and neither the
+     census nor its report may be empty (the report since A3: a missing `guard_report.py` passed before).
    - In trap mode on the player block, the run must trap.
 
 Run on 2026-11-27 on wip/m26 c74d413. On main after the merge (47ad817) it passed again in 1606 s, with the same rows:
@@ -217,11 +220,13 @@ adds 4 to 5 minutes per unit, and the `levels` preset adds about 25 minutes.
 
 ## The bridge guard (`RAC3_BRIDGE_GUARD`)
 
-`src/game/bridge/guard.{h,cpp}` is rac1's guard (stage 5's G0) on rac3's `ee_memory`:
+This is rac1's guard (stage 5's G0) on rac3's `ee_memory`. Since stage A3 its core is the shared engine's,
+`engine/src/rac/verify/guard.{h,cpp}`; `src/game/bridge/guard.{h,cpp}` holds RAC3's part (the range sets, the level map, the memory
+accessors' names, the hook):
 
 - `RAC3_BRIDGE_GUARD=census[:<file>]` counts the accesses to a set of ranges, by range, by kind (read, write or host pointer) and by
   calling function. The counts go to a file mapped into memory, in rac1's `R1BGUARD` layout. `tools/bridge/guard_report.py census
-  <file>` names the functions.
+  <file>` names the functions (a thin file on `engine/tools/bridge/guard_report.py`, with RAC3's binary as its default).
 - `RAC3_BRIDGE_GUARD=trap` aborts at the first access with a backtrace (`guard_report.py trap <log>`).
 
 The ranges come from `RAC3_BRIDGE_RANGES=<file>` (lines of `name lo hi` at level 1's addresses, translated by the level map, or
