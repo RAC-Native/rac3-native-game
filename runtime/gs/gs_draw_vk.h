@@ -26,6 +26,11 @@ vk::GpuImage* vk_bound_depth();
 vk::GpuImage* vk_rt_color(uint32_t fbp, int* lw = nullptr, int* lh = nullptr);
 // orig: (none) the depth image of the render target at frame page `fbp` (nullptr: none)
 vk::GpuImage* vk_rt_depth(uint32_t fbp);
+// orig: (none) (M58, testing) the copy of that target its own primitives sample, as the last of them left it (nullptr: none)
+vk::GpuImage* vk_rt_copy(uint32_t fbp);
+// orig: (none) (M58, each frame before it is drawn) whether the frame is Graphics Original's: what the colour targets are made like (without
+// the driver's compression on AMD's GPUs); those made the other way are made again, with what they hold
+void vk_targets_original(bool original);
 // orig: (none) the bound target popped (the frame's own bound again): before a drawer pushes a target of its own
 void vk_unbind();
 // orig: (none) the image a texture of the replica's cache stands for (TEX0, TEXA, the image the kick sampled; uploaded when stale, as

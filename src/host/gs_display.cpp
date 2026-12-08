@@ -856,6 +856,7 @@ void gs_display_frame(int win_w, int win_h) {
     }
     // the frame's area in the window (4:3, or the view's shape: frame_viewport)
     gs::Viewport vp = frame_viewport(d, win_w, win_h);
+    gs::vk_targets_original(!enhance::graphics().enhanced);  // (M58)
     if (mrpw::scene_installed()) {  // (the world renderer: the frame's scene, drawn at its places in the primitives)
         std::shared_ptr<mrpw::WorldFrame> wf = mrpw::scene_take();
         static const bool texcheck = std::getenv("RAC3_MRPW_TEXCHECK") != nullptr;
@@ -1146,6 +1147,7 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     d.h = f.h;
     g_drawn = d;
     gs::Viewport vp = frame_viewport(d, win_w, win_h);
+    gs::vk_targets_original(!enhance::graphics().enhanced);  // (M58)
     if (mrpw::scene_installed()) {
         mrpw::mrp_world_set_frame(f.world);
         vp.world_3d = &mrpw::mrp_world_draw_mark;
