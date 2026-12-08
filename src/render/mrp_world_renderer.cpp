@@ -690,8 +690,9 @@ constexpr int kReplMD = kAllProgs + 9 * kProgs, kReplMF = kAllProgs + 10 * kProg
 constexpr int kOStore = kAllProgs + 11 * kProgs, kOWRepl = kAllProgs + 12 * kProgs, kOWReplE = kAllProgs + 13 * kProgs, kOWReplM = kAllProgs + 14 * kProgs,
               kOWReplME = kAllProgs + 15 * kProgs;
 constexpr int kCastSolidProg = kAllProgs + 16 * kProgs;  // (M51) RAC3_PERF_CASTER_OPT: solid casters from 16B wpc_pos
-constexpr int kProgSlots = kCastSolidProg + 1;
-static_assert(kProgSlots < 256, "VkPipeKey::packed keeps the program in 8 bits");
+constexpr int kDropProgs = kCastSolidProg + 1;  // (M59, Vulkan, RAC3_PERF_FX_DROP) [kDropProgs + d - 1]: the stream's, its fragment program gen_vk_shaders_world.py's world_fs with drop d (1, 2)
+constexpr int kProgSlots = kDropProgs + 2;
+static_assert(kProgSlots <= 128, "VkPipeKey::packed keeps the program in 7 bits (the eighth is the depth clamp's)");
 GLuint g_prog[kProgSlots] = {};
 Locs g_loc[kProgSlots];
 LitLocs g_lit_loc[kProgSlots];
@@ -894,7 +895,7 @@ struct CasterOptPlan {
 };
 struct VkWorld {
     bool tried = false, ok = false;
-    VkShaderModule vs[2][kProgs] = {}, fs[4] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early
+    VkShaderModule vs[2][kProgs] = {}, fs[6] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early; (M59) plain with drop 1, 2
     VkShaderModule cast_vs[kProgs] = {}, repl_vs[kProgs] = {}, wrepl_vs[kProgs] = {}, wreplm_vs[kProgs] = {}, replm_vs[kProgs] = {};  // (M34) the casters' first pass's / the others' / the world's (shrub, tie, moby)
     VkShaderModule ostore_vs[kProgs] = {}, owrepl_vs[kProgs] = {}, owreplm_vs[kProgs] = {};  // (M42) Original's store pass's, its world replays (shrub, tie, moby)
     VkShaderModule keep_cs[2][kProgs] = {};  // (M49) RAC3_PERF_KEEP_CS: compute vertex-keep [lit][kind] (shrub, tie, moby)
@@ -1026,6 +1027,8 @@ bool vk_world_init() {
     g_vkw.fs[1] = mod(sh::kMrpwEarlyFs, sizeof sh::kMrpwEarlyFs);
     g_vkw.fs[2] = mod(sh::kMrpwLitFs, sizeof sh::kMrpwLitFs);
     g_vkw.fs[3] = mod(sh::kMrpwLitEarlyFs, sizeof sh::kMrpwLitEarlyFs);
+    g_vkw.fs[4] = mod(sh::kMrpwDropFs, sizeof sh::kMrpwDropFs);  // (M59)
+    g_vkw.fs[5] = mod(sh::kMrpwDropAddFs, sizeof sh::kMrpwDropAddFs);
     g_vkw.cast_solid_vs = mod(sh::kMrpwCastSolidVs, sizeof sh::kMrpwCastSolidVs);
     const VkShaderStageFlags vs = VK_SHADER_STAGE_VERTEX_BIT, fs = VK_SHADER_STAGE_FRAGMENT_BIT;
     const VkDescriptorType sb = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, ub = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, ci = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1144,6 +1147,9 @@ VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d, bool dyn = f
     if (pi == kCastSolidProg) {
         x.vs = g_vkw.cast_solid_vs;
         x.fs = VK_NULL_HANDLE;
+    } else if (pi >= kDropProgs) {  // (M59)
+        x.vs = g_vkw.vs[0][kProgStream];
+        x.fs = g_vkw.fs[4 + pi - kDropProgs];
     } else if (var >= 11) {  // (M42) Original's: the store pass's (no fragment stage), the world's replays with the plain fragment program
         const bool oearly = var == 13 || var == 15;
         x.vs = var >= 14 ? g_vkw.owreplm_vs[kind] : var >= 12 ? g_vkw.owrepl_vs[kind] : g_vkw.ostore_vs[kind];
@@ -1792,6 +1798,22 @@ int perf_opaque_noblend() {
         return e == nullptr ? 0 : std::atoi(e);
     }();
     return m;
+}
+// (M59) RAC3_PERF_FX_DROP (Vulkan, with Graphics Original): the effects' blended pixels that leave the target as it is are discarded: on level
+// 29's explosions 8 to 9 of 10 (the textures' empty borders), each read and written back, which the uncompressed targets of Graphics
+// Original (M58) pay in full. Exact: only where the batch writes no alpha (its colour mask), no Z, and the blend's factors are the source's
+// alpha F for the source and 1 or 1 - F for the target: with F = 0 the target's colour is Cd x 1 +- Cs x 0 = Cd; with the factor 1 (2) also
+// where the source is black. With Graphics Enhanced the stream's own program, as before. The values: gs_draw.h perf_original_on (default 1)
+int perf_fx_drop() {
+    static const int m = std::getenv("RAC3_PERF_FX_DROP") != nullptr ? std::atoi(std::getenv("RAC3_PERF_FX_DROP")) : 1;
+    return m;
+}
+int drop_of(const vk::GraphicsPipelineDesc& d) {
+    if (!d.blend_enable || (d.color_write_mask & VK_COLOR_COMPONENT_A_BIT) != 0 || d.depth_write) return 0;
+    if (d.color_blend_op != VK_BLEND_OP_ADD && d.color_blend_op != VK_BLEND_OP_REVERSE_SUBTRACT) return 0;
+    if (d.src_color_blend != VK_BLEND_FACTOR_SRC_ALPHA && d.src_color_blend != VK_BLEND_FACTOR_SRC1_ALPHA) return 0;
+    if (d.dst_color_blend == VK_BLEND_FACTOR_ONE) return 2;
+    return d.dst_color_blend == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA || d.dst_color_blend == VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA ? 1 : 0;
 }
 // (M48) true when GS blending evaluates to Cv = Cs (output alpha = FragColor.a), independent of Cd/Ad.
 // `alpha_is_1` holds only when every pixel in the batch has min(o.a * (255/128), 1.0f) == 1.0f.
@@ -2672,6 +2694,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     const bool no_split = hs.split && perf_opaque_nosplit() != 0 && perf_opaque() == 1 && !hs.rgb_only &&
                           (hs.ztst == 1 || hs.ztst == 2) && all_early && opq_blend;
     const bool do_split = hs.split && !no_split;
+    const bool zpass = do_split && !gs::fail_zpass_none(static_cast<int>(fld(st.test, 1, 3)), static_cast<int>(fld(st.test, 12, 2)));  // (M59)
     const bool no_blend = no_split && perf_opaque_noblend() != 0 && fld(st.prim, 6, 1) != 0;
     if (no_split) ++g_st.opq_nosplit_batches, g_st.opq_nosplit_runs += runs.size();
     if (no_blend) ++g_st.opq_noblend_batches, g_st.opq_noblend_runs += runs.size();
@@ -2726,6 +2749,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             if (hs.ztst >= 2) cd.depth_compare = VK_COMPARE_OP_LESS_OR_EQUAL;
         }
         if (hs.rgb_only) cd.color_write_mask &= ~static_cast<VkColorComponentFlags>(VK_COLOR_COMPONENT_A_BIT);
+        const int drop = !g_lit_now && gs::perf_original_on(perf_fx_drop()) ? drop_of(cd) : 0;  // (M59)
         // the subranges (draw_all's) and their pipelines, made before the rendering begins
         struct Sub {
             size_t i, j;
@@ -2766,11 +2790,13 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
                     else ++g_st.merged_subs, g_st.merged_runs += last - first + 1;
                 }
             }
+            // (M59: not where the Z pass is drawn, whose pixels are the ones it keeps)
+            if (drop != 0 && kind == RunKind::Stream && !zpass) sb.pi = kDropProgs + drop - 1;
             if (dyn) {  // (M44) one pipeline, the passes' differences set per draw
                 sb.cp = vk_world_pipe(sb.pi, cd, true);
-                sb.zp = do_split ? sb.cp : VK_NULL_HANDLE;
+                sb.zp = zpass ? sb.cp : VK_NULL_HANDLE;
             } else {
-            sb.zp = do_split ? vk_world_pipe(sb.pi, zd) : VK_NULL_HANDLE;
+            sb.zp = zpass ? vk_world_pipe(sb.pi, zd) : VK_NULL_HANDLE;
             sb.cp = vk_world_pipe(sb.pi, cd);
             }
             subs.push_back(sb);
@@ -2789,12 +2815,13 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
                     const vk::GraphicsPipelineDesc& pd = pass == 1 ? zd : cd;
                     vk_set_dyn_state(cb, pd.depth_write, pd.depth_compare, pass != 1, ds);
                 }
+                if (sb.pi >= kDropProgs) ++gs::fx_counts().drop;  // (M59)
                 if (sb.mv != 0) vkCmdDraw(cb, sb.mv, 1, sb.ms, first);  // (M41)
                 else if (sb.tfrag) vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(first) * 20, n, 20);
                 else vkCmdDrawIndirect(cb, g_vkw.cmda_buf, g_vkw.cmda_off + static_cast<VkDeviceSize>(first) * 16, n, 16);
             }
         };
-        if (do_split) {
+        if (zpass) {
             ++g_st.splits;
             draw_all_vk(1);
         }
@@ -2879,11 +2906,13 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     };
     // (gs_draw.cpp issue)
     if (do_split) {
+        if (zpass) {
         ++g_st.splits;
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
         draw_all(1);
         const uint32_t m = hs.fbmsk;
         glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, (m & 0xff000000u) != 0xff000000u);
+        }
         glDepthMask(GL_FALSE);
         if (hs.ztst >= 2) glDepthFunc(GL_LEQUAL);
     }
@@ -4977,6 +5006,8 @@ void mrp_world_report() {
                  perf_opaque_nosplit(), static_cast<unsigned long long>(g_st.opq_nosplit_batches),
                  static_cast<double>(g_st.opq_nosplit_batches) / n, static_cast<unsigned long long>(g_st.opq_nosplit_runs),
                  static_cast<double>(g_st.opq_nosplit_runs) / n);
+    std::fprintf(stderr, "[perf] Original's effects (M59): %.1f Z passes a frame left out, none of whose pixels would pass; %.1f draws a frame without the pixels that change nothing (RAC3_PERF_FX_DROP=%d)\n",
+                 static_cast<double>(gs::fx_counts().zpass) / n, static_cast<double>(gs::fx_counts().drop) / n, perf_fx_drop());
     std::fprintf(stderr, "[perf] opaque blend disabled (M48, RAC3_PERF_OPAQUE_NOBLEND=%d): %llu batches (%.1f/frame), %llu runs (%.1f/frame)\n",
                  perf_opaque_noblend(), static_cast<unsigned long long>(g_st.opq_noblend_batches),
                  static_cast<double>(g_st.opq_noblend_batches) / n, static_cast<unsigned long long>(g_st.opq_noblend_runs),

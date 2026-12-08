@@ -189,8 +189,12 @@ def world_vs(kind, lit, cast=False, replay=False, world=False, merged=False, cme
     return vk_form(src, [_WBLOCK] + ([_LBLOCK] if lit else []), _WSAMP, _WLOC, _WPUSH_DECL, {"uByte": _BYTES})
 
 
-def world_fs(early, lit):
+def world_fs(early, lit, drop=0):
     src = WORLD_FS
+    if drop:  # (M59, RAC3_PERF_FX_DROP) a blended pixel that leaves its target as it is discarded: its alpha 0, with 2 its colour black
+        at = "    if (uCheck != 0 && pass) discard;\n"
+        assert src.count(at) == 1
+        src = src.replace(at, at + "    if (o.a == 0.0) discard;\n" + ("    if (o.rgb == vec3(0.0)) discard;\n" if drop == 2 else ""))
     if early:
         nl = src.index("\n") + 1
         src = src[:nl] + "layout(early_fragment_tests) in;\n" + src[nl:]
@@ -222,6 +226,8 @@ SHADERS += [
     ("kMrpwEarlyFs", "frag", world_fs(True, False)),
     ("kMrpwLitFs", "frag", world_fs(False, True)),
     ("kMrpwLitEarlyFs", "frag", world_fs(True, True)),
+    ("kMrpwDropFs", "frag", world_fs(False, False, drop=1)),
+    ("kMrpwDropAddFs", "frag", world_fs(False, False, drop=2)),
 ]
 
 # ---- the terrain's compute program (mrp_tfrag_gpu.cpp kCs) ------------------------------------------------------------------------
