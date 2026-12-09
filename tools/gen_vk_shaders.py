@@ -227,6 +227,7 @@ void main() { c = vec4(texture(t, uv * s).rgb, 1.0); }
 SHADERS = [
     ("kGsDrawVs", "vert", GS_DRAW_VS),
     ("kGsDrawFs", "frag", GS_DRAW_FS),
+    ("kGsDrawFsNd", "frag", GS_DRAW_FS.replace("layout(location = 0, index = 1) out vec4 FragFactor;\n", "").replace("    FragFactor = vec4(min(o.a * (255.0 / 128.0), 1.0));\n", "")),  # TEMP M60
     ("kGsDrawDateFs", "frag", GS_DRAW_DATE_FS),
     ("kGsZfxVs", "vert", GS_ZFX_VS),
     ("kGsZfxFs", "frag", GS_ZFX_FS),
