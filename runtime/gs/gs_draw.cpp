@@ -1294,13 +1294,6 @@ FxCounts& fx_counts() {
     static FxCounts c;
     return c;
 }
-// orig: (none) (M59) gs_draw.h
-bool fail_zpass_none(int atst, int afail) {
-    static const int m = std::getenv("RAC3_PERF_FAIL_ZPASS") != nullptr ? std::atoi(std::getenv("RAC3_PERF_FAIL_ZPASS")) : 1;
-    if (atst != 0 || afail == 2 || !perf_original_on(m)) return false;
-    ++fx_counts().zpass;
-    return true;
-}
 
 // orig: (none) see gs_draw.h: draw_list's per-primitive decisions for a projected 3D primitive of state `st`, applied at once
 bool host_bind(const HostDrawCtx& c, const DrawState& st, HostState& o) {
@@ -3233,14 +3226,12 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         // (the Z pass first, then the colour against it with LEQUAL: an opaque part's own back faces stay hidden as the GS's per-primitive Z
         // writes hide them; a pixel failing the test writes no Z, so what is drawn after it inside a translucent shell still shows)
         if (split) {
-            if (!fail_zpass_none(applied.atst, applied.afail)) {  // (M59)
             glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
             cur_pass = 1;
             dc();
             cur_pass = 0;
             const std::uint32_t m = applied.fbmsk;
             glColorMask((m & 0xffu) != 0xffu, (m & 0xff00u) != 0xff00u, (m & 0xff0000u) != 0xff0000u, (m & 0xff000000u) != 0xff000000u);
-            }
             glDepthMask(GL_FALSE);
             if (applied.ztst >= 2) glDepthFunc(GL_LEQUAL);  // (ALWAYS stays ALWAYS: the text over a panel whatever the Z under it)
         }
@@ -3403,7 +3394,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             for (const Item& it : items)
                 if (!it.host) vkCmdDraw(cb, static_cast<uint32_t>(it.count), 1, static_cast<uint32_t>(it.first), 0);
         };
-        if (split && !fail_zpass_none(k.atst, k.afail)) pass(zpipe, 1);  // (M59)
+        if (split) pass(zpipe, 1);
         pass(cpipe, 0);
     };
     auto flush = [&] {

@@ -736,7 +736,7 @@ void save_ppm(const char* path, int w, int h) {
 }
 
 // testing (M59, RAC3_FX_COUNTS=1): a line a frame drawn: the Graphics setting it was drawn with (`enhanced` before its drawing; "switched": another
-// after it), the Z passes left out and the draws made with a discarding program in it (gs_draw.h FxCounts: 0 with Enhanced); the pipelined frames, not a run's last
+// after it), the Z passes left out and the draws made with a discarding program in it (gs_draw.h FxCounts: 0 with Enhanced); the pipelined path's frames
 void fx_count_line(uint64_t frame, bool enhanced) {
     static const bool on = std::getenv("RAC3_FX_COUNTS") != nullptr && std::atoi(std::getenv("RAC3_FX_COUNTS")) != 0;
     if (!on) return;

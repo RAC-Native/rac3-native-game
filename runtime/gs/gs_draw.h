@@ -202,10 +202,7 @@ bool host_bind(const HostDrawCtx& c, const DrawState& st, HostState& out);
 // was given it, with either renderer), from its switch's value: 1 with Original, 0 never; testing: 2 with Original, on Vulkan by turns, a frame
 // each (with RAC3_REDRAW the same frame drawn both ways and its images compared), 3 with Enhanced too
 bool perf_original_on(int mode);
-// (M59, RAC3_PERF_FAIL_ZPASS: perf_original_on's values, default 1) whether the AFAIL split's Z pass of a batch is left out (and then counted):
-// its alpha test (TEST ATST) is NEVER and its fail mode (AFAIL) not ZB_ONLY, so every pixel of that pass is discarded
-bool fail_zpass_none(int atst, int afail);
-// (M59) what those paths did: the Z passes left out, the draws made with a program that discards (RAC3_PERF_FX_DROP)
+// (M59) what those paths did: the Z passes left out (RAC3_PERF_FAIL_ZPASS), the draws made with a program that discards (RAC3_PERF_FX_DROP)
 struct FxCounts {
     uint64_t zpass = 0, drop = 0;
 };

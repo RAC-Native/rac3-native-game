@@ -1799,6 +1799,17 @@ int perf_opaque_noblend() {
     }();
     return m;
 }
+bool g_fx_now = false;  // (M59) the mark being drawn is an effects' place (the sky, the particles, set 8: fx_range)
+// (M59) RAC3_PERF_FAIL_ZPASS (with Graphics Original; gs_draw.h perf_original_on's values, default 1): whether the AFAIL split's Z pass of an
+// effects' batch is left out (and then counted): its alpha test (TEST ATST) is NEVER and its fail mode (AFAIL) not ZB_ONLY, so every pixel of
+// that pass is discarded. The effects' alone: the replica's own draws of that kind keep theirs - without it one of them (the first layer of
+// a surface in two, level 29) now and then left 2 x 2 pixels of the target as they were, with the same commands each time (docs/rendering.md "M59")
+bool fail_zpass_none(int atst, int afail) {
+    static const int m = std::getenv("RAC3_PERF_FAIL_ZPASS") != nullptr ? std::atoi(std::getenv("RAC3_PERF_FAIL_ZPASS")) : 1;
+    if (!g_fx_now || atst != 0 || afail == 2 || !gs::perf_original_on(m)) return false;
+    ++gs::fx_counts().zpass;
+    return true;
+}
 // (M59) RAC3_PERF_FX_DROP (Vulkan, with Graphics Original): the effects' blended pixels that leave the target as it is are discarded: on level
 // 29's explosions 8 to 9 of 10 (the textures' empty borders), each read and written back, which the uncompressed targets of Graphics
 // Original (M58) pay in full. Exact: only where the batch writes no alpha (its colour mask), no Z, and the blend's factors are the source's
@@ -2694,7 +2705,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     const bool no_split = hs.split && perf_opaque_nosplit() != 0 && perf_opaque() == 1 && !hs.rgb_only &&
                           (hs.ztst == 1 || hs.ztst == 2) && all_early && opq_blend;
     const bool do_split = hs.split && !no_split;
-    const bool zpass = do_split && !gs::fail_zpass_none(static_cast<int>(fld(st.test, 1, 3)), static_cast<int>(fld(st.test, 12, 2)));  // (M59)
+    const bool zpass = do_split && !fail_zpass_none(static_cast<int>(fld(st.test, 1, 3)), static_cast<int>(fld(st.test, 12, 2)));  // (M59)
     const bool no_blend = no_split && perf_opaque_noblend() != 0 && fld(st.prim, 6, 1) != 0;
     if (no_split) ++g_st.opq_nosplit_batches, g_st.opq_nosplit_runs += runs.size();
     if (no_blend) ++g_st.opq_noblend_batches, g_st.opq_noblend_runs += runs.size();
@@ -2749,7 +2760,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             if (hs.ztst >= 2) cd.depth_compare = VK_COMPARE_OP_LESS_OR_EQUAL;
         }
         if (hs.rgb_only) cd.color_write_mask &= ~static_cast<VkColorComponentFlags>(VK_COLOR_COMPONENT_A_BIT);
-        const int drop = !g_lit_now && gs::perf_original_on(perf_fx_drop()) ? drop_of(cd) : 0;  // (M59)
+        const int drop = g_fx_now && !g_lit_now && gs::perf_original_on(perf_fx_drop()) ? drop_of(cd) : 0;  // (M59)
         // the subranges (draw_all's) and their pipelines, made before the rendering begins
         struct Sub {
             size_t i, j;
@@ -4517,6 +4528,7 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         if (g_part_frame && !lighting_active()) scene_depth(S);
     }
     g_lit_now = lighting_active() && sp->pass <= kPassMobyRange;
+    g_fx_now = fx_range(sp->pass);  // (M59)
     g_part_now = g_part_frame && sp->pass <= kPassMobyRange;
     const bool vkon = vk::is_active();
     VkDrawState ds;
@@ -4704,6 +4716,7 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         }
     }
     g_lit_now = false;
+    g_fx_now = false;
     g_part_now = false;
     if (!vkon) {
     glBindVertexArray(0);
