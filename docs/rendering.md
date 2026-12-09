@@ -935,7 +935,77 @@ Every Original mean stays over 60, but **level 29 Original no longer holds 60** 
 - Level 23's Enhanced flake: the cause not found (above). Level 26 Enhanced's frame 4866: odd once, not repeated in two more runs.
 - The shadow maps' check is only 2,400 draws.
 
+## M59: Original's effects without the draws that change nothing; a lost layer in the replica (2026-12-08)
+
+[performance.md](performance.md) "M59" has the speed. With **Graphics Original** only, and only in the world renderer's effects' places (the
+sky, the particles, set 8: `fx_range`):
+
+- **The Z pass left out** (`RAC3_PERF_FAIL_ZPASS`, both renderers). The particles' TEST is alpha test NEVER with AFAIL RGB_ONLY and Z writes
+  on, so the AFAIL split drew them twice: a Z pass every pixel of which is discarded (the program's `!pass && uPass == 1 && uAfail != 2`),
+  then the colour without Z writes. Now the colour pass alone; it sets every state it draws with (uPass, depth write and compare,
+  colour writes), so the pass left out leaves nothing behind.
+- **The pixels that change nothing discarded** (`RAC3_PERF_FX_DROP`, Vulkan). Of the pixels the effects' colour pass blends on level 29's bursts,
+  77 to 92 % have a source alpha of exactly 0, 80 to 96 % alpha 0 or a black source (occlusion queries over frames 4300..4310, 4541..4557,
+  4720..4734): the uncompressed targets (M58) read and write each of them. Exact where the batch writes no alpha (its colour mask), no Z,
+  and the blend is the source alpha F for the source and 1 (added) or 1 - F for the target (`drop_of`): F = 0 gives Cd x 1 +- Cs x 0 = Cd;
+  with the factor 1 a black source too. Two programs of their own (`kMrpwDropFs`, `kMrpwDropAddFs`: gen_vk_shaders_world.py inserts
+  the discard into the world's program; the other 70 programs and OpenGL's sources are main's word for word).
+- Graphics Enhanced draws as main, with main's programs; the replica's own primitives and the world's and mobys' places too, with both settings.
+  The Graphics setting is the frame's as `vk_targets_original` is given it (M58); on the frame it goes Original -> Enhanced the effects' places
+  may still take these paths once (the lighting reads the setting later).
+- `RAC3_FX_COUNTS=1` (testing): a line a frame, the Z passes left out and the draws with a discarding program (0 in every Enhanced frame
+  of the proofs, and of the switched runs' Enhanced frames).
+
+**A lost layer in the replica: an open fault in main's Original.** The first M59 left the Z pass out of the replica's own draws of that kind too.
+Redrawing level 29's frame 4728 (RAC3_REDRAW) then gave, now and then, a few pixels of the 3D's target (page 244) in another colour; depths
+and other targets unchanged. Observed:
+
+- The copy that the frame's last full-screen draw samples (`k244`) differs in one 2 x 2 quad (x even, y even); that draw's bilinear spreads it to
+  4 to 8 pixels of the target and 6 to 12 of the picture (shown a draw later). Two events were the same quad with the same values.
+- Every draw into the target recorded at those pixels (a testing copy after each of 4,422 / 3,312 draws): the odd values are, to a level,
+  what follows if one replica draw had **no effect** there - the first layer of a surface drawn in two (ALPHA FIX 0x80 = Cs; TEST alpha NEVER,
+  AFAIL FB_ONLY, ZTE GEQUAL), the second (ALPHA FIX 0x40, Z written) then blending with what was under the first. Level 29 frame 4728: draws
+  3108 / 3109 of 4,422, 11,394 triangles a layer in batches of 64, all 202 pairs in one rendering, nothing begun between, fixed-function blending,
+  the same commands every redraw; level 20 frame 6535: draws 2011 / 2012 and 1813 / 1814 of 3,312. Not a stale blend constant (it predicts
+  a third of the change). Inferred: the GPU's or the driver's, as M57's and M58's.
+- Counts, redraws of one frame (draw numbers within a block of 10,000 where logged):
+
+| binary, frame | redraws | odd |
+|---|---:|---:|
+| level 29, 4728 (and 4720..4734): the first layer's Z pass left out (the first M59, its test builds) | 536,800 | 5 (draws 8611, 9987, 6875, 4919; one not logged) |
+| level 29, 4728: that Z pass drawn (main 124,000; the discard alone 200,000; the effects' skip alone 200,000; the final binary 200,000) | 724,000 | 0 |
+| level 20, 6535: main | 100,000 | 6 (two pairs the same quad and values) |
+| level 20, 6535: the final binary (the replica as main's) | 130,000 | 4 |
+| level 12, 4523: the final binary | 50,000 | 0 |
+
+  On level 20 main shows it as often: the fault is main's; leaving the Z pass out made it more frequent on level 29 (0 against 5). Rows
+  998-999 (level 29), 958-959 and once 798-799 (level 20), x 17..1087; in one of main's events one pixel of a small target (page 403) too.
+  Two of main's six level 20 events were not traced.
+- Left for the next milestone (not tried): whether HiZ / HTILE stays on for the uncompressed depth targets (M57); RADV's `nohiz`, `nodcc`,
+  `nofmask` (RADV_DEBUG, our runs only) on these redraws; the rate with and without the Z pass before the first layer.
+
+**Other pictures looked at.** OpenGL can depend on Mesa's shader cache: level 29 Enhanced, 12 frames of main's runs differed from the
+first M59's, the same in every run (5 / 5); main without the cache (`MESA_SHADER_CACHE_DISABLE=true`) drew M59's pictures on the 6 of them tested
+(4280..4545; the other 6 not tested) - an older cached compile of the same program. The proofs give each run an empty cache of its own
+(`MESA_SHADER_CACHE_DIR`). Level 20 OpenGL Original frame 6381 differed once on main (1 of 6 runs; M59 0 of 6): not explained. Level 12's
+target varies on redraw in its bottom rows (target rows 1000-1001, its copy's 1001, page 404 row 255; picture rows 0..3), the same in
+main and M59: the rows past the drawn area (rows 0..1002 of 1234) fed back into themselves. Level 29 OpenGL Enhanced frame 4656 odd once
+on main (1 of 4), 4212 once on M59 (1 of 4): lone frames.
+
+**`vk_targets_original`** (M58's review): when no colour target can be made on a switch, the other kind's pooled images are freed all the
+same (their memory found again a few frames later, the creation tried every frame) and the failure is logged once (tested by a forced
+failure: 4 targets kept, logged once, made 300 frames later); no erase predicate modifies its element.
+
+**Proofs** (main's binary `56d0e05b96dc` against `fead930f4af1`, the 890M only): 22 Original pairs (widened 1, 2, 12, 13, 16, 20, 26, 29 and
+4:3 1, 29, Vulkan and OpenGL), two with Graphics switched seven times in the run, 8 Enhanced pairs, a 4:3 tour each renderer: RAM every frame,
+traces, shots, every picture the same (but the OpenGL Enhanced frame above); planted errors (a wider discard, an effect left out now and then)
+differ in all three pairs that carry them; effects' places held no world or moby piece (0 of 1.9 million batches over the proof levels);
+sync validation with the load-after-store check: no hazard but the two planted; the redraws above and both ways by turns (=2) on the bursts.
+
 ## Switches
+
+- M59's: `RAC3_PERF_FAIL_ZPASS`, `RAC3_PERF_FX_DROP` (0 off, 1 with Graphics Original (default), 2 testing: with Original on and off by turns a frame
+  each on Vulkan - with RAC3_REDRAW the same frame drawn both ways, Original only -, 3 testing: with Enhanced too); `RAC3_FX_COUNTS=1` (testing).
 
 - M58's: `RAC3_COLOR_COMPRESSION=1|0` (testing: the render targets' colour images compressed with both Graphics settings, as before / with
   neither, on any GPU); `RAC3_VK_BEGIN_BARRIER=0`; `RAC3_VK_VALIDATION=2` (the layer's errors counted by the calls that led to them; `=3` two hazards

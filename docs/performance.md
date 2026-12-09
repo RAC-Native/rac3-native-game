@@ -5742,6 +5742,64 @@ sides, and no target is converted.
 
 Left: a cheaper way to draw heavy blended effects on uncompressed targets; the rest in rendering.md "M58".
 
+## M59: census of Original; its effects' bursts without the draws that change nothing (2026-12-08)
+
+[rendering.md](rendering.md) "M59" has what was changed and its proofs. Measured on the 890M with Vulkan, Original widened, 1920 x 1080, M35's
+windows, screenshots after the window; scripts and logs in `scratch/m59` (`tm.sh`, `census.sh`, `pt.py`, `ctab.py`, `slow.py`).
+
+**Part 1, the census** (main 64a3044, 3 rounds, 1.4 to 1.6 other cores; levels 15, 25 not timed - no window -, 35 a cartoon): every timed level's
+mean is over 60; **six do not hold 60 in their 1 % low**: 12 (57.2), 13 (58.2), 16 (59.6), 20 (45.3), 26 (59.8), 29 (47.8).
+
+| level | fps | 1 % low | level | fps | 1 % low | level | fps | 1 % low |
+|---|---:|---:|---|---:|---:|---|---:|---:|
+| 1 | 93.7 | 75.4 | 12 | 128.8 | 57.2 | 24 | 128.8 | 94.4 |
+| 2 | 108.4 | 74.0 | 13 | 122.1 | 58.2 | 26 | 69.0 | 59.8 |
+| 3 | 115.8 | 88.0 | 14 | 97.7 | 76.9 | 27 | 189.0 | 127.4 |
+| 4 | 107.1 | 78.2 | 16 | 94.5 | 59.6 | 28 | 129.4 | 89.1 |
+| 5 | 94.6 | 70.1 | 17 | 99.0 | 74.0 | 29 | 102.5 | 47.8 |
+| 6 | 104.8 | 70.6 | 18 | 120.8 | 85.3 | 30 | 267.7 | 169.4 |
+| 7 | 137.0 | 98.7 | 19 | 109.5 | 81.3 | 31 | 202.6 | 127.4 |
+| 8 | 105.3 | 79.3 | 20 | 112.9 | 45.3 | 32 | 186.1 | 126.4 |
+| 9 | 120.2 | 87.2 | 21 | 105.1 | 81.3 | 33 | 202.1 | 129.5 |
+| 10 | 110.3 | 67.5 | 22 | 86.7 | 69.7 | 34 | 200.3 | 145.7 |
+| 11 | 127.3 | 79.3 | 23 | 93.5 | 63.3 | 36 | 238.1 | 146.9 |
+
+M58's cost, 4 interleaved pairs each, `RAC3_COLOR_COMPRESSION=1` against the default (fps / 1 % low): level 10 119.2 / 80.7 -> 111.4 / 75.9; 12 138.6 / 67.6
+-> 128.3 / 58.0; 13 137.6 / 64.3 -> 121.3 / 58.5; 16 99.4 / 61.6 -> 93.9 / 59.9; 20 114.7 / 49.5 -> 110.6 / 43.9; 26 70.2 / 59.7 -> 68.0 / 58.5; 29
+112.8 / 60.4 -> 102.7 / 48.5. The slow frames: 12, 20, 29 bursts of effects (the effects' GPU 10 to 17 ms; the game's update longer there too);
+13 two 26 ms frames with no GPU work (loads, inferred); 16 and 26 the lens flare's Z read (GL wait) and a slow update. Against M46 (other milestones and
+loads between) only level 26 is clearly faster (44.6 -> 69.0).
+
+**Part 2.** The bursts' effects (level 29, frame 4547: 515 + 359 particle batches, 62 M pixels passed, 3 % of them the sky's) were drawn
+twice - a Z pass that discards everything, then the colour - and 77 to 92 % of the colour's pixels change nothing. Both are gone with Graphics
+Original in the effects' places (rendering.md "M59"). The replica's own draws of that kind keep their Z pass: leaving it out there was
+a little faster (mean fps level 1 +4 %, 12 +3 %, 29 +4 %, 13 none; 3 loaded rounds) but made a GPU fault of main's more frequent (rendering.md "M59").
+
+Timing, main against M59's final binary, interleaved, 3 rounds (4 on 12, 20, 29; 7 on 1, 2), 1.7 to 2.8 other cores (fps / 1 % low / GPU ms):
+
+| level | main | M59 |
+|---|---|---|
+| 29 | 98.7 / 45.1 / 7.85 | 105.2 / **68.4** / 6.75 |
+| 20 | 106.2 / 43.5 / 6.33 | 109.2 / **59.0** / 5.99 |
+| 12 | 124.8 / 52.8 / 6.22 | 131.7 / **75.3** / 5.84 |
+| 13 | 112.7 / 56.0 / 6.73 | 119.3 / 60.6 / 6.25 |
+| 10 | 101.9 / 65.8 / 7.08 | 106.0 / 71.9 / 6.92 |
+| 16 | 90.2 / 56.7 / 6.34 | 89.9 / 52.3 / 6.36 |
+| 26 | 62.8 / 43.7 / 6.65 | 63.1 / 48.4 / 6.49 |
+| 1 | 88.4 / 69.7 / 7.55 | 87.7 / 69.0 / 7.51 |
+| 2 | 103.4 / 69.3 / 7.41 | **101.7** / 69.1 / 7.44 |
+
+The effects' GPU time in the bursts: level 29 17.2 -> 6.6 ms at its worst, 20 17.9 -> 11.9, 12 13.2 -> 6.9. Light load, the first M59 (2 rounds,
+1.4 to 1.6 other cores, its switches off against on): 29 47.8 -> 79.2, 20 46.0 -> 67.5, 12 57.0 -> 79.5. Levels 1, 2, 16 are bound by the game's
+update, which M59 does not touch. Level 1's difference is the load's; **level 2's is not**: 6 of 7 pairs lower, -1.6 %, the game's update
+9.46 -> 9.64 ms with the GPU unchanged; again, 5 rounds of main, M59 and M59 with both switches 0: 107.6, 105.2 and 104.4 fps (game update 9.09, 9.31,
+9.40 ms) - so not M59's paths but its binary. The game's code sits 1,216 bytes further in M59's (187,412 functions shifted by that, a
+multiple of 64, not of 4,096); inferred: the layout, which any change moves. Not proved. Level 20's 1 % low holds 60 at light load, not at this one; 16 and 26 are the
+Z read's (M52).
+
+Left: the replica's lost layer (rendering.md "M59"); levels 16 / 26's Z read; level 13's two load frames; the effects' pixels whose
+alpha is small but not 0 (5 to 8 % more, not exact).
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
@@ -5934,4 +5992,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_DEPTH_COMPRESSION=1` | (M57, Vulkan, testing) the render targets' depth images with the driver's compression, as before M57: 3 to 7 % faster on the 890M, single 8 x 8 tiles wrong now and then (rendering.md "M57") |
 | `RAC3_REDRAW=<n>:<from>-<to>` | (M57, testing, Vulkan) those frames drawn n more times each, the targets' depths and (M58) colours and the picture compared (`[redraw]`; rendering.md "M57", "M58") |
 | `RAC3_COLOR_COMPRESSION=1` | (M58, testing, Vulkan) the render targets' colour compressed with Graphics Original too, as before; `=0` with neither (rendering.md "M58") |
+| `RAC3_PERF_FAIL_ZPASS=0` | (M59) the effects' AFAIL split Z pass drawn with Graphics Original too, as before (by default left out there: alpha test NEVER, its pixels all discarded; `=2` testing on and off by turns, Vulkan; `=3` testing with Enhanced too) |
+| `RAC3_PERF_FX_DROP=0` | (M59, Vulkan) the effects' blended pixels that change nothing drawn with Graphics Original too (`=2`, `=3` as above) |
+| `RAC3_FX_COUNTS=1` | (M59, testing) a line a frame: the Graphics setting, the Z passes left out, the draws with a discarding program (`[fxcount]`) |
 | `RAC3_VK_BEGIN_BARRIER=0` | (M58, testing, Vulkan) no barrier where a rendering begins on what another stored (rendering.md "M58") |
