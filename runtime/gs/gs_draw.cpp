@@ -1476,8 +1476,6 @@ struct VkPipeKey {
     }
     bool dyn = false;  // (M44) the depth's write and compare and the colour writes' enable dynamic (zw, cmp left 0 in the key)
 };
-VkShaderModule g_vfs_nd = VK_NULL_HANDLE;  // TEMP M60
-int t60() { static const int v = std::getenv("RAC3_T60") != nullptr ? std::atoi(std::getenv("RAC3_T60")) : 0; return v; }
 VkShaderModule g_vvs = VK_NULL_HANDLE, g_vfs = VK_NULL_HANDLE, g_vdate_fs = VK_NULL_HANDLE, g_zvs = VK_NULL_HANDLE, g_zfs = VK_NULL_HANDLE;
 VkDescriptorSetLayout g_vset = VK_NULL_HANDLE, g_vdate_set = VK_NULL_HANDLE, g_zset = VK_NULL_HANDLE;
 VkPipelineLayout g_vlayout = VK_NULL_HANDLE, g_vdate_layout = VK_NULL_HANDLE, g_zlayout = VK_NULL_HANDLE;
@@ -1552,7 +1550,6 @@ void vk_draw_init() {
     vk::register_shutdown_callback(vk_draw_shutdown);
     g_vvs = vk::create_shader_module(vk::shaders::kGsDrawVs, sizeof(vk::shaders::kGsDrawVs));
     g_vfs = vk::create_shader_module(vk::shaders::kGsDrawFs, sizeof(vk::shaders::kGsDrawFs));
-    g_vfs_nd = vk::create_shader_module(vk::shaders::kGsDrawFsNd, sizeof(vk::shaders::kGsDrawFsNd));  // TEMP M60
     g_vdate_fs = vk::create_shader_module(vk::shaders::kGsDrawDateFs, sizeof(vk::shaders::kGsDrawDateFs));
     g_zvs = vk::create_shader_module(vk::shaders::kGsZfxVs, sizeof(vk::shaders::kGsZfxVs));
     g_zfs = vk::create_shader_module(vk::shaders::kGsZfxFs, sizeof(vk::shaders::kGsZfxFs));
@@ -1580,8 +1577,7 @@ VkPipeline vk_pipe(const VkPipeKey& k) {
     vk::GraphicsPipelineDesc d{};
     d.layout = k.prog == 0 ? g_vlayout : k.prog == 2 ? g_vdate_layout : g_zlayout;
     d.vs = k.prog != 1 ? g_vvs : g_zvs;
-    d.fs = k.prog == 0 ? g_vfs : k.prog == 2 ? g_vdate_fs : k.prog == 3 ? g_vfs_nd : g_zfs;
-    if (k.prog == 3) d.layout = g_vlayout, d.vs = g_vvs;  // TEMP M60
+    d.fs = k.prog == 0 ? g_vfs : k.prog == 2 ? g_vdate_fs : g_zfs;
     d.topology = static_cast<VkPrimitiveTopology>(k.topo);
     d.cull_mode = VK_CULL_MODE_NONE;
     d.depth_test = k.zt;
@@ -1744,6 +1740,17 @@ bool replica_dyn_on() {
     static const bool on = [] {
         const char* e = std::getenv("RAC3_PERF_REPLICA_DYN");
         return (e == nullptr || std::atoi(e) != 0) && vk::has_color_write_enable();
+    }();
+    return on;
+}
+// orig: (none) (M60, RAC3_PERF_REPLICA_REPLACE) a replica blend that is a replace - CONSTANT_ALPHA / ONE_MINUS_CONSTANT_ALPHA, ADD, the
+// constant 1.0 (ALPHA FIX 0x80 and up) - drawn with blending off: Cs x 1 + Cd x 0 = Cs, the same picture (proved, docs/rendering.md "M60").
+// With blending on, the 890M (RADV, GFX11.5) now and then lost such a draw's write on one 2 x 2 quad when draws were in flight together
+// (the replica's two-layer surfaces, level 20: 17 in 300,000 redraws; 0 in 380,000 with it off). `=0`: blended as before
+bool replica_replace_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_PERF_REPLICA_REPLACE");
+        return e == nullptr || std::atoi(e) != 0;
     }();
     return on;
 }
@@ -3297,12 +3304,10 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         pk.mask = ((m & 0xffu) != 0xffu ? 1u : 0u) | ((m & 0xff00u) != 0xff00u ? 2u : 0u) | ((m & 0xff0000u) != 0xff0000u ? 4u : 0u) | ((m & 0xff000000u) != 0xff000000u ? 8u : 0u);
         vk_target_formats(pk);
         if (pk.dfmt == 0) pk.zt = pk.zw = false;
-        bool t60_blend = hs.vk_blend;  // TEMP M60
-        if ((t60() & 1) != 0 && pk.blend && pk.sf == VK_BLEND_FACTOR_CONSTANT_ALPHA && pk.df == VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA &&
+        bool blend_const = hs.vk_blend;  // (M60) the blend constant set for the draw
+        if (pk.blend && replica_replace_on() && pk.sf == VK_BLEND_FACTOR_CONSTANT_ALPHA && pk.df == VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA &&
             pk.op == VK_BLEND_OP_ADD && hs.vk_fix == 1.0f)
-            pk.blend = false, pk.sf = VK_BLEND_FACTOR_ONE, pk.df = VK_BLEND_FACTOR_ZERO, t60_blend = false;
-        auto t60_src1 = [](int f) { return f == VK_BLEND_FACTOR_SRC1_ALPHA || f == VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA || f == VK_BLEND_FACTOR_SRC1_COLOR || f == VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR; };
-        if ((t60() & 2) != 0 && pk.prog == 0 && !(pk.blend && (t60_src1(pk.sf) || t60_src1(pk.df)))) pk.prog = 3;
+            pk.blend = false, pk.sf = VK_BLEND_FACTOR_ONE, pk.df = VK_BLEND_FACTOR_ZERO, blend_const = false;
         static const bool no_split = std::getenv("RAC3_GS_AFAIL_SPLIT") != nullptr && std::atoi(std::getenv("RAC3_GS_AFAIL_SPLIT")) == 0;
         const bool split = !no_split && k.ztest && k.zwrite && k.ate != 0 && k.atst != 1 && k.afail != 0;
         const bool rgb_only = k.ate != 0 && k.atst == 0 && k.afail == 3;
@@ -3375,7 +3380,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         VkPipeKey dk = pk;
         if (dyn) dk.dyn = true, dk.zw = false, dk.cmp = 0;
         const VkPipeline cpipe = vk_pipe(dk);
-        vk_ready(t60_blend ? hs.vk_fix : -1.0f);
+        vk_ready(blend_const ? hs.vk_fix : -1.0f);
         if (local_date && vdate_lr_barrier) {
             if (active_before && vk::render_pass_id() == rpid_before) {
                 vk::local_read_barrier();
@@ -3404,9 +3409,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             for (const Item& it : items)
                 if (!it.host) vkCmdDraw(cb, static_cast<uint32_t>(it.count), 1, static_cast<uint32_t>(it.first), 0);
         };
-        if (split && !((t60() & 8) != 0 && k.atst == 0 && k.afail != 2)) pass(zpipe, 1);  // TEMP M60
+        if (split) pass(zpipe, 1);
         pass(cpipe, 0);
-        if ((t60() & 4) != 0 && split) vk::end_rendering();  // TEMP M60
     };
     auto flush = [&] {
         if (items.empty()) return;

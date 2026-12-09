@@ -1002,9 +1002,24 @@ traces, shots, every picture the same (but the OpenGL Enhanced frame above); pla
 differ in all three pairs that carry them; effects' places held no world or moby piece (0 of 1.9 million batches over the proof levels);
 sync validation with the load-after-store check: no hazard but the two planted; the redraws above and both ways by turns (=2) on the bursts.
 
-## M60 (in progress): the replica's lost layer on Vulkan (2026-12-09)
+## M60: the replica's lost layer on Vulkan (2026-12-09)
 
-Branch wip/m60 only; main is unchanged. M59 found the fault on main: now and then, on Vulkan and with Graphics Original, the first layer of the replica's
+**Result: fixed by `RAC3_PERF_REPLICA_REPLACE` (default on).** A replica blend that is a replace (CONSTANT_ALPHA / ONE_MINUS_CONSTANT_ALPHA, ADD,
+the constant 1.0: ALPHA FIX 0x80 and up, the first layer of the two-layer surfaces) is drawn with blending off: Cs x 1 + Cd x 0 = Cs, so the
+picture is the same (alpha was already ONE / ZERO). Which unit lost the write is not known (the Mesa lead below fits: blended single-sample
+draws); the blended draw is simply no longer there. `=0` draws it blended as before.
+
+- **Exp4** (after a reboot, one binary, main's drawing and the variant by turns, 30 blocks each): main **17 / 300,000** (9 of 30 blocks),
+  the variant **0 / 300,000**; with exp2-3's 0 / 80,000, 0 / 380,000 (Poisson at main's rate about 5e-10; by blocks 0.25^38). The final code
+  (`bin_fix`, sha256 `e3badb72d690`): 0 in its redraw blocks (`e5_fix_*`, scratch/m60/fin60.out).
+- **Proofs** (scratch/m60/pair60.sh, the same binary A against B, each with its own empty shader cache; RAM every frame, behaviour traces, shots,
+  every picture from the window's start): the variant against main's drawing on level 20, 12, 29 widened Original, 29 4:3 Original, 1, 2, 26
+  widened Original, 29 widened Enhanced - **8 / 8 SAME**; the final code against `RAC3_PERF_REPLICA_REPLACE=0` on 20, 29, 12 - **3 / 3 SAME**;
+  planted error (`RAC3_GS_AFAIL_SPLIT=0` on B, level 20): DIFFER (RAM 3,136 lines, 586 pictures), so the pairs see a change.
+- Cost: none measured or expected (a pipeline without blending; the same draws).
+- The TEMP variants (`RAC3_T60`) are gone from the code; their patch is `scratch/m60/t60_variants.patch`.
+
+What follows is the hunt as it stood before exp4. M59 found the fault on main: now and then, on Vulkan and with Graphics Original, the first layer of the replica's
 two-layer surface has no effect on one 2 x 2 quad of the 3D target (page 244). The second layer then blends with what was there before it.
 M60 looked for the cause by redrawing level 20's frame 6535 (OW, `RAC3_REDRAW=10000:6535-6535`, blocks of 10,000 redraws, the arms by turns,
 the 890M only). An event is a redraw whose copy `k244` differs. Exp3 compares `k244` alone (`RAC3_REDRAW_IMAGES=k244`, about 1.4 times faster).
@@ -1088,7 +1103,7 @@ match: blended draws, one sample, consecutive draws over the same quads (the sur
 
 ## Switches
 
-- M60's (testing, wip/m60 only): `RAC3_T60=<bits>` (above, "M60").
+- M60's: `RAC3_PERF_REPLICA_REPLACE=0` (Vulkan) the replica's replace blends drawn blended as before (default: blending off for them, above, "M60").
 
 - M59's: `RAC3_PERF_FAIL_ZPASS`, `RAC3_PERF_FX_DROP` (0 off, 1 with Graphics Original (default), 2 testing: with Original on and off by turns a frame
   each on Vulkan - with RAC3_REDRAW the same frame drawn both ways, Original only -, 3 testing: with Enhanced too); `RAC3_FX_COUNTS=1` (testing).
