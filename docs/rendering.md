@@ -1002,7 +1002,93 @@ traces, shots, every picture the same (but the OpenGL Enhanced frame above); pla
 differ in all three pairs that carry them; effects' places held no world or moby piece (0 of 1.9 million batches over the proof levels);
 sync validation with the load-after-store check: no hazard but the two planted; the redraws above and both ways by turns (=2) on the bursts.
 
+## M60 (in progress): the replica's lost layer on Vulkan (2026-12-09)
+
+Branch wip/m60 only; main is unchanged. M59 found the fault on main: now and then, on Vulkan and with Graphics Original, the first layer of the replica's
+two-layer surface has no effect on one 2 x 2 quad of the 3D target (page 244). The second layer then blends with what was there before it.
+M60 looked for the cause by redrawing level 20's frame 6535 (OW, `RAC3_REDRAW=10000:6535-6535`, blocks of 10,000 redraws, the arms by turns,
+the 890M only). An event is a redraw whose copy `k244` differs. Exp3 compares `k244` alone (`RAC3_REDRAW_IMAGES=k244`, about 1.4 times faster).
+
+**Counts** (events / redraws; per block, the events of each 10,000):
+
+| experiment, arm | events | blocks with one | per block |
+|---|---:|---:|---|
+| exp1, main (control) | 3 / 80,000 | 2 / 8 | 0 0 2 0 0 1 0 0 |
+| exp1, `RADV_DEBUG=nohiz` | 2 / 80,000 | 2 / 8 | 1 0 1 0 0 0 0 0 |
+| exp1, `RADV_DEBUG=nobinning` | 1 / 80,000 | 1 / 8 | 0 0 0 0 0 0 0 1 |
+| exp1, `RADV_DEBUG=syncshaders` | 0 / 80,000 | 0 / 8 | |
+| exp2, main (control) | 0 / 80,000 | 0 / 8 | |
+| exp2, `RAC3_PERF_REPLICA_DYN=0` (dropped after 3 blocks) | 2 / 30,000 | 2 / 3 | 1 1 0 |
+| exp2, `RAC3_T60=2` (dropped after 2 blocks) | 1 / 20,000 | 1 / 2 | 0 1 |
+| exp2, `RAC3_T60=1` | 0 / 80,000 | 0 / 8 | |
+| exp2, `RAC3_T60=4` | 0 / 80,000 | 0 / 8 | |
+| exp2, `RADV_DEBUG=syncshaders` | 0 / 80,000 | 0 / 8 | |
+| exp3, main (control) | 6 / 80,000 | 4 / 8 | 0 1 1 0 1 3 0 0 |
+| exp3, `RAC3_T60=8` | 0 / 80,000 | 0 / 8 | |
+| exp3, `RAC3_T60=9` (8 + 1) | 0 / 80,000 | 0 / 8 | |
+| exp3, `RAC3_T60=12` (8 + 4) | 0 / 80,000 | 0 / 8 | |
+| exp3, `RADV_DEBUG=syncshaders` | 0 / 80,000 | 0 / 8 | |
+
+- Main in M60: 9 / 240,000 (3.8e-5); with M59's level 20 counts (6 / 100,000 main, 4 / 130,000 M59's binary, same replica) 19 / 470,000 (4.0e-5).
+- **The events cluster by run.** Main's 24 blocks: 18 with none, 4 with one, one with 2, one with 3 (variance 0.57 against a mean of 0.38).
+  Exp2's control had 0 in 8 blocks while exp3's had 4 in 8, so the rate varies from run to run or with the machine's state. The same quad
+  came back with the same values: (34..35, 990..991) twice in one block, and (18..19, 799) in exp1 and exp3. So the chance of a 0 is given
+  two ways: Poisson at main's rate, and from blocks (a block has an event with probability 6 / 24 = 0.25):
+  80,000 redraws: Poisson 0.04-0.05, blocks 0.10; 160,000: 0.002 / 0.01; 240,000: 0.0001 / 0.001.
+- Signature as M59's in every event: `k244` one quad (x even, y even; some events 2 or 3 of its pixels), `c244` 4-8 pixels and the picture
+  6-12 pixels through the last full-screen draw's bilinear, depths (`z244`) the same. Rows 958-959 most often, also 798-799 and 990-991; once a pixel of page 403.
+
+**Ruled out:**
+
+- **HiZ / HTILE.** Mesa 26.0.8 (the installed `26.0.8-1ubuntu0.3`, source from Launchpad's `applied/26.0.8-1ubuntu0.3`): `radv_use_htile_for_image`
+  (src/amd/vulkan/radv_image.c, 383-396) returns false when `VK_IMAGE_COMPRESSION_DISABLED_EXT` is chained, as M57's depth targets have it,
+  so the image has no HTILE and no HiZ. At runtime, `RADV_DEBUG=img` on level 20 shows the 1920 x 1234 target's Z32 and RGBA8 images (and every other render
+  target of the replica) with no HTile and no DCC; the only images with them are the 1920 x 1080 D32S8 (HTile) and RGBA8 (DCC), not the replica's
+  targets. Events with `nohiz` too (2 / 80,000).
+- **DCC**: off on Original's colour targets since M58 (radv_image.c 257-260 for the extension; seen at runtime above). `nodcc` / `nofastclears` not run: nothing of theirs on the target.
+- **FMASK**: MSAA images only (radv_image.c 312). **Out-of-order rasterization**: `has_out_of_order_rast = 0` on this GPU (`RADV_DEBUG=info`) and
+  only with `VK_RASTERIZATION_ORDER_RELAXED_AMD` (radv_pipeline_graphics.c 3498), which RAC3 never asks for. **DFSM**: `DB_DFSM_CONTROL` punchout
+  `FORCE_OFF` (radv_cmd_buffer.c 11663). RADV 26.0.8 has no RADV_DEBUG or RADV_PERFTEST option for either (radv_instance.c 30-128; docs.mesa3d.org envvars).
+- **Primitive binning**: on by default (radv_device.c 1340, `pbb_allowed`), but an event with `nobinning` (1 / 80,000).
+- **The dynamic depth / colour-write state** of M44: events with `RAC3_PERF_REPLICA_DYN=0` (two pipelines; 2 / 30,000).
+- **The replica program's second (dual-source) output**: events with it left out (`RAC3_T60=2`, 1 / 20,000). The two layers' blends do not read it
+  (CONSTANT_ALPHA factors), so RB+ dual quad stays on (radv_cmd_buffer.c 12074-12077).
+
+**`RADV_DEBUG=syncshaders`** (the driver waits for each draw's shaders to finish before the next): **0 / 240,000** over the three experiments
+(Poisson 0.0001, blocks 0.001). So the fault needs draws in flight together; it says timing, not which unit loses the write. Its cost was not measured (it is a debug option of the driver, not a fix).
+
+**A lead in Mesa, not tested** (it cannot be set from outside the driver): `has_export_conflict_bug = info->gfx_level == GFX11`
+(src/amd/common/ac_gpu_info.c 1154). With it RADV (radv_cmd_buffer.c 11699-11706) and radeonsi (src/gallium/drivers/radeonsi/si_state.c 1796-1801)
+set `DB_SHADER_CONTROL.OVERRIDE_INTRINSIC_RATE` for blended draws with one sample. The Radeon 890M is GFX11_5 (`gfx_level = 15`, amd_family.h),
+so neither driver applies it here; 26.2.8's ac_gpu_info.c (Launchpad `applied/ubuntu/devel`) is the same. If GFX11.5 had the same fault, it would
+match: blended draws, one sample, consecutive draws over the same quads (the surface's 64-triangle batches share edges).
+
+**The variants** (testing code on wip/m60, marked `TEMP M60`, in `vk_flush_draw` of runtime/gs/gs_draw.cpp and in tools/gen_vk_shaders.py):
+`RAC3_T60` is a bit mask, 0 = main's drawing.
+
+- `1`: a replica blend that is a replace (CONSTANT_ALPHA / ONE_MINUS_CONSTANT_ALPHA, ADD, the constant 1.0: the first layer's ALPHA FIX 0x80) drawn
+  with blending off. Cs x 1 + Cd x 0 = Cs, so the picture should not change (not proved).
+- `2`: the replica program without its second output (`kGsDrawFsNd`) where neither blend factor reads it.
+- `4`: the rendering ended after an AFAIL split's colour pass (the first layer); the next draw begins it again, with the engine's barrier (M58).
+- `8`: the split's Z pass left out where it discards every pixel (alpha test NEVER, AFAIL not ZB_ONLY), as the first M59 did on level 29 (there it
+  made the fault more frequent); on level 20 it did not (0 / 80,000). So `9` and `12` say nothing more than `8` alone.
+- Scripts (scratch/m60): `t60.py` + `t60b.py` (the variants, already in wip/m60's tree), `build.sh <tag>`, `one.sh`, `rd.sh` (one redraw run and its summary),
+  `exp1.sh` / `exp2.sh` / `exp3.sh` (the schedules), `tally.py`, `blocks.py` (the counts above); logs `exp*.out`, `r/*.log`, `runs.txt`.
+  For example `bash scratch/m60/rd.sh <binary> <tag> 10000:6535-6535 OW 20 k244 RAC3_T60=1`.
+
+**Next steps** (not done):
+
+1. `RAC3_T60=1` and `=4`, each against main by turns, to 300,000 redraws each. `=1` is exact and costs nothing if it holds. `=4` serializes the
+   two layers and costs a re-begun rendering and barrier per pair (about 200 a frame on level 20). Then the proofs, the timings and the gate.
+2. A pixel history of one event with the variants (M59's `hist*.py`): which draw lost its write, the first layer's or the one after the second layer.
+3. Whether other blended pairs lose quads where it shows less: redraws on levels 12 and 29 with `syncshaders` against main.
+4. Lead 4 (OpenGL): level 20 OpenGL Original frame 6381, run several times with a picture dump. Is it radeonsi with the same quad? Not done.
+5. Secondary, not looked at: level 12's bottom rows (target rows 1000-1001) vary between redraws; Original's bottom edge after Enhanced and back.
+6. Report the export conflict question to Mesa (the user's decision).
+
 ## Switches
+
+- M60's (testing, wip/m60 only): `RAC3_T60=<bits>` (above, "M60").
 
 - M59's: `RAC3_PERF_FAIL_ZPASS`, `RAC3_PERF_FX_DROP` (0 off, 1 with Graphics Original (default), 2 testing: with Original on and off by turns a frame
   each on Vulkan - with RAC3_REDRAW the same frame drawn both ways, Original only -, 3 testing: with Enhanced too); `RAC3_FX_COUNTS=1` (testing).
