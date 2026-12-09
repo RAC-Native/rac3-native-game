@@ -5799,6 +5799,9 @@ Z read's (M52).
 
 Left: the replica's lost layer (rendering.md "M59"); levels 16 / 26's Z read; level 13's two load frames; the effects' pixels whose
 alpha is small but not 0 (5 to 8 % more, not exact).
+- Open: **level 2 Original -1.6 % in mean fps** with M59's binary (its 1 % low unchanged, 69.3 -> 69.1): 7 interleaved pairs 103.4 -> 101.7, the game's
+  update 9.46 -> 9.64 ms with the GPU's and the effects' times unchanged; then 5 rounds of main, M59 and M59 with both switches 0: 107.6, 105.2, 104.4 fps.
+  187,412 functions (the game's code among them) sit 1,216 bytes further in M59's binary. Inferred, not proved: the code's layout, not M59's drawing.
 
 ## What is left toward 60 frames a second
 
