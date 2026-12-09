@@ -198,6 +198,15 @@ struct HostState {
 // Binds the target and sets what the replica sets for a primitive of state `st` (framebuffer and viewport, scissor, colour mask,
 // blending, the depth test and writes); false: the replica would not draw it (a page skipped)
 bool host_bind(const HostDrawCtx& c, const DrawState& st, HostState& out);
+// (M59) whether a fast path that Graphics Original alone takes is taken by the frame drawn now (its Graphics setting as vk_targets_original
+// was given it, with either renderer), from its switch's value: 1 with Original, 0 never; testing: 2 with Original, on Vulkan by turns, a frame
+// each (with RAC3_REDRAW the same frame drawn both ways and its images compared), 3 with Enhanced too
+bool perf_original_on(int mode);
+// (M59) what those paths did: the Z passes left out (RAC3_PERF_FAIL_ZPASS), the draws made with a program that discards (RAC3_PERF_FX_DROP)
+struct FxCounts {
+    uint64_t zpass = 0, drop = 0;
+};
+FxCounts& fx_counts();
 
 uint32_t field(uint64_t v, int lo, int n);
 uint32_t texture_for(const Gs& gs, uint64_t tex0, uint64_t texa, const TexImage* img);

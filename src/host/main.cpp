@@ -735,6 +735,18 @@ void save_ppm(const char* path, int w, int h) {
     for (int y = h - 1; y >= 0; --y) out.write(reinterpret_cast<char*>(&px[static_cast<size_t>(y) * w * 3]), w * 3);
 }
 
+// testing (M59, RAC3_FX_COUNTS=1): a line a frame drawn: the Graphics setting it was drawn with (`enhanced` before its drawing; "switched": another
+// after it), the Z passes left out and the draws made with a discarding program in it (gs_draw.h FxCounts: 0 with Enhanced); the pipelined path's frames
+void fx_count_line(uint64_t frame, bool enhanced) {
+    static const bool on = std::getenv("RAC3_FX_COUNTS") != nullptr && std::atoi(std::getenv("RAC3_FX_COUNTS")) != 0;
+    if (!on) return;
+    static gs::FxCounts last;
+    const gs::FxCounts now = gs::fx_counts();
+    std::fprintf(stderr, "[fxcount] %llu %s zpass %llu drop %llu\n", static_cast<unsigned long long>(frame),
+                 enhance::graphics().enhanced != enhanced ? "switched" : enhanced ? "Enhanced" : "Original", static_cast<unsigned long long>(now.zpass - last.zpass),
+                 static_cast<unsigned long long>(now.drop - last.drop));
+    last = now;
+}
 // testing (M33c, RAC3_GS_PRIMDUMP=<f1>,..): the GS replica's primitives of those frames (the pipelined frames, not a run's last)
 // as text, prims_<frame>.txt (RAC3_GS_PRIMDUMP_DIR, default the current directory): each primitive's kind, its GS registers and
 // every vertex as the GS takes it (X / Y in pixels, Z, RGBA, the F byte, S / T / Q as their float bits, U / V)
@@ -1123,10 +1135,12 @@ int main(int /*argc*/, char** /*argv*/) {
             j.take_wait_ms = (t1 - tw) * 1000.0;
             prim_dump(j.df.prims, j.frame);  // (testing: RAC3_GS_PRIMDUMP)
             redraw_check(j.df, j.frame, fb_w, fb_h);  // (testing: RAC3_REDRAW)
+            const bool enhanced = enhance::graphics().enhanced;
             {
                 RAC3_PROF_ZONE(kDraw);
                 host::gs_display_draw(j.df, fb_w, fb_h);
             }
+            fx_count_line(j.frame, enhanced);  // (testing: RAC3_FX_COUNTS)
             static const bool prof = std::getenv("RAC3_FRAME_PROF") != nullptr;  // testing: where a frame's time goes
             const double now = glfwGetTime();
             if (prof) {

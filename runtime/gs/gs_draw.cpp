@@ -427,7 +427,7 @@ int perf_date_local_read() {
 // draw of the same data many times over (docs/rendering.md "M58"): the driver's fault or the GPU's. Graphics Enhanced keeps the
 // compression (without it 4 to 8 % of its frame rate) and with it those rare pixels. RAC3_COLOR_COMPRESSION=1 (testing): compressed with
 // both, as before; =0: with neither, on any GPU that can
-bool g_color_original = false;  // (vk_targets_original: the Graphics setting of the frame drawn)
+bool g_color_original = false;  // (vk_targets_original: the Graphics setting of the frame drawn; M59: perf_original_on's too)
 bool color_plain() {
     static const int env = std::getenv("RAC3_COLOR_COMPRESSION") != nullptr ? std::atoi(std::getenv("RAC3_COLOR_COMPRESSION")) : -1;
     static const bool can = [] {
@@ -1284,6 +1284,17 @@ void vk_blend_of(const DrawState& st, bool to_rt, HostState& o) {
     o.vk_op = op;
 }
 
+// orig: (none) (M59) gs_draw.h
+bool perf_original_on(int mode) {
+    if (mode == 0 || (!g_color_original && mode != 3)) return false;
+    return mode != 2 || !vk::is_active() || (vk::frame_number() & 1) != 0;
+}
+// orig: (none) (M59) gs_draw.h
+FxCounts& fx_counts() {
+    static FxCounts c;
+    return c;
+}
+
 // orig: (none) see gs_draw.h: draw_list's per-primitive decisions for a projected 3D primitive of state `st`, applied at once
 bool host_bind(const HostDrawCtx& c, const DrawState& st, HostState& o) {
     const Viewport& v = c.v;
@@ -1799,17 +1810,23 @@ void vk_targets_original(bool original) {
     g_color_original = original;
     if (!vk::is_active()) return;
     const bool plain = color_plain();
-    int moved = 0;
+    int moved = 0, failed = 0;
     for (auto& [page, r] : g_rt) {
         if (r.vc.image == VK_NULL_HANDLE || r.plain == plain) continue;
         if (g_vk_bound >= 0) vk_bind(-1);
+        if (moved + failed == 0) {  // (M59) the other kind's pooled images, which no target takes now, let go even if none can be made: the next tries find their memory
+            for (PooledImage& p : g_rt_pool)
+                if (p.plain != plain && p.img.format == VK_FORMAT_R8G8B8A8_UNORM) vk::destroy_image(p.img);  // (once the frames that may use it are done)
+            std::erase_if(g_rt_pool, [](const PooledImage& p) { return p.img.image == VK_NULL_HANDLE; });
+        }
         vk::GpuImage was = r.vc;
         const bool was_plain = r.plain;
         r.vc = vk::GpuImage{};
         vk_target_color(r);
-        if (r.vc.image == VK_NULL_HANDLE) {  // (none could be made: the one it has)
+        if (r.vc.image == VK_NULL_HANDLE) {  // (none could be made: the one it has, tried again at the next frame)
             r.vc = was;
             r.plain = was_plain;
+            ++failed;
             continue;
         }
         const VkImageLayout in = was.layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : was.layout;
@@ -1818,13 +1835,12 @@ void vk_targets_original(bool original) {
         ++g_rt_gen;
         ++moved;
     }
-    if (moved != 0)
-        std::erase_if(g_rt_pool, [&](PooledImage& p) {
-            if (p.plain == plain || p.img.format != VK_FORMAT_R8G8B8A8_UNORM) return false;
-            vk::destroy_image(p.img);
-            return true;
-        });
     if (moved != 0) std::fprintf(stderr, "[gs] Graphics %s: %d colour targets made %s the driver's compression\n", original ? "Original" : "Enhanced", moved, plain ? "without" : "with");
+    static bool s_failed = false;  // (M59: said once, until every target has been made)
+    if (failed != 0 && !s_failed)
+        std::fprintf(stderr, "[gs] Graphics %s: %d colour targets could not be made %s the driver's compression, kept as they are; tried again every frame\n",
+                     original ? "Original" : "Enhanced", failed, plain ? "without" : "with");
+    s_failed = failed != 0;
 }
 // orig: (none)
 vk::GpuImage* vk_rt_copy(uint32_t fbp) {

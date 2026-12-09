@@ -28,7 +28,7 @@ vk::GpuImage* vk_rt_color(uint32_t fbp, int* lw = nullptr, int* lh = nullptr);
 vk::GpuImage* vk_rt_depth(uint32_t fbp);
 // orig: (none) (M58, testing) the copy of that target its own primitives sample, as the last of them left it (nullptr: none)
 vk::GpuImage* vk_rt_copy(uint32_t fbp);
-// orig: (none) (M58, each frame before it is drawn) whether the frame is Graphics Original's: what the colour targets are made like (without
+// orig: (none) (M58, each frame before it is drawn, with either renderer: M59's perf_original_on) whether the frame is Graphics Original's: what the colour targets are made like (without
 // the driver's compression on AMD's GPUs); those made the other way are made again, with what they hold
 void vk_targets_original(bool original);
 // orig: (none) the bound target popped (the frame's own bound again): before a drawer pushes a target of its own
