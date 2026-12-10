@@ -1,0 +1,154 @@
+# Online multiplayer: RAC3's split screen played over the network (design, 2026-12-10)
+
+Status: **a design, no code.** It is about how RAC3's local multiplayer (2 to 4 players, split screen, levels 39..55) is played
+over the network with rac-engine's `rac::net` (rac-engine `docs/online.md` section 9, `docs/online-n0.md`, `docs/online-ui.md`).
+The input path it describes is already built and tested on rac1: rac1's branch `claude/project-thread-hm1caj`,
+`src/_devtools/dev_net_play.h`, plays rac1 in lockstep from a lobby.
+
+The user's decisions (2026-12-10) it follows:
+- online and LAN, for every game;
+- each online player sees their own full screen, so there is no split screen across the network;
+- local split screen stays;
+- anyone can host;
+- no compatibility with the original's online service (Medius, DNAS).
+
+## 1. Where RAC3's multiplayer stands
+
+The multiplayer is a second program, `I5BOOTN.ELF`, with its own core and front end. It is not ported yet:
+[reversing/multiplayer.md](reversing/multiplayer.md) §0 lists what must come first:
+- LoadExecPS2 in the host;
+- the multiplayer core and front end as generated units;
+- the IOP answering as a PS2 with no network adapter;
+- the levels' images.
+
+The adapter below needs none of that to start. Its input part is the host's pad layer, which both programs share (libpad's
+stand-in, `src/game/lib/libpad.h`). It can therefore be built and tested on the story program first, with one player, as
+rac1's was (step A, section 7).
+
+## 2. The model: lockstep, every machine runs the whole game
+
+As rac1's, and online.md 9.11:
+- every machine runs the whole simulation;
+- only the players' input records travel;
+- the host completes each frame's records (every player's) and every machine plays that frame with them;
+- a deterministic game then stays the same everywhere;
+- every 60 frames each machine hashes its state, and the host reports a mismatch (the frame and the machine).
+
+Rollback (online.md 9.16) comes after lockstep works. It needs RAC3's incremental save, as rac1's `docs/rollback-state.md`
+designs for rac1, with the same journal approach.
+
+A local split-screen game is the same game with every record coming from this machine. An online game mixes the two:
+- each machine contributes its local players' records (one or more pads);
+- the others' records arrive from the network.
+
+## 3. Players, pads and the record
+
+**Slots.** The lobby's table gives each player a slot, 0..3 (rac::net `SessionPlayer::slot`, N0's `PlayerId`). Slot *s* is the
+game's player *s*: the pad the game reads for that player, the hero, and the view (N0: "view v is player v's").
+- Locally, a machine's players are its pads in order (local index 0, 1...).
+- The multitap's mapping of the original game is kept for the game's side: libpad port 0, then libmtap's slots. The
+  game reads every player through it.
+
+**The record** (online-n0.md's shared layout, 15 bytes, the same as rac1's):
+
+| bytes | what | RAC3 source |
+|---|---|---|
+| 0..1 | the buttons, `PadButton` bits, 1 = pressed (an idle pad is 0) | `PadState::buttons` |
+| 2..5 | the sticks, each as its signed distance from 0x80 (lx, ly, rx, ry; centred is 0) | `PadState::lx..ry` |
+| 6 | flags: bit 0 next item, bit 1 previous item (M7 / M21) | `host_pad_frame`'s `next`, `prev` |
+| 7..10 | look x, look y as `int16` in 1/4096 rad (M22's Direct mouse look; 0 when off) | `controls_host_look` |
+| 11..14 | aim x, aim y (rac1's modern aim; RAC3: 0) | none |
+
+Every field reads 0 when idle. Lockstep's zero records (the frames before the first input, and a player who left) are
+therefore an idle pad. While online, every machine plays the quantised look values, its own included, so all machines read
+the same.
+
+**The host side of the pad.** Today the host sets port 0's pad once a frame (`pad_host_set`) and the look once
+(`controls_host_look`). The adapter needs each of these per player:
+- `pad_host_set_slot(player, PadState)` and the multitap's ports answering `scePadRead` for players 1..3 (local
+  multiplayer needs this anyway: multiplayer.md §2.7);
+- `controls_host_look(player, x, y)`, with the look state of `src/enhance/controls.h` kept per player.
+
+`host_pad_frame` becomes three steps:
+1. read the local devices into one record per local player;
+2. hand them to the adapter;
+3. set every player's pad and look from the frame's complete records (all local, or from Lockstep).
+
+## 4. Views: each online player gets a full screen
+
+The split screen's draw frame (0x454b88, edited for these levels: multiplayer.md §2.4) draws the world once per view.
+Online, a machine draws only its local players' views:
+- **one local player**: that player's view drawn full screen, the viewport the whole window, widened as the story's
+  widescreen is;
+- **two or more local players on one machine**: the local split screen of those players only (2: halves; 3 or 4: quarters);
+- **the other players' views are not drawn**. Their cameras still update, because the simulation computes them (they are
+  state; the hash covers them). Only the drawing is skipped.
+
+This needs a **view mask** in the hand port of the draw frame: the set of views this machine draws, and the layout. It
+also needs the HUD per view (multiplayer.md §2.6). The mask is presentation only. It changes no game memory, so
+machines drawing different views stay in sync. That must be checked: the same RAM hashes with any mask, as rac1 checks its
+renderer switches.
+
+## 5. The start: the same game on every machine
+
+The multiplayer's own menus choose the setup:
+- the level (39..55);
+- the mode and rules;
+- the players' characters and teams.
+
+The adapter's lobby carries these choices. The lobby's settings envelope (online-ui.md section 5) holds a RAC3 multiplayer
+block: level, mode, rule values, and per slot the character and the team.
+
+At the start, every machine goes from its multiplayer front end to the level with those settings, at the same frame. Two
+ways:
+1. **Deterministic entry** (preferred, cheap): every machine applies the same settings to the front end's tables and
+   starts the level load. The level load is the barrier (rac1's `sim_state` epoch). Lockstep starts at the level's first
+   frame. A desync at the first checksum means the entry is not deterministic. The fix is then option 2.
+2. **State transfer** (rac1's, built): the host sends the pages that differ from the guest's, after both have loaded the
+   level. It is game-agnostic: section 7 proposes moving it into the engine.
+
+A player joining a running game (drop-in) is a later step. It needs option 2 in the middle of a game.
+
+## 6. Pause, leaving, desync
+
+- **Pause**: the lobby's "Host can pause" option, on by default. The host's pause menu pauses every machine, and the others
+  see "Paused by the host". The pause is a record bit: the host's Start opening the pause menu is in its record, so every
+  machine opens the same menu on the same frame. Only the menu's drawing differs (the host's screen shows it; the others
+  show the notice). Another player's Start is masked out of their record while the option is on, and the original's
+  "any player pauses" is restored when it is off.
+- **A player leaving**: Lockstep gives their slot zero records from the frame the host chose. Their character stands idle.
+  Whether it then leaves the game is the mode's rule, applied by the game, not the network.
+- **Desync**: shown, logged with the frame and the machine, and the game goes back to the lobby. A resync by state transfer
+  can come later.
+
+## 7. Steps, in order
+
+A. **The adapter on the story program, one player per machine** (now possible). This is rac1's `dev_net_play` ported to
+   RAC3's debug tools: the lobby page (rac-engine `LobbyModel`), Lockstep with the record above, the state transfer, and
+   the scripted headless test (rac1's `RAC1_NET_AUTO`, `tools/net/ramhash_diff.py`). It proves RAC3's story determinism
+   across machines: two copies on one PC, the same RAM hashes frame by frame. rac1's is the template.
+B. **Moving the game-agnostic parts into the engine** (rac-engine `net`):
+   - the N0 record's encode and decode (`rac::net::PadRecord`);
+   - the state transfer by page hashes (`rac::net::StateSync`: a game gives its pages and its flush / import);
+   - the scripted lobby.
+   rac1 and RAC3 then share them, and so later do rac2 and Deadlocked.
+C. **Per-player pads in the host** (section 3): `pad_host_set_slot`, the multitap's ports answering, and the look per
+   player. Local multiplayer needs this too.
+D. **After the multiplayer program is ported** (multiplayer.md §0 steps 1..4):
+   - the lobby's multiplayer settings block;
+   - the deterministic entry (section 5);
+   - the view mask (section 4);
+   - the pause rule (section 6);
+   - tests: two and four headless processes on one machine, each with its scripted pads, RAM hashes compared.
+E. **Rollback**: RAC3's incremental save (its EE memory journal, if it has rac1's), then rac-engine's `Rollback` in place of
+   Lockstep.
+
+## 8. What to check, and where
+
+| Check | How |
+|---|---|
+| The record round-trips (idle is zero, the quantised look) | a unit test of the encode / decode (step B) |
+| Two machines stay the same | the scripted two-process run, RAM hashes compared frame by frame |
+| The view mask is presentation only | RAM hashes with the mask on and off, the same |
+| The settings entry is deterministic | the first checksum after the level load, across machines |
+| A player leaving | a scripted run where one process quits mid-game: the others go on, still in sync |
