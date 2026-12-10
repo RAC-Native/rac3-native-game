@@ -130,3 +130,10 @@ tie records. That is at or below this plan's 3 ms threshold.
 replica 8.4 ms, the effects 4.2 ms on the 890M), which bounds every CPU-side gain; it is the better next milestone. Option 1 becomes
 worth revisiting once the moby skinning leaves the game's thread (the native stages' GPU skinning) and the tie records are ported,
 which together lift its ceiling.
+
+**Correction (same evening): the GPU floor above is the 890M's, not Daino's.** `scratch/tm.sh` forces the Radeon's Vulkan driver;
+the engine picks the discrete GPU by default and Daino's preferences name no device, so with the eGPU attached he plays on the RTX
+4070 Ti. Level 1 at his settings there (the GPU otherwise idle): 34.8 fps, frame 28.7 ms, game thread 28.4 ms, **GPU busy 8.5 ms**,
+bound by the game thread. Without a GPU floor the ~5.5 ms game-thread ceiling turns almost directly into frame time (realistically
+3-4 ms after the host world's own cost and the shadows' composition): above the 3 ms threshold. The stop recommendation is withdrawn;
+option 1 still needs the native stage's tie records and Daino's agreement on the widened picture, and is left for scheduling.

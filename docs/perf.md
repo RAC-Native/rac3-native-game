@@ -210,3 +210,11 @@ it again with a fill, and `resize` went from 1.0 % to 2.5 % - measured and fixed
 
 Sampled, level 1 at Daino's settings, same build otherwise: `journal_touch` 3.6 % -> 2.7 % of the game thread, `vector::resize` 1.0 %
 -> gone. Proof: RAM every frame and the shots identical to the x86-64-v3 build in all 10 runs.
+
+### Which GPU Daino plays on
+
+Every timing in this report was taken with `scratch/tm.sh`, which forces the Radeon 890M's Vulkan driver. The engine picks the
+discrete GPU by default (`vk_context.cpp`: discrete before integrated) and Daino's preferences name no device, so with the eGPU
+attached he plays on the **RTX 4070 Ti**: level 1 at his settings there 34.8 fps, frame 28.7 ms, game thread 28.4 ms, GPU busy 8.5 ms
+(`scratch/tm_auto.sh`, the GPU otherwise idle). So for him the game thread is the only limit; the 890M's GPU figures above apply
+only without the eGPU. W4's saving is the 3.6 -> 2.7 % of `journal_touch` (its `resize` was inside it): ~0.9 points.
