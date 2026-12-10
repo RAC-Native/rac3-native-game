@@ -335,7 +335,7 @@ void dma_chain(int ch, uint32_t base) {
                 }
                 for (uint32_t o = 0; o < bytes;) {  // (M38: noted, in pieces of at most 64 KB)
                     const uint32_t len = std::min<uint32_t>(0x10000u, bytes - o);
-                    pend.push_back({at + o, ee_get_ram_base() + ram + o, len});
+                    pend.emplace_back(at + o, ee_get_ram_base() + ram + o, len);  // (in place: a temporary aggregate cost a store-forwarding stall per piece)
                     o += len;
                 }
                 pend_bytes += bytes;
@@ -356,7 +356,7 @@ void dma_chain(int ch, uint32_t base) {
                     }
                 }
                 if (wc == 0) copy_out(stream.data() + at + o, page_at(pn) + in, len);
-                else pend.push_back({at + o, page_at(pn) + in, len});
+                else pend.emplace_back(at + o, page_at(pn) + in, len);
                 o += len;
             }
             pend_bytes += bytes;

@@ -21,6 +21,13 @@ add_compile_options(-frounding-math -ffp-contract=off)
 # the emulated memory is read and written through several types (Vec4 floats, 32-bit words, bytes): no type-based
 # alias analysis, which lets the optimizer reorder or drop those accesses
 add_compile_options(-fno-strict-aliasing)
+# (perf) RAC3_ARCH: the CPU the build is for (-march=<value>, e.g. x86-64-v3 for AVX2 machines, native for this one); empty, the
+# compiler's default (x86-64). The float rules above hold at any -march (no contraction, the rounding mode respected), so the
+# game's state is the same; the binary then runs only on CPUs with that instruction set.
+set(RAC3_ARCH "" CACHE STRING "-march for every unit (empty: the compiler's default)")
+if(RAC3_ARCH)
+    add_compile_options(-march=${RAC3_ARCH})
+endif()
 
 if(WIN32)
     enable_language(RC)  # (the program's manifest: src/platform/win32/)
