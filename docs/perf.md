@@ -141,9 +141,11 @@ the 4:3 packet's single walk (about half of the 20 %).
    mobys drawn in both views takes the pose 0x439e00 and the moby shadows 0x437b48 from run 1's results when their input bytes are
    the same. Up to the moby pass's 9 %, staged, each step with a `=2` check mode.
 3. **The parts' walks** (20 %, in run 1's DMA waits): the widened packet's parts are walked and copied into the sink's stream because
-   74 % of the bytes are live pages the game writes after the kick (M43). A page the game has not written since the picture was made
-   can be handed by reference (the journal already knows the pages written); copy only those written. Exact by construction (the
-   stream's bytes are the same), checked by `RAC3_PERF_VIEW_OVERLAY=2`'s comparison.
+   74 % of the bytes are live pages the game writes after the kick (M43). The sink reads its stream on its own thread, later, so a
+   page can only be handed by reference if the game's next write to it waits for (or first copies it for) the sink: a copy-on-write
+   per page, from the write path's page notes. Exact if done that way (the stream's bytes are the same), checked by
+   `RAC3_PERF_VIEW_OVERLAY=2`'s comparison; the risk is the write path's cost on every frame's first write to such a page. To be
+   prototyped and measured by the walks' byte counters before any timing.
 
 ### Recommendation
 
