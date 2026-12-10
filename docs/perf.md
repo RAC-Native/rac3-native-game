@@ -154,3 +154,18 @@ Start with **3** (exact by construction, contained in `ee_hw.cpp` / `view_widen.
 by timing), then **2** (the pose memo first, then the moby shadows), and keep **1** as the milestone after RAC3's tie records are
 ported for the native stage. Each step proved as this branch's first: RAM every frame and the screenshots on the five levels and the
 two settings, plus its check mode; the full gate on a full build before any merge.
+
+### Step 3 done: the parts' walks (W3)
+
+- **Copy-on-write is not worth building.** The walk's copies are already made at the walk's end (M38), and the stream is then handed
+  to the render thread (M31's handoff), which reads it while the game runs on: so the copies are needed unless every source page the
+  game writes afterwards is saved first. M43 found ~74 % of the walked bytes are memory's own pages the game rewrites after the kick.
+  At ~2.2 MB / ~550 source pages a frame, guarding them costs either a check in every store of the generated code or ~400 page faults
+  plus the `mprotect` calls a frame (~1 ms at ~2 us each), against ~0.2 ms to copy 2.2 MB. Copying stays.
+- **Merged pieces** (`RAC3_PERF_WALK_MERGE`, default on, commit 768dbaa): a noted piece that continues the last one in the stream and
+  in its source extends it (to 64 KB). Exact: RAM hashes and shots identical to the x86-64-v3 build in all 10 proof runs, and
+  `RAC3_PERF_WALK_COPY=2` compared every piece with its source (0 of 8-28 M differ per run). It removes only 7 % of the pieces (level 1,
+  23.5 M -> 21.8 M over the window: the pieces average ~190 bytes, one per tag's data, scattered in memory - not the page table's 4 KB
+  splits). 6 pairs: fps median 29.8 -> 33.2, game CPU 33.4 -> 29.8 ms, 4 of 6 faster - inside this machine's noise; kept as harmless,
+  not counted as a win.
+- What remains in the walks is the tag walking itself (`word_at` / `page_at` per tag, the tag decode), not the bytes moved. Next: step 2.
