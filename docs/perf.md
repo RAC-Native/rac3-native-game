@@ -124,8 +124,9 @@ the 4:3 packet's single walk (about half of the 20 %).
   median 22.9 -> 36.3 ms, 5 of 6 slower. The per-step bookkeeping (each pass's own and widened runs, the journals, the own world's
   bytes: 58.9 M bytes put back over 1161 frames) costs more than it saves. Not a base to build on as it is.
 - **The picture and the parts on the side thread** (M38, `RAC3_PERF_PICTURE_THREAD=1`): 6 pairs, the game thread's CPU median 27.2 ->
-  25.0 ms, 3 of 6 pairs faster in fps: inconclusive under this load (M38 measured it slower at 1920 x 1080 on a quiet machine).
-  Worth one quiet-machine re-measure at 3440 x 1440, where the picture is larger.
+  25.0 ms, 3 of 6 pairs faster in fps; 8 more pairs: CPU median 31.8 -> 30.8 ms, fps 31.0 -> 32.0, 4 of 8 faster. Inconclusive under
+  this load (M38 measured it slower at 1920 x 1080 on a quiet machine); at most ~1 ms. Worth one quiet-machine re-measure at
+  3440 x 1440, where the picture is larger.
 
 ### The options
 
