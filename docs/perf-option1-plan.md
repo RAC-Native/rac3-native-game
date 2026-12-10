@@ -56,8 +56,16 @@ What it removes: run 1's world passes and everything that only exists to compare
 the second journal, most of the parts' page overlay). What it adds: the shadows' own cost (B is most of it: ~2-2.5 ms a run today)
 and A's host decisions (rac1: a fraction of the passes' cost).
 
-**Estimate, not measured:** the game thread from ~25 ms to ~15-17 ms at Daino's settings on level 1 (run 1's 55 % replaced by
-shadows of ~20-25 %, the picture's 10 % mostly gone). To be measured by stage 0's prototype before committing to A.
+**No gain without two preconditions (M25, performance.md).** Run rac1's way with the world still from the widened passes and the
+mobys skinned on the CPU, the shadows cost what the widened run costs: the own packet is drawn in the narrow projection, so the wide
+picture is rebuilt entirely from shadows (world passes widened, moby pass, effects), which is run 1's work again, each piece started
+from the own state instead of chained. Something is saved only once (1) the host decides the world (A, no world passes in the
+shadows) and (2) the moby skinning leaves the game's thread (rac1 skins on the GPU from the poses). Until then B and C alone save
+nothing.
+
+**The GPU floor.** At Daino's settings the 890M is busy ~20.5 ms a frame (level 1, frame 25.7 ms). A frame takes about the larger of
+the game thread and the GPU, so no game-thread saving brings the frame under ~20 ms at 3440 x 1440 on this GPU. (An earlier version
+of this plan estimated "25 -> 15-17 ms": that was game-thread time, too optimistic, and is withdrawn.)
 
 ### The tie problem (why A needs the native stages)
 
@@ -69,12 +77,14 @@ map to rac1 (`world_shrub_cull` 0.95, `world_tfrag_cull` 0.99) and can go first.
 
 ## 4. Stages, each with its proof
 
-0. **The picture comparator and a cheap prototype** (this branch, no game code). A tool that compares two widened pictures region by
-   region (the 4:3 centre must be identical; outside it: differing pixels, draws added or missing, per frame), and a prototype of B
-   and C only, with the world still from the widened world passes, to measure the real gain and the real picture difference.
-   *Stop here if the gain is under ~3 ms or the difference is visible.* Proof: RAM every frame identical to the double run (the game's
-   state), the comparator's numbers on the five proof levels.
-1. **B and C as the default for the widened view** behind `RAC3_VIEW_SHADOWS=1` (the double run stays as `=0` and as the reference).
+0. **A measured ceiling, no prototype** (no code). `RAC3_VIEW_PASS_PROF=1` at Daino's settings on level 1 and one other level: what
+   any single-frame design can remove (run 1's world passes, the picture's page comparison, the second journal) taken as the
+   ceiling, without subtracting the host world's own cost; what stays while the skinning is on the CPU (the wide moby pass, the
+   effects, the walks of whatever packet is drawn). Frame gain = today's frame - max(game thread - ceiling, GPU busy), all from the
+   same run. *Stop at the plan if that is under ~3 ms of frame time*; then Daino's question on the picture need not be asked. If it
+   is above, the next stage is the picture comparator (the 4:3 centre identical; outside it differing pixels and draws, per frame).
+1. **B and C as the default for the widened view** (only together with stage 2's host world and the skinning off the game's thread:
+   alone they save nothing) behind `RAC3_VIEW_SHADOWS=1` (the double run stays as `=0` and as the reference).
    Proof: RAM every frame, oracle and tours identical; the comparator within the agreed bound; the gate on a full build.
 2. **A for shrub and tfrag** from rac1's host decisions on RAC3's tables (the passes skipped in the shadows), checked against the hand
    culls' decisions at 4:3 with a `=2` mode (named instances, LODs, fades; rac1's `RAC1_MRPW_STATIC_CHECK` shape).
@@ -93,3 +103,30 @@ map to rac1 (`world_shrub_cull` 0.95, `world_tfrag_cull` 0.99) and can go first.
 
 - Switch `RAC3_ARCH` to the engine's `rac_engine_arch(CACHE_VAR RAC3_ARCH)` (rac-engine dc3f19b) when this branch's engine pin
   moves past it (it is on native/1.0's 433a309 now); the flags are identical.
+
+## 6. Stage 0's result: the measured ceiling (2026-12-10)
+
+`RAC3_VIEW_PASS_PROF=1`, Daino's settings, the x86-64-v3 build, ms per draw frame (run 1 widened / run 2 the game's own; level 26 ran
+beside a proof run, so its absolute times are high, its shares are what count):
+
+| | sky | tfrag | tie | shrub | moby | lists | whole frame hook |
+|---|---|---|---|---|---|---|---|
+| level 1 | 0.27 / 0.28 | 0.19 / 0.25 | 0.73 / 0.73 | 0.32 / 0.35 | 4.01 / 3.15 | 0.27 / 0.25 | 23.6 |
+| level 26 | 0.20 / 0.19 | 0.18 / 0.21 | 0.85 / 0.66 | 0.44 / 0.45 | 1.68 / 1.25 | 0.12 / 0.14 | - |
+
+Level 1, the same run: frame 31.1 ms, game code 30.8 ms, GPU busy 23.1 ms (the machine loaded; on quieter runs 25.7 / ~25 / 20.5).
+
+What a single draw frame with the host's world could remove at most (level 1, game thread): run 1's tie, shrub and tfrag passes
+1.24 ms, the ties' lighting in run 1 (6 % of the game thread in the sampler, ~1.5 ms: it reads the cull's lists), the picture's page
+comparison (10 %, ~2.5 ms) and part of the journals (~0.5 ms): **~5.5 ms of game thread**, before the host world's own cost and the
+shadows' composition. The sky, the mobys (CPU skinning), the effects and the walks stay.
+
+Frame gain = today's frame - max(game thread - ceiling, GPU busy): on the quieter numbers 25.7 - max(~25 - 5.5, 20.5) = **~5 ms at
+the very most**, and on the loaded run 31.1 - max(25.3, 23.1) = ~5.8 ms; with the host world's cost and the composition subtracted,
+and the GPU at 20-23 ms, the realistic gain is **2-3 ms of frame time** for a multi-stage port that also waits on the native stage's
+tie records. That is at or below this plan's 3 ms threshold.
+
+**Recommendation: stop option 1 at the plan.** The next limit at Daino's settings is the GPU (20-23 ms busy: the world 8.1 ms, the GS
+replica 8.4 ms, the effects 4.2 ms on the 890M), which bounds every CPU-side gain; it is the better next milestone. Option 1 becomes
+worth revisiting once the moby skinning leaves the game's thread (the native stages' GPU skinning) and the tie records are ported,
+which together lift its ceiling.

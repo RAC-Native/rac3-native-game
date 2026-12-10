@@ -210,6 +210,15 @@ bool g_journal_on = false;
 std::vector<u8> g_journal_seen;    // per page: saved
 std::vector<u32> g_journal_pages;  // the pages saved, in order
 std::vector<u8> g_journal_data;    // their bytes (JPAGE each, in g_journal_pages' order)
+// (perf W4) the bytes of g_journal_data in use: the vector kept at least that large and grown only past its size, so a page saved is
+// copied in without the zero-fill of a resize first (append_bytes' resize: 1.3 % of the game thread widened). ee_journal_end_pages
+// hands the storage out at the largest size yet (the caller's last one comes back in its place), so after the first frames nothing
+// is filled again. RAC3_PERF_JOURNAL_NOFILL=0: as before
+size_t g_journal_used = 0;
+bool journal_nofill() {
+    static const bool on = std::getenv("RAC3_PERF_JOURNAL_NOFILL") == nullptr || std::atoi(std::getenv("RAC3_PERF_JOURNAL_NOFILL")) != 0;
+    return on;
+}
 std::vector<u8> g_journal_spr;
 u32 g_skip_lo = 0, g_skip_hi = 0;  // (ee_journal_skip: pages [lo, hi) of the next journal)
 bool g_skip_undo = false;
@@ -246,7 +255,11 @@ void journal_touch(u32 phys, u32 size) {
         // (host, M8: rac1's RAC1_PERF_COPIES) the page appended as it is, not zero-filled first and copied over (RAC3_PERF_COPIES=0: as
         // before): the widened view's picture run journals every draw frame
         static const bool append = std::getenv("RAC3_PERF_COPIES") == nullptr || std::atoi(std::getenv("RAC3_PERF_COPIES")) != 0;
-        if (append) {
+        if (journal_nofill()) {
+            if (g_journal_used + JPAGE > g_journal_data.size()) g_journal_data.resize(std::max<size_t>(2 * g_journal_data.size(), g_journal_used + 64 * JPAGE));
+            std::memcpy(g_journal_data.data() + g_journal_used, src, JPAGE);
+            g_journal_used += JPAGE;
+        } else if (append) {
             append_bytes(g_journal_data, src, src + JPAGE);
         } else {
             const size_t at = g_journal_data.size();
@@ -284,7 +297,8 @@ void ee_journal_begin() {
         g_journal_seen.back() = 1;  // (past the last page: "saved", for the inline check of a page and the next)
     }
     g_journal_pages.clear();
-    g_journal_data.clear();
+    if (journal_nofill()) g_journal_used = 0;  // (the storage kept: written over)
+    else g_journal_data.clear();
     g_journal_spr = g_scratchpad_buffer;
     g_known_on = g_known_pending;  // (M31: ee_journal_known's pages, for this journal)
     g_known_pending = false;
@@ -385,10 +399,10 @@ bool ee_journal_end_pages(std::vector<u32>& pages, std::vector<u8>& saved, std::
     for (const u32 p : g_journal_pages) g_journal_seen[p & 0x3fffffffu] = 0;
     known_clear();
     pages.swap(g_journal_pages);
-    saved.swap(g_journal_data);
+    saved.swap(g_journal_data);  // (W4: its size kept at the largest yet - the bytes past the pages' unspecified - so no journal fills it again)
     spr_saved.swap(g_journal_spr);
     g_journal_pages.clear();
-    g_journal_data.clear();
+    if (!journal_nofill()) g_journal_data.clear();  // (else the caller's last storage, kept to be written over)
     return true;
 }
 

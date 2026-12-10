@@ -199,3 +199,14 @@ scratchpad's joints are made by the pass from the view and differ with the widen
 records' own overhead (the 4 KB VU0 copy, the 8 KB vertex cache gathered per record in `replace`) is a few tenths of a percent.
 Step 2 ends here; the moby shadows 0x437b48 and the pose (2.0 % and 1.2 % in run 2) are view-dependent in the same way (M29c's table)
 and are left. Option 1's plan: `docs/perf-option1-plan.md`.
+
+### W4: the journal's pages saved without a zero-fill (exact by construction)
+
+`journal_touch` appended each saved page with `append_bytes` (a `resize`, which zero-fills, then a `memcpy`). The journal's storage is
+now written over at an index and only grown past its largest size yet; `ee_journal_end_pages` hands it out at that size (the bytes
+past the pages' unspecified: the callers index by pages only, `ee_journal.h` says so) and gets the caller's last storage back.
+`RAC3_PERF_JOURNAL_NOFILL=0`: as before. (A first version shrank the storage to its pages when handing it out: every frame then grew
+it again with a fill, and `resize` went from 1.0 % to 2.5 % - measured and fixed before committing.)
+
+Sampled, level 1 at Daino's settings, same build otherwise: `journal_touch` 3.6 % -> 2.7 % of the game thread, `vector::resize` 1.0 %
+-> gone. Proof: RAM every frame and the shots identical to the x86-64-v3 build in all 10 runs.
