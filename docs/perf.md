@@ -157,15 +157,33 @@ two settings, plus its check mode; the full gate on a full build before any merg
 
 ### Step 3 done: the parts' walks (W3)
 
-- **Copy-on-write is not worth building.** The walk's copies are already made at the walk's end (M38), and the stream is then handed
-  to the render thread (M31's handoff), which reads it while the game runs on: so the copies are needed unless every source page the
-  game writes afterwards is saved first. M43 found ~74 % of the walked bytes are memory's own pages the game rewrites after the kick.
-  At ~2.2 MB / ~550 source pages a frame, guarding them costs either a check in every store of the generated code or ~400 page faults
-  plus the `mprotect` calls a frame (~1 ms at ~2 us each), against ~0.2 ms to copy 2.2 MB. Copying stays.
+- **Copy-on-write: not built; the case against it is an estimate, not a measurement.** The walk's copies are already made at the
+  walk's end (M38), and the stream is then handed to the render thread (M31's handoff), which reads it while the game runs on: so the
+  copies are needed unless every source page the game writes afterwards is saved first. M43 found ~74 % of the walked bytes (1080p
+  widened) are memory's own pages the game rewrites after the kick. Measured at the player's settings (level 1, base binary): the
+  game thread's memcpy under `walk_pend_run` is 509 of 12,612 samples, **4.0 % (~1 ms a frame)** - the ceiling of copy-on-write.
+  Guarding the pages instead costs either a check in every store of the generated code or a page fault plus `mprotect` per rewritten
+  page (estimated, not measured: ~400+ pages a frame at a few us each, of the order of the copies themselves), plus the write path's
+  risk. Not measured: how many pending source bytes are rewritten before the sink reads them. At best a trade of ~1 ms for ~1 ms;
+  left as is.
 - **Merged pieces** (`RAC3_PERF_WALK_MERGE`, default on, commit 768dbaa): a noted piece that continues the last one in the stream and
   in its source extends it (to 64 KB). Exact: RAM hashes and shots identical to the x86-64-v3 build in all 10 proof runs, and
   `RAC3_PERF_WALK_COPY=2` compared every piece with its source (0 of 8-28 M differ per run). It removes only 7 % of the pieces (level 1,
-  23.5 M -> 21.8 M over the window: the pieces average ~190 bytes, one per tag's data, scattered in memory - not the page table's 4 KB
+  23.5 M -> 21.8 M over the whole run: the pieces average ~190 bytes, one per tag's data, scattered in memory - not the page table's 4 KB
   splits). 6 pairs: fps median 29.8 -> 33.2, game CPU 33.4 -> 29.8 ms, 4 of 6 faster - inside this machine's noise; kept as harmless,
   not counted as a win.
 - What remains in the walks is the tag walking itself (`word_at` / `page_at` per tag, the tag decode), not the bytes moved. Next: step 2.
+
+### Step 2's ceilings (run 2's own samples, player's settings, level 1, base binary)
+
+Run 2 is 2,062 of 12,612 game-thread samples (16.3 %). Its moby pass is 9.0 %: the skinning hook 4.7 % (the jobs' memo already
+takes ~52 % of the jobs, about every run-2 record: what remains is the memo's keys and `jobs_sync`), the shadow records'
+`replace_shadow` 2.2 % (9,644 records, skinned in place and never memoized), the moby shadows 0x437b48 2.0 %, the pose 1.2 % (by
+hand already). So the moby pieces are **at most ~5 % of the game thread** (~1 ms a frame): option 2 cannot remove run 2's cost; only
+option 1 can. Increments in order: a shadow-record memo (as M25's records' memo, with a `=2` check), the moby shadows, the pose.
+
+Also seen in the same samples: libc is 16.6 % of the game thread (memmove, memcmp, memset): the walks' copies 4.0 %, the skinning
+hook and `jobs_sync` 3.8 %, `diff_runs` 1.7 %, `std::vector<uint8_t>::resize` 1.3 %, the scratchpad spans 1.0 %.
+
+Each increment is judged by its subtree's share of the game thread in the same window, sampled before and after, and its hit, miss
+and check counters - not by fps pairs, which on this machine cannot see 1 ms.
