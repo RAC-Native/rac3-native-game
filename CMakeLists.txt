@@ -125,7 +125,6 @@ add_dependencies(rac3_vk rac3_vk_shaders)
 
 # ---- runtime/ : the PS2 hardware layer only (EE / VU / GS), no game logic ----
 add_library(rac3_runtime STATIC
-    runtime/kernel/ee_memory.cpp
     runtime/kernel/disc.cpp
     runtime/kernel/ee_hw.cpp
     runtime/kernel/ee_kernel.cpp
@@ -136,11 +135,7 @@ add_library(rac3_runtime STATIC
     runtime/iop/snd989_iop.cpp
     runtime/iop/snd989_stream.cpp
     runtime/ipu/movie_hw.cpp
-    runtime/ee/ee_interpreter.cpp
-    runtime/vu/vu_interpreter.cpp
     runtime/vu/vif_unpack.cpp
-    runtime/vu/vu_xgkick.cpp
-    runtime/vu/vu0.cpp
     runtime/vu/vu1.cpp
     runtime/gs/gs_state.cpp
     runtime/gs/gs_emu.cpp
