@@ -20,8 +20,8 @@ attachment, measured with the player's own settings, and what to do next. Script
 ## The player's settings
 
 `~/.config/rac3-native/graphics_options.txt`: Original graphics, **3440 x 1440, aspect 2 (widened)**, render scale 100, lod 4
-(Maximum), fov 100 (the original's), fps cap 60, Vulkan. Headless runs read that file too (graphics_load), so every earlier census
-run since 2026-12-03 inherited `lod 4`; `RAC3_GRAPHICS_FILE=/dev/null` gives the real defaults.
+(Maximum), fov 100 (the original's), fps cap 60, Vulkan. The runs below set those keys with `RAC3_GRAPHICS` (the headless logs show no `[graphics] preferences:` line, so the file itself
+was not read there).
 
 Level 1, the same binary (native/1.0's), one run each on the loaded machine:
 
@@ -68,8 +68,8 @@ journal) and ~30 % the moby pass; the generated code's own statements are spread
 | change | status | evidence |
 |---|---|---|
 | The DMA walk's noted copies built in place (`runtime/kernel/ee_hw.cpp`, `pend.emplace_back`) | **kept** (always on: the same pieces, copies and stream) | the copy lambda's hottest instruction was the store-forwarding stall of a temporary aggregate (two 8-byte stores, one 16-byte load of them): 784 of the lambda's 950 samples. After: that instruction gone, the lambda 7.5 % -> 5.0 % of the game thread |
-| `RAC3_ARCH` (CMake cache option, `-march=` for every unit; empty = the compiler's x86-64 as before) | **kept as an option** (`-DRAC3_ARCH=x86-64-v3` for one's own builds; release builds keep the default) | x86-64-v3 (AVX2, BMI2, MOVBE, LZCNT), 8 interleaved pairs at the player's settings, level 1: fps median 35.3 -> 39.3 (**+11 %**), the game thread's CPU median 27.6 -> 25.1 ms (**-9 %**), 6 of 8 pairs faster; exact (below). `-frounding-math -ffp-contract=off` hold at any `-march`: no float operation is contracted or reordered |
-| The program's code on 2 MB pages (an anonymous huge-page copy of the 126 MB text, moved over it with `mremap`) | **dropped** | worked (124 MB on THP), but 8 interleaved pairs: game thread median 30.3 ms with, 26.3 without (spread 22.8-33.3): no gain to show, possibly a loss; kept in `scratch/attic/` |
+| `RAC3_ARCH` (CMake cache option, `-march=` for every unit; empty = the compiler's x86-64 as before) | **kept as an option** (`-DRAC3_ARCH=x86-64-v3` for one's own builds; release builds keep the default) | x86-64-v3 (AVX2, BMI2, MOVBE, LZCNT), 8 interleaved pairs at the player's settings, level 1: fps median 35.3 -> 39.3, the game thread's CPU median 27.6 -> 25.1 ms, 6 of 8 pairs faster: **indicative, not proven** under this load (6 of 8 is not significant on a sign test; the noise is ~20 %); exact (below). `-frounding-math -ffp-contract=off` hold at any `-march`: no float operation is contracted or reordered |
+| The program's code on 2 MB pages (an anonymous huge-page copy of the 126 MB text, moved over it with `mremap`) | **dropped** | worked (124 MB on THP); 8 interleaved pairs: game thread median 30.3 ms with, 26.3 without (spread 22.8-33.3), 6 of 8 slower: **inconclusive** under this load, no gain shown; dropped to keep the branch small, kept in `scratch/attic/` |
 
 ## Proof
 
@@ -78,6 +78,10 @@ journal) and ~30 % the moby pass; the generated code's own statements are spread
 binary against the branch's. Every run the same: EE RAM at every frame (4,000 or 5,400 frames) and the three screenshots, in all
 10 runs, for the in-place pieces (`rac3-p1`) and for the x86-64-v3 build (`rac3-v3`, which also has them). The hashes differ between
 levels and between the two settings (the runs are not trivially alike).
+
+**Not run: the full gate** (the oracle, the tours, the golden shots, the 20,000-frame tour): the five-level build cannot run it. The
+only change on by default is the in-place pieces (`emplace_back`, the same values written); the gate should still pass on a full
+build before this branch is merged anywhere.
 
 ## What to do next (ranked)
 
