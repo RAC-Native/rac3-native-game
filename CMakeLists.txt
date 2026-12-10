@@ -137,8 +137,6 @@ add_library(rac3_runtime STATIC
     runtime/iop/snd989_stream.cpp
     runtime/ipu/movie_hw.cpp
     runtime/ee/ee_interpreter.cpp
-    runtime/ee/ee_thread.cpp
-    runtime/ee/ee_timer.cpp
     runtime/vu/vu_interpreter.cpp
     runtime/vu/vif_unpack.cpp
     runtime/vu/vu_xgkick.cpp
@@ -151,7 +149,7 @@ add_library(rac3_runtime STATIC
 )
 target_include_directories(rac3_runtime PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(rac3_runtime PUBLIC rac3_platform glad glfw glm_headers OpenGL::GL opengoal_989snd)
-target_link_libraries(rac3_runtime PUBLIC rac::ps2)  # (A4: the PS2 runtime's headers, rac/ps2/*.h, for runtime/ and every unit that reaches its headers: the game, the levels, the tools)
+target_link_libraries(rac3_runtime PUBLIC rac::ps2)  # (A4: the PS2 runtime, rac/ps2: its headers for runtime/ and every unit that reaches them - the game, the levels, the tools - and its EE thread and timer)
 target_link_libraries(rac3_runtime PRIVATE rac::platform)  # (A1: the engine's include path for runtime/'s own .cpp files, never its users')
 # (M23: the GS replica's drawing with Vulkan, gs_draw.cpp; PRIVATE: nothing of it reaches the game's units' flags. A2: the device
 # context and the profiler are the engine's)
