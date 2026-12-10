@@ -99,3 +99,55 @@ build before this branch is merged anywhere.
 4. **Engine-side** (ask through the coordinator): the `RAC3_ARCH` / `-march` choice belongs in the engine's build description
    (`RAC_GAME_REQUIRED_OPTIONS` sits there already) so every game gets the same switch, and the affinity map (M39) could move into
    `rac::platform` with a "leave one fast core free" mode for machines that run other work.
+
+## Design note: the widened view's second draw frame (milestone W)
+
+### Where the double run's time goes (player's settings, level 1, native/1.0's binary)
+
+The game thread's samples (12,612) by the call of the draw frame they sit under (`frame_hook`'s return addresses in this binary:
+0x2be583 run 1, 0x2be955 run 2, 0x2bee09 the picture, 0x2be6bd the parts):
+
+| part | share | inside it |
+|---|---:|---|
+| run 1, the widened draw frame (the picture) | 55 % | the previous picture's parts walked in its DMA waits 20 % (`on_kick` -> `part_walk_overlay`), the moby pass 18 %, the ties' lighting 6 %, the world passes and the rest 11 % |
+| run 2, the game's own draw frame | 16 % | the moby pass 9 % (its skinning 6 %: the record memo's hits and the shadow-mesh records' tails 2.2 %; the moby shadows 0x437b48 2.8 %), the rest 7 % |
+| the picture (`picture_make_pages`) | 10 % | |
+| the parts of the game's packet (`parts_of`) | 1.5 % | |
+| outside the draw frame | 17 % | the update 0x4b5368 6 %, the parts walked at the frame's start 1.3 % |
+
+So the widened view costs, over a 4:3 frame: run 2 (16 %), the picture (10 %), the parts (1.5 %), and the parts' walks' extra over
+the 4:3 packet's single walk (about half of the 20 %).
+
+### What was measured against it (interleaved pairs, the player's settings, the x86-64-v3 build)
+
+- **The single run** (M15, `RAC3_VIEW_RUNS=1`, lod Original - lod Maximum forces the double run): 6 pairs, the game thread's CPU
+  median 22.9 -> 36.3 ms, 5 of 6 slower. The per-step bookkeeping (each pass's own and widened runs, the journals, the own world's
+  bytes: 58.9 M bytes put back over 1161 frames) costs more than it saves. Not a base to build on as it is.
+- **The picture and the parts on the side thread** (M38, `RAC3_PERF_PICTURE_THREAD=1`): 6 pairs, the game thread's CPU median 27.2 ->
+  25.0 ms, 3 of 6 pairs faster in fps: inconclusive under this load (M38 measured it slower at 1920 x 1080 on a quiet machine).
+  Worth one quiet-machine re-measure at 3440 x 1440, where the picture is larger.
+
+### The options
+
+1. **rac1's way** (M25's plan): one draw frame (the game's own); the world (tfrag, tie, shrub) decided by the host from the level's
+   tables with the widened frustum (rac1's `mrp_world_static` / `tfrag_decide`), only the moby pass, the effects, the lists and the sky
+   run again as journaled shadows for the picture. Removes run 2 and most of the picture, but needs RAC3's tie and shrub instance
+   records ported (the tie pass's cull 0x4afa28 is by hand since M29b, its records and the micro program 0x4b0990 are not) and the
+   picture pixel for pixel the same as the widened passes'. Several milestones; the largest gain (run 2 16 % + picture 10 % + parts).
+2. **A cheaper run 2's moby pass** (M15's own "next step"): run 2's moby pass redoes, for every moby, what run 1 did from the same
+   state; only the mobys the two views decide differently need their own run. Exact by an oracle as M15's (`RAC3_VIEW_ORACLE=2`
+   lists what differs). The inputs that make a moby's work view-dependent are known from M15: the drawn flag, the drop shadows' list
+   0x21f0e0, the texture slots 0x2002f0, the skinning of mobys drawn only widened. A pose memo (as the records' memo, M25) for the
+   mobys drawn in both views takes the pose 0x439e00 and the moby shadows 0x437b48 from run 1's results when their input bytes are
+   the same. Up to the moby pass's 9 %, staged, each step with a `=2` check mode.
+3. **The parts' walks** (20 %, in run 1's DMA waits): the widened packet's parts are walked and copied into the sink's stream because
+   74 % of the bytes are live pages the game writes after the kick (M43). A page the game has not written since the picture was made
+   can be handed by reference (the journal already knows the pages written); copy only those written. Exact by construction (the
+   stream's bytes are the same), checked by `RAC3_PERF_VIEW_OVERLAY=2`'s comparison.
+
+### Recommendation
+
+Start with **3** (exact by construction, contained in `ee_hw.cpp` / `view_widen.cpp`, measurable by the walks' byte counters, not only
+by timing), then **2** (the pose memo first, then the moby shadows), and keep **1** as the milestone after RAC3's tie records are
+ported for the native stage. Each step proved as this branch's first: RAM every frame and the screenshots on the five levels and the
+two settings, plus its check mode; the full gate on a full build before any merge.
