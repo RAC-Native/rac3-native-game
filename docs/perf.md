@@ -187,3 +187,15 @@ hook and `jobs_sync` 3.8 %, `diff_runs` 1.7 %, `std::vector<uint8_t>::resize` 1.
 
 Each increment is judged by its subtree's share of the game thread in the same window, sampled before and after, and its hit, miss
 and check counters - not by fps pairs, which on this machine cannot see 1 ms.
+
+### Step 2a: the shadow records (measured, nothing to build)
+
+The shadow records (`replace_shadow`, 7 % of the game thread over both runs, 2.2 % in run 2) already go through M25's records' memo
+(`skin_record`): 3,497 hits and 6,147 misses on level 1 (frames to 3700). `RAC3_PERF_SKIN_RECMEMO_WHY=1` (new, a diagnostic: off by
+default) counts each miss by how far the closest kept entry with the same parts got: no entry 7, vertex data 0, **light rows 3,108,
+joints 3,032**, VU0's rows 0, normal table 0. With every record skinned once per run, a perfect memo would hit ~4,800 (half); it hits
+3,497. The remaining misses in run 2 see light rows or joints other than run 1's for the same record (likely because the record's +0x40 rows and the
+scratchpad's joints are made by the pass from the view and differ with the widened projection - not checked): not a memo's to take. The
+records' own overhead (the 4 KB VU0 copy, the 8 KB vertex cache gathered per record in `replace`) is a few tenths of a percent.
+Step 2 ends here; the moby shadows 0x437b48 and the pose (2.0 % and 1.2 % in run 2) are view-dependent in the same way (M29c's table)
+and are left. Option 1's plan: `docs/perf-option1-plan.md`.

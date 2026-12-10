@@ -1,0 +1,95 @@
+# Option 1 for the widened view: one draw frame, the wide picture from shadows (plan)
+
+Status: plan only, on `perf/rac3-hotspots`. Nothing here is built. It is written so the work can be scheduled with the RAC3 native
+stages, which own the tie, shrub and tfrag code (`src/perf/world_*_hand.cpp`, the tie formats), without stepping on them.
+
+## 1. Where this starts from
+
+- **The cost.** At Daino's settings (3440 x 1440 widened, Original, lod 4, fov 100; level 1) the game thread runs the draw frame
+  0x4010d0 twice: run 1 (the widened frame, the picture) 55 % of the game thread, run 2 (the game's own, its state) 16 %, the
+  picture made from both runs' pages 10 %, the parts 1.5 % (`docs/perf.md`, milestone W). Run 2, the picture and most of the parts'
+  walks exist only because the view is widened.
+- **The cheap options are spent.** Step 3 (the walks) and step 2 (run 2's moby pieces) are measured in `docs/perf.md`: the walks'
+  copies are 4 % and cannot be avoided cheaply; run 2's moby pieces add up to at most ~5 %, and the records' memo already takes every
+  record whose inputs match (`RAC3_PERF_SKIN_RECMEMO_WHY=1`: every miss is a record whose light rows or joints differ from every
+  kept entry - each frame's new poses, and the run-2 records that see other values than run 1's).
+- **The exact single draw frame was already studied and rejected** (`docs/native-plan.md`, "M27 status" and "M29c design"):
+  - the widened frame's memory differs from the game's own on every draw frame (the passes' counters, cursors and lists, the shrub
+    classes' records, the tie lists, the mobys' records, VU0): each widened pass starts from the widened passes before it;
+  - so an exact wide shadow must carry the whole widened state from shadow to shadow. That is M15's single run, measured twice:
+    `RAC3_VIEW_RUNS=1` costs about twice the double run (32.5 against 16.4 ms of game code in M29c; 36.3 against 22.9 ms of game CPU
+    in this branch's pairs);
+  - the hand culls (M29a / M29b) cannot be called a second time into host buffers: each writes game state its pass's other routines
+    read (the tie's VU0 micro-program routine 0x4b0990 among them);
+  - what does not depend on the projection (the HUD, tints, fog, markers, the VU0 send) is ~1.35 % at most.
+
+  **Conclusion carried over: no exact arrangement of one draw frame beats the double run.** Option 1 only pays if the wide picture
+  is allowed to differ from today's widened picture.
+
+## 2. The decision this needs (Daino's)
+
+Option 1 keeps **the game's state exact by construction**: only the game's own draw frame runs on game memory, so RAM every frame,
+the oracle, the tours and the behaviour traces stay as they are (better than today, where the widened run is journaled and undone).
+What changes is **the widened picture**: the extra width (and anything a wider frustum or a different LOD adds) would come from
+host-side shadows started from the game's own state, as rac1 does, not from the widened passes. In the 4:3 centre the picture can stay
+the game's own frame; outside it, objects could differ slightly from today's widened picture (rac1 measured its host world against
+its passes at 4:3: "close, not the same" - one shrub fade in 677 draws of 4.5 million).
+
+The rule today is "RAC3 byte-identical unless Daino agrees". Original at 4:3 is not touched by option 1. Before anything is built,
+Daino has to agree that **the widened picture may differ from the current widened picture by a measured, bounded amount** (with the
+measure below), or option 1 stops here. Without that agreement the remaining work on the widened view is the GPU side (at 3440 x 1440
+the 890M is busy 18-20 ms a frame) and moving the picture and the parts off the game thread.
+
+## 3. The design, if agreed (rac1's shape)
+
+One draw frame a game frame: the game's own, unchanged. After it, on a journal of EE memory that is always undone (as the widened run
+is now), shadows made from **the game's own state at that point**, each independent:
+
+| Piece | What makes the wide part | Source to follow | Owner of the code it touches |
+|---|---|---|---|
+| A. the world (tfrag, tie, shrub) | host decisions from the level's tables with the wide frustum, no passes run | rac1 `mrp_world_static.cpp` stage 2, `mrp_world_scene.cpp` (rac1 native/1.0, read only) | RAC3 native (tie formats, `world_*_hand.cpp`) |
+| B. the mobys | the moby pass re-run as a journaled shadow with the wide cull (pose, skin, shadows), its chain kept, its writes undone | rac1's moby shadow; this repo's journal (`view_widen.cpp`) | this branch |
+| C. the effects, lists, sky | re-run as journaled shadows (small: ~0.5 ms a run today) | rac1's shadows | this branch |
+| D. the picture | the game's own frame's packet plus the shadows' chains for the wide region, no page comparison | `picture_make_pages` replaced | this branch |
+
+What it removes: run 1's world passes and everything that only exists to compare two full runs (the picture's page comparison 10 %,
+the second journal, most of the parts' page overlay). What it adds: the shadows' own cost (B is most of it: ~2-2.5 ms a run today)
+and A's host decisions (rac1: a fraction of the passes' cost).
+
+**Estimate, not measured:** the game thread from ~25 ms to ~15-17 ms at Daino's settings on level 1 (run 1's 55 % replaced by
+shadows of ~20-25 %, the picture's 10 % mostly gone). To be measured by stage 0's prototype before committing to A.
+
+### The tie problem (why A needs the native stages)
+
+RAC3's tie pass is its own: the cull 0x4afa28 is by hand (M29b) but its pass also runs 0x4b0990 (VU0 micro programs, six VCALLMS),
+0x4b1d60, 0x4b2aa0 and 0x4b1280, which have no rac1 counterpart, and the draws carry RAC3's own instance qwords (`tie_trace.h`). A host
+tie decision needs RAC3's tie instance records and classes read by host code, which is exactly what the native stages will port for
+the native renderer. So A should not be written twice: it should use the native stage's tie records when they exist. Shrub and tfrag
+map to rac1 (`world_shrub_cull` 0.95, `world_tfrag_cull` 0.99) and can go first.
+
+## 4. Stages, each with its proof
+
+0. **The picture comparator and a cheap prototype** (this branch, no game code). A tool that compares two widened pictures region by
+   region (the 4:3 centre must be identical; outside it: differing pixels, draws added or missing, per frame), and a prototype of B
+   and C only, with the world still from the widened world passes, to measure the real gain and the real picture difference.
+   *Stop here if the gain is under ~3 ms or the difference is visible.* Proof: RAM every frame identical to the double run (the game's
+   state), the comparator's numbers on the five proof levels.
+1. **B and C as the default for the widened view** behind `RAC3_VIEW_SHADOWS=1` (the double run stays as `=0` and as the reference).
+   Proof: RAM every frame, oracle and tours identical; the comparator within the agreed bound; the gate on a full build.
+2. **A for shrub and tfrag** from rac1's host decisions on RAC3's tables (the passes skipped in the shadows), checked against the hand
+   culls' decisions at 4:3 with a `=2` mode (named instances, LODs, fades; rac1's `RAC1_MRPW_STATIC_CHECK` shape).
+3. **A for the ties**, after the native stage that ports RAC3's tie instance records; until then the shadows run the tie pass (hand
+   cull) journaled. Coordinated through the coordinator with the RAC3 native thread.
+4. **Into the engine**: the shadow mechanism (journal, shadow chains, the comparator) is game-independent and belongs in rac-engine
+   once rac1 and RAC3 both use it (rac1 already has its own version).
+
+## 5. What it does not touch
+
+- main; the RAC3 native branches and worktrees (only read); rac1 (read only, native/1.0).
+- Original at 4:3 (no shadows run without the widened view or a raised LOD).
+- `world_*_hand.cpp` and the tie formats: stage 3 waits for the native stage instead of editing them here.
+
+## Also pending on this branch
+
+- Switch `RAC3_ARCH` to the engine's `rac_engine_arch(CACHE_VAR RAC3_ARCH)` (rac-engine dc3f19b) when this branch's engine pin
+  moves past it (it is on native/1.0's 433a309 now); the flags are identical.

@@ -442,13 +442,22 @@ uint64_t rec_bucket(const Record& r) {
     return h & (kRecBuckets - 1);
 }
 // orig: (none) the entry whose inputs are the record's now (nullptr: none)
+// (perf W2, RAC3_PERF_SKIN_RECMEMO_WHY=1: a miss's reason counted, the furthest any entry of the bucket with the record's parts got:
+// 0 none such, 1 the vertex data, 2 the lights, 3 the joints, 4 VU0's rows, 5 the normal table; at exit)
+uint64_t g_rec_why[6] = {};
+bool rec_why_on() {
+    static const bool on = std::getenv("RAC3_PERF_SKIN_RECMEMO_WHY") != nullptr && std::atoi(std::getenv("RAC3_PERF_SKIN_RECMEMO_WHY")) != 0;
+    return on;
+}
 RecMemo* rec_find(const Record& r, const SkinInput& in, const SkinState& st) {
     auto& b = g_rec[rec_bucket(r)];
+    int why = 0;
     for (RecMemo& e : b) {
         if (e.w0.size() != r.parts.size() || e.used == 0) continue;
         bool same = true;
         for (size_t k = 0; k < r.parts.size() && same; ++k) same = e.w0[k] == r.parts[k].w0;
         if (!same) continue;
+        why = std::max(why, 1);
         size_t at = 0;
         for (const Part& pt : r.parts) {
             const size_t n = 16 * static_cast<size_t>(pt.qwc);
@@ -459,13 +468,20 @@ RecMemo* rec_find(const Record& r, const SkinInput& in, const SkinState& st) {
             at += n;
         }
         if (!same || at != e.vd.size()) continue;
+        why = std::max(why, 2);
         if (std::memcmp(e.light.data(), in.light, 128) != 0 || std::memcmp(e.light.data() + 128, in.flat, 4) != 0) continue;
+        why = std::max(why, 3);
         for (size_t k = 0; k < e.joint_ids.size() && same; ++k) same = std::memcmp(e.joints.data() + 64 * k, joint_bytes(in, e.joint_ids[k]), 64) == 0;
+        if (!same) continue;
+        why = std::max(why, 4);
         for (size_t k = 0; k < e.row_ids.size() && same; ++k) same = std::memcmp(e.rows.data() + 16 * k, st.vu0[e.row_ids[k]].data(), 16) == 0;
-        if (!same || std::memcmp(e.normals.data(), in.normal_table, 0x800) != 0) continue;
+        if (!same) continue;
+        why = std::max(why, 5);
+        if (std::memcmp(e.normals.data(), in.normal_table, 0x800) != 0) continue;
         e.used = ++g_rec_clock;
         return &e;
     }
+    if (rec_why_on()) ++g_rec_why[why];
     return nullptr;
 }
 // orig: (none) the record's inputs (before its skinning: `st0` VU0's rows as it started) and what its skinning left kept
@@ -1891,6 +1907,9 @@ void moby_skin_report() {
     if (g_rec_hits + g_rec_misses != 0)
         std::fprintf(stderr, "[mrp skin] the records' memo: %llu hits, %llu misses; checked %llu, %llu differ\n", u(g_rec_hits), u(g_rec_misses), u(g_rec_checked),
                      u(g_rec_differ));
+    if (rec_why_on())
+        std::fprintf(stderr, "[mrp skin] (W2) the records' memo's misses: no entry %llu, vertex data %llu, lights %llu, joints %llu, VU0 rows %llu, normals %llu\n",
+                     u(g_rec_why[0]), u(g_rec_why[1]), u(g_rec_why[2]), u(g_rec_why[3]), u(g_rec_why[4]), u(g_rec_why[5]));
     if (s.shadow_replaced != 0 || s.shadow_checked != 0)
         std::fprintf(stderr, "[mrp skin] shadow meshes: %llu records replaced (the parts by the reference, the mesh by the routine's tail); checked %llu, %llu differ\n",
                      u(s.shadow_replaced), u(s.shadow_checked), u(s.shadow_differ));
