@@ -56,3 +56,23 @@ links in RAM at *(0x1e0f88), staged at the scratchpad's 0x2000), the colours at 
 near list's ties, drops the slots of ties not drawn (instance +0x14 = 0xffff, +0x1f = 0xff), then gives each tie on the relight
 list a slot of its size (+0x16), evicting from the tail, or marks it uncached when there is no room. 0x4b27f0 is the classes'
 texture set-up for the frame packet; 0x4b0990 and 0x4b1d60 draw the near and middle lists.
+
+### What the pass's rest writes (the state a second, wide run must not leave changed)
+
+From the trace (every store site's range, levels 1 and 2) and the fromSPR transfers in the code:
+
+| what | where | by |
+|---|---|---|
+| the frame packet and its cursor | *kCursor on (fromSPR from the scratchpad), kCursor | 0x4b0990, 0x4b1d60, 0x4b27f0 |
+| the colour cache's head, tail, free | kCacheHead / kCacheTail / kCacheFree | 0x4b2aa0 |
+| the colour cache's links | *kCacheLinks (fromSPR from the scratchpad's 0x2000, up to 0x2000 bytes) | 0x4b2aa0 |
+| the instances' slot and uncached mark | instance +0x14, +0x1f | 0x4b2aa0 |
+| the classes' texture state for the frame | 0x2404c0..0x243a9c (kClassTexWord, kClassTexFlag, kClassLod, ...) | 0x4b27f0 |
+| (one word) | 0x1dbce0 | 0x4b0990 |
+
+The colours themselves (*kCacheColours) are written by the lighting 0x4b3368 (tie_light_hand.cpp) for the relight list's ties.
+The colour cache is the one piece of state that lives across frames: a tie's colours stay in their slot while it keeps being drawn.
+So T3's decision for a wider view cannot simply run the pass again: the extra ties would take and evict slots. Either the wide run
+works on a copy of the cache (links, head / tail / free, the instances' +0x14 / +0x1f, and the colours it relights) and throws it
+away, or the extra ties are lit into host buffers without slots. T3 starts by choosing between the two on cost: the copy is up to
+8 KB of links plus the touched instances; the slotless path needs the lighting's output redirected.
