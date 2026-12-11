@@ -26,3 +26,20 @@ T1 changes no frame time by itself (the ports are the generated code over the ma
 - T2: name the tie records the ports read and write, and rewrite the ports over them (still proof.sh-identical).
 - T3: the tie decision as a pure function into host buffers.
 - T4: option 1 (`RAC3_VIEW_SHADOWS`) on T3, with the comparator (4:3 centre identical, side bands bounded).
+
+## T2 survey (11 December): what the ports touch
+
+`tools/perf/tie_rest_trace.py` builds a variant of the ports that logs each access site's address range. Levels 1 and 2 (3,700
+frames): 547 sites, 399 run.
+
+| region | sites | accesses | what |
+|---|---:|---:|---|
+| scratchpad 0x70000000.. | 219 | 9.3 M | the staging: the lists toSPR'd, the per-instance matrices and lights, the saved registers |
+| EE heap 0x0174..0x01c8 | 58 | 2.6 M | the classes' data (pointer chains through `s4`, `t8`: 0x0174..0x01ab) and the instance records (+0x14 lhu/sh, +0x16, +0x1f: 0x01b9..0x01c7) |
+| level data 0x1d5680.. | 61 | 0.54 M | the pass's globals 0x1e0f50..0x1e0f94 and the packet cursor 0x1e10e8, the lists 0x240880.., the frame packet (0x4fab..0x6b29, written by 0x4b27f0 at +0x24..+0x6c) |
+| DMA / VU registers 0x1000.. | 54 | 89 k | toSPR / fromSPR (D8 / D9) set-ups and waits |
+| core | 7 | 45 k | 0x1d4bb0 (0x4af5e0), 0x10b320 (0x4b1d60) |
+
+Naming order: the globals first (one accessor each, read and written through the map), then the instance record (32 bytes, the
+fields the cull and the lighting already describe: `world_tie_hand.cpp`, `tie_light_hand.cpp`), then the class record, then the
+scratchpad layout the pass stages into (named offsets, the state stays in the scratchpad).
