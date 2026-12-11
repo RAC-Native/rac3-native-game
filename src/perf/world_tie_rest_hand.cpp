@@ -180,10 +180,10 @@ L_4b0ae8:
     s7.lo = lbu_(t9.w() + 0xc);
     {
         const bool c = s7.lo == zero.lo;
-        s5.lo = lbu_(t8.w() + 0xc);
+        s5.lo = lbu_(t8.w() + tie_rec::kClassCount0);
         if (c) goto L_4b0b40;
     }
-    set32(s4, lw_(t8.w() + 0x0));
+    set32(s4, lw_(t8.w() + tie_rec::kClassChunks0));
     set32(s3, zero.w() + 0x0);
     set32(s5, s5.w() << 4);
     set32(s5, s4.w() + s5.w());
@@ -193,10 +193,10 @@ L_4b0b40:
     s7.lo = lbu_(t9.w() + 0xd);
     {
         const bool c = s7.lo == zero.lo;
-        s5.lo = lbu_(t8.w() + 0xd);
+        s5.lo = lbu_(t8.w() + tie_rec::kClassCount1);
         if (c) goto L_4b0b70;
     }
-    set32(s4, lw_(t8.w() + 0x4));
+    set32(s4, lw_(t8.w() + tie_rec::kClassChunks1));
     set32(s3, zero.w() + 0x1);
     set32(s5, s5.w() << 4);
     set32(s5, s4.w() + s5.w());
@@ -206,10 +206,10 @@ L_4b0b70:
     s7.lo = lbu_(t9.w() + 0xe);
     {
         const bool c = s7.lo == zero.lo;
-        s5.lo = lbu_(t8.w() + 0xe);
+        s5.lo = lbu_(t8.w() + tie_rec::kClassCount2);
         if (c) goto L_4b0ae8;
     }
-    set32(s4, lw_(t8.w() + 0x8));
+    set32(s4, lw_(t8.w() + tie_rec::kClassChunks2));
     set32(s3, zero.w() + 0x2);
     set32(s5, s5.w() << 4);
     set32(s5, s4.w() + s5.w());
@@ -277,7 +277,7 @@ L_4b0c34:
     set32(s8, s8.w() + 0x10);
     sw_(sp.w() + 0x4, s2.w());
     set32(sp, sp.w() + 0x10);
-    set32(v0, lw_(t8.w() + 0x1c));
+    set32(v0, lw_(t8.w() + tie_rec::kClassData));
     set32(v1, zero.w() + 0x1);
 L_4b0c78:
     set32(a1, lw_(a0.w() + 0x0));
@@ -417,7 +417,7 @@ L_4b0e38:
         a0.lo = v0.lo & 0x2;
         if (c) goto L_4b1110;
     }
-    set32(v0, lw_(t8.w() + 0x1c));
+    set32(v0, lw_(t8.w() + tie_rec::kClassData));
     set32(v1, zero.w() + 0x3);
     at.lo = lbu_(s4.w() + 0xb);
     set32(at, at.w() << 4);
@@ -603,7 +603,7 @@ L_4b1110:
     at.lo = lbu_(s4.w() + 0xb);
     set32(v1, zero.w() + 0x3);
     set32(a3, (LV(0x004b0990u) + 0xa38u));
-    set32(v0, lw_(t8.w() + 0x1c));
+    set32(v0, lw_(t8.w() + tie_rec::kClassData));
     set32(at, at.w() << 4);
     {
         const bool c = a0.lo != zero.lo;

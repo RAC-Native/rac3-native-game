@@ -56,6 +56,16 @@ constexpr uint32_t kInstClass = 0x1d;   // (u8) its class's index in kClasses
 constexpr uint32_t kInstFlags = 0x1e;   // (u8) bit 0: relit this frame
 constexpr uint32_t kInstUncached = 0x1f;// (u8) 0xff: its colours not in the cache (its slot dropped, unused this frame, or no room)
 
+// ---- a tie class (the record *(kClasses + 4 * index) points to; world_tie_hand.cpp has the cull's fields: +0x10.. its LOD
+// distances, +0x20 its first instance, +0x3c its flags, +0x3e its instance count, +0x80.. its corners) ----
+constexpr uint32_t kClassChunks0 = 0x00;  // -> its LOD 0's chunk table (16 bytes a chunk: +0x0 its packet, +0x4 / +0x5 bytes the draw reads)
+constexpr uint32_t kClassChunks1 = 0x04;  // -> LOD 1's
+constexpr uint32_t kClassChunks2 = 0x08;  // -> LOD 2's
+constexpr uint32_t kClassCount0 = 0x0c;   // (u8) LOD 0's chunk count
+constexpr uint32_t kClassCount1 = 0x0d;
+constexpr uint32_t kClassCount2 = 0x0e;
+constexpr uint32_t kClassData = 0x1c;     // the base the chunks' packet words are offsets from
+
 }  // namespace rac3::tie_rec
 
 #endif

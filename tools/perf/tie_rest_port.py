@@ -64,7 +64,11 @@ import os
 entries = set(re.findall(r'inline \w+ (\w+)\(', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'game', 'level_entries.h')).read()))
 addrs = set()
 INST_SITES = {
-    '4b0990': [('lhu_', 'a2', '0x14', 'kInstSlot')],
+    '4b0990': [('lhu_', 'a2', '0x14', 'kInstSlot'),
+               # (the class record, `t8`: every t8-based site of 0x4b0990 is one, tie_rest_trace.py)
+               ('lw_', 't8', '0x0', 'kClassChunks0'), ('lw_', 't8', '0x4', 'kClassChunks1'), ('lw_', 't8', '0x8', 'kClassChunks2'),
+               ('lbu_', 't8', '0xc', 'kClassCount0'), ('lbu_', 't8', '0xd', 'kClassCount1'), ('lbu_', 't8', '0xe', 'kClassCount2'),
+               ('lw_', 't8', '0x1c', 'kClassData')],
     '4b1d60': [('lhu_', 'a2', '0x14', 'kInstSlot')],
     '4b2aa0': [('sb_', 'a0', '0x1f', 'kInstUncached'), ('sh_', 'a0', '0x14', 'kInstSlot'), ('lhu_', 'a0', '0x16', 'kInstSize'),
                ('sh_', 'v1', '0x14', 'kInstSlot'), ('sb_', 'v1', '0x1f', 'kInstUncached')],
