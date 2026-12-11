@@ -27,10 +27,11 @@ out.append(s[i:])
 r = ''.join(out)
 hdr = '''#include <cstdio>
 #include <cstdlib>
-namespace { struct TrcSite { uint32_t lo = 0xffffffffu, hi = 0; uint64_t n = 0; }; TrcSite g_trc[%d];
+namespace { struct TrcSite { uint32_t lo = 0xffffffffu, hi = 0; uint64_t n = 0, inst = 0; uint32_t offs = 0; }; TrcSite g_trc[%d];
 struct TrcDump { ~TrcDump() { FILE* f = std::fopen(std::getenv("TIE_TRC") ? std::getenv("TIE_TRC") : "tie_trc.txt", "w"); if (!f) return;
-  for (int i = 0; i < %d; ++i) if (g_trc[i].n) std::fprintf(f, "%%d %%08x %%08x %%llu\\n", i, g_trc[i].lo, g_trc[i].hi, (unsigned long long)g_trc[i].n); std::fclose(f); } } g_trc_dump;
-inline uint32_t trc(int s, uint32_t a) { TrcSite& t = g_trc[s]; if (a < t.lo) t.lo = a; if (a > t.hi) t.hi = a; ++t.n; return a; } }
+  for (int i = 0; i < %d; ++i) if (g_trc[i].n) std::fprintf(f, "%%d %%08x %%08x %%llu %%llu %%08x\\n", i, g_trc[i].lo, g_trc[i].hi, (unsigned long long)g_trc[i].n, (unsigned long long)g_trc[i].inst, g_trc[i].offs); std::fclose(f); } } g_trc_dump;
+inline uint32_t trc(int s, uint32_t a) { TrcSite& t = g_trc[s]; if (a < t.lo) t.lo = a; if (a > t.hi) t.hi = a; ++t.n;
+  const uint32_t tb = ::rac3::eer::lw_(LV(0x001e0f54u)); if (a >= tb && a < tb + 0x20u * 4096u) { ++t.inst; t.offs |= 1u << ((a - tb) & 31u); } return a; } }
 ''' % (n, n)
 # after the last #include
 p = r.rfind('#include'); p = r.index('\n', p) + 1

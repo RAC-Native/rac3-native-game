@@ -63,6 +63,12 @@ if missing:
 import os
 entries = set(re.findall(r'inline \w+ (\w+)\(', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'game', 'level_entries.h')).read()))
 addrs = set()
+INST_SITES = {
+    '4b0990': [('lhu_', 'a2', '0x14', 'kInstSlot')],
+    '4b1d60': [('lhu_', 'a2', '0x14', 'kInstSlot')],
+    '4b2aa0': [('sb_', 'a0', '0x1f', 'kInstUncached'), ('sh_', 'a0', '0x14', 'kInstSlot'), ('lhu_', 'a0', '0x16', 'kInstSize'),
+               ('sh_', 'v1', '0x14', 'kInstSlot'), ('sb_', 'v1', '0x1f', 'kInstUncached')],
+}
 # the tie records' names (src/perf/tie_records.h): a level address that has one is written by it (T2)
 recnames = {int(a, 16): n for n, a in re.findall(r'constexpr uint32_t (k\w+) = (0x[0-9a-f]{8})u;', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'perf', 'tie_records.h')).read())}
 
@@ -126,7 +132,14 @@ for a in seen:
             l = ind + 'const TrRet r = ' + ' : '.join(alts) + ' : ' + call.split('= ', 1)[1].rstrip(';') + ';'
             l = l.replace('const TrRet r = const TrRet r = ', 'const TrRet r = ')
         lines.append(l)
-    out.append('\n'.join(lines))
+    text = '\n'.join(lines)
+    # (T2: the tie instance's fields by name, at the sites tie_rest_trace.py found on a tie instance - every run of each form below
+    # in its routine is one; the forms that are not, such as `sb_(sp.w() + 0x1e`, are left alone)
+    for op, reg, off, name in INST_SITES.get(a, ()):
+        text, k = re.subn(r'\b%s\(%s\.w\(\) \+ %s\b' % (op, reg, off), '%s(%s.w() + tie_rec::%s' % (op, reg, name), text)
+        if k == 0:
+            sys.exit('no %s(%s + %s) in %s' % (op, reg, off, a))
+    out.append(text)
 
 hdr = '''// The tie pass's routines that its hand port (world_tie_hand.cpp, M29b) still called as generated code, by hand (native tie
 // records, stage T1: docs/perf.md "Plan: the native tie records"): 0x4b0990 (VU0's micro programs), 0x4b1d60, 0x4b2aa0, 0x4af5e0

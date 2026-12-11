@@ -232,7 +232,7 @@ L_4b0bbc:
     t0.lo = zero.lo | 0xffff;
     set32(a2, at.w() + a2.w());
     set32(a3, a3.w() >> 12);
-    a2.lo = lhu_(a2.w() + 0x14);
+    a2.lo = lhu_(a2.w() + tie_rec::kInstSlot);
     {
         const bool c = a2.lo == t0.lo;
         set32(a2, a2.w() << 4);
@@ -1518,7 +1518,7 @@ L_4b1f5c:
     t0.lo = zero.lo | 0xffff;
     set32(a0, lw_(t8.w() + 0x8));
     set32(a2, at.w() + a2.w());
-    a2.lo = lhu_(a2.w() + 0x14);
+    a2.lo = lhu_(a2.w() + tie_rec::kInstSlot);
     set32(a1, a1.w() >> 12);
     {
         const bool c = a2.lo == t0.lo;
@@ -2311,11 +2311,11 @@ L_4b2ca0:
         v1.lo = zero.lo | 0xffff;
         if (c) goto L_4b2cb0;
     }
-    sb_(a0.w() + 0x1f, v1.w());
+    sb_(a0.w() + tie_rec::kInstUncached, v1.w());
 L_4b2cb0:
     {
         const bool c = s7.lo == t8.lo;
-        sh_(a0.w() + 0x14, v1.w());
+        sh_(a0.w() + tie_rec::kInstSlot, v1.w());
         if (c) goto L_4b2e70;
     }
     {
@@ -2464,7 +2464,7 @@ L_4b2e80:
     set32(a0, a0.w() << 5);
     set32(a0, a0.w() + sp.w());
 L_4b2ec0:
-    a1.lo = lhu_(a0.w() + 0x16);
+    a1.lo = lhu_(a0.w() + tie_rec::kInstSize);
     set32(at, at.w() + 0x2);
     a0.lo = lhu_(at.w() + 0x0);
     a0.lo = a0.lo & 0x7fff;
@@ -2499,7 +2499,7 @@ L_4b2f10:
     set32(v1, at.w() << 5);
     set32(v1, v1.w() + sp.w());
     set32(a0, s4.w() >> 3);
-    sh_(v1.w() + 0x14, s2.w());
+    sh_(v1.w() + tie_rec::kInstSlot, s2.w());
     set32(v1, 0x3f0000u);
     set32(s2, s2.w() + v0.w());
     set32(v0, lw_(s4.w() + 0x4));
@@ -2574,7 +2574,7 @@ L_4b3018:
     set32(s3, s3.w() - v0.w());
     set32(v1, v1.w() + sp.w());
     set32(a0, 0xffff0000u);
-    sh_(v1.w() + 0x14, s2.w());
+    sh_(v1.w() + tie_rec::kInstSlot, s2.w());
     at.lo = at.lo | a0.lo;
     set32(s2, s2.w() + v0.w());
     at.lo = at.lo | 0xf000;
@@ -2597,7 +2597,7 @@ L_4b3078:
     set32(v1, at.w() << 5);
     set32(s3, s3.w() - v0.w());
     set32(v1, v1.w() + sp.w());
-    sh_(v1.w() + 0x14, s2.w());
+    sh_(v1.w() + tie_rec::kInstSlot, s2.w());
     set32(s2, s2.w() + v0.w());
     set32(v1, lw_(t8.w() + 0x4));
     set32(a0, t9.w() >> 3);
@@ -2625,7 +2625,7 @@ L_4b3118:
     set32(at, zero.w() + 0xff);
     {
         const bool c = static_cast<int64_t>(s5.lo) > 0;
-        sb_(v1.w() + 0x1f, at.w());
+        sb_(v1.w() + tie_rec::kInstUncached, at.w());
         if (c) goto L_4b3078;
     }
 L_4b3130:

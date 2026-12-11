@@ -43,3 +43,16 @@ frames): 547 sites, 399 run.
 Naming order: the globals first (one accessor each, read and written through the map), then the instance record (32 bytes, the
 fields the cull and the lighting already describe: `world_tie_hand.cpp`, `tie_light_hand.cpp`), then the class record, then the
 scratchpad layout the pass stages into (named offsets, the state stays in the scratchpad).
+
+### T2 names so far
+
+`src/perf/tie_records.h`: the pass's globals 0x1e0f50..0x1e0f94 and the packet cursor, its lists and class tables, and the tie
+instance's fields. The ports read them by name (`tie_rest_port.py` writes `LV(tie_rec::kTies)`, and the instance's fields at the
+sites the trace found on an instance: `tools/perf/tie_rest_trace.py` now also logs which sites land in the instance array and at
+which offsets). Each step compiles to the same object code (the ports' `.text` compared byte for byte).
+
+What reading 0x4b2aa0 gave: it is the ties' colour cache. Slots of 8-byte links (head, tail, free at 0x1e0f7c..0x1e0f84, the
+links in RAM at *(0x1e0f88), staged at the scratchpad's 0x2000), the colours at *(0x1e0f8c) + slot * 16. Each frame it marks the
+near list's ties, drops the slots of ties not drawn (instance +0x14 = 0xffff, +0x1f = 0xff), then gives each tie on the relight
+list a slot of its size (+0x16), evicting from the tail, or marks it uncached when there is no room. 0x4b27f0 is the classes'
+texture set-up for the frame packet; 0x4b0990 and 0x4b1d60 draw the near and middle lists.

@@ -50,11 +50,11 @@ constexpr uint32_t kClassTex = 0x00243c80u;
 constexpr uint32_t kInst = 0x20;
 constexpr uint32_t kInstLight = 0x18;   // the low nibble its matrix; the high byte non-zero: a blend of two
 constexpr uint32_t kInstSlot = 0x14;    // (u16) its colour cache slot, 0xffff: none
-constexpr uint32_t kInstSlotPrev = 0x16;// (u16) (to confirm) read by 0x4b2aa0's walk of the relight list
+constexpr uint32_t kInstSize = 0x16;    // (u16) its colours' size in cache units (0x4b2aa0 sizes the relight list's slots by it)
 constexpr uint32_t kInstPoints = 0x1a;  // (u16) its point lights' nibbles (0xffff: none, 0xf the end)
 constexpr uint32_t kInstClass = 0x1d;   // (u8) its class's index in kClasses
 constexpr uint32_t kInstFlags = 0x1e;   // (u8) bit 0: relit this frame
-constexpr uint32_t kInstUnits = 0x1f;   // (u8) (to confirm) 0xff when its slot is dropped (0x4b2aa0)
+constexpr uint32_t kInstUncached = 0x1f;// (u8) 0xff: its colours not in the cache (its slot dropped, unused this frame, or no room)
 
 }  // namespace rac3::tie_rec
 
