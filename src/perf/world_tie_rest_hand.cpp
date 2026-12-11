@@ -99,7 +99,7 @@ TrRet tie_4b0990(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
     set32(ra, 0x70000000u);
     set32(v1, lw_(LV(tie_rec::kNearBytes)));
     set32(v0, LV(tie_rec::kNearList));
-    set32(at, 0x70001000u);
+    set32(at, (tie_rec::kSpr + tie_rec::kSprList));
     set32(v1, v1.w() + 0xc);
     sw_(0x1000d480u, at.w());
     set32(v1, v1.w() >> 4);
@@ -112,7 +112,7 @@ TrRet tie_4b0990(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
     sw_(a0.w() + -0x2c00, a1.w());
     set32(ra, (LV(0x004b0990u) + 0x70u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b1d10(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } ra = g_xr[31];
-    set32(at, 0x70003000u);
+    set32(at, (tie_rec::kSpr + tie_rec::kSprClassList));
     set32(v0, LV(tie_rec::kSecondList));
     set32(v1, zero.w() + 0x80);
     sw_(a0.w() + -0x2b80, at.w());
@@ -122,16 +122,16 @@ TrRet tie_4b0990(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
     set32(t8, zero.w() + 0x1);
     set32(ra, (LV(0x004b0990u) + 0x98u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b1d10(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } ra = g_xr[31];
-    set32(t9, 0x70003000u);
+    set32(t9, (tie_rec::kSpr + tie_rec::kSprClassList));
     set32(sp, 0x70000000u);
     set32(s8, lw_(LV(tie_rec::kCursor)));
     set32(t9, 0x70002ff0u);
     set32(at, lw_(LV(tie_rec::kTies)));
     set32(v0, lw_(LV(tie_rec::kColours)));
     set32(v1, lw_(LV(tie_rec::kMatrices)));
-    sw_(0x70003f80u, at.w());
-    sw_(0x70003f84u, v0.w());
-    sw_(0x70003f88u, v1.w());
+    sw_((tie_rec::kSpr + tie_rec::kSprTies), at.w());
+    sw_((tie_rec::kSpr + tie_rec::kSprColours), v0.w());
+    sw_((tie_rec::kSpr + tie_rec::kSprMatrices), v1.w());
     t2 = lq(LV(0x001da480u));
     t3 = lq(LV(0x001da490u));
     t4 = lq(LV(0x001da4b0u));
@@ -215,11 +215,11 @@ L_4b0b70:
     set32(s5, s4.w() + s5.w());
     set32(s2, lw_(s4.w() + 0x0));
 L_4b0b98:
-    set32(at, lw_(ra.w() + 0x3f80));
+    set32(at, lw_(ra.w() + tie_rec::kSprTies));
     a0.lo = s6.lo + zero.lo;
-    set32(v0, lw_(ra.w() + 0x3f84));
+    set32(v0, lw_(ra.w() + tie_rec::kSprColours));
     a1.lo = zero.lo + zero.lo;
-    set32(v1, lw_(ra.w() + 0x3f88));
+    set32(v1, lw_(ra.w() + tie_rec::kSprMatrices));
     set32(s0, ra.w() + 0x2000);
     t1.lo = zero.lo | 0x9999;
     set32(t1, zero.w() + t1.w());
@@ -1404,16 +1404,16 @@ TrRet tie_4b1d60(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
     set32(s8, lw_(LV(tie_rec::kCursor)));
     set32(sp, 0x70000000u);
     set32(t9, lw_(LV(tie_rec::kMidBytes)));
-    set32(t8, 0x70001000u);
+    set32(t8, (tie_rec::kSpr + tie_rec::kSprList));
     set32(a3, zero.w() + 0x1);
     set32(at, lw_(LV(tie_rec::kTies)));
     fr[11] = u2f(a3.w());
     set32(v0, lw_(LV(tie_rec::kColours)));
     fr[9] = u2f(zero.w());
     set32(v1, lw_(LV(tie_rec::kMatrices)));
-    sw_(0x70003f80u, at.w());
-    sw_(0x70003f84u, v0.w());
-    sw_(0x70003f88u, v1.w());
+    sw_((tie_rec::kSpr + tie_rec::kSprTies), at.w());
+    sw_((tie_rec::kSpr + tie_rec::kSprColours), v0.w());
+    sw_((tie_rec::kSpr + tie_rec::kSprMatrices), v1.w());
     {
         const bool c = t9.lo == zero.lo;
         set32(t9, t8.w() + t9.w());
@@ -1454,7 +1454,7 @@ TrRet tie_4b1d60(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
     a1.lo = zero.lo | 0x100;
     set32(v1, lw_(LV(tie_rec::kMidBytes)));
     set32(v0, LV(tie_rec::kMidList));
-    set32(at, 0x70001000u);
+    set32(at, (tie_rec::kSpr + tie_rec::kSprList));
     sw_(0x1000d480u, at.w());
     set32(v1, v1.w() >> 4);
     sw_(0x1000d410u, v0.w());
@@ -1501,9 +1501,9 @@ L_4b1f2c:
         set32(s3, lw_(t8.w() + 0x4));
         if (c) goto L_4b26ec;
     }
-    set32(at, lw_(ra.w() + 0x3f80));
-    set32(v0, lw_(ra.w() + 0x3f84));
-    set32(v1, lw_(ra.w() + 0x3f88));
+    set32(at, lw_(ra.w() + tie_rec::kSprTies));
+    set32(v0, lw_(ra.w() + tie_rec::kSprColours));
+    set32(v1, lw_(ra.w() + tie_rec::kSprMatrices));
     set32(s5, lw_(t8.w() + 0xc));
     set32(s4, lw_(t8.w() + 0x8));
     set32(s2, lw_(s4.w() + 0x0));

@@ -66,6 +66,27 @@ constexpr uint32_t kClassCount1 = 0x0d;
 constexpr uint32_t kClassCount2 = 0x0e;
 constexpr uint32_t kClassData = 0x1c;     // the base the chunks' packet words are offsets from
 
+// ---- the scratchpad as the routines lay it out (offsets from kSpr; each routine its own while it runs) ----
+constexpr uint32_t kSpr = 0x70000000u;
+// 0x4b0990 (near list) and 0x4b1d60 (middle list), the draws:
+constexpr uint32_t kSprPacket = 0x0000;     // the packet being built, sent to *kCursor by fromSPR in pieces (to 0x0eff)
+constexpr uint32_t kSprList = 0x1000;       // the list staged (toSPR from kNearList / kMidList)
+constexpr uint32_t kSprDraws = 0x2000;      // a draw a tie: 16 bytes (+0x0 its matrix, +0x4 its colours: slot * 16 + *kColours, +0x8 the list word >> 25 (to confirm))
+constexpr uint32_t kSprClassList = 0x3000;  // the cull's per-class record of its lists (toSPR from kSecondList): 16 bytes a class
+                                            // (+0x0 the class, +0x8 (s16) its list's offset, +0xc..+0xe its ties per LOD)
+constexpr uint32_t kSprTemplates = 0x3e00;  // the packet's tag templates (copied from level data 0x1da370..0x1da4e0), to 0x3ebf
+constexpr uint32_t kSprTies = 0x3f80;       // *kTies, staged
+constexpr uint32_t kSprColours = 0x3f84;    // *kColours, staged
+constexpr uint32_t kSprMatrices = 0x3f88;   // *kMatrices, staged
+constexpr uint32_t kSprSaved = 0x3fa8;      // the caller's s0..ra, to 0x3fff
+// 0x4b2aa0, the colour cache:
+constexpr uint32_t kSprCacheList = 0x0000;  // the near list, then the relight list (toSPR)
+constexpr uint32_t kSprCacheSizes = 0x0800; // the relight list's ties' sizes (u16 each, kInstSize)
+constexpr uint32_t kSprCacheMarks = 0x1000; // a byte a tie, by index: 1 drawn this frame, -1 to relight
+constexpr uint32_t kSprCacheLinks = 0x2000; // the slots' links (toSPR from *kCacheLinks, fromSPR back)
+// 0x4b27f0, the classes' textures:
+constexpr uint32_t kSprTexFlags = 0x3e00;   // a byte a texture: its uses this frame (kTexBytes of them)
+
 }  // namespace rac3::tie_rec
 
 #endif

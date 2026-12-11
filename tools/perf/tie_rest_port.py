@@ -68,8 +68,11 @@ INST_SITES = {
                # (the class record, `t8`: every t8-based site of 0x4b0990 is one, tie_rest_trace.py)
                ('lw_', 't8', '0x0', 'kClassChunks0'), ('lw_', 't8', '0x4', 'kClassChunks1'), ('lw_', 't8', '0x8', 'kClassChunks2'),
                ('lbu_', 't8', '0xc', 'kClassCount0'), ('lbu_', 't8', '0xd', 'kClassCount1'), ('lbu_', 't8', '0xe', 'kClassCount2'),
-               ('lw_', 't8', '0x1c', 'kClassData')],
-    '4b1d60': [('lhu_', 'a2', '0x14', 'kInstSlot')],
+               ('lw_', 't8', '0x1c', 'kClassData'),
+               # (the scratchpad, `ra` = kSpr in these routines)
+               ('lw_', 'ra', '0x3f80', 'kSprTies'), ('lw_', 'ra', '0x3f84', 'kSprColours'), ('lw_', 'ra', '0x3f88', 'kSprMatrices')],
+    '4b1d60': [('lhu_', 'a2', '0x14', 'kInstSlot'),
+               ('lw_', 'ra', '0x3f80', 'kSprTies'), ('lw_', 'ra', '0x3f84', 'kSprColours'), ('lw_', 'ra', '0x3f88', 'kSprMatrices')],
     '4b2aa0': [('sb_', 'a0', '0x1f', 'kInstUncached'), ('sh_', 'a0', '0x14', 'kInstSlot'), ('lhu_', 'a0', '0x16', 'kInstSize'),
                ('sh_', 'v1', '0x14', 'kInstSlot'), ('sb_', 'v1', '0x1f', 'kInstUncached')],
 }
@@ -139,6 +142,9 @@ for a in seen:
     text = '\n'.join(lines)
     # (T2: the tie instance's fields by name, at the sites tie_rest_trace.py found on a tie instance - every run of each form below
     # in its routine is one; the forms that are not, such as `sb_(sp.w() + 0x1e`, are left alone)
+    if a in ('4b0990', '4b1d60'):
+        for off, name in (('3f80', 'kSprTies'), ('3f84', 'kSprColours'), ('3f88', 'kSprMatrices'), ('3000', 'kSprClassList'), ('1000', 'kSprList')):
+            text = text.replace('0x7000%su' % off, '(tie_rec::kSpr + tie_rec::%s)' % name)
     for op, reg, off, name in INST_SITES.get(a, ()):
         text, k = re.subn(r'\b%s\(%s\.w\(\) \+ %s\b' % (op, reg, off), '%s(%s.w() + tie_rec::%s' % (op, reg, name), text)
         if k == 0:
