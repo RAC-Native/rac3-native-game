@@ -88,3 +88,18 @@ load ~7): frame 19.59 ms (51 fps, p99 22.5), game thread 19.5 ms and the frame b
 So on the iGPU a game-thread saving moves the frame until the GPU's ~15.8 ms: up to ~3.8 ms. The ties' share of run 1 (0.52 ms plus
 their lighting) is what T3's host decision can take out of run 1; the rest of option 1's ceiling is the picture's comparison, the
 second journal and run 1's other passes (perf-option1-plan.md).
+
+## T3 step 1: the tie decision alone (11 December)
+
+`Cull::decide` (world_tie_hand.cpp) is the cull's decision without its writes: the classes and instances as the cull takes them, the
+same bounding-sphere test (on the same SIMD locals), the same clip test and LOD choice on a copy of VU0's registers (as setup()
+leaves them: the view), the lists' room and the pass's maximum counted the cull's way. Out, a tie each: its class and instance, LOD,
+whether it needs clipping, alpha, morph factor and fade (VU floats' bits), world matrix index. It writes nothing but its vector and the
+copy, which the caller restores.
+
+`RAC3_PERF_TIE_DECIDE=2` runs it before the cull on every pass and compares with what the cull leaves in the scratchpad (the classes'
+records and their LOD lists, LIFO; the ties to clip), the list words' packet slot bits excluded. proof.sh, all 10 runs: 0
+differences (2.9 million ties decided in all), RAM every frame and shots identical to the switch-off run.
+
+Next (T3 step 2): the decision from a view the host gives (the widened run's registers, or a wider frustum made from the game's
+own), checked against the widened run's cull the same way; then the side bands' ties' colours.
