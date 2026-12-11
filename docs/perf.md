@@ -247,3 +247,36 @@ x86-64-v3 build of W4. The machine was loaded (load 9-10, about 7 other cores bu
 Next candidate: the walks' copies (20 %). The step is to hand the sink the pages that stay live until it reads them by reference
 (M43 found 74 % of the bytes live), not to copy them. It needs the sink's read point ordered before the game's next write of those
 pages.
+
+## Plan: the moby skinning off the game thread, exactly (11 December)
+
+**GPU skinning does not fit the Original picture.** Daino plays Original, which draws through the GS replica. The replica runs the
+moby draws' VU1 programs on the CPU, on the vertices the skinning leaves in the frame packet, and those bytes are EE RAM. Skinning on
+the GPU would leave EE RAM without them, which breaks the RAM-every-frame proof. It would also need a native moby renderer that is
+pixel-identical to the replica. rac1 can do it because its MRP renderer draws the mobys itself. So "option 2" is done here as the
+exact CPU version: the same bytes, made off the game thread. It does not touch `gs_gpu` or the engine.
+
+**Where the skinning's game-thread time is** (12,470 samples on the 4070 Ti, frames 3001-3700, level 1):
+
+- the skinning hook: 14.3 % in all;
+- the shadow-mesh records (`replace_shadow`): 7.0 %. All 9,644 of them run in place, and each first waits for the loop's pending jobs
+  (9,336 waits, 404 ms waited and 927 ms writing over the run);
+- the other records: already on the workers (36,190 jobs) or taken by the memo (38,600 hits);
+- the poses: 3.5 %;
+- `jobs_sync`: 1.1 %.
+
+**The ceiling:** the parts of the shadow records (`replace` inside `replace_shadow`, ~3.5 %) plus most of the waits. That is
+**~1 ms a frame** at Daino's settings. The shadow tail (moby_skin_shadow_tail, ~2.8 %) stays on the game thread.
+
+**Steps, each behind `RAC3_PERF_SKIN_SHADOW_JOB` (0 = today) and each proved with the RAM hash every frame plus the shots (proof.sh,
+10 runs) and the loop check `RAC3_PERF_SKIN_THREAD=2`:**
+
+1. **Census (testing).** For each shadow record, record what its tail reads: the scratchpad and VU0 ranges, and the cache entries
+   that the record's own parts, the pending records, or the poses since then wrote. This decides whether the tail can be deferred.
+2. **The parts as a job.** A shadow record whose rows and cache entries do not meet the pending records' becomes a job, as the other
+   records are. Its tail is deferred to the loop's end and run there in the records' order, on the inputs it reads: vf25..vf31 as
+   `replace_shadow` sets them, plus the parts' outputs from the job's results. The poses' later scratchpad writes stay as masks, the
+   way M28d replays them.
+3. **No wait at a shadow record** that has no dependency. The `sync()` before it goes, and only the loop's end writes.
+4. **Measure** with sampler shares (the skinning hook's subtree before and after, in the same window) and interleaved pairs on the
+   4070 Ti. Make it the default only if the proof is identical and the share falls.
