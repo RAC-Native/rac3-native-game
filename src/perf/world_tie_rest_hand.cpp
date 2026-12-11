@@ -6,6 +6,8 @@
 // generated code's form. Host code: the level-1 addresses below are the level map's names.
 #include <perf/world_tie_rest_hand.h>
 
+#include <perf/tie_records.h>
+
 #include <game/dispatch.h>
 #include <game/level_entries.h>
 #include <game/level_map.h>
@@ -95,8 +97,8 @@ TrRet tie_4b0990(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
     set32(a0, 0x10010000u);
     a1.lo = zero.lo | 0x100;
     set32(ra, 0x70000000u);
-    set32(v1, lw_(LV(0x001e0f6cu)));
-    set32(v0, LV(0x00240880u));
+    set32(v1, lw_(LV(tie_rec::kNearBytes)));
+    set32(v0, LV(tie_rec::kNearList));
     set32(at, 0x70001000u);
     set32(v1, v1.w() + 0xc);
     sw_(0x1000d480u, at.w());
@@ -111,7 +113,7 @@ TrRet tie_4b0990(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
     set32(ra, (LV(0x004b0990u) + 0x70u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b1d10(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } ra = g_xr[31];
     set32(at, 0x70003000u);
-    set32(v0, LV(0x00242080u));
+    set32(v0, LV(tie_rec::kSecondList));
     set32(v1, zero.w() + 0x80);
     sw_(a0.w() + -0x2b80, at.w());
     sw_(a0.w() + -0x2bf0, v0.w());
@@ -122,11 +124,11 @@ TrRet tie_4b0990(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b1d10(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } ra = g_xr[31];
     set32(t9, 0x70003000u);
     set32(sp, 0x70000000u);
-    set32(s8, lw_(LV(0x001e10e8u)));
+    set32(s8, lw_(LV(tie_rec::kCursor)));
     set32(t9, 0x70002ff0u);
-    set32(at, lw_(LV(0x001e0f54u)));
-    set32(v0, lw_(LV(0x001e0f64u)));
-    set32(v1, lw_(LV(0x001e0f68u)));
+    set32(at, lw_(LV(tie_rec::kTies)));
+    set32(v0, lw_(LV(tie_rec::kColours)));
+    set32(v1, lw_(LV(tie_rec::kMatrices)));
     sw_(0x70003f80u, at.w());
     sw_(0x70003f84u, v0.w());
     sw_(0x70003f88u, v1.w());
@@ -1316,7 +1318,7 @@ L_4b1c68:
     sw_(a0.w() + -0x3000, v1.w());
     set32(ra, (LV(0x004b0990u) + 0x1328u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b1d38(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; }
-    sw_(LV(0x001e10e8u), s8.w());
+    sw_(LV(tie_rec::kCursor), s8.w());
 L_4b1cc0:
     set32(at, 0x70000000u);
     ra.lo = ld_(0x70003ff8u);
@@ -1399,16 +1401,16 @@ TrRet tie_4b1d60(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
     sd_(0x70003fb0u, s1.lo);
     sd_(0x70003fa8u, s0.lo);
     set32(ra, 0x70000000u);
-    set32(s8, lw_(LV(0x001e10e8u)));
+    set32(s8, lw_(LV(tie_rec::kCursor)));
     set32(sp, 0x70000000u);
-    set32(t9, lw_(LV(0x001e0f74u)));
+    set32(t9, lw_(LV(tie_rec::kMidBytes)));
     set32(t8, 0x70001000u);
     set32(a3, zero.w() + 0x1);
-    set32(at, lw_(LV(0x001e0f54u)));
+    set32(at, lw_(LV(tie_rec::kTies)));
     fr[11] = u2f(a3.w());
-    set32(v0, lw_(LV(0x001e0f64u)));
+    set32(v0, lw_(LV(tie_rec::kColours)));
     fr[9] = u2f(zero.w());
-    set32(v1, lw_(LV(0x001e0f68u)));
+    set32(v1, lw_(LV(tie_rec::kMatrices)));
     sw_(0x70003f80u, at.w());
     sw_(0x70003f84u, v0.w());
     sw_(0x70003f88u, v1.w());
@@ -1450,8 +1452,8 @@ TrRet tie_4b1d60(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
     set32(s8, s8.w() + 0x90);
     set32(a0, 0x10010000u);
     a1.lo = zero.lo | 0x100;
-    set32(v1, lw_(LV(0x001e0f74u)));
-    set32(v0, LV(0x00242880u));
+    set32(v1, lw_(LV(tie_rec::kMidBytes)));
+    set32(v0, LV(tie_rec::kMidList));
     set32(at, 0x70001000u);
     sw_(0x1000d480u, at.w());
     set32(v1, v1.w() >> 4);
@@ -2079,7 +2081,7 @@ L_4b26ec:
     set32(v1, 0x20100000u);
     set32(ra, (LV(0x004b1d60u) + 0x9e4u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b27c4(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; }
-    sw_(LV(0x001e10e8u), s8.w());
+    sw_(LV(tie_rec::kCursor), s8.w());
 L_4b274c:
     set32(at, 0x70000000u);
     ra.lo = ld_(0x70003ff8u);
@@ -2160,14 +2162,14 @@ TrRet tie_4b2aa0(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
     s8 = pcpyld(s8, zero);
     ra = pcpyld(ra, zero);
     set32(s8, 0x70000000u);
-    set32(sp, lw_(LV(0x001e0f54u)));
-    set32(s7, lw_(LV(0x001e0f7cu)));
-    set32(t8, lw_(LV(0x001e0f80u)));
-    set32(t9, lw_(LV(0x001e0f84u)));
+    set32(sp, lw_(LV(tie_rec::kTies)));
+    set32(s7, lw_(LV(tie_rec::kCacheHead)));
+    set32(t8, lw_(LV(tie_rec::kCacheTail)));
+    set32(t9, lw_(LV(tie_rec::kCacheFree)));
     set32(a0, 0x10010000u);
     a1.lo = zero.lo | 0x100;
-    set32(v1, lw_(LV(0x001e0f6cu)));
-    set32(v0, LV(0x00240880u));
+    set32(v1, lw_(LV(tie_rec::kNearBytes)));
+    set32(v0, LV(tie_rec::kNearList));
     set32(at, 0x70000000u);
     set32(v1, v1.w() + 0xc);
     sw_(0x1000d480u, at.w());
@@ -2183,7 +2185,7 @@ TrRet tie_4b2aa0(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
     g_xr[1] = at; g_xr[2] = v0; { const TrRet r = tie_4b31e8(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; }
 L_4b2b18:
     set32(at, s8.w() + 0x2000);
-    set32(v0, lw_(LV(0x001e0f88u)));
+    set32(v0, lw_(LV(tie_rec::kCacheLinks)));
     set32(v1, t9.w() + 0x8);
     {
         const bool c = t9.lo == zero.lo;
@@ -2208,7 +2210,7 @@ L_4b2b48:
         if (c) goto L_4b2b48;
     }
     set32(at, s8.w() + 0x0);
-    set32(v0, lw_(LV(0x001e0f6cu)));
+    set32(v0, lw_(LV(tie_rec::kNearBytes)));
     set32(v1, s8.w() + 0x1000);
     set32(a0, zero.w() + 0x1);
     {
@@ -2240,8 +2242,8 @@ L_4b2bb0:
     a1.lo = zero.lo | 0x100;
     set32(ra, (LV(0x004b2aa0u) + 0x120u));
     g_xr[1] = at; g_xr[2] = v0; { const TrRet r = tie_4b31e8(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; }
-    set32(v1, lw_(LV(0x001e0f70u)));
-    set32(v0, LV(0x00241880u));
+    set32(v1, lw_(LV(tie_rec::kRelightBytes)));
+    set32(v0, LV(tie_rec::kRelightList));
     set32(at, s8.w() + 0x0);
     set32(v1, v1.w() + 0xe);
     sw_(a0.w() + -0x2b80, at.w());
@@ -2258,7 +2260,7 @@ L_4b2bb0:
 L_4b2bf0:
     if (t9.lo == zero.lo) goto L_4b2e60;
     set32(at, s8.w() + 0x0);
-    set32(v0, lw_(LV(0x001e0f70u)));
+    set32(v0, lw_(LV(tie_rec::kRelightBytes)));
     set32(v1, s8.w() + 0x1000);
     set32(v0, v0.w() + at.w());
     a0.lo = lhu_(at.w() + 0x0);
@@ -2444,7 +2446,7 @@ L_4b2e70:
     set32(t8, zero.w() + -0x1);
     set32(t9, s8.w() + 0x2000);
 L_4b2e80:
-    set32(s5, lw_(LV(0x001e0f70u)));
+    set32(s5, lw_(LV(tie_rec::kRelightBytes)));
     set32(at, s8.w() + 0x0);
     set32(v1, s8.w() + 0x800);
     {
@@ -2553,14 +2555,14 @@ L_4b3000:
     s2.lo = lhu_(t8.w() + 0x0);
     s3.lo = lhu_(t8.w() + 0x2);
     set32(s2, s2.w() + s3.w());
-    set32(s3, lw_(LV(0x001e0f8cu)));
+    set32(s3, lw_(LV(tie_rec::kCacheColours)));
     set32(s3, s3.w() - s2.w());
     goto L_4b3078;
 L_4b3018:
     set32(s5, s5.w() + -0x2);
     set32(s2, zero.w() + 0x0);
     set32(v0, s8.w() + s5.w());
-    set32(s3, lw_(LV(0x001e0f8cu)));
+    set32(s3, lw_(LV(tie_rec::kCacheColours)));
     at.lo = lhu_(v0.w() + 0x0);
     s7.lo = t9.lo + zero.lo;
     v0.lo = lhu_(v0.w() + 0x800);
@@ -2631,7 +2633,7 @@ L_4b3130:
     a1.lo = zero.lo | 0x100;
     if (neg(s7)) goto L_4b31a0;
     set32(at, s8.w() + 0x2000);
-    set32(v0, lw_(LV(0x001e0f88u)));
+    set32(v0, lw_(LV(tie_rec::kCacheLinks)));
     set32(v1, t9.w() - s8.w());
     set32(v1, v1.w() + -0x1ff8);
     sw_(0x1000d080u, at.w());
@@ -2650,9 +2652,9 @@ L_4b3178:
 L_4b31a0:
     set32(t9, zero.w() + 0x0);
 L_4b31a8:
-    sw_(LV(0x001e0f7cu), s7.w());
-    sw_(LV(0x001e0f80u), t8.w());
-    sw_(LV(0x001e0f84u), t9.w());
+    sw_(LV(tie_rec::kCacheHead), s7.w());
+    sw_(LV(tie_rec::kCacheTail), t8.w());
+    sw_(LV(tie_rec::kCacheFree), t9.w());
     ra = pcpyud(ra, zero);
     s8 = pcpyud(s8, zero);
     sp = pcpyud(sp, zero);
@@ -3787,13 +3789,13 @@ TrRet tie_4b27f0(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
     set32(gp, 0x1dc8b0u);  // the image's $gp (crt0)
     set32(sp, ee_stack_ptr());  // the caller's sp
     set32(at, 0x70000000u);
-    set32(t6, LV(0x00243880u));
+    set32(t6, LV(tie_rec::kClassDist));
     set32(t7, 0x70003000u);
     set32(t5, 0x70003e00u);
-    set32(t4, LV(0x00243a80u));
-    set32(t2, lw_(LV(0x001e0f50u)));
-    set32(t3, LV(0x00243c80u));
-    set32(t8, lw_(LV(0x001e10e8u)));
+    set32(t4, LV(tie_rec::kClassLod));
+    set32(t2, lw_(LV(tie_rec::kClassCount)));
+    set32(t3, LV(tie_rec::kClassTex));
+    set32(t8, lw_(LV(tie_rec::kCursor)));
     set32(t9, a0.w() >> 8);
     set32(t0, 0x7fffffffu);
     set32(t1, zero.w() + 0x0);
@@ -3860,10 +3862,10 @@ L_4b28d0:
     t5 = lq(LV(0x001da0b0u));
     t6 = lq(LV(0x001da0c0u));
     t7 = lq(LV(0x001da0d0u));
-    set32(t2, LV(0x00243480u));
-    set32(a3, LV(0x00243080u));
+    set32(t2, LV(tie_rec::kClassTexFlag));
+    set32(a3, LV(tie_rec::kClassTexWord));
     set32(t0, 0x70000000u);
-    set32(t1, lw_(LV(0x001e0f90u)));
+    set32(t1, lw_(LV(tie_rec::kTexBytes)));
     set32(t0, 0x70003e00u);
     set32(t1, t1.w() + t0.w());
 L_4b2910:
@@ -3986,7 +3988,7 @@ L_4b2a20:
 L_4b2a88:
     set32(t8, t8.w() + -0x70);
 L_4b2a90:
-    sw_(LV(0x001e10e8u), t8.w());
+    sw_(LV(tie_rec::kCursor), t8.w());
     set32(v0, t9.w() << 8);
     g_xr[4] = a0; g_xr[5] = a1; g_xr[7] = a3; g_xr[8] = t0; g_xr[9] = t1; g_xr[10] = t2; g_xr[11] = t3; return TrRet{v0.lo, fr[0]};
 }

@@ -63,6 +63,8 @@ if missing:
 import os
 entries = set(re.findall(r'inline \w+ (\w+)\(', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'game', 'level_entries.h')).read()))
 addrs = set()
+# the tie records' names (src/perf/tie_records.h): a level address that has one is written by it (T2)
+recnames = {int(a, 16): n for n, a in re.findall(r'constexpr uint32_t (k\w+) = (0x[0-9a-f]{8})u;', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'perf', 'tie_records.h')).read())}
 
 
 def lvc(m):
@@ -76,6 +78,8 @@ def lvc(m):
             addrs.add(o)
             return '(LV(0x%08xu) + 0x%xu)' % (o, v - o)
         addrs.add(v)
+        if v in recnames:
+            return 'LV(tie_rec::%s)' % recnames[v]
         return 'LV(0x%08xu)' % v
     return m.group(0)
 
@@ -131,6 +135,8 @@ hdr = '''// The tie pass's routines that its hand port (world_tie_hand.cpp, M29b
 // (world_tie_rest_hand.h tie_rest_here). The next stages rewrite these statements over named records; until then they are the
 // generated code's form. Host code: the level-1 addresses below are the level map's names.
 #include <perf/world_tie_rest_hand.h>
+
+#include <perf/tie_records.h>
 
 #include <game/dispatch.h>
 #include <game/level_entries.h>
