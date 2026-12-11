@@ -120,6 +120,8 @@ else()
     target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/world_cull.cpp" "${CMAKE_SOURCE_DIR}/src/perf/world_shrub_hand.cpp"
                                      "${CMAKE_SOURCE_DIR}/src/perf/world_tfrag_hand.cpp"
                                      "${CMAKE_SOURCE_DIR}/src/perf/world_tie_hand.cpp")
+    # (native tie records T1) the tie pass's remaining routines by hand on every level (src/perf/world_tie_rest_hand.h)
+    target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/world_tie_rest.cpp" "${CMAKE_SOURCE_DIR}/src/perf/world_tie_rest_hand.cpp")
     # (M54) tfrag's lighting 0x4aec50 by hand on every level, at M54's hook point and the draw frame's step 1 (src/perf/tfrag_light.h)
     target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/tfrag_light.cpp" "${CMAKE_SOURCE_DIR}/src/perf/tfrag_light_hand.cpp")
     # (M55) the ties' lighting 0x4b3368 by hand on every level, at the draw frame's step 2 (src/perf/tie_light.h)

@@ -4,6 +4,7 @@
 #include <game/dispatch.h>
 #include <game/level_map.h>
 #include <perf/port_cmp.h>
+#include <perf/world_tie_rest_hand.h>
 #include <runtime/kernel/ee_memory.h>
 
 #include <algorithm>
@@ -203,6 +204,7 @@ void install() {
 }
 
 void report() {
+    world_hand::tie_rest_report();
     if (g_mode == 0) return;
     for (const Pass& p : g_passes) {
         if (p.calls == 0) continue;
@@ -230,5 +232,7 @@ void report() {
 }
 
 }  // namespace perf::world_cull
+
+uint64_t world_hand::code_hash(uint32_t a, uint32_t words) { return perf::world_cull::norm_hash(a, words); }
 
 }  // namespace rac3

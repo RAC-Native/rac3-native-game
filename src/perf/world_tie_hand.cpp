@@ -31,6 +31,7 @@
 #include <perf/vu0l_ops.h>
 #include <perf/vu0s.h>
 #include <perf/world_hand.h>
+#include <perf/world_tie_rest_hand.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -1233,7 +1234,11 @@ bool tie_pass(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in, ui
     const bool live = S.live;
     S.live = false;  // (nothing done on the copy: VU0's registers as they are)
     if (!live) return false;
-    TrFn const c4af5e0 = g_tie_callee[0], c4b2aa0 = g_tie_callee[1], c4b0990 = g_tie_callee[2], c4b1d60 = g_tie_callee[3], c4afa28 = g_tie_callee[4];
+    // (native tie records T1, RAC3_PERF_TIE_REST_HAND) the pass's other callees by hand where the level's routines are level 1's
+    const bool rest = tie_rest_on() && tie_rest_here();
+    TrFn const c4af5e0 = rest ? tie_rest_fn(0x004af5e0u) : g_tie_callee[0], c4b2aa0 = rest ? tie_rest_fn(0x004b2aa0u) : g_tie_callee[1],
+               c4b0990 = rest ? tie_rest_fn(0x004b0990u) : g_tie_callee[2], c4b1d60 = rest ? tie_rest_fn(0x004b1d60u) : g_tie_callee[3],
+               c4afa28 = g_tie_callee[4];
     Q128 zero, at = g_xr[1], v0, v1 = g_xr[3], a0, a1, a2, a3, t0, t1, t2, t3, t4 = g_xr[12], t5 = g_xr[13], t6 = g_xr[14], t7 = g_xr[15],
                s0 = g_xr[16], s1 = g_xr[17], s2 = g_xr[18], s3 = g_xr[19], s4 = g_xr[20], s5 = g_xr[21], s6 = g_xr[22], s7 = g_xr[23], t8 = g_xr[24],
                t9 = g_xr[25], sp, s8 = g_xr[30], ra;
