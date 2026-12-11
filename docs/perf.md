@@ -298,3 +298,45 @@ exact CPU version: the same bytes, made off the game thread. It does not touch `
 **Conclusion.** With the bytes kept exact, the skinning's remaining game-thread time cannot be moved for less than a write tracker on
 the scratchpad and VU0 memory, and that tracker would cost a large part of the ~1 ms it frees. The levers left on this branch are
 the native stages, which replace the emulated routines themselves, and option 1 once the native tie records exist.
+
+## Plan: the native tie records (11 December)
+
+**The goal.** Option 1's world piece A for the ties: a host tie decision for the wide frustum. It reads the level's tie instance
+records and classes from host code and writes only host buffers, so it can run a second time without touching game state. Today the
+ties are the obstacle (M29c): the hand cull 0x4afa28 is exact host code (M29b), but it writes game state that the rest of its pass
+reads. That rest is still generated code.
+
+**What the tie pass 0x4af6d0 (level 1) still runs as generated code** (lines are generated statements, about one per MIPS instruction):
+
+| routine | lines | what it is | callees still generated |
+|---|---:|---|---|
+| 0x4b0990 | 1,312 | the VU0 micro-program routine (six VCALLMS, 198 VU0 operations) | 0x4b1280, 0x4b1d10, 0x4b1d38 |
+| 0x4b1d60 | 772 | integer code | 0x4b1280, 0x4b279c, 0x4b27c4 |
+| 0x4b2aa0 | 561 | integer code | 0x4b31e8, 0x4b3210 (150), 0x4b3330 (52) |
+| 0x4af5e0 | 44 | | 0x4b27f0 (234) |
+| 0x4b1280 | 110 | VU0 (36 operations) | |
+| leaves | 34 each | 0x4b1d10, 0x4b1d38, 0x4b279c, 0x4b27c4, 0x4b31e8 (32) | |
+
+Already by hand: the pass's own statements and the cull 0x4afa28 (`world_tie_hand.cpp`, M29b), the cull's callee 0x4b0964, and the
+ties' lighting 0x4b3368 (`tie_light_hand.cpp`, M55). About 3,400 generated lines are left.
+
+**Stages, each behind a knob, each proved with `=2` (the port against the generated routine on the same state, every call, on several
+levels), then proof.sh (RAM every frame and the shots, 10 runs), the gate at the end of a stage:**
+
+- **T1. The pass's remaining routines by hand, on every level through `LV()`,** the way M29b did the cull: 0x4b1280 and the leaves
+  first, then 0x4b0990 (the VU0 one, on the VU0 ports `vu0_set_c9` / `vu0l_ops.h`, statement for statement where floats are made),
+  0x4b1d60, 0x4b2aa0, 0x4af5e0. Knob `RAC3_PERF_TIE_REST_HAND` (0 = generated). Exact by construction and checked. By itself it
+  saves only the dispatcher's and the generated code's overhead (the pass is ~5 % of the game thread with its lighting).
+- **T2. The tie records.** The instance records, the classes, and what the pass writes per instance (the lists, the rows, the LOD,
+  the fade, the culling's bits: the qwords in `tie_trace.h`) named and read through accessors (rac1's `lvd::` naming on RAC3's
+  addresses), with the ported routines rewritten over them. The RAM layout stays as it is; this is a change of names, not of state.
+- **T3. A pure tie decision.** The pass split into a decision (from the records and a view: which instances, which LOD, the fades,
+  the rows) and its writes into game memory. The decision can run with a host view into host buffers. Proof: called with the game's own
+  view, its buffers equal what the pass writes (`=2`); the game's own run is unchanged (RAM every frame).
+- **T4. Option 1** on it (`RAC3_VIEW_SHADOWS`): the wide ties from T3's decision, shrub and tfrag from their hand culls the same way,
+  and the mobys, effects and lists as journaled shadows. The comparator reports the 4:3 centre (must be identical) and the side
+  bands (the bounded difference Daino accepted).
+
+**Where.** On a branch of its own off `native/1.0` (`native/tie-records`), not on `perf/rac3-hotspots`: it is part of the native port.
+It adds new files (`src/perf/world_tie_rest_hand.cpp` and its header) and touches `world_tie_hand.cpp` (the calls) and the build list.
+The RAC3 thread is told those files before the first commit.
