@@ -58,7 +58,7 @@ set(RAC_KNOB_COROUTINE 0)          # (the game's coroutine: ucontext; Windows: t
 set(RAC_KNOB_WIN32_THREAD_LIST 0)  # (Windows: the profiler's thread list a system snapshot at each sample)
 set(RAC_KNOB_JOBS_ONE_CALLER 0)    # (the job pool: no mutex for two callers at once)
 set(RAC_KNOB_VK_RAY_TRACING 0)     # (the device's ray queries left off: RAC3 has no Water Reflections)
-set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
+set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
 # (local engine work: -DRAC_ENGINE_DIR=<a rac-engine checkout> instead of the submodule; tools/native/gate.sh refuses it)
 set(RAC_ENGINE_DIR "" CACHE PATH "a rac-engine checkout to build instead of the submodule engine/ (local engine work only)")
 if(RAC_ENGINE_DIR)
@@ -127,13 +127,11 @@ add_dependencies(rac3_vk rac3_vk_shaders)
 # ---- runtime/ : the PS2 hardware layer only (EE / VU / GS), no game logic ----
 add_library(rac3_runtime STATIC
     runtime/kernel/disc.cpp
-    runtime/kernel/ee_hw.cpp
     runtime/kernel/ee_kernel.cpp
     runtime/iop/iop_modules.cpp
     runtime/iop/snd989_iop.cpp
     runtime/iop/snd989_stream.cpp
     runtime/ipu/movie_hw.cpp
-    runtime/vu/vif_unpack.cpp
     runtime/vu/vu1.cpp
     runtime/gs/gs_emu.cpp
     runtime/gs/gs_store.cpp
