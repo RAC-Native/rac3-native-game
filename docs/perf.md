@@ -280,3 +280,21 @@ exact CPU version: the same bytes, made off the game thread. It does not touch `
 3. **No wait at a shadow record** that has no dependency. The `sync()` before it goes, and only the loop's end writes.
 4. **Measure** with sampler shares (the skinning hook's subtree before and after, in the same window) and interleaved pairs on the
    4070 Ti. Make it the default only if the proof is identical and the share falls.
+
+**Step 1's result (11 December, from the code and M43's census; nothing built): the plan stops here.**
+
+- **Deferring the tail needs its exact inputs.** M43's poison census showed the shadow tail reads the scratchpad's buffers
+  (0x2000..0x37ff) as the loop's pending records leave them. It also reads VU0's data memory, which the later poses use too. So the
+  tail can only run at the loop's end on a sandbox: the scratchpad and VU0 memory as they were at the record, with the pending
+  records' outputs replayed into them up to that record. The sync loop can build that sandbox in order.
+- **Putting the tail's writes back exactly is the blocker.** That needs to know, byte by byte, what the later poses, the later
+  records' own writes and the loop's code wrote after the tail, on the scratchpad and in VU0 memory. A snapshot diff cannot tell: a
+  later write of the same value is invisible to it, and the real run would keep that later value over the tail's. Tracking every
+  scratchpad and VU0-memory write (the generated code's inline stores, the toSPR transfers, the hand-ported pose) is the per-byte
+  last writer that M43 costed and declined.
+- **The exact variant without deferral saves nothing.** It would make the shadow record's parts a job, wait, then run its tail in
+  place. That only fills the game thread's waits at the syncs: 404 ms over 3,700 frames, ~0.1 ms a frame at most.
+
+**Conclusion.** With the bytes kept exact, the skinning's remaining game-thread time cannot be moved for less than a write tracker on
+the scratchpad and VU0 memory, and that tracker would cost a large part of the ~1 ms it frees. The levers left on this branch are
+the native stages, which replace the emulated routines themselves, and option 1 once the native tie records exist.
