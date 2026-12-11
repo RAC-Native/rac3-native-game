@@ -77,3 +77,14 @@ perf/rac3-hotspots), so a wide tie run's slots are rolled back with everything e
 appears only in the side bands has no slot (or a stale one) after the game's own run, so a host decision must light it (the lighting
 journaled for just those ties), reuse what its slot holds, or use a flat fallback. Each gives a different cost and side-band
 difference; T3 settles it after the decision itself.
+
+## Baseline on the iGPU (11 December, Daino's rule: performance is signed off on the 890M)
+
+`scratch/tm.sh rac3-tie4 igpu_dw_l1 DW 1 RAC3_VIEW_PASS_PROF=1` (3440 x 1440 widened, lod 4, fov 100, Original, level 1, 890M,
+load ~7): frame 19.59 ms (51 fps, p99 22.5), game thread 19.5 ms and the frame bound by it, GPU busy 15.8 ms. Per draw frame, run 1
+(the widened run) / run 2 (the game's own): tie 0.52 / 0.57 ms, tfrag 0.13 / 0.20, shrub 0.25 / 0.28, moby 2.55 / 2.17, sky 0.23 /
+0.26; the whole draw-frame hook 15.4 ms.
+
+So on the iGPU a game-thread saving moves the frame until the GPU's ~15.8 ms: up to ~3.8 ms. The ties' share of run 1 (0.52 ms plus
+their lighting) is what T3's host decision can take out of run 1; the rest of option 1's ceiling is the picture's comparison, the
+second journal and run 1's other passes (perf-option1-plan.md).
