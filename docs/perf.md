@@ -218,3 +218,32 @@ discrete GPU by default (`vk_context.cpp`: discrete before integrated) and Daino
 attached he plays on the **RTX 4070 Ti**: level 1 at his settings there 34.8 fps, frame 28.7 ms, game thread 28.4 ms, GPU busy 8.5 ms
 (`scratch/tm_auto.sh`, the GPU otherwise idle). So for him the game thread is the only limit; the 890M's GPU figures above apply
 only without the eGPU. W4's saving is the 3.6 -> 2.7 % of `journal_touch` (its `resize` was inside it): ~0.9 points.
+
+## 11 December: option 1 re-costed, the picture's side thread and the diff runs' storage (on the RTX 4070 Ti)
+
+All timings below come from `scratch/tm_auto.sh` (the engine's own GPU choice, the RTX 4070 Ti), level 1 at Daino's settings, the
+x86-64-v3 build of W4. The machine was loaded (load 9-10, about 7 other cores busy). The gate on the full build passed (`gate_perf4`,
+`--no-build` after `gate_perf3`'s build: the oracle, 14 tours, guard census and trap).
+
+- **Option 1, re-costed now that Daino has agreed the side bands may differ.** rac1's shadows are journaled reruns of each pass, made
+  before the real pass and substituted in the chain by range. They need no page comparison, but every pass still runs twice. With the
+  ties still run by the game (their instance records are not ported: the native stage is still on the camera), what a shadow design
+  removes is the picture's page comparison (~2.5 ms), part of the journals (~0.5 ms) and run 1's shrub and tfrag passes (~0.5 ms),
+  minus the substitution's own cost. That is **~2-2.5 ms of game thread**, below the plan's 3 ms threshold, for a rewrite of the
+  picture. Parked until the native tie records exist, which bring the tie pass (0.73 ms) and the ties' lighting (~1.5 ms) into reach.
+- **The picture and the parts on the side thread** (`RAC3_PERF_PICTURE_THREAD=1`, M38): 12 interleaved pairs. First 6: frame median
+  20.9 -> 19.6 ms, 4 of 6 faster. Next 6: 2 of 6 faster, the medians the other way. **Inconclusive, stays off.**
+- **The sampler's shares on the 4070 Ti** (12,470 game-thread samples, frames 3001-3700): the draw-frame hook 82 %, the moby pass 26 %
+  (the skinning hook 14 %), the DMA walks' copies (`part_send` -> `hw_dma_walk_copy`) 20 %, the picture 8.8 %, the game's update 8.4 %.
+  Self: libc 15 %, `memcpy` 8.6 %, `diff_runs` 2.5 %. About 9 % of self time is inlined SIMD helpers (`_mm_and_si128` and the like).
+  Traced to their callers, these are spread over the VU0 emulation (the pose's joint matrices, `vu0d_set_c9`, `vu0_skin_fast`, the
+  hand culls), with no single target.
+- **The diff runs' storage** (tried, reverted): `picture_make_pages` made a new runs vector each page. A version that kept one vector
+  from page to page and copied it into the pooled image's own was exact (RAM every frame and the shots identical to W4 in all 10 proof
+  runs) but saved nothing: the picture stayed at 8.5-8.8 % of the game thread either way. The `std::vector<pair<uint16_t,uint16_t>>`
+  self samples (1.2-1.8 %) are its readers, not its growth. One sampled run of that build crashed (SIGSEGV at frame ~3333). Four more
+  sampled runs, two of that build and two of W4's, did not, so the crash was not reproduced. The change is reverted either way.
+
+Next candidate: the walks' copies (20 %). The step is to hand the sink the pages that stay live until it reads them by reference
+(M43 found 74 % of the bytes live), not to copy them. It needs the sink's read point ordered before the game's next write of those
+pages.
