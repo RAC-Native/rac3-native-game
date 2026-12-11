@@ -13,9 +13,9 @@ namespace rac3::tie_rec {
 // ---- the pass's globals (words) ----
 constexpr uint32_t kClassCount = 0x001e0f50u;   // the tie classes' count (the class table kClasses holds as many)
 constexpr uint32_t kTies = 0x001e0f54u;         // -> the tie instances (kInst bytes each)
-constexpr uint32_t kLights = 0x001e0f5cu;       // -> the ties' lights (64 bytes a tie)
+constexpr uint32_t kInstMatrices = 0x001e0f5cu; // -> the instances' world matrices (64 bytes each: three rows and the position), by kInstMatrix
 constexpr uint32_t kColours = 0x001e0f64u;      // -> the ties' colour streams
-constexpr uint32_t kMatrices = 0x001e0f68u;     // -> (to confirm) written by the cull, staged with kTies and kColours
+constexpr uint32_t kMatrices = 0x001e0f68u;     // -> the frame packet's tie matrices (the cull's: a draw's at + its list word's bits 12..24 * 16)
 constexpr uint32_t kNearBytes = 0x001e0f6cu;    // bytes of the near list kNearList (4 a tie: its index, low 12 bits)
 constexpr uint32_t kRelightBytes = 0x001e0f70u; // bytes of the relight list kRelightList (2 a tie: its index, bit 15 a flag)
 constexpr uint32_t kMidBytes = 0x001e0f74u;     // bytes of the list kMidList
@@ -48,13 +48,18 @@ constexpr uint32_t kClassTex = 0x00243c80u;
 
 // ---- a tie instance (kInst bytes at *kTies + kInst * index) ----
 constexpr uint32_t kInst = 0x20;
+constexpr uint32_t kInstSphere = 0x00;  // (qw) its bounding sphere: the centre, w the radius
+constexpr uint32_t kInstGroups = 0x10;  // (u8) the groups it is in (a mask, against its group's byte in the visibility table)
+constexpr uint32_t kInstGroup = 0x11;   // (u8) its group: the visibility table's byte (0x1ea8c0, staged at the scratchpad's 0x3c00)
+constexpr uint32_t kInstMatrix = 0x12;  // (u16) its world matrix's index in *kInstMatrices
+constexpr uint32_t kInstDist = 0x1c;    // (u8) its draw distance / 16 (capped by *kMaxTies / 16)
 constexpr uint32_t kInstLight = 0x18;   // the low nibble its matrix; the high byte non-zero: a blend of two
 constexpr uint32_t kInstSlot = 0x14;    // (u16) its colour cache slot, 0xffff: none
-constexpr uint32_t kInstSize = 0x16;    // (u16) its colours' size in cache units (0x4b2aa0 sizes the relight list's slots by it)
+constexpr uint32_t kInstSize = 0x16;    // (u16) its colours' size in cache units, for kInstLitLod (the cull: its class's +0x24 + 2 * LOD)
 constexpr uint32_t kInstPoints = 0x1a;  // (u16) its point lights' nibbles (0xffff: none, 0xf the end)
 constexpr uint32_t kInstClass = 0x1d;   // (u8) its class's index in kClasses
-constexpr uint32_t kInstFlags = 0x1e;   // (u8) bit 0: relit this frame
-constexpr uint32_t kInstUncached = 0x1f;// (u8) 0xff: its colours not in the cache (its slot dropped, unused this frame, or no room)
+constexpr uint32_t kInstFlags = 0x1e;   // (u8) bit 0: relit this frame; bit 2: not drawn; bit 3: (the packet's +0x58 word)
+constexpr uint32_t kInstLitLod = 0x1f;  // (u8) the LOD its cached colours were lit for (the cull relights it when its LOD differs); 0xff: none
 
 // ---- a tie class (the record *(kClasses + 4 * index) points to; world_tie_hand.cpp has the cull's fields: +0x10.. its LOD
 // distances, +0x20 its first instance, +0x3c its flags, +0x3e its instance count, +0x80.. its corners) ----
@@ -71,7 +76,7 @@ constexpr uint32_t kSpr = 0x70000000u;
 // 0x4b0990 (near list) and 0x4b1d60 (middle list), the draws:
 constexpr uint32_t kSprPacket = 0x0000;     // the packet being built, sent to *kCursor by fromSPR in pieces (to 0x0eff)
 constexpr uint32_t kSprList = 0x1000;       // the list staged (toSPR from kNearList / kMidList)
-constexpr uint32_t kSprDraws = 0x2000;      // a draw a tie: 16 bytes (+0x0 its matrix, +0x4 its colours: slot * 16 + *kColours, +0x8 the list word >> 25 (to confirm))
+constexpr uint32_t kSprDraws = 0x2000;      // a draw a tie: 16 bytes (+0x0 its matrix, +0x4 its colours: slot * 16 + *kColours, +0x8 its alpha: the list word >> 25)
 constexpr uint32_t kSprClassList = 0x3000;  // the cull's per-class record of its lists (toSPR from kSecondList): 16 bytes a class
                                             // (+0x0 the class, +0x8 (s16) its list's offset, +0xc..+0xe its ties per LOD)
 constexpr uint32_t kSprTemplates = 0x3e00;  // the packet's tag templates (copied from level data 0x1da370..0x1da4e0), to 0x3ebf

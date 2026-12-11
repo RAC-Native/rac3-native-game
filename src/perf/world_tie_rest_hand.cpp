@@ -2311,7 +2311,7 @@ L_4b2ca0:
         v1.lo = zero.lo | 0xffff;
         if (c) goto L_4b2cb0;
     }
-    sb_(a0.w() + tie_rec::kInstUncached, v1.w());
+    sb_(a0.w() + tie_rec::kInstLitLod, v1.w());
 L_4b2cb0:
     {
         const bool c = s7.lo == t8.lo;
@@ -2625,7 +2625,7 @@ L_4b3118:
     set32(at, zero.w() + 0xff);
     {
         const bool c = static_cast<int64_t>(s5.lo) > 0;
-        sb_(v1.w() + tie_rec::kInstUncached, at.w());
+        sb_(v1.w() + tie_rec::kInstLitLod, at.w());
         if (c) goto L_4b3078;
     }
 L_4b3130:

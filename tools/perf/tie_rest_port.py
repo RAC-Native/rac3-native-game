@@ -73,8 +73,8 @@ INST_SITES = {
                ('lw_', 'ra', '0x3f80', 'kSprTies'), ('lw_', 'ra', '0x3f84', 'kSprColours'), ('lw_', 'ra', '0x3f88', 'kSprMatrices')],
     '4b1d60': [('lhu_', 'a2', '0x14', 'kInstSlot'),
                ('lw_', 'ra', '0x3f80', 'kSprTies'), ('lw_', 'ra', '0x3f84', 'kSprColours'), ('lw_', 'ra', '0x3f88', 'kSprMatrices')],
-    '4b2aa0': [('sb_', 'a0', '0x1f', 'kInstUncached'), ('sh_', 'a0', '0x14', 'kInstSlot'), ('lhu_', 'a0', '0x16', 'kInstSize'),
-               ('sh_', 'v1', '0x14', 'kInstSlot'), ('sb_', 'v1', '0x1f', 'kInstUncached')],
+    '4b2aa0': [('sb_', 'a0', '0x1f', 'kInstLitLod'), ('sh_', 'a0', '0x14', 'kInstSlot'), ('lhu_', 'a0', '0x16', 'kInstSize'),
+               ('sh_', 'v1', '0x14', 'kInstSlot'), ('sb_', 'v1', '0x1f', 'kInstLitLod')],
 }
 # the tie records' names (src/perf/tie_records.h): a level address that has one is written by it (T2)
 recnames = {int(a, 16): n for n, a in re.findall(r'constexpr uint32_t (k\w+) = (0x[0-9a-f]{8})u;', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'perf', 'tie_records.h')).read())}
