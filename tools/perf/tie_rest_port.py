@@ -10,6 +10,7 @@ import re, sys
 
 ROOTS = ['4b0990', '4b1d60', '4b2aa0', '4af5e0']
 GP = 0x1dc8b0
+NOT_ADDR = {0x3f0000, 0x3ff000}  # (0x4b2aa0: a lui / ori pair building the mask 0x3ff000, not an address)
 
 src_path, map_path, out_path = sys.argv[1:4]
 src = open(src_path).read().split('\n')
@@ -66,7 +67,14 @@ addrs = set()
 
 def lvc(m):
     v = int(m.group(1), 16)
-    if 0x1d5680 <= v < 0x02000000 and v != GP:
+    if 0x1d5680 <= v < 0x02000000 and v != GP and v not in NOT_ADDR:
+        # (an address inside one of these routines: from the outermost routine's start, which the map has - the map's lookup
+        # does not find an address past a nested routine's copy, e.g. 0x4b13c8 after 0x4b1280's inside 0x4b0990's)
+        outer = [int(b, 16) for b, n in sizes.items() if n and int(b, 16) < v < int(b, 16) + n]
+        if outer:
+            o = min(outer)
+            addrs.add(o)
+            return '(LV(0x%08xu) + 0x%xu)' % (o, v - o)
         addrs.add(v)
         return 'LV(0x%08xu)' % v
     return m.group(0)
@@ -93,6 +101,14 @@ for a in seen:
                 dead = False
             if dead:
                 continue  # (the lui's half: overwritten by the next statement)
+        if m:  # (a lui's half kept: the upper half of the address its register's next use builds, LVHI)
+            v = int(m.group(3) + '0000', 16)
+            near = [int(x, 16) for n2 in b[i + 1:i + 4] for x in re.findall(r'0x([0-9a-f]+)u\b', n2)]
+            hi = [x for x in near if 0x1d5680 <= x < 0x02000000 and ((x + 0x8000) & 0xffff0000) == v]
+            if hi and v not in NOT_ADDR:
+                addrs.add(hi[0])
+                lines.append('%sset32(%s, LVHI(0x%08xu));' % (m.group(1), m.group(2), hi[0]))
+                continue
         l = re.sub(r'lv1_([0-9a-f]+)_tr\(', lambda m: 'tie_%s(' % m.group(1) if m.group(1) in seen else m.group(0), l)
         l = re.sub(r'0x([0-9a-f]+)u\b', lvc, l)
         # (the host's routines the generated code calls by name: the level's through level_entries.h)
@@ -102,7 +118,7 @@ for a in seen:
             call = l.strip()
             alts = []
             for c in sorted(computed):
-                alts.append('target == LV(0x%08xu) ? tie_%s(%s' % (int(c, 16), c, call.split('dispatch_tr(target, ', 1)[1].rstrip(';')))
+                alts.append('target == %s ? tie_%s(%s' % (lvc(re.match(r'0x([0-9a-f]+)u', '0x%su' % c)), c, call.split('dispatch_tr(target, ', 1)[1].rstrip(';')))
             l = ind + 'const TrRet r = ' + ' : '.join(alts) + ' : ' + call.split('= ', 1)[1].rstrip(';') + ';'
             l = l.replace('const TrRet r = const TrRet r = ', 'const TrRet r = ')
         lines.append(l)

@@ -32,8 +32,8 @@ TrRet tie_4b3330(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uin
 TrRet tie_4b3210(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, float, float, float, float, float, float, float, float, float);
 TrRet tie_4b27f0(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, float, float, float, float, float, float, float, float, float);
 
-const uint32_t kTieRestAddrs[] = {0x001da090u, 0x001da0a0u, 0x001da0b0u, 0x001da0c0u, 0x001da0d0u, 0x001da370u, 0x001da380u, 0x001da390u, 0x001da3a0u, 0x001da3b0u, 0x001da3c0u, 0x001da3d0u, 0x001da3e0u, 0x001da3f0u, 0x001da400u, 0x001da410u, 0x001da440u, 0x001da450u, 0x001da460u, 0x001da470u, 0x001da480u, 0x001da490u, 0x001da4a0u, 0x001da4b0u, 0x001da4c0u, 0x001da4d0u, 0x001da4e0u, 0x001daaf0u, 0x001dab10u, 0x001dab20u, 0x001dbce0u, 0x001e0000u, 0x001e0f50u, 0x001e0f54u, 0x001e0f64u, 0x001e0f68u, 0x001e0f6cu, 0x001e0f70u, 0x001e0f74u, 0x001e0f7cu, 0x001e0f80u, 0x001e0f84u, 0x001e0f88u, 0x001e0f8cu, 0x001e0f90u, 0x001e10e8u, 0x00240880u, 0x00241880u, 0x00242080u, 0x00242880u, 0x00243080u, 0x00243480u, 0x00243880u, 0x00243a80u, 0x00243c80u, 0x002eecb0u, 0x002eecc0u, 0x002eecd0u, 0x002eece0u, 0x002eecf0u, 0x002eed00u, 0x002eed10u, 0x002eed20u, 0x002eed30u, 0x003f0000u, 0x003ff000u, 0x004af5f8u, 0x004af600u, 0x004b0a00u, 0x004b0a28u, 0x004b1008u, 0x004b1058u, 0x004b10b0u, 0x004b10e8u, 0x004b1240u, 0x004b13c8u, 0x004b17e8u, 0x004b1c38u, 0x004b1cb8u, 0x004b1e98u, 0x004b2404u, 0x004b2454u, 0x004b24acu, 0x004b24e4u, 0x004b2664u, 0x004b26e4u, 0x004b2744u, 0x004b2b18u, 0x004b2bc0u, 0x004b2bf0u, 0x004b2f00u, 0x004b2f28u};
-const int kTieRestAddrCount = 92;
+const uint32_t kTieRestAddrs[] = {0x001da090u, 0x001da0a0u, 0x001da0b0u, 0x001da0c0u, 0x001da0d0u, 0x001da370u, 0x001da380u, 0x001da390u, 0x001da3a0u, 0x001da3b0u, 0x001da3c0u, 0x001da3d0u, 0x001da3e0u, 0x001da3f0u, 0x001da400u, 0x001da410u, 0x001da440u, 0x001da450u, 0x001da460u, 0x001da470u, 0x001da480u, 0x001da490u, 0x001da4a0u, 0x001da4b0u, 0x001da4c0u, 0x001da4d0u, 0x001da4e0u, 0x001daaf0u, 0x001dab10u, 0x001dab20u, 0x001dbce0u, 0x001e0f50u, 0x001e0f54u, 0x001e0f64u, 0x001e0f68u, 0x001e0f6cu, 0x001e0f70u, 0x001e0f74u, 0x001e0f7cu, 0x001e0f80u, 0x001e0f84u, 0x001e0f88u, 0x001e0f8cu, 0x001e0f90u, 0x001e10e8u, 0x00240880u, 0x00241880u, 0x00242080u, 0x00242880u, 0x00243080u, 0x00243480u, 0x00243880u, 0x00243a80u, 0x00243c80u, 0x002eecb0u, 0x002eecc0u, 0x002eecd0u, 0x002eece0u, 0x002eecf0u, 0x002eed00u, 0x002eed10u, 0x002eed20u, 0x002eed30u, 0x004af5e0u, 0x004b0990u, 0x004b1d60u, 0x004b2aa0u};
+const int kTieRestAddrCount = 67;
 const TieRestRoutine kTieRestRoutines[] = {{0x004b0990u, 0x1380u, &tie_4b0990}, {0x004b1d60u, 0xa3cu, &tie_4b1d60}, {0x004b2aa0u, 0x748u, &tie_4b2aa0}, {0x004af5e0u, 0x2cu, &tie_4af5e0}, {0x004b1d10u, 0x28u, &tie_4b1d10}, {0x004b1d38u, 0x28u, &tie_4b1d38}, {0x004b1280u, 0x148u, &tie_4b1280}, {0x004b13c8u, 0x0u, &tie_4b13c8}, {0x004b17e8u, 0x0u, &tie_4b17e8}, {0x004b279cu, 0x28u, &tie_4b279c}, {0x004b27c4u, 0x28u, &tie_4b27c4}, {0x004b31e8u, 0x28u, &tie_4b31e8}, {0x004b3330u, 0x38u, &tie_4b3330}, {0x004b3210u, 0x158u, &tie_4b3210}, {0x004b27f0u, 0x2b0u, &tie_4b27f0}};
 const int kTieRestRoutineCount = 15;
 
@@ -108,7 +108,7 @@ TrRet tie_4b0990(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
         if (c) goto L_4b1cc0;
     }
     sw_(a0.w() + -0x2c00, a1.w());
-    set32(ra, LV(0x004b0a00u));
+    set32(ra, (LV(0x004b0990u) + 0x70u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b1d10(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } ra = g_xr[31];
     set32(at, 0x70003000u);
     set32(v0, LV(0x00242080u));
@@ -118,7 +118,7 @@ TrRet tie_4b0990(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
     sw_(a0.w() + -0x2be0, v1.w());
     sw_(a0.w() + -0x2c00, a1.w());
     set32(t8, zero.w() + 0x1);
-    set32(ra, LV(0x004b0a28u));
+    set32(ra, (LV(0x004b0990u) + 0x98u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b1d10(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } ra = g_xr[31];
     set32(t9, 0x70003000u);
     set32(sp, 0x70000000u);
@@ -529,7 +529,7 @@ L_4b0fd0:
     v1.lo = zero.lo | 0x100;
     sw_(0x1000d000u, v1.w());
     sp.lo = v0.lo + zero.lo;
-    set32(ra, LV(0x004b1008u));
+    set32(ra, (LV(0x004b0990u) + 0x678u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b1d38(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } ra = g_xr[31];
     if (s1.lo != t0.lo) goto L_4b0db8;
     if (a2.lo == zero.lo) goto L_4b0c34;
@@ -546,7 +546,7 @@ L_4b1020:
     v1.lo = zero.lo | 0x100;
     sw_(0x1000d000u, v1.w());
     sp.lo = v0.lo + zero.lo;
-    set32(ra, LV(0x004b1058u));
+    set32(ra, (LV(0x004b0990u) + 0x6c8u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b1d38(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } ra = g_xr[31];
     if (s1.lo != t0.lo) goto L_4b0f50;
     goto L_4b0c34;
@@ -570,7 +570,7 @@ L_4b1068:
     v1.lo = zero.lo | 0x100;
     sw_(0x1000d000u, v1.w());
     sp.lo = a2.lo + zero.lo;
-    set32(ra, LV(0x004b10b0u));
+    set32(ra, (LV(0x004b0990u) + 0x720u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b1d38(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } ra = g_xr[31];
 L_4b10b0:
     at = lq(ra.w() + 0x3e60);
@@ -586,7 +586,7 @@ L_4b10b0:
     set32(sp, sp.w() + 0x10);
     set32(at, at.w() + 0x30);
     set32(at, at.w() + s2.w());
-    set32(ra, LV(0x004b10e8u));
+    set32(ra, (LV(0x004b0990u) + 0x758u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[3] = v1; g_xr[29] = sp; g_xr[31] = ra; { const TrRet r = tie_4b1280(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } t1 = g_xr[9]; sp = g_xr[29]; ra = g_xr[31];
     a0 = lq(ra.w() + 0x3e20);
     sq(sp.w() + 0x0, a0);
@@ -600,7 +600,7 @@ L_4b10b0:
 L_4b1110:
     at.lo = lbu_(s4.w() + 0xb);
     set32(v1, zero.w() + 0x3);
-    set32(a3, LV(0x004b13c8u));
+    set32(a3, (LV(0x004b0990u) + 0xa38u));
     set32(v0, lw_(t8.w() + 0x1c));
     set32(at, at.w() << 4);
     {
@@ -608,7 +608,7 @@ L_4b1110:
         s5 = pcpyld(s5, zero);
         if (c) goto L_4b1138;
     }
-    set32(a3, LV(0x004b17e8u));
+    set32(a3, (LV(0x004b0990u) + 0xe58u));
 L_4b1138:
     a0.lo = lbu_(s4.w() + 0x4);
     set32(at, at.w() + s2.w());
@@ -684,9 +684,9 @@ L_4b1200:
     {
         const uint32_t target = a3.w();
         set32(s8, s8.w() + at.w());
-        set32(ra, LV(0x004b1240u));
+        set32(ra, (LV(0x004b0990u) + 0x8b0u));
         g_xr[1] = at; g_xr[2] = v0; g_xr[3] = v1; g_xr[4] = a0; g_xr[5] = a1; g_xr[6] = a2; g_xr[7] = a3; g_xr[8] = t0; g_xr[9] = t1; g_xr[10] = t2; g_xr[11] = t3; g_xr[12] = t4; g_xr[13] = t5; g_xr[14] = t6; g_xr[15] = t7; g_xr[16] = s0; g_xr[17] = s1; g_xr[18] = s2; g_xr[19] = s3; g_xr[20] = s4; g_xr[21] = s5; g_xr[22] = s6; g_xr[23] = s7; g_xr[24] = t8; g_xr[25] = t9; g_xr[26] = k0; g_xr[27] = k1; g_xr[29] = sp; g_xr[30] = s8; g_xr[31] = ra;
-        const TrRet r = target == LV(0x004b13c8u) ? tie_4b13c8(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]) : target == LV(0x004b17e8u) ? tie_4b17e8(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]) : dispatch_tr(target, a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]);
+        const TrRet r = target == (LV(0x004b0990u) + 0xa38u) ? tie_4b13c8(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]) : target == (LV(0x004b0990u) + 0xe58u) ? tie_4b17e8(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]) : dispatch_tr(target, a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]);
         at = g_xr[1]; v1 = g_xr[3]; a0 = g_xr[4]; a1 = g_xr[5]; a2 = g_xr[6]; a3 = g_xr[7]; t0 = g_xr[8]; t1 = g_xr[9]; t2 = g_xr[10]; t3 = g_xr[11]; t4 = g_xr[12]; t5 = g_xr[13]; t6 = g_xr[14]; t7 = g_xr[15]; s0 = g_xr[16]; s1 = g_xr[17]; s2 = g_xr[18]; s3 = g_xr[19]; s4 = g_xr[20]; s5 = g_xr[21]; s6 = g_xr[22]; s7 = g_xr[23]; t8 = g_xr[24]; t9 = g_xr[25]; k0 = g_xr[26]; k1 = g_xr[27]; sp = g_xr[29]; s8 = g_xr[30]; ra = g_xr[31];
         v0.lo = r.v0;
         fr[0] = r.f0;
@@ -1286,7 +1286,7 @@ L_4b1c00:
     v1.lo = zero.lo | 0x100;
     sw_(0x1000d000u, v1.w());
     sp.lo = v0.lo + zero.lo;
-    set32(ra, LV(0x004b1c38u));
+    set32(ra, (LV(0x004b0990u) + 0x12a8u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b1d38(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } ra = g_xr[31];
     goto L_4b1200;
 L_4b1c40:
@@ -1314,7 +1314,7 @@ L_4b1c68:
     sw_(0x1000d020u, v1.w());
     v1.lo = zero.lo | 0x100;
     sw_(a0.w() + -0x3000, v1.w());
-    set32(ra, LV(0x004b1cb8u));
+    set32(ra, (LV(0x004b0990u) + 0x1328u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b1d38(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; }
     sw_(LV(0x001e10e8u), s8.w());
 L_4b1cc0:
@@ -1327,7 +1327,7 @@ L_4b1cc0:
         sp.lo = ld_(0x70003fe8u);
         if (c) goto L_4b1ce8;
     }
-    set32(t1, LV(0x001e0000u));
+    set32(t1, LVHI(0x001dbce0u));
     set32(t2, lw_(LV(0x001dbce0u)));
     t2.lo = t2.lo | 0x2;
     sw_(LV(0x001dbce0u), t2.w());
@@ -1459,7 +1459,7 @@ TrRet tie_4b1d60(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
     set32(a3, zero.w() + 0x0);
     sw_(0x1000d420u, v1.w());
     sw_(0x1000d400u, a1.w());
-    set32(ra, LV(0x004b1e98u));
+    set32(ra, (LV(0x004b1d60u) + 0x138u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b279c(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } ra = g_xr[31];
     t2 = lq(LV(0x001da480u));
     t3 = lq(LV(0x001da490u));
@@ -1845,7 +1845,7 @@ L_4b23cc:
     v1.lo = zero.lo | 0x100;
     sw_(0x1000d000u, v1.w());
     sp.lo = v0.lo + zero.lo;
-    set32(ra, LV(0x004b2404u));
+    set32(ra, (LV(0x004b1d60u) + 0x6a4u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b27c4(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } ra = g_xr[31];
     if (s6.lo != s7.lo) goto L_4b2184;
     if (a2.lo == zero.lo) goto L_4b1fcc;
@@ -1862,7 +1862,7 @@ L_4b241c:
     v1.lo = zero.lo | 0x100;
     sw_(0x1000d000u, v1.w());
     sp.lo = v0.lo + zero.lo;
-    set32(ra, LV(0x004b2454u));
+    set32(ra, (LV(0x004b1d60u) + 0x6f4u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b27c4(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } ra = g_xr[31];
     if (s6.lo != s7.lo) goto L_4b2354;
     goto L_4b1fcc;
@@ -1886,7 +1886,7 @@ L_4b2464:
     v1.lo = zero.lo | 0x100;
     sw_(0x1000d000u, v1.w());
     sp.lo = a2.lo + zero.lo;
-    set32(ra, LV(0x004b24acu));
+    set32(ra, (LV(0x004b1d60u) + 0x74cu));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b27c4(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } ra = g_xr[31];
 L_4b24ac:
     v1 = lq(ra.w() + 0x3e60);
@@ -1902,7 +1902,7 @@ L_4b24ac:
     set32(at, at.w() + 0x30);
     set32(sp, sp.w() + 0x10);
     set32(at, at.w() + s2.w());
-    set32(ra, LV(0x004b24e4u));
+    set32(ra, (LV(0x004b1d60u) + 0x784u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[3] = v1; g_xr[29] = sp; g_xr[31] = ra; { const TrRet r = tie_4b1280(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } t1 = g_xr[9]; sp = g_xr[29]; ra = g_xr[31];
     a0 = lq(ra.w() + 0x3e20);
     set32(s8, s8.w() + 0x10);
@@ -1926,7 +1926,7 @@ L_4b250c:
 L_4b2524:
     at.lo = lbu_(s4.w() + 0xb);
     set32(v1, zero.w() + 0x3);
-    set32(s6, LV(0x004b13c8u));
+    set32(s6, (LV(0x004b0990u) + 0xa38u));
     v0.lo = s3.lo + zero.lo;
     set32(at, at.w() << 4);
     {
@@ -1934,7 +1934,7 @@ L_4b2524:
         s5 = pcpyld(s5, zero);
         if (c) goto L_4b254c;
     }
-    set32(s6, LV(0x004b17e8u));
+    set32(s6, (LV(0x004b0990u) + 0xe58u));
 L_4b254c:
     a0.lo = lbu_(s4.w() + 0x4);
     set32(at, at.w() + s2.w());
@@ -2017,9 +2017,9 @@ L_4b2624:
     {
         const uint32_t target = a3.w();
         set32(s8, s8.w() + at.w());
-        set32(ra, LV(0x004b2664u));
+        set32(ra, (LV(0x004b1d60u) + 0x904u));
         g_xr[1] = at; g_xr[2] = v0; g_xr[3] = v1; g_xr[4] = a0; g_xr[5] = a1; g_xr[6] = a2; g_xr[7] = a3; g_xr[8] = t0; g_xr[9] = t1; g_xr[10] = t2; g_xr[11] = t3; g_xr[12] = t4; g_xr[13] = t5; g_xr[14] = t6; g_xr[15] = t7; g_xr[16] = s0; g_xr[17] = s1; g_xr[18] = s2; g_xr[19] = s3; g_xr[20] = s4; g_xr[21] = s5; g_xr[22] = s6; g_xr[23] = s7; g_xr[24] = t8; g_xr[25] = t9; g_xr[26] = k0; g_xr[27] = k1; g_xr[29] = sp; g_xr[30] = s8; g_xr[31] = ra;
-        const TrRet r = target == LV(0x004b13c8u) ? tie_4b13c8(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]) : target == LV(0x004b17e8u) ? tie_4b17e8(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]) : dispatch_tr(target, a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]);
+        const TrRet r = target == (LV(0x004b0990u) + 0xa38u) ? tie_4b13c8(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]) : target == (LV(0x004b0990u) + 0xe58u) ? tie_4b17e8(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]) : dispatch_tr(target, a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]);
         at = g_xr[1]; v1 = g_xr[3]; a0 = g_xr[4]; a1 = g_xr[5]; a2 = g_xr[6]; a3 = g_xr[7]; t0 = g_xr[8]; t1 = g_xr[9]; t2 = g_xr[10]; t3 = g_xr[11]; t4 = g_xr[12]; t5 = g_xr[13]; t6 = g_xr[14]; t7 = g_xr[15]; s0 = g_xr[16]; s1 = g_xr[17]; s2 = g_xr[18]; s3 = g_xr[19]; s4 = g_xr[20]; s5 = g_xr[21]; s6 = g_xr[22]; s7 = g_xr[23]; t8 = g_xr[24]; t9 = g_xr[25]; k0 = g_xr[26]; k1 = g_xr[27]; sp = g_xr[29]; s8 = g_xr[30]; ra = g_xr[31];
         v0.lo = r.v0;
         fr[0] = r.f0;
@@ -2055,7 +2055,7 @@ L_4b26ac:
     v1.lo = zero.lo | 0x100;
     sw_(0x1000d000u, v1.w());
     sp.lo = v0.lo + zero.lo;
-    set32(ra, LV(0x004b26e4u));
+    set32(ra, (LV(0x004b1d60u) + 0x984u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b27c4(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } ra = g_xr[31];
     goto L_4b2624;
 L_4b26ec:
@@ -2077,7 +2077,7 @@ L_4b26ec:
     v1.lo = zero.lo | 0x100;
     sw_(0x1000d000u, v1.w());
     set32(v1, 0x20100000u);
-    set32(ra, LV(0x004b2744u));
+    set32(ra, (LV(0x004b1d60u) + 0x9e4u));
     g_xr[1] = at; g_xr[2] = v0; g_xr[31] = ra; { const TrRet r = tie_4b27c4(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; }
     sw_(LV(0x001e10e8u), s8.w());
 L_4b274c:
@@ -2090,7 +2090,7 @@ L_4b274c:
         sp.lo = ld_(0x70003fe8u);
         if (c) goto L_4b2774;
     }
-    set32(t1, LV(0x001e0000u));
+    set32(t1, LVHI(0x001dbce0u));
     set32(t2, lw_(LV(0x001dbce0u)));
     t2.lo = t2.lo | 0x2;
     sw_(LV(0x001dbce0u), t2.w());
@@ -2179,7 +2179,7 @@ TrRet tie_4b2aa0(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
         if (c) goto L_4b2b18;
     }
     sw_(a0.w() + -0x2c00, a1.w());
-    set32(ra, LV(0x004b2b18u));
+    set32(ra, (LV(0x004b2aa0u) + 0x78u));
     g_xr[1] = at; g_xr[2] = v0; { const TrRet r = tie_4b31e8(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; }
 L_4b2b18:
     set32(at, s8.w() + 0x2000);
@@ -2238,7 +2238,7 @@ L_4b2b80:
 L_4b2bb0:
     set32(a0, 0x10010000u);
     a1.lo = zero.lo | 0x100;
-    set32(ra, LV(0x004b2bc0u));
+    set32(ra, (LV(0x004b2aa0u) + 0x120u));
     g_xr[1] = at; g_xr[2] = v0; { const TrRet r = tie_4b31e8(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; }
     set32(v1, lw_(LV(0x001e0f70u)));
     set32(v0, LV(0x00241880u));
@@ -2253,7 +2253,7 @@ L_4b2bb0:
         if (c) goto L_4b2bf0;
     }
     sw_(a0.w() + -0x2c00, a1.w());
-    set32(ra, LV(0x004b2bf0u));
+    set32(ra, (LV(0x004b2aa0u) + 0x150u));
     g_xr[1] = at; g_xr[2] = v0; { const TrRet r = tie_4b31e8(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; }
 L_4b2bf0:
     if (t9.lo == zero.lo) goto L_4b2e60;
@@ -2480,7 +2480,7 @@ L_4b2ec0:
         if (c) goto L_4b3018;
     }
     set32(s2, zero.w() + 0x0);
-    set32(ra, LV(0x004b2f00u));
+    set32(ra, (LV(0x004b2aa0u) + 0x460u));
     g_xr[2] = v0; g_xr[3] = v1; g_xr[21] = s5; g_xr[22] = s6; g_xr[30] = s8; { const TrRet r = tie_4b3330(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } v1 = g_xr[3]; a1 = g_xr[5]; a2 = g_xr[6]; t2 = g_xr[10]; s6 = g_xr[22];
 L_4b2f00:
     at.lo = lhu_(s4.w() + 0x0);
@@ -2489,7 +2489,7 @@ L_4b2f10:
     set32(at, s3.w() - s6.w());
     if (neg(at)) goto L_4b2fd0;
     a0.lo = s3.lo + zero.lo;
-    set32(ra, LV(0x004b2f28u));
+    set32(ra, (LV(0x004b2aa0u) + 0x488u));
     g_xr[1] = at; g_xr[3] = v1; g_xr[13] = t5; g_xr[14] = t6; g_xr[15] = t7; g_xr[21] = s5; g_xr[22] = s6; g_xr[30] = s8; { const TrRet r = tie_4b3210(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } at = g_xr[1]; a1 = g_xr[5]; a2 = g_xr[6]; a3 = g_xr[7]; t2 = g_xr[10]; t3 = g_xr[11]; t5 = g_xr[13]; t6 = g_xr[14]; t7 = g_xr[15]; s5 = g_xr[21]; s6 = g_xr[22];
     sh_(t9.w() + 0x0, s2.w());
     set32(s3, s3.w() - v0.w());
@@ -2498,10 +2498,10 @@ L_4b2f10:
     set32(v1, v1.w() + sp.w());
     set32(a0, s4.w() >> 3);
     sh_(v1.w() + 0x14, s2.w());
-    set32(v1, LV(0x003f0000u));
+    set32(v1, 0x3f0000u);
     set32(s2, s2.w() + v0.w());
     set32(v0, lw_(s4.w() + 0x4));
-    set32(v1, LV(0x003ff000u));
+    set32(v1, 0x3ff000u);
     a0.lo = a0.lo & 0x3ff;
     v1.lo = v0.lo & v1.lo;
     set32(a0, a0.w() << 22);
@@ -2703,9 +2703,9 @@ TrRet tie_4af5e0(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in,
     set32(sp, sp.w() + -0x10);
     set32(a0, lw_(0x1d4bb0u));
     sd_(sp.w() + 0x0, ra.lo);
-    set32(ra, LV(0x004af5f8u));
+    set32(ra, (LV(0x004af5e0u) + 0x18u));
     { const TrRet r = tie_4b27f0(a0.lo, a1.lo, a2.lo, a3.lo, t0.lo, t1.lo, t2.lo, t3.lo, fr[0], fr[12], fr[13], fr[14], fr[15], fr[16], fr[17], fr[18], fr[19]); v0.lo = r.v0; fr[0] = r.f0; } a0 = g_xr[4]; a1 = g_xr[5]; a3 = g_xr[7]; t0 = g_xr[8]; t1 = g_xr[9]; t2 = g_xr[10]; t3 = g_xr[11];
-    set32(ra, LV(0x004af600u));
+    set32(ra, (LV(0x004af5e0u) + 0x20u));
     lve::packet_ref_1da2f0();
     ra.lo = ld_(sp.w() + 0x0);
     set32(sp, sp.w() + 0x10);

@@ -12,7 +12,7 @@ namespace rac3::world_hand {
 namespace {
 // level 1's hashes of the routines that have their own copy (size != 0), in kTieRestRoutines' order (0: not known yet - the run
 // prints them on level 1, to be written here)
-constexpr uint64_t kLevel1Hash[] = {0x41775fdff591fa35ull, 0x44820d0286a153d4ull, 0xecc892b18f92c8fcull, 0xc0e2b24999fdac17ull, 0x041d7e6d3fbd2924ull, 0x1df2aa8e10fc43a8ull, 0x6b40e5fff46e175full, 0x041d7e6d3fbd2924ull, 0x1df2aa8e10fc43a8ull, 0x041a3c6d3fba8327ull, 0x33309268f3fd6472ull, 0x2b7ae7cb433b0afbull, 0x6fc0054b2f9d0a9eull};
+constexpr uint64_t kLevel1Hash[] = {0xf8b49716fd69a281ull, 0x03f37022e2331d29ull, 0x9faa2924d66fe2e0ull, 0xb90ca16a76f96163ull, 0x041d7e6d3fbd2924ull, 0x1df2aa8e10fc43a8ull, 0x6b40e5fff46e175full, 0x041d7e6d3fbd2924ull, 0x1df2aa8e10fc43a8ull, 0x041a3c6d3fba8327ull, 0x33309268f3fd6472ull, 0x2b7ae7cb433b0afbull, 0x6fc0054b2f9d0a9eull};
 uint32_t g_gen = 0;
 bool g_here = false;
 uint64_t g_levels_hand = 0, g_levels_not = 0;
@@ -31,7 +31,7 @@ bool tie_rest_here() {
     if (!lv_here()) return false;
     int missing = 0;
     for (int i = 0; i < kTieRestAddrCount; ++i)
-        if (lv_addr(kTieRestAddrs[i]) == 0) ++missing;
+        if (lv_addr(kTieRestAddrs[i]) == 0 && ++missing <= 8) std::fprintf(stderr, "[tie rest] level %d lacks %08x\n", dispatch_overlay(), kTieRestAddrs[i]);
     constexpr int kKnown = sizeof kLevel1Hash / sizeof kLevel1Hash[0];
     bool same = missing == 0;
     int k = 0;
@@ -43,7 +43,8 @@ bool tie_rest_here() {
         const uint64_t want = k < kKnown ? kLevel1Hash[k] : 0;
         if (want == 0 || h != want) {
             same = false;
-            if (want == 0) std::fprintf(stderr, "[tie rest] routine %08x (here %08x): hash 0x%016llxull\n", r.a1, a, static_cast<unsigned long long>(h));
+            std::fprintf(stderr, "[tie rest] level %d: routine %08x (here %08x): hash 0x%016llxull%s\n", dispatch_overlay(), r.a1, a, static_cast<unsigned long long>(h),
+                         want == 0 ? "" : ", not level 1's");
         }
         ++k;
     }

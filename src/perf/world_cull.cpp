@@ -66,7 +66,7 @@ constexpr int kPasses = sizeof g_passes / sizeof g_passes[0];
 // The routine's words hashed with what a relink changes made the same: the jumps' targets as offsets from the routine's start, the
 // lui immediates and the immediates of the instructions whose base is a lui-built register or gp (a level address's halves, its
 // offsets from the core's gp).
-uint64_t norm_hash(uint32_t a, uint32_t words) {
+uint64_t norm_hash(uint32_t a, uint32_t words, bool jumps_level1 = false) {
     const uint8_t* p = static_cast<const uint8_t*>(ee_ram_ptr_read(a));
     if (p == nullptr || a + words * 4 > 0x02000000u) return 0;
     bool lui[32] = {};
@@ -77,7 +77,13 @@ uint64_t norm_hash(uint32_t a, uint32_t words) {
         const uint32_t op = w >> 26, rs = (w >> 21) & 31, rt = (w >> 16) & 31;
         int dest = -1;
         bool addr = false;
-        if (op == 2 || op == 3) {
+        const uint32_t jt = ((a + 4 * i + 4) & 0xf0000000u) | ((w & 0x03ffffffu) << 2);
+        if ((op == 2 || op == 3) && jumps_level1 && (jt < a || jt >= a + 4 * words)) {
+            // (a target outside the routine as level 1's address of it: a callee each level lays out elsewhere)
+            const uint32_t t1 = lv_level1(jt);
+            w = (w & 0xfc000000u) | (((t1 != 0 ? t1 : 0x0ffffffcu) >> 2) & 0x03ffffffu);
+            if (op == 3) dest = 31;
+        } else if (op == 2 || op == 3) {
             w = (w & 0xfc000000u) | ((((w & 0x03ffffffu) << 2) - (a & 0x0fffffffu)) & 0x03ffffffu);
             if (op == 3) dest = 31;
         } else if (op == 0x0f) {  // lui
@@ -233,6 +239,6 @@ void report() {
 
 }  // namespace perf::world_cull
 
-uint64_t world_hand::code_hash(uint32_t a, uint32_t words) { return perf::world_cull::norm_hash(a, words); }
+uint64_t world_hand::code_hash(uint32_t a, uint32_t words) { return perf::world_cull::norm_hash(a, words, true); }
 
 }  // namespace rac3
