@@ -39,6 +39,8 @@ TrFn tie_rest_fn(uint32_t a1);
 uint64_t code_hash(uint32_t a, uint32_t words);
 // (host) the counts at exit
 void tie_rest_report();
+// (native tie records T3) RAC3_PERF_TIE_DECIDE=2: the host decision against the cull's lists, said at exit
+void tie_decide_report();
 
 }  // namespace rac3::world_hand
 

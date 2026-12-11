@@ -36,6 +36,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 namespace rac3::world_hand {
 
@@ -58,10 +59,19 @@ vu0l::LState S;  // the copy of VU0's registers while the cull runs (the game's 
 
 constexpr uint32_t SPR = 0x70000000u;
 
+// (native tie records T3) a tie's decision: which class and instance, its LOD, whether it needs clipping, its alpha, its morph
+// factor and fade (VU floats' bits), its world matrix's index
+struct TieDecision {
+    uint32_t cls = 0, inst = 0, matrix = 0, alpha = 0, morph = 0, fade = 0;
+    uint8_t lod = 0;
+    bool clip = false;
+};
+
 struct Cull {
     Q128 zero, at, v0, v1, a0, a1, a2, a3, t0, t1, t2, t3, t4, t5, t6, t7, s0, s1, s2, s3, s4, s5, s6, s7, t8, t9, sp, s8, ra;
     void setup();
     void classes();
+    void decide(std::vector<TieDecision>& out);
 };
 
 // ---- 0x4afa28: the s registers saved, the scratchpad's tables (the lists' cursors 0x3f80.., the groups 0x3c00, the sines 0x3d00,
@@ -1216,7 +1226,436 @@ L_4b092c:;
     this->ra = ra;
 }
 
+// ---- (native tie records T3) the cull's decision alone: the classes and instances as classes() takes them, the same tests on the
+// same VU0 copy (its registers as setup() leaves them), the LOD's choice, the clip test; nothing written but `out` and the copy
+// (the caller keeps the copy). The lists' room and the pass's maximum counted as the cull counts them. ----
+void Cull::decide(std::vector<TieDecision>& out) {
+    Q128 at = this->at, v0 = this->v0, v1 = this->v1, a0 = this->a0, a1 = this->a1, a2 = this->a2, a3 = this->a3, t0 = this->t0, t1 = this->t1, t2 = this->t2, t3 = this->t3, t4 = this->t4, t5 = this->t5, t6 = this->t6, t7 = this->t7, s0 = this->s0, s1 = this->s1, s2 = this->s2, s3 = this->s3, s4 = this->s4, s5 = this->s5, s6 = this->s6, s7 = this->s7, t8 = this->t8, t9 = this->t9, sp = this->sp, s8 = this->s8, ra = this->ra;
+    Q128 zero{};
+    // VU0's registers the per-instance test uses, on locals (vu0s.h) while `vl`; the registers it does not write clamped once
+    using v::X;
+    using v::XY;
+    using v::XYZ;
+    using v::Y;
+    using v::Z;
+    v::Fl f;
+    bool vl = false;
+    const I4 k0 = v::ld(S, 0), r20 = v::ld(S, 20), r22 = v::ld(S, 22), r23 = v::ld(S, 23), r24 = v::ld(S, 24), r25 = v::ld(S, 25),
+             r26 = v::ld(S, 26), r27 = v::ld(S, 27);
+    const I4 C20 = v::C(r20), C22 = v::C(r22), C23 = v::C(r23), C24 = v::C(r24), C25 = v::C(r25), C26 = v::C(r26), C27 = v::C(r27);
+    I4 r1{}, r2{}, r3{}, r4{}, r5{}, r6{}, r7{}, r8{}, r19{}, acc{};
+    auto vu_in = [&]() __attribute__((always_inline)) {
+        r1 = v::ld(S, 1);
+        r2 = v::ld(S, 2);
+        r3 = v::ld(S, 3);
+        r4 = v::ld(S, 4);
+        r5 = v::ld(S, 5);
+        r6 = v::ld(S, 6);
+        r7 = v::ld(S, 7);
+        r8 = v::ld(S, 8);
+        r19 = v::ld(S, 19);
+        acc = vun::ld4(S.acc);
+        vl = true;
+    };
+    auto vu_out = [&]() __attribute__((always_inline)) {
+        v::st(S, 1, r1);
+        v::st(S, 2, r2);
+        v::st(S, 3, r3);
+        v::st(S, 4, r4);
+        v::st(S, 5, r5);
+        v::st(S, 6, r6);
+        v::st(S, 7, r7);
+        v::st(S, 8, r8);
+        v::st(S, 19, r19);
+        vun::st4(S.acc, acc);
+        f.into(S);
+        vl = false;
+    };
+    // (the scratchpad as setup() left it: the class count and table, the ties, the matrices, the groups; read, never written)
+    uint32_t ncls = LW(ra.w() + 0x3f80), ctab = LW(ra.w() + 0x3f84);
+    uint32_t cls_index = 0;
+L_4afc68:
+    if (ncls == 0) goto l_done;
+    --ncls;
+    set32(s0, LW(ctab));
+    ctab += 4;
+    ++cls_index;
+    at.lo = LHU(s0.w() + 0x3c);
+    set32(v0, 0x50000000u);
+    V(0x48a28800u, v0);  // QMTC2 vf17, v0
+    set32(t3, zero.w() + 0x0);
+    set32(s6, LW(s0.w() + 0x20));
+    v0.lo = at.lo & 0x9;
+    s7.lo = LHU(s0.w() + 0x3e);
+    t5.lo = at.lo & 0x6;
+    set32(s6, s6.w() << 5);
+    set32(v1, LW(ra.w() + 0x3f88));
+    {
+        const bool c = v0.lo != zero.lo;
+        LQC(16, s0.w() + 0x10);
+        if (c) goto L_4afc68;
+    }
+    set32(s6, s6.w() + v1.w());
+    set32(t5, t5.w() >> 1);
+    s2.lo = zero.lo + zero.lo;
+    set32(s5, ra.w() + 0x1000);
+    set32(s6, s6.w() + -0x20);
+    set32(s7, s7.w() << 5);
+    set32(s7, s7.w() + s6.w());
+    s3.lo = zero.lo + zero.lo;
+    {
+        const bool c = s6.lo == s7.lo;
+        s4.lo = zero.lo + zero.lo;
+        if (c) goto L_4afc68;
+    }
+L_4afce0:;  // (an instance: its bounding sphere's test on the locals)
+    if (!vl) vu_in();
+    {
+        const bool c = s6.lo == s7.lo;
+        v0.lo = LBU(s6.w() + 0x3c);
+        if (c) {
+            vu_out();
+            goto L_4afc68;
+        }
+    }
+    r1 = lqv(s6.w() + 0x20);  // LQC2 vf1
+    set32(s6, s6.w() + 0x20);
+    v0 = eer::pminw(v0, s1);
+    at.lo = LBU(s6.w() + 0x11);
+    subK<XYZ>(f, r2, v::C(r1), C24);  // VSUB.xyz vf2, vf1, vf24
+    v0.lo = v0.lo << 36;
+    addK<X>(f, r3, k0, BC<v::w>(r1));  // VADDw.x vf3, vf0, vf1w
+    v1.lo = LBU(s6.w() + 0x10);
+    r4 = v::from_gpr(v0);  // QMTC2 vf4, v0
+    set32(at, at.w() + ra.w());
+    subK<Y>(f, r3, k0, BC<v::w>(r1));  // VSUBw.y vf3, vf0, vf1w
+    at.lo = LBU(at.w() + 0x3c00);
+    r4 = v::put<Y>(r4, _mm_castps_si128(_mm_cvtepi32_ps(r4)));  // VITOF0.y vf4, vf4
+    t9.lo = LHU(s6.w() + 0x12);
+    mulK<XYZ>(f, acc, C25, BC<v::x>(r2));        // VMULAx.xyz ACC, vf25, vf2x
+    maddK<XYZ>(f, acc, acc, C26, BC<v::y>(r2));  // VMADDAy.xyz ACC, vf26, vf2y
+    at.lo = at.lo & v1.lo;
+    {
+        const bool c = at.lo == zero.lo;
+        maddK<XYZ>(f, r2, acc, C27, BC<v::z>(r2));  // VMADDz.xyz vf2, vf27, vf2z
+        if (c) goto L_4afce0;                       // not in a visible group
+    }
+    mulK<XY>(f, r8, C22, BC<v::w>(r1));  // VMULw.xy vf8, vf22, vf1w
+    set32(at, LW(ra.w() + 0x3f8c));
+    subK<Y>(f, r19, v::C(r4), BC<v::w>(r1));  // VSUBw.y vf19, vf4, vf1w
+    set32(t7, t9.w() << 6);
+    set32(t7, t7.w() + at.w());
+    set32(t6, zero.w() + 0x1);
+    addK<XY>(f, r1, v::C(r3), BC<v::z>(r2));  // VADDz.xy vf1, vf3, vf2z
+    set32(at, ra.w() + 0x1800);
+    {
+        const bool c = at.lo == s5.lo;
+        mulK<XY>(f, r5, C20, BC<v::z>(r2));  // VMULz.xy vf5, vf20, vf2z
+        if (c) goto L_4afce0;                // the lists full
+    }
+    r2 = v::put<XY>(r2, vabs(r2));  // VABS.xy vf2, vf2
+    at.lo = LBU(s6.w() + 0x1e);
+    if (static_cast<int64_t>(t4.lo) <= 0) goto L_4afce0;
+    v::sub<XY>(f, r3, r19, r1);  // VSUB.xy vf3, vf19, vf1
+    at.lo = at.lo & 0x4;
+    {
+        const bool c = at.lo != zero.lo;
+        subK<XY>(f, r4, v::C(r1), C23);  // VSUB.xy vf4, vf1, vf23
+        if (c) goto L_4afce0;
+    }
+    v::sub<XY>(f, r6, r2, r8);                       // VSUB.xy vf6, vf2, vf8
+    v::add<XY>(f, r8, r2, r8);                       // VADD.xy vf8, vf2, vf8
+    r1 = v::put<Z>(r1, vu0l::maxmin<true>(k0, r2));  // VMAX.z vf1, vf0, vf2
+    at = v::to_gpr(r3);                              // QMFC2 at, vf3
+    v::sub<XY>(f, r7, r5, r6);                       // VSUB.xy vf7, vf5, vf6
+    set32(a1, 0x40000000u);
+    v::sub<XY>(f, r8, r5, r8);  // VSUB.xy vf8, vf5, vf8
+    v0.lo = at.lo << 32;
+    {
+        const bool c = neg(at);
+        a0 = v::to_gpr(r4);  // QMFC2 a0, vf4
+        if (c) goto L_4afce0;
+    }
+    {
+        const bool c = !neg(v0);
+        r1 = v::put<XY>(r1, mr32(r1));  // VMR32.xy vf1, vf1
+        if (c) goto L_4afce0;
+    }
+    r19 = v::put<Y>(r19, ftoi<4>(r3));  // VFTOI4.y vf19, vf3
+    v0 = v::to_gpr(r7);                  // QMFC2 v0, vf7
+    a1.lo = a1.lo + a1.lo;
+    v1 = v::to_gpr(r8);  // QMFC2 v1, vf8
+    a0.lo = a0.lo ^ a1.lo;
+    {
+        const bool c = neg(v0);
+        v0.lo = v0.lo << 32;
+        if (c) goto L_4afce0;
+    }
+    {
+        const bool c = neg(v0);
+        v1.lo = v1.lo | a0.lo;
+        if (c) goto L_4afce0;
+    }
+    vu_out();  // (drawn or clipped: on the copy from here)
+    {
+        const bool c = neg(v1);
+        v1.lo = v1.lo << 32;
+        if (c) goto L_4b039c;
+    }
+    if (neg(v1)) goto L_4b039c;
+L_4afdf8:;
+    V(0x4a8b097cu, t3);  // VFTOI0.y vf11, vf1
+    v1.lo = zero.lo | 0xffff;
+    V(0x4bc18085u, at);  // VSUBy.xyz vf2, vf16, vf1y
+    V(0x4b1808dbu, t8);  // VMULw.x vf3, vf1, vf24w
+    at.lo = LBU(s6.w() + 0x1e);
+    V(0x4a9202bcu, s2);  // VADDA.y ACC, vf0, vf18
+    v0.lo = LHU(s6.w() + 0x1a);
+    V(0x4a920908u, s2);  // VMADDx.y vf4, vf1, vf18x
+    at.lo = at.lo & 0x1;
+    {
+        const bool c = at.lo != zero.lo;
+        V(0x48295800u, t1);  // QMFC2 t1, vf11
+        if (c) {}
+    }
+L_4afe50:;
+    V(0x48221000u, v0);  // QMFC2 v0, vf2
+    set32(t4, t4.w() + -0x1);
+    V(0x482a9800u, t2);  // QMFC2 t2, vf19
+    {
+        TieDecision d{};
+        d.cls = cls_index - 1;
+        d.inst = (s6.w() - LW(ra.w() + 0x3f88)) / 0x20u;
+        d.matrix = t9.w();
+        at.lo = v0.lo << 32;
+        v1 = eer::prot3w(v0);
+        if (!neg(at)) {  // (L_4aff40: LOD 0, no morph)
+            d.lod = 0;
+            V(0x48a00000u, zero);  // QMTC2 vf0, zero
+            V(0x4a922116u, s2);    // VMINIz.y vf4, vf4, vf18z
+            V(0x4bc000e8u, zero);  // VADD.xyz vf3, vf0, vf0
+            V(0x4a2490d1u, a0);    // VMAXy.w vf3, vf18, vf4y
+            d.morph = 0;
+            d.fade = S.vf[3].u[3];
+        } else if (neg(v1)) {  // (L_4aff80: LOD 2)
+            d.lod = 2;
+            V(0x48a00000u, zero);  // QMTC2 vf0, zero
+            V(0x4a922116u, s2);    // VMINIz.y vf4, vf4, vf18z
+            V(0x4bc000e8u, zero);  // VADD.xyz vf3, vf0, vf0
+            V(0x4a2490d1u, a0);    // VMAXy.w vf3, vf18, vf4y
+            d.morph = 0;
+            d.fade = S.vf[3].u[3];
+        } else if (!neg(v0)) {  // (L_4afee0: LOD 0 morphing)
+            d.lod = 0;
+            V(0x4a9080c4u, s0);    // VSUBx.y vf3, vf16, vf16x
+            V(0x4b0200ecu, v0);    // VSUB.x vf3, vf0, vf2
+            V(0x4a922116u, s2);    // VMINIz.y vf4, vf4, vf18z
+            V(0x4a831bbcu, v1);    // VDIV Q, vf3x, vf3y
+            V(0x4a249111u, a0);    // VMAXy.w vf4, vf18, vf4y
+            V(0x4ae000d8u, zero);  // VMULx.yzw vf3, vf0, vf0x
+            V(0x4bc00128u, zero);  // VADD.xyz vf4, vf0, vf0
+            V(0x4a0003bfu, zero);  // VWAITQ
+            V(0x4b0000e0u, zero);  // VADDq.x vf3, vf0
+            d.morph = S.vf[3].u[0];
+            d.fade = S.vf[4].u[3];
+        } else {  // (LOD 1 morphing)
+            d.lod = 1;
+            V(0x4a5080c5u, s0);    // VSUBy.z vf3, vf16, vf16y
+            V(0x4a8200ecu, v0);    // VSUB.y vf3, vf0, vf2
+            V(0x4a922116u, s2);    // VMINIz.y vf4, vf4, vf18z
+            V(0x4b231bbcu, v1);    // VDIV Q, vf3y, vf3z
+            V(0x4a249111u, a0);    // VMAXy.w vf4, vf18, vf4y
+            V(0x4ae000d8u, zero);  // VMULx.yzw vf3, vf0, vf0x
+            V(0x4bc00128u, zero);  // VADD.xyz vf4, vf0, vf0
+            V(0x4a0003bfu, zero);  // VWAITQ
+            V(0x4b0000e0u, zero);  // VADDq.x vf3, vf0
+            d.morph = S.vf[3].u[0];
+            d.fade = S.vf[4].u[3];
+        }
+        d.clip = t6.lo == 0;
+        t1.lo = t1.lo >> 32;
+        set32(v0, zero.w() + 0x7f);
+        t1 = eer::pminw(t1, v0);
+        d.alpha = t1.w();
+        out.push_back(d);
+        // (the list's room as the cull counts it: an entry a tie on a list, given back for a tie that needs clipping)
+        if (!d.clip) set32(s5, s5.w() + 0x8);
+    }
+    goto L_4afce0;
+L_4b039c:;
+    V(0x4be00a5bu, zero);  // VMULw.xyzw vf9, vf1, vf0w
+    LQC(4, t7.w() + 0x30);
+    LQC(1, t7.w() + 0x0);
+    LQC(2, t7.w() + 0x10);
+    LQC(3, t7.w() + 0x20);
+    LQC(5, s0.w() + 0x80);
+    LQC(6, s0.w() + 0x90);
+    V(0x4bc4085bu, a0);  // VMULw.xyz vf1, vf1, vf4w
+    V(0x4bc4109bu, a0);  // VMULw.xyz vf2, vf2, vf4w
+    V(0x4bc418dbu, a0);  // VMULw.xyz vf3, vf3, vf4w
+    V(0x4bd8212cu, t8);  // VSUB.xyz vf4, vf4, vf24
+    V(0x4be161bcu, at);  // VMULAx.xyzw ACC, vf12, vf1x
+    V(0x4be168bdu, at);  // VMADDAy.xyzw ACC, vf13, vf1y
+    V(0x4be1704au, at);  // VMADDz.xyzw vf1, vf14, vf1z
+    V(0x4bd8211bu, t8);  // VMULw.xyz vf4, vf4, vf24w
+    V(0x4be261bcu, v0);  // VMULAx.xyzw ACC, vf12, vf2x
+    V(0x4be268bdu, v0);  // VMADDAy.xyzw ACC, vf13, vf2y
+    V(0x4be2708au, v0);  // VMADDz.xyzw vf2, vf14, vf2z
+    LQC(7, s0.w() + 0xa0);
+    V(0x4be361bcu, v1);  // VMULAx.xyzw ACC, vf12, vf3x
+    V(0x4be368bdu, v1);  // VMADDAy.xyzw ACC, vf13, vf3y
+    V(0x4be370cau, v1);  // VMADDz.xyzw vf3, vf14, vf3z
+    LQC(8, s0.w() + 0xb0);
+    V(0x4be461bcu, a0);  // VMULAx.xyzw ACC, vf12, vf4x
+    V(0x4be468bdu, a0);  // VMADDAy.xyzw ACC, vf13, vf4y
+    V(0x4be470beu, a0);  // VMADDAz.xyzw ACC, vf14, vf4z
+    V(0x4be0790bu, zero);  // VMADDw.xyzw vf4, vf15, vf0w
+    V(0x4be509bcu, a1);  // VMULAx.xyzw ACC, vf1, vf5x
+    V(0x4be510bdu, a1);  // VMADDAy.xyzw ACC, vf2, vf5y
+    V(0x4be518beu, a1);  // VMADDAz.xyzw ACC, vf3, vf5z
+    V(0x4be0214bu, zero);  // VMADDw.xyzw vf5, vf4, vf0w
+    V(0x4be609bcu, a2);  // VMULAx.xyzw ACC, vf1, vf6x
+    V(0x4be610bdu, a2);  // VMADDAy.xyzw ACC, vf2, vf6y
+    V(0x4be618beu, a2);  // VMADDAz.xyzw ACC, vf3, vf6z
+    V(0x4be0218bu, zero);  // VMADDw.xyzw vf6, vf4, vf0w
+    V(0x4bc529ffu, a1);  // VCLIP.xyz ACC, vf5, vf5
+    V(0x4be709bcu, a3);  // VMULAx.xyzw ACC, vf1, vf7x
+    V(0x4be710bdu, a3);  // VMADDAy.xyzw ACC, vf2, vf7y
+    V(0x4be718beu, a3);  // VMADDAz.xyzw ACC, vf3, vf7z
+    V(0x4be021cbu, zero);  // VMADDw.xyzw vf7, vf4, vf0w
+    V(0x4bc631ffu, a2);  // VCLIP.xyz ACC, vf6, vf6
+    V(0x4be809bcu, t0);  // VMULAx.xyzw ACC, vf1, vf8x
+    V(0x4be810bdu, t0);  // VMADDAy.xyzw ACC, vf2, vf8y
+    V(0x4be818beu, t0);  // VMADDAz.xyzw ACC, vf3, vf8z
+    V(0x4be0220bu, zero);  // VMADDw.xyzw vf8, vf4, vf0w
+    V(0x4bc739ffu, a3);  // VCLIP.xyz ACC, vf7, vf7
+    V(0x4b95296au, s5);  // VMUL.xy vf5, vf5, vf21
+    V(0x4b9531aau, s5);  // VMUL.xy vf6, vf6, vf21
+    V(0x4bc841ffu, t0);  // VCLIP.xyz ACC, vf8, vf8
+    V(0x4b9539eau, s5);  // VMUL.xy vf7, vf7, vf21
+    V(0x4b95422au, s5);  // VMUL.xy vf8, vf8, vf21
+    LQC(10, s0.w() + 0xc0);
+    LQC(11, s0.w() + 0xd0);
+    V(0x48419000u, at);  // CFC2 at, vi18
+    V(0x4bc529ffu, a1);  // VCLIP.xyz ACC, vf5, vf5
+    V(0x4bc631ffu, a2);  // VCLIP.xyz ACC, vf6, vf6
+    V(0x4bc739ffu, a3);  // VCLIP.xyz ACC, vf7, vf7
+    V(0x4bc841ffu, t0);  // VCLIP.xyz ACC, vf8, vf8
+    V(0x4bea09bcu, t2);  // VMULAx.xyzw ACC, vf1, vf10x
+    V(0x4bea10bdu, t2);  // VMADDAy.xyzw ACC, vf2, vf10y
+    V(0x4bea18beu, t2);  // VMADDAz.xyzw ACC, vf3, vf10z
+    V(0x4be0214bu, zero);  // VMADDw.xyzw vf5, vf4, vf0w
+    V(0x48439000u, v1);  // CFC2 v1, vi18
+    LQC(7, s0.w() + 0xe0);
+    LQC(8, s0.w() + 0xf0);
+    V(0x4beb09bcu, t3);  // VMULAx.xyzw ACC, vf1, vf11x
+    V(0x4beb10bdu, t3);  // VMADDAy.xyzw ACC, vf2, vf11y
+    V(0x4beb18beu, t3);  // VMADDAz.xyzw ACC, vf3, vf11z
+    V(0x4be0218bu, zero);  // VMADDw.xyzw vf6, vf4, vf0w
+    V(0x4bc529ffu, a1);  // VCLIP.xyz ACC, vf5, vf5
+    V(0x4be709bcu, a3);  // VMULAx.xyzw ACC, vf1, vf7x
+    V(0x4be710bdu, a3);  // VMADDAy.xyzw ACC, vf2, vf7y
+    V(0x4be718beu, a3);  // VMADDAz.xyzw ACC, vf3, vf7z
+    V(0x4be021cbu, zero);  // VMADDw.xyzw vf7, vf4, vf0w
+    V(0x4bc631ffu, a2);  // VCLIP.xyz ACC, vf6, vf6
+    V(0x4be809bcu, t0);  // VMULAx.xyzw ACC, vf1, vf8x
+    V(0x4be810bdu, t0);  // VMADDAy.xyzw ACC, vf2, vf8y
+    V(0x4be818beu, t0);  // VMADDAz.xyzw ACC, vf3, vf8z
+    V(0x4be0220bu, zero);  // VMADDw.xyzw vf8, vf4, vf0w
+    V(0x4bc739ffu, a3);  // VCLIP.xyz ACC, vf7, vf7
+    V(0x4b95296au, s5);  // VMUL.xy vf5, vf5, vf21
+    V(0x4b9531aau, s5);  // VMUL.xy vf6, vf6, vf21
+    V(0x4bc841ffu, t0);  // VCLIP.xyz ACC, vf8, vf8
+    V(0x4b9539eau, s5);  // VMUL.xy vf7, vf7, vf21
+    set32(a1, at.w() >> 6);
+    V(0x4b95422au, s5);  // VMUL.xy vf8, vf8, vf21
+    set32(a2, at.w() >> 12);
+    set32(a3, at.w() >> 18);
+    at.lo = at.lo & a1.lo;
+    a2.lo = a2.lo & a3.lo;
+    V(0x48429000u, v0);  // CFC2 v0, vi18
+    at.lo = at.lo & a2.lo;
+    V(0x4bc529ffu, a1);  // VCLIP.xyz ACC, vf5, vf5
+    V(0x4bc631ffu, a2);  // VCLIP.xyz ACC, vf6, vf6
+    set32(a1, v0.w() >> 6);
+    V(0x4bc739ffu, a3);  // VCLIP.xyz ACC, vf7, vf7
+    set32(a2, v0.w() >> 12);
+    V(0x4bc841ffu, t0);  // VCLIP.xyz ACC, vf8, vf8
+    set32(a3, v0.w() >> 18);
+    v0.lo = v0.lo & a1.lo;
+    a2.lo = a2.lo & a3.lo;
+    v0.lo = v0.lo & a2.lo;
+    at.lo = at.lo & v0.lo;
+    at.lo = at.lo & 0x3f;
+    {
+        const bool c = at.lo != zero.lo;
+        V(0x48449000u, a0);  // CFC2 a0, vi18
+        if (c) goto L_4afce0;
+    }
+    V(0x4be0485bu, zero);  // VMULw.xyzw vf1, vf9, vf0w
+    v1.lo = v1.lo | a0.lo;
+    t6.lo = static_cast<int64_t>(v1.lo) < 1 ? 1 : 0;
+    goto L_4afdf8;
+l_done:;
+}
+
+
+// (RAC3_PERF_TIE_DECIDE=2) the decision against what the cull left in the scratchpad: its classes' records (0x800.., 16 bytes: the
+// class, +0x8 its words' offset from 0x2000, +0xc..+0xe its LOD lists' counts), the lists' words (LIFO a list, the matrix's packet
+// slot in bits 12..24 not compared), the ties to clip (0x3800.., 16 bytes, the word at +0x0, in their order)
+uint64_t g_dec_frames = 0, g_dec_ties = 0, g_dec_differ = 0, g_dec_frames_differ = 0;
+void decide_check(const std::vector<TieDecision>& dec) {
+    constexpr uint32_t kMask = ~(0x1fffu << 12);
+    const uint32_t ctab = LV(0x0023c580u), ncls = LW(LV(0x001e0f50u));
+    std::vector<std::vector<uint32_t>> want(ncls * 3);
+    std::vector<uint32_t> want_clip;
+    for (const TieDecision& d : dec) {
+        const uint32_t w = (d.matrix | (d.alpha << 25)) & kMask;
+        if (d.clip) want_clip.push_back(w);
+        else if (d.cls < ncls) want[d.cls * 3 + d.lod].push_back(w);
+    }
+    uint64_t differ = 0;
+    const uint32_t recs_end = LW(SPR + 0x3fa0);
+    uint32_t ci = 0;
+    for (uint32_t r = SPR + 0x800; r < recs_end && ci < ncls; r += 0x10, ++ci) {
+        const uint32_t cls = LW(r), flags = LHU(cls + 0x3c);
+        if (cls != LW(ctab + 4 * ci)) ++differ;
+        if ((flags & 0x9) != 0) continue;  // (a class the cull skips: its record's lists are the class before's)
+        uint32_t w = SPR + 0x2000 + (LHU(r + 0x8) & 0xfff);
+        for (int l = 0; l < 3; ++l) {
+            const std::vector<uint32_t>& x = want[ci * 3 + l];
+            const uint32_t n = LBU(r + 0xc + l);
+            if (n != x.size()) {
+                ++differ;
+                if (g_dec_differ < 8) std::fprintf(stderr, "[tie decide] class %u LOD %d: the cull %u ties, the decision %zu\n", ci, l, n, x.size());
+            }
+            for (uint32_t k = 0; k < n && k < x.size(); ++k)
+                if ((LW(w + 4 * k) & kMask) != x[x.size() - 1 - k]) ++differ;
+            w += 4 * n;
+        }
+    }
+    const uint32_t clip_end = LW(SPR + 0x3f9c);
+    const uint32_t nclip = (clip_end - (SPR + 0x3800)) / 0x10;
+    if (nclip != want_clip.size()) {
+        ++differ;
+        if (g_dec_differ < 8) std::fprintf(stderr, "[tie decide] to clip: the cull %u, the decision %zu\n", nclip, want_clip.size());
+    }
+    for (uint32_t k = 0; k < nclip && k < want_clip.size(); ++k)
+        if ((LW(SPR + 0x3800 + 0x10 * k) & kMask) != want_clip[k]) ++differ;
+    ++g_dec_frames;
+    g_dec_ties += dec.size();
+    g_dec_differ += differ;
+    if (differ != 0) ++g_dec_frames_differ;
+}
+
 }  // namespace
+
+void tie_decide_report() {
+    if (g_dec_frames == 0) return;
+    std::fprintf(stderr, "[tie decide] %llu passes, %llu ties decided; %llu differences from the cull (in %llu passes)\n",
+                 static_cast<unsigned long long>(g_dec_frames), static_cast<unsigned long long>(g_dec_ties),
+                 static_cast<unsigned long long>(g_dec_differ), static_cast<unsigned long long>(g_dec_frames_differ));
+}
 
 // The pass 0x4af6d0: the tie programs' register set (packet_ad 0x47, 0x5340b), the relight list's word (0x1d4bb0), the data cache
 // flushed; the cull; 0x4af5e0; the cache flushed again; 0x4b2aa0; VU0's microcode (vif0_send 0x1159b0); 0x4b0990 (its VU0 micro
@@ -1326,7 +1765,19 @@ bool tie_pass(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in, ui
         c.s8 = g_xr[30];
         c.ra = g_xr[31];
         c.setup();
+        static const int decide_mode = [] {
+            const char* e = std::getenv("RAC3_PERF_TIE_DECIDE");
+            return e != nullptr ? std::atoi(e) : 0;
+        }();
+        std::vector<TieDecision> dec;
+        if (decide_mode != 0) {
+            const vu0l::LState keep = S;
+            Cull d = c;
+            d.decide(dec);
+            S = keep;
+        }
         c.classes();
+        if (decide_mode == 2) decide_check(dec);
         S.out();
         g_xr[1] = c.at;
         g_xr[3] = c.v1;

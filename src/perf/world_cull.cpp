@@ -211,6 +211,7 @@ void install() {
 
 void report() {
     world_hand::tie_rest_report();
+    world_hand::tie_decide_report();
     if (g_mode == 0) return;
     for (const Pass& p : g_passes) {
         if (p.calls == 0) continue;
