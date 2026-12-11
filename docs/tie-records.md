@@ -72,7 +72,8 @@ From the trace (every store site's range, levels 1 and 2) and the fromSPR transf
 
 The colours themselves (*kCacheColours) are written by the lighting 0x4b3368 (tie_light_hand.cpp) for the relight list's ties.
 The colour cache is the one piece of state that lives across frames: a tie's colours stay in their slot while it keeps being drawn.
-So T3's decision for a wider view cannot simply run the pass again: the extra ties would take and evict slots. Either the wide run
-works on a copy of the cache (links, head / tail / free, the instances' +0x14 / +0x1f, and the colours it relights) and throws it
-away, or the extra ties are lit into host buffers without slots. T3 starts by choosing between the two on cost: the copy is up to
-8 KB of links plus the touched instances; the slotless path needs the lighting's output redirected.
+For correctness this needs nothing new: option 1's shadows run on the EE journal that is always undone (docs/perf-option1-plan.md on
+perf/rac3-hotspots), so a wide tie run's slots are rolled back with everything else. It is a cost and picture question: a tie that
+appears only in the side bands has no slot (or a stale one) after the game's own run, so a host decision must light it (the lighting
+journaled for just those ties), reuse what its slot holds, or use a flat fallback. Each gives a different cost and side-band
+difference; T3 settles it after the decision itself.
