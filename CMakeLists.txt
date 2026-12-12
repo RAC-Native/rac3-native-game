@@ -58,6 +58,7 @@ set(RAC_KNOB_COROUTINE 0)          # (the game's coroutine: ucontext; Windows: t
 set(RAC_KNOB_WIN32_THREAD_LIST 0)  # (Windows: the profiler's thread list a system snapshot at each sample)
 set(RAC_KNOB_JOBS_ONE_CALLER 0)    # (the job pool: no mutex for two callers at once)
 set(RAC_KNOB_VK_RAY_TRACING 0)     # (the device's ray queries left off: RAC3 has no Water Reflections)
+set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
 # (local engine work: -DRAC_ENGINE_DIR=<a rac-engine checkout> instead of the submodule; tools/native/gate.sh refuses it)
 set(RAC_ENGINE_DIR "" CACHE PATH "a rac-engine checkout to build instead of the submodule engine/ (local engine work only)")
 if(RAC_ENGINE_DIR)
@@ -125,32 +126,18 @@ add_dependencies(rac3_vk rac3_vk_shaders)
 
 # ---- runtime/ : the PS2 hardware layer only (EE / VU / GS), no game logic ----
 add_library(rac3_runtime STATIC
-    runtime/kernel/ee_memory.cpp
     runtime/kernel/disc.cpp
-    runtime/kernel/ee_hw.cpp
-    runtime/kernel/ee_kernel.cpp
-    runtime/kernel/ee_callback.cpp
-    runtime/sif/sif_rpc.cpp
-    runtime/iop/iop_ram.cpp
     runtime/iop/iop_modules.cpp
     runtime/iop/snd989_iop.cpp
     runtime/iop/snd989_stream.cpp
     runtime/ipu/movie_hw.cpp
-    runtime/ee/ee_interpreter.cpp
-    runtime/ee/ee_thread.cpp
-    runtime/ee/ee_timer.cpp
-    runtime/vu/vu_interpreter.cpp
-    runtime/vu/vif_unpack.cpp
-    runtime/vu/vu_xgkick.cpp
-    runtime/vu/vu0.cpp
-    runtime/vu/vu1.cpp
-    runtime/gs/gs_state.cpp
     runtime/gs/gs_emu.cpp
     runtime/gs/gs_store.cpp
     runtime/gs/gs_draw.cpp
 )
 target_include_directories(rac3_runtime PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(rac3_runtime PUBLIC rac3_platform glad glfw glm_headers OpenGL::GL opengoal_989snd)
+target_link_libraries(rac3_runtime PUBLIC rac::ps2)  # (A4: the PS2 runtime, rac/ps2: its headers for runtime/ and every unit that reaches them - the game, the levels, the tools - and its EE thread and timer)
 target_link_libraries(rac3_runtime PRIVATE rac::platform)  # (A1: the engine's include path for runtime/'s own .cpp files, never its users')
 # (M23: the GS replica's drawing with Vulkan, gs_draw.cpp; PRIVATE: nothing of it reaches the game's units' flags. A2: the device
 # context and the profiler are the engine's)

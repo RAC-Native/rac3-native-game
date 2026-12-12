@@ -22,6 +22,43 @@ gate as each stage lands.
 | 5 | collision, level data (`lvd::`), level cache, the bridge guard | the same API on RAC3's layouts | the guard's census and trap on the moved ranges, the `=verify` modes |
 | 6-10 | native saves, sound, cameras, hero; `MobyPool` / `ClassRegistry`; `RenderSnapshot`; `UiDrawList`; SDK, IEEE floats, no `ee_memory` | taken from rac1 as they land there | traces (RAMHASH stops meaning anything once state leaves EE memory) |
 
+## Stage 2 on native/1.0: the plan (2026-12-09)
+
+`native/1.0` (from wip/m60 b316b92: main plus M60's fix; the gate PASS on b316b92 in 1691 s, 2026-12-09) is RAC3's native track, as rac1-native-game's branch of the same name. Its engine pin is rac-engine's `engine-1.0` (433a309, the branch both games pin until the final merge; RAC3's engine objects the same as at 9512332). The shared camera's plan is the engine's `docs/camera.md`: this stage 2 is its step C1.
+Stage 2 makes the engine code every level carries once into host code: a level unit is the whole engine relinked
+([reversing/overlay_layout.md](reversing/overlay_layout.md)), so a hand port written against level 1's addresses runs on every
+level through `LV()` ([../src/game/level_map.h](../src/game/level_map.h)), as the moby pass and the draw frame already do (M2,
+M30). rac1's stage 2 folded its per-planet variants into one hero, one camera, its UI and sky / water; RAC3's levels share one
+engine already, so its stage 2 is the ports themselves, in units, each proved before the next.
+
+**Order** (by how much of rac1's hand-written code carries over, [reversing/xmatch.md](reversing/xmatch.md)):
+
+1. **The camera** (102 / 126 functions matched; rac1's `src/game/ovl/camera*.cpp`, `src/game/camera/`). First the camera
+   update (RAC3 0x3f3660, rac1 0x1ed0a8: already a hook point, so no regeneration), then its callees by groups (track /
+   select, the types' updates, follow, the transitions, shakes, the ground check and fog). RAC3's update runs per camera
+   (a 0x460-byte block at 0x1e2ac0, the split screen's), so the port takes rac1's structure with RAC3's layout.
+   Before it: the trace's `cam_type` (now -1) found and recorded, so the tours see the camera's choice.
+2. **The HUD and the GUI's draw** (hud 22 / 46; the GUI draw 0x433370 is a hook point).
+3. **Sky and water** (the sky 0x405768 is a hook point; rac1's `sky_ee`, the ocean).
+4. **The hero** (23 / 61 only: RAC3 rewrote it): its update (hypothesis 0x4de348, [reversing/main_loop.md](reversing/main_loop.md))
+   ported from RAC3's own code, rac1's structure as the guide. Last of the four.
+
+**Each wave's proof**: `RAC3_PORT_CHECK=<point>` over several levels' windows (not level 1 alone: the map is part of what is
+proved), the oracle's batch where the function is a pure one, then the gate (tours, RAM hash, shots, the guard). New hook
+points change `tools/codegen/gen/hooks.txt` and force a regeneration of level 1's unit (about 10 GB at `-j1`): they are batched.
+
+**Shared with the engine** (the engine's answer, 2026-12-09): the camera moves into rac-engine in its stage D (after rac1's native
+stages 7-8). Until then RAC3's camera lives in this repository on rac1's API and layout (the engine's stage C rules):
+
+- the same files as rac1's native/1.0: `src/game/camera/{cameras.h, cameras_state.{h,cpp}}` (the native state and its storage),
+  `src/game/ovl/camera*.cpp` and `camera_types.{h,cpp}` (the ported functions); the matched functions keep rac1's names and signatures;
+- a row per function in the port table: `from rac1 <commit> <file>:<function>`, so that rac1's later fixes show with
+  `git log <pin>..<new> -- <file>`;
+- the games' differences (RAC3's addresses, the records' offsets, the 24 unmatched functions) behind RAC3's accessors and hooks,
+  never edits in the shared bodies; level data through the `lvd::` names rac1 uses, on RAC3's addresses;
+- the shared code free of `rac1::` / `rac3::` specifics (a game namespace alias is fine); no engine header yet (a facade in the
+  engine's `src/rac/facade/`, if needed earlier, is asked of the engine as a branch).
+
 ## Why a behaviour trace
 
 Up to M25 every change was proved by `RAC3_RAMHASH`: EE memory hashed after each frame (per MB), against main's. That shows the

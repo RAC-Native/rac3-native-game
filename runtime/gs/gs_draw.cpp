@@ -1743,6 +1743,17 @@ bool replica_dyn_on() {
     }();
     return on;
 }
+// orig: (none) (M60, RAC3_PERF_REPLICA_REPLACE) a replica blend that is a replace - CONSTANT_ALPHA / ONE_MINUS_CONSTANT_ALPHA, ADD, the
+// constant 1.0 (ALPHA FIX 0x80 and up) - drawn with blending off: Cs x 1 + Cd x 0 = Cs, the same picture (proved, docs/rendering.md "M60").
+// With blending on, the 890M (RADV, GFX11.5) now and then lost such a draw's write on one 2 x 2 quad when draws were in flight together
+// (the replica's two-layer surfaces, level 20: 17 in 300,000 redraws; 0 in 380,000 with it off). `=0`: blended as before
+bool replica_replace_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_PERF_REPLICA_REPLACE");
+        return e == nullptr || std::atoi(e) != 0;
+    }();
+    return on;
+}
 // an image sampled now: in the shaders' layout (a render target drawn into before: its rendering ended by the transition)
 void vk_sampled(vk::GpuImage& img) {
     if (img.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) vk::transition_image(vk::cmd(), img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -3293,6 +3304,10 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         pk.mask = ((m & 0xffu) != 0xffu ? 1u : 0u) | ((m & 0xff00u) != 0xff00u ? 2u : 0u) | ((m & 0xff0000u) != 0xff0000u ? 4u : 0u) | ((m & 0xff000000u) != 0xff000000u ? 8u : 0u);
         vk_target_formats(pk);
         if (pk.dfmt == 0) pk.zt = pk.zw = false;
+        bool blend_const = hs.vk_blend;  // (M60) the blend constant set for the draw
+        if (pk.blend && replica_replace_on() && pk.sf == VK_BLEND_FACTOR_CONSTANT_ALPHA && pk.df == VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA &&
+            pk.op == VK_BLEND_OP_ADD && hs.vk_fix == 1.0f)
+            pk.blend = false, pk.sf = VK_BLEND_FACTOR_ONE, pk.df = VK_BLEND_FACTOR_ZERO, blend_const = false;
         static const bool no_split = std::getenv("RAC3_GS_AFAIL_SPLIT") != nullptr && std::atoi(std::getenv("RAC3_GS_AFAIL_SPLIT")) == 0;
         const bool split = !no_split && k.ztest && k.zwrite && k.ate != 0 && k.atst != 1 && k.afail != 0;
         const bool rgb_only = k.ate != 0 && k.atst == 0 && k.afail == 3;
@@ -3365,7 +3380,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         VkPipeKey dk = pk;
         if (dyn) dk.dyn = true, dk.zw = false, dk.cmp = 0;
         const VkPipeline cpipe = vk_pipe(dk);
-        vk_ready(hs.vk_blend ? hs.vk_fix : -1.0f);
+        vk_ready(blend_const ? hs.vk_fix : -1.0f);
         if (local_date && vdate_lr_barrier) {
             if (active_before && vk::render_pass_id() == rpid_before) {
                 vk::local_read_barrier();
