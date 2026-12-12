@@ -103,3 +103,28 @@ differences (2.9 million ties decided in all), RAM every frame and shots identic
 
 Next (T3 step 2): the decision from a view the host gives (the widened run's registers, or a wider frustum made from the game's
 own), checked against the widened run's cull the same way; then the side bands' ties' colours.
+
+## T3 step 2: the decision for a given view (12 December)
+
+`Cull::decide` takes a `TieView`: VU0's registers as setup() leaves them in that view, the pass's maximum distance, the scale of the
+classes' LOD distances. `RAC3_PERF_TIE_DECIDE=3` keeps the widened run's view and decision (run 1, itself checked against that run's
+cull), then makes the wide decision again in the game's own run (run 2) from the game's own state and that view, and compares every
+field in order. proof.sh, 10 runs, RAM every frame and shots identical to the switch-off run; the five at Daino's settings:
+1,138,616 wide ties over 4,908 frames, 0 differences. So the wide decision needs nothing of the widened run but its view. The view is
+still captured from that run: making it on the host (projection_setup_scaled's outputs without the run) is left.
+
+| level (Daino's settings, lod 4) | wide ties only in the wide view | wide ties at another LOD than in the own run |
+|---|---:|---:|
+| 1 | 22.8 % | 49.2 % |
+| 2 | 23.2 % | 56.3 % |
+| 23 | 14.9 % | 56.8 % |
+| 26 / 29 | 20.2 % | 51.2 % |
+
+**What this means for the colours.** A slot holds a tie's colours for one LOD (instance +0x1f, its size +0x16), so the ties at
+another LOD have no usable colours in the game's cache either: at these settings about 70 % of the wide ties (72-80 %), not only the
+side bands'. Whether the widened run relights
+them every frame today (its slots are undone with its journal) is to be measured. The candidate is a host cache of lit colours by (instance, LOD), kept across frames and relit on the cull's own
+conditions (the relight bit, point lights); to be costed before it is built.
+
+**Cost.** 150-290 us a decision on the loaded machine (load 10-12, not a sign-off figure), against ~520 us for the widened run's whole
+tie pass at load ~7: a large part of what it would replace. It has to be made cheaper (or run off the game's thread) to pay.
