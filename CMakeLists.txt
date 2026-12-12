@@ -59,6 +59,12 @@ set(RAC_KNOB_WIN32_THREAD_LIST 0)  # (Windows: the profiler's thread list a syst
 set(RAC_KNOB_JOBS_ONE_CALLER 0)    # (the job pool: no mutex for two callers at once)
 set(RAC_KNOB_VK_RAY_TRACING 0)     # (the device's ray queries left off: RAC3 has no Water Reflections)
 set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
+# ---- online play (docs/online-mp.md step A, testing): src/net/online.h over the engine's opt-in module net. OFF: no module
+# list is named, so the engine gives RAC3 every module but the opt-in ones, as before; ON names that same list and net ----
+option(RAC3_NET "testing: online play, step A (src/net/online.h; needs an engine with the module net)" OFF)
+if(RAC3_NET)
+    set(RAC_GAME_MODULES platform io audio pad profiler jobs vk_safety vk verify ps2 facade engine net)
+endif()
 # (local engine work: -DRAC_ENGINE_DIR=<a rac-engine checkout> instead of the submodule; tools/native/gate.sh refuses it)
 set(RAC_ENGINE_DIR "" CACHE PATH "a rac-engine checkout to build instead of the submodule engine/ (local engine work only)")
 if(RAC_ENGINE_DIR)
@@ -274,6 +280,15 @@ endif()
 if(WIN32)
     # (the game's coroutine has its own 64 MB stack; the main thread's is the default)
     target_link_options(rac3-native PRIVATE -static)
+endif()
+# (online play, RAC3_NET above: its one source and the module; off, the program is as without them)
+if(RAC3_NET)
+    if(NOT TARGET rac::net)
+        message(FATAL_ERROR "RAC3_NET needs an engine with the module net (rac-engine docs/online.md 9.23): -DRAC_ENGINE_DIR=<that checkout>")
+    endif()
+    target_sources(rac3-native PRIVATE src/net/online.cpp)
+    target_link_libraries(rac3-native PRIVATE rac::net)
+    target_compile_definitions(rac3-native PRIVATE RAC3_NET=1)
 endif()
 
 # ---- the setup's unpacker: the game's executable unpacked by the ported loader, for the code generators ----

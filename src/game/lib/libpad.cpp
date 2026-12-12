@@ -28,7 +28,10 @@ bool host_pad(int32_t port, int32_t slot) { return port == 0 && slot == 0; }
 // What the game reads: the pad; with a pad script, its buttons and the host's (the host's sticks where they are not centred) once
 // the host's pad holds anything (testing: RAC3_HOST_INPUT's mouse and keys beside a pad script, src/host/host_pad.cpp). An idle
 // host pad (every headless run without it) leaves the script's state as it is.
+PadState g_online;         // (online: the tick's pad, src/net/online.h)
+bool g_online_on = false;
 PadState seen() {
+    if (g_online_on) return g_online;
     const PadState& h = g_host;
     if (h.buttons == 0 && h.lx == 0x80 && h.ly == 0x80 && h.rx == 0x80 && h.ry == 0x80) return g_pad;
     PadState s = g_pad;
@@ -287,6 +290,11 @@ void pad_host_frame(uint64_t frame) {
 }
 
 PadState pad_host_seen() { return seen(); }
+
+void pad_host_online(const PadState* s) {
+    g_online_on = s != nullptr;
+    if (s != nullptr) g_online = *s;
+}
 
 PadMotors pad_host_motors() {
     const uint32_t m = g_motors.load(std::memory_order_relaxed);

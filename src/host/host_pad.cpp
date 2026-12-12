@@ -348,6 +348,18 @@ void host_pad_init(GLFWwindow* win, bool headless) {
 
 void host_pad_shutdown() { rac::rumble::shutdown(); }
 
+namespace {
+bool g_local_next = false, g_local_prev = false;  // (host_pad_local: the last frame's, for the online record)
+float g_local_look[2] = {};
+}  // namespace
+
+void host_pad_local(bool& next, bool& prev, float& look_x, float& look_y) {
+    next = g_local_next;
+    prev = g_local_prev;
+    look_x = g_local_look[0];
+    look_y = g_local_look[1];
+}
+
 void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
     PadState s;
     bool next = false, prev = false;
@@ -386,6 +398,10 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
     }
     enhance::controls_host_items(next, prev);
     enhance::controls_host_look(look_x, look_y);
+    g_local_next = next;
+    g_local_prev = prev;
+    g_local_look[0] = look_x;
+    g_local_look[1] = look_y;
     if (g_input_log) input_log(frame, s, next, prev);
     pad_host_set(s);
     pad_host_frame(frame);

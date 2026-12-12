@@ -152,3 +152,41 @@ E. **Rollback**: RAC3's incremental save (its EE memory journal, if it has rac1'
 | The view mask is presentation only | RAM hashes with the mask on and off, the same |
 | The settings entry is deterministic | the first checksum after the level load, across machines |
 | A player leaving | a scripted run where one process quits mid-game: the others go on, still in sync |
+
+## 9. Built: step A, the story program in lockstep (2026-12-12)
+
+`src/net/online.{h,cpp}`, compiled only with `-DRAC3_NET=ON` (a testing build). The option names the engine's modules RAC3
+already had plus the opt-in `net`, so it needs an engine with `rac::net` (rac-engine's `net`, docs/online.md 9.23, merged
+with the A5 groups RAC3 takes: until the chain's engine has `net`, `-DRAC_ENGINE_DIR=<such a checkout>`). Off, no module
+list is named and nothing below is compiled: the program is as before.
+
+It is rac1's first adapter (rac1 `src/_devtools/dev_net_play.cpp` and `dev_net_lobby.cpp` at a83d467) on the engine's
+shared pieces, step B's, which landed first in the engine (`PadRecord`, `StateSync`, `CoopSlots`):
+- **Scripted lobby** (`RAC3_NET_AUTO=host[:port] | join:<address>[:port]`, `RAC3_NET_AUTO_AT=<host frame>` default 300,
+  `RAC3_NET_AUTO_PLAYERS` default 2, `RAC3_NET_AUTO_DRIVER=host|copilot`): from that host frame the game holds, hosts on the
+  LAN or joins, marks itself ready; the host starts once everyone is in and ready. No menu page yet.
+- **State transfer**: the guest sends its pages' hashes (the EE's 32 MB, then the scratchpad's 16 KB: `StateSource` without
+  flush or import, as nothing outside the EE's memory is carried yet), the host the pages that differ, the guest checks the
+  state's hash.
+- **Records** (section 3): the pad as the game reads it (`pad_host_seen`: the host's devices, or RAC3_PAD_SCRIPT and
+  RAC3_AUTOPILOT's), buttons as the packet's bytes, sticks in the packet's order (rx, ry, lx, ly) XOR 0x80 (RAC3's centre;
+  rac1's is 0x7f, so its records XOR 0x7f: each game fills the record's stick bytes as its distance from its own centre),
+  the PC's item keys and look (`host_pad_local`), the presence bit. Player 0 plays slot 0's (`CoopSlots`, lead 0), or every
+  slot's merged (co-pilot).
+- **The frame**: after `host_pad_frame`, `online_frame` gives the tick's pad to libpad (`pad_host_online`: what `seen()`
+  returns while online) and the tick's look and item keys to `enhance::controls`; a host frame runs one game frame, none
+  while held (the lobby, the transfer, the others' records not here). The pipelined frame is off while online (the state
+  changes between the game's frames on the main thread). A held frame is still drawn and still counts as a host frame, so
+  RAC3_RAMHASH's per-frame files of two machines are not aligned: the `[net]` lines and the desync check (every 60 ticks,
+  the whole state's hash) are the comparison.
+- `host_pad_frame` keeps its one call: it records its last item keys and look for the record (`host_pad_local`) instead of
+  being split in three; the split comes with step C's per-player pads.
+
+The run (two headless processes on one PC, the host's pad scripted):
+
+    RAC3_NET_AUTO=host RAC3_PAD_SCRIPT=... rac3-native --headless ... > host.log
+    RAC3_NET_AUTO=join:127.0.0.1 rac3-native --headless ... > guest.log
+
+Pass: both reach "playing", the guest's transfer checks, `[net]` tick lines on both with `desyncs 0`. A desync names the
+tick: then the state outside the EE's memory the transfer or the frame misses (VU memory, the GS replica, the IOP, host-side
+statics of the native ports) is next, as rac1's `sim_state` did for rac1.

@@ -73,6 +73,9 @@ void pad_host_set(const PadState& s);
 void pad_host_frame(uint64_t frame);
 // What the game reads now
 PadState pad_host_seen();
+// (online, src/net/online.h) what the game reads from now on: the tick's record, in place of the host's pad and the script;
+// nullptr: the host's again
+void pad_host_online(const PadState* s);
 // The motors as the game last set them: the small one on / off, the big one's level
 struct PadMotors {
     bool small = false;

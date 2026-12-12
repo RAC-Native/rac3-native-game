@@ -125,6 +125,9 @@
 #include <runtime/ee/ee_thread.h>
 #include <runtime/ee/ps2_fpu.h>
 #include <runtime/iop/iop_modules.h>
+#ifdef RAC3_NET
+#include <net/online.h>
+#endif
 #include <runtime/ipu/movie_hw.h>
 #include <runtime/kernel/disc.h>
 #include <runtime/gs/gs_draw.h>
@@ -214,6 +217,12 @@ void game_entry() { loader_entry(); }
 bool testing_draws_from_update();
 bool pipeline_wanted() {
     if (const char* e = std::getenv("RAC3_PIPELINE"); e != nullptr && std::atoi(e) == 0) return false;
+#ifdef RAC3_NET
+    if (online::online_wanted()) {  // (online: the game frames on this thread, the state changed between them, src/net/online.h)
+        std::printf("[host] the pipelined frame off (online)\n");
+        return false;
+    }
+#endif
     if (testing_draws_from_update()) {
         std::printf("[host] the pipelined frame off (a testing mode)\n");
         return false;
@@ -1344,6 +1353,10 @@ int main(int /*argc*/, char** /*argv*/) {
         menu_input = devtools::dev_menu_owns_input();  // (the pad to the menu, or Ratchet moved by hand)
 #endif
         host::host_pad_frame(window, frame, menu_input);
+#ifdef RAC3_NET
+        // (online, src/net/online.h: one game frame a host frame, none while held: the lobby, the transfer, the others' records)
+        if (online::online_wanted()) game_frames = online::online_frame(frame) ? std::min(game_frames, 1) : 0;
+#endif
         prof::end(ev_zone);
         mrp::prof_frame(frame);
         mrp::frame_hooks_frame(frame);
