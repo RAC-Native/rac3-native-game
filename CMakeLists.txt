@@ -80,7 +80,7 @@ if(RAC3_MOVIES)
         message(STATUS "Movies: libavcodec not found (pkg-config): the game's movies cannot be opened")
     endif()
 endif()
-set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3 iop=rac3 movie=rac3)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
+set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3 iop=rac3 movie=rac3 gs_emu=rac3)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
 # (local engine work: -DRAC_ENGINE_DIR=<a rac-engine checkout> instead of the submodule; tools/native/gate.sh refuses it)
 set(RAC_ENGINE_DIR "" CACHE PATH "a rac-engine checkout to build instead of the submodule engine/ (local engine work only)")
 if(RAC_ENGINE_DIR)
@@ -149,8 +149,6 @@ add_dependencies(rac3_vk rac3_vk_shaders)
 # ---- runtime/ : the PS2 hardware layer only (EE / VU / GS), no game logic ----
 add_library(rac3_runtime STATIC
     runtime/kernel/disc.cpp
-    runtime/gs/gs_emu.cpp
-    runtime/gs/gs_store.cpp
     runtime/gs/gs_draw.cpp
 )
 target_include_directories(rac3_runtime PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
