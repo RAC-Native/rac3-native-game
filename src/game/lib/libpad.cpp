@@ -291,6 +291,8 @@ void pad_host_frame(uint64_t frame) {
 
 PadState pad_host_seen() { return seen(); }
 
+// (online: declared in src/net/online.cpp only, so libpad.h, a generator input, stays as it was)
+void pad_host_online(const PadState* s);
 void pad_host_online(const PadState* s) {
     g_online_on = s != nullptr;
     if (s != nullptr) g_online = *s;

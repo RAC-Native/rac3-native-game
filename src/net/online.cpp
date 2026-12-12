@@ -24,6 +24,12 @@
 #include <rac/net/state_sync.h>
 #include <runtime/kernel/ee_memory.h>
 
+namespace rac3 {
+// (libpad.cpp: what the game reads from now on, the tick's pad in place of the host's and the script; nullptr: the
+// host's again. Declared here, not in libpad.h: that header is a generator input)
+void pad_host_online(const PadState* s);
+}  // namespace rac3
+
 namespace rac3::online {
 
 namespace {
