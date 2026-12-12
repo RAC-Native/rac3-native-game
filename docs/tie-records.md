@@ -128,3 +128,30 @@ conditions (the relight bit, point lights); to be costed before it is built.
 
 **Cost.** 150-290 us a decision on the loaded machine (load 10-12, not a sign-off figure), against ~520 us for the widened run's whole
 tie pass at load ~7: a large part of what it would replace. It has to be made cheaper (or run off the game's thread) to pay.
+
+## The wide run's lit colours kept (12 December)
+
+The widened run lit every wide tie on every frame (about 175 a frame on level 1 at Daino's settings, against about 0.5 in the game's
+own run): the slots it lights are undone with its journal. `RAC3_PERF_TIE_KEEP=1` (src/perf/tie_light.cpp) keeps a tie's colours on
+the host by instance and LOD and puts them back in the slot that run gave it, while what they were made of is the same: the world
+matrix, the light it picks (0x1f17c0 + 64 * the low nibble of +0x18), the sphere, the fields, the class's word at +0x4c, the size.
+A tie with its relight bit is lit again (its other LODs forgotten); one with a blend or point lights is always lit by the routine;
+another level forgets everything. The tie's source colours are not compared: they are taken to change only with the relight bit.
+
+| level (widened, lod 4) | put back | lit | compared (=2) | differ |
+|---|---:|---:|---:|---:|
+| 1 | 254,948 | 1,380 | 254,948 | 0 |
+| 2 | 285,047 | 1,708 | 285,047 | 0 |
+| 23 | 130,614 | 1,323 | 130,614 | 0 |
+| 26 | 85,178 | 1,128 | 85,178 | 0 |
+| 29 | 85,148 | 1,095 | 85,148 | 0 |
+
+proof.sh with =1 and with =2: RAM every frame and shots identical to the switch-off run, 10/10 each. Not covered by these runs: blends
+and point lights (none met; both go to the routine). Off by default until its gain is measured on the 890M: the lighting it removes
+took 1.06 ms of the game's thread a widened frame on a loaded machine (load 11, not a sign-off figure).
+
+Two traps met on the way:
+- `ee_ram_ptr_write(a, n)` has the journal look at the first and last page of a write only: a copy over three pages can leave the
+  middle one unsaved, so not put back. Bulk writes go a page at a time.
+- Never leave the lighting out to time it: the unlit slots hold other data and the packet made of them stopped the GPU (a ring reset
+  on the 890M). `RAC3_PERF_TIE_LIGHT_AGAIN=n` makes it n times more instead, on the same picture.

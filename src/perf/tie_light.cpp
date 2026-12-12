@@ -168,7 +168,12 @@ bool keep(uint32_t inst, uint32_t tie, uint32_t cls, uint32_t slot) {
     Kept& k = g_kept[id];
     const bool hit = k.valid && k.key == p.key;
     if (hit && g_keep_mode == 1) {
-        std::memcpy(ee_ram_ptr_write(slot, size), k.colours.data(), size);
+        // (a page at a time: the journal looks at a write's first and last page only, one between them would not be put back)
+        for (uint32_t at = 0; at < size;) {
+            const uint32_t n = std::min(size - at, 0x1000u - ((slot + at) & 0xfffu));
+            std::memcpy(ee_ram_ptr_write(slot + at, n), k.colours.data() + at, n);
+            at += n;
+        }
         ++g_keep_hits;
         g_keep_bytes += size;
         return true;
