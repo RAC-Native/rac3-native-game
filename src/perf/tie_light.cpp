@@ -1,5 +1,6 @@
 // See tie_light.h.
 #include <perf/tie_light.h>
+#include <render/view_widen.h>
 
 #include <game/dispatch.h>
 #include <game/dispatch_observe.h>
@@ -37,6 +38,8 @@ uint64_t g_calls = 0, g_hand = 0, g_old = 0, g_checked = 0, g_differ = 0;
 bool g_blend_test = false;
 uint64_t g_blend_checked = 0, g_blend_differ = 0, g_blend_ties = 0;
 double g_cpu_ms = 0.0, g_cpu_max = 0.0;
+double g_again_ms = 0.0;
+uint64_t g_again = 0;  // (RAC3_PERF_TIE_LIGHT_AGAIN)
 uint32_t g_gen = 0;
 bool g_same = false;
 uint32_t g_addr = 0, g_xmask = 0;  // (the level in memory's copy and its exchange mask, dispatch_xmask)
@@ -193,6 +196,21 @@ eer::TrRet light(OrigRegs& r) {
         if (lv != nullptr) ++lv->hand;
         return hand_call(a0, a1, a2, a3, t0, t1, t2, t3, f0);
     };
+    // (testing, RAC3_PERF_TIE_LIGHT_AGAIN=n) the widened run's lighting made n times more from the same registers, the same colours
+    // written again: what the frame loses to it, on the same picture. (Never leave it out to time it: the slots unlit hold other
+    // data, the packet made of it stopped the GPU.)
+    static const int again = std::getenv("RAC3_PERF_TIE_LIGHT_AGAIN") != nullptr ? std::atoi(std::getenv("RAC3_PERF_TIE_LIGHT_AGAIN")) : 0;
+    if (again > 0 && g_mode == 1 && mrpw::view_widen_run() == 1) {
+        const double c0 = now_ms(CLOCK_THREAD_CPUTIME_ID);
+        host::EeRunState st;
+        host::ee_run_save(st);
+        for (int k = 0; k < again; ++k) {
+            hand();
+            host::ee_run_restore(st);
+            ++g_again;
+        }
+        g_again_ms += now_ms(CLOCK_THREAD_CPUTIME_ID) - c0;
+    }
     if (g_mode != 2 || g_calls % g_every != 0 || (g_check_level >= 0 && ov != g_check_level)) return hand();
     if (g_blend_test) blend_check(gen, [&]() { return hand_call(a0, a1, a2, a3, t0, t1, t2, t3, f0); }, ov);
     eer::TrRet out;
@@ -264,6 +282,7 @@ void report() {
         std::fprintf(stderr, "[tielight] forced blends: %llu calls checked (%llu ties blended), %llu differ\n",
                      static_cast<unsigned long long>(g_blend_checked), static_cast<unsigned long long>(g_blend_ties),
                      static_cast<unsigned long long>(g_blend_differ));
+    if (g_again != 0) std::fprintf(stderr, "[tielight] %llu calls made again in the widened run (testing), %.3f ms of CPU each\n", static_cast<unsigned long long>(g_again), g_again_ms / static_cast<double>(g_again));
     if (g_log) std::fprintf(stderr, "[tielight] the calls' CPU time %.3f ms (max %.3f ms)\n", g_cpu_ms, g_cpu_max);
     for (int l = 0; l < 40; ++l)
         if (g_level[l].hash != 0) std::fprintf(stderr, "[tielight]   level %d: hash %016llx\n", l, static_cast<unsigned long long>(g_level[l].hash));
