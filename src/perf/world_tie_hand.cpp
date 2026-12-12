@@ -37,6 +37,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <algorithm>
+#include <chrono>
+
+#include <render/view_lod.h>
+#include <render/view_widen.h>
 
 namespace rac3::world_hand {
 
@@ -65,13 +70,21 @@ struct TieDecision {
     uint32_t cls = 0, inst = 0, matrix = 0, alpha = 0, morph = 0, fade = 0;
     uint8_t lod = 0;
     bool clip = false;
+    bool operator==(const TieDecision&) const = default;
+};
+// (T3 step 2) the view a decision is made for: VU0's registers as setup() leaves them in it (vf12..15 the clip matrix, vf18..31 the
+// projection's and the camera's), the pass's maximum distance (s1), the scale of the classes' LOD distances (view_lod.h: 1 the game's)
+struct TieView {
+    vu0l::LState vu;
+    uint32_t max = 0;
+    float lod = 1.0f;
 };
 
 struct Cull {
     Q128 zero, at, v0, v1, a0, a1, a2, a3, t0, t1, t2, t3, t4, t5, t6, t7, s0, s1, s2, s3, s4, s5, s6, s7, t8, t9, sp, s8, ra;
     void setup();
     void classes();
-    void decide(std::vector<TieDecision>& out);
+    void decide(std::vector<TieDecision>& out, const TieView* view = nullptr);
 };
 
 // ---- 0x4afa28: the s registers saved, the scratchpad's tables (the lists' cursors 0x3f80.., the groups 0x3c00, the sines 0x3d00,
@@ -1229,7 +1242,8 @@ L_4b092c:;
 // ---- (native tie records T3) the cull's decision alone: the classes and instances as classes() takes them, the same tests on the
 // same VU0 copy (its registers as setup() leaves them), the LOD's choice, the clip test; nothing written but `out` and the copy
 // (the caller keeps the copy). The lists' room and the pass's maximum counted as the cull counts them. ----
-void Cull::decide(std::vector<TieDecision>& out) {
+// `view`: another view than memory's (its registers in the copy already); the class's LOD distances scaled as view_lod_patch scales them
+void Cull::decide(std::vector<TieDecision>& out, const TieView* view) {
     Q128 at = this->at, v0 = this->v0, v1 = this->v1, a0 = this->a0, a1 = this->a1, a2 = this->a2, a3 = this->a3, t0 = this->t0, t1 = this->t1, t2 = this->t2, t3 = this->t3, t4 = this->t4, t5 = this->t5, t6 = this->t6, t7 = this->t7, s0 = this->s0, s1 = this->s1, s2 = this->s2, s3 = this->s3, s4 = this->s4, s5 = this->s5, s6 = this->s6, s7 = this->s7, t8 = this->t8, t9 = this->t9, sp = this->sp, s8 = this->s8, ra = this->ra;
     Q128 zero{};
     // VU0's registers the per-instance test uses, on locals (vu0s.h) while `vl`; the registers it does not write clamped once
@@ -1274,6 +1288,7 @@ void Cull::decide(std::vector<TieDecision>& out) {
     // (the scratchpad as setup() left it: the class count and table, the ties, the matrices, the groups; read, never written)
     uint32_t ncls = LW(ra.w() + 0x3f80), ctab = LW(ra.w() + 0x3f84);
     uint32_t cls_index = 0;
+    if (view != nullptr) set32(s1, view->max);
 L_4afc68:
     if (ncls == 0) goto l_done;
     --ncls;
@@ -1293,6 +1308,8 @@ L_4afc68:
     {
         const bool c = v0.lo != zero.lo;
         LQC(16, s0.w() + 0x10);
+        if (view != nullptr && view->lod != 1.0f)
+            for (int k = 0; k < 3; ++k) S.vf[16].f[k] = std::min(S.vf[16].f[k] * view->lod, 1.0e5f);
         if (c) goto L_4afc68;
     }
     set32(s6, s6.w() + v1.w());
@@ -1600,6 +1617,38 @@ l_done:;
 }
 
 
+uint64_t g_dec_ns = 0, g_dec_timed = 0;
+// (RAC3_PERF_TIE_DECIDE=3, T3 step 2) the wide decision made in the game's own run, from the game's own state and the view alone,
+// against the one the widened run's state gave this frame (itself checked against that run's cull); the ties only the wide view has
+TieView g_wide_view;
+std::vector<TieDecision> g_wide_dec;
+bool g_wide_kept = false;
+uint64_t g_wide_frames = 0, g_wide_ties = 0, g_wide_differ = 0, g_wide_frames_differ = 0, g_wide_only = 0, g_wide_other = 0;
+void wide_check(const std::vector<TieDecision>& w, const std::vector<TieDecision>& own) {
+    uint64_t differ = w.size() > g_wide_dec.size() ? w.size() - g_wide_dec.size() : g_wide_dec.size() - w.size();
+    for (size_t k = 0; k < w.size() && k < g_wide_dec.size(); ++k)
+        if (!(w[k] == g_wide_dec[k])) {
+            if (differ++ == 0 && g_wide_frames_differ < 8)
+                std::fprintf(stderr, "[tie decide] wide, tie %zu: class %u inst %u LOD %d clip %d alpha %x morph %08x | widened run: class %u inst %u LOD %d clip %d alpha %x morph %08x\n",
+                             k, w[k].cls, w[k].inst, w[k].lod, w[k].clip, w[k].alpha, w[k].morph, g_wide_dec[k].cls, g_wide_dec[k].inst,
+                             g_wide_dec[k].lod, g_wide_dec[k].clip, g_wide_dec[k].alpha, g_wide_dec[k].morph);
+        }
+    ++g_wide_frames;
+    g_wide_ties += w.size();
+    g_wide_differ += differ;
+    if (differ != 0) ++g_wide_frames_differ;
+    // (both lists in the records' order: merged by instance)
+    std::vector<std::pair<uint32_t, uint8_t>> o;
+    o.reserve(own.size());
+    for (const TieDecision& d : own) o.emplace_back(d.inst, d.lod);
+    std::sort(o.begin(), o.end());
+    for (const TieDecision& d : w) {
+        const auto it = std::lower_bound(o.begin(), o.end(), std::make_pair(d.inst, uint8_t{0}));
+        if (it == o.end() || it->first != d.inst) ++g_wide_only;
+        else if (it->second != d.lod) ++g_wide_other;
+    }
+}
+
 // (RAC3_PERF_TIE_DECIDE=2) the decision against what the cull left in the scratchpad: its classes' records (0x800.., 16 bytes: the
 // class, +0x8 its words' offset from 0x2000, +0xc..+0xe its LOD lists' counts), the lists' words (LIFO a list, the matrix's packet
 // slot in bits 12..24 not compared), the ties to clip (0x3800.., 16 bytes, the word at +0x0, in their order)
@@ -1655,6 +1704,11 @@ void tie_decide_report() {
     std::fprintf(stderr, "[tie decide] %llu passes, %llu ties decided; %llu differences from the cull (in %llu passes)\n",
                  static_cast<unsigned long long>(g_dec_frames), static_cast<unsigned long long>(g_dec_ties),
                  static_cast<unsigned long long>(g_dec_differ), static_cast<unsigned long long>(g_dec_frames_differ));
+    std::fprintf(stderr, "[tie decide] %.1f us a decision\n", g_dec_timed != 0 ? g_dec_ns / 1000.0 / g_dec_timed : 0.0);
+    if (g_wide_frames != 0)
+        std::fprintf(stderr, "[tie decide] wide from the own state: %llu frames, %llu ties; %llu differences from the widened run (in %llu frames); %.1f%% only in the wide view, %.1f%% at another LOD\n",
+                     static_cast<unsigned long long>(g_wide_frames), static_cast<unsigned long long>(g_wide_ties), static_cast<unsigned long long>(g_wide_differ),
+                     static_cast<unsigned long long>(g_wide_frames_differ), 100.0 * g_wide_only / std::max<uint64_t>(g_wide_ties, 1), 100.0 * g_wide_other / std::max<uint64_t>(g_wide_ties, 1));
 }
 
 // The pass 0x4af6d0: the tie programs' register set (packet_ad 0x47, 0x5340b), the relight list's word (0x1d4bb0), the data cache
@@ -1770,14 +1824,33 @@ bool tie_pass(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in, ui
             return e != nullptr ? std::atoi(e) : 0;
         }();
         std::vector<TieDecision> dec;
+        const int view_run = mrpw::view_widen_run();
         if (decide_mode != 0) {
             const vu0l::LState keep = S;
             Cull d = c;
+            const auto t0_ = std::chrono::steady_clock::now();
             d.decide(dec);
+            g_dec_ns += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0_).count());
+            ++g_dec_timed;
             S = keep;
+            if (decide_mode == 3 && view_run == 1) {  // (the widened run: its view and its decision kept for the own run)
+                g_wide_view.vu = keep;
+                g_wide_view.max = c.s1.w();
+                g_wide_view.lod = mrpw::view_lod();
+                g_wide_dec = dec;
+                g_wide_kept = true;
+            } else if (decide_mode == 3 && view_run == 2 && g_wide_kept) {
+                g_wide_kept = false;
+                std::vector<TieDecision> w;
+                Cull e = c;
+                S = g_wide_view.vu;
+                e.decide(w, &g_wide_view);
+                S = keep;
+                wide_check(w, dec);
+            }
         }
         c.classes();
-        if (decide_mode == 2) decide_check(dec);
+        if (decide_mode >= 2) decide_check(dec);
         S.out();
         g_xr[1] = c.at;
         g_xr[3] = c.v1;
