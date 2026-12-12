@@ -8,7 +8,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 #include <map>
+#include <mutex>
 #include <memory>
 #include <string>
 #include <thread>
@@ -225,15 +227,22 @@ void on_event(const SessionEvent& e) {
             break;
         case SessionEvent::Kind::kEnded:
             g.message = std::string("the session ended (") + reason_name(e.reason) + "); the game goes on offline";
-            g.phase = Phase::kEnded;
-            pad_host_online(nullptr);
+            g.phase = Phase::kEnded;  // (the pad given back by online_frame, on the game's thread)
             break;
         default: break;
     }
 }
 
+// (online_frame and the keepalive thread: one at a time)
+std::mutex g_mutex;
+std::atomic<uint64_t> g_pumped_us{0};   // (the last pump, by either)
+std::atomic<uint64_t> g_frame_us{0};    // (the last online_frame)
+std::thread g_keepalive;
+std::atomic<bool> g_keepalive_stop{false};
+
 void pump() {
     if (!g.lockstep) return;
+    g_pumped_us.store(now_us(), std::memory_order_relaxed);
     g.lockstep->update(now_us());
     SessionEvent e;
     while (g.lockstep->poll(e)) on_event(e);
@@ -244,6 +253,30 @@ void pump() {
         g.last_desync = "tick " + std::to_string(tick) + ", member " + std::to_string(member);
         std::printf("[net] out of sync: %s\n", g.last_desync.c_str());
         std::fflush(stdout);
+    }
+}
+
+// the keepalive thread: a game frame can run for seconds (a level's load, a movie's start) without the main loop calling
+// online_frame; the session then goes silent and its peers time out after 5 s (runs b2/b3: both machines stopped hearing
+// each other near tick 600). While no frame pumped for 100 ms this thread pumps the Lockstep (and with it the session):
+// acknowledgements, keepalives, the others' records kept. rac1's net_play has the same (its keepalive thread)
+void keepalive_loop() {
+    while (!g_keepalive_stop.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (now_us() - g_pumped_us.load(std::memory_order_relaxed) < 100'000) continue;
+        std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
+        if (!lock.owns_lock()) continue;
+        if (g.lockstep && (g.phase == Phase::kPlaying || g.phase == Phase::kHostWait || g.phase == Phase::kGuestWait)) {
+            const uint64_t gap = now_us() - g_frame_us.load(std::memory_order_relaxed);
+            pump();
+            static uint64_t told_for = 0;  // (the frame time a line was printed for: once a stall)
+            if (gap >= 1'000'000 && told_for != g_frame_us.load()) {  // (once a stall, past a second: which machine, and when)
+                told_for = g_frame_us.load();
+                std::printf("[net] keepalive: no game frame for 1 s (tick %u, phase '%s'); the session kept alive\n",
+                            g.lockstep->tick(), phase_name(g.phase));
+                std::fflush(stdout);
+            }
+        }
     }
 }
 
@@ -261,6 +294,8 @@ void play_start(Session& session, Driver driver) {
         if (p.member != kHostMember && p.local_index == 0) ++guests;
     g.guests = guests;
     g.phase = session.is_host() ? (guests == 0 ? Phase::kPlaying : Phase::kHostWait) : Phase::kGuestSend;
+    g_pumped_us.store(now_us());
+    if (!g_keepalive.joinable()) g_keepalive = std::thread(keepalive_loop);
 }
 
 // the scripted lobby: false while it holds the frames
@@ -394,6 +429,8 @@ void guest_apply() {
 }  // namespace
 
 void online_exit(uint64_t host_frame) {
+    g_keepalive_stop.store(true);
+    if (g_keepalive.joinable()) g_keepalive.join();
     if (g.phase == Phase::kOff) return;
     std::printf("[net] host frame %llu: the process ends in phase '%s' at tick %lld (frames %llu, held %llu, desyncs %llu)\n",
                 static_cast<unsigned long long>(host_frame), phase_name(g.phase), static_cast<long long>(g.last_tick),
@@ -412,6 +449,8 @@ bool online_wanted() {
 
 bool online_frame(uint64_t host_frame) {
     if (!online_wanted() || host_frame < g_auto.at) return true;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_frame_us.store(now_us(), std::memory_order_relaxed);
     if (g.phase == Phase::kOff) g.phase = Phase::kLobby;
     if (g.phase == Phase::kLobby) {
         const bool go = lobby_frame(host_frame);

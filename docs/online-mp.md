@@ -207,4 +207,9 @@ level 1; both "playing"). Two findings:
   on its way out (`online_exit`: "[net] ... the process ends in phase ... at tick N", the guest sees the member leave), and
   a status line every 600 host frames ("[net] host frame F: playing, tick T, frames, held, desyncs") shows how far the play
   got. Give the host more frames than the guest.
+  Correction (the chain's logs): b2/b3 had RAC3_FRAMES=400000 and both processes lived on; the guest played 509 / 582
+  ticks in sync, then neither heard the other for 5 s. A game frame that runs for seconds (a load, a movie's start) keeps
+  the main loop from calling online_frame, so that machine's session goes silent. Now a keepalive thread pumps the
+  Lockstep (and the session) whenever no frame did for 100 ms, as rac1's does, and says once per stall "[net] keepalive: no
+  game frame for 1 s (tick T ...)".
 
