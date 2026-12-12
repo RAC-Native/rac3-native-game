@@ -41,6 +41,7 @@ double g_cpu_ms = 0.0, g_cpu_max = 0.0;
 double g_again_ms = 0.0;
 uint64_t g_again = 0;  // (RAC3_PERF_TIE_LIGHT_AGAIN)
 uint32_t g_gen = 0;
+bool g_keep_reset = false;  // (RAC3_PERF_TIE_KEEP: another level in memory)
 bool g_same = false;
 uint32_t g_addr = 0, g_xmask = 0;  // (the level in memory's copy and its exchange mask, dispatch_xmask)
 struct Level {
@@ -93,6 +94,7 @@ bool here() {
     const uint32_t g = lv_generation();
     if (g != g_gen) {
         g_gen = g;
+        g_keep_reset = true;
         const int ov = dispatch_overlay();
         const uint32_t a = lv_here() ? (ov > 1 ? lv_addr(kLight) : kLight) : 0;
         const uint64_t h = a != 0 ? norm_hash(a, kWords) : 0;
@@ -113,6 +115,85 @@ double now_ms(clockid_t c) {
     timespec ts;
     clock_gettime(c, &ts);
     return static_cast<double>(ts.tv_sec) * 1e3 + static_cast<double>(ts.tv_nsec) / 1e6;
+}
+
+// (RAC3_PERF_TIE_KEEP) the widened run's colours kept: by instance and LOD, with everything the lighting made them of that can
+// change in a level (the tie's source colours are taken to change only with its relight bit, which lights it again). A tie with a
+// blend of two lights or with point lights is always lit by the routine.
+int g_keep_mode = 0;
+struct KeepKey {
+    uint8_t matrix[64], light[64], sphere[16];
+    uint32_t fields, flags, word, size;
+    bool operator==(const KeepKey& o) const { return std::memcmp(this, &o, sizeof *this) == 0; }
+};
+static_assert(sizeof(KeepKey) == 160);
+struct Kept {
+    KeepKey key{};
+    std::vector<uint8_t> colours;
+    bool valid = false;
+};
+struct Pending {
+    uint32_t id, slot;
+    KeepKey key;
+    bool check;
+};
+constexpr uint32_t kLods = 4, kInsts = 0x4000;
+std::vector<Kept> g_kept;  // (instance * kLods + LOD, made as they come)
+std::vector<Pending> g_pending;
+uint64_t g_keep_hits = 0, g_keep_lit = 0, g_keep_relit = 0, g_keep_not = 0, g_keep_checked = 0, g_keep_differ = 0, g_keep_bytes = 0;
+
+bool keep(uint32_t inst, uint32_t tie, uint32_t cls, uint32_t slot) {
+    const uint32_t sel = lhu(tie + 0x18), pts = lhu(tie + 0x1a), lod = lbu(tie + 0x1f), fl = lbu(tie + 0x1e);
+    const uint32_t size = 16u * lhu(tie + 0x16);
+    if ((sel & 0xff00) != 0 || pts != 0xffff || lod >= kLods || inst >= kInsts || size == 0 || size > 0x4000) {
+        ++g_keep_not;
+        return false;
+    }
+    const uint32_t id = inst * kLods + lod;
+    if (id >= g_kept.size()) g_kept.resize((inst + 1) * kLods);
+    if ((fl & 1) != 0) {
+        for (uint32_t k = 0; k < kLods; ++k) g_kept[inst * kLods + k].valid = false;
+        ++g_keep_relit;
+    }
+    Pending p;
+    p.id = id;
+    p.slot = slot;
+    std::memcpy(p.key.matrix, ee_ram_ptr_read(lw(lv_addr(0x001e0f5cu)) + 64u * inst), 64);
+    std::memcpy(p.key.light, ee_ram_ptr_read(lv_addr(0x001f17c0u) + 64u * (sel & 0xf)), 64);
+    std::memcpy(p.key.sphere, ee_ram_ptr_read(tie), 16);
+    p.key.fields = sel;
+    p.key.flags = fl & 2;
+    p.key.word = (lhu(cls + 0x3c) & 0x10) != 0 ? lw(cls + 0x4c) : 0;
+    p.key.size = size;
+    Kept& k = g_kept[id];
+    const bool hit = k.valid && k.key == p.key;
+    if (hit && g_keep_mode == 1) {
+        std::memcpy(ee_ram_ptr_write(slot, size), k.colours.data(), size);
+        ++g_keep_hits;
+        g_keep_bytes += size;
+        return true;
+    }
+    p.check = hit;
+    g_pending.push_back(p);
+    return false;
+}
+
+// the ties the routine lit: their colours taken (RAC3_PERF_TIE_KEEP=2: or compared with the kept ones)
+void keep_done() {
+    for (const Pending& p : g_pending) {
+        const uint8_t* at = static_cast<const uint8_t*>(ee_ram_ptr_read(p.slot));
+        Kept& k = g_kept[p.id];
+        if (p.check) {
+            ++g_keep_checked;
+            if (std::memcmp(at, k.colours.data(), p.key.size) != 0 && g_keep_differ++ < 8)
+                std::fprintf(stderr, "[tielight] kept colours differ: level %d instance %u LOD %u\n", dispatch_overlay(), p.id / kLods, p.id % kLods);
+        }
+        ++g_keep_lit;
+        k.key = p.key;
+        k.colours.assign(at, at + p.key.size);
+        k.valid = true;
+    }
+    g_pending.clear();
 }
 
 // the port as dispatch_tr calls the generated routine (tr_call): the observer told before and after, the registers the routine does
@@ -211,6 +292,17 @@ eer::TrRet light(OrigRegs& r) {
         }
         g_again_ms += now_ms(CLOCK_THREAD_CPUTIME_ID) - c0;
     }
+    if (g_keep_mode != 0 && g_mode == 1 && mrpw::view_widen_run() == 1) {
+        if (g_keep_reset) {
+            g_kept.clear();
+            g_keep_reset = false;
+        }
+        tie_light_hand::g_keep = keep;
+        const eer::TrRet ret = hand();
+        tie_light_hand::g_keep = nullptr;
+        keep_done();
+        return ret;
+    }
     if (g_mode != 2 || g_calls % g_every != 0 || (g_check_level >= 0 && ov != g_check_level)) return hand();
     if (g_blend_test) blend_check(gen, [&]() { return hand_call(a0, a1, a2, a3, t0, t1, t2, t3, f0); }, ov);
     eer::TrRet out;
@@ -232,6 +324,7 @@ void install() {
     if (const char* e = std::getenv("RAC3_PERF_TIE_LIGHT")) g_mode = std::atoi(e);
     if (const char* e = std::getenv("RAC3_PERF_TIE_LIGHT_EVERY")) g_every = std::max<uint64_t>(1, std::strtoull(e, nullptr, 10));
     if (const char* e = std::getenv("RAC3_PERF_TIE_LIGHT_LEVEL")) g_check_level = std::atoi(e);
+    if (const char* e = std::getenv("RAC3_PERF_TIE_KEEP")) g_keep_mode = std::atoi(e);
     if (const char* e = std::getenv("RAC3_LOAD_LOG")) g_log = std::atoi(e) != 0;
     if (const char* e = std::getenv("RAC3_PERF_TIE_LIGHT_BLEND")) g_blend_test = std::atoi(e) != 0;
     if (g_mode != 0)
@@ -282,6 +375,11 @@ void report() {
         std::fprintf(stderr, "[tielight] forced blends: %llu calls checked (%llu ties blended), %llu differ\n",
                      static_cast<unsigned long long>(g_blend_checked), static_cast<unsigned long long>(g_blend_ties),
                      static_cast<unsigned long long>(g_blend_differ));
+    if (g_keep_mode != 0)
+        std::fprintf(stderr, "[tielight] kept colours: %llu ties put back (%.1f MB), %llu lit and kept, %llu with the relight bit, %llu not kept (blend, points, size); %llu checked, %llu differ\n",
+                     static_cast<unsigned long long>(g_keep_hits), static_cast<double>(g_keep_bytes) / 1048576.0, static_cast<unsigned long long>(g_keep_lit),
+                     static_cast<unsigned long long>(g_keep_relit), static_cast<unsigned long long>(g_keep_not),
+                     static_cast<unsigned long long>(g_keep_checked), static_cast<unsigned long long>(g_keep_differ));
     if (g_again != 0) std::fprintf(stderr, "[tielight] %llu calls made again in the widened run (testing), %.3f ms of CPU each\n", static_cast<unsigned long long>(g_again), g_again_ms / static_cast<double>(g_again));
     if (g_log) std::fprintf(stderr, "[tielight] the calls' CPU time %.3f ms (max %.3f ms)\n", g_cpu_ms, g_cpu_max);
     for (int l = 0; l < 40; ++l)

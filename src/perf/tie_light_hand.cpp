@@ -42,6 +42,7 @@
 
 namespace rac3::tie_light_hand {
 
+bool (*g_keep)(uint32_t inst, uint32_t tie, uint32_t cls, uint32_t slot) = nullptr;
 Paths g_paths;
 
 namespace {
@@ -320,6 +321,7 @@ eer::TrRet body(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in, 
                     continue;
                 }
             }
+            if (g_keep != nullptr && g_keep(t9.w(), t8.w(), s7.w(), s4.w())) continue;  // (its colours put in its slot by the host)
             set32(v0, LW(s7.w() + 0x20));
             v1.lo = LHU(s7.w() + 0x3a);
             set32(s0, LW(s7.w() + 0x30));
