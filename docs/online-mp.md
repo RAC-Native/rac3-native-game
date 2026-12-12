@@ -195,3 +195,16 @@ and start the guest once the host prints "hosting".
 Pass: both reach "playing", the guest's transfer checks, `[net]` tick lines on both with `desyncs 0`. A desync names the
 tick: then the state outside the EE's memory the transfer or the frame misses (VU memory, the GS replica, the IOP, host-side
 statics of the native ports) is next, as rac1's `sim_state` did for rac1.
+
+**First runs (b1-b3 on 1549e90, 2026-12-12).** The transfer works (b1: 7370 pages from the intro movie; b2: 446 pages in
+level 1; both "playing"). Two findings:
+- b1, joined in the intro movie: the guest aborted soon after ("Pointer resolution out of bounds: 0x10010000"): state outside
+  the EE's memory the transfer does not carry (the movie's decoder, hardware registers). For now a join is supported in a
+  level only (RAC3_NET_AUTO_AT past the level's load); a quiet-frame rule as rac1's (the host serves at a frame with no
+  movie, no stream) comes next.
+- b2, b3: the guest timed out after the host had gone silent. A held frame counts toward RAC3_FRAMES, so the host (held
+  while the guest is slower) reached its RAC3_FRAMES and ended, silently, at tick 599. Now the process leaves the session
+  on its way out (`online_exit`: "[net] ... the process ends in phase ... at tick N", the guest sees the member leave), and
+  a status line every 600 host frames ("[net] host frame F: playing, tick T, frames, held, desyncs") shows how far the play
+  got. Give the host more frames than the guest.
+

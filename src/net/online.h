@@ -26,4 +26,8 @@ bool online_wanted();
 // run it, the pad and the PC's look and item keys set to the tick's (online) or left as they were (offline)
 bool online_frame(uint64_t host_frame);
 
+// the main loop's end (RAC3_FRAMES reached, the window closed): the session left, its members told at once (a scripted
+// host that ends first otherwise goes silent and its guests time out 5 s later, which reads as a network fault)
+void online_exit(uint64_t host_frame);
+
 }  // namespace rac3::online

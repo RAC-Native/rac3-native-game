@@ -393,6 +393,18 @@ void guest_apply() {
 
 }  // namespace
 
+void online_exit(uint64_t host_frame) {
+    if (g.phase == Phase::kOff) return;
+    std::printf("[net] host frame %llu: the process ends in phase '%s' at tick %lld (frames %llu, held %llu, desyncs %llu)\n",
+                static_cast<unsigned long long>(host_frame), phase_name(g.phase), static_cast<long long>(g.last_tick),
+                static_cast<unsigned long long>(g.frames), static_cast<unsigned long long>(g.stalls), static_cast<unsigned long long>(g.desyncs));
+    if (g.session != nullptr && g.phase != Phase::kEnded && g.phase != Phase::kFailed) {
+        g.session->leave(now_us());
+        std::printf("[net] left the session on the way out (its members told)\n");
+    }
+    std::fflush(stdout);
+}
+
 bool online_wanted() {
     if (g_auto.mode < 0) auto_read();
     return g_auto.mode > 0;
@@ -414,6 +426,12 @@ bool online_frame(uint64_t host_frame) {
     }
     pump();
     log_phase(host_frame);
+    if (host_frame % 600 == 0 && g.lockstep) {  // (every 600 host frames, held ones too: where the play stands)
+        std::printf("[net] host frame %llu: %s, tick %u, frames %llu, held %llu, desyncs %llu\n", static_cast<unsigned long long>(host_frame),
+                    phase_name(g.phase), g.lockstep->tick(), static_cast<unsigned long long>(g.frames),
+                    static_cast<unsigned long long>(g.stalls), static_cast<unsigned long long>(g.desyncs));
+        std::fflush(stdout);
+    }
     switch (g.phase) {
         case Phase::kGuestSend: guest_send_hashes(); return false;
         case Phase::kGuestApply: guest_apply(); log_phase(host_frame); return false;

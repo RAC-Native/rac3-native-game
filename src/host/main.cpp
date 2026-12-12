@@ -1462,6 +1462,9 @@ int main(int /*argc*/, char** /*argv*/) {
         RAC3_PROF_ZONE(kEvents);
         glfwPollEvents();
     }
+#ifdef RAC3_NET
+    online::online_exit(frame);  // (the session left, its members told: src/net/online.h)
+#endif
     host::gs_display_stop();  // (the sink's thread done: the reports below read its state)
     std::printf("[host] %llu frames%s\n", static_cast<unsigned long long>(frame), game_returned ? " (the game's entry returned)" : "");
     rac3::vu0::fallback_report();  // (testing, RAC3_VU_FALLBACK=1: the VU starts no port ran)
