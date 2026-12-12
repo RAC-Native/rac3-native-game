@@ -187,6 +187,11 @@ The run (two headless processes on one PC, the host's pad scripted):
     RAC3_NET_AUTO=host RAC3_PAD_SCRIPT=... rac3-native --headless ... > host.log
     RAC3_NET_AUTO=join:127.0.0.1 rac3-native --headless ... > guest.log
 
+A guest that finds no host (started first, or the host still loading) joins again every second, up to 120 times
+(`[net] ... no host yet ... joining again`). A held frame counts toward RAC3_FRAMES: the host waits in the lobby from
+RAC3_NET_AUTO_AT, so give both runs enough frames past it (the chain's recipe: RAC3_NET_AUTO_AT=3100, RAC3_FRAMES=9000)
+and start the guest once the host prints "hosting".
+
 Pass: both reach "playing", the guest's transfer checks, `[net]` tick lines on both with `desyncs 0`. A desync names the
 tick: then the state outside the EE's memory the transfer or the frame misses (VU memory, the GS replica, the IOP, host-side
 statics of the native ports) is next, as rac1's `sim_state` did for rac1.

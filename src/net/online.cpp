@@ -157,8 +157,11 @@ struct Play {
     uint64_t stalls = 0, frames = 0, desyncs = 0;
     std::string last_desync;
     Phase logged = Phase::kOff;
+    int join_tries = 0;        // (a guest that found no host yet: asked again every second, up to kJoinTries)
+    uint64_t join_again_us = 0;
 };
 Play g;
+constexpr int kJoinTries = 120;
 
 const char* phase_name(Phase p) {
     switch (p) {
@@ -262,6 +265,10 @@ void play_start(Session& session, Driver driver) {
 
 // the scripted lobby: false while it holds the frames
 bool lobby_frame(uint64_t host_frame) {
+    if (!g.lobby && now_us() < g.join_again_us) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return false;
+    }
     if (!g.lobby) {
         const std::string name = g_auto.mode == 1 ? "host" : "guest";
         LobbyConfig c;
@@ -301,6 +308,16 @@ bool lobby_frame(uint64_t host_frame) {
     }
     switch (l.state()) {
         case LobbyState::kEnded:
+            // (a guest started before its host, or the host not listening yet: the join again in a second)
+            if (g_auto.mode == 2 && ++g.join_tries <= kJoinTries) {
+                std::printf("[net] host frame %llu: no host yet (%s), joining again in a second (%d)\n",
+                            static_cast<unsigned long long>(host_frame), l.end().detail.c_str(), g.join_tries);
+                std::fflush(stdout);
+                g.lobby.reset();
+                g.logged_lobby = LobbyState::kIdle;
+                g.join_again_us = now_us() + 1'000'000;
+                return false;
+            }
             fail(std::string("the lobby ended: ") + l.end().detail);
             return true;
         case LobbyState::kHosting:
