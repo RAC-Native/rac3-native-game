@@ -58,7 +58,29 @@ set(RAC_KNOB_COROUTINE 0)          # (the game's coroutine: ucontext; Windows: t
 set(RAC_KNOB_WIN32_THREAD_LIST 0)  # (Windows: the profiler's thread list a system snapshot at each sample)
 set(RAC_KNOB_JOBS_ONE_CALLER 0)    # (the job pool: no mutex for two callers at once)
 set(RAC_KNOB_VK_RAY_TRACING 0)     # (the device's ray queries left off: RAC3 has no Water Reflections)
-set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3 iop=rac3)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
+# The movies' MPEG-2 pictures (the engine's ps2 group movie, its form rac3: engine docs/a5-gs-movie.md): FFmpeg's libavcodec
+# when pkg-config finds it (optional), the target ffmpeg_avcodec the engine links (RAC_KNOB_MOVIE_DECODER: 1 when it exists).
+# Without it the game's player finds a movie that cannot be opened.
+option(RAC3_MOVIES "Decode the game's movies with libavcodec when found" ON)
+if(RAC3_MOVIES)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(RAC3_AVCODEC QUIET IMPORTED_TARGET libavcodec libavutil)
+        # (a Homebrew FFmpeg when the system has no development files for it)
+        if(NOT RAC3_AVCODEC_FOUND AND NOT CMAKE_CROSSCOMPILING AND EXISTS "/home/linuxbrew/.linuxbrew/lib/pkgconfig/libavcodec.pc")
+            set(ENV{PKG_CONFIG_PATH} "/home/linuxbrew/.linuxbrew/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
+            pkg_check_modules(RAC3_AVCODEC QUIET IMPORTED_TARGET libavcodec libavutil)
+        endif()
+    endif()
+    if(RAC3_AVCODEC_FOUND)
+        message(STATUS "Movies: libavcodec ${RAC3_AVCODEC_libavcodec_VERSION}")
+        add_library(ffmpeg_avcodec INTERFACE)
+        target_link_libraries(ffmpeg_avcodec INTERFACE PkgConfig::RAC3_AVCODEC)
+    else()
+        message(STATUS "Movies: libavcodec not found (pkg-config): the game's movies cannot be opened")
+    endif()
+endif()
+set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3 iop=rac3 movie=rac3)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
 # (local engine work: -DRAC_ENGINE_DIR=<a rac-engine checkout> instead of the submodule; tools/native/gate.sh refuses it)
 set(RAC_ENGINE_DIR "" CACHE PATH "a rac-engine checkout to build instead of the submodule engine/ (local engine work only)")
 if(RAC_ENGINE_DIR)
@@ -127,7 +149,6 @@ add_dependencies(rac3_vk rac3_vk_shaders)
 # ---- runtime/ : the PS2 hardware layer only (EE / VU / GS), no game logic ----
 add_library(rac3_runtime STATIC
     runtime/kernel/disc.cpp
-    runtime/ipu/movie_hw.cpp
     runtime/gs/gs_emu.cpp
     runtime/gs/gs_store.cpp
     runtime/gs/gs_draw.cpp
@@ -140,27 +161,6 @@ target_link_libraries(rac3_runtime PRIVATE rac::platform)  # (A1: the engine's i
 # context and the profiler are the engine's)
 target_link_libraries(rac3_runtime PRIVATE rac3_vk rac::vk rac::profiler)
 
-# The movies' MPEG-2 pictures (runtime/ipu/movie_hw.cpp, standing in for the game's movie player): FFmpeg's libavcodec
-# when pkg-config finds it (optional). Without it the game's player finds a movie that cannot be opened.
-option(RAC3_MOVIES "Decode the game's movies with libavcodec when found" ON)
-if(RAC3_MOVIES)
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(RAC3_AVCODEC QUIET IMPORTED_TARGET libavcodec libavutil)
-        # (a Homebrew FFmpeg when the system has no development files for it)
-        if(NOT RAC3_AVCODEC_FOUND AND NOT CMAKE_CROSSCOMPILING AND EXISTS "/home/linuxbrew/.linuxbrew/lib/pkgconfig/libavcodec.pc")
-            set(ENV{PKG_CONFIG_PATH} "/home/linuxbrew/.linuxbrew/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
-            pkg_check_modules(RAC3_AVCODEC QUIET IMPORTED_TARGET libavcodec libavutil)
-        endif()
-    endif()
-    if(RAC3_AVCODEC_FOUND)
-        message(STATUS "Movies: libavcodec ${RAC3_AVCODEC_libavcodec_VERSION}")
-        target_link_libraries(rac3_runtime PUBLIC PkgConfig::RAC3_AVCODEC)
-        target_compile_definitions(rac3_runtime PRIVATE RAC3_HAVE_AVCODEC=1)
-    else()
-        message(STATUS "Movies: libavcodec not found (pkg-config): the game's movies cannot be opened")
-    endif()
-endif()
 
 # ---- src/formats/ : decoders for the game's file formats (the level container and core; docs/formats/level-core.md).
 # Host code for the setup's export and the dev tools; not linked by the game ----
