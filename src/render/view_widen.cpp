@@ -1251,6 +1251,14 @@ void part_walk_overlay(Picture& pic, size_t k, uint32_t chcr, const std::vector<
     (void)ram;
 }
 
+// the once run's packets, sent as memory holds them: each buffer's first part and whether it has been sent since its draw frame (a
+// second time: a packet no draw frame built)
+struct OncePacket {
+    uint32_t base;
+    bool sent;
+};
+std::vector<OncePacket> g_once_packets;
+
 // orig: (none) the game starts a transfer (ee_hw_observe.h g_dma_kick_observer). A part of a widened frame's packet (0x4c1d30 at the
 // next frame's start sends the first; the game's DMA handler the others, as the DMAC stops at each): its copy sent, the widened
 // run's part, unless sent already; the game's own transfer silent. In the game's own run of a draw frame, every transfer silent.
@@ -1265,6 +1273,18 @@ void on_kick(int ch, uint32_t tadr) {
         }
         std::fprintf(stderr, "[view-kick] frame %llu run %d journal %d tadr %06x pics:%s\n", static_cast<unsigned long long>(g_host_frame), g_run,
                      ee_journal_active() ? 1 : 0, tadr, l.c_str());
+    }
+    if (ch == 1 && !g_once_packets.empty() && !ee_journal_active()) {
+        const uint32_t t = tadr & 0x01fffff0u;
+        const auto it = std::find_if(g_once_packets.rbegin(), g_once_packets.rend(), [&](const OncePacket& p) { return p.base == t; });
+        if (it != g_once_packets.rend()) {
+            if (it->sent) {  // (the buffer sent again: a packet no draw frame built, as below)
+                g_once_packets.clear();
+                hud_wide_packet_unnoted();
+            } else {
+                it->sent = true;
+            }
+        }
     }
     if (ch == 1 && !g_pics.empty()) {
         const uint32_t t = tadr & 0x01fffff0u;
@@ -2182,6 +2202,10 @@ eer::TrRet once_frame(const Run& run, float xs, float ys, float lod) {
         }
     window_close();
     g_once_frame = false;
+    const uint32_t base = lw(kBuffers() + 4 * lw(kCurrent())) & 0x01fffff0u;
+    std::erase_if(g_once_packets, [&](const OncePacket& p) { return p.base == base; });
+    g_once_packets.push_back({base, false});
+    if (g_once_packets.size() > 2) g_once_packets.erase(g_once_packets.begin());
     ++g_once_frames;
     return ret;
 }
