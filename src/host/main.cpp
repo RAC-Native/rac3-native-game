@@ -219,7 +219,9 @@ bool testing_draws_from_update();
 bool pipeline_wanted() {
     if (const char* e = std::getenv("RAC3_PIPELINE"); e != nullptr && std::atoi(e) == 0) return false;
 #ifdef RAC3_NET
-    if (online::online_wanted()) {  // (online: the game frames on this thread, the state changed between them, src/net/online.h)
+    if (online::online_wanted()) {
+        mrpw::view_widen_exact(true);  // (the same memory on every machine, whatever its view)
+        // (online: the game frames on this thread, the state changed between them, src/net/online.h)
         std::printf("[host] the pipelined frame off (online)\n");
         return false;
     }

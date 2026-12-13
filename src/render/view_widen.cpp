@@ -1435,6 +1435,7 @@ void own_hw_take(const HwState& own, const HwState& wide) {
         if (own.regs.find(k) == own.regs.end()) g_own_hw.push_back({k, 0, v, false, true});
 }
 bool g_single = false;  // (the single run's frame going on: g_own kept)
+bool g_once_frame = false;  // (the once run's frame going on)
 bool g_in_own = false;  // (rerun_pass's run in the own world going on)
 uint32_t g_rerun_label = 0;  // (the step being run: a hook's address, or 0x100 + a frame step's number; RAC3_VIEW_TRACE_ADDR)  // (RAC3_VIEW_RERUN=0, testing: every pass once, widened)
 
@@ -1556,7 +1557,7 @@ void window_open(float xs, float ys) {
         std::erase_if(g_setup_runs, [](const EeByteRun& r) { return on_stack(r.addr); });
     }
     stack_restore();
-    g_single = journal;
+    g_single = journal && !g_once_frame;  // (the once run keeps no own world)
     if (g_single) pkt_open();
     g_own_regs.clear();
     g_own_vu.clear();
@@ -1890,6 +1891,9 @@ void pp_report() {
 // ---- the oracle (RAC3_VIEW_RUNS=2): the double run, and what the single run leaves that the game's own does not ----
 
 bool g_double = false, g_oracle = false;
+uint64_t g_once_frames = 0;
+bool g_once = false;                     // (the once run: view_widen.h)
+std::atomic<bool> g_exact{false};        // (view_widen_exact: the double run whatever the default)
 uint64_t g_oracle_every = 500;
 struct DiffStat {
     uint64_t frames = 0, first = 0, last = 0;
@@ -2137,6 +2141,51 @@ eer::TrRet oracle2_frame(const std::function<eer::TrRet()>& run, float xs, float
     return ret;
 }
 
+// orig: (none) a draw frame whose packet is sent as memory holds it, after widened ones whose packets are not all sent yet
+void plain_picture() {
+    if (g_pics.empty()) return;
+    auto pic = std::make_unique<Picture>();
+    pic->plain = true;
+    pic->base = lw(kBuffers() + 4 * lw(kCurrent()));
+    pic->own_parts = {pic->base & 0x01fffff0u};
+    while (g_pics.size() >= 2) g_pics.erase(g_pics.begin());
+    g_pics.push_back(std::move(pic));
+    if (g_pics.front()->plain) g_pics.clear();
+}
+
+// orig: (none) the once run (view_widen.h): the draw frame run one time, widened, its Level of Detail's distances put back after it
+template <class Run>
+eer::TrRet once_frame(const Run& run, float xs, float ys, float lod) {
+    static std::vector<EeByteRun> lod_runs;
+    lod_runs.clear();
+    g_once_frame = true;
+    window_open(xs, ys);
+    if (lod != 1.0f) {
+        host::EeRunState before;
+        host::ee_run_save(before);
+        ee_journal_begin();
+        view_lod_patch(lod);
+        ee_journal_commit(lod_runs);
+        host::ee_run_restore(before);
+        uint8_t* ram = ee_get_ram_base();
+        std::erase_if(lod_runs, [&](const EeByteRun& r) {  // (the stack's bytes: the patch's calls' frames, put back now)
+            if (!on_stack(r.addr)) return false;
+            std::memcpy(ram + (r.addr & (OwnWorld::kRam - 1)), r.before.data(), r.before.size());
+            return true;
+        });
+    }
+    const eer::TrRet ret = run();
+    for (const EeByteRun& r : lod_runs)  // (a byte the frame wrote itself is the frame's)
+        for (size_t i = 0; i < r.after.size(); ++i) {
+            uint8_t* m = OwnWorld::mem(OwnWorld::idx(r.addr + static_cast<uint32_t>(i)));
+            if (*m == r.after[i]) *m = r.before[i];
+        }
+    window_close();
+    g_once_frame = false;
+    ++g_once_frames;
+    return ret;
+}
+
 // orig: (none) the draw frame 0x4010d0 (the outermost hook): with the defaults as it is; widened, once with the targeted fixes (or
 // twice: the oracle, view_widen.h)
 eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3,
@@ -2168,16 +2217,16 @@ eer::TrRet frame_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
         if (g_pics.empty() || !lv_here()) return run();
         // (the double run turned off: the packets of the widened draw frames before sent as their pictures, this one as it is)
         const eer::TrRet r = run();
-        auto pic = std::make_unique<Picture>();
-        pic->plain = true;
-        pic->base = lw(kBuffers() + 4 * lw(kCurrent()));
-        pic->own_parts = {pic->base & 0x01fffff0u};
-        while (g_pics.size() >= 2) g_pics.erase(g_pics.begin());
-        g_pics.push_back(std::move(pic));
-        if (g_pics.front()->plain) g_pics.clear();
+        plain_picture();
         return r;
     }
     const float xs = w * f, ys = game_wide ? f * (4.0f / 3.0f) : f;
+    if (g_once && !g_exact.load(std::memory_order_relaxed)) {
+        if (g_frames++ == 0) std::printf("[view] the widened view: x %.3f, y %.3f (the draw frame drawn once, widened: RAC3_VIEW_RUNS=2 the exact double run)\n", xs, ys);
+        const eer::TrRet r = once_frame(run, xs, ys, lod);
+        plain_picture();
+        return r;
+    }
     if (!dbl && g_oracle2) return oracle2_frame(run, xs, ys);
     if (!dbl) {
         // the single run: the frame drawn in the widened projection, the game's own put back where the game reads it
@@ -2315,9 +2364,11 @@ void view_widen_install() {
     const char* runs = std::getenv("RAC3_VIEW_RUNS");
     g_oracle = std::getenv("RAC3_VIEW_ORACLE") != nullptr && std::atoi(std::getenv("RAC3_VIEW_ORACLE")) != 2;
     g_oracle2 = std::getenv("RAC3_VIEW_ORACLE") != nullptr && std::atoi(std::getenv("RAC3_VIEW_ORACLE")) == 2;
-    // the double run is the default; RAC3_VIEW_RUNS=1 the single run (M15: the game's state the same as at 4:3 but for bytes of the
+    // the once run is the default; RAC3_VIEW_RUNS=2 the double run, =1 the single run (M15: the game's state the same as at 4:3 but for bytes of the
     // frame packet buffers, the same pictures, not faster on the tour: settings.md "The single run")
-    g_double = !g_oracle2 && (g_oracle || runs == nullptr || std::atoi(runs) != 1);
+    const int nruns = runs == nullptr ? 0 : std::atoi(runs);
+    g_once = !g_oracle && !g_oracle2 && (runs == nullptr || nruns == 0);
+    g_double = !g_oracle2 && (g_oracle || nruns != 1);
     if (const char* e = std::getenv("RAC3_VIEW_ORACLE_EVERY")) g_oracle_every = std::max<uint64_t>(1, std::strtoull(e, nullptr, 10));
     g_prev = dispatch_hook_of(kFrame);
     dispatch_set_hook(kFrame, &frame_hook);
@@ -2341,6 +2392,8 @@ void view_widen_report() {
     if (g_oracle2)
         std::fprintf(stderr, "[view-oracle2] at exit: %llu frames, %llu with RAM differing, %llu the scratchpad\n", static_cast<unsigned long long>(g_o2_frames),
                      static_cast<unsigned long long>(g_o2_dirty), static_cast<unsigned long long>(g_o2_spr));
+    if (g_once_frames != 0)
+        std::fprintf(stderr, "[view] the once run: %llu draw frames\n", static_cast<unsigned long long>(g_once_frames));
     if (g_own_frames != 0)
         std::fprintf(stderr, "[view] the single run: %llu draw frames, %llu passes run in both worlds, %llu own bytes put in at the frames' ends, %llu dropped (written once)\n",
                      static_cast<unsigned long long>(g_own_frames), static_cast<unsigned long long>(g_reruns), static_cast<unsigned long long>(g_own_bytes),
@@ -2366,6 +2419,8 @@ bool view_picture_scale(float& sx, float& sy) {
 }
 
 int view_widen_run() { return g_run; }
+
+void view_widen_exact(bool on) { g_exact.store(on, std::memory_order_relaxed); }
 
 bool view_window_tangents(float& tx, float& ty) {
     if (!g_last) return false;

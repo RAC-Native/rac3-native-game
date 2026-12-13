@@ -62,6 +62,7 @@ export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json
 export __GLX_VENDOR_LIBRARY_NAME=mesa
 export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
 export RAC3_HEADLESS=1
+export RAC3_VIEW_RUNS=2  # (the widened view's exact run: the goldens' memory; the player's is the once run, src/render/view_widen.h)
 ulimit -c 0  # (the trap test aborts: no core file)
 mkdir -p "$OUT"
 LOG=$OUT/gate.log
