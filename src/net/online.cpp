@@ -24,6 +24,7 @@
 #include <rac/net/lockstep.h>
 #include <rac/net/pad_record.h>
 #include <rac/net/state_sync.h>
+#include <runtime/ipu/movie_hw.h>
 #include <runtime/kernel/ee_memory.h>
 
 namespace rac3 {
@@ -159,6 +160,7 @@ struct Play {
     uint64_t stalls = 0, frames = 0, desyncs = 0;
     std::string last_desync;
     Phase logged = Phase::kOff;
+    bool waited_quiet = false;  // (the quiet-frame line printed once)
     int join_tries = 0;        // (a guest that found no host yet: asked again every second, up to kJoinTries)
     uint64_t join_again_us = 0;
 };
@@ -470,6 +472,19 @@ bool online_frame(uint64_t host_frame) {
                     phase_name(g.phase), g.lockstep->tick(), static_cast<unsigned long long>(g.frames),
                     static_cast<unsigned long long>(g.stalls), static_cast<unsigned long long>(g.desyncs));
         std::fflush(stdout);
+    }
+    // (a quiet frame for the transfer, run b1: a movie's decoder and its sound stream are host state the pages do not
+    // carry; a guest that took the host's pages in the intro movie aborted. The machine plays on alone until its movie
+    // ends: the guest before it sends its hashes, the host before it serves)
+    const bool quiet = !movie_hw_is_open();
+    if (!quiet && (g.phase == Phase::kGuestSend || g.phase == Phase::kHostWait)) {
+        if (!g.waited_quiet) {
+            g.waited_quiet = true;
+            std::printf("[net] host frame %llu: a movie plays: the transfer waits for its end (this machine plays on alone)\n",
+                        static_cast<unsigned long long>(host_frame));
+            std::fflush(stdout);
+        }
+        return true;
     }
     switch (g.phase) {
         case Phase::kGuestSend: guest_send_hashes(); return false;

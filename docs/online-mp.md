@@ -201,7 +201,9 @@ level 1; both "playing"). Two findings:
 - b1, joined in the intro movie: the guest aborted soon after ("Pointer resolution out of bounds: 0x10010000"): state outside
   the EE's memory the transfer does not carry (the movie's decoder, hardware registers). For now a join is supported in a
   level only (RAC3_NET_AUTO_AT past the level's load); a quiet-frame rule as rac1's (the host serves at a frame with no
-  movie, no stream) comes next.
+  movie, no stream) comes next. Built (2026-12-13): while a movie is open (`movie_hw_is_open`) the guest does not send
+  its hashes and the host does not serve; that machine plays on alone until the movie ends ("[net] ... a movie plays:
+  the transfer waits for its end"). Other host-side state (the IOP's streams, the VU memories) is not checked yet.
 - b2, b3: the guest timed out after the host had gone silent. A held frame counts toward RAC3_FRAMES, so the host (held
   while the guest is slower) reached its RAC3_FRAMES and ended, silently, at tick 599. Now the process leaves the session
   on its way out (`online_exit`: "[net] ... the process ends in phase ... at tick N", the guest sees the member leave), and
