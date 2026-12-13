@@ -161,8 +161,9 @@ add_library(rac3_runtime STATIC
 target_include_directories(rac3_runtime PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(rac3_runtime PUBLIC rac3_platform glad glfw glm_headers OpenGL::GL opengoal_989snd)
 target_link_libraries(rac3_runtime PUBLIC rac::ps2)  # (A4: the PS2 runtime, rac/ps2: its headers for runtime/ and every unit that reaches them - the game, the levels, the tools - and its EE thread and timer)
-# (the game clock online play sets, 0 offline: read by the engine's iop form, so a library of its own that rac_ps2 needs, linked
-# after it in every program: the oracle links that form too)
+# (online play's game clock, src/host/session_clock.cpp: the engine's rac3 iop form calls iop_clock_net(), so every program
+# that links that form (rac3-native, ovl_oracle...) needs it; a library of its own linked by rac_ps2 (in rac3_runtime the
+# static link order leaves it undefined). 0 offline: docs/online-mp.md 9)
 add_library(rac3_session_clock STATIC src/host/session_clock.cpp)
 target_link_libraries(rac_ps2 PRIVATE rac3_session_clock)
 target_link_libraries(rac3_runtime PRIVATE rac::platform)  # (A1: the engine's include path for runtime/'s own .cpp files, never its users')
