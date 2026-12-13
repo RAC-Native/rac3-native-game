@@ -489,6 +489,29 @@ RenderTarget& render_target(uint32_t fbp, int w, int h) {
     clear_whole(GL_COLOR_BUFFER_BIT);
     return r;
 }
+// orig: (none) an untextured sprite (its six vertices) ending in the last half pixel of the frame or of its scissor's last row carried to
+// the edge, as the copies' strips are (draw_list, M9): the pause menu's darkening ends at x 511.5 and left the last half column bright,
+// 10 pixels of 5120. The screen and the frame-sized target only (the caller's test)
+template <class V>
+void flat_sprite_to_edge(V* q, size_t n, float fb_w, float fb_h, const DrawState& st) {
+    float x0 = q[0].x, x1 = x0, y0 = q[0].y, y1 = y0;
+    for (size_t i = 1; i < n; ++i) x0 = std::min(x0, q[i].x), x1 = std::max(x1, q[i].x), y0 = std::min(y0, q[i].y), y1 = std::max(y1, q[i].y);
+    const float ye = std::min(fb_h, static_cast<float>(field(st.scissor, 48, 11) + 1));
+    const bool ex = x1 >= fb_w - 0.5f && x1 < fb_w && x1 > x0, ey = y1 >= ye - 0.5f && y1 < ye && y1 > y0;
+    for (size_t i = 0; i < n && (ex || ey); ++i) {
+        if (ex && q[i].x == x1) q[i].x = fb_w;
+        if (ey && q[i].y == y1) q[i].y = ye;
+    }
+}
+// orig: (none) whether what is drawn into a target `rw` GS pixels wide is moved by half a pixel: the GS takes a pixel's values at its
+// integer coordinates, the GPU at its centre. The pixels covered are the same either way, the texels read are not: the glow of the
+// lights (0x1d0a50 / 0x1d2a50: the frame's bright part halved to 64 x 64 and back, each blur step two copies a texel apart, half a
+// texel one way and half the other on the GS) read a whole texel off at each step, so it came out 45 x 40 pixels up and left of its
+// light. Not the frame-sized target: the screen's own rules hold there. RAC3_GS_RT_PIXEL=0 (testing): as before
+bool rt_pixel_at_corner(const Viewport& v, int rw) {
+    static const bool on = std::getenv("RAC3_GS_RT_PIXEL") == nullptr || std::atoi(std::getenv("RAC3_GS_RT_PIXEL")) != 0;
+    return on && v.screen_fbw > 0 && rw != v.screen_fbw * 64;
+}
 // A copy of the screen (the window) around the primitives that read the frame they draw into.
 GLuint g_screen_copy = 0;
 int g_screen_w = 0, g_screen_h = 0;
@@ -2625,6 +2648,7 @@ void prep_one(const PrepCtx& c, bool hud_marked, size_t pi, PrepRec& R, PrepChun
         c2.x = a.x; c2.s = c0.s;
         verts[0] = c0, verts[1] = c1, verts[2] = c2, verts[3] = c1, verts[4] = c3, verts[5] = c2;
         nv = 6;
+        if (!tme && (!to_rt || rw == v.screen_fbw * 64)) flat_sprite_to_edge(verts, 6, FB_W, FB_H, st);
     } else if (p.type == 3) {
         mk_to(p.v[0], verts[0]), mk_to(p.v[1], verts[1]), mk_to(p.v[2], verts[2]);
         nv = 3;
@@ -2717,6 +2741,8 @@ void prep_one(const PrepCtx& c, bool hud_marked, size_t pi, PrepRec& R, PrepChun
         hud_dx = std::round(shift * kx) / kx * (p.hud == 1 ? -1.0f : 1.0f);
         for (uint32_t i = 0; i < nv; ++i) verts[i].x += hud_dx;
     }
+    if (to_rt && !p.vu && rt_pixel_at_corner(v, rw))  // (the same test and move as draw_list's)
+        for (uint32_t i = 0; i < nv; ++i) verts[i].x += 0.5f, verts[i].y += 0.5f;
     RepKey k;
     k.want = want;
     k.to_rt = to_rt;
@@ -4433,6 +4459,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 c1.y = a.y; c1.t = c0.t;
                 c2.x = a.x; c2.s = c0.s;
                 verts = {c0, c1, c2, c1, c3, c2};
+                if (!tme && (!to_rt || rw == v.screen_fbw * 64)) flat_sprite_to_edge(verts.data(), 6, FB_W, FB_H, st);
                 // (M9) the strips that copy the frame-sized target to the screen are drawn with the HUD's half-pixel offset (x -0.5 ..
                 // 511.5, y -0.5 .. 447.5): the GS samples each pixel at its integer coordinates, so they cover every column and row of the
                 // frame; GL at the pixel's centre, so the frame's last half pixel stayed black (a band at the window's right edge: 1 column
@@ -4561,6 +4588,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 hud_dx = std::round(shift * kx) / kx * (p.hud == 1 ? -1.0f : 1.0f);
                 for (V& q : verts) q.x += hud_dx;
             }
+            if (to_rt && !p.vu && rt_pixel_at_corner(v, rw))
+                for (V& q : verts) q.x += 0.5f, q.y += 0.5f;
             // the textures (a stale one is uploaded now: the waiting batch is drawn first)
             Key k;
             k.want = want;
