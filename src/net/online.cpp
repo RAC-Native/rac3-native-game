@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -28,6 +29,8 @@
 #include <runtime/kernel/ee_memory.h>
 
 namespace rac3 {
+// (iop_modules.cpp: sceCdReadClock's time while online, unix seconds; 0 the host's own)
+extern std::atomic<int64_t> g_iop_clock_net;
 // (libpad.cpp: what the game reads from now on, the tick's pad in place of the host's and the script; nullptr: the
 // host's again. Declared here, not in libpad.h: that header is a generator input)
 void pad_host_online(const PadState* s);
@@ -46,6 +49,7 @@ enum : uint32_t {
     kMsgHashes = kFirstGameMessageType,  // guest -> host (a block): u32 page count, u64 per page (state_sync.h)
     kMsgPages,                           // host -> guest (a block): the pages that differ (state_sync.h's block)
     kMsgDone,                            // host -> guest: u32 pages sent, u64 the state's hash after them
+    kMsgClock,                           // host -> guest (reliable, before kMsgDone): i64 the session's clock at tick 0
 };
 
 enum class Phase { kOff, kLobby, kHostWait, kGuestSend, kGuestWait, kGuestApply, kPlaying, kFailed, kEnded };
@@ -161,6 +165,7 @@ struct Play {
     std::string last_desync;
     Phase logged = Phase::kOff;
     bool waited_quiet = false;  // (the quiet-frame line printed once)
+    int64_t clock_base = 0;     // (the session's clock at tick 0, unix seconds: the host's own time when it served)
     int join_tries = 0;        // (a guest that found no host yet: asked again every second, up to kJoinTries)
     uint64_t join_again_us = 0;
 };
@@ -216,6 +221,8 @@ void on_event(const SessionEvent& e) {
                 g.requests[e.member] = e.data;
             } else if (e.type == kMsgPages && !g.session->is_host()) {
                 g.blocks.push_back(e.data);
+            } else if (e.type == kMsgClock && !g.session->is_host() && e.data.size() >= 8) {
+                std::memcpy(&g.clock_base, e.data.data(), 8);
             } else if (e.type == kMsgDone && !g.session->is_host() && e.data.size() >= 12) {
                 std::memcpy(&g.expect_pages, e.data.data(), 4);
                 std::memcpy(&g.expect_hash, e.data.data() + 4, 8);
@@ -388,7 +395,17 @@ void guest_send_hashes() {
     else g.phase = Phase::kGuestWait;
 }
 
+// the host's local time as if it were UTC (unix seconds): read back with gmtime on every machine, the host's wall clock
+// whatever each machine's time zone
+int64_t host_local_clock() {
+    const std::time_t now = std::time(nullptr);
+    std::tm t{};
+    localtime_r(&now, &t);
+    return static_cast<int64_t>(timegm(&t));
+}
+
 void host_serve() {
+    if (g.clock_base == 0) g.clock_base = host_local_clock();
     const StateSource src = state_source();
     const uint64_t hash = state_hash(src);
     for (const auto& [member, req] : g.requests) {
@@ -406,6 +423,7 @@ void host_serve() {
             if (g.guests > 0) --g.guests;
             continue;
         }
+        g.session->send(member, Channel::kReliable, kMsgClock, &g.clock_base, 8);
         uint8_t done[12];
         const uint32_t sent = static_cast<uint32_t>(differ.size());
         std::memcpy(done, &sent, 4);
@@ -520,6 +538,11 @@ bool online_frame(uint64_t host_frame) {
         return false;
     }
     apply_records(all, ls.slot_count(), g.driver);
+    // (the game's clock, sceCdReadClock: the session's, the host's time at tick 0 plus the ticks at 60 a second, on every
+    // machine: RAC3 keeps the time it read in RAM, 0x140b00 / 0x1d4be0, and level 16's state follows it; runs b4-b7 were out
+    // of sync from tick 0. rac1's kMsgClock the same)
+    if (g.clock_base == 0 && g.session->is_host()) g.clock_base = host_local_clock();
+    if (g.clock_base != 0) g_iop_clock_net.store(g.clock_base + static_cast<int64_t>(tick / 60), std::memory_order_relaxed);
     g.last_tick = tick;
     ++g.frames;
     if (g.frames % 600 == 0) {

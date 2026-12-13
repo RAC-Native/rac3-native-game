@@ -8,12 +8,17 @@
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/sif/sif_rpc.h>
 
+#include <atomic>
 #include <cstdio>
 #include <ctime>
 #include <cstring>
 #include <cstdlib>
 
 namespace rac3 {
+
+// (online, src/net/online.cpp: the session's clock, the same on every machine; 0: the host's own. Declared there, not in a
+// header: set only by the online build)
+std::atomic<int64_t> g_iop_clock_net{0};
 
 namespace {
 bool sif_log() {
@@ -65,9 +70,12 @@ void cdvd_scmd(uint32_t fno, uint32_t send, uint32_t, uint32_t recv, uint32_t rs
         reply32(recv, rsize, 1);
         if (recv != 0 && rsize >= 12) {
             static const char* fixed = std::getenv("RAC3_CLOCK");
-            const std::time_t now = fixed != nullptr ? static_cast<std::time_t>(std::strtoll(fixed, nullptr, 10)) : std::time(nullptr);
+            const int64_t net = g_iop_clock_net.load(std::memory_order_relaxed);  // (online: the session's clock)
+            const std::time_t now = net != 0 ? static_cast<std::time_t>(net)
+                                    : fixed != nullptr ? static_cast<std::time_t>(std::strtoll(fixed, nullptr, 10)) : std::time(nullptr);
             std::tm t{};
-            localtime_r(&now, &t);
+            if (net != 0) gmtime_r(&now, &t);  // (online: the host's local time written as UTC, the same in every time zone)
+            else localtime_r(&now, &t);
             auto bcd = [](int v) { return static_cast<uint8_t>(((v / 10) % 10) << 4 | (v % 10)); };
             const uint8_t c[8] = {0, bcd(t.tm_sec), bcd(t.tm_min), bcd(t.tm_hour), 0, bcd(t.tm_mday), bcd(t.tm_mon + 1), bcd(t.tm_year % 100)};
             for (int k = 0; k < 8; ++k) ee_write<uint8_t>((recv & 0x1fffffffu) + 4 + static_cast<uint32_t>(k), c[k]);

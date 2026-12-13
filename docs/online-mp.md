@@ -215,3 +215,14 @@ level 1; both "playing"). Two findings:
   Lockstep (and the session) whenever no frame did for 100 ms, as rac1's does, and says once per stall "[net] keepalive: no
   game frame for 1 s (tick T ...)".
 
+
+**Runs b4-b7 (4d74665, engine 4ae6150 = c1994bb + net 960a85a, 2026-12-13).** The keepalive holds: b4 played 4229 ticks,
+b5 (copilot) 4560, b7 (Lockstep pacing isolated) as many, none stalled. But the checksums differ from tick 0 (71 / 76 / 68
+out of sync), the same with and without the pacing. Suspect: the game's clock. sceCdReadClock answers with each machine's
+own time (iop_modules.cpp, `cdvd_scmd`), and RAC3 keeps the BCD time it read in RAM (0x140b00, 0x1d4be0; RAC3_RAMHASH
+skips them for that reason): two machines a second apart write different bytes. Built (2026-12-13): a session clock, as
+rac1's kMsgClock. The host sends kMsgClock (i64, before kMsgDone) with its own local time written as UTC at the transfer;
+every machine, from tick 0 on, makes sceCdReadClock answer that time plus tick/60 seconds (`g_iop_clock_net`, read back
+with gmtime, so the time zone of each machine does not matter). The default build and the offline game are unchanged (the
+value stays 0: the host's own clock or RAC3_CLOCK as before). If desyncs remain, the RAM dumps of runs d1/d2 (ticks 0, 1,
+2, 60, 600, 1200) name the next bytes.
