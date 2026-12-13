@@ -159,6 +159,11 @@ add_library(rac3_runtime STATIC
 target_include_directories(rac3_runtime PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(rac3_runtime PUBLIC rac3_platform glad glfw glm_headers OpenGL::GL opengoal_989snd)
 target_link_libraries(rac3_runtime PUBLIC rac::ps2)  # (A4: the PS2 runtime, rac/ps2: its headers for runtime/ and every unit that reaches them - the game, the levels, the tools - and its EE thread and timer)
+# (online play's game clock, src/host/session_clock.cpp: the engine's rac3 iop form calls iop_clock_net(), so every program
+# that links that form (rac3-native, ovl_oracle...) needs it; a library of its own linked by rac_ps2 (in rac3_runtime the
+# static link order leaves it undefined). 0 offline: docs/online-mp.md 9)
+add_library(rac3_session_clock STATIC src/host/session_clock.cpp)
+target_link_libraries(rac_ps2 PRIVATE rac3_session_clock)
 target_link_libraries(rac3_runtime PRIVATE rac::platform)  # (A1: the engine's include path for runtime/'s own .cpp files, never its users')
 # (M23: the GS replica's drawing with Vulkan, gs_draw.cpp; PRIVATE: nothing of it reaches the game's units' flags. A2: the device
 # context and the profiler are the engine's)
@@ -201,7 +206,6 @@ set(RAC3_HOST_SOURCES
     src/host/frame_pipe.cpp
     src/host/host_input.cpp
     src/host/host_pad.cpp
-    src/host/session_clock.cpp  # (the game clock online play sets, read by the engine's iop form; 0 offline)
     src/host/ee_run_state.cpp  # (what a stretch of code changes beside EE memory, saved and put back: port_check, the widened view)
     src/host/port_check.cpp  # (testing: the hand ports checked in place against the originals, RAC3_PORT_CHECK)
     src/host/crash_report.cpp  # (M32, testing: the crash reporter, RAC3_CRASH_REPORT; docs/native.md)
