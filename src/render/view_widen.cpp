@@ -1256,8 +1256,22 @@ void part_walk_overlay(Picture& pic, size_t k, uint32_t chcr, const std::vector<
 struct OncePacket {
     uint32_t base;
     bool sent;
+    float shape;  // (particle_shape's)
 };
 std::vector<OncePacket> g_once_packets;
+
+// orig: (none) the particles' height over their width: their size comes from the x tangent alone (0x1da06c, the pass 0x45e810) and their
+// program multiplies the height by a constant of its data, the 4:3 picture's (1.0625, 0x2eeee4; the packets refer to it, so it is read as
+// they are sent): `shape` the widened view's x tangent's scale over its y's (1: the game's). Another value there is left as it is
+void particle_shape(float shape) {
+    static float last = 0.0f;  // (the value set last)
+    constexpr float kGame = 1.0625f;
+    if (!lv_here()) return;
+    const float now = lwf(LV(0x002eeee4)), want = kGame * shape;
+    if (now == want || (now != kGame && now != last)) return;
+    swf(LV(0x002eeee4), want);
+    last = want;
+}
 
 // orig: (none) the game starts a transfer (ee_hw_observe.h g_dma_kick_observer). A part of a widened frame's packet (0x4c1d30 at the
 // next frame's start sends the first; the game's DMA handler the others, as the DMAC stops at each): its copy sent, the widened
@@ -1280,9 +1294,11 @@ void on_kick(int ch, uint32_t tadr) {
         if (it != g_once_packets.rend()) {
             if (it->sent) {  // (the buffer sent again: a packet no draw frame built, as below)
                 g_once_packets.clear();
+                particle_shape(1.0f);
                 hud_wide_packet_unnoted();
             } else {
                 it->sent = true;
+                particle_shape(it->shape);
             }
         }
     }
@@ -1572,6 +1588,7 @@ void window_open(float xs, float ys) {
     const bool journal = !ee_journal_active();
     if (journal) ee_journal_begin();
     projection_setup_scaled(xs, ys);
+    if (g_run == 1) particle_shape(xs / ys);  // (the double run's picture; the once run's as its packet is sent)
     if (journal) {
         ee_journal_commit(g_setup_runs);
         std::erase_if(g_setup_runs, [](const EeByteRun& r) { return on_stack(r.addr); });
@@ -2204,7 +2221,7 @@ eer::TrRet once_frame(const Run& run, float xs, float ys, float lod) {
     g_once_frame = false;
     const uint32_t base = lw(kBuffers() + 4 * lw(kCurrent())) & 0x01fffff0u;
     std::erase_if(g_once_packets, [&](const OncePacket& p) { return p.base == base; });
-    g_once_packets.push_back({base, false});
+    g_once_packets.push_back({base, false, xs / ys});
     if (g_once_packets.size() > 2) g_once_packets.erase(g_once_packets.begin());
     ++g_once_frames;
     return ret;
