@@ -230,3 +230,25 @@ Moved (2026-12-13, with wip/a5-disc merged in): the chain's iop step put the IOP
 rac/ps2/forms/iop/rac3/iop_modules.cpp), so sceCdReadClock now asks the game's `iop_clock_net()` (src/host/session_clock.cpp,
 always built, 0 offline) and the engine's side is a paired patch (/mnt/project-files/rac3-online/engine-a5-disc-iop-clock.patch,
 the disc_read_ee pattern). Until it lands the online build needs an engine with it applied.
+
+**Runs e1/e2 (db46151, 2026-12-13).** The clock holds (0x140b00 / 0x1d4be0 equal at every dumped tick). After tick 0 only
+28 words differ, in three pages: the sound and stream slots 0x1a3170..0x1a3790 (the host's handles 0x66, 0x63, 0x5d...,
+the guest's 0), the music manager (0x1ccfd0: 0x1cd028, 0x1cd050) and 0x160800 (follows 0x1cd050); 62 by tick 60, and
+by 600 about 4000 (two 16 KB blocks near 0x5bc000 and 0x73c000, not named yet). e2 reached tick 1285 (22 out of sync);
+e1's host used its 30000 frames up while held (the guest's first frame after the transfer was slow under load 22).
+
+The sound state is the game's IOP's, not in EE memory: the game asks it whether a handle still plays, and each machine's
+IOP has its own history. As rac1 did (rac1 docs/multi-hero.md 17): at tick 0 every machine resets its IOP to one state.
+The host sends kMsgSound (snd989_iop_net_table: its banks, each by its bytes' FNV-1a hash, and the next bank handle)
+before kMsgDone; the host resets after serving, each guest after applying the pages (snd989_iop_net_reset: the banks taken
+under the host's handles, found by their bytes, the others unloaded; sounds, voices and streams stopped, the streams'
+system left up; handles, clocks, the block registers, RAND_PLAY picks, global excite and the random numbers from their
+start; the mirror the same by its record). "[net] the sound driver reset for tick 0 (N banks)". The game then finds its
+sounds ended on every machine at once and starts again what it wants (the music restarts). The engine's side (the rac3 iop
+form: the table, the reset, snd989_stream_stop_all) is a paired patch with the clock's:
+/mnt/project-files/rac3-online/engine-a5-disc-iop-online.patch. The 989snd side is in third_party/989snd (README): the
+block registers are now each player's, as in rac1 (one global shared by the game's IOP and the host's mirror let the
+heard copy change what the game reads; headless runs, with no mirror, are unchanged).
+
+Also: RAC3_FRAMES online counts the game frames (the host frames held, waiting for the transfer or the others' records,
+are not counted), so a held machine does not use its frames up waiting.

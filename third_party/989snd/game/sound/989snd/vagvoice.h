@@ -75,6 +75,10 @@ class VoiceManager {
   u32 DuckerTick();
   // rac3: the groups of the host's streams sounding (their voices are the IRX's voices too, owned by a stream record)
   void SetExternalSounding(u32 groups) { mExternalSounding = groups; }
+  // rac3 (as rac1): the block registers (the grains' negative registers), this player's own: they were one global shared by
+  // the game's 989snd and the host's mirror on the audio thread, each writing the other's; cleared by Player::NetReset
+  // (rac3 docs/online-mp.md 9)
+  std::array<s8, 32> mBlockReg{};
 
  private:
   Synth& mSynth;

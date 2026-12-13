@@ -25,6 +25,7 @@
 #include <rac/net/lockstep.h>
 #include <rac/net/pad_record.h>
 #include <rac/net/state_sync.h>
+#include <runtime/iop/snd989_iop.h>
 #include <runtime/ipu/movie_hw.h>
 #include <runtime/kernel/ee_memory.h>
 
@@ -50,6 +51,7 @@ enum : uint32_t {
     kMsgPages,                           // host -> guest (a block): the pages that differ (state_sync.h's block)
     kMsgDone,                            // host -> guest: u32 pages sent, u64 the state's hash after them
     kMsgClock,                           // host -> guest (reliable, before kMsgDone): i64 the session's clock at tick 0
+    kMsgSound,                           // host -> guest (reliable, before kMsgDone): the game's IOP's banks (snd989_iop_net_table)
 };
 
 enum class Phase { kOff, kLobby, kHostWait, kGuestSend, kGuestWait, kGuestApply, kPlaying, kFailed, kEnded };
@@ -165,6 +167,7 @@ struct Play {
     std::string last_desync;
     Phase logged = Phase::kOff;
     bool waited_quiet = false;  // (the quiet-frame line printed once)
+    std::vector<uint8_t> sound_table;  // (the guest: the host's kMsgSound, applied with the pages)
     int64_t clock_base = 0;     // (the session's clock at tick 0, unix seconds: the host's own time when it served)
     int join_tries = 0;        // (a guest that found no host yet: asked again every second, up to kJoinTries)
     uint64_t join_again_us = 0;
@@ -221,6 +224,8 @@ void on_event(const SessionEvent& e) {
                 g.requests[e.member] = e.data;
             } else if (e.type == kMsgPages && !g.session->is_host()) {
                 g.blocks.push_back(e.data);
+            } else if (e.type == kMsgSound && !g.session->is_host()) {
+                g.sound_table = e.data;
             } else if (e.type == kMsgClock && !g.session->is_host() && e.data.size() >= 8) {
                 std::memcpy(&g.clock_base, e.data.data(), 8);
             } else if (e.type == kMsgDone && !g.session->is_host() && e.data.size() >= 12) {
@@ -408,6 +413,8 @@ void host_serve() {
     if (g.clock_base == 0) g.clock_base = host_local_clock();
     const StateSource src = state_source();
     const uint64_t hash = state_hash(src);
+    const std::vector<uint8_t> sound = snd989_iop_net_table();
+    uint32_t served = 0;
     for (const auto& [member, req] : g.requests) {
         uint32_t n = 0;
         if (req.size() >= 4) std::memcpy(&n, req.data(), 4);
@@ -424,6 +431,8 @@ void host_serve() {
             continue;
         }
         g.session->send(member, Channel::kReliable, kMsgClock, &g.clock_base, 8);
+        g.session->send(member, Channel::kReliable, kMsgSound, sound.data(), sound.size());
+        ++served;
         uint8_t done[12];
         const uint32_t sent = static_cast<uint32_t>(differ.size());
         std::memcpy(done, &sent, 4);
@@ -432,6 +441,14 @@ void host_serve() {
         g.pages_moved += sent;
     }
     g.requests.clear();
+    // (the game's IOP the same on every machine from tick 0: its sounds, voices, streams, handles, clocks and random numbers
+    // are not in EE memory and each machine's own history; runs e1/e2 differed from tick 1 in the sound slots 0x1a3170..,
+    // the music manager 0x1ccfd0... The host resets after serving, each guest after applying: between the same two frames)
+    if (served > 0) {
+        const std::string why = snd989_iop_net_reset(sound);
+        std::printf("[net] the sound driver reset for tick 0 (%zu banks)%s%s\n", sound.size() >= 8 ? (sound.size() - 8) / 12 : 0,
+                    why.empty() ? "" : ": ", why.c_str());
+    }
     g.phase = Phase::kPlaying;
 }
 
@@ -443,6 +460,9 @@ void guest_apply() {
     g.pages_moved = applied;
     if (applied != g.expect_pages) return fail("the state transfer is incomplete");
     if (state_hash(src) != g.expect_hash) return fail("the state after the transfer is not the host's (state outside the EE's memory?)");
+    const std::string why = snd989_iop_net_reset(g.sound_table);  // (as the host after serving: host_serve)
+    if (!why.empty()) return fail(why.c_str());
+    std::printf("[net] the sound driver reset for tick 0 (%zu banks)\n", g.sound_table.size() >= 8 ? (g.sound_table.size() - 8) / 12 : 0);
     g.phase = Phase::kPlaying;
 }
 
