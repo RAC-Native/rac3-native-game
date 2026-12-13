@@ -176,6 +176,23 @@ struct WalkPend {
     const uint8_t* src;
     uint32_t len;
 };
+// (perf W3) RAC3_PERF_WALK_MERGE: a noted piece that goes on where the last one ends - in the stream and in its source - made part of
+// it (up to 64 KB), so the widened view's page-by-page walk notes a run of memory's own pages as one piece, not one a page: the same
+// bytes at the same places. =0 off. The pieces made are counted in M38's summary at exit.
+int walk_merge_mode() {
+    static const int m = std::getenv("RAC3_PERF_WALK_MERGE") == nullptr ? 1 : std::atoi(std::getenv("RAC3_PERF_WALK_MERGE"));
+    return m;
+}
+inline void walk_note(std::vector<WalkPend>& pend, size_t at, const uint8_t* src, uint32_t len, bool merge) {
+    if (merge && !pend.empty()) {
+        WalkPend& b = pend.back();
+        if (b.at + b.len == at && b.src + b.len == src && b.len + len <= 0x10000u) {
+            b.len += len;
+            return;
+        }
+    }
+    pend.emplace_back(at, src, len);  // (in place: a temporary aggregate cost a store-forwarding stall per piece)
+}
 int walk_copy_mode() {
     static const int m = std::getenv("RAC3_PERF_WALK_COPY") == nullptr ? 1 : std::atoi(std::getenv("RAC3_PERF_WALK_COPY"));
     return m;
@@ -219,13 +236,15 @@ CopyThread& copy_thread() {
     static CopyThread* t = new CopyThread;  // (never destroyed: its thread waits for work until the process ends)
     return *t;
 }
+std::atomic<uint64_t> g_wc_pieces{0};
 std::atomic<uint64_t> g_wc_walks{0}, g_wc_shared{0}, g_wc_bytes{0}, g_wc_checked{0}, g_wc_differ{0}, g_wc_wait_ns{0};
 struct WalkCopyReport {
     ~WalkCopyReport() {
         if (g_wc_walks.load() != 0)
-            std::fprintf(stderr, "[ee_hw] (M38) the walks' copies made at their end: %llu walks (%llu shared with the copy thread, the game's thread waited %.1f ms for it), %llu MB; checked %llu pieces, %llu differ\n",
+            std::fprintf(stderr, "[ee_hw] (M38) the walks' copies made at their end: %llu walks (%llu shared with the copy thread, the game's thread waited %.1f ms for it), %llu MB in %llu pieces; checked %llu pieces, %llu differ\n",
                          static_cast<unsigned long long>(g_wc_walks.load()), static_cast<unsigned long long>(g_wc_shared.load()),
                          static_cast<double>(g_wc_wait_ns.load()) / 1e6, static_cast<unsigned long long>(g_wc_bytes.load() >> 20),
+                         static_cast<unsigned long long>(g_wc_pieces.load()),
                          static_cast<unsigned long long>(g_wc_checked.load()), static_cast<unsigned long long>(g_wc_differ.load()));
     }
 } g_wc_report;
@@ -234,8 +253,10 @@ void walk_pend_run(uint8_t* d, std::vector<WalkPend>& jobs, size_t bytes, int mo
     if (jobs.empty()) return;
     g_wc_walks.fetch_add(1, std::memory_order_relaxed);
     g_wc_bytes.fetch_add(bytes, std::memory_order_relaxed);
+    g_wc_pieces.fetch_add(jobs.size(), std::memory_order_relaxed);
     std::atomic<size_t> next{0};
-    if (bytes >= (256u << 10) && jobs.size() >= 64) {
+    // (shared from 256 KB: 64 pieces then, as M38 had it, or 4 when the pieces are merged - up to 64 KB each, W3)
+    if (bytes >= (256u << 10) && jobs.size() >= (walk_merge_mode() != 0 ? 4u : 64u)) {
         CopyThread& t = copy_thread();
         {
             const std::lock_guard<std::mutex> lk(t.m);
@@ -286,6 +307,8 @@ void dma_chain(int ch, uint32_t base) {
     std::vector<WalkPend>& pend = g_walk_pend[std::min(g_stream_depth, 8) - 1];
     pend.clear();
     size_t pend_bytes = 0;
+    const bool merge = walk_merge_mode() != 0;
+    uint8_t* const ram0 = ee_get_ram_base();
     // an address of the DMAC: bit 31 set, the scratchpad (its 16 KB), else main memory
     const DmaReadHook read_hook = g_dma_read_hook;
     const uint8_t* const* const page_table = g_dma_page_table;  // (M31: the bytes read in place of memory's)
@@ -335,7 +358,7 @@ void dma_chain(int ch, uint32_t base) {
                 }
                 for (uint32_t o = 0; o < bytes;) {  // (M38: noted, in pieces of at most 64 KB)
                     const uint32_t len = std::min<uint32_t>(0x10000u, bytes - o);
-                    pend.push_back({at + o, ee_get_ram_base() + ram + o, len});
+                    walk_note(pend, at + o, ram0 + ram + o, len, merge);
                     o += len;
                 }
                 pend_bytes += bytes;
@@ -356,7 +379,7 @@ void dma_chain(int ch, uint32_t base) {
                     }
                 }
                 if (wc == 0) copy_out(stream.data() + at + o, page_at(pn) + in, len);
-                else pend.push_back({at + o, page_at(pn) + in, len});
+                else walk_note(pend, at + o, page_at(pn) + in, len, merge);
                 o += len;
             }
             pend_bytes += bytes;
