@@ -1,3 +1,4 @@
+#include <atomic>
 #include "util.h"
 
 namespace snd {
@@ -140,6 +141,9 @@ std::pair<s16, s16> PitchBend(Tone& tone,
   return {v7 / 128, v7 % 128};
 }
 
+// rac3 (online): RandResetAll's count
+static std::atomic<u32> g_rand_epoch{0};
+
 // rac1: glibc's random() (TYPE_3: degree 31, separation 3) from srand(1), per thread
 int Rand() {
   struct State {
@@ -166,7 +170,12 @@ int Rand() {
     }
   };
   thread_local State st;
+  thread_local u32 epoch = 0;
+  const u32 now = g_rand_epoch.load(std::memory_order_relaxed);
+  if (epoch != now) st = State(), epoch = now;  // rac3 (online): RandResetAll
   return static_cast<int>(st.Next() >> 1);
 }
+
+void RandResetAll() { g_rand_epoch.fetch_add(1, std::memory_order_relaxed); }
 
 }  // namespace snd

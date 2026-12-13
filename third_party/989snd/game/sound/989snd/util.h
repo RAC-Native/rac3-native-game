@@ -15,6 +15,9 @@ extern const VolPair normalPanTable[181];
 // additive generator, never seeded: seed 1). The IOP's sound runs twice, the game's 989snd and the host's mirror on the
 // audio thread (docs/decisions.md, decision 13): one shared rand() would make each depend on the other's calls.
 int Rand();
+// rac3 (online, snd989_iop_net_reset): every thread's generator back to srand(1) at its next draw (the game's IOP's, on the
+// EE thread, and the mirror's alike: an epoch each thread compares)
+void RandResetAll();
 
 u16 PS1Note2Pitch(s8 center_note, s8 center_fine, short note, short fine);
 u16 sceSdNote2Pitch(u16 center_note, u16 center_fine, u16 note, short fine);

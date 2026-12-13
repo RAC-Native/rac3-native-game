@@ -57,6 +57,13 @@ The changes taken from rac1-native-game's copy (from upstream):
   `hp`, `Synth::Tick`'s and `Player::Tick`'s `hp` / `hpMulti` give the same output in float (the voice's products exact, nothing
   clamped, the reverb a second time in float on its own effect area: `StepReverb`'s `hpIn`); the voices' state and the s16 output
   are the same with or without them.
+- `989snd/vagvoice.h`, `sfxgrain.*`, `blocksound_handler.*`, (rac3, as rac1) the block registers (`g_block_reg`, the
+  grains' negative registers) are each player's own (`VoiceManager::mBlockReg`): one global was shared by the game's
+  989snd and the host's mirror on the audio thread, each writing the other's. (rac3, online) `Player::NetReset` (every
+  handler and voice dropped, handles and clocks from their start, the block registers cleared, every RAND_PLAY grain's last
+  pick back to the bank's through `SFXBlock::NetRemember` / `NetReset` and `Loader::NetReset`, the global excite 0),
+  `Synth::DropVoices`, `util.*` `RandResetAll` (each thread's generator from srand(1) again at its next draw). RAC3
+  docs/online-mp.md 9.
 - Not taken: `fakeplayer`, `sndplay` (a command-line player), `common/flava.h` (Jak 3).
 - Shims for what the code used from the rest of OpenGOAL: `common/util/Assert.h`,
   `common/log/log.h`, `fmt/format.h` (the few `fmt::format` / `fmt::print` calls),

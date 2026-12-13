@@ -22,6 +22,8 @@ void host_pad_shutdown();
 // Once a host frame, before the game's frame: the devices read into the game's pad. `idle`: the game gets an idle pad
 // (the debug menu has the input)
 void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle);
+// (online, src/net/online.h) the PC's next / previous item and the look host_pad_frame gave the game last
+void host_pad_local(bool& next, bool& prev, float& look_x, float& look_y);
 
 // The in-game Controls page (Pause > Options > Controls, src/game/ovl/gui_pages.h; M7, docs/settings.md): the bindings of
 // controls.txt shown and rebound one device at a time (rac1-native-game's remapping, host_input.h's Remapper: Cross on a row waits

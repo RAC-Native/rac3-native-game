@@ -328,6 +328,19 @@ void Player::AutoReverb(s16 depth, s32 delta_time, s32 channel_flags) {
   mSynth.AutoReverb(depth, delta_time, channel_flags);
 }
 
+void Player::NetReset() {
+  std::scoped_lock lock(mTickLock);
+  mHandlers.clear();
+  mSynth.DropVoices();
+  mVmanager.mBlockReg.fill(0);
+  mLoader.NetReset();
+  GlobalExcite = 0;
+  mHandleAllocator = IdAllocator{};
+  mTick = 0;
+  mHTick = 200;
+  mSTick = 48000;
+}
+
 void Player::StopAllSounds() {
   std::scoped_lock lock(mTickLock);
   for (auto it = mHandlers.begin(); it != mHandlers.end();) {
