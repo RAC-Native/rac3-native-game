@@ -2605,8 +2605,8 @@ void prep_one(const PrepCtx& c, bool hud_marked, size_t pi, PrepRec& R, PrepChun
     const bool crop_on = !to_rt && (v.crop[0] | v.crop[1] | v.crop[2] | v.crop[3]) != 0;
     bool proj3d = false;
     if (!to_rt && (v.xscale_3d != v.xscale || v.xscale < 1.0f || crop_on || v.hide_edge_slivers)) {
-        proj3d = p.vu;
-        if (!proj3d && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
+        proj3d = p.vu && !v.vu_flat;
+        if (!proj3d && !p.vu && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
             for (const Vertex& q : p.v) {
                 const double d = depth->a + depth->b * static_cast<double>(q.z);
                 if (q.z != 0 && d > 0.0 && d < 1.0) proj3d = true;
@@ -2615,8 +2615,8 @@ void prep_one(const PrepCtx& c, bool hud_marked, size_t pi, PrepRec& R, PrepChun
     const bool rt_frame = to_rt && v.screen_fbw > 0 && rw == v.screen_fbw * 64 && v.xscale < 1.0f && v.xscale_3d != v.xscale;
     bool rt_2d = false;
     if (rt_frame) {
-        bool p3 = p.vu;
-        if (!p3 && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
+        bool p3 = p.vu && !v.vu_flat;
+        if (!p3 && !p.vu && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
             for (const Vertex& q : p.v) {
                 const double d = depth->a + depth->b * static_cast<double>(q.z);
                 if (q.z != 0 && d > 0.0 && d < 1.0) p3 = true;
@@ -2722,7 +2722,7 @@ void prep_one(const PrepCtx& c, bool hud_marked, size_t pi, PrepRec& R, PrepChun
             y0 = std::min(y0, q.y);
             y1 = std::max(y1, q.y);
         }
-        full_span = (x0 <= 0.0f && x1 >= FB_W) || (y0 <= 0.0f && y1 >= FB_H);
+        full_span = !(v.vu_flat && p.type != 6) && ((x0 <= 0.0f && x1 >= FB_W) || (y0 <= 0.0f && y1 >= FB_H));
         if (crop_on && !tme && (x0 <= 0.0f || x1 >= FB_W || y0 <= 0.0f || y1 >= FB_H)) edge_fill = true;
         if (full_span && sx < 1.0f) {
             to_left = x0 <= 0.0f;
@@ -2805,6 +2805,12 @@ void prep_one(const PrepCtx& c, bool hud_marked, size_t pi, PrepRec& R, PrepChun
         y0 = std::max(y0, v.crop[2]);
         y1 = std::min(y1, ch - 1 - v.crop[3]);
         if (x1 < x0 || y1 < y0) { R.kind = 1; return; }
+    }
+    if (v.vu_flat && rt_2d && p.type != 6) {  // (the flight's 3D ends at the 4:3 picture's sides, where the game's own cut begins; the sprites: clears, fades)
+        const float half = static_cast<float>(rw) * 0.5f;
+        x0 = std::max(x0, static_cast<int>(std::ceil(half - half * v.xscale)));
+        x1 = std::min(x1, static_cast<int>(std::floor(half + half * v.xscale)) - 1);
+        if (x1 < x0) { R.kind = 1; return; }
     }
     if (to_rt) {
         // (the target as render_target(fbp, rw, rh) leaves it: its scale rt_scale_of(rw)'s)
@@ -4405,8 +4411,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             const bool crop_on = !to_rt && (v.crop[0] | v.crop[1] | v.crop[2] | v.crop[3]) != 0;
             bool proj3d = false;
             if (!to_rt && (v.xscale_3d != v.xscale || v.xscale < 1.0f || crop_on || v.hide_edge_slivers)) {  // (also to let the 3D past the frame's sides)
-                proj3d = p.vu;
-                if (!proj3d && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
+                proj3d = p.vu && !v.vu_flat;
+                if (!proj3d && !p.vu && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
                     for (const Vertex& q : p.v) {
                         const double d = depth->a + depth->b * static_cast<double>(q.z);
                         if (q.z != 0 && d > 0.0 && d < 1.0) proj3d = true;
@@ -4420,8 +4426,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             const bool rt_frame = to_rt && v.screen_fbw > 0 && rw == v.screen_fbw * 64 && v.xscale < 1.0f && v.xscale_3d != v.xscale;
             bool rt_2d = false;
             if (rt_frame) {
-                bool p3 = p.vu;
-                if (!p3 && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
+                bool p3 = p.vu && !v.vu_flat;
+                if (!p3 && !p.vu && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
                     for (const Vertex& q : p.v) {
                         const double d = depth->a + depth->b * static_cast<double>(q.z);
                         if (q.z != 0 && d > 0.0 && d < 1.0) p3 = true;
@@ -4564,7 +4570,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     y0 = std::min(y0, q.y);
                     y1 = std::max(y1, q.y);
                 }
-                full_span = (x0 <= 0.0f && x1 >= FB_W) || (y0 <= 0.0f && y1 >= FB_H);
+                full_span = !(v.vu_flat && p.type != 6) && ((x0 <= 0.0f && x1 >= FB_W) || (y0 <= 0.0f && y1 >= FB_H));
                 // a flat (untextured) fill reaching the frame's edge: a part of a fill covering the screen in pieces (a
                 // transition's wipe, Kerwan's talks), never cut by the crop (the band would show through)
                 if (crop_on && !tme && (x0 <= 0.0f || x1 >= FB_W || y0 <= 0.0f || y1 >= FB_H)) edge_fill = true;
@@ -4708,6 +4714,12 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 y0 = std::max(y0, v.crop[2]);
                 y1 = std::min(y1, ch - 1 - v.crop[3]);
                 if (x1 < x0 || y1 < y0) continue;
+            }
+            if (v.vu_flat && rt_2d && p.type != 6) {  // (the flight's 3D ends at the 4:3 picture's sides, where the game's own cut begins; the sprites: clears, fades)
+                const float half = static_cast<float>(rw) * 0.5f;
+                x0 = std::max(x0, static_cast<int>(std::ceil(half - half * v.xscale)));
+                x1 = std::min(x1, static_cast<int>(std::floor(half + half * v.xscale)) - 1);
+                if (x1 < x0) continue;
             }
             if (to_rt) {
                 const RenderTarget& r = g_rt[fbp];
