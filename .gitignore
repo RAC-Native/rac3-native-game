@@ -42,3 +42,6 @@ venv/
 .DS_Store
 Thumbs.db
 /.claude/
+
+# the player's mods (docs/mods.md): their sources; the setup cooks them into assets/generated/mods/
+/mods/

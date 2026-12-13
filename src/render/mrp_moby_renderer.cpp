@@ -8,6 +8,7 @@
 #include <formats/mrp_textures.h>
 #include <mrp/moby_assets.h>
 #include <mrp/moby_trace.h>
+#include <runtime/kernel/mods.h>
 
 #include <algorithm>
 #include <chrono>
@@ -234,7 +235,8 @@ const MobyAssets* moby_assets_for(int level) {
             ok[i] = t.width != 0 && t.height != 0 && !t.mips.empty() && t.mips[0].size() >= static_cast<size_t>(t.width) * t.height ? 1 : 0;
         }
     };
-    add_table(kTableMoby, root / mrp::moby_level_dir(level) / "textures.mrpt");
+    add_table(kTableMoby, mods_file("textures", "mrp/moby/" + mrp::moby_level_dir(level) + "/textures.mrpt",  // (a mod's first)
+                                    (root / mrp::moby_level_dir(level) / "textures.mrpt").string()));
     auto load_dir = [&](int dir_level, int table_of_file) {
         const fs::path d = root / mrp::moby_level_dir(dir_level);
         for (const auto& [num, path] : numbered(d, ".mrpm")) {

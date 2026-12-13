@@ -137,6 +137,16 @@ def engine_update():
         sys.exit(1)
 
 
+def cook_mods(jobs):
+    """The mods (docs/mods.md): each folder of mods/ cooked by the engine's cookers into assets/generated/mods/<mod>/, which
+    the game reads (runtime/kernel/mods.cpp); a mod whose build is up to date is not cooked again. 0 when all cooked."""
+    subprocess.run(["cmake", "--build", "build", "-j", str(jobs), "--target", "rac3-modcook"], check=True)
+    exe = os.path.join("build", "rac3-modcook" + (".exe" if os.name == "nt" else ""))
+    print("[setup] cooking the mods")
+    return subprocess.run([exe, os.path.join(ROOT, "mods"), os.path.join(ASSETS, "generated", "mods"), ASSETS,
+                           os.path.join(ROOT, "engine", "tools")]).returncode
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--iso", help="your disc image (the code disc)")
@@ -146,6 +156,8 @@ def main():
     ap.add_argument("--update", action="store_true",
                     help="after a git pull (the launcher's name for it): the same as a plain run, engine/ brought to its pin first")
     ap.add_argument("--check", action="store_true", help="only report the engine (engine/): exit 1 when it is not as pinned")
+    ap.add_argument("--mods", action="store_true",
+                    help="only cook the mods (mods/<mod>/ into assets/generated/mods/<mod>/: docs/mods.md), the game built")
     a = ap.parse_args()
 
     os.chdir(ROOT)
@@ -154,6 +166,8 @@ def main():
         print(f"[setup] {line}")
         sys.exit(0 if ok else 1)
     engine_update()
+    if a.mods:
+        sys.exit(cook_mods(a.j))
     os.makedirs(os.path.join(ASSETS, "iso"), exist_ok=True)
     os.makedirs(os.path.join(ASSETS, "dumps"), exist_ok=True)
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
@@ -258,6 +272,8 @@ def main():
     # fourth header as rac1's <class>.mrpm, each packet traced on the generated moby program
     print("[setup] exporting the mobys")
     subprocess.run([exe("rac3-mobyexport"), iso, os.path.join(ASSETS, "generated", "mrp")], check=True)
+    if cook_mods(a.j) != 0:
+        sys.exit(1)
     print("[setup] done: play with ./build/rac3-native (from the repository's root)")
 
 

@@ -130,6 +130,7 @@
 #include <runtime/gs/gs_draw.h>
 #include <runtime/gs/gs_draw_vk.h>
 #include <runtime/kernel/ee_memory.h>
+#include <runtime/kernel/mods.h>
 #include <runtime/vk/vk_context.h>
 #include <runtime/vk/vk_shaders.h>
 #include <rac/vk/vk_safety.h>  // (A1: the Vulkan safety net, in the engine)
@@ -804,6 +805,7 @@ int main(int /*argc*/, char** /*argv*/) {
                                : "your disc image was not found (assets/iso/rac3-ntsc-u.iso or rac3-pal.iso, or $RAC3_ISO).");
         return 1;
     }
+    mods_install();  // (the mods' sectors over the disc's, runtime/kernel/mods.h: before the first read; none built, or RAC3_MODS=0: the disc as it is)
     const bool headless = std::getenv("RAC3_HEADLESS") != nullptr;
 #if !defined(_WIN32)
     if (const char* al = std::getenv("RAC3_ALARM")) alarm(static_cast<unsigned>(std::atoi(al)));

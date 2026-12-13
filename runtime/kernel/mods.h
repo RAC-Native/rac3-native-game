@@ -1,0 +1,24 @@
+// The mods (docs/mods.md): the builds the setup cooked from them, read by the game where it reads the disc and its texture
+// tables. The engine's rac::content does the lookups (its docs/modding.md, step M8): SectorOverlay for the disc's sectors,
+// ContentFs for the files. With no mod built, or RAC3_MODS=0, nothing is looked up and every read is what it was.
+//
+// A mod's build: assets/generated/mods/<mod>/ (RAC3_MODS_DIR for another folder), in the order of the folders' names:
+//   sectors/<first sector, 8 hex digits>.bin   the disc's sectors it replaces (an edited level: tools/cook/rac3_gameplay.py),
+//                                              with its .orig: taken only when this disc's sectors are the ones it replaces
+//   textures/<path under assets/generated>     a texture table in place of the setup's (mrp/world/level1/textures_tie.mrpt)
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace rac3 {
+
+// The mods' sectors put over the image's in every read of the disc (disc_read, disc_read_ee: the engine's disc form calls
+// the hook this sets, disc_set_sectors_hook). Called once by the host, before the first read; the setup's tools do not
+// call it, so they read the player's disc as it is. The mods are found at the first read (any thread).
+void mods_install();
+// The file to read for `rel` under the subtree `sub` ("textures", "mrp/world/level1/textures_tie.mrpt"): a mod's when one
+// has it, else `fallback` (the game's own path).
+std::string mods_file(const std::string& sub, const std::string& rel, const std::string& fallback);
+
+}  // namespace rac3
