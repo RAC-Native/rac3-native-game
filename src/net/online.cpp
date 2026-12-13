@@ -29,7 +29,7 @@
 #include <runtime/kernel/ee_memory.h>
 
 namespace rac3 {
-// (iop_modules.cpp: sceCdReadClock's time while online, unix seconds; 0 the host's own)
+// (src/host/session_clock.cpp: sceCdReadClock's time while online, unix seconds; 0 the host's own)
 extern std::atomic<int64_t> g_iop_clock_net;
 // (libpad.cpp: what the game reads from now on, the tick's pad in place of the host's and the script; nullptr: the
 // host's again. Declared here, not in libpad.h: that header is a generator input)

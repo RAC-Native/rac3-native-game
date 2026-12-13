@@ -201,6 +201,7 @@ set(RAC3_HOST_SOURCES
     src/host/frame_pipe.cpp
     src/host/host_input.cpp
     src/host/host_pad.cpp
+    src/host/session_clock.cpp  # (the game clock online play sets, read by the engine's iop form; 0 offline)
     src/host/ee_run_state.cpp  # (what a stretch of code changes beside EE memory, saved and put back: port_check, the widened view)
     src/host/port_check.cpp  # (testing: the hand ports checked in place against the originals, RAC3_PORT_CHECK)
     src/host/crash_report.cpp  # (M32, testing: the crash reporter, RAC3_CRASH_REPORT; docs/native.md)

@@ -226,3 +226,7 @@ every machine, from tick 0 on, makes sceCdReadClock answer that time plus tick/6
 with gmtime, so the time zone of each machine does not matter). The default build and the offline game are unchanged (the
 value stays 0: the host's own clock or RAC3_CLOCK as before). If desyncs remain, the RAM dumps of runs d1/d2 (ticks 0, 1,
 2, 60, 600, 1200) name the next bytes.
+Moved (2026-12-13, with wip/a5-disc merged in): the chain's iop step put the IOP's modules in the engine (its rac3 iop form,
+rac/ps2/forms/iop/rac3/iop_modules.cpp), so sceCdReadClock now asks the game's `iop_clock_net()` (src/host/session_clock.cpp,
+always built, 0 offline) and the engine's side is a paired patch (/mnt/project-files/rac3-online/engine-a5-disc-iop-clock.patch,
+the disc_read_ee pattern). Until it lands the online build needs an engine with it applied.
