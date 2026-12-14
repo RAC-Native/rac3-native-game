@@ -25,6 +25,7 @@
 #include <rac/net/lockstep.h>
 #include <rac/net/pad_record.h>
 #include <rac/net/state_sync.h>
+#include <rac/platform/platform.h>
 #include <runtime/iop/snd989_iop.h>
 #include <runtime/ipu/movie_hw.h>
 #include <runtime/kernel/ee_memory.h>
@@ -405,8 +406,12 @@ void guest_send_hashes() {
 int64_t host_local_clock() {
     const std::time_t now = std::time(nullptr);
     std::tm t{};
-    localtime_r(&now, &t);
+    rac::platform::local_time(now, &t);
+#if defined(_WIN32)
+    return static_cast<int64_t>(_mkgmtime(&t));
+#else
     return static_cast<int64_t>(timegm(&t));
+#endif
 }
 
 void host_serve() {

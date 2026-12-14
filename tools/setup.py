@@ -274,6 +274,12 @@ def main():
     subprocess.run([exe("rac3-mobyexport"), iso, os.path.join(ASSETS, "generated", "mrp")], check=True)
     if cook_mods(a.j) != 0:
         sys.exit(1)
+    if os.name == "nt":  # (the DLLs the game needs, beside it: tools/win_dlls.py)
+        with open(os.path.join("build", "CMakeCache.txt")) as f:
+            compiler = next((l.split("=", 1)[1].strip() for l in f if l.startswith("CMAKE_CXX_COMPILER:")), "")
+        if subprocess.run([sys.executable, os.path.join("tools", "win_dlls.py"), exe("rac3-native"), os.path.dirname(compiler)]).returncode != 0:
+            sys.exit("[setup] the game is built, but the DLLs named above were not found: install them in the toolchain "
+                     "(FFmpeg's avcodec, avutil: the package ffmpeg) and run the setup again")
     print("[setup] done: play with ./build/rac3-native (from the repository's root)")
 
 
