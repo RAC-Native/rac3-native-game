@@ -37,8 +37,9 @@
 #include <unordered_map>
 #include <vector>
 
-#include <pthread.h>
+#if !defined(_WIN32)
 #include <sys/resource.h>
+#endif
 #include <platform/platform.h>
 
 namespace rac3::mrpw {
@@ -644,7 +645,7 @@ struct SideThread {
     bool busy = false;
     SideThread() {
         std::thread([this] {
-            pthread_setname_np(pthread_self(), "rac3-view");
+            platform::set_thread_name("rac3-view");
             platform::place_thread(platform::ThreadKind::Helper);  // (M39: its cores, RAC3_PERF_AFFINITY)
             for (;;) {
                 std::function<void()> j;
@@ -897,9 +898,13 @@ void part_send(Picture& pic, size_t k, uint32_t chcr) {
         uint64_t b0, c0;
         long f0;
         static long minflt() {
+#if defined(RUSAGE_THREAD)
             rusage u{};
             getrusage(RUSAGE_THREAD, &u);
             return u.ru_minflt + u.ru_majflt;
+#else
+            return 0;  // (not counted there)
+#endif
         }
         ~Timed() {
             if (!on) return;

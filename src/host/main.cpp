@@ -839,12 +839,12 @@ int main(int /*argc*/, char** /*argv*/) {
 
     // EE memory with the boot ELF's image, as the PS2's kernel loads it; the IOP's modules up (runtime/iop/iop_modules.h)
     if (std::getenv("RAC3_MRPW_SCENE_CHECK") != nullptr) {  // (testing: the real world programs run, their starts compared with the scene's)
-        setenv("RAC3_MRP_TFRAG", "0", 1);
-        setenv("RAC3_MRP_TIE", "0", 1);
-        setenv("RAC3_MRP_SHRUB", "0", 1);
+        platform::set_environment("RAC3_MRP_TFRAG", "0");
+        platform::set_environment("RAC3_MRP_TIE", "0");
+        platform::set_environment("RAC3_MRP_SHRUB", "0");
     }
     if (std::getenv("RAC3_MRPW_SCENE_CHECK") != nullptr || std::getenv("RAC3_MRPM_FALLBACK_CHECK") != nullptr)
-        setenv("RAC3_MRP_MOBY", "0", 1);  // (the moby program's starts run, their kicks the real ones: the mobys' scene, or the replica's fallback, against them)
+        platform::set_environment("RAC3_MRP_MOBY", "0");  // (the moby program's starts run, their kicks the real ones: the mobys' scene, or the replica's fallback, against them)
     init_memory();
     g_ee_null_is_ram = true;
     bridge_guard_init();  // (M26, testing: RAC3_BRIDGE_GUARD, src/game/bridge/guard.h; before the host's other threads)

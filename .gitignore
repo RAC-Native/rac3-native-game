@@ -25,6 +25,9 @@ compile_commands.json
 /*.bin
 imgui.ini
 
+# The Windows setup's own tools (setup.cmd)
+/.toolchain/
+
 # Python
 __pycache__/
 *.pyc

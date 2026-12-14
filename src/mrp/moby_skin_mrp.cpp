@@ -33,7 +33,6 @@
 #include <unordered_map>
 #include <vector>
 
-#include <pthread.h>
 #include <platform/platform.h>
 #include <immintrin.h>
 
@@ -1201,7 +1200,10 @@ bool pool_take_one(uint64_t& done_by_me) {
     ++done_by_me;
     return true;
 }
-void pool_worker() {
+void pool_worker(int index) {
+    char nm[16];
+    std::snprintf(nm, sizeof nm, "rac3-skin%d", index);
+    platform::set_thread_name(nm);
     platform::place_thread(platform::ThreadKind::Skin);  // (M39: its cores, RAC3_PERF_AFFINITY)
     uint32_t env_seen = 0;
     uint64_t mine = 0;
@@ -1246,10 +1248,7 @@ void pool_start() {
     if (!g_pool.q.empty() || g_jthreads <= 0) return;
     g_pool.q.resize(4096);
     for (int i = 0; i < g_jthreads; ++i) {
-        g_pool.th.emplace_back(pool_worker);
-        char nm[16];
-        std::snprintf(nm, sizeof nm, "rac3-skin%d", i);
-        pthread_setname_np(g_pool.th.back().native_handle(), nm);
+        g_pool.th.emplace_back(pool_worker, i);
         g_pool.th.back().detach();
     }
 }
