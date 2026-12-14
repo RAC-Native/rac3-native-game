@@ -454,7 +454,8 @@ bool culled(uint kc) {
     xy_of(kc, xc, yc);
     uint e1x = subw(itof4w(xb), itof4w(xa)), e1y = subw(itof4w(yb), itof4w(ya));
     uint e2x = subw(itof4w(xc), itof4w(xb)), e2y = subw(itof4w(yc), itof4w(yb));
-    float pr = (c3 & 2u) != 0u ? vu_mul(vu_cop(e2x), vu_cop(e1y)) : vu_mul(vu_cop(e1x), vu_cop(e2y));
+    float m1 = vu_mul(vu_cop(e1x), vu_cop(e2y)), m2 = vu_mul(vu_cop(e2x), vu_cop(e1y));
+    float pr = (c3 & 2u) != 0u ? vu_add(m2, -m1) : vu_add(m1, -m2);  // (the cross product's z: OPMULA, OPMSUB)
     uint pat = ((floatBitsToUint(pr) & 0x80000000u) != 0u ? 0x20u : 0u) | (pr == 0.0 ? 0x02u : 0u);
     uint cs = rw[R + 19], ew = c3 >> 16;
     return pat == ((((cs | ew) & 0xffffu) - ((cs & ew) & 0xffffu)) & 0xffffu);

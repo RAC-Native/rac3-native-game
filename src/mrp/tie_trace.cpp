@@ -160,16 +160,18 @@ uint32_t adc_word(uint32_t f) {
     return static_cast<uint32_t>(static_cast<int32_t>(a));
 }
 // orig: (none) (0x002) the culling loop's test of a strip's triangle (0x3cb..0x3f8), as the program makes it from the three
-// vertices' XYZF2 (ITOF4: P): the edges E1 = B - A, E2 = C - B (SUB, the later less the earlier); OPMULA's z, E1.x E2.y for
-// an even triangle of the strip, E2.x E1.y for an odd one, is what the MAC flags the test reads four instructions late hold (the
-// OPMSUB to vf0 between sets none); its sign and zero bits (0x22) against the strip's bits XOR the instance's (0x3dd..0x3e1):
+// vertices' XYZF2 (ITOF4: P): the edges E1 = B - A, E2 = C - B (SUB, the later less the earlier); their cross product's z,
+// OPMULA E1.x E2.y then OPMSUB - E2.x E1.y into vf0 for an even triangle of the strip (E2.x E1.y - E1.x E2.y for an odd one), is
+// what the MAC flags the test reads four instructions late hold (an FMAC into vf0 sets them as any other); its sign and zero bits (0x22) against the strip's bits XOR the instance's (0x3dd..0x3e1):
 // equal, the triangle's closing vertex gets ADC
 uint32_t itof4w(uint32_t w) { return fb(static_cast<float>(static_cast<int32_t>(w)) * (1.0f / 16.0f)); }
 uint32_t subw(uint32_t a, uint32_t b) { return res(vun::cop(a) - vun::cop(b)); }
 bool cull_test(bool odd, uint32_t bits, uint32_t xa, uint32_t ya, uint32_t xb, uint32_t yb, uint32_t xc, uint32_t yc) {
     const uint32_t ax = itof4w(xa), ay = itof4w(ya), bx = itof4w(xb), by = itof4w(yb), cx = itof4w(xc), cy = itof4w(yc);
     const uint32_t e1x = subw(bx, ax), e1y = subw(by, ay), e2x = subw(cx, bx), e2y = subw(cy, by);
-    const float pr = odd ? vun::cop(e2x) * vun::cop(e1y) : vun::cop(e1x) * vun::cop(e2y);
+    const uint32_t ax2 = odd ? e2x : e1x, ay2 = odd ? e1y : e2y, sx = odd ? e1x : e2x, sy = odd ? e2y : e1y;
+    const uint32_t acc = res(vun::cop(ax2) * vun::cop(ay2));
+    const float pr = vun::cop(res(vun::cop(acc) - vun::cop(sx) * vun::cop(sy)));
     const uint32_t pat = ((fb(pr) & 0x80000000u) != 0 ? 0x20u : 0u) | (pr == 0.0f ? 0x02u : 0u);
     return pat == bits;
 }

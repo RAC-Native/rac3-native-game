@@ -30,8 +30,8 @@
 // The culling (0x002; vf30.w 1 sends the end 0x3b8 to the loop 0x3bd..0x3fb): a table at VU1 qwords 30.. (absolute: the count,
 // then per strip of the packet its end x, its start z, its bits w) walks each strip's triangles two at a time, the vertices'
 // XYZF2 ITOF4'd; for a triangle (A, B, C) of the strip, E1 = B - A, E2 = C - B, the MAC flags the test reads four
-// instructions late are OPMULA's z (E1.x E2.y for an even triangle, E2.x E1.y for an odd one: the OPMSUB between, to vf0, sets
-// none in the ports' model), and when their sign and zero bits (0x22) equal the strip's bits XOR the instance's (its qword 5's
+// instructions late are the cross product's z (E1.x E2.y - E2.x E1.y for an even triangle, its opposite for an odd one: OPMULA,
+// then OPMSUB into vf0, which sets the flags all the same), and when their sign and zero bits (0x22) equal the strip's bits XOR the instance's (its qword 5's
 // z), C's F becomes the first vertex's F + 0x8000 (ADC). The template keeps, per kicked vertex closing one of the strips'
 // triangles, the two before it, the parity and the strip's bits (the table is in its key); the vertex shader makes the test
 // (from the three vertices' XYZF2 it works out) and drops the triangle the ADC would. A run all of whose triangles the culling
