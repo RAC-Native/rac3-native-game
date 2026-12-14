@@ -60,7 +60,7 @@ def declarations(image_name='main'):
     out = {}
     for h in header_files():
         comment = []
-        for line in open(h):
+        for line in open(h, encoding='utf-8', errors='replace'):
             s = line.strip()
             if s.startswith('//'):
                 comment.append(s)
@@ -160,7 +160,7 @@ def time_points():
     """{address: header} of the time points declared in src/game/**/*.h (`// time point: 0x...`)."""
     out = {}
     for h in header_files():
-        for line in open(h):
+        for line in open(h, encoding='utf-8', errors='replace'):
             m = TIME_POINT.search(line)
             if m:
                 out.setdefault(int(m.group(1), 16), os.path.relpath(h, W))
@@ -443,8 +443,23 @@ def run(spec, tmp):
     xin, export, back = regflow.exchange(fns, {ad for ad in order if ad not in entry_names})
     gen = []
     hdecls = []
-    for ad in order:
+    # Write directly to the console on Windows so an outer subprocess capture
+    # cannot swallow the live progress display. Keep stderr on other platforms.
+    progress_stream = sys.stderr
+    if os.name == 'nt':
+        try:
+            progress_stream = open('CONOUT$', 'w', encoding='utf-8', buffering=1)
+        except OSError:
+            progress_stream = sys.stderr
+    total_parts = len(order)
+    for part_index, ad in enumerate(order, 1):
         nm = names[ad]
+        if total_parts:
+            bar_width = 10
+            filled = int(bar_width * (part_index - 1) / total_parts) if total_parts else bar_width
+            bar = '■' * filled + '□' * (bar_width - filled)
+            progress_stream.write('\r%s [%d/%d] %s part %r' % (bar, part_index, total_parts, spec['image'], nm))
+            progress_stream.flush()
         xf = os.path.join(tmp, '%08x.x.json' % ad)
         with open(xf, 'w') as f:
             json.dump({'xin': sorted(xin[ad]), 'export': sorted(export[ad]), 'spdata': fns[ad].spdata,
@@ -480,6 +495,11 @@ def run(spec, tmp):
         log.append('%08x %-28s %5d lines, %d errors' % (ad, nm, code.count('\n') + 1, len(errs)))
         log += ['    ' + e for e in errs[:6]]
         gen.append(code)
+    if total_parts:
+        progress_stream.write('\n')
+        progress_stream.flush()
+    if progress_stream is not sys.stderr:
+        progress_stream.close()
     return gen, hdecls, log, registration(spec, order, names, entry_names, decls, export), sorted(headers)
 
 
