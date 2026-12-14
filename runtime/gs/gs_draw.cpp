@@ -171,6 +171,7 @@ struct RenderTarget {
     // GL code's tests of them hold), the images these
     vk::GpuImage vc, vd;
     bool plain = false;  // (M58) vc made without the driver's compression
+    bool zplain = false;  // (M57) vd made without it
 };
 uint64_t g_zuse = 0;
 // (M23) the Vulkan target bound by the replica's drawing (vk_bind): -1 the frame's own (the screen), else a render target's page
@@ -348,16 +349,29 @@ bool rt_image_take(uint32_t w, uint32_t h, VkFormat fmt, vk::GpuImage& out, bool
 // failed the depth test: ties with pieces missing, other ones in every run. The draws are in one rendering instance, where Vulkan keeps
 // their order, and the same each time (RAC3_REDRAW): the driver's fault or the GPU's (docs/rendering.md "M57"). The shadow maps keep it:
 // theirs was not looked at, and without any level 1 Enhanced loses a quarter of its frame rate, not a fifteenth.
-// RAC3_DEPTH_COMPRESSION=1 (testing): compressed as before; =0: not, on any GPU that can
-bool depth_uncompressed() {
-    static const bool on = [] {
-        const char* e = std::getenv("RAC3_DEPTH_COMPRESSION");
-        const bool want = e != nullptr ? std::atoi(e) == 0 : vk::vendor_id() == 0x1002;
-        if (want && !vk::has_compression_control())
+// With Graphics Original the targets wider than kDepthPlainMost keep the compression (Daino's choice, 2026-12-14: at 5120 x 1440 most of
+// the frame's lost time was the two compressions being off). The fault was only ever seen on targets 960 wide and less; those go without,
+// and Enhanced's at every size, as M57 left them. RAC3_DEPTH_COMPRESSION=1 (testing): all compressed; =0: none, on any GPU that can
+constexpr int kDepthPlainMost = 1280;
+bool g_color_original = false;  // (vk_targets_original: the Graphics setting of the frame drawn; M59: perf_original_on's too)
+bool depth_plain(int w) {
+    static const int env = std::getenv("RAC3_DEPTH_COMPRESSION") != nullptr ? std::atoi(std::getenv("RAC3_DEPTH_COMPRESSION")) : -1;
+    static const bool can = [] {
+        const bool c = vk::has_compression_control();
+        if (!c && (env == 0 || (env < 0 && vk::vendor_id() == 0x1002)))
             std::fprintf(stderr, "[gs] the driver has no VK_EXT_image_compression_control: the depth targets are compressed\n");
-        return want && vk::has_compression_control();
+        return c;
     }();
-    return on;
+    return can && (env >= 0 ? env == 0 : vk::vendor_id() == 0x1002 && (!g_color_original || w <= kDepthPlainMost));
+}
+// a target's depth image of its size (r.w x r.h), from the pool or made; its texels undefined
+void vk_target_depth(RenderTarget& r) {
+    r.zplain = depth_plain(r.w);
+    const uint32_t w = static_cast<uint32_t>(r.w), h = static_cast<uint32_t>(r.h);
+    if (rt_image_take(w, h, VK_FORMAT_D32_SFLOAT, r.vd, r.zplain)) return;
+    const VkImageUsageFlags use = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (r.zplain) vk::create_image_uncompressed(w, h, VK_FORMAT_D32_SFLOAT, use, VK_IMAGE_ASPECT_DEPTH_BIT, r.vd);
+    else vk::create_image(w, h, VK_FORMAT_D32_SFLOAT, use, VK_IMAGE_ASPECT_DEPTH_BIT, r.vd);
 }
 void render_target_depth(RenderTarget& r) {
     if (vk::is_active()) {  // (M23) a D32 image, cleared to the far end; a target bound gets it at once
@@ -367,12 +381,8 @@ void render_target_depth(RenderTarget& r) {
         for (const auto& [pg, t] : g_rt_all()) if (&t == &r) page = static_cast<int>(pg);
         const bool bound = page >= 0 && g_vk_bound == page;
         if (bound) vk_bind(-1);
-        rt_image_release(r.vd);  // (M28b: kept for a later target of its size, RAC3_PERF_RT_POOL)
-        if (!rt_image_take(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT, r.vd)) {
-            const VkImageUsageFlags use = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-            if (depth_uncompressed()) vk::create_image_uncompressed(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT, use, VK_IMAGE_ASPECT_DEPTH_BIT, r.vd);  // (M57)
-            else vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT, use, VK_IMAGE_ASPECT_DEPTH_BIT, r.vd);
-        }
+        rt_image_release(r.vd, r.zplain);  // (M28b: kept for a later target of its size, RAC3_PERF_RT_POOL)
+        vk_target_depth(r);
         vk_clear_new(r.vd, true, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         zcopy_invalidate(2);  // (M52)
         r.depth_w = r.w;
@@ -425,18 +435,18 @@ int perf_date_local_read() {
 // orig: (none) (M58) the render targets' colour images made without the driver's compression on AMD's GPUs, with Graphics Original. With it
 // (RADV's DCC, the Radeon 890M) a draw now and then left 2 x 2 to 4 x 4 pixels of a target unwritten, as they were before it, the same
 // draw of the same data many times over (docs/rendering.md "M58"): the driver's fault or the GPU's. Graphics Enhanced keeps the
-// compression (without it 4 to 8 % of its frame rate) and with it those rare pixels. RAC3_COLOR_COMPRESSION=1 (testing): compressed with
-// both, as before; =0: with neither, on any GPU that can
-bool g_color_original = false;  // (vk_targets_original: the Graphics setting of the frame drawn; M59: perf_original_on's too)
+// compression and with it those rare pixels; so does Original since 2026-12-14 (Daino's choice: at 5120 x 1440 a frame in two missed 60 Hz
+// without it, one in a thousand with it; the fault seen there twice in 26,700 redraws of level 2, 12 and 20 pixels).
+// RAC3_COLOR_COMPRESSION=1 (testing): compressed; =0: with neither Graphics setting, on any GPU that can
 bool color_plain() {
-    static const int env = std::getenv("RAC3_COLOR_COMPRESSION") != nullptr ? std::atoi(std::getenv("RAC3_COLOR_COMPRESSION")) : -1;
-    static const bool can = [] {
-        const bool c = vk::has_compression_control();
-        if (!c && (env == 0 || (env < 0 && vk::vendor_id() == 0x1002)))
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_COLOR_COMPRESSION");
+        const bool want = e != nullptr && std::atoi(e) == 0;
+        if (want && !vk::has_compression_control())
             std::fprintf(stderr, "[gs] the driver has no VK_EXT_image_compression_control: the colour targets are compressed\n");
-        return c;
+        return want && vk::has_compression_control();
     }();
-    return can && (env >= 0 ? env == 0 : g_color_original && vk::vendor_id() == 0x1002);
+    return on;
 }
 // a target's colour image of its size (r.w x r.h), from the pool or made; its texels undefined
 void vk_target_color(RenderTarget& r) {
@@ -1843,6 +1853,27 @@ vk::GpuImage* vk_rt_depth(uint32_t fbp) {
 void vk_targets_original(bool original) {
     g_color_original = original;
     if (!vk::is_active()) return;
+    int zmoved = 0;
+    for (auto& [page, r] : g_rt) {  // (M57: the depth follows the setting too, what it holds copied)
+        if (r.vd.image == VK_NULL_HANDLE || r.depth_w != r.w || r.depth_h != r.h || r.zplain == depth_plain(r.w)) continue;
+        if (g_vk_bound >= 0) vk_bind(-1);
+        vk::GpuImage was = r.vd;
+        const bool was_plain = r.zplain;
+        r.vd = vk::GpuImage{};
+        vk_target_depth(r);
+        if (r.vd.image == VK_NULL_HANDLE) {  // (none could be made: the one it has, tried again at the next frame)
+            r.vd = was;
+            r.zplain = was_plain;
+            continue;
+        }
+        const VkImageLayout in = was.layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : was.layout;
+        vk::copy_image(was, 0, 0, r.vd, 0, 0, r.w, r.h, VK_IMAGE_ASPECT_DEPTH_BIT, in, in);
+        rt_image_release(was, was_plain);
+        zcopy_invalidate(2);  // (M52)
+        ++g_rt_gen;
+        ++zmoved;
+    }
+    if (zmoved != 0) std::fprintf(stderr, "[gs] Graphics %s: %d depth targets made again\n", original ? "Original" : "Enhanced", zmoved);
     const bool plain = color_plain();
     int moved = 0, failed = 0;
     for (auto& [page, r] : g_rt) {

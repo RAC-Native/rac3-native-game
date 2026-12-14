@@ -848,6 +848,16 @@ one, and with repeats 3 of main's 10 runs there and 4 of M57's 10 had one (1 to 
 `khronos_validation.syncval_load_op_after_store_op_validation = true` in its settings file, off by default: the "0 hazards" of M51,
 M56 and A2 were without it. No effect seen on RADV; fixed in M58.
 
+### Since 2026-12-14: compressed again with Graphics Original (M57 and M58)
+
+Daino's choice, the fault known: with both compressions off a 5120 x 1440 frame in two missed 60 Hz on the Radeon 890M. Now the colour targets
+are compressed with both Graphics settings, the depth targets with Original when wider than 1280 pixels (M57's fault was only seen at 960 and
+less: those, and Enhanced's at every size, stay without). `RAC3_COLOR_COMPRESSION=0` and `RAC3_DEPTH_COMPRESSION=0`: as before, without.
+
+At 5120 x 1440 (widened, LOD 4, field of view 100, headless, fps off -> on): level 1 53 -> 76, 2 48 -> 67, 23 57 -> 75, 26 39 -> 44, 29 61 -> 78.
+Level 1 played by a script (4,516 frames): 51.8 % of the frames over 16.7 ms -> 0.1 %. The game's RAM the same every frame (levels 1, 2, 26).
+The fault at that size: 2 pictures of 36,900 redraws (12 and 20 pixels, both of level 2's 26,700), none of 26,400 with the depth's alone.
+
 ## M58: the re-begun renderings' barriers; Original's colour targets without the driver's compression (2026-12-08)
 
 **The hazards.** The validation layer's whole list, its limit of ten messages of a kind off
