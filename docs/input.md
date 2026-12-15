@@ -135,6 +135,8 @@ R1 of rac-engine's `docs/control-styles.md`: no hook point, so no regeneration (
   and L2 is not given (the game would go to its first-person look). Outside the aim the pad is unchanged: L2 / R2 strafe as ever.
 - **When**: the conditions of 0x50ff18 (where the game lets a mode other than 0 act), gameplay, Ratchet himself, the quick select
   closed, one player. Any of them gone ends the aim after that frame, the byte back to the player's 0.
+- **Where the game itself refuses it**: 0x50ff18 turns every mode off while `0x1a4e18` is set, which the level's camera zones do (0x3ec0b0):
+  at Florana's arrival point L2 does nothing until Ratchet has walked out of the zone, as with the game's own lock-strafe.
 - **The saves**: the byte is in the saved options (block 0x26: `0x143950`, 0xbc bytes). Menus save with the aim already ended; the
   autosave (0x432cb0) copies the blocks to `0x1c5bd0` in the middle of gameplay, so a copy taken while aiming has the byte put back
   and its checksum (0x432768) made again before the card's job writes it.

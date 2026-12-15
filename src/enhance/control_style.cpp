@@ -66,16 +66,24 @@ void set_mode(int mode) {
 
 // Where the game lets a mode other than third person act (0x50ff18's conditions), in plain gameplay, as Ratchet, with a weapon, the
 // quick select closed
-bool can_aim() {
-    if (!lv_here() || r32(LV(0x001d6694)) != 0 || r32(LV(0x001d673c)) != 0) return false;  // (the game mode; the split screen)
-    if (ru(HERO_MOBY) == 0 || r32(HEALTH) < 1 || r8(HERO_KIND) != 0 || r32(0x001a4e18) != 0 || r32(HERO_GROUP) == 0x14) return false;
+// (null: it can; else why not, for the log)
+const char* why_not() {
+    if (!lv_here()) return "the level has no map";
+    if (r32(LV(0x001d6694)) != 0) return "not in gameplay";
+    if (r32(LV(0x001d673c)) != 0) return "split screen";
+    if (ru(HERO_MOBY) == 0 || r32(HEALTH) < 1) return "no hero";
+    if (r8(HERO_KIND) != 0) return "not Ratchet";
+    if (r32(0x001a4e18) != 0) return "a camera zone of the level";  // (0x3ec0b0 keeps it set in one)
+    if (r32(HERO_GROUP) == 0x14) return "the hero's kind of state 0x14";
     const uint32_t cam = ru(LV(0x001e2b10));  // (the player's active camera: +0x86 its type; 5 takes the modes away)
-    if (cam == 0 || ee_read<int16_t>(cam + 0x86) == 5) return false;
+    if (cam == 0) return "no camera";
+    if (ee_read<int16_t>(cam + 0x86) == 5) return "a fixed camera of the level";
     const int32_t s = r32(HERO_STATE);
-    if (s == 0x74 || s == 0x31 || s == 0x1c || s == 0x91 || s == 0xb0 || s == 0x76) return false;
-    if (const uint32_t hud = LV(0x002e6110); hud != 0 && ru(hud + 3 * 0x90 + 0x34) != 0) return false;  // (the quick select's slot)
+    if (s == 0x74 || s == 0x31 || s == 0x1c || s == 0x91 || s == 0xb0 || s == 0x76) return "the hero's state";
+    if (const uint32_t hud = LV(0x002e6110); hud != 0 && ru(hud + 3 * 0x90 + 0x34) != 0) return "the quick select";
     const int32_t item = r32(IN_HAND);
-    return item > 0 && item != WRENCH;
+    if (item <= 0 || item == WRENCH) return "no weapon in hand";
+    return nullptr;
 }
 
 // The view's offset. The game's 0x510000 puts x back to -6 at the end of its aim's frame, after using it: x is written each frame
@@ -157,13 +165,14 @@ uint16_t control_style_pad(uint16_t b) {
 void control_style_game_frame() {
     bool on = g_on.load(std::memory_order_relaxed);
     if (!on && advanced_control_style() == 0) return;
-    const bool can = advanced_control_style() != 0 && can_aim();
+    const char* const why = advanced_control_style() != 0 ? why_not() : "the style turned off";
+    const bool can = why == nullptr;
     const bool want = g_want.load(std::memory_order_acquire);
     if (on) autosave_own_mode();
     if (on && (!can || !want || r8(CONTROL_MODE) != 1)) {
         aim_end();
         on = false;
-        say("aim off", !want ? "L2 let go" : !can ? "not now" : "the game's mode");
+        say("aim off", !want ? "L2 let go" : !can ? why : "the game's mode");
         g_ready.store(false, std::memory_order_release);
     } else if (on) {
         set_view();
@@ -178,8 +187,7 @@ void control_style_game_frame() {
         }
         static bool asked = false;  // (a press that does not aim: said once, with its reason)
         if (want && !asked && !start && lv_here() && ru(HERO_MOBY) != 0)
-            say("no aim", r8(CONTROL_MODE) != 0 ? "Camera Mode is not Third-Person"
-                          : r32(IN_HAND) <= 0 || r32(IN_HAND) == WRENCH ? "no weapon in hand" : "not in this state");
+            say("no aim", why != nullptr ? why : r8(CONTROL_MODE) != 0 ? "Camera Mode is not Third-Person" : "the first-person look or a scene");
         asked = want;
         g_ready.store(start, std::memory_order_release);
     }
