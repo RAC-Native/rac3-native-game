@@ -125,11 +125,15 @@
 #include <runtime/ee/ee_thread.h>
 #include <runtime/ee/ps2_fpu.h>
 #include <runtime/iop/iop_modules.h>
+#ifdef RAC3_NET
+#include <net/online.h>
+#endif
 #include <runtime/ipu/movie_hw.h>
 #include <runtime/kernel/disc.h>
 #include <runtime/gs/gs_draw.h>
 #include <runtime/gs/gs_draw_vk.h>
 #include <runtime/kernel/ee_memory.h>
+#include <runtime/kernel/mods.h>
 #include <runtime/vk/vk_context.h>
 #include <runtime/vk/vk_shaders.h>
 #include <rac/vk/vk_safety.h>  // (A1: the Vulkan safety net, in the engine)
@@ -214,6 +218,14 @@ void game_entry() { loader_entry(); }
 bool testing_draws_from_update();
 bool pipeline_wanted() {
     if (const char* e = std::getenv("RAC3_PIPELINE"); e != nullptr && std::atoi(e) == 0) return false;
+#ifdef RAC3_NET
+    if (online::online_wanted()) {
+        mrpw::view_widen_exact(true);  // (the same memory on every machine, whatever its view)
+        // (online: the game frames on this thread, the state changed between them, src/net/online.h)
+        std::printf("[host] the pipelined frame off (online)\n");
+        return false;
+    }
+#endif
     if (testing_draws_from_update()) {
         std::printf("[host] the pipelined frame off (a testing mode)\n");
         return false;
@@ -804,11 +816,15 @@ int main(int /*argc*/, char** /*argv*/) {
                                : "your disc image was not found (assets/iso/rac3-ntsc-u.iso or rac3-pal.iso, or $RAC3_ISO).");
         return 1;
     }
+    mods_install();  // (the mods' sectors over the disc's, runtime/kernel/mods.h: before the first read; none built, or RAC3_MODS=0: the disc as it is)
     const bool headless = std::getenv("RAC3_HEADLESS") != nullptr;
 #if !defined(_WIN32)
     if (const char* al = std::getenv("RAC3_ALARM")) alarm(static_cast<unsigned>(std::atoi(al)));
 #endif
     const uint64_t max_frames = std::getenv("RAC3_FRAMES") ? std::strtoull(std::getenv("RAC3_FRAMES"), nullptr, 10) : (headless ? 300 : 0);
+    // (online: the host frames held, no game frame run (the lobby, the transfer, waiting for the others' records): RAC3_FRAMES
+    // counts the game frames, so a held machine does not use its frames up waiting; 0 offline. docs/online-mp.md 9)
+    uint64_t frames_held = 0;
     std::set<uint64_t> shots;
     if (const char* s = std::getenv("RAC3_SHOTS")) {
         for (const char* p = s; *p != '\0';) {
@@ -823,12 +839,12 @@ int main(int /*argc*/, char** /*argv*/) {
 
     // EE memory with the boot ELF's image, as the PS2's kernel loads it; the IOP's modules up (runtime/iop/iop_modules.h)
     if (std::getenv("RAC3_MRPW_SCENE_CHECK") != nullptr) {  // (testing: the real world programs run, their starts compared with the scene's)
-        setenv("RAC3_MRP_TFRAG", "0", 1);
-        setenv("RAC3_MRP_TIE", "0", 1);
-        setenv("RAC3_MRP_SHRUB", "0", 1);
+        platform::set_environment("RAC3_MRP_TFRAG", "0");
+        platform::set_environment("RAC3_MRP_TIE", "0");
+        platform::set_environment("RAC3_MRP_SHRUB", "0");
     }
     if (std::getenv("RAC3_MRPW_SCENE_CHECK") != nullptr || std::getenv("RAC3_MRPM_FALLBACK_CHECK") != nullptr)
-        setenv("RAC3_MRP_MOBY", "0", 1);  // (the moby program's starts run, their kicks the real ones: the mobys' scene, or the replica's fallback, against them)
+        platform::set_environment("RAC3_MRP_MOBY", "0");  // (the moby program's starts run, their kicks the real ones: the mobys' scene, or the replica's fallback, against them)
     init_memory();
     g_ee_null_is_ram = true;
     bridge_guard_init();  // (M26, testing: RAC3_BRIDGE_GUARD, src/game/bridge/guard.h; before the host's other threads)
@@ -1344,6 +1360,14 @@ int main(int /*argc*/, char** /*argv*/) {
         menu_input = devtools::dev_menu_owns_input();  // (the pad to the menu, or Ratchet moved by hand)
 #endif
         host::host_pad_frame(window, frame, menu_input);
+#ifdef RAC3_NET
+        // (online, src/net/online.h: one game frame a host frame, none while held: the lobby, the transfer, the others' records)
+        if (online::online_wanted()) {
+            const bool run = online::online_frame(frame);
+            game_frames = run ? std::min(game_frames, 1) : 0;
+            if (!run) ++frames_held;
+        }
+#endif
         prof::end(ev_zone);
         mrp::prof_frame(frame);
         mrp::frame_hooks_frame(frame);
@@ -1433,7 +1457,7 @@ int main(int /*argc*/, char** /*argv*/) {
             RAC3_PROF_ZONE(kScreenshots);
             save_ppm(("shot_" + std::to_string(frame) + ".ppm").c_str(), fb_w, fb_h);
         }
-        if (max_frames != 0 && frame >= max_frames) {
+        if (max_frames != 0 && frame >= max_frames + frames_held) {
             if (headless) save_ppm("screenshot.ppm", fb_w, fb_h);
             if (vulkan) vk::end_frame();
             break;
@@ -1449,6 +1473,9 @@ int main(int /*argc*/, char** /*argv*/) {
         RAC3_PROF_ZONE(kEvents);
         glfwPollEvents();
     }
+#ifdef RAC3_NET
+    online::online_exit(frame);  // (the session left, its members told: src/net/online.h)
+#endif
     host::gs_display_stop();  // (the sink's thread done: the reports below read its state)
     std::printf("[host] %llu frames%s\n", static_cast<unsigned long long>(frame), game_returned ? " (the game's entry returned)" : "");
     rac3::vu0::fallback_report();  // (testing, RAC3_VU_FALLBACK=1: the VU starts no port ran)

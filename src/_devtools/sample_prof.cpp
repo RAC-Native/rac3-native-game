@@ -1,6 +1,7 @@
 // Testing (RAC3_SAMPLE_PROF=<file>): see sample_prof.h.
 #include <_devtools/sample_prof.h>
 
+#if defined(__linux__)
 #include <algorithm>
 #include <atomic>
 #include <csignal>
@@ -208,3 +209,17 @@ void sample_prof_stop() {
 }
 
 }  // namespace rac3::devtools
+
+#else  // (SIGPROF, the ELF's symbols: Linux only)
+
+#include <cstdio>
+#include <cstdlib>
+
+namespace rac3::devtools {
+void sample_prof_start() {
+    if (std::getenv("RAC3_SAMPLE_PROF") != nullptr) std::fprintf(stderr, "[sample prof] RAC3_SAMPLE_PROF: Linux only\n");
+}
+void sample_prof_stop() {}
+}  // namespace rac3::devtools
+
+#endif

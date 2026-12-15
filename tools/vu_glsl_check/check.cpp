@@ -1,0 +1,32 @@
+// The shaders' VU arithmetic (mrp_batch.cpp kVuGlsl, mrp_tfrag_gpu.cpp) on the first Vulkan device against the CPU rounding toward zero:
+// 8.4 million random pairs an operation; exit 1 when any differs. Built and run by run.sh.
+#include <vulkan/vulkan.h>
+#include <xmmintrin.h>
+#include <cstdio>
+#include <cstring>
+#include <cstdint>
+#include <fstream>
+#include <random>
+#include <vector>
+#define C(x) do{VkResult r_=(x); if(r_){printf("vk %d line %d\n",r_,__LINE__);return 1;}}while(0)
+static float F(uint32_t u){float f;memcpy(&f,&u,4);return f;} static uint32_t U(float f){uint32_t u;memcpy(&u,&f,4);return u;}
+int main(int c,char**v){
+ VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};ai.apiVersion=VK_API_VERSION_1_3;VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};ici.pApplicationInfo=&ai;VkInstance in;C(vkCreateInstance(&ici,0,&in));
+ uint32_t n=8;VkPhysicalDevice pd[8];vkEnumeratePhysicalDevices(in,&n,pd);VkPhysicalDeviceProperties pp;vkGetPhysicalDeviceProperties(pd[0],&pp);printf("%s, %s\n",pp.deviceName,v[1]);
+ float q=1;VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};qi.queueCount=1;qi.pQueuePriorities=&q;VkPhysicalDeviceFeatures fe{};fe.shaderFloat64=1;VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};di.queueCreateInfoCount=1;di.pQueueCreateInfos=&qi;di.pEnabledFeatures=&fe;VkDevice d;C(vkCreateDevice(pd[0],&di,0,&d));VkQueue Q;vkGetDeviceQueue(d,0,0,&Q);
+ const uint32_t N=1u<<20;VkBuffer b[2];VkDeviceMemory m[2];void*p[2];VkDeviceSize sz[2]={N*16ull,N*32ull};VkPhysicalDeviceMemoryProperties mp;vkGetPhysicalDeviceMemoryProperties(pd[0],&mp);
+ for(int i=0;i<2;i++){VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};bi.size=sz[i];bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;C(vkCreateBuffer(d,&bi,0,&b[i]));VkMemoryRequirements r;vkGetBufferMemoryRequirements(d,b[i],&r);uint32_t t=99;for(uint32_t k=0;k<mp.memoryTypeCount;k++)if((r.memoryTypeBits>>k&1)&&(mp.memoryTypes[k].propertyFlags&14)==14){t=k;break;} if(t==99)for(uint32_t k=0;k<mp.memoryTypeCount;k++)if((r.memoryTypeBits>>k&1)&&(mp.memoryTypes[k].propertyFlags&6)==6){t=k;break;}
+  VkMemoryAllocateInfo a{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};a.allocationSize=r.size;a.memoryTypeIndex=t;C(vkAllocateMemory(d,&a,0,&m[i]));vkBindBufferMemory(d,b[i],m[i],0);C(vkMapMemory(d,m[i],0,VK_WHOLE_SIZE,0,&p[i]));}
+ std::ifstream f(v[1],std::ios::binary);std::vector<char> s((std::istreambuf_iterator<char>(f)),{});VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};si.codeSize=s.size();si.pCode=(uint32_t*)s.data();VkShaderModule sm;C(vkCreateShaderModule(d,&si,0,&sm));
+ VkDescriptorSetLayoutBinding lb[2]={{0,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,0},{1,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,0}};VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};li.bindingCount=2;li.pBindings=lb;VkDescriptorSetLayout L;C(vkCreateDescriptorSetLayout(d,&li,0,&L));
+ VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};pl.setLayoutCount=1;pl.pSetLayouts=&L;VkPipelineLayout PL;C(vkCreatePipelineLayout(d,&pl,0,&PL));VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,0,0,VK_SHADER_STAGE_COMPUTE_BIT,sm,"main",0};ci.layout=PL;VkPipeline P;C(vkCreateComputePipelines(d,0,1,&ci,0,&P));
+ VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2};VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pi.maxSets=1;pi.poolSizeCount=1;pi.pPoolSizes=&ps;VkDescriptorPool DP;C(vkCreateDescriptorPool(d,&pi,0,&DP));VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};da.descriptorPool=DP;da.descriptorSetCount=1;da.pSetLayouts=&L;VkDescriptorSet DS;C(vkAllocateDescriptorSets(d,&da,&DS));
+ for(int i=0;i<2;i++){VkDescriptorBufferInfo bi{b[i],0,VK_WHOLE_SIZE};VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};w.dstSet=DS;w.dstBinding=i;w.descriptorCount=1;w.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;w.pBufferInfo=&bi;vkUpdateDescriptorSets(d,1,&w,0,0);}
+ VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};VkCommandPool CP;C(vkCreateCommandPool(d,&cp,0,&CP));VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};ca.commandPool=CP;ca.commandBufferCount=1;VkCommandBuffer B;C(vkAllocateCommandBuffers(d,&ca,&B));VkCommandBufferBeginInfo bb{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};vkBeginCommandBuffer(B,&bb);vkCmdBindPipeline(B,VK_PIPELINE_BIND_POINT_COMPUTE,P);vkCmdBindDescriptorSets(B,VK_PIPELINE_BIND_POINT_COMPUTE,PL,0,1,&DS,0,0);vkCmdDispatch(B,N/64,1,1);VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER,0,VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT};vkCmdPipelineBarrier(B,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&mb,0,0,0,0);vkEndCommandBuffer(B);
+ std::mt19937_64 g(7);const char*nm[]={"tfrag mulz","tfrag divz","vu_mul","vu_div","dmulz","addz","vu_add"};uint64_t bad[7]={},tot=0;unsigned rn=_mm_getcsr();
+ for(int it=0;it<8;it++){uint32_t*I=(uint32_t*)p[0];for(uint32_t k=0;k<N;k++){uint64_t x=g(),y=g();uint32_t e1=100+x%50,e2=100+(x>>8)%50;I[4*k]=(uint32_t)(x>>32&0x807fffff)|e1<<23;I[4*k+1]=(uint32_t)(y>>32&0x807fffff)|e2<<23;I[4*k+2]=(uint32_t)y;I[4*k+3]=(uint32_t)(x*0x9e3779b97f4a7c15ull>>32);}
+  VkSubmitInfo su{VK_STRUCTURE_TYPE_SUBMIT_INFO};su.commandBufferCount=1;su.pCommandBuffers=&B;C(vkQueueSubmit(Q,1,&su,0));C(vkQueueWaitIdle(Q));const uint32_t*O=(uint32_t*)p[1];
+  _mm_setcsr(rn|0x6000|0x8040); for(uint32_t k=0;k<N;k++){volatile float a=F(I[4*k]),b=F(I[4*k+1]);volatile float m_=a*b,d_=a/b,s_=a+b;const uint32_t*o=O+8*k;uint32_t M=U(m_),D=U(d_),S=U(s_);
+   auto dd=[](uint32_t lo,uint32_t h){uint64_t w=(uint64_t)h<<32|lo;double z;memcpy(&z,&w,8);return z;};volatile double A=dd(I[4*k+2],(I[4*k]&0x800fffffu)|0x3ff00000u|((I[4*k]>>4)&0x00700000u)),BB=dd(I[4*k+3],(I[4*k+1]&0x800fffffu)|0x3ff00000u);volatile double DM=A*BB;double dm=DM;uint64_t w;memcpy(&w,&dm,8);
+   bad[0]+=o[0]!=M;bad[1]+=o[1]!=D;bad[2]+=o[2]!=M;bad[3]+=o[3]!=D;bad[4]+=((uint64_t)o[5]<<32|o[4])!=w;bad[5]+=(o[6]&0x7fffffff?o[6]:0)!=(S&0x7fffffff?S:0);bad[6]+=(o[7]&0x7fffffff?o[7]:0)!=(S&0x7fffffff?S:0);}tot+=N;_mm_setcsr(rn);}
+ for(int i=0;i<7;i++)printf("  %-15s %9llu wrong of %llu (%.2f %%)\n",nm[i],(unsigned long long)bad[i],(unsigned long long)tot,100.0*bad[i]/tot); uint64_t all=0;for(auto x:bad)all+=x;return all!=0;}

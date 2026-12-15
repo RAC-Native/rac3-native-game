@@ -13,7 +13,8 @@
 
 namespace rac3::mrp {
 
-// (every operation `precise`: no contraction into FMAs, no reassociation; the FMAs here are the error terms)
+// (every operation `precise`: no contraction into FMAs, no reassociation; no fma() for an error term: RADV computes it as a
+// multiply and an add, the term then 0 and half the products a unit off)
 const char* const kVuGlsl = R"(
 const uint VU_SIGN = 0x80000000u, VU_MAX = 0x7f7fffffu;
 const float VU_FLT_MIN = 1.17549435e-38;
@@ -39,13 +40,36 @@ float vu_fix(float r, uint sg) {
 }
 // one unit in the last place toward zero (r finite, not zero)
 float vu_down(float r) { return uintBitsToFloat(floatBitsToUint(r) - 1u); }
+// The product toward zero, from the mantissas' exact 48-bit product (an input's denormal: zero; an infinity or a NaN: the
+// largest float, as an overflow). Not from the FMA's residual: GLSL's fma need not be fused, and on RADV (Mesa 26.2,
+// the Radeon 890M) the tfrags' s t q z came out a unit off the VU1's; the integers are the same on every device.
 float vu_mul(float a, float b) {
-    uint sg = (floatBitsToUint(a) ^ floatBitsToUint(b)) & VU_SIGN;
-    precise float p = a * b;
-    if (isinf(p) || abs(p) < VU_FLT_MIN) return vu_fix(p, sg);
-    precise float e = fma(a, b, -p);
-    if (e != 0.0 && ((e < 0.0) != (p < 0.0))) p = vu_down(p);
-    return vu_fix(p, sg);
+    uint ua = floatBitsToUint(a), ub = floatBitsToUint(b), sg = (ua ^ ub) & VU_SIGN;
+    int ea = int((ua >> 23) & 0xffu), eb = int((ub >> 23) & 0xffu);
+    if (ea == 0 || eb == 0) return uintBitsToFloat(sg);
+    uint hi, lo;
+    umulExtended((ua & 0x7fffffu) | 0x800000u, (ub & 0x7fffffu) | 0x800000u, hi, lo);
+    int e = ea + eb - 127;
+    uint m;
+    if ((hi & 0x8000u) != 0u) {  // (the product in [2, 4): bit 47)
+        m = (hi << 8) | (lo >> 24);
+        ++e;
+    } else {
+        m = (hi << 9) | (lo >> 23);
+    }
+    if (e >= 255) return uintBitsToFloat(sg | VU_MAX);
+    if (e <= 0) return uintBitsToFloat(sg);
+    return uintBitsToFloat(sg | (uint(e) << 23) | (m & 0x7fffffu));
+}
+// q d <= n, exactly (normal positive floats, q within a few units of n / d)
+bool vu_prod_le(float q, float d, float n) {
+    uint uq = floatBitsToUint(q), ud = floatBitsToUint(d), un = floatBitsToUint(n);
+    uint hi, lo;
+    umulExtended((uq & 0x7fffffu) | 0x800000u, (ud & 0x7fffffu) | 0x800000u, hi, lo);
+    int k = int(un >> 23) - int(uq >> 23) - int(ud >> 23) + 150;  // (n's mantissa x 2^k against the product: 22 .. 25)
+    uint mn = (un & 0x7fffffu) | 0x800000u;
+    uint nhi = mn >> (32 - k), nlo = mn << k;
+    return hi < nhi || (hi == nhi && lo <= nlo);
 }
 float vu_add(float a, float b) {
     precise float s = a + b;
@@ -62,20 +86,18 @@ float vu_div(uint fs_u, uint ft_u) {
     if (fs == 0.0) return uintBitsToFloat((floatBitsToUint(fs) ^ floatBitsToUint(ft)) & VU_SIGN);
     uint sg = (floatBitsToUint(fs) ^ floatBitsToUint(ft)) & VU_SIGN;
     float n = abs(fs), d = abs(ft);
-    // the quotient toward zero: the largest q with q d <= n, from the rounded one (a few units off at most), the residual
-    // n - q d exact by the FMA
+    // the quotient toward zero: the largest q with q d <= n, from the rounded one (a few units off at most), q d <= n
+    // decided exactly (vu_prod_le)
     precise float q = n / d;
     if (isinf(q)) return uintBitsToFloat(sg | VU_MAX);
     if (q < VU_FLT_MIN) return uintBitsToFloat(sg);
     for (int i = 0; i < 4; ++i) {
-        precise float r = fma(-q, d, n);
-        if (r >= 0.0) break;
+        if (vu_prod_le(q, d, n)) break;
         q = vu_down(q);
     }
     for (int i = 0; i < 4; ++i) {
         precise float q1 = uintBitsToFloat(floatBitsToUint(q) + 1u);
-        precise float r = fma(-q1, d, n);
-        if (isinf(q1) || r < 0.0) break;
+        if (isinf(q1) || !vu_prod_le(q1, d, n)) break;
         q = q1;
     }
     return uintBitsToFloat(vu_cop_u(floatBitsToUint(vu_fix(q, 0u)) | sg));

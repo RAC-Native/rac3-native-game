@@ -2,7 +2,13 @@
 // shadow runs, adapted): the game's state is the 4:3 game's - EE memory, the registers, VU0, the hardware's (but one value, below) -
 // and the picture is the frame drawn in a wider projection (Hor+). Host code (`// orig: (none)`), outside src/game/: no regeneration.
 //
-// The double run (the default; RAC3_VIEW_RUNS=1 the single run below): the draw frame
+// The once run (the default; RAC3_VIEW_RUNS=0): the draw frame runs one time, widened, as a widescreen patch on the PS2 does: the
+// projection set up wider (and the Level of Detail's distances scaled) for the frame and put back after it; the mobys' drawn flags
+// stay the 4:3 view's (moby_draw.cpp, g_view_own_cull). The drawing's own data in EE memory (the packet, the lists, the lit colours'
+// caches) is the widened view's, so the memory is not the 4:3 game's byte for byte: the double run stays for what compares it
+// (RAC3_VIEW_RUNS=2: the gate's tours; view_widen_exact: online play, whose machines may have other views).
+//
+// The double run (RAC3_VIEW_RUNS=2; RAC3_VIEW_RUNS=1 the single run below): the draw frame
 // (0x4010d0, the outermost hook there) runs twice from the same state when the view is not the original's:
 //   1. the picture: on a journal of EE memory, the projection block 0x1e7600 set up again by projection_setup_scaled (a hand port of
 //      RAC3's projection set-up 0x3ffac8, rac1's 0x1f7980 - xmatch.md) with its x tangent +0xb0 times the view's widening and the
@@ -51,6 +57,8 @@ void view_widen_report();
 // orig: (none) the draw frame's run going on (the game's thread): 0 none or the single run, 1 the widened (the picture's), 2 the game's
 // own (its drawing not shown: src/render/hud_wide.h notes nothing there)
 int view_widen_run();
+// orig: (none) on: the double run, the game's memory the 4:3 game's whatever the view (online play: every machine's the same); any thread
+void view_widen_exact(bool on);
 // orig: (none) the x / y tangents the last draw frame was drawn with (false: its own, the window not opened): render_view_snapshot
 bool view_window_tangents(float& tx, float& ty);
 // orig: (none) the last draw frame's picture's scale over the game's own view (false: not widened): its x and y tangents over the

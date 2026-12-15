@@ -536,4 +536,10 @@ void Synth::AutoReverb(s16 depth, s32 /*delta_time*/, s32 channel_flags) {
     mReverbDepth.right.Set(d);
   }
 }
+void Synth::DropVoices() {
+  mVoices.clear();
+  mSlots.fill({});
+  mAllocTime = 0;
+}
+
 }  // namespace snd

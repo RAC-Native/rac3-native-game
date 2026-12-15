@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """rac3-native's setup: checks your disc image, links it, extracts what the game needs from it and builds the game.
 
-Usage (from the repository's root, through ./setup.sh):
+Usage (from the repository's root, through ./setup.sh; on Windows setup.cmd, the same options):
     ./setup.sh --iso <path-to-your-iso>          the first time (the disc is remembered in assets/setup-state.json)
     ./setup.sh                                   again after a git pull
     ./setup.sh --data-iso <path> [--data-iso ..] other discs, as sources of data only (another region's languages:
                                                  not used by the game yet, see docs/setup.md)
-    ./setup.sh -j N                              build with N jobs (default 4)
+    ./setup.sh -j N                              build (and generate the code) with N jobs (default 4)
+    ./setup.sh --force                           generate the game's code again even when it is up to date (hours on some PCs)
     ./setup.sh --update                          the same as a plain run, by the name the launcher uses (after its git pull)
     ./setup.sh --check                           only report the engine (engine/, the submodule rac-engine): its commit,
                                                  and whether it is there, at the commit this checkout pins, unmodified
@@ -137,28 +138,61 @@ def engine_update():
         sys.exit(1)
 
 
+def generated_current():
+    """Whether assets/generated/src/ is whole and made by these generators (the fingerprint CMake checks too)."""
+    out = os.path.join(ASSETS, "generated")
+    try:
+        with open(os.path.join(out, "src", "generated_sources.cmake"), encoding="utf-8") as f:
+            made = f.read()
+    except OSError:
+        return False
+    gen = [sys.executable, os.path.join(ROOT, "tools", "codegen", "generate_all.py")]
+    now = subprocess.run(gen + ["--code-inputs"], capture_output=True, text=True, check=True).stdout.split("\n", 1)[0].strip()
+    files = subprocess.run(gen + ["--files"], capture_output=True, text=True, check=True).stdout.split()
+    return f'RAC3_CODEGEN_FINGERPRINT "{now}"' in made and all(os.path.isfile(os.path.join(out, f)) for f in files)
+
+
+def cook_mods(jobs):
+    """The mods (docs/mods.md): each folder of mods/ cooked by the engine's cookers into assets/generated/mods/<mod>/, which
+    the game reads (runtime/kernel/mods.cpp); a mod whose build is up to date is not cooked again. 0 when all cooked."""
+    subprocess.run(["cmake", "--build", "build", "-j", str(jobs), "--target", "rac3-modcook"], check=True)
+    exe = os.path.join("build", "rac3-modcook" + (".exe" if os.name == "nt" else ""))
+    print("[setup] cooking the mods")
+    return subprocess.run([exe, os.path.join(ROOT, "mods"), os.path.join(ASSETS, "generated", "mods"), ASSETS,
+                           os.path.join(ROOT, "engine", "tools")]).returncode
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--iso", help="your disc image (the code disc)")
     ap.add_argument("--data-iso", action="append", default=[], help="another disc, as a source of data only")
     ap.add_argument("-j", type=int, default=4, help="build jobs (default 4)")
+    ap.add_argument("--force", action="store_true", help="generate the game's code again even when it is up to date")
     ap.add_argument("--no-build", action="store_true", help="only the disc's steps")
     ap.add_argument("--update", action="store_true",
                     help="after a git pull (the launcher's name for it): the same as a plain run, engine/ brought to its pin first")
     ap.add_argument("--check", action="store_true", help="only report the engine (engine/): exit 1 when it is not as pinned")
+    ap.add_argument("--mods", action="store_true",
+                    help="only cook the mods (mods/<mod>/ into assets/generated/mods/<mod>/: docs/mods.md), the game built")
     a = ap.parse_args()
 
     os.chdir(ROOT)
+    # (Windows: the generators read and write the sources in UTF-8, as everywhere, not in the system's code page)
+    os.environ["PYTHONUTF8"] = "1"
     if a.check:
         ok, line = engine_check()
         print(f"[setup] {line}")
         sys.exit(0 if ok else 1)
     engine_update()
+    if a.mods:
+        sys.exit(cook_mods(a.j))
     os.makedirs(os.path.join(ASSETS, "iso"), exist_ok=True)
     os.makedirs(os.path.join(ASSETS, "dumps"), exist_ok=True)
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
 
     iso = a.iso or state.get("iso")
+    if not iso and sys.stdin is not None and sys.stdin.isatty():  # (setup.cmd double-clicked)
+        iso = input("Your disc image (drag the .iso file here, then Enter): ").strip().strip('"\'')
     if not iso:
         sys.exit("Give your disc image the first time: ./setup.sh --iso <path-to-your-iso>")
     if not os.path.isfile(iso):
@@ -245,9 +279,12 @@ def main():
     print("[setup] exporting the levels' textures")
     subprocess.run([exe("rac3-levelcore"), "export", iso, os.path.join(ASSETS, "generated", "mrp")], check=True)
     # the code generated from it (docs/architecture.md, "The generated code"): assets/generated/src/
-    print("[setup] generating the code from the game's own")
-    subprocess.run([sys.executable, os.path.join(ROOT, "tools", "codegen", "generate_all.py"),
-                    "--out", os.path.join(ASSETS, "generated"), "--no-insn-comments"], check=True)
+    if not a.force and generated_current():
+        print("[setup] the game's code: already generated, up to date (--force makes it again)")
+    else:
+        print("[setup] generating the code from the game's own (once for each version: from half an hour to a few hours)")
+        subprocess.run([sys.executable, os.path.join(ROOT, "tools", "codegen", "generate_all.py"),
+                        "--out", os.path.join(ASSETS, "generated"), "--no-insn-comments", "--jobs", str(a.j)], check=True)
     subprocess.run(["cmake", "-B", "build", "-DRAC3_NO_GENERATED=OFF"], check=True)
     build()
     # the MRP's world assets (docs/formats/level-core.md "The world asset"): the tfrags, shrub and tie classes as rac1's
@@ -258,6 +295,14 @@ def main():
     # fourth header as rac1's <class>.mrpm, each packet traced on the generated moby program
     print("[setup] exporting the mobys")
     subprocess.run([exe("rac3-mobyexport"), iso, os.path.join(ASSETS, "generated", "mrp")], check=True)
+    if cook_mods(a.j) != 0:
+        sys.exit(1)
+    if os.name == "nt":  # (the DLLs the game needs, beside it: tools/win_dlls.py)
+        with open(os.path.join("build", "CMakeCache.txt")) as f:
+            compiler = next((l.split("=", 1)[1].strip() for l in f if l.startswith("CMAKE_CXX_COMPILER:")), "")
+        if subprocess.run([sys.executable, os.path.join("tools", "win_dlls.py"), exe("rac3-native"), os.path.dirname(compiler)]).returncode != 0:
+            sys.exit("[setup] the game is built, but the DLLs named above were not found: install them in the toolchain "
+                     "(FFmpeg's avcodec, avutil: the package ffmpeg) and run the setup again")
     print("[setup] done: play with ./build/rac3-native (from the repository's root)")
 
 

@@ -44,6 +44,8 @@ class Synth {
   void SetMixerMode(int channel_mode, int reverb_mode);
   void SetCore0Reverb(bool on) { mCore0Reverb = on; }  // rac3: core 1's MMIX bits 0..1 alone (command 0x64)
   void SetMono(bool mono) { mMono = mono; }
+  // rac3 (as rac1, online): every voice dropped and the allocation's clock back to its start (Player::NetReset)
+  void DropVoices();
   void SetMasterVol(u32 volume);
   void SetReverbMode(s32 mode, s32 delay = 0, s32 feedback = 0);
   void SetReverbDepth(s16 left, s16 right);

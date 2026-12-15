@@ -58,6 +58,36 @@ set(RAC_KNOB_COROUTINE 0)          # (the game's coroutine: ucontext; Windows: t
 set(RAC_KNOB_WIN32_THREAD_LIST 0)  # (Windows: the profiler's thread list a system snapshot at each sample)
 set(RAC_KNOB_JOBS_ONE_CALLER 0)    # (the job pool: no mutex for two callers at once)
 set(RAC_KNOB_VK_RAY_TRACING 0)     # (the device's ray queries left off: RAC3 has no Water Reflections)
+# The movies' MPEG-2 pictures (the engine's ps2 group movie, its form rac3: engine docs/a5-gs-movie.md): FFmpeg's libavcodec
+# when pkg-config finds it (optional), the target ffmpeg_avcodec the engine links (RAC_KNOB_MOVIE_DECODER: 1 when it exists).
+# Without it the game's player finds a movie that cannot be opened.
+option(RAC3_MOVIES "Decode the game's movies with libavcodec when found" ON)
+if(RAC3_MOVIES)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(RAC3_AVCODEC QUIET IMPORTED_TARGET libavcodec libavutil)
+        # (a Homebrew FFmpeg when the system has no development files for it)
+        if(NOT RAC3_AVCODEC_FOUND AND NOT CMAKE_CROSSCOMPILING AND EXISTS "/home/linuxbrew/.linuxbrew/lib/pkgconfig/libavcodec.pc")
+            set(ENV{PKG_CONFIG_PATH} "/home/linuxbrew/.linuxbrew/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
+            pkg_check_modules(RAC3_AVCODEC QUIET IMPORTED_TARGET libavcodec libavutil)
+        endif()
+    endif()
+    if(RAC3_AVCODEC_FOUND)
+        message(STATUS "Movies: libavcodec ${RAC3_AVCODEC_libavcodec_VERSION}")
+        add_library(ffmpeg_avcodec INTERFACE)
+        target_link_libraries(ffmpeg_avcodec INTERFACE PkgConfig::RAC3_AVCODEC)
+    else()
+        message(STATUS "Movies: libavcodec not found (pkg-config): the game's movies cannot be opened")
+    endif()
+endif()
+set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3 iop=rac3 movie=rac3 gs_emu=rac3 disc=rac3)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
+set(RAC_GAME_OPT_IN content)       # (the mods: the engine's rac::content, opt-in; runtime/kernel/mods.cpp, M8 of its docs/modding.md)
+# ---- online play (docs/online-mp.md step A, testing): src/net/online.h over the engine's opt-in module net. OFF: no module
+# list is named, so the engine gives RAC3 every module but the opt-in ones, as before; ON names that same list and net ----
+option(RAC3_NET "testing: online play, step A (src/net/online.h; needs an engine with the module net)" OFF)
+if(RAC3_NET)
+    set(RAC_GAME_MODULES platform io audio pad profiler jobs vk_safety vk verify ps2 facade engine content net)
+endif()
 # (local engine work: -DRAC_ENGINE_DIR=<a rac-engine checkout> instead of the submodule; tools/native/gate.sh refuses it)
 set(RAC_ENGINE_DIR "" CACHE PATH "a rac-engine checkout to build instead of the submodule engine/ (local engine work only)")
 if(RAC_ENGINE_DIR)
@@ -125,58 +155,23 @@ add_dependencies(rac3_vk rac3_vk_shaders)
 
 # ---- runtime/ : the PS2 hardware layer only (EE / VU / GS), no game logic ----
 add_library(rac3_runtime STATIC
-    runtime/kernel/ee_memory.cpp
-    runtime/kernel/disc.cpp
-    runtime/kernel/ee_hw.cpp
-    runtime/kernel/ee_kernel.cpp
-    runtime/kernel/ee_callback.cpp
-    runtime/sif/sif_rpc.cpp
-    runtime/iop/iop_ram.cpp
-    runtime/iop/iop_modules.cpp
-    runtime/iop/snd989_iop.cpp
-    runtime/iop/snd989_stream.cpp
-    runtime/ipu/movie_hw.cpp
-    runtime/ee/ee_interpreter.cpp
-    runtime/ee/ee_thread.cpp
-    runtime/ee/ee_timer.cpp
-    runtime/vu/vu_interpreter.cpp
-    runtime/vu/vif_unpack.cpp
-    runtime/vu/vu_xgkick.cpp
-    runtime/vu/vu0.cpp
-    runtime/vu/vu1.cpp
-    runtime/gs/gs_state.cpp
-    runtime/gs/gs_emu.cpp
-    runtime/gs/gs_store.cpp
+    runtime/kernel/mods.cpp  # (M8 of the engine's docs/modding.md: the mods' builds through rac::content)
     runtime/gs/gs_draw.cpp
 )
 target_include_directories(rac3_runtime PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(rac3_runtime PUBLIC rac3_platform glad glfw glm_headers OpenGL::GL opengoal_989snd)
+target_link_libraries(rac3_runtime PUBLIC rac::ps2)  # (A4: the PS2 runtime, rac/ps2: its headers for runtime/ and every unit that reaches them - the game, the levels, the tools - and its EE thread and timer)
+# (online play's game clock, src/host/session_clock.cpp: the engine's rac3 iop form calls iop_clock_net(), so every program
+# that links that form (rac3-native, ovl_oracle...) needs it; a library of its own linked by rac_ps2 (in rac3_runtime the
+# static link order leaves it undefined). 0 offline: docs/online-mp.md 9)
+add_library(rac3_session_clock STATIC src/host/session_clock.cpp)
+target_link_libraries(rac_ps2 PRIVATE rac3_session_clock)
 target_link_libraries(rac3_runtime PRIVATE rac::platform)  # (A1: the engine's include path for runtime/'s own .cpp files, never its users')
+target_link_libraries(rac3_runtime PRIVATE rac::content)  # (the mods: runtime/kernel/mods.cpp)
 # (M23: the GS replica's drawing with Vulkan, gs_draw.cpp; PRIVATE: nothing of it reaches the game's units' flags. A2: the device
 # context and the profiler are the engine's)
 target_link_libraries(rac3_runtime PRIVATE rac3_vk rac::vk rac::profiler)
 
-# The movies' MPEG-2 pictures (runtime/ipu/movie_hw.cpp, standing in for the game's movie player): FFmpeg's libavcodec
-# when pkg-config finds it (optional). Without it the game's player finds a movie that cannot be opened.
-option(RAC3_MOVIES "Decode the game's movies with libavcodec when found" ON)
-if(RAC3_MOVIES)
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(RAC3_AVCODEC QUIET IMPORTED_TARGET libavcodec libavutil)
-        # (a Homebrew FFmpeg when the system has no development files for it)
-        if(NOT RAC3_AVCODEC_FOUND AND NOT CMAKE_CROSSCOMPILING AND EXISTS "/home/linuxbrew/.linuxbrew/lib/pkgconfig/libavcodec.pc")
-            set(ENV{PKG_CONFIG_PATH} "/home/linuxbrew/.linuxbrew/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
-            pkg_check_modules(RAC3_AVCODEC QUIET IMPORTED_TARGET libavcodec libavutil)
-        endif()
-    endif()
-    if(RAC3_AVCODEC_FOUND)
-        message(STATUS "Movies: libavcodec ${RAC3_AVCODEC_libavcodec_VERSION}")
-        target_link_libraries(rac3_runtime PUBLIC PkgConfig::RAC3_AVCODEC)
-        target_compile_definitions(rac3_runtime PRIVATE RAC3_HAVE_AVCODEC=1)
-    else()
-        message(STATUS "Movies: libavcodec not found (pkg-config): the game's movies cannot be opened")
-    endif()
-endif()
 
 # ---- src/formats/ : decoders for the game's file formats (the level container and core; docs/formats/level-core.md).
 # Host code for the setup's export and the dev tools; not linked by the game ----
@@ -288,6 +283,15 @@ if(WIN32)
     # (the game's coroutine has its own 64 MB stack; the main thread's is the default)
     target_link_options(rac3-native PRIVATE -static)
 endif()
+# (online play, RAC3_NET above: its one source and the module; off, the program is as without them)
+if(RAC3_NET)
+    if(NOT TARGET rac::net)
+        message(FATAL_ERROR "RAC3_NET needs an engine with the module net (rac-engine docs/online.md 9.23): -DRAC_ENGINE_DIR=<that checkout>")
+    endif()
+    target_sources(rac3-native PRIVATE src/net/online.cpp)
+    target_link_libraries(rac3-native PRIVATE rac::net)
+    target_compile_definitions(rac3-native PRIVATE RAC3_NET=1)
+endif()
 
 # ---- the setup's unpacker: the game's executable unpacked by the ported loader, for the code generators ----
 # (tools/setup.py builds it first, configured with RAC3_NO_GENERATED, src/game/CMakeLists.txt: it links the loader only)
@@ -295,6 +299,13 @@ add_executable(rac3-unpack src/setup/unpack_game.cpp)
 target_link_libraries(rac3-unpack PRIVATE rac3_runtime rac3_game)
 if(WIN32)
     target_link_options(rac3-unpack PRIVATE -static)
+endif()
+
+# ---- the setup's mod cooker: each mod in mods/ cooked by the engine's cookers into assets/generated/mods/ (src/setup/mod_cook.cpp) ----
+add_executable(rac3-modcook src/setup/mod_cook.cpp)
+target_link_libraries(rac3-modcook PRIVATE rac::content)
+if(WIN32)
+    target_link_options(rac3-modcook PRIVATE -static)
 endif()
 
 # ---- the setup's level exporter and the core's inspection (src/setup/level_core_tool.cpp; docs/formats/level-core.md) ----

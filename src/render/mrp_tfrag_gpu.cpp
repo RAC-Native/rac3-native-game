@@ -550,8 +550,8 @@ shared uvec4 kc[14];
 shared uint fl[2048];  // the guard band's flags, a byte per sent vertex (8192 at most)
 
 // ---- the EE / VU float rules (ADR 0011): every add / sub / mul rounded toward zero, denormals flushed (operands and results). The GPU
-// rounds to nearest: each operation's exact error is found by an error-free transform (two-sum; fma for the product, its one rounding
-// exact here) and the result stepped one ulp toward zero when the nearest one lies beyond the exact value.
+// rounds to nearest: a sum's exact error is found by an error-free transform (two-sum) and the result stepped one ulp toward zero when the
+// nearest one lies beyond the exact value; products and quotients are decided in integers.
 float ftz(float x) {
     uint u = floatBitsToUint(x);
     return (u & 0x7f800000u) == 0u ? uintBitsToFloat(u & 0x80000000u) : x;
@@ -571,35 +571,56 @@ float addz(float a, float b) {
     return chop(s, e);
 }
 float subz(float a, float b) { return addz(a, -b); }
+// (the product toward zero from the mantissas' exact 48 bits, not from an fma's residual: GLSL's fma need not be fused, and RADV's is
+// not under `precise` - half the products came out a unit off on the Radeon 890M, none on NVIDIA; the integers are the same everywhere)
 float mulz(float a, float b) {
-    precise float x = ftz(a);
-    precise float y = ftz(b);
-    precise float p = x * y;
-    precise float e = fma(x, y, -p);
-    return chop(p, e);
+    uint ua = floatBitsToUint(a), ub = floatBitsToUint(b), sg = (ua ^ ub) & 0x80000000u;
+    int ea = int((ua >> 23) & 0xffu), eb = int((ub >> 23) & 0xffu);
+    if (ea == 255 || eb == 255) return a * b;
+    if (ea == 0 || eb == 0) return uintBitsToFloat(sg);
+    uint hi, lo, m;
+    umulExtended((ua & 0x7fffffu) | 0x800000u, (ub & 0x7fffffu) | 0x800000u, hi, lo);
+    int e = ea + eb - 127;
+    if ((hi & 0x8000u) != 0u) {  // (the product in [2, 4): bit 47)
+        m = (hi << 8) | (lo >> 24);
+        ++e;
+    } else {
+        m = (hi << 9) | (lo >> 23);
+    }
+    if (e >= 255) return uintBitsToFloat(sg | 0x7f7fffffu);
+    if (e <= 0) return uintBitsToFloat(sg);
+    return uintBitsToFloat(sg | (uint(e) << 23) | (m & 0x7fffffu));
+}
+// q d <= n, exactly (normal positive floats, q within a few units of n / d)
+bool prod_le(float q, float d, float n) {
+    uint uq = floatBitsToUint(q), ud = floatBitsToUint(d), un = floatBitsToUint(n);
+    uint hi, lo;
+    umulExtended((uq & 0x7fffffu) | 0x800000u, (ud & 0x7fffffu) | 0x800000u, hi, lo);
+    int k = int(un >> 23) - int(uq >> 23) - int(ud >> 23) + 150;  // (n's mantissa x 2^k against the product: 22 .. 25)
+    uint mn = (un & 0x7fffffu) | 0x800000u;
+    uint nhi = mn >> (32 - k), nlo = mn << k;
+    return hi < nhi || (hi == nhi && lo <= nlo);
 }
 vec4 add4(vec4 a, vec4 b) { return vec4(addz(a.x, b.x), addz(a.y, b.y), addz(a.z, b.z), addz(a.w, b.w)); }
 vec4 mul4(vec4 a, vec4 b) { return vec4(mulz(a.x, b.x), mulz(a.y, b.y), mulz(a.z, b.z), mulz(a.w, b.w)); }
 vec4 mul4s(vec4 a, float b) { return vec4(mulz(a.x, b), mulz(a.y, b), mulz(a.z, b), mulz(a.w, b)); }
-// a / b toward zero (the CPU reference's `/` on the toward-zero thread: the VU's DIV rule there): the quotient refined to the nearest,
-// then one step toward zero when that lies beyond the exact value (its exact residual a - q b, by fma, of the sign that says so)
+// a / b toward zero (the CPU reference's `/` on the toward-zero thread: the VU's DIV rule there): the largest q with q |b| <= |a|, from the
+// device's quotient (a few units off at most), decided exactly
 float divz(float a, float b) {
     a = ftz(a);
     b = ftz(b);
-    precise float q = a / b;
-    if (isinf(q) || isnan(q) || q == 0.0) return ftz(q);
-    precise float r = fma(-q, b, a);
-    precise float q2 = fma(r, 1.0 / b, q);
-    float best = q2;
-    precise float br = abs(fma(-q2, b, a));
-    float qn = uintBitsToFloat(floatBitsToUint(q2) + 1u), qp = uintBitsToFloat(floatBitsToUint(q2) - 1u);
-    precise float rn = abs(fma(-qn, b, a));
-    precise float rp = abs(fma(-qp, b, a));
-    if (rn < br) { best = qn; br = rn; }
-    if (rp < br) best = qp;
-    precise float res = fma(-best, b, a);  // a - best b = b (a / b - best): beyond the exact value when its sign is not a's
-    if (res != 0.0 && ((res < 0.0) != (a < 0.0))) best = uintBitsToFloat(floatBitsToUint(best) - 1u);
-    return ftz(best);
+    precise float q0 = a / b;
+    if (isinf(q0) || isnan(q0) || q0 == 0.0 || isinf(b)) return ftz(q0);
+    uint sg = (floatBitsToUint(a) ^ floatBitsToUint(b)) & 0x80000000u;
+    float n = abs(a), d = abs(b), q = abs(q0);
+    if (q < 1.17549435e-38) return uintBitsToFloat(sg);
+    for (int i = 0; i < 4 && !prod_le(q, d, n); ++i) q = uintBitsToFloat(floatBitsToUint(q) - 1u);
+    for (int i = 0; i < 4; ++i) {
+        float q1 = uintBitsToFloat(floatBitsToUint(q) + 1u);
+        if (isinf(q1) || !prod_le(q1, d, n)) break;
+        q = q1;
+    }
+    return ftz(uintBitsToFloat(floatBitsToUint(q) | sg));
 }
 // the doubles of the renderer's world point (host code on the same thread: toward zero too)
 double dstep(double s) {
@@ -618,10 +639,29 @@ double daddz(double a, double b) {
     precise double e = (a - (s - bb)) + (b - bb);
     return dchop(s, e);
 }
+// (the mantissas' exact 106 bits: as mulz)
 double dmulz(double a, double b) {
-    precise double p = a * b;
-    precise double e = fma(a, b, -p);
-    return dchop(p, e);
+    uvec2 x = unpackDouble2x32(a), y = unpackDouble2x32(b);
+    uint sg = (x.y ^ y.y) & 0x80000000u;
+    int ea = int((x.y >> 20) & 0x7ffu), eb = int((y.y >> 20) & 0x7ffu);
+    if (ea == 0x7ff || eb == 0x7ff) return a * b;
+    if (ea == 0 || eb == 0) return packDouble2x32(uvec2(0u, sg));
+    uint xh = (x.y & 0xfffffu) | 0x100000u, yh = (y.y & 0xfffffu) | 0x100000u;
+    uint h0, l0, h1, l1, h2, l2, h3, l3, c;
+    umulExtended(x.x, y.x, h0, l0);
+    umulExtended(xh, y.x, h1, l1);
+    umulExtended(x.x, yh, h2, l2);
+    umulExtended(xh, yh, h3, l3);
+    uint m = uaddCarry(h0, l1, c); h1 += c;
+    m = uaddCarry(m, l2, c); h2 += c;
+    uint r = uaddCarry(l3, h1, c); h3 += c;
+    r = uaddCarry(r, h2, c); h3 += c;   // (the product: h3 r m l0, 106 bits, the first 104 or 105)
+    int e = ea + eb - 1023;
+    if ((h3 & 0x200u) != 0u) ++e; else { h3 = (h3 << 1) | (r >> 31); r = (r << 1) | (m >> 31); m <<= 1; }
+    if (e >= 0x7ff) return packDouble2x32(uvec2(0xffffffffu, sg | 0x7fefffffu));
+    if (e <= 0) return packDouble2x32(uvec2(0u, sg));
+    uint hi = (h3 << 11) | (r >> 21), lo = (r << 11) | (m >> 21);
+    return packDouble2x32(uvec2(lo, sg | (uint(e) << 20) | (hi & 0xfffffu)));
 }
 // a double narrowed to a float toward zero (then flushed)
 float d2fz(double d) {  // (by the bits: the mantissa's top 23 bits kept)

@@ -74,8 +74,9 @@ clears the clip flag, as the program's last strip change does: tfrag B's start 0
 
 Tie A's 0x002 is 0x000 followed by a loop (0x3bd..0x3fb) over a table at VU1 qwords 30.. (per strip of the packet its
 end, start and winding bits): for each strip triangle (A, B, C), with the vertices' XYZF2 ITOF4'd, E1 = B - A, E2 = C -
-B, the MAC flags the test reads four instructions late are OPMULA's z, E1.x E2.y for an even triangle and E2.x E1.y for
-an odd one (the OPMSUB to vf0 between sets no flags in the ports' model); when their sign and zero bits (0x22) equal the
+B, the MAC flags the test reads four instructions late are the cross product's z, E1.x E2.y - E2.x E1.y for an even triangle
+and its opposite for an odd one (OPMULA, then OPMSUB into vf0: an FMAC into vf0 sets the flags as any other; until M61 the ports
+set none there, and the plain ties' triangles were judged by the first product alone, so that visible faces went missing); when their sign and zero bits (0x22) equal the
 strip's bits XOR the instance's (its qword 5's z), C gets ADC. Read from the generated port and checked offline first
 (400 draws' culling against a model of the loop, instruction by instruction). The template keeps, per kicked vertex that
 closes a strip triangle, the two before it, the parity and the strip's bits; the vertex shader makes the test. A run all

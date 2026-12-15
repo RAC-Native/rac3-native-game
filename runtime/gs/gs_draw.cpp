@@ -171,6 +171,7 @@ struct RenderTarget {
     // GL code's tests of them hold), the images these
     vk::GpuImage vc, vd;
     bool plain = false;  // (M58) vc made without the driver's compression
+    bool zplain = false;  // (M57) vd made without it
 };
 uint64_t g_zuse = 0;
 // (M23) the Vulkan target bound by the replica's drawing (vk_bind): -1 the frame's own (the screen), else a render target's page
@@ -348,16 +349,29 @@ bool rt_image_take(uint32_t w, uint32_t h, VkFormat fmt, vk::GpuImage& out, bool
 // failed the depth test: ties with pieces missing, other ones in every run. The draws are in one rendering instance, where Vulkan keeps
 // their order, and the same each time (RAC3_REDRAW): the driver's fault or the GPU's (docs/rendering.md "M57"). The shadow maps keep it:
 // theirs was not looked at, and without any level 1 Enhanced loses a quarter of its frame rate, not a fifteenth.
-// RAC3_DEPTH_COMPRESSION=1 (testing): compressed as before; =0: not, on any GPU that can
-bool depth_uncompressed() {
-    static const bool on = [] {
-        const char* e = std::getenv("RAC3_DEPTH_COMPRESSION");
-        const bool want = e != nullptr ? std::atoi(e) == 0 : vk::vendor_id() == 0x1002;
-        if (want && !vk::has_compression_control())
+// With Graphics Original the targets wider than kDepthPlainMost keep the compression (Daino's choice, 2026-12-14: at 5120 x 1440 most of
+// the frame's lost time was the two compressions being off). The fault was only ever seen on targets 960 wide and less; those go without,
+// and Enhanced's at every size, as M57 left them. RAC3_DEPTH_COMPRESSION=1 (testing): all compressed; =0: none, on any GPU that can
+constexpr int kDepthPlainMost = 1280;
+bool g_color_original = false;  // (vk_targets_original: the Graphics setting of the frame drawn; M59: perf_original_on's too)
+bool depth_plain(int w) {
+    static const int env = std::getenv("RAC3_DEPTH_COMPRESSION") != nullptr ? std::atoi(std::getenv("RAC3_DEPTH_COMPRESSION")) : -1;
+    static const bool can = [] {
+        const bool c = vk::has_compression_control();
+        if (!c && (env == 0 || (env < 0 && vk::vendor_id() == 0x1002)))
             std::fprintf(stderr, "[gs] the driver has no VK_EXT_image_compression_control: the depth targets are compressed\n");
-        return want && vk::has_compression_control();
+        return c;
     }();
-    return on;
+    return can && (env >= 0 ? env == 0 : vk::vendor_id() == 0x1002 && (!g_color_original || w <= kDepthPlainMost));
+}
+// a target's depth image of its size (r.w x r.h), from the pool or made; its texels undefined
+void vk_target_depth(RenderTarget& r) {
+    r.zplain = depth_plain(r.w);
+    const uint32_t w = static_cast<uint32_t>(r.w), h = static_cast<uint32_t>(r.h);
+    if (rt_image_take(w, h, VK_FORMAT_D32_SFLOAT, r.vd, r.zplain)) return;
+    const VkImageUsageFlags use = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (r.zplain) vk::create_image_uncompressed(w, h, VK_FORMAT_D32_SFLOAT, use, VK_IMAGE_ASPECT_DEPTH_BIT, r.vd);
+    else vk::create_image(w, h, VK_FORMAT_D32_SFLOAT, use, VK_IMAGE_ASPECT_DEPTH_BIT, r.vd);
 }
 void render_target_depth(RenderTarget& r) {
     if (vk::is_active()) {  // (M23) a D32 image, cleared to the far end; a target bound gets it at once
@@ -367,12 +381,8 @@ void render_target_depth(RenderTarget& r) {
         for (const auto& [pg, t] : g_rt_all()) if (&t == &r) page = static_cast<int>(pg);
         const bool bound = page >= 0 && g_vk_bound == page;
         if (bound) vk_bind(-1);
-        rt_image_release(r.vd);  // (M28b: kept for a later target of its size, RAC3_PERF_RT_POOL)
-        if (!rt_image_take(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT, r.vd)) {
-            const VkImageUsageFlags use = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-            if (depth_uncompressed()) vk::create_image_uncompressed(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT, use, VK_IMAGE_ASPECT_DEPTH_BIT, r.vd);  // (M57)
-            else vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_D32_SFLOAT, use, VK_IMAGE_ASPECT_DEPTH_BIT, r.vd);
-        }
+        rt_image_release(r.vd, r.zplain);  // (M28b: kept for a later target of its size, RAC3_PERF_RT_POOL)
+        vk_target_depth(r);
         vk_clear_new(r.vd, true, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         zcopy_invalidate(2);  // (M52)
         r.depth_w = r.w;
@@ -425,18 +435,18 @@ int perf_date_local_read() {
 // orig: (none) (M58) the render targets' colour images made without the driver's compression on AMD's GPUs, with Graphics Original. With it
 // (RADV's DCC, the Radeon 890M) a draw now and then left 2 x 2 to 4 x 4 pixels of a target unwritten, as they were before it, the same
 // draw of the same data many times over (docs/rendering.md "M58"): the driver's fault or the GPU's. Graphics Enhanced keeps the
-// compression (without it 4 to 8 % of its frame rate) and with it those rare pixels. RAC3_COLOR_COMPRESSION=1 (testing): compressed with
-// both, as before; =0: with neither, on any GPU that can
-bool g_color_original = false;  // (vk_targets_original: the Graphics setting of the frame drawn; M59: perf_original_on's too)
+// compression and with it those rare pixels; so does Original since 2026-12-14 (Daino's choice: at 5120 x 1440 a frame in two missed 60 Hz
+// without it, one in a thousand with it; the fault seen there twice in 26,700 redraws of level 2, 12 and 20 pixels).
+// RAC3_COLOR_COMPRESSION=1 (testing): compressed; =0: with neither Graphics setting, on any GPU that can
 bool color_plain() {
-    static const int env = std::getenv("RAC3_COLOR_COMPRESSION") != nullptr ? std::atoi(std::getenv("RAC3_COLOR_COMPRESSION")) : -1;
-    static const bool can = [] {
-        const bool c = vk::has_compression_control();
-        if (!c && (env == 0 || (env < 0 && vk::vendor_id() == 0x1002)))
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_COLOR_COMPRESSION");
+        const bool want = e != nullptr && std::atoi(e) == 0;
+        if (want && !vk::has_compression_control())
             std::fprintf(stderr, "[gs] the driver has no VK_EXT_image_compression_control: the colour targets are compressed\n");
-        return c;
+        return want && vk::has_compression_control();
     }();
-    return can && (env >= 0 ? env == 0 : g_color_original && vk::vendor_id() == 0x1002);
+    return on;
 }
 // a target's colour image of its size (r.w x r.h), from the pool or made; its texels undefined
 void vk_target_color(RenderTarget& r) {
@@ -488,6 +498,29 @@ RenderTarget& render_target(uint32_t fbp, int w, int h) {
     // band across the frame's bottom, one run in a few, and drawn twice by the MRP's dual check, the two pictures differed there)
     clear_whole(GL_COLOR_BUFFER_BIT);
     return r;
+}
+// orig: (none) an untextured sprite (its six vertices) ending in the last half pixel of the frame or of its scissor's last row carried to
+// the edge, as the copies' strips are (draw_list, M9): the pause menu's darkening ends at x 511.5 and left the last half column bright,
+// 10 pixels of 5120. The screen and the frame-sized target only (the caller's test)
+template <class V>
+void flat_sprite_to_edge(V* q, size_t n, float fb_w, float fb_h, const DrawState& st) {
+    float x0 = q[0].x, x1 = x0, y0 = q[0].y, y1 = y0;
+    for (size_t i = 1; i < n; ++i) x0 = std::min(x0, q[i].x), x1 = std::max(x1, q[i].x), y0 = std::min(y0, q[i].y), y1 = std::max(y1, q[i].y);
+    const float ye = std::min(fb_h, static_cast<float>(field(st.scissor, 48, 11) + 1));
+    const bool ex = x1 >= fb_w - 0.5f && x1 < fb_w && x1 > x0, ey = y1 >= ye - 0.5f && y1 < ye && y1 > y0;
+    for (size_t i = 0; i < n && (ex || ey); ++i) {
+        if (ex && q[i].x == x1) q[i].x = fb_w;
+        if (ey && q[i].y == y1) q[i].y = ye;
+    }
+}
+// orig: (none) whether what is drawn into a target `rw` GS pixels wide is moved by half a pixel: the GS takes a pixel's values at its
+// integer coordinates, the GPU at its centre. The pixels covered are the same either way, the texels read are not: the glow of the
+// lights (0x1d0a50 / 0x1d2a50: the frame's bright part halved to 64 x 64 and back, each blur step two copies a texel apart, half a
+// texel one way and half the other on the GS) read a whole texel off at each step, so it came out 45 x 40 pixels up and left of its
+// light. Not the frame-sized target: the screen's own rules hold there. RAC3_GS_RT_PIXEL=0 (testing): as before
+bool rt_pixel_at_corner(const Viewport& v, int rw) {
+    static const bool on = std::getenv("RAC3_GS_RT_PIXEL") == nullptr || std::atoi(std::getenv("RAC3_GS_RT_PIXEL")) != 0;
+    return on && v.screen_fbw > 0 && rw != v.screen_fbw * 64;
 }
 // A copy of the screen (the window) around the primitives that read the frame they draw into.
 GLuint g_screen_copy = 0;
@@ -1743,6 +1776,17 @@ bool replica_dyn_on() {
     }();
     return on;
 }
+// orig: (none) (M60, RAC3_PERF_REPLICA_REPLACE) a replica blend that is a replace - CONSTANT_ALPHA / ONE_MINUS_CONSTANT_ALPHA, ADD, the
+// constant 1.0 (ALPHA FIX 0x80 and up) - drawn with blending off: Cs x 1 + Cd x 0 = Cs, the same picture (proved, docs/rendering.md "M60").
+// With blending on, the 890M (RADV, GFX11.5) now and then lost such a draw's write on one 2 x 2 quad when draws were in flight together
+// (the replica's two-layer surfaces, level 20: 17 in 300,000 redraws; 0 in 380,000 with it off). `=0`: blended as before
+bool replica_replace_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("RAC3_PERF_REPLICA_REPLACE");
+        return e == nullptr || std::atoi(e) != 0;
+    }();
+    return on;
+}
 // an image sampled now: in the shaders' layout (a render target drawn into before: its rendering ended by the transition)
 void vk_sampled(vk::GpuImage& img) {
     if (img.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) vk::transition_image(vk::cmd(), img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -1809,6 +1853,27 @@ vk::GpuImage* vk_rt_depth(uint32_t fbp) {
 void vk_targets_original(bool original) {
     g_color_original = original;
     if (!vk::is_active()) return;
+    int zmoved = 0;
+    for (auto& [page, r] : g_rt) {  // (M57: the depth follows the setting too, what it holds copied)
+        if (r.vd.image == VK_NULL_HANDLE || r.depth_w != r.w || r.depth_h != r.h || r.zplain == depth_plain(r.w)) continue;
+        if (g_vk_bound >= 0) vk_bind(-1);
+        vk::GpuImage was = r.vd;
+        const bool was_plain = r.zplain;
+        r.vd = vk::GpuImage{};
+        vk_target_depth(r);
+        if (r.vd.image == VK_NULL_HANDLE) {  // (none could be made: the one it has, tried again at the next frame)
+            r.vd = was;
+            r.zplain = was_plain;
+            continue;
+        }
+        const VkImageLayout in = was.layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : was.layout;
+        vk::copy_image(was, 0, 0, r.vd, 0, 0, r.w, r.h, VK_IMAGE_ASPECT_DEPTH_BIT, in, in);
+        rt_image_release(was, was_plain);
+        zcopy_invalidate(2);  // (M52)
+        ++g_rt_gen;
+        ++zmoved;
+    }
+    if (zmoved != 0) std::fprintf(stderr, "[gs] Graphics %s: %d depth targets made again\n", original ? "Original" : "Enhanced", zmoved);
     const bool plain = color_plain();
     int moved = 0, failed = 0;
     for (auto& [page, r] : g_rt) {
@@ -2571,8 +2636,8 @@ void prep_one(const PrepCtx& c, bool hud_marked, size_t pi, PrepRec& R, PrepChun
     const bool crop_on = !to_rt && (v.crop[0] | v.crop[1] | v.crop[2] | v.crop[3]) != 0;
     bool proj3d = false;
     if (!to_rt && (v.xscale_3d != v.xscale || v.xscale < 1.0f || crop_on || v.hide_edge_slivers)) {
-        proj3d = p.vu;
-        if (!proj3d && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
+        proj3d = p.vu && !v.vu_flat;
+        if (!proj3d && !p.vu && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
             for (const Vertex& q : p.v) {
                 const double d = depth->a + depth->b * static_cast<double>(q.z);
                 if (q.z != 0 && d > 0.0 && d < 1.0) proj3d = true;
@@ -2581,8 +2646,8 @@ void prep_one(const PrepCtx& c, bool hud_marked, size_t pi, PrepRec& R, PrepChun
     const bool rt_frame = to_rt && v.screen_fbw > 0 && rw == v.screen_fbw * 64 && v.xscale < 1.0f && v.xscale_3d != v.xscale;
     bool rt_2d = false;
     if (rt_frame) {
-        bool p3 = p.vu;
-        if (!p3 && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
+        bool p3 = p.vu && !v.vu_flat;
+        if (!p3 && !p.vu && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
             for (const Vertex& q : p.v) {
                 const double d = depth->a + depth->b * static_cast<double>(q.z);
                 if (q.z != 0 && d > 0.0 && d < 1.0) p3 = true;
@@ -2614,6 +2679,7 @@ void prep_one(const PrepCtx& c, bool hud_marked, size_t pi, PrepRec& R, PrepChun
         c2.x = a.x; c2.s = c0.s;
         verts[0] = c0, verts[1] = c1, verts[2] = c2, verts[3] = c1, verts[4] = c3, verts[5] = c2;
         nv = 6;
+        if (!tme && (!to_rt || rw == v.screen_fbw * 64)) flat_sprite_to_edge(verts, 6, FB_W, FB_H, st);
     } else if (p.type == 3) {
         mk_to(p.v[0], verts[0]), mk_to(p.v[1], verts[1]), mk_to(p.v[2], verts[2]);
         nv = 3;
@@ -2687,7 +2753,7 @@ void prep_one(const PrepCtx& c, bool hud_marked, size_t pi, PrepRec& R, PrepChun
             y0 = std::min(y0, q.y);
             y1 = std::max(y1, q.y);
         }
-        full_span = (x0 <= 0.0f && x1 >= FB_W) || (y0 <= 0.0f && y1 >= FB_H);
+        full_span = !(v.vu_flat && p.type != 6) && ((x0 <= 0.0f && x1 >= FB_W) || (y0 <= 0.0f && y1 >= FB_H));
         if (crop_on && !tme && (x0 <= 0.0f || x1 >= FB_W || y0 <= 0.0f || y1 >= FB_H)) edge_fill = true;
         if (full_span && sx < 1.0f) {
             to_left = x0 <= 0.0f;
@@ -2706,6 +2772,8 @@ void prep_one(const PrepCtx& c, bool hud_marked, size_t pi, PrepRec& R, PrepChun
         hud_dx = std::round(shift * kx) / kx * (p.hud == 1 ? -1.0f : 1.0f);
         for (uint32_t i = 0; i < nv; ++i) verts[i].x += hud_dx;
     }
+    if (to_rt && !p.vu && rt_pixel_at_corner(v, rw))  // (the same test and move as draw_list's)
+        for (uint32_t i = 0; i < nv; ++i) verts[i].x += 0.5f, verts[i].y += 0.5f;
     RepKey k;
     k.want = want;
     k.to_rt = to_rt;
@@ -2768,6 +2836,12 @@ void prep_one(const PrepCtx& c, bool hud_marked, size_t pi, PrepRec& R, PrepChun
         y0 = std::max(y0, v.crop[2]);
         y1 = std::min(y1, ch - 1 - v.crop[3]);
         if (x1 < x0 || y1 < y0) { R.kind = 1; return; }
+    }
+    if (v.vu_flat && rt_2d && p.type != 6) {  // (the flight's 3D ends at the 4:3 picture's sides, where the game's own cut begins; the sprites: clears, fades)
+        const float half = static_cast<float>(rw) * 0.5f;
+        x0 = std::max(x0, static_cast<int>(std::ceil(half - half * v.xscale)));
+        x1 = std::min(x1, static_cast<int>(std::floor(half + half * v.xscale)) - 1);
+        if (x1 < x0) { R.kind = 1; return; }
     }
     if (to_rt) {
         // (the target as render_target(fbp, rw, rh) leaves it: its scale rt_scale_of(rw)'s)
@@ -3293,6 +3367,10 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         pk.mask = ((m & 0xffu) != 0xffu ? 1u : 0u) | ((m & 0xff00u) != 0xff00u ? 2u : 0u) | ((m & 0xff0000u) != 0xff0000u ? 4u : 0u) | ((m & 0xff000000u) != 0xff000000u ? 8u : 0u);
         vk_target_formats(pk);
         if (pk.dfmt == 0) pk.zt = pk.zw = false;
+        bool blend_const = hs.vk_blend;  // (M60) the blend constant set for the draw
+        if (pk.blend && replica_replace_on() && pk.sf == VK_BLEND_FACTOR_CONSTANT_ALPHA && pk.df == VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA &&
+            pk.op == VK_BLEND_OP_ADD && hs.vk_fix == 1.0f)
+            pk.blend = false, pk.sf = VK_BLEND_FACTOR_ONE, pk.df = VK_BLEND_FACTOR_ZERO, blend_const = false;
         static const bool no_split = std::getenv("RAC3_GS_AFAIL_SPLIT") != nullptr && std::atoi(std::getenv("RAC3_GS_AFAIL_SPLIT")) == 0;
         const bool split = !no_split && k.ztest && k.zwrite && k.ate != 0 && k.atst != 1 && k.afail != 0;
         const bool rgb_only = k.ate != 0 && k.atst == 0 && k.afail == 3;
@@ -3365,7 +3443,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         VkPipeKey dk = pk;
         if (dyn) dk.dyn = true, dk.zw = false, dk.cmp = 0;
         const VkPipeline cpipe = vk_pipe(dk);
-        vk_ready(hs.vk_blend ? hs.vk_fix : -1.0f);
+        vk_ready(blend_const ? hs.vk_fix : -1.0f);
         if (local_date && vdate_lr_barrier) {
             if (active_before && vk::render_pass_id() == rpid_before) {
                 vk::local_read_barrier();
@@ -4364,8 +4442,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             const bool crop_on = !to_rt && (v.crop[0] | v.crop[1] | v.crop[2] | v.crop[3]) != 0;
             bool proj3d = false;
             if (!to_rt && (v.xscale_3d != v.xscale || v.xscale < 1.0f || crop_on || v.hide_edge_slivers)) {  // (also to let the 3D past the frame's sides)
-                proj3d = p.vu;
-                if (!proj3d && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
+                proj3d = p.vu && !v.vu_flat;
+                if (!proj3d && !p.vu && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
                     for (const Vertex& q : p.v) {
                         const double d = depth->a + depth->b * static_cast<double>(q.z);
                         if (q.z != 0 && d > 0.0 && d < 1.0) proj3d = true;
@@ -4379,8 +4457,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             const bool rt_frame = to_rt && v.screen_fbw > 0 && rw == v.screen_fbw * 64 && v.xscale < 1.0f && v.xscale_3d != v.xscale;
             bool rt_2d = false;
             if (rt_frame) {
-                bool p3 = p.vu;
-                if (!p3 && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
+                bool p3 = p.vu && !v.vu_flat;
+                if (!p3 && !p.vu && depth != nullptr && field(st.test, 16, 1) != 0 && ztst >= 2)
                     for (const Vertex& q : p.v) {
                         const double d = depth->a + depth->b * static_cast<double>(q.z);
                         if (q.z != 0 && d > 0.0 && d < 1.0) p3 = true;
@@ -4418,6 +4496,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 c1.y = a.y; c1.t = c0.t;
                 c2.x = a.x; c2.s = c0.s;
                 verts = {c0, c1, c2, c1, c3, c2};
+                if (!tme && (!to_rt || rw == v.screen_fbw * 64)) flat_sprite_to_edge(verts.data(), 6, FB_W, FB_H, st);
                 // (M9) the strips that copy the frame-sized target to the screen are drawn with the HUD's half-pixel offset (x -0.5 ..
                 // 511.5, y -0.5 .. 447.5): the GS samples each pixel at its integer coordinates, so they cover every column and row of the
                 // frame; GL at the pixel's centre, so the frame's last half pixel stayed black (a band at the window's right edge: 1 column
@@ -4522,7 +4601,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     y0 = std::min(y0, q.y);
                     y1 = std::max(y1, q.y);
                 }
-                full_span = (x0 <= 0.0f && x1 >= FB_W) || (y0 <= 0.0f && y1 >= FB_H);
+                full_span = !(v.vu_flat && p.type != 6) && ((x0 <= 0.0f && x1 >= FB_W) || (y0 <= 0.0f && y1 >= FB_H));
                 // a flat (untextured) fill reaching the frame's edge: a part of a fill covering the screen in pieces (a
                 // transition's wipe, Kerwan's talks), never cut by the crop (the band would show through)
                 if (crop_on && !tme && (x0 <= 0.0f || x1 >= FB_W || y0 <= 0.0f || y1 >= FB_H)) edge_fill = true;
@@ -4546,6 +4625,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 hud_dx = std::round(shift * kx) / kx * (p.hud == 1 ? -1.0f : 1.0f);
                 for (V& q : verts) q.x += hud_dx;
             }
+            if (to_rt && !p.vu && rt_pixel_at_corner(v, rw))
+                for (V& q : verts) q.x += 0.5f, q.y += 0.5f;
             // the textures (a stale one is uploaded now: the waiting batch is drawn first)
             Key k;
             k.want = want;
@@ -4664,6 +4745,12 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 y0 = std::max(y0, v.crop[2]);
                 y1 = std::min(y1, ch - 1 - v.crop[3]);
                 if (x1 < x0 || y1 < y0) continue;
+            }
+            if (v.vu_flat && rt_2d && p.type != 6) {  // (the flight's 3D ends at the 4:3 picture's sides, where the game's own cut begins; the sprites: clears, fades)
+                const float half = static_cast<float>(rw) * 0.5f;
+                x0 = std::max(x0, static_cast<int>(std::ceil(half - half * v.xscale)));
+                x1 = std::min(x1, static_cast<int>(std::floor(half + half * v.xscale)) - 1);
+                if (x1 < x0) continue;
             }
             if (to_rt) {
                 const RenderTarget& r = g_rt[fbp];

@@ -951,6 +951,32 @@ gs::Viewport picture_box(const gs::Viewport& vp, int win_w, int win_h) {
 }  // namespace
 
 namespace {
+// orig: (none) whether the frame taken is the flight between two planets (mode 6, 0x16c5a0 == 2), drawn without the draw frame
+// 0x4010d0, so in the game's own 4:3 projection whatever the view (view_widen.cpp). Its packet was built in the frame before
+bool travel_shown() {
+    static bool before = false;
+    float sx = 1.0f, sy = 1.0f;
+    const bool now = mrpw::view_picture_scale(sx, sy) && lv_here() && ee_read<uint32_t>(LV(0x001d6694)) == 6 && ee_read<uint16_t>(0x0016c5a0) == 2;
+    const bool r = before;
+    before = now;
+    return r;
+}
+// orig: (none) that flight's backdrop (the galaxy) is as wide as the 4:3 picture needs, its border black: past it a wider view showed the
+// frame's clear, the colour of the level left behind (blue from level 1). The clear is black there (the picture only: the replica's
+// primitives): the first run of untextured opaque sprites, after the copies of the picture before to the screen
+void travel_clear(std::vector<gs::Primitive>& prims) {
+    bool found = false;
+    for (gs::Primitive& p : prims) {
+        if (p.v.empty()) continue;  // (marks)
+        if (p.vu) return;
+        if (p.type == 6 && bits(p.st.prim, 4, 1) == 0 && bits(p.st.prim, 6, 1) == 0) {
+            found = true;
+            for (gs::Vertex& q : p.v) q.r = q.g = q.b = 0;
+        } else if (found) {
+            return;
+        }
+    }
+}
 // orig: (none) gs_display_take's work on the replica, where the sink runs (its thread: at the frame's mark, in the transfers' order)
 void take_rest(DisplayFrame& f) {
     ++g_shown;
@@ -1019,6 +1045,7 @@ void gs_display_take(DisplayFrame& f) {
         f.movie_img.px.resize(static_cast<size_t>(mw) * static_cast<size_t>(mh));
         std::memcpy(f.movie_img.px.data(), movie->data(), f.movie_img.px.size() * 4);
     }
+    f.travel = travel_shown();
     f.world = mrpw::scene_installed() ? mrpw::scene_take() : nullptr;  // (the world renderer's scene of the frame: its build under way)
     if (g_async == nullptr) {
         take_rest(f);
@@ -1066,6 +1093,7 @@ DisplayStats gs_display_stats() { return g_stats; }
 
 // orig: (none) gs_display_frame's drawing
 void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
+    if (f.travel) travel_clear(f.prims);
     {  // (the debug menu's numbers and its filter: a debug view)
         DisplayStats st;
         st.prims = f.prims.size();
@@ -1147,6 +1175,7 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     d.h = f.h;
     g_drawn = d;
     gs::Viewport vp = frame_viewport(d, win_w, win_h);
+    vp.vu_flat = f.travel;
     gs::vk_targets_original(!enhance::graphics().enhanced);  // (M58)
     if (mrpw::scene_installed()) {
         mrpw::mrp_world_set_frame(f.world);

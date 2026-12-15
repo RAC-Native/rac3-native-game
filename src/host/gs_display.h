@@ -49,6 +49,7 @@ struct DisplayFrame {
     double sink_ms = 0;    // (RAC3_FRAME_PROF) the sink's time since the frame before was taken
     bool ready = false;    // taken (gs_display_wait)
     bool movie = false;    // a movie's picture instead (movie_img)
+    bool travel = false;   // the flight between two planets in a widened view (travel_clear)
     gs::TexImage movie_img;
     std::shared_ptr<mrpw::WorldFrame> world;  // the world renderer's scene of the frame (src/render/mrp_world_scene.h; null: none)
 };

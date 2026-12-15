@@ -22,6 +22,7 @@
 #include <runtime/vk/vk_shaders.h>
 #include <runtime/gs/gs_emu.h>
 #include <runtime/vu/vu_native.h>
+#include <runtime/kernel/mods.h>
 
 #include <glad/glad.h>
 #define GLFW_INCLUDE_NONE
@@ -91,7 +92,10 @@ Level g_level;
 std::vector<std::pair<int, std::string>> level_texture_files(int level) {
     static const char* names[3] = {"tfrag", "tie", "shrub"};
     std::vector<std::pair<int, std::string>> out;
-    for (int k = 0; k < 3; ++k) out.emplace_back(k, world_asset_dir() + "/" + level_dir_name(level) + "/textures_" + names[k] + ".mrpt");
+    for (int k = 0; k < 3; ++k) {
+        const std::string file = level_dir_name(level) + "/textures_" + names[k] + ".mrpt";
+        out.emplace_back(k, mods_file("textures", "mrp/world/" + file, world_asset_dir() + "/" + file));  // (a mod's table first)
+    }
     if (const mrpm::MobyAssets* MA = mrpm::moby_assets_for(level))
         for (const auto& t : MA->textures) out.push_back(t);
     return out;
@@ -450,7 +454,8 @@ bool culled(uint kc) {
     xy_of(kc, xc, yc);
     uint e1x = subw(itof4w(xb), itof4w(xa)), e1y = subw(itof4w(yb), itof4w(ya));
     uint e2x = subw(itof4w(xc), itof4w(xb)), e2y = subw(itof4w(yc), itof4w(yb));
-    float pr = (c3 & 2u) != 0u ? vu_mul(vu_cop(e2x), vu_cop(e1y)) : vu_mul(vu_cop(e1x), vu_cop(e2y));
+    float m1 = vu_mul(vu_cop(e1x), vu_cop(e2y)), m2 = vu_mul(vu_cop(e2x), vu_cop(e1y));
+    float pr = (c3 & 2u) != 0u ? vu_add(m2, -m1) : vu_add(m1, -m2);  // (the cross product's z: OPMULA, OPMSUB)
     uint pat = ((floatBitsToUint(pr) & 0x80000000u) != 0u ? 0x20u : 0u) | (pr == 0.0 ? 0x02u : 0u);
     uint cs = rw[R + 19], ew = c3 >> 16;
     return pat == ((((cs | ew) & 0xffffu) - ((cs & ew) & 0xffffu)) & 0xffffu);
