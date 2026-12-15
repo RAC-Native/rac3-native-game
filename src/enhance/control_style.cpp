@@ -13,7 +13,6 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
-#include <cstdlib>
 #include <iterator>
 
 namespace rac3::enhance {
@@ -22,7 +21,6 @@ namespace {
 
 // ---- the game's memory (the core's, below 0x1d5680: the same in every level) ----
 constexpr uint32_t CONTROL_MODE = 0x001439f4;  // (byte) the Camera Mode, saved: 0 third person, 1 lock-strafe, 2 first person
-constexpr uint32_t ACTIVE_MODE = 0x001a6290;   // the mode in use (0x510530 sets it)
 constexpr uint32_t VIEW_OFFSET = 0x001a61e0;   // the aim's view from its pivot, in the aim's frame: x ahead, y to the left, z up
 constexpr uint32_t CAMERA_ASKED = 0x001a73ec;  // the camera type the hero asks for (0x4de348: 0x20 in a mode other than 0)
 constexpr uint32_t IN_HAND = 0x001a5e08;       // the item in Ratchet's hand
@@ -48,9 +46,10 @@ int32_t r32(uint32_t a) { return ee_read<int32_t>(a); }
 uint32_t ru(uint32_t a) { return ee_read<uint32_t>(a); }
 uint8_t r8(uint32_t a) { return ee_read<uint8_t>(a); }
 
-bool log_on() {
-    static const bool on = std::getenv("RAC3_HOST_INPUT_LOG") != nullptr;
-    return on;
+// (a line at each change, a press of L2: always printed, so that a player's log tells what the style did)
+void say(const char* what, const char* why) {
+    std::printf("[modern] %s (%s), item 0x%x, mode %d\n", what, why, r32(IN_HAND), r8(CONTROL_MODE));
+    std::fflush(stdout);
 }
 
 // 0x510530(mode), the game's own change of mode (its Controls page calls it when left), between frames: the register exchange and
@@ -124,7 +123,7 @@ void autosave_own_mode() {
             if (r8(p + 8 + MODE_IN_BLOCK) != 1 || save_checksum(SAVE_COPY + 8, n) != ru(SAVE_COPY + 4)) return;
             ee_write<uint8_t>(p + 8 + MODE_IN_BLOCK, 0);
             ee_write<uint32_t>(SAVE_COPY + 4, save_checksum(SAVE_COPY + 8, n));
-            if (log_on()) std::printf("[style] autosave: the player's Camera Mode put back in the copy\n");
+            say("autosave", "the player's Camera Mode put back in the copy");
             return;
         }
         p += 8 + ((size + 3) & ~3u);
@@ -164,7 +163,7 @@ void control_style_game_frame() {
     if (on && (!can || !want || r8(CONTROL_MODE) != 1)) {
         aim_end();
         on = false;
-        if (log_on()) std::printf("[style] aim off (%s), mode %d\n", !want ? "L2 let go" : !can ? "not now" : "the game's mode", r8(CONTROL_MODE));
+        say("aim off", !want ? "L2 let go" : !can ? "not now" : "the game's mode");
         g_ready.store(false, std::memory_order_release);
     } else if (on) {
         set_view();
@@ -175,8 +174,13 @@ void control_style_game_frame() {
         if (start && want) {
             aim_start();
             on = true;
-            if (log_on()) std::printf("[style] aim on, item 0x%x, mode %d, active %d\n", r32(IN_HAND), r8(CONTROL_MODE), r32(ACTIVE_MODE));
+            say("aim on", "L2");
         }
+        static bool asked = false;  // (a press that does not aim: said once, with its reason)
+        if (want && !asked && !start && lv_here() && ru(HERO_MOBY) != 0)
+            say("no aim", r8(CONTROL_MODE) != 0 ? "Camera Mode is not Third-Person"
+                          : r32(IN_HAND) <= 0 || r32(IN_HAND) == WRENCH ? "no weapon in hand" : "not in this state");
+        asked = want;
         g_ready.store(start, std::memory_order_release);
     }
     g_on.store(on, std::memory_order_release);

@@ -142,7 +142,9 @@ R1 of rac-engine's `docs/control-styles.md`: no hook point, so no regeneration (
 Not done: the shot leaves the hand parallel to the view, so with Shoulder a near target is hit to the side of the screen's centre
 (rac1 turns the shot onto what the centre shows); the menu's row; adaptive triggers.
 
-Testing: `RAC3_HOST_INPUT_LOG=1` prints `[style]` lines when the aim goes on or off.
+The log always has a `[modern] control_style=.. aim_view=..` line at the start, one each time the aim goes on or off, and one with the
+reason when L2 does not aim. In a window the keys must be in `advanced_options.txt`: `RAC3_ADVANCED` is a testing switch, dropped
+without `--debug-tools`.
 
 ## Vibration
 

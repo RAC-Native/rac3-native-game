@@ -268,6 +268,7 @@ void advanced_load(bool enhancements) {
     g_corrected_texts.store(g_a.corrected_texts, std::memory_order_release);
     g_control_style.store(g_a.control_style, std::memory_order_release);
     g_aim_view.store(g_a.aim_view, std::memory_order_release);
+    std::printf("[modern] control_style=%d aim_view=%d\n", g_a.control_style, g_a.aim_view);
 }
 
 void advanced_set(const Advanced& a) {
