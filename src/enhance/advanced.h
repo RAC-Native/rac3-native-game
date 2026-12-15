@@ -23,6 +23,8 @@
 //    never the game's state (docs/audio.md "The high-precision mix", "Surround: 5.1 and 7.1"). The main menu's page has the game's
 //    own Sound row first (0x146, Mono / Stereo: its word 0x143958, its handler 0x3b6548), whose place in the Options list it takes.
 //    Testing: RAC3_AUDIO_MIX=hp|original, RAC3_AUDIO_CHANNELS=2|6|8 (rac1's), over the file.
+//  - Control Style (`control_style`: 0 Original, the default; 1 Modern) and its Aim View (`aim_view`: 0 Shoulder, 1 Centred): L2 aims
+//    and R2 fires on the game's own lock-strafe. No row yet: the file's keys only. src/enhance/control_style.h.
 //  - The main menu's version of the page adds the game's own Subtitles row (0x148, its byte 0x143956, its handler 0x3b6530), whose
 //    place in the main menu's Options list the page takes (src/game/front/fe_pages.h).
 #ifndef RAC3_ENHANCE_ADVANCED_H
@@ -43,6 +45,8 @@ struct Advanced {
     bool audio_hp = false;    // (M20) the Sound page's Mix: High Precision (`audio_mix 1`)
     int audio_channels = 2;   // (M20) the Sound page's Speakers: 2 Stereo, 6 (5.1), 8 (7.1) (`audio_channels`)
     bool corrected_texts = false;  // Corrected Texts (`corrected_texts`, rac1's key; src/enhance/corrected_texts.h)
+    int control_style = 0;    // (`control_style`) 0 Original, 1 Modern: src/enhance/control_style.h
+    int aim_view = 0;         // (`aim_view`) Modern's view: 0 Shoulder, 1 Centred
     bool operator==(const Advanced&) const = default;
 };
 
@@ -73,6 +77,10 @@ bool advanced_fast_fades();
 int advanced_voice();
 // Corrected Texts: the row (read by src/enhance/corrected_texts.cpp, which applies RAC3_CORRECTED_TEXTS and the data disc)
 bool advanced_corrected_texts();
+
+// Control Style and Aim View (read by src/enhance/control_style.cpp, on the host's thread and the game's)
+int advanced_control_style();
+int advanced_aim_view();
 
 // The pages: the pause menu's (the global rows) and the main menu's (the game's Subtitles row first)
 const GuiPage& advanced_page();

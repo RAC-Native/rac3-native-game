@@ -1,5 +1,6 @@
 #include <host/host_pad.h>
 
+#include <enhance/control_style.h>
 #include <enhance/controls.h>
 #include <game/lib/libpad.h>
 #include <game/lib/libpad_host.h>
@@ -396,6 +397,7 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
             look_y = o.look_y;
         }
     }
+    s.buttons = enhance::control_style_pad(s.buttons);  // (Modern: L2 the aim's, R2 the fire button while it is on)
     enhance::controls_host_items(next, prev);
     enhance::controls_host_look(look_x, look_y);
     g_local_next = next;

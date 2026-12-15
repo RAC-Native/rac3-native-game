@@ -84,6 +84,7 @@
 #include <enhance/fades.h>
 #include <enhance/voice.h>
 #include <enhance/page_text.h>
+#include <enhance/control_style.h>
 #include <enhance/controls.h>
 #include <enhance/corrected_texts.h>
 #include <game/lib/movie_skip.h>
@@ -1112,6 +1113,7 @@ int main(int /*argc*/, char** /*argv*/) {
                 enhance::language_frame();
                 enhance::advanced_game_frame();
                 enhance::controls_game_frame();  // (M21: the PC's next / previous weapon)
+                enhance::control_style_game_frame();  // (the Modern style: the aim on or off, the player's mode put back)
             }  // (M17: the text language set once the front end's bank is loaded, kept)
             {
                 RAC3_PROF_ZONE(kAudioStep);
@@ -1402,6 +1404,7 @@ int main(int /*argc*/, char** /*argv*/) {
             enhance::language_frame();
             enhance::advanced_game_frame();
             enhance::controls_game_frame();  // (M21: the PC's next / previous weapon)
+            enhance::control_style_game_frame();  // (the Modern style: the aim on or off, the player's mode put back)
         }  // (M17: the text language set once the front end's bank is loaded, kept)
         {
             RAC3_PROF_ZONE(kAudioStep);

@@ -29,6 +29,8 @@ std::atomic<bool> g_skip_intro{false};
 std::atomic<bool> g_fast_fades{false};
 std::atomic<int> g_voice{-1};
 std::atomic<bool> g_corrected_texts{false};
+std::atomic<int> g_control_style{0};
+std::atomic<int> g_aim_view{0};
 std::atomic<bool> g_pressed_since_movie{false};  // (Intro Movies: a button pressed in the front end since its last movie)
 
 // orig: (none) one key's value applied; false: not a key of ours
@@ -47,6 +49,8 @@ bool apply_key(Advanced& a, const char* key, const char* val) {
     else if (std::strcmp(key, "audio_mix") == 0) a.audio_hp = v == 1;  // (M20, rac1's keys)
     else if (std::strcmp(key, "audio_channels") == 0) a.audio_channels = v == 6 || v == 8 ? v : 2;
     else if (std::strcmp(key, "corrected_texts") == 0) a.corrected_texts = v != 0;  // (rac1's key)
+    else if (std::strcmp(key, "control_style") == 0) a.control_style = v == 1 ? 1 : 0;
+    else if (std::strcmp(key, "aim_view") == 0) a.aim_view = v == 1 ? 1 : 0;
     else return false;
     return true;
 }
@@ -75,9 +79,10 @@ void prefs_write(const Advanced& a) {
         std::fprintf(stderr, "[advanced] could not write %s\n", path.string().c_str());
         return;
     }
-    std::fprintf(f, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\ncorrected_texts %d\n",
+    std::fprintf(f, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\ncorrected_texts %d\n"
+                    "control_style %d\naim_view %d\n",
                  a.focus_pause ? 1 : 0, a.skip_intro ? 1 : 0, a.fast_fades ? 0 : 1, voice_choice_name(a.voice), a.audio_hp ? 1 : 0,
-                 a.audio_channels, a.corrected_texts ? 1 : 0);
+                 a.audio_channels, a.corrected_texts ? 1 : 0, a.control_style, a.aim_view);
     std::fclose(f);
 }
 
@@ -261,6 +266,8 @@ void advanced_load(bool enhancements) {
     g_fast_fades.store(g_a.fast_fades, std::memory_order_release);
     g_voice.store(g_a.voice, std::memory_order_release);
     g_corrected_texts.store(g_a.corrected_texts, std::memory_order_release);
+    g_control_style.store(g_a.control_style, std::memory_order_release);
+    g_aim_view.store(g_a.aim_view, std::memory_order_release);
 }
 
 void advanced_set(const Advanced& a) {
@@ -272,6 +279,8 @@ void advanced_set(const Advanced& a) {
     g_fast_fades.store(g_a.fast_fades, std::memory_order_release);
     g_voice.store(g_a.voice, std::memory_order_release);
     g_corrected_texts.store(g_a.corrected_texts, std::memory_order_release);
+    g_control_style.store(g_a.control_style, std::memory_order_release);
+    g_aim_view.store(g_a.aim_view, std::memory_order_release);
 }
 
 void advanced_frame() {
@@ -301,6 +310,10 @@ bool advanced_fast_fades() { return g_fast_fades.load(std::memory_order_acquire)
 int advanced_voice() { return g_voice.load(std::memory_order_acquire); }
 
 bool advanced_corrected_texts() { return g_corrected_texts.load(std::memory_order_acquire); }
+
+int advanced_control_style() { return g_control_style.load(std::memory_order_acquire); }
+
+int advanced_aim_view() { return g_aim_view.load(std::memory_order_acquire); }
 
 bool advanced_skip_intro() { return g_skip_intro.load(std::memory_order_acquire); }
 

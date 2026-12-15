@@ -92,8 +92,8 @@ mouse movement: Stick, or Direct with the mouse still, call cam0_turn as it is. 
 `RAC3_HOST_INPUT_LOG=1` prints a `[direct]` line for each turn (the mouse's or the stick's): the offset's heading before, after
 the mouse's turn and after cam0_turn, the inputs, the pitch spring.
 
-Aim Sensitivity (`aim_sensitivity`) stays read and unused: rac1 gives it to its modern aim, which RAC3 does not have (its
-lock-strafe aims with the stick).
+Aim Sensitivity (`aim_sensitivity`) stays read and unused: rac1 gives it to its modern aim; RAC3's Modern style (below)
+aims with the game's own lock-strafe, at its Rotation Speed.
 
 ## The wheel and the weapon actions
 
@@ -117,6 +117,32 @@ The wheel's notches are presses (rac1's `WheelPulse`): one host frame held, one 
   `0x1439f4` and call `0x510530`, nothing in hand) are passed over.
 
 The addresses are level 1's, other levels' through their maps (`LV`); on a level without a map nothing is done.
+
+## The Modern control style (a prototype, off by default)
+
+`control_style 1` in `advanced_options.txt` (`aim_view`: 0 Shoulder, 1 Centred; testing: `RAC3_ADVANCED="control_style 1,aim_view 0"`;
+no menu row yet): with the game's Camera Mode on Third-Person and a weapon in hand (not the wrench), **L2 held aims, R2 fires**. Step
+R1 of rac-engine's `docs/control-styles.md`: no hook point, so no regeneration (`src/enhance/control_style.{h,cpp}`).
+
+- **The aim is the game's own lock-strafe**, on while L2 is held: between game frames (`control_style_game_frame`) the Camera Mode's
+  byte `0x1439f4` is set to 1 and 0x510530(1) called, as the game's Controls / Camera page does when it is left; let go, 0 and
+  0x510530(0), and the camera the hero asks for (`0x1a73ec`) goes back from type 0x20. The strafe's animations, the camera's wall
+  test, the pitch limits and the weapons firing along the camera are the game's, and so are the lock-strafe's own Rotation Speed and
+  inversions (the page keeps them per mode).
+- **The view**: the aim's offset `0x1a61e0` (x ahead, y to the left). Centred is the game's (-6, 0). Shoulder is (-3.5, -0.9), x
+  written every frame: 0x510000 puts it back to -6 at the end of each frame's aim, after it was used.
+- **The triggers** (`control_style_pad`, in `host_pad_frame`): while the aim is on R2 is given as R1, the lock-strafe's fire button,
+  and L2 is not given (the game would go to its first-person look). Outside the aim the pad is unchanged: L2 / R2 strafe as ever.
+- **When**: the conditions of 0x50ff18 (where the game lets a mode other than 0 act), gameplay, Ratchet himself, the quick select
+  closed, one player. Any of them gone ends the aim after that frame, the byte back to the player's 0.
+- **The saves**: the byte is in the saved options (block 0x26: `0x143950`, 0xbc bytes). Menus save with the aim already ended; the
+  autosave (0x432cb0) copies the blocks to `0x1c5bd0` in the middle of gameplay, so a copy taken while aiming has the byte put back
+  and its checksum (0x432768) made again before the card's job writes it.
+
+Not done: the shot leaves the hand parallel to the view, so with Shoulder a near target is hit to the side of the screen's centre
+(rac1 turns the shot onto what the centre shows); the menu's row; adaptive triggers.
+
+Testing: `RAC3_HOST_INPUT_LOG=1` prints `[style]` lines when the aim goes on or off.
 
 ## Vibration
 
