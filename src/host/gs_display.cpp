@@ -1098,6 +1098,7 @@ DisplayStats gs_display_stats() {
 
 // orig: (none) gs_display_frame's drawing
 void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
+    gs::gpulog_frame();
     if (f.travel) travel_clear(f.prims);
     if (std::exchange(g_stats_asked, false)) {  // (the debug menu's numbers, for the frame after one that showed them: a walk over the whole list)
         DisplayStats st;

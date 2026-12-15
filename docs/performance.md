@@ -5803,6 +5803,38 @@ alpha is small but not 0 (5 to 8 % more, not exact).
   update 9.46 -> 9.64 ms with the GPU's and the effects' times unchanged; then 5 rounds of main, M59 and M59 with both switches 0: 107.6, 105.2, 104.4 fps.
   187,412 functions (the game's code among them) sit 1,216 bytes further in M59's binary. Inferred, not proved: the code's layout, not M59's drawing.
 
+## The replica's fills of the whole frame; the primitives' list in the cache (2026-12-15)
+
+`RAC3_GS_GPULOG=<drawn frame>,..` (testing, Vulkan): a GPU timestamp before and after each of the replica's flushes of those frames,
+`[gpulog]` lines: the gap since the flush before (the world, the copies), the flush's time, its box and state.
+
+At 5120x1440 a handful of them were nearly the whole `Draw: GS replica` stage, on every level: the last picture put on the screen
+(0.4 ms), the frame's clear (0.9), the game's filter of the whole target (1.5, its copy 0.6) and, on level 2, two DATE darkenings
+(1.2 each, their copies 0.6 each). Two reasons, both gone by default (`RAC3_PERF_FULL_PROG`):
+
+- The filter and the darkenings have an alpha test NEVER with AFAIL FB_ONLY and Z writes on, so they were split in a Z pass and a colour
+  pass. The program discards every pixel of that Z pass (only ZB_ONLY writes there). It is no longer drawn.
+- The program of every state ran for each pixel. A fill of at least a 32nd of the frame, with no fog, mip levels or failing test that
+  matters, takes one of three programs generated from the same text with that state fixed (`kGsDrawFlatFs`, `kGsDrawFlatDateFs`,
+  `kGsDrawTexFs`).
+
+Level 2 played (frames 3750..8450), 5120x1440, Original, Radeon 890M, not paced, three alternated pairs of the same binary:
+
+| | off | on |
+|---|---|---|
+| GPU ms a frame | 12.79, 12.54, 12.59 | 10.50, 10.28, 10.20 |
+| main thread CPU ms | 8.43, 8.45, 8.47 | 7.15, 7.15, 7.06 |
+| frame ms, mean | 13.15, 13.19, 13.14 | 11.18, 11.17, 11.12 |
+| frames over 17.7 ms | 11.6, 13.7, 13.6 % | 2.2, 2.9, 2.3 % |
+
+Enhanced, one run each: GPU ms 18.6 -> 17.6 (level 1), 26.1 -> 24.1 (level 2), 18.1 -> 16.1 (level 23).
+
+Pictures off against on, the same bytes: 17 frames each on levels 1, 2 and 23, Original and Enhanced; 15 on level 26, Original.
+
+The primitives' list (`RAC3_PERF_PRIM_PREFETCH`, the engine's gs_emu, rac3's form): on the levels of the VU1 set 0x116078 the list is some
+10 MB a frame and out of the cache when the next frame writes it. Its memory is asked for four primitives ahead: level 2's sink
+9.9 -> 8.6 ms a frame in three alternated pairs.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
@@ -5997,6 +6029,9 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_REDRAW=<n>:<from>-<to>` | (M57, testing, Vulkan) those frames drawn n more times each, the targets' depths and (M58) colours and the picture compared (`[redraw]`; rendering.md "M57", "M58") |
 | `RAC3_COLOR_COMPRESSION=0` | (M58, testing, Vulkan) the render targets' colour images without the driver's compression, as Graphics Original had on AMD until 2026-12-14 (rendering.md "M58" and "Since 2026-12-14") |
 | `RAC3_PERF_FAIL_ZPASS=0` | (M59) the effects' AFAIL split Z pass drawn with Graphics Original too, as before (by default left out there: alpha test NEVER, its pixels all discarded; `=2` testing on and off by turns, Vulkan; `=3` testing with Enhanced too) |
+| `RAC3_PERF_FULL_PROG=0` | (Vulkan) the replica's fills of the frame drawn with the program of every state, and an alpha test NEVER's Z pass drawn (by default 3: bit 0 the programs of a fixed state, bit 1 that pass left out) |
+| `RAC3_PERF_PRIM_PREFETCH=0` | the replica's primitives' list memory not asked for ahead (by default 4 primitives) |
+| `RAC3_GS_GPULOG=<frame>,..` | (testing, Vulkan) those drawn frames' GPU time by the replica's flushes (`[gpulog]`) |
 | `RAC3_PERF_FX_DROP=0` | (M59, Vulkan) the effects' blended pixels that change nothing drawn with Graphics Original too (`=2`, `=3` as above) |
 | `RAC3_FX_COUNTS=1` | (M59, testing) a line a frame: the Graphics setting, the Z passes left out, the draws with a discarding program (`[fxcount]`) |
 | `RAC3_VK_BEGIN_BARRIER=0` | (M58, testing, Vulkan) no barrier where a rendering begins on what another stored (rendering.md "M58") |
