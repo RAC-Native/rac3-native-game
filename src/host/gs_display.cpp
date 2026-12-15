@@ -42,6 +42,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rac3::host {
@@ -1084,17 +1085,21 @@ void gs_display_wait(DisplayFrame& f) {
 namespace {
 DisplayFilter g_filter;
 DisplayStats g_stats;
+bool g_stats_asked = false;  // (gs_display_stats called since the last frame drawn)
 }  // namespace
 
 // orig: (none)
 DisplayFilter& gs_display_filter() { return g_filter; }
 // orig: (none)
-DisplayStats gs_display_stats() { return g_stats; }
+DisplayStats gs_display_stats() {
+    g_stats_asked = true;
+    return g_stats;
+}
 
 // orig: (none) gs_display_frame's drawing
 void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     if (f.travel) travel_clear(f.prims);
-    {  // (the debug menu's numbers and its filter: a debug view)
+    if (std::exchange(g_stats_asked, false)) {  // (the debug menu's numbers, for the frame after one that showed them: a walk over the whole list)
         DisplayStats st;
         st.prims = f.prims.size();
         for (const gs::Primitive& p : f.prims) {
@@ -1109,6 +1114,8 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
         st.psm = f.psm;
         st.movie = f.movie;
         g_stats = st;
+    }
+    {  // (its filter: a debug view)
         if (g_filter.hide_vu || g_filter.hide_batches || g_filter.hide_2d)
             std::erase_if(f.prims, [](const gs::Primitive& p) {
                 if (p.type == 9) return g_filter.hide_batches;
