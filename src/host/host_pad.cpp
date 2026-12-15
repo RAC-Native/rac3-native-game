@@ -1,10 +1,12 @@
 #include <host/host_pad.h>
 
+#include <enhance/advanced.h>
 #include <enhance/control_style.h>
 #include <enhance/controls.h>
 #include <game/lib/libpad.h>
 #include <game/lib/libpad_host.h>
 #include <host/host_input.h>
+#include <rac/pad/dualsense.h>
 #include <rac/pad/rumble.h>
 #include <runtime/kernel/ee_memory.h>
 
@@ -12,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <chrono>
 #include <cstdio>
@@ -113,6 +116,7 @@ float g_mouse_dx = 0.0f, g_mouse_dy = 0.0f;
 hi::WheelPulse g_wheel;
 GLFWscrollfun g_prev_scroll = nullptr;  // (the callback before ours, chained)
 std::string g_pad_guid;                 // the gamepad read (its rumble: rumble.h), "" none
+std::atomic<bool> g_pad_dualsense{false};  // it is a DualSense (the Adaptive Triggers row)
 
 void scroll_callback(GLFWwindow* win, double x, double y) {
     if (!g_cursor_free) g_wheel.scroll(y);
@@ -318,12 +322,33 @@ void vibration_frame(uint64_t frame) {
         out.left = out.low;
         out.right = out.high;
     }
+    // (Modern's Adaptive Triggers) the effects the game's last frames set; none while no game frame runs (a load, a pause of the host's)
+    static uint64_t style_frames = 0;
+    static Clock::time_point style_when{};
+    uint32_t l2 = 0, r2 = 0;
+    if (const uint64_t k = enhance::control_style_triggers(l2, r2); k != style_frames) {
+        style_frames = k;
+        style_when = now;
+    }
+    if ((l2 | r2) != 0 && (g_headless || now - style_when < std::chrono::milliseconds(150))) {
+        auto effect = [](uint32_t v) {
+            return rac::rumble::Trigger{static_cast<uint8_t>(v >> 24), static_cast<uint8_t>(v >> 16), static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v)};
+        };
+        out.dualsense = true;  // (the light bar stays the pad's own: health below 0)
+        out.l2 = effect(l2);
+        out.r2 = effect(r2);
+    }
     static const bool vlog = std::getenv("RAC3_VIBRATION_LOG") != nullptr;  // (testing: the pad's rumble when it changes)
     if (vlog && (out.low != last.low || out.high != last.high))
         std::printf("[vibe] host frame %llu low %.3f high %.3f\n", static_cast<unsigned long long>(frame), out.low, out.high);
+    static uint32_t last_l2 = 0, last_r2 = 0;
+    if (vlog && (l2 != last_l2 || r2 != last_r2)) std::printf("[vibe] host frame %llu triggers l2 %08x r2 %08x\n", static_cast<unsigned long long>(frame), l2, r2);
+    last_l2 = l2;
+    last_r2 = r2;
     last = out;
     // (testing) RAC3_DUALSENSE_OUT in a headless run: a DualSense taken as connected, its output reports appended to that file
     static const bool fake_pad = g_headless && std::getenv("RAC3_DUALSENSE_OUT") != nullptr;
+    g_pad_dualsense.store(fake_pad || (!g_pad_guid.empty() && rac::dualsense::is_dualsense(g_pad_guid)));
     if (fake_pad) rac::rumble::set("fake-dualsense", out);
     else if (g_ready) rac::rumble::set(g_pad_guid, out);
 }
@@ -411,14 +436,59 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
 }
 
 namespace {
-// the Controls page's rows: the device, the remapping rows (host_input.h's 17: M21 adds the next / previous weapon), the look's
+// the Controls page's rows: the device, Modern's (the control style's, kept in advanced_options.txt), the remapping rows (host_input.h's 17: M21 adds the next / previous weapon), the look's
 // inversion, (M21) the mouse's look and sensitivity, the gamepad's vibration, the device's defaults; (M22) the mouse's mode
-constexpr int kRowDevice = 0, kRowFirstRemap = 1, kRowInvert = kRowFirstRemap + hi::kRemapRowCount, kRowMouseLook = kRowInvert + 1,
+constexpr int kRowDevice = 0, kRowStyle = 1, kRowAimView = 2, kRowAimDistance = 3, kRowAimSide = 4, kRowTriggerFire = 5, kRowFixedCameras = 6,
+              kRowAdaptive = 7, kRowFirstRemap = 8, kRowInvert = kRowFirstRemap + hi::kRemapRowCount, kRowMouseLook = kRowInvert + 1,
               kRowMouseMode = kRowMouseLook + 1, kRowMouseSens = kRowMouseMode + 1, kRowVibration = kRowMouseSens + 1, kRowReset = kRowVibration + 1;
 constexpr int kControlsRows = kRowReset + 1;
 constexpr const char* kDirs[4] = {"Up", "Down", "Left", "Right"};
 
+// the Modern rows (advanced.h), all shown with Original too: they say what Modern does
+void style_row(int i, std::string& name, std::string& value) {
+    const enhance::Advanced& a = enhance::advanced();
+    auto tenths = [](int v) { return std::to_string(v / 10) + "." + std::to_string(v % 10); };
+    auto on_off = [](bool v) { return std::string(v ? "On" : "Off"); };
+    switch (i) {
+    case kRowStyle: name = "Control Style"; value = a.control_style != 0 ? "Modern" : "Original"; break;
+    case kRowAimView: name = "Aim View"; value = a.aim_view != 0 ? "Centred" : "Shoulder"; break;
+    case kRowAimDistance: name = "Aim Distance"; value = tenths(a.aim_distance); break;
+    case kRowAimSide: name = "Aim Side Offset"; value = tenths(a.aim_view != 0 ? 0 : a.aim_side); break;  // (Centred: none)
+    case kRowTriggerFire: name = "Trigger Fire"; value = on_off(a.trigger_fire); break;
+    case kRowFixedCameras: name = "Aim in Fixed Cameras"; value = on_off(a.aim_fixed_cameras); break;
+    // (the page's count of rows is the list's from its start on: a row always there, its value telling that the pad has none)
+    case kRowAdaptive: name = "Adaptive Triggers"; value = g_pad_dualsense.load() ? on_off(a.adaptive_triggers) : "DualSense only"; break;
+    default: break;
+    }
+}
+void style_step(int i, int dir) {
+    enhance::Advanced a = enhance::advanced();
+    auto flip = [dir](bool v) { return dir == 0 ? !v : dir > 0; };
+    auto step = [dir](int v, int by, int lo, int hi) { return dir == 0 ? (v >= hi ? lo : std::min(v + by, hi)) : std::clamp(v + dir * by, lo, hi); };
+    switch (i) {
+    case kRowStyle: a.control_style = flip(a.control_style != 0) ? 1 : 0; break;
+    case kRowAimView: a.aim_view = flip(a.aim_view != 0) ? 1 : 0; break;
+    case kRowAimDistance: a.aim_distance = step(a.aim_distance, 5, 25, 60); break;
+    case kRowAimSide:
+        if (a.aim_view != 0) return;
+        a.aim_side = step(a.aim_side, 1, 0, 12);
+        break;
+    case kRowTriggerFire: a.trigger_fire = flip(a.trigger_fire); break;
+    case kRowFixedCameras: a.aim_fixed_cameras = flip(a.aim_fixed_cameras); break;
+    case kRowAdaptive:
+        if (!g_pad_dualsense.load()) return;
+        a.adaptive_triggers = flip(a.adaptive_triggers);
+        break;
+    default: return;
+    }
+    enhance::advanced_set(a);
+}
+
 void controls_row(int i, std::string& name, std::string& value) {
+    if (i >= kRowStyle && i <= kRowAdaptive) {
+        style_row(i, name, value);
+        return;
+    }
     std::lock_guard<std::mutex> lk(g_m);
     const bool pad = g_device == hi::Device::kPad;
     if (i == kRowDevice) {
@@ -455,8 +525,13 @@ void controls_row(int i, std::string& name, std::string& value) {
 }
 
 void controls_step(int i, int dir) {
-    std::lock_guard<std::mutex> lk(g_m);
+    std::unique_lock<std::mutex> lk(g_m);
     if (g_remap.active()) return;
+    if (i >= kRowStyle && i <= kRowAdaptive) {
+        lk.unlock();
+        style_step(i, dir);
+        return;
+    }
     if (i == kRowDevice) {
         g_device = g_device == hi::Device::kPad ? hi::Device::kKeyboardMouse : hi::Device::kPad;
     } else if (i >= kRowFirstRemap && i < kRowInvert) {

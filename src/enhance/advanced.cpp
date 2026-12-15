@@ -31,6 +31,19 @@ std::atomic<int> g_voice{-1};
 std::atomic<bool> g_corrected_texts{false};
 std::atomic<int> g_control_style{0};
 std::atomic<int> g_aim_view{0};
+std::atomic<int> g_aim_distance{35}, g_aim_side{9};
+std::atomic<bool> g_trigger_fire{true}, g_aim_fixed{false}, g_adaptive{true};
+
+// the values the threads read, from g_a
+void style_publish() {
+    g_control_style.store(g_a.control_style, std::memory_order_release);
+    g_aim_view.store(g_a.aim_view, std::memory_order_release);
+    g_aim_distance.store(g_a.aim_distance, std::memory_order_release);
+    g_aim_side.store(g_a.aim_side, std::memory_order_release);
+    g_trigger_fire.store(g_a.trigger_fire, std::memory_order_release);
+    g_aim_fixed.store(g_a.aim_fixed_cameras, std::memory_order_release);
+    g_adaptive.store(g_a.adaptive_triggers, std::memory_order_release);
+}
 std::atomic<bool> g_pressed_since_movie{false};  // (Intro Movies: a button pressed in the front end since its last movie)
 
 // orig: (none) one key's value applied; false: not a key of ours
@@ -39,6 +52,14 @@ bool apply_key(Advanced& a, const char* key, const char* val) {
         const int c = voice_choice_from_name(val);
         if (c == -2) return false;
         a.voice = c;
+        return true;
+    }
+    if (std::strcmp(key, "aim_distance") == 0 || std::strcmp(key, "aim_side") == 0) {
+        float f = 0.0f;
+        if (std::sscanf(val, "%f", &f) != 1 || !(f > -100.0f && f < 100.0f)) return false;
+        const int tenths = static_cast<int>(f * 10.0f + (f < 0.0f ? -0.5f : 0.5f));
+        if (key[4] == 'd') a.aim_distance = std::clamp(tenths, 25, 60);
+        else a.aim_side = std::clamp(tenths, 0, 12);
         return true;
     }
     int v = 0;
@@ -51,6 +72,9 @@ bool apply_key(Advanced& a, const char* key, const char* val) {
     else if (std::strcmp(key, "corrected_texts") == 0) a.corrected_texts = v != 0;  // (rac1's key)
     else if (std::strcmp(key, "control_style") == 0) a.control_style = v == 1 ? 1 : 0;
     else if (std::strcmp(key, "aim_view") == 0) a.aim_view = v == 1 ? 1 : 0;
+    else if (std::strcmp(key, "trigger_fire") == 0) a.trigger_fire = v != 0;
+    else if (std::strcmp(key, "aim_fixed_cameras") == 0) a.aim_fixed_cameras = v != 0;
+    else if (std::strcmp(key, "adaptive_triggers") == 0) a.adaptive_triggers = v != 0;
     else return false;
     return true;
 }
@@ -80,9 +104,10 @@ void prefs_write(const Advanced& a) {
         return;
     }
     std::fprintf(f, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\ncorrected_texts %d\n"
-                    "control_style %d\naim_view %d\n",
+                    "control_style %d\naim_view %d\naim_distance %d.%d\naim_side %d.%d\ntrigger_fire %d\naim_fixed_cameras %d\nadaptive_triggers %d\n",
                  a.focus_pause ? 1 : 0, a.skip_intro ? 1 : 0, a.fast_fades ? 0 : 1, voice_choice_name(a.voice), a.audio_hp ? 1 : 0,
-                 a.audio_channels, a.corrected_texts ? 1 : 0, a.control_style, a.aim_view);
+                 a.audio_channels, a.corrected_texts ? 1 : 0, a.control_style, a.aim_view, a.aim_distance / 10, a.aim_distance % 10,
+                 a.aim_side / 10, a.aim_side % 10, a.trigger_fire ? 1 : 0, a.aim_fixed_cameras ? 1 : 0, a.adaptive_triggers ? 1 : 0);
     std::fclose(f);
 }
 
@@ -266,9 +291,10 @@ void advanced_load(bool enhancements) {
     g_fast_fades.store(g_a.fast_fades, std::memory_order_release);
     g_voice.store(g_a.voice, std::memory_order_release);
     g_corrected_texts.store(g_a.corrected_texts, std::memory_order_release);
-    g_control_style.store(g_a.control_style, std::memory_order_release);
-    g_aim_view.store(g_a.aim_view, std::memory_order_release);
-    std::printf("[modern] control_style=%d aim_view=%d\n", g_a.control_style, g_a.aim_view);
+    style_publish();
+    std::printf("[modern] control_style=%d aim_view=%d aim_distance=%d.%d aim_side=%d.%d trigger_fire=%d aim_fixed_cameras=%d adaptive_triggers=%d\n",
+                g_a.control_style, g_a.aim_view, g_a.aim_distance / 10, g_a.aim_distance % 10, g_a.aim_side / 10, g_a.aim_side % 10,
+                g_a.trigger_fire ? 1 : 0, g_a.aim_fixed_cameras ? 1 : 0, g_a.adaptive_triggers ? 1 : 0);
 }
 
 void advanced_set(const Advanced& a) {
@@ -280,8 +306,7 @@ void advanced_set(const Advanced& a) {
     g_fast_fades.store(g_a.fast_fades, std::memory_order_release);
     g_voice.store(g_a.voice, std::memory_order_release);
     g_corrected_texts.store(g_a.corrected_texts, std::memory_order_release);
-    g_control_style.store(g_a.control_style, std::memory_order_release);
-    g_aim_view.store(g_a.aim_view, std::memory_order_release);
+    style_publish();
 }
 
 void advanced_frame() {
@@ -315,6 +340,16 @@ bool advanced_corrected_texts() { return g_corrected_texts.load(std::memory_orde
 int advanced_control_style() { return g_control_style.load(std::memory_order_acquire); }
 
 int advanced_aim_view() { return g_aim_view.load(std::memory_order_acquire); }
+
+float advanced_aim_distance() { return static_cast<float>(g_aim_distance.load(std::memory_order_acquire)) / 10.0f; }
+
+float advanced_aim_side() { return static_cast<float>(g_aim_side.load(std::memory_order_acquire)) / 10.0f; }
+
+bool advanced_trigger_fire() { return g_trigger_fire.load(std::memory_order_acquire); }
+
+bool advanced_aim_fixed_cameras() { return g_aim_fixed.load(std::memory_order_acquire); }
+
+bool advanced_adaptive_triggers() { return g_adaptive.load(std::memory_order_acquire); }
 
 bool advanced_skip_intro() { return g_skip_intro.load(std::memory_order_acquire); }
 

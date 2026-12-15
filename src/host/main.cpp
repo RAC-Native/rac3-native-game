@@ -1113,7 +1113,7 @@ int main(int /*argc*/, char** /*argv*/) {
                 enhance::language_frame();
                 enhance::advanced_game_frame();
                 enhance::controls_game_frame();  // (M21: the PC's next / previous weapon)
-                enhance::control_style_game_frame();  // (the Modern style: the aim on or off, the player's mode put back)
+                enhance::control_style_game_frame(true);  // (the Modern style: the aim on or off, the player's mode put back)
             }  // (M17: the text language set once the front end's bank is loaded, kept)
             {
                 RAC3_PROF_ZONE(kAudioStep);
@@ -1400,11 +1400,16 @@ int main(int /*argc*/, char** /*argv*/) {
 #ifdef RAC3_DEVTOOLS
         if (game_frames == 0) devtools::dev_menu_game_frame();  // (paused: its requests still done)
 #endif
+#ifdef RAC3_NET
+        const bool online_game = online::online_wanted();
+#else
+        constexpr bool online_game = false;
+#endif
         if (game_frames > 0) {
             enhance::language_frame();
             enhance::advanced_game_frame();
             enhance::controls_game_frame();  // (M21: the PC's next / previous weapon)
-            enhance::control_style_game_frame();  // (the Modern style: the aim on or off, the player's mode put back)
+            enhance::control_style_game_frame(!online_game);  // (the Modern style: the aim on or off, the player's mode put back)
         }  // (M17: the text language set once the front end's bank is loaded, kept)
         {
             RAC3_PROF_ZONE(kAudioStep);

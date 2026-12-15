@@ -108,6 +108,18 @@ constexpr Text kTexts[] = {
     {{"Stick", "Joystick", "Stick", "Stick", "Levetta"}},  // (rac1; French as the Right Stick row's)
     {{"Mouse Sensitivity", "Sensibilité souris", "Mausempfindlichkeit", "Sensibilidad del ratón", "Sensibilità mouse"}},  // (rac1)
     {{"Vibration Strength", "Force des vibrations", "Vibrationsstärke", "Intensidad de vibración", "Intensità vibrazione"}},
+    // (the Modern control style; "Modern" and the triggers' name rac1's)
+    {{"Control Style", "Style de commandes", "Steuerungsstil", "Estilo de control", "Stile di controllo"}},
+    {{"Modern", "Moderne", "Modern", "Moderno", "Moderno"}},
+    {{"Aim View", "Vue de visée", "Zielansicht", "Vista de apuntado", "Visuale di mira"}},
+    {{"Shoulder", "Épaule", "Schulter", "Hombro", "Spalla"}},
+    {{"Centred", "Centrée", "Zentriert", "Centrada", "Centrata"}},
+    {{"Aim Distance", "Distance de visée", "Zielabstand", "Distancia de apuntado", "Distanza di mira"}},
+    {{"Aim Side Offset", "Décalage de visée", "Seitenversatz", "Desvío lateral", "Scarto laterale"}},
+    {{"Trigger Fire", "Tir à la gâchette", "Feuern mit Trigger", "Disparo con gatillo", "Fuoco col grilletto"}},
+    {{"Aim in Fixed Cameras", "Visée en caméra fixe", "Zielen bei fester Kamera", "Apuntar con cámara fija", "Mira con camera fissa"}},
+    {{"Adaptive Triggers", "Gâchettes adaptatives", "Adaptive Trigger", "Gatillos adaptativos", "Grilletti adattivi"}},
+    {{"DualSense only", "DualSense seul", "Nur DualSense", "Solo DualSense", "Solo DualSense"}},
 
     // Advanced
     {{"Subtitles", "Sous-titres", "Untertitel", "Subtítulos", "Sottotitoli"}},  // (game: 0x148)

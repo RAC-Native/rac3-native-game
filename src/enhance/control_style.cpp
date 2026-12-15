@@ -32,15 +32,18 @@ constexpr uint32_t HEALTH = 0x001a7430;
 constexpr int WRENCH = 9;
 constexpr int CAMERA_AIM = 0x20, CAMERA_LOOK = 4;
 
-// ---- the view (rac1's modern aim: 3 behind, 0.75 to the right; RAC3's lock-strafe: 6 behind) ----
-constexpr float SHOULDER_BACK = -3.5f;
-constexpr float SHOULDER_SIDE = -0.9f;
+constexpr uint32_t CAMERA_ZONE = 0x001a4e18;   // frames left of a hold on the modes: the level's camera zones (0x3ec0b0) set 10 each frame
+constexpr int ZONE_FRAMES = 10;
+constexpr uint32_t AMMO = 0x001427f0;          // each item's ammo (a word)
 
 constexpr uint16_t L2 = 0x0001, R2 = 0x0002, R1 = 0x0008;
 
 std::atomic<bool> g_want{false};   // L2 held (the host's thread writes, the game's reads)
 std::atomic<bool> g_ready{false};  // the aim can start (the game's thread writes, the host's reads)
 std::atomic<bool> g_on{false};     // the aim is on: CONTROL_MODE is ours
+std::atomic<uint32_t> g_trigger_l2{0}, g_trigger_r2{0};  // the triggers' effects: kind, a, b, c (a byte each, the kind on top)
+std::atomic<uint64_t> g_frames{0};                       // the game's frames that set them
+bool g_zone = false;               // (the game's thread) the hold on the modes is a camera zone's
 
 int32_t r32(uint32_t a) { return ee_read<int32_t>(a); }
 uint32_t ru(uint32_t a) { return ee_read<uint32_t>(a); }
@@ -73,7 +76,7 @@ const char* why_not() {
     if (r32(LV(0x001d673c)) != 0) return "split screen";
     if (ru(HERO_MOBY) == 0 || r32(HEALTH) < 1) return "no hero";
     if (r8(HERO_KIND) != 0) return "not Ratchet";
-    if (r32(0x001a4e18) != 0) return "a camera zone of the level";  // (0x3ec0b0 keeps it set in one)
+    if (r32(CAMERA_ZONE) != 0 && !(g_zone && advanced_aim_fixed_cameras())) return "a camera zone of the level";
     if (r32(HERO_GROUP) == 0x14) return "the hero's kind of state 0x14";
     const uint32_t cam = ru(LV(0x001e2b10));  // (the player's active camera: +0x86 its type; 5 takes the modes away)
     if (cam == 0) return "no camera";
@@ -86,11 +89,48 @@ const char* why_not() {
     return nullptr;
 }
 
-// The view's offset. The game's 0x510000 puts x back to -6 at the end of its aim's frame, after using it: x is written each frame
+// The view's offset (rac1's modern aim: 3 behind, 0.75 to the right; RAC3's lock-strafe: 6 behind). The game's 0x510000 puts x back
+// to -6 at the end of its aim's frame, after using it: x is written each frame
 void set_view() {
-    if (advanced_aim_view() != 0) return;  // (Centred: the lock-strafe's own)
-    ee_write<float>(VIEW_OFFSET, SHOULDER_BACK);
-    ee_write<float>(VIEW_OFFSET + 4, SHOULDER_SIDE);
+    ee_write<float>(VIEW_OFFSET, -advanced_aim_distance());
+    ee_write<float>(VIEW_OFFSET + 4, advanced_aim_view() != 0 ? 0.0f : -advanced_aim_side());
+}
+
+// A hold on the modes that a camera zone made: from a frame it set its 10 until it has run out (others' holds are 2 and 4 frames)
+void zone_frame() {
+    const int32_t left = r32(CAMERA_ZONE);
+    if (left == 0) g_zone = false;  // (cleared by us or run out: the zone's camera sets it again in the frame)
+    else if (left == ZONE_FRAMES) g_zone = true;
+    else if (left > ZONE_FRAMES) g_zone = false;
+}
+
+// The triggers' effects (rac1's, src/game/enhance/vibration.cpp): L2 resists softly where it aims; while aiming R2 is stiff, then gives
+// way, kicks at a shot, and rattles with a weapon that fires fast
+uint32_t pack(uint32_t kind, uint32_t a, uint32_t b, uint32_t c) { return kind << 24 | a << 16 | b << 8 | c; }
+void triggers_frame(bool ready, bool on) {
+    static int32_t item = 0, ammo = 0, fired = 1000, apart = 1000;  // (the shots: frames since the last, between the last two)
+    const int32_t i = r32(IN_HAND), n = i > 0 && i < 0x100 ? r32(AMMO + static_cast<uint32_t>(i) * 4) : 0;
+    if (fired < 1000) ++fired;
+    if (i != item) fired = apart = 1000;
+    else if (n < ammo) {
+        apart = fired;
+        fired = 0;
+    }
+    item = i;
+    ammo = n;
+    uint32_t l2 = 0, r2 = 0;
+    if (advanced_adaptive_triggers() && (ready || on)) {
+        l2 = pack(1, 0x40, 0x50, 0);
+        if (on && advanced_trigger_fire()) {
+            const bool fast = apart < 15;
+            if (fast && fired < 15) r2 = pack(3, 30, 0xa0, 0x30);
+            else if (fired < 4) r2 = pack(3, 60, 0xff, 0x00);
+            else r2 = pack(2, 0x40, 0x90, 0xa0);
+        }
+    }
+    g_trigger_l2.store(l2, std::memory_order_release);
+    g_trigger_r2.store(r2, std::memory_order_release);
+    g_frames.fetch_add(1, std::memory_order_acq_rel);
 }
 
 void aim_start() {
@@ -153,6 +193,7 @@ uint16_t control_style_pad(uint16_t b) {
     g_want.store(want, std::memory_order_release);
     const bool on = g_on.load(std::memory_order_acquire);
     if (on) {  // (until the game frame that ends it: R2 is the crouch in the lock-strafe's layout)
+        if (!advanced_trigger_fire()) return static_cast<uint16_t>(b & ~L2);  // (R1 fires and R2 crouches, as in the lock-strafe)
         const bool fire = (b & R2) != 0;
         b = static_cast<uint16_t>(b & ~(L2 | R2));
         return fire ? static_cast<uint16_t>(b | R1) : b;
@@ -162,10 +203,17 @@ uint16_t control_style_pad(uint16_t b) {
     return b;
 }
 
-void control_style_game_frame() {
+void control_style_game_frame(bool allowed) {
     bool on = g_on.load(std::memory_order_relaxed);
-    if (!on && advanced_control_style() == 0) return;
-    const char* const why = advanced_control_style() != 0 ? why_not() : "the style turned off";
+    const bool modern = allowed && advanced_control_style() != 0;
+    if (!on && !modern) {
+        g_ready.store(false, std::memory_order_release);
+        g_trigger_l2.store(0, std::memory_order_release);
+        g_trigger_r2.store(0, std::memory_order_release);
+        return;
+    }
+    zone_frame();
+    const char* const why = modern ? why_not() : "the style turned off";
     const bool can = why == nullptr;
     const bool want = g_want.load(std::memory_order_acquire);
     if (on) autosave_own_mode();
@@ -191,7 +239,17 @@ void control_style_game_frame() {
         asked = want;
         g_ready.store(start, std::memory_order_release);
     }
+    // Aim in Fixed Cameras: the zone's hold taken away while the aim is on (the game's own test 0x50ff18 reads it next frame; nothing
+    // else does), set again by the zone each frame
+    if (on && g_zone && r32(CAMERA_ZONE) != 0) ee_write<uint32_t>(CAMERA_ZONE, 0);
+    triggers_frame(can && r8(CONTROL_MODE) == 0, on);
     g_on.store(on, std::memory_order_release);
+}
+
+uint64_t control_style_triggers(uint32_t& l2, uint32_t& r2) {
+    l2 = g_trigger_l2.load(std::memory_order_acquire);
+    r2 = g_trigger_r2.load(std::memory_order_acquire);
+    return g_frames.load(std::memory_order_acquire);
 }
 
 }  // namespace rac3::enhance
