@@ -6,6 +6,12 @@
 #include <host/host_input.h>
 #include <rac/pad/rumble.h>
 #include <runtime/kernel/ee_memory.h>
+#if __has_include(<rac/pad/choose.h>)  // (the engine's gamepad choice, rac-engine docs/pad-choose.md; older engines: the first pad)
+#include <rac/pad/choose.h>
+#define RAC3_PAD_CHOOSE 1
+#else
+#define RAC3_PAD_CHOOSE 0
+#endif
 
 #include <GLFW/glfw3.h>
 
@@ -149,8 +155,16 @@ void mouse_poll(GLFWwindow* win, bool cursor_free) {
     }
 }
 
-// What the window's keyboard, mouse and first mapped gamepad hold now (host_input.h's HostState). `raw`: the mouse's buttons as
-// they are (a rebinding takes any click)
+// What the window's keyboard, mouse and the chosen gamepads hold now (host_input.h's HostState). `raw`: the mouse's buttons as
+// they are (a rebinding takes any click). Which gamepads: the engine's chooser (rac/pad/choose.h, the Controls page's
+// Controller row): Auto, every pad that has been used, the last pressed leading (its rumble, its labels); or the one pad
+// chosen. Before it (an engine without the chooser) the first mapped gamepad GLFW lists, the others ignored: with an Xbox pad
+// left on beside a DualSense only one of the two played (Daino, 2026-12-15).
+#if RAC3_PAD_CHOOSE
+rac::pad::Chooser g_chooser;
+uint32_t g_chooser_saved = 0;  // (the chooser's revision written to pads.txt)
+std::string pads_path() { return (std::filesystem::path(hi::controls_path()).parent_path() / "pads.txt").string(); }
+#endif
 hi::HostState host_state(GLFWwindow* win, bool raw) {
     hi::HostState st;
     const bool focused = glfwGetWindowAttrib(win, GLFW_FOCUSED) != 0;
@@ -167,6 +181,30 @@ hi::HostState host_state(GLFWwindow* win, bool raw) {
     g_wheel.frame(st);  // (a notch's press, or its release)
     GLFWgamepadstate s;
     g_pad_guid.clear();
+#if RAC3_PAD_CHOOSE
+    std::vector<rac::pad::Present> present;
+    for (int j = GLFW_JOYSTICK_1; j <= GLFW_JOYSTICK_LAST; ++j) {
+        joystick_check(j);  // (a pad connected while the game runs)
+        if (!glfwJoystickIsGamepad(j) || !glfwGetGamepadState(j, &s)) continue;
+        rac::pad::Present p;
+        p.handle = j;
+        if (const char* g = glfwGetJoystickGUID(j)) p.guid = g;
+        if (const char* n = glfwGetGamepadName(j)) p.name = n;
+        for (int b = 0; b < rac::pad::kButtons; ++b) p.buttons[b] = s.buttons[b] == GLFW_PRESS;
+        for (int a = 0; a < rac::pad::kAxes; ++a) p.axes[a] = s.axes[a];
+        present.push_back(std::move(p));
+    }
+    g_chooser.update(present);
+    st.pad_present = !g_chooser.pads(1).empty() || !present.empty();
+    for (const int h : g_chooser.pads(1))
+        for (const rac::pad::Present& p : present)
+            if (p.handle == h) hi::merge_pad(st, p.buttons, p.axes);
+    for (const rac::pad::Present& p : present)
+        if (p.handle == g_chooser.lead(1)) {
+            g_style = hi::pad_style(p.name);
+            g_pad_guid = p.guid;
+        }
+#else
     for (int j = GLFW_JOYSTICK_1; j <= GLFW_JOYSTICK_LAST; ++j) {
         joystick_check(j);  // (a pad connected while the game runs)
         if (!glfwJoystickIsGamepad(j) || !glfwGetGamepadState(j, &s)) continue;
@@ -177,6 +215,7 @@ hi::HostState host_state(GLFWwindow* win, bool raw) {
         for (int a = 0; a < static_cast<int>(st.pad_axes.size()); ++a) st.pad_axes[a] = s.axes[a];
         break;
     }
+#endif
     return st;
 }
 
@@ -338,6 +377,17 @@ void host_pad_init(GLFWwindow* win, bool headless) {
     }
     load_controller_db();
     g_bindings = hi::load_or_create(hi::controls_path());
+#if RAC3_PAD_CHOOSE
+    {  // the Controller row's choice (pads.txt beside controls.txt)
+        std::ifstream f(pads_path());
+        std::stringstream ss;
+        if (f) ss << f.rdbuf();
+        g_chooser.load(ss.str());
+        g_chooser_saved = g_chooser.revision();
+        const rac::pad::Choice c = g_chooser.choice(1);
+        std::printf("[controls] controller: %s\n", c.kind == rac::pad::Choice::Kind::kPad ? (c.name + " (GUID " + c.guid + ")").c_str() : "auto");
+    }
+#endif
     for (int j = GLFW_JOYSTICK_1; j <= GLFW_JOYSTICK_LAST; ++j) joystick_check(j);
     if (glfwRawMouseMotionSupported()) glfwSetInputMode(win, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
     std::printf("[controls] mouse: look %s, raw motion %s\n", g_bindings.mouse_look ? "on" : "off",
@@ -376,6 +426,15 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
             std::vector<int> swapped;
             if (g_remap.take_result(&swapped) == hi::Remapper::Result::kDone) g_dirty = true;
         }
+#if RAC3_PAD_CHOOSE
+        if (g_ready && g_chooser.revision() != g_chooser_saved) {
+            g_chooser_saved = g_chooser.revision();
+            std::ofstream f(pads_path());
+            f << g_chooser.save();
+            if (!f) std::fprintf(stderr, "[controls] could not write %s\n", pads_path().c_str());
+        }
+        if (g_chooser.listening() != 0) idle = true;  // ("press a button": that press is not the game's)
+#endif
         if (g_dirty) {
             g_dirty = false;
             if (g_ready && !hi::save(g_bindings, hi::controls_path())) std::fprintf(stderr, "[controls] could not write %s\n", hi::controls_path().c_str());
@@ -409,12 +468,27 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
 }
 
 namespace {
-// the Controls page's rows: the device, the remapping rows (host_input.h's 17: M21 adds the next / previous weapon), the look's
+// the Controls page's rows: the device, (2026-12-15) the controller, the remapping rows (host_input.h's 17: M21 adds the next / previous weapon), the look's
 // inversion, (M21) the mouse's look and sensitivity, the gamepad's vibration, the device's defaults; (M22) the mouse's mode
-constexpr int kRowDevice = 0, kRowFirstRemap = 1, kRowInvert = kRowFirstRemap + hi::kRemapRowCount, kRowMouseLook = kRowInvert + 1,
+constexpr int kRowDevice = 0, kRowController = 1, kRowFirstRemap = 2, kRowInvert = kRowFirstRemap + hi::kRemapRowCount, kRowMouseLook = kRowInvert + 1,
               kRowMouseMode = kRowMouseLook + 1, kRowMouseSens = kRowMouseMode + 1, kRowVibration = kRowMouseSens + 1, kRowReset = kRowVibration + 1;
 constexpr int kControlsRows = kRowReset + 1;
 constexpr const char* kDirs[4] = {"Up", "Down", "Left", "Right"};
+
+// the Controller row's value (g_m held): Auto and the pad it reads now, the pad chosen (not connected: said), or the wait for a press
+std::string controller_value() {
+#if RAC3_PAD_CHOOSE
+    if (g_chooser.listening() != 0) return "Press a button";
+    const rac::pad::Choice c = g_chooser.choice(1);
+    if (c.kind == rac::pad::Choice::Kind::kPad)
+        return g_chooser.present(c) ? g_chooser.label(c) : g_chooser.label(c) + " (" + gui_text("not connected") + ")";
+    for (const rac::pad::Entry& e : g_chooser.list())
+        if (e.handle == g_chooser.lead(1)) return "Auto (" + e.label + ")";
+    return "Auto";
+#else
+    return "Auto";
+#endif
+}
 
 void controls_row(int i, std::string& name, std::string& value) {
     std::lock_guard<std::mutex> lk(g_m);
@@ -422,6 +496,9 @@ void controls_row(int i, std::string& name, std::string& value) {
     if (i == kRowDevice) {
         name = "Device";
         value = pad ? "Gamepad" : "Keyboard / Mouse";
+    } else if (i == kRowController) {
+        name = "Controller";
+        value = controller_value();
     } else if (i >= kRowFirstRemap && i < kRowInvert) {
         const int r = i - kRowFirstRemap;
         name = hi::remap_row(r).name;
@@ -457,6 +534,13 @@ void controls_step(int i, int dir) {
     if (g_remap.active()) return;
     if (i == kRowDevice) {
         g_device = g_device == hi::Device::kPad ? hi::Device::kKeyboardMouse : hi::Device::kPad;
+    } else if (i == kRowController) {
+#if RAC3_PAD_CHOOSE
+        // left / right: Auto, each pad connected (the chosen one also while away); Cross: the next pad pressed
+        if (!g_ready) return;
+        if (dir == 0) g_chooser.listen(1);
+        else g_chooser.set_choice(1, g_chooser.step(1, dir));
+#endif
     } else if (i >= kRowFirstRemap && i < kRowInvert) {
         if (dir == 0 && g_ready) g_remap.begin(i - kRowFirstRemap, g_device);
     } else if (i == kRowInvert) {
