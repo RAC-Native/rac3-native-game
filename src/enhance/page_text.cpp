@@ -110,7 +110,10 @@ constexpr Text kTexts[] = {
     {{"Vibration Strength", "Force des vibrations", "Vibrationsstärke", "Intensidad de vibración", "Intensità vibrazione"}},
     // (the Modern control style; "Modern" and the triggers' name rac1's)
     {{"Control Style", "Style de commandes", "Steuerungsstil", "Estilo de control", "Stile di controllo"}},
+    {{"Third Person", "Troisième personne", "Third-Person", "Tercera persona", "Terza persona"}},
     {{"Modern", "Moderne", "Modern", "Moderno", "Moderno"}},
+    {{"MODERN MODE", "MODE MODERNE", "MODERNER MODUS", "MODO MODERNO", "STILE MODERNO"}},  // (the game's Camera Mode row)
+    {{"Aim", "Viser", "Zielen", "Apuntar", "Mira"}},  // (its pad picture)
     {{"Aim View", "Vue de visée", "Zielansicht", "Vista de apuntado", "Visuale di mira"}},
     {{"Shoulder", "Épaule", "Schulter", "Hombro", "Spalla"}},
     {{"Centred", "Centrée", "Zentriert", "Centrada", "Centrata"}},

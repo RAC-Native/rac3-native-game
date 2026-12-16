@@ -120,49 +120,58 @@ The addresses are level 1's, other levels' through their maps (`LV`); on a level
 
 ## The Modern control style (off by default)
 
-Pause (or the main menu) > Options > **Controls**, after Device; kept in `advanced_options.txt`. With Control Style on Modern, the game's
-Camera Mode on Third-Person and a weapon in hand (not the wrench), **L2 held aims, R2 fires**. Step R1 of rac-engine's
-`docs/control-styles.md`: no hook point, so no regeneration (`src/enhance/control_style.{h,cpp}`).
+rac-engine's `docs/control-styles.md`, step R2 (`src/enhance/control_style.{h,cpp}`, the engine's `rac::control`). With Modern and a
+weapon in hand (not the wrench), **L2 held aims, R2 fires**. It is picked in two places, the same setting:
 
-| Row (file key) | Values | Default | What it does |
+- the game's own **Controls / Camera** page: Camera Mode has MODERN MODE after THIRD-PERSON MODE, and the pad's picture shows its
+  buttons. (As Clank the game locks the row.)
+- our **Controls** page (Pause, or the main menu, > Options), after Device, with the rest of its settings:
+
+| Row | Values | Default | What it does |
 |---|---|---|---|
-| Control Style (`control_style`: 0, 1) | Original, Modern | Original | Original: nothing runs, the game's memory is main's |
-| Aim View (`aim_view`: 0, 1) | Shoulder, Centred | Shoulder | Centred takes the side offset away |
-| Aim Distance (`aim_distance`) | 2.5 to 6.0 by 0.5 | 3.5 | the camera behind the aim's pivot; 6 is the game's lock-strafe |
-| Aim Side Offset (`aim_side`) | 0.0 to 1.2 by 0.1 | 0.9 | the camera to the right; 0 with Centred |
-| Trigger Fire (`trigger_fire`) | Off, On | On | Off: R1 fires and R2 crouches while aiming, as in the lock-strafe |
-| Aim in Fixed Cameras (`aim_fixed_cameras`) | Off, On | Off | On: L2 aims in the level's camera zones too (below) |
-| Adaptive Triggers (`adaptive_triggers`) | Off, On | On | a DualSense's trigger effects (below); "DualSense only" with another pad |
+| Control Style | Third Person, Modern | Third Person | Third Person: the hooks pass through, the game's memory is the original's |
+| Aim View | Shoulder, Centred | Shoulder | Centred takes the side offset away |
+| Aim Distance | 2.5 to 6.0 by 0.5 | 3.5 | the camera behind the aim's pivot; 6 is the game's lock-strafe |
+| Aim Side Offset | 0.00 to 1.20 by 0.15 | 0.90 | the camera to the right; 0 with Centred |
+| Trigger Fire | Off, On | On | Off: only Circle fires |
+| Aim in Fixed Cameras | Off, On | Off | On: L2 aims in the level's camera zones too (below) |
+| Adaptive Triggers | Off, On | On | a DualSense's trigger effects (below); "DualSense only" with another pad |
 
-How fast the aim turns is the game's own Rotation Speed (Controls / Camera, with Lock-Strafe chosen there).
+They are kept in `control_styles.txt`, beside `advanced_options.txt`, a line per player (`rac::control::Profiles`; RAC3 plays the first
+one's). Without that file the keys the first builds wrote in `advanced_options.txt` are read (`control_style`, `aim_view`,
+`aim_distance`, `aim_side`, `trigger_fire`, `aim_fixed_cameras`, `adaptive_triggers`). How fast the aim turns, and its inversions, are
+the game's own on the Controls / Camera page, third person's.
 
-- **The aim is the game's own lock-strafe**, on while L2 is held: between game frames (`control_style_game_frame`) the Camera Mode's
-  byte `0x1439f4` is set to 1 and 0x510530(1) called, as the game's Controls / Camera page does when it is left; let go, 0 and
-  0x510530(0), and the camera the hero asks for (`0x1a73ec`) goes back from type 0x20. The strafe's animations, the camera's wall
-  test, the pitch limits and the weapons firing along the camera are the game's, and so are the lock-strafe's own Rotation Speed and
-  inversions (the page keeps them per mode).
-- **The view**: the aim's offset `0x1a61e0` (x ahead, y to the left) is (-distance, -side), written every frame: 0x510000 puts x back
-  to -6 at the end of each frame's aim, after it was used.
-- **The triggers** (`control_style_pad`, in `host_pad_frame`): while the aim is on R2 is given as R1, the lock-strafe's fire button,
-  and L2 is not given (the game would go to its first-person look). Outside the aim the pad is unchanged: L2 / R2 strafe as ever.
+- **The aim is the game's own lock-strafe**, on while L2 is held: 0x510530(1) is called between game frames, as the game's page does
+  when it is left, and 0x510530(0) when L2 is let go; the camera the hero asks for (`0x1a73ec`) goes back from type 0x20. The strafe's
+  animations, the camera's wall test and the pitch limits are the game's.
+- **The mode's byte** `0x1439f4` stays 0, the player's Third-Person: it is 1 only inside the two functions that keep the aim, by
+  hooks at 0x50ee90 (the aim object's frame) and 0x50ff18 (the mode in force, 26 callers). The byte is in the saves (block 0x26), so
+  none ever holds it. And since 0x45e3b8 (96 callers) and 0x4faa68 read 0, the buttons stay third person's while aiming: Circle
+  fires, Cross jumps, R1 crouches. The other readers of the byte are texts, hints and the follow camera's own settings.
+- **The view**: the aim's offset `0x1a61e0` (x ahead, y to the left) is (-distance, -side), written before each frame of the aim:
+  0x510000 puts x back to -6 at its end, after it was used.
+- **The shots**: a weapon fires from its place along the camera's forward row (`0x1e2a60`) or the aim's (`0x1e2e40`), which with the
+  view beside the hand misses the reticle up close. For the weapon's own update only (its moby's, seen by `dispatch_observe.h`),
+  both frames are turned from the weapon toward the point the ray through the screen's centre meets (0x3f8448, 120 units). The RY3NO
+  casts the camera's ray itself and is left alone. `RAC3_CONTROL_LOG=1` says the angle.
+- **The triggers** (`control_style_pad`, in `host_pad_frame`): where the aim can start R2 is given as Circle, aiming or not, and L2
+  is not given (third person's strafe); while aiming nor is L1 (the look).
 - **When**: the conditions of 0x50ff18 (where the game lets a mode other than 0 act), gameplay, Ratchet himself, the quick select
-  closed, one player. Any of them gone ends the aim after that frame, the byte back to the player's 0.
+  closed, one player. Any of them gone ends the aim after that frame.
 - **Where the game itself refuses it**: 0x50ff18 turns every mode off while `0x1a4e18` is set. The level's camera zones (0x3ec0b0) set it
   to 10 each frame: at Florana's arrival point L2 does nothing until the player has turned the view with the right stick (the zone
-  lets go, and 10 frames later the aim starts by itself if L2 is still held) or walked out, as with the game's own lock-strafe. Aim in Fixed Cameras clears a zone's hold (not the others', 2 and 4 frames) after each frame while the aim is on.
+  lets go, and 10 frames later the aim starts by itself if L2 is still held) or walked out, as with the game's own lock-strafe. Aim in
+  Fixed Cameras clears a zone's hold (not the others', 2 and 4 frames) after each frame while the aim is on.
 - **A DualSense's triggers** (`control_style_triggers`, `vibration_frame`): L2 resists softly wherever it can aim; while aiming R2 is
   stiff, then gives way, kicks at a shot and rattles with a weapon that fires fast (rac1's effects). Nothing in menus, scenes and loads;
   the light bar is left alone.
 - **Online** the style is off: it writes the game's memory, which every machine must keep the same.
-- **The saves**: the byte is in the saved options (block 0x26: `0x143950`, 0xbc bytes). Menus save with the aim already ended; the
-  autosave (0x432cb0) copies the blocks to `0x1c5bd0` in the middle of gameplay, so a copy taken while aiming has the byte put back
-  and its checksum (0x432768) made again before the card's job writes it.
 
-Not done: the shot leaves the hand parallel to the view, so with Shoulder a near target is hit to the side of the screen's centre
-(rac1 turns the shot onto what the centre shows); the settings are the machine's, not a player's or a save's.
+Not done: the settings written in a save too, for each profile that played it (`rac::control::Profiles::save_block`).
 
-The log always has a `[modern] control_style=.. aim_view=..` line at the start, one each time the aim goes on or off, and one with the
-reason when L2 does not aim.
+The log always has a `[modern]` line with the settings at the start, one each time the aim goes on or off, and one with the reason
+when L2 does not aim.
 
 ## Vibration
 

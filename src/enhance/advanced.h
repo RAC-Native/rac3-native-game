@@ -23,10 +23,11 @@
 //    never the game's state (docs/audio.md "The high-precision mix", "Surround: 5.1 and 7.1"). The main menu's page has the game's
 //    own Sound row first (0x146, Mono / Stereo: its word 0x143958, its handler 0x3b6548), whose place in the Options list it takes.
 //    Testing: RAC3_AUDIO_MIX=hp|original, RAC3_AUDIO_CHANNELS=2|6|8 (rac1's), over the file.
-//  - Control Style (`control_style`: 0 Original, the default; 1 Modern) and its Aim View (`aim_view`: 0 Shoulder, 1 Centred): L2 aims
-//    and R2 fires on the game's own lock-strafe. With them Aim Distance (`aim_distance`, 2.5 to 6), Aim Side Offset (`aim_side`, 0
-//    to 1.2), Trigger Fire (`trigger_fire`), Aim in Fixed Cameras (`aim_fixed_cameras`), Adaptive Triggers (`adaptive_triggers`).
-//    Their rows are on the Controls page (src/host/host_pad.cpp). src/enhance/control_style.h.
+//  - Control Style and its settings: rac-engine's `rac::control::Settings`, per player in control_styles.txt beside this file
+//    (`rac::control::Profiles`; RAC3 has one player here). Their rows are on our Controls page (src/host/host_pad.cpp), and the
+//    style is the game's own Camera Mode row's too (src/enhance/control_style.h). With no such file yet, the keys the first builds
+//    wrote here are read (`control_style` 0 / 1, `aim_view` 0 / 1, `aim_distance`, `aim_side`, `trigger_fire`, `aim_fixed_cameras`,
+//    `adaptive_triggers`); RAC3_ADVANCED takes them too.
 //  - The main menu's version of the page adds the game's own Subtitles row (0x148, its byte 0x143956, its handler 0x3b6530), whose
 //    place in the main menu's Options list the page takes (src/game/front/fe_pages.h).
 #ifndef RAC3_ENHANCE_ADVANCED_H
@@ -34,10 +35,21 @@
 
 #include <game/ovl/gui_pages.h>
 
+#include <rac/control/style.h>
+
 #include <cstdint>
 #include <string>
 
 namespace rac3::enhance {
+
+// The control style's settings before the player's own: Third Person, the original; Modern's as its first builds had them
+inline rac::control::Settings control_defaults() {
+    rac::control::Settings s;
+    s.aim_distance = 3.5f;
+    s.aim_side = 0.9f;
+    s.adaptive_triggers = true;
+    return s;
+}
 
 struct Advanced {
     bool focus_pause = false;
@@ -47,13 +59,7 @@ struct Advanced {
     bool audio_hp = false;    // (M20) the Sound page's Mix: High Precision (`audio_mix 1`)
     int audio_channels = 2;   // (M20) the Sound page's Speakers: 2 Stereo, 6 (5.1), 8 (7.1) (`audio_channels`)
     bool corrected_texts = false;  // Corrected Texts (`corrected_texts`, rac1's key; src/enhance/corrected_texts.h)
-    int control_style = 0;    // (`control_style`) 0 Original, 1 Modern: src/enhance/control_style.h
-    int aim_view = 0;         // (`aim_view`) Modern's view: 0 Shoulder, 1 Centred
-    int aim_distance = 35;    // (`aim_distance 3.5`) the camera behind the aim's pivot, tenths of a unit: 25 .. 60 (the lock-strafe's)
-    int aim_side = 9;         // (`aim_side 0.9`) the camera to the pivot's right with Shoulder, tenths of a unit: 0 .. 12
-    bool trigger_fire = true;       // (`trigger_fire`) R2 fires while aiming
-    bool aim_fixed_cameras = false;  // (`aim_fixed_cameras`) L2 aims in the level's camera zones too
-    bool adaptive_triggers = true;   // (`adaptive_triggers`) a DualSense's trigger effects
+    rac::control::Settings control = control_defaults();  // (control_styles.txt) the control style: src/enhance/control_style.h
     bool operator==(const Advanced&) const = default;
 };
 
@@ -85,9 +91,9 @@ int advanced_voice();
 // Corrected Texts: the row (read by src/enhance/corrected_texts.cpp, which applies RAC3_CORRECTED_TEXTS and the data disc)
 bool advanced_corrected_texts();
 
-// Control Style and Aim View (read by src/enhance/control_style.cpp, on the host's thread and the game's)
-int advanced_control_style();
-int advanced_aim_view();
+// The control style (read by src/enhance/control_style.cpp, on the host's thread and the game's)
+bool advanced_modern();
+bool advanced_aim_centred();
 float advanced_aim_distance();
 float advanced_aim_side();
 bool advanced_trigger_fire();

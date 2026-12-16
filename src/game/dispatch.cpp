@@ -141,7 +141,7 @@ eer::TrRet dispatch_tr(uint32_t addr, uint64_t a0, uint64_t a1, uint64_t a2, uin
         if (g_tr_call_observer == nullptr) return tr_call(*e, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
         g_tr_call_observer(addr, a0, false);
         const eer::TrRet r = tr_call(*e, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19);
-        g_tr_call_observer(addr, a0, true);
+        if (g_tr_call_observer != nullptr) g_tr_call_observer(addr, a0, true);  // (the call itself can take it away: a pause ends the Modern aim)
         return r;
     }
     if (const PortedFn p = ported_find(addr)) {  // (a port of no arguments: it hands no register back)

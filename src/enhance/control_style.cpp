@@ -2,17 +2,23 @@
 #include <enhance/control_style.h>
 
 #include <enhance/advanced.h>
+#include <enhance/page_text.h>
 #include <game/dispatch.h>
+#include <game/dispatch_observe.h>
 #include <game/level_map.h>
 #include <game/lib/ee_regs.h>
 #include <game/lib/libpad.h>
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/vu/vu0.h>
 
+#include <rac/control/shot.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <iterator>
 
 namespace rac3::enhance {
@@ -36,11 +42,11 @@ constexpr uint32_t CAMERA_ZONE = 0x001a4e18;   // frames left of a hold on the m
 constexpr int ZONE_FRAMES = 10;
 constexpr uint32_t AMMO = 0x001427f0;          // each item's ammo (a word)
 
-constexpr uint16_t L2 = 0x0001, R2 = 0x0002, R1 = 0x0008;
+constexpr uint16_t L2 = 0x0001, R2 = 0x0002, L1 = 0x0004, CIRCLE = 0x0020;
 
 std::atomic<bool> g_want{false};   // L2 held (the host's thread writes, the game's reads)
 std::atomic<bool> g_ready{false};  // the aim can start (the game's thread writes, the host's reads)
-std::atomic<bool> g_on{false};     // the aim is on: CONTROL_MODE is ours
+std::atomic<bool> g_on{false};     // the aim is on
 std::atomic<uint32_t> g_trigger_l2{0}, g_trigger_r2{0};  // the triggers' effects: kind, a, b, c (a byte each, the kind on top)
 std::atomic<uint64_t> g_frames{0};                       // the game's frames that set them
 bool g_zone = false;               // (the game's thread) the hold on the modes is a camera zone's
@@ -55,17 +61,19 @@ void say(const char* what, const char* why) {
     std::fflush(stdout);
 }
 
-// 0x510530(mode), the game's own change of mode (its Controls page calls it when left), between frames: the register exchange and
-// VU0's registers the suspended frame left put back afterwards (as controls.cpp's game_call)
-void set_mode(int mode) {
+// A function of the game's called by address, between its frames or inside a hook: the register exchange and VU0's registers put back
+// afterwards (as controls.cpp's game_call)
+eer::TrRet call(uint32_t fn, uint64_t a0 = 0, uint64_t a1 = 0, uint64_t a2 = 0, uint64_t a3 = 0, uint64_t t0 = 0) {
     std::array<eer::Q128, 32> xr;
     std::copy(std::begin(eer::g_xr), std::end(eer::g_xr), xr.begin());
     const VUState vu = vu0::global().st;
-    ee_write<uint8_t>(CONTROL_MODE, static_cast<uint8_t>(mode));
-    dispatch_tr(LV(0x00510530), static_cast<uint64_t>(mode), 0, 0, 0, 0, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    const eer::TrRet r = dispatch_tr(lv_addr(fn), a0, a1, a2, a3, t0, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
     std::copy(xr.begin(), xr.end(), std::begin(eer::g_xr));
     vu0::global().st = vu;
+    return r;
 }
+// 0x510530(mode), the game's own change of mode (its Controls page calls it when left)
+void set_mode(int mode) { call(0x00510530, static_cast<uint64_t>(mode)); }
 
 // Where the game lets a mode other than third person act (0x50ff18's conditions), in plain gameplay, as Ratchet, with a weapon, the
 // quick select closed
@@ -93,7 +101,7 @@ const char* why_not() {
 // to -6 at the end of its aim's frame, after using it: x is written each frame
 void set_view() {
     ee_write<float>(VIEW_OFFSET, -advanced_aim_distance());
-    ee_write<float>(VIEW_OFFSET + 4, advanced_aim_view() != 0 ? 0.0f : -advanced_aim_side());
+    ee_write<float>(VIEW_OFFSET + 4, advanced_aim_centred() ? 0.0f : -advanced_aim_side());
 }
 
 // A hold on the modes that a camera zone made: from a frame it set its 10 until it has run out (others' holds are 2 and 4 frames)
@@ -141,71 +149,202 @@ void aim_start() {
     set_view();
 }
 
-// The game's autosave (0x432cb0: a checkpoint, the end of a mission) copies the saved blocks to 0x1c5bd0 in the middle of gameplay and
-// writes them to the card over the frames after: a copy taken while the aim is on holds our 1 in the Camera Mode. Put back to the
-// player's 0 right after the frame that took it, before any of it is written, with the copy's checksum (0x432768) made again.
-constexpr uint32_t SAVE_COPY = 0x001c5bd0;     // +0 the length, +4 the checksum, +8 the blocks: an id, a size, the bytes (to 4)
-constexpr uint32_t SAVE_LIMIT = 0x6000;        // (0x432cb0 keeps the level's blocks from 0x1cbbd0)
-constexpr uint32_t SAVE_ASKED = 0x00142594, SAVE_DOING = 0x0014258c;  // the card's jobs: asked (-1 none), being done (0 none)
-constexpr int32_t OPTIONS_BLOCK = 0x26;        // 0x143950, 0xbc bytes
-constexpr uint32_t MODE_IN_BLOCK = CONTROL_MODE - 0x00143950;
+// ---- the hooks ----
+#define STYLE_HOOK_PARAMS                                                                                                                     \
+    TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3, float f0, float f12, \
+        float f13, float f14, float f15, float f16, float f17, float f18, float f19
+#define STYLE_ORIG() orig(a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19)
 
-uint32_t save_checksum(uint32_t at, uint32_t n) {
-    uint32_t c = 0xedb88320u;
-    for (uint32_t i = 0; i < n; ++i) {
-        c ^= static_cast<uint32_t>(r8(at + i)) << 8;
-        for (int k = 0; k < 8; ++k) c = (c & 0x8000) != 0 ? c << 1 ^ 0x1f45 : c << 1;
+// The aim object's frame (from the hero's tick 0x4de348) with the lock-strafe's mode, the player's own after it. Its inversions and
+// its Rotation Speed are kept by mode (0x143a10, 0x143a70, 0x143ad0, 8 words a mode): those of third person, the mode the player set
+eer::TrRet aim_frame_hook(STYLE_HOOK_PARAMS) {
+    if (!g_on.load(std::memory_order_relaxed) || r8(CONTROL_MODE) != 0) return STYLE_ORIG();
+    static constexpr uint32_t kByMode[3] = {0x00143a10, 0x00143a70, 0x00143ad0};
+    uint32_t own[3];
+    for (int i = 0; i < 3; ++i) {
+        own[i] = ru(kByMode[i] + 0x20);
+        ee_write<uint32_t>(kByMode[i] + 0x20, ru(kByMode[i]));
     }
-    return c & 0xffff;
+    set_view();
+    ee_write<uint8_t>(CONTROL_MODE, 1);
+    const eer::TrRet r = STYLE_ORIG();
+    ee_write<uint8_t>(CONTROL_MODE, 0);
+    for (int i = 0; i < 3; ++i) ee_write<uint32_t>(kByMode[i] + 0x20, own[i]);
+    return r;
 }
 
-void autosave_own_mode() {
-    if (r32(SAVE_ASKED) < 0 && r32(SAVE_DOING) == 0) return;  // (0xf may already be 0x10, its file being opened, in that frame)
-    const uint32_t n = ru(SAVE_COPY);
-    if (n < 8 || n > SAVE_LIMIT - 8) return;
-    for (uint32_t p = SAVE_COPY + 8; p + 8 <= SAVE_COPY + 8 + n;) {
-        const int32_t id = r32(p);
-        const uint32_t size = ru(p + 4);
-        if (id == -1 || size > n) return;
-        if (id == OPTIONS_BLOCK && size > MODE_IN_BLOCK) {
-            if (r8(p + 8 + MODE_IN_BLOCK) != 1 || save_checksum(SAVE_COPY + 8, n) != ru(SAVE_COPY + 4)) return;
-            ee_write<uint8_t>(p + 8 + MODE_IN_BLOCK, 0);
-            ee_write<uint32_t>(SAVE_COPY + 4, save_checksum(SAVE_COPY + 8, n));
-            say("autosave", "the player's Camera Mode put back in the copy");
-            return;
+// The mode in force (26 callers): the lock-strafe while the aim is on, where the game would let it be
+eer::TrRet mode_hook(STYLE_HOOK_PARAMS) {
+    if (!g_on.load(std::memory_order_relaxed) || r8(CONTROL_MODE) != 0) return STYLE_ORIG();
+    ee_write<uint8_t>(CONTROL_MODE, 1);
+    const eer::TrRet r = STYLE_ORIG();
+    ee_write<uint8_t>(CONTROL_MODE, 0);
+    return r;
+}
+
+// ---- the game's Controls / Camera page (0x49b908; its screen's frame 0x49bf38 writes the values and the pad picture every frame) ----
+constexpr uint32_t PAGE_MODE = 0x002ed780;       // the Camera Mode row's value: 0 third person, 1 first person, 2 lock-strafe
+constexpr uint32_t PAD_L2 = 0x0054000a + 8, PAD_R2 = 0x0054000a + 12;  // the picture's elements (0x49cda8)
+constexpr uint32_t PAD_TEXT = 0x001d95e0;        // two strings of 0x20 bytes the page makes at its start (0x49cf28): the same two
+                                                 // buttons' with the other modes ("<L2> Look Mode", "<R2> Crouch")
+std::array<uint8_t, 0x40> g_pad_text{};          // those, while ours are there
+bool g_pad_ours = false;
+
+bool page_modern() { return advanced_modern() && r32(LV(PAGE_MODE)) == 0; }
+void put_text(uint32_t at, const std::string& t, size_t room) {
+    const size_t n = std::min(t.size(), room - 1);
+    for (size_t i = 0; i < n; ++i) ee_write<uint8_t>(at + static_cast<uint32_t>(i), static_cast<uint8_t>(t[i]));
+    ee_write<uint8_t>(at + static_cast<uint32_t>(n), 0);
+}
+void style_set(rac::control::Style to) {
+    Advanced a = advanced();
+    a.control.style = to;
+    advanced_set(a);
+}
+
+eer::TrRet page_texts_hook(STYLE_HOOK_PARAMS) {  // 0x49cf28: the page's start
+    g_pad_ours = false;
+    return STYLE_ORIG();
+}
+
+// 0x49c368: the selected row's value stepped (always forward, round). Camera Mode: THIRD-PERSON, ours, then the game's next
+eer::TrRet page_step_hook(STYLE_HOOK_PARAMS) {
+    const bool camera_row = r8(HERO_KIND) != 1 && static_cast<int32_t>(call(0x00494e58, call(0x00494dd0, 0).v0).v0) == 0;  // (as Clank: locked)
+    if (camera_row) {
+        if (r32(LV(PAGE_MODE)) == 0 && !advanced_modern()) {
+            call(0x004a7368, 3, 0, 0);  // (the row's sound, as the game's step)
+            style_set(rac::control::Style::kModern);
+            return {0, 0.0f};
         }
-        p += 8 + ((size + 3) & ~3u);
+        if (advanced_modern()) style_set(rac::control::Style::kThirdPerson);
     }
+    return STYLE_ORIG();
+}
+
+eer::TrRet page_values_hook(STYLE_HOOK_PARAMS) {  // 0x49cc58: the rows' values written
+    const eer::TrRet r = STYLE_ORIG();
+    if (page_modern())
+        if (const uint32_t at = static_cast<uint32_t>(call(0x004950a8, call(0x00494dd0, 0).v0, 1, 0).v0); at != 0) put_text(at, page_text("MODERN MODE"), 0x20);
+    return r;
+}
+
+eer::TrRet page_pad_hook(STYLE_HOOK_PARAMS) {  // 0x49cda8: the pad picture's labels
+    const eer::TrRet r = STYLE_ORIG();
+    const uint32_t at = LV(PAD_TEXT);
+    const bool modern = page_modern();
+    if (modern != g_pad_ours) {
+        for (uint32_t i = 0; i < g_pad_text.size(); ++i) {
+            if (modern) g_pad_text[i] = r8(at + i);
+            else ee_write<uint8_t>(at + i, g_pad_text[i]);
+        }
+        g_pad_ours = modern;
+    }
+    if (!modern) return r;
+    // (the font's glyphs 0x16 and 0x17 are L2 and R2; Fire: the game's own word, 0x194b)
+    std::string fire;
+    for (uint32_t t = static_cast<uint32_t>(call(0x004181a0, 0x194b).v0); t != 0 && r8(t) != 0 && fire.size() < 0x1c; ++t) fire += static_cast<char>(r8(t));
+    put_text(at, "\x16 " + page_text("Aim"), 0x20);
+    call(0x00512fe8, PAD_L2, at);
+    if (advanced_trigger_fire()) {
+        put_text(at + 0x20, "\x17 " + fire, 0x20);
+        call(0x00512fe8, PAD_R2, at + 0x20);
+    }
+    return r;
+}
+
+// ---- the shots ----
+// In a mode other than third person a weapon fires from its own place along the camera's forward row (0x1e2a60) or the aim's
+// (0x1e2e40): with the view beside the hand, parallel to the centre ray and beside the reticle up close. So both frames are turned, for
+// the weapon's own update only (the moby's, by address: src/game/dispatch_observe.h), from the weapon toward the point the centre ray
+// meets. The RY3NO casts the camera's ray itself.
+constexpr uint32_t WEAPON_MOBY = 0x001a5de0;
+constexpr uint32_t VIEW_POS = 0x001e2a40, VIEW_FRAME = 0x001e2a60, AIM_FRAME = 0x001e2e40;
+constexpr uint32_t RAY_HIT = 0x001eaaa0;     // 0x3f8448's point
+constexpr uint32_t RAY_TO = 0x001a6110;      // (16 bytes of the hero's the ray's end is put in for the call)
+constexpr uint32_t RYNO_UPDATE = 0x003805b0;
+constexpr float RAY = 120.0f;
+std::array<uint32_t, 24> g_frames_kept{};    // the two frames, while a weapon's update runs
+bool g_turned = false;
+
+rac::control::Vec3 vec(uint32_t a) { return {ee_read<float>(a), ee_read<float>(a + 4), ee_read<float>(a + 8)}; }
+void put(uint32_t a, rac::control::Vec3 v) {
+    ee_write<float>(a, v.x);
+    ee_write<float>(a + 4, v.y);
+    ee_write<float>(a + 8, v.z);
+}
+
+void weapon_call(uint32_t addr, uint64_t a0, bool after) {
+    const uint32_t w = ru(WEAPON_MOBY);
+    if (w == 0 || static_cast<uint32_t>(a0) != w || addr != ru(w + 0x64) || addr == LV(RYNO_UPDATE)) return;
+    const uint32_t view = LV(VIEW_FRAME), aim = LV(AIM_FRAME);
+    if (after) {
+        if (!g_turned) return;
+        for (uint32_t i = 0; i < 12; ++i) {
+            ee_write<uint32_t>(view + i * 4, g_frames_kept[i]);
+            ee_write<uint32_t>(aim + i * 4, g_frames_kept[12 + i]);
+        }
+        g_turned = false;
+        return;
+    }
+    if (g_turned || !g_on.load(std::memory_order_relaxed) || r32(LV(0x001d6694)) != 0) return;
+    const rac::control::Vec3 eye = vec(LV(VIEW_POS)), fwd = vec(view), hand = vec(w + 0x10);
+    std::array<uint32_t, 4> kept;
+    for (uint32_t i = 0; i < 4; ++i) kept[i] = ru(RAY_TO + i * 4);
+    put(RAY_TO, eye + fwd * RAY);
+    const bool met = call(0x003f8448, LV(VIEW_POS), RAY_TO, 0, ru(HERO_MOBY), 0).v0 != 0;
+    for (uint32_t i = 0; i < 4; ++i) ee_write<uint32_t>(RAY_TO + i * 4, kept[i]);
+    const rac::control::Vec3 hit = vec(LV(RAY_HIT));
+    // (what is between the view and the hero is not the target)
+    const rac::control::Vec3 at = rac::control::aim_point(eye, fwd, RAY, met ? &hit : nullptr, rac::control::length(hand - eye) + 1.0f);
+    rac::control::Vec3 f, s, u;
+    if (!rac::control::frame_on(at - hand, f, s, u) || f.x * fwd.x + f.y * fwd.y + f.z * fwd.z < 0.7f) return;
+    for (uint32_t i = 0; i < 12; ++i) {
+        g_frames_kept[i] = ru(view + i * 4);
+        g_frames_kept[12 + i] = ru(aim + i * 4);
+    }
+    g_turned = true;
+    for (const uint32_t m : {view, aim}) {
+        put(m, f);
+        put(m + 0x10, s);
+        put(m + 0x20, u);
+    }
+    static const bool log = std::getenv("RAC3_CONTROL_LOG") != nullptr;  // (testing)
+    static int every = 0;
+    if (log && every++ % 60 == 0)
+        std::printf("[modern] shot: weapon 0x%x update 0x%x, the ray %s at %.1f, turned by %.2f degrees\n", r32(IN_HAND), addr, met ? "met" : "free",
+                    static_cast<double>(rac::control::length(at - eye)),
+                    static_cast<double>(std::acos(std::min(1.0f, f.x * fwd.x + f.y * fwd.y + f.z * fwd.z)) * 57.29578f));
 }
 
 void aim_end() {
-    if (r8(CONTROL_MODE) != 1) return;  // (the game wrote the mode itself meanwhile, a load or the quick select: its own stays)
     if (lv_here()) set_mode(0);
-    else ee_write<uint8_t>(CONTROL_MODE, 0);
     if (r32(CAMERA_ASKED) == CAMERA_AIM) ee_write<uint32_t>(CAMERA_ASKED, 0);  // (as 0x4db748 does in mode 0)
 }
 
 }  // namespace
 
+void control_style_install() {
+    dispatch_set_hook(0x0050ee90, &aim_frame_hook);
+    dispatch_set_hook(0x0050ff18, &mode_hook);
+    dispatch_set_hook(0x0049cf28, &page_texts_hook);
+    dispatch_set_hook(0x0049c368, &page_step_hook);
+    dispatch_set_hook(0x0049cc58, &page_values_hook);
+    dispatch_set_hook(0x0049cda8, &page_pad_hook);
+}
+
 uint16_t control_style_pad(uint16_t b) {
-    if (advanced_control_style() == 0) return b;
-    const bool want = (b & L2) != 0;
-    g_want.store(want, std::memory_order_release);
+    if (!advanced_modern()) return b;
+    g_want.store((b & L2) != 0, std::memory_order_release);
     const bool on = g_on.load(std::memory_order_acquire);
-    if (on) {  // (until the game frame that ends it: R2 is the crouch in the lock-strafe's layout)
-        if (!advanced_trigger_fire()) return static_cast<uint16_t>(b & ~L2);  // (R1 fires and R2 crouches, as in the lock-strafe)
-        const bool fire = (b & R2) != 0;
-        b = static_cast<uint16_t>(b & ~(L2 | R2));
-        return fire ? static_cast<uint16_t>(b | R1) : b;
-    }
-    // (the frame before the aim is on: neither trigger is third person's strafe)
-    if (want && g_ready.load(std::memory_order_acquire)) return static_cast<uint16_t>(b & ~(L2 | R2));
-    return b;
+    if (!on && !g_ready.load(std::memory_order_acquire)) return b;
+    const bool fire = advanced_trigger_fire() && (b & R2) != 0;
+    b = static_cast<uint16_t>(b & ~(L2 | (advanced_trigger_fire() ? R2 : 0) | (on ? L1 : 0)));  // (L1: the look, which would leave the aim)
+    return fire ? static_cast<uint16_t>(b | CIRCLE) : b;
 }
 
 void control_style_game_frame(bool allowed) {
     bool on = g_on.load(std::memory_order_relaxed);
-    const bool modern = allowed && advanced_control_style() != 0;
+    const bool modern = allowed && advanced_modern();
     if (!on && !modern) {
         g_ready.store(false, std::memory_order_release);
         g_trigger_l2.store(0, std::memory_order_release);
@@ -216,15 +355,12 @@ void control_style_game_frame(bool allowed) {
     const char* const why = modern ? why_not() : "the style turned off";
     const bool can = why == nullptr;
     const bool want = g_want.load(std::memory_order_acquire);
-    if (on) autosave_own_mode();
-    if (on && (!can || !want || r8(CONTROL_MODE) != 1)) {
+    if (on && (!can || !want || r8(CONTROL_MODE) != 0)) {
         aim_end();
         on = false;
         say("aim off", !want ? "L2 let go" : !can ? why : "the game's mode");
         g_ready.store(false, std::memory_order_release);
-    } else if (on) {
-        set_view();
-    } else {
+    } else if (!on) {
         // (the player's own mode third person, not the first-person look or a scene's camera)
         const int32_t s = r32(HERO_STATE);
         const bool start = can && r8(CONTROL_MODE) == 0 && s != 1 && s != 0x1d && r32(CAMERA_ASKED) != CAMERA_LOOK;
@@ -243,6 +379,9 @@ void control_style_game_frame(bool allowed) {
     // else does), set again by the zone each frame
     if (on && g_zone && r32(CAMERA_ZONE) != 0) ee_write<uint32_t>(CAMERA_ZONE, 0);
     triggers_frame(can && r8(CONTROL_MODE) == 0, on);
+    // (the weapon's calls watched only while the aim is on)
+    if (on && g_tr_call_observer == nullptr) g_tr_call_observer = &weapon_call;
+    else if (!on && g_tr_call_observer == &weapon_call) g_tr_call_observer = nullptr;
     g_on.store(on, std::memory_order_release);
 }
 

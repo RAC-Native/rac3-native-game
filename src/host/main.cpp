@@ -851,6 +851,7 @@ int main(int /*argc*/, char** /*argv*/) {
     bridge_guard_init();  // (M26, testing: RAC3_BRIDGE_GUARD, src/game/bridge/guard.h; before the host's other threads)
     behav_trace_init();   // (M26, testing: RAC3_BEHAV_TRACE, src/host/behav_trace.h)
     vu1_programs_register();  // (the 3D's VU1 programs as C++: src/game/vu/vu_programs.h)
+    enhance::control_style_install();  // (the Modern control style's hooks: they pass through with any other style)
     mrpw::world_check_install();  // (testing, RAC3_WORLD_MRP_CHECK=1: the world's CPU reference against the programs' kicks)
     mrpm::moby_check_install();   // (testing, RAC3_MRP_MOBY=2: the moby skinning's CPU reference against the game's)
     mrpm::moby_skin_install();    // (the MRP's mobys: the skinning replaced by its CPU reference, RAC3_MRP_MOBY)

@@ -6,6 +6,7 @@
 #include <game/lib/libpad.h>
 #include <game/lib/libpad_host.h>
 #include <host/host_input.h>
+#include <rac/control/menu.h>
 #include <rac/pad/dualsense.h>
 #include <rac/pad/rumble.h>
 #include <runtime/kernel/ee_memory.h>
@@ -436,7 +437,7 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
 }
 
 namespace {
-// the Controls page's rows: the device, Modern's (the control style's, kept in advanced_options.txt), the remapping rows (host_input.h's 17: M21 adds the next / previous weapon), the look's
+// the Controls page's rows: the device, the control style's (kept in control_styles.txt), the remapping rows (host_input.h's 17: M21 adds the next / previous weapon), the look's
 // inversion, (M21) the mouse's look and sensitivity, the gamepad's vibration, the device's defaults; (M22) the mouse's mode
 constexpr int kRowDevice = 0, kRowStyle = 1, kRowAimView = 2, kRowAimDistance = 3, kRowAimSide = 4, kRowTriggerFire = 5, kRowFixedCameras = 6,
               kRowAdaptive = 7, kRowFirstRemap = 8, kRowInvert = kRowFirstRemap + hi::kRemapRowCount, kRowMouseLook = kRowInvert + 1,
@@ -444,43 +445,35 @@ constexpr int kRowDevice = 0, kRowStyle = 1, kRowAimView = 2, kRowAimDistance = 
 constexpr int kControlsRows = kRowReset + 1;
 constexpr const char* kDirs[4] = {"Up", "Down", "Left", "Right"};
 
-// the Modern rows (advanced.h), all shown with Original too: they say what Modern does
-void style_row(int i, std::string& name, std::string& value) {
-    const enhance::Advanced& a = enhance::advanced();
-    auto tenths = [](int v) { return std::to_string(v / 10) + "." + std::to_string(v % 10); };
-    auto on_off = [](bool v) { return std::string(v ? "On" : "Off"); };
+// the control style's rows (rac::control's, their order and values), all shown with Third Person too: they say what Modern does. Not its
+// speed rows: the aim turns at the game's own Rotation Speed (its Camera page)
+rac::control::Row style_row_of(int i) {
+    using rac::control::Row;
     switch (i) {
-    case kRowStyle: name = "Control Style"; value = a.control_style != 0 ? "Modern" : "Original"; break;
-    case kRowAimView: name = "Aim View"; value = a.aim_view != 0 ? "Centred" : "Shoulder"; break;
-    case kRowAimDistance: name = "Aim Distance"; value = tenths(a.aim_distance); break;
-    case kRowAimSide: name = "Aim Side Offset"; value = tenths(a.aim_view != 0 ? 0 : a.aim_side); break;  // (Centred: none)
-    case kRowTriggerFire: name = "Trigger Fire"; value = on_off(a.trigger_fire); break;
-    case kRowFixedCameras: name = "Aim in Fixed Cameras"; value = on_off(a.aim_fixed_cameras); break;
-    // (the page's count of rows is the list's from its start on: a row always there, its value telling that the pad has none)
-    case kRowAdaptive: name = "Adaptive Triggers"; value = g_pad_dualsense.load() ? on_off(a.adaptive_triggers) : "DualSense only"; break;
-    default: break;
+    case kRowAimView: return Row::kAimView;
+    case kRowAimDistance: return Row::kAimDistance;
+    case kRowAimSide: return Row::kAimSide;
+    case kRowTriggerFire: return Row::kTriggerFire;
+    case kRowFixedCameras: return Row::kFixedCameraAim;
+    case kRowAdaptive: return Row::kAdaptiveTriggers;
+    default: return Row::kStyle;
     }
+}
+// (English: the page's texts are put in the game's language where they are drawn, src/enhance/page_text.h)
+void style_row(int i, std::string& name, std::string& value) {
+    const rac::control::Settings& c = enhance::advanced().control;
+    const rac::control::Row r = style_row_of(i);
+    name = rac::control::row_name(r, rac::control::Lang::kEn);
+    value = rac::control::row_value(r, c, rac::control::Lang::kEn);
+    if (i == kRowAimSide && c.view == rac::control::AimView::kCentred) value = "0.00";
+    // (the page's count of rows is the list's from its start on: a row always there, its value telling that the pad has none)
+    if (i == kRowAdaptive && !g_pad_dualsense.load()) value = "DualSense only";
 }
 void style_step(int i, int dir) {
     enhance::Advanced a = enhance::advanced();
-    auto flip = [dir](bool v) { return dir == 0 ? !v : dir > 0; };
-    auto step = [dir](int v, int by, int lo, int hi) { return dir == 0 ? (v >= hi ? lo : std::min(v + by, hi)) : std::clamp(v + dir * by, lo, hi); };
-    switch (i) {
-    case kRowStyle: a.control_style = flip(a.control_style != 0) ? 1 : 0; break;
-    case kRowAimView: a.aim_view = flip(a.aim_view != 0) ? 1 : 0; break;
-    case kRowAimDistance: a.aim_distance = step(a.aim_distance, 5, 25, 60); break;
-    case kRowAimSide:
-        if (a.aim_view != 0) return;
-        a.aim_side = step(a.aim_side, 1, 0, 12);
-        break;
-    case kRowTriggerFire: a.trigger_fire = flip(a.trigger_fire); break;
-    case kRowFixedCameras: a.aim_fixed_cameras = flip(a.aim_fixed_cameras); break;
-    case kRowAdaptive:
-        if (!g_pad_dualsense.load()) return;
-        a.adaptive_triggers = flip(a.adaptive_triggers);
-        break;
-    default: return;
-    }
+    if (i == kRowAimSide && a.control.view == rac::control::AimView::kCentred) return;
+    if (i == kRowAdaptive && !g_pad_dualsense.load()) return;
+    a.control = rac::control::step(style_row_of(i), a.control, dir == 0 ? 1 : dir, rac::control::GameRows{});
     enhance::advanced_set(a);
 }
 
