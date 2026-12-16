@@ -1,6 +1,7 @@
 #include <host/host_pad.h>
 
 #include <enhance/advanced.h>
+#include <enhance/page_text.h>
 #include <enhance/control_style.h>
 #include <enhance/controls.h>
 #include <game/lib/libpad.h>
@@ -559,4 +560,99 @@ const GuiPage kControlsPage{"CONTROLS", kControlsRows, &controls_row, &controls_
 
 const GuiPage& controls_page() { return kControlsPage; }
 
-}  // namespace rac3::host
+// orig: (none) The saved mode belongs to the game. Modern shares mode zero
+// with Third Person, just as on the original camera screen.
+PauseList pause_controls(Section section, int action, int direction) {
+    using namespace rac::control;
+    constexpr uint32_t mode = 0x1439f4, hero = 0x1a71c4;
+    const int language = ee_read<uint8_t>(0x143a07);
+    const Lang lang = language >= 2 && language <= 5 ? static_cast<Lang>(language - 1) : Lang::kEn;
+    const GameRows game{15, false, true, g_pad_dualsense.load()};
+    Settings style = enhance::advanced().control;
+    const int camera = ee_read<uint8_t>(mode);
+    if (camera == 1)
+        style.style = Style::kLockStrafe;
+    else if (camera == 2)
+        style.style = Style::kFirstPerson;
+    else if (style.style != Style::kModern)
+        style.style = Style::kThirdPerson;
+    constexpr Style tabs[] = {Style::kModern, Style::kThirdPerson, Style::kLockStrafe, Style::kFirstPerson};
+    const int tab = static_cast<int>(std::find(std::begin(tabs), std::end(tabs), style.style) - tabs);
+    PauseList list;
+    list.picture = 2;
+    auto tr = enhance::page_text;
+    const auto currentStyle = style.style == Style::kModern ? tr("MODERN") : row_value(Row::kStyle, style, lang);
+    auto add = [&](int i, const char* hint, bool adjustable = true) {
+        if (action == static_cast<int>(list.rows.size())) controls_step(i, direction);
+        std::string name, value;
+        controls_row(i, name, value);
+        list.rows.push_back({tr(name), tr(value), tr(hint), adjustable});
+    };
+    auto option = [&](int i) {
+        const Row row = style_row_of(i);
+        if (!shown(row, style, game)) return;
+        if (action == static_cast<int>(list.rows.size())) controls_step(i, direction);
+        list.rows.push_back({tr(row_name(row, Lang::kEn)),
+                             tr(row == Row::kAimView && style.view == AimView::kShoulder ? "SHOULDER" : row_value(row, style, Lang::kEn)),
+                             row_help(row, lang)});
+    };
+    switch (section) {
+    case Section::Controls: {
+        constexpr const char* links[] = {"Controller", "Style", "Buttons", "Mouse", "Feedback"};
+        constexpr const char* hints[] = {"Choose device", "Style and aim", "Press X to assign", "Mouse settings", "Pad effects"};
+        const int summary[] = {kRowDevice, kRowStyle, kRowDevice, kRowMouseLook, kRowVibration};
+        for (int i = 0; i < 5; ++i) {
+            std::string name, value;
+            controls_row(summary[i], name, value);
+            if (i == 1) value = currentStyle;
+            if (i == 2) value = std::to_string(hi::kRemapRowCount);
+            list.rows.push_back({tr(links[i]), tr(value), tr(hints[i]), false});
+            if (i == 1) list.rows.push_back({tr("CAMERA"), tr("Axes and speed"), tr("Camera options"), false});
+        }
+        break;
+    }
+    case Section::Controller:
+        // The chooser branch adds its own Controller callback beside Device.
+        // Until it lands, keep the existing input device selector available.
+        for (int i = 0; i < kRowFirstRemap; ++i) {
+            std::string name, value;
+            controls_row(i, name, value);
+            if (name == "Controller") add(i, "Choose device");
+        }
+        add(kRowDevice, "Device to configure");
+        break;
+    case Section::Style: {
+        list.tab = tab;
+        if (action == 0 && ee_read<uint8_t>(hero) != 1) {
+            const Style next = tabs[(tab + (direction < 0 ? 3 : 1)) % 4];
+            auto a = enhance::advanced();
+            a.control.style = next == Style::kModern ? next : Style::kThirdPerson;
+            enhance::advanced_set(a);
+            ee_write<uint8_t>(mode, next == Style::kLockStrafe ? 1 : next == Style::kFirstPerson ? 2 : 0);
+        }
+        list.rows.push_back({tr("Camera mode"), currentStyle, tab == 0 ? row_help(Row::kStyle, lang) : tr("Style and aim"), false});
+        for (int i = kRowAimView; i <= kRowFixedCameras; ++i)
+            option(i);
+        break;
+    }
+    case Section::Buttons:
+        for (int i = kRowFirstRemap; i < kRowInvert; ++i)
+            add(i, "Press X to assign", false);
+        add(kRowReset, "Reset device", false);
+        break;
+    case Section::Mouse:
+        add(kRowMouseLook, "Mouse settings");
+        add(kRowMouseMode, "Mouse input");
+        add(kRowMouseSens, "Mouse speed");
+        add(kRowInvert, "Vertical axis");
+        break;
+    case Section::Feedback:
+        add(kRowVibration, "Pad effects");
+        option(kRowAdaptive);
+        break;
+    default: break;
+    }
+    return list;
+}
+
+} // namespace rac3::host

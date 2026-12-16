@@ -84,6 +84,7 @@
 #include <enhance/fades.h>
 #include <enhance/voice.h>
 #include <enhance/page_text.h>
+#include <enhance/pause_menu.h>
 #include <enhance/control_style.h>
 #include <enhance/controls.h>
 #include <enhance/corrected_texts.h>
@@ -1004,6 +1005,7 @@ int main(int /*argc*/, char** /*argv*/) {
         if (e == nullptr || std::atoi(e) != 0) {
             static const GuiPage* const pages[] = {&enhance::graphics_page(), &host::controls_page(), &enhance::advanced_page(), &enhance::sound_page()};
             gui_pages_set(pages, 4);
+            if (!headless || e != nullptr) gui_pause_set(&enhance::pause_menu);
             // (M17) the main menu's: the Advanced page with the game's Subtitles row, whose place it takes; the Language row's five
             // languages (src/enhance/language.h)
             // (M20) and the Sound page with the game's Sound row (Mono / Stereo), whose place it takes

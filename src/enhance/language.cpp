@@ -92,6 +92,18 @@ void language_start(bool keep) {
     if (want != 0) g_pending = want;
 }
 
+// orig: (none) The level has no front-end bank loader. Keep its active
+// language unchanged until the title screen is back in memory.
+int pause_language(int direction) {
+    const int lang = g_pending >= 0 ? g_pending : ee_read<uint8_t>(kLanguage);
+    int index = valid(lang) && lang > 0 ? lang - 1 : 0;
+    if (direction) {
+        index = (index + direction + 5) % 5;
+        g_pending = index ? index + 1 : 0;
+    }
+    return index;
+}
+
 void language_frame() {
     if (!dispatch_front()) return;  // (the front end: its code, its bank)
     if (g_pending >= 0) {
