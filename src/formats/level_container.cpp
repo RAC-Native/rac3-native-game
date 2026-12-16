@@ -105,4 +105,22 @@ bool primary_range(const LevelFiles& f, PrimaryRange r, std::vector<std::uint8_t
     return true;
 }
 
+bool read_chunk_tfrags(const Disc& disc, const LevelFiles& f, int k, std::vector<std::uint8_t>& out, std::string& error) {
+    out.clear();
+    const FileRange& r = f.header.chunks[k];
+    if (r.sectors == 0) return true;
+    std::vector<std::uint8_t> file;
+    const std::string name = "level " + std::to_string(f.level) + " chunk " + std::to_string(k);
+    if (!disc.read(static_cast<std::uint64_t>(f.header.base) + r.sector, static_cast<std::uint64_t>(r.sectors) * kSector, file)) {
+        error = name + " could not be read";
+        return false;
+    }
+    const std::uint32_t at = read_u32(file, 0);
+    if (at + 16 > file.size() || !is_wad_lz(file.data() + at, file.size() - at) || !wad_lz_decompress(file.data() + at, file.size() - at, out)) {
+        error = name + ": its tfrags do not decompress";
+        return false;
+    }
+    return true;
+}
+
 }  // namespace rac3::formats

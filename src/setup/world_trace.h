@@ -17,6 +17,9 @@ namespace rac3::mrpw {
 // tfrags (their three images' lists). `dump`: what was found, to stdout. False with `err`: a class or the tfrag block not as
 // expected.
 bool export_level(const formats::LevelCore& core, const std::vector<uint8_t>& overlay, World& w, std::string& err, bool dump);
+// The tfrags of one of the level's world pieces (its chunk file decompressed: a tfrag block at 0; the missions load it over the
+// core's, level code 0x4282c0), after those `w` has; an entry `w` already has (the same data) is left out.
+bool export_chunk(const std::vector<uint8_t>& tfrags, World& w, std::string& err);
 
 // The kick trace of one shrub packet (RAC3's ported shrub A program run on inputs that name their sources).
 bool trace_shrub_packet(ShrubPacket& p, std::string& note);
