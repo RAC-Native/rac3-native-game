@@ -5849,6 +5849,17 @@ Level 2's tour (30 places, frames 4530..11700), 5120x1440, Original, Radeon 890M
 GPU ms a frame 8.57, 8.60 -> 7.75, 7.74; the replica's stage 4.38, 4.39 -> 3.41, 3.42; main thread 4.08, 4.05 -> 3.92, 3.91.
 Pictures off against on, the same bytes: 13 frames of the tour in Original and 13 in Enhanced, 6 on level 1, 5 on level 23.
 
+## The filter of the whole frame without the frame's copy (2026-12-16)
+
+`RAC3_PERF_FB_SWAP` (Vulkan, default 1; 0 as before). The game's filter samples the frame's target and draws it over itself, 16 sprites side
+by side, opaque: the whole target was copied for it each frame. Now the target's image becomes the copy the run reads and the copy's image
+the target; only what the sprites leave uncovered (the rows under the frame, the last column) is copied back. Only for a run of sprites of
+one state, side by side, that writes all of every pixel over more than half of the target; any other as before.
+
+Level 2's tour, as above, two alternated pairs of the same binary: GPU ms a frame 7.83, 7.80 -> 7.17, 7.49; the replica's stage 3.47, 3.45 ->
+2.76, 2.81. Pictures off against on, the same bytes: 13 frames of the tour in Original and 13 in Enhanced, 6 on level 1, 5 on each of
+levels 23 and 26.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and

@@ -608,6 +608,22 @@ struct FbCopy {
 FbCopy g_fbc;
 constexpr size_t kFbBoxAhead = 1u << 16;  // (the run's next primitives looked at for its box)
 constexpr uint64_t kFbTex0Mask = (0x3fffull) | (0xfull << 26) | (0xfull << 30);  // (TEX0's TBP0, TW, TH: the target sampled, its texel scale)
+// orig: (none) RAC3_PERF_FB_SWAP (Vulkan): a run of sprites side by side that samples its own target and writes all of every pixel it covers,
+// most of the target (the game's filter of the whole frame, each frame): the target's image becomes the copy the run reads and the copy's
+// image the target, only what the run leaves uncovered copied back, not the whole target before. 0: the copy as before; the same pixels
+int perf_fb_swap() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_FB_SWAP");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+uint64_t g_fb_swap_n = 0;
+struct FbSwapReport {
+    ~FbSwapReport() {
+        if (g_fb_swap_n != 0) std::fprintf(stderr, "[perf] target swapped with its copy (RAC3_PERF_FB_SWAP): %llu runs\n", static_cast<unsigned long long>(g_fb_swap_n));
+    }
+} g_fb_swap_report;
 uint64_t g_fb_box_st[5] = {0, 0, 0, 0, 0};  // (runs' first copies as a box; as the whole target; made whole later; px copied as boxes; boxes widened later)
 struct FbBoxReport {
     ~FbBoxReport() {
@@ -682,7 +698,12 @@ const RtRead& rt_read_copy(uint32_t page, const RenderTarget& r) {
     if (vk::is_active()) {  // (M23) an RGBA8 image of the target's size
         if (c.img.image == VK_NULL_HANDLE || c.w != r.w || c.h != r.h) {
             vk::destroy_image(c.img);
-            vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_R8G8B8A8_UNORM,
+            if (perf_fb_swap() != 0) {  // (an image as the target's own: the two may change places)
+                RenderTarget like;
+                like.w = r.w, like.h = r.h;
+                vk_target_color(like);
+                c.img = like.vc;
+            } else vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_R8G8B8A8_UNORM,
                              VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                                  (std::getenv("RAC3_REDRAW") != nullptr ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),  // (M58, testing: read back)
                              VK_IMAGE_ASPECT_COLOR_BIT, c.img);
@@ -4270,8 +4291,9 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         if (mark.x1 <= mark.x0) mark.x0 = x0, mark.y0 = y0, mark.x1 = x1, mark.y1 = y1;
         else mark.x0 = std::min(mark.x0, x0), mark.y0 = std::min(mark.y0, y0), mark.x1 = std::max(mark.x1, x1), mark.y1 = std::max(mark.y1, y1);
     };
+    size_t swap_end = 0;  // (perf_fb_swap: a run whose target holds nothing until it is drawn goes to its end in one batch)
     for (size_t pi = from; pi < prim_end; ++pi) {
-        if (zre != nullptr && zread_try(pi)) {
+        if (zre != nullptr && pi >= swap_end && zread_try(pi)) {
             rt_c = nullptr;
             cur_sid = kNoSid;
         }
@@ -5291,7 +5313,62 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                         RtRead& c = const_cast<RtRead&>(rt_read_copy(fbp, r));
                         std::array<int, 4> box{0, 0, r.w, r.h};
                         bool boxed = false;
-                        if (perf_fb_box() != 0 && hb == nullptr && !verts.empty()) {  // (M53: this primitive's box and the run's next ones', below)
+                        // (perf_fb_swap) the pixels the run writes whole: its sprites side by side, each of one state
+                        std::array<int, 4> full{0, 0, 0, 0};
+                        size_t run_end = pi + 1;
+                        const bool every = k.ate == 0 || k.atst == 1 || (k.atst == 0 && k.afail == 1);  // (no pixel discarded, the alpha written)
+                        if (perf_fb_swap() != 0 && hb == nullptr && !alone && p.type == 6 && p.v.size() == 2 && !verts.empty() && sx == 1.0f && !rt_2d && !p.vu && prim_filter == 0 &&
+                            s_skip.empty() && !k.blend && k.count == 0 && k.fbmsk == 0 && every && (!k.ztest || k.ztst == 1) && r.plain == color_plain()) {
+                            float x0v = verts[0].x, x1v = x0v, y0v = verts[0].y, y1v = y0v;
+                            for (const V& q : verts) x0v = std::min(x0v, q.x), x1v = std::max(x1v, q.x), y0v = std::min(y0v, q.y), y1v = std::max(y1v, q.y);
+                            const float rx0 = std::min(p.v[0].x, p.v[1].x), rx1 = std::max(p.v[0].x, p.v[1].x), ry0 = std::min(p.v[0].y, p.v[1].y), ry1 = std::max(p.v[0].y, p.v[1].y);
+                            // (the pixel's corner moved by the loop: the same for the run's next ones)
+                            bool run_ok = x1v - x0v == rx1 - rx0 && y1v - y0v == ry1 - ry0 && rx1 - rx0 >= 1.0f && ry1 - ry0 >= 1.0f;
+                            float end = rx1;
+                            for (; run_ok && run_end < prim_end; ++run_end) {
+                                const auto& o = prims[run_end];
+                                if (!(o.type == 6 && o.batch == nullptr && o.v.size() == 2 && o.vu == p.vu && o.moby == p.moby && o.wide == p.wide && o.sub == p.sub && o.fx == p.fx &&
+                                      o.hud == p.hud && o.twin == p.twin && std::memcmp(&o.st, &p.st, sizeof p.st) == 0))
+                                    break;
+                                if (std::min(o.v[0].x, o.v[1].x) != end || std::max(o.v[0].x, o.v[1].x) < end + 1.0f || std::min(o.v[0].y, o.v[1].y) != ry0 ||
+                                    std::max(o.v[0].y, o.v[1].y) != ry1)
+                                    break;
+                                end = std::max(o.v[0].x, o.v[1].x);
+                            }
+                            if (run_ok) {
+                                const float kx = static_cast<float>(r.w) / cur_fbw, ky = static_cast<float>(r.h) / cur_fbh;
+                                const float fx0 = x0v * kx, fx1 = (end + (x0v - rx0)) * kx, fy0 = y0v * ky, fy1 = y1v * ky;
+                                if (fx0 > -1e6f && fx1 < 1e6f && fy0 > -1e6f && fy1 < 1e6f)  // (a pixel less each side but at the target's own edges)
+                                    full = {std::max({fx0 <= 0.0f ? 0 : static_cast<int>(std::ceil(fx0)) + 1, k.sc[0], 0}),
+                                            std::max({fy0 <= 0.0f ? 0 : static_cast<int>(std::ceil(fy0)) + 1, k.sc[1], 0}),
+                                            std::min({static_cast<int>(std::floor(fx1)) - 1, k.sc[0] + k.sc[2], r.w}), std::min({static_cast<int>(std::floor(fy1)) - 1, k.sc[1] + k.sc[3], r.h})};
+                            }
+                        }
+                        const bool swap = full[2] > full[0] && full[3] > full[1] &&
+                                          2 * static_cast<int64_t>(full[2] - full[0]) * (full[3] - full[1]) > static_cast<int64_t>(r.w) * r.h;
+                        if (swap) {
+                            const int dz = prof::detail_on() ? prof::begin(prof::kGpuRepCopy) : -1;
+                            vk_bind(-1);
+                            std::swap(r.vc, c.img);
+                            auto back = [&](int x0, int y0, int x1, int y1) {
+                                if (x1 > x0 && y1 > y0)
+                                    vk::copy_image(c.img, x0, y0, r.vc, x0, y0, x1 - x0, y1 - y0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                            };
+                            back(0, 0, r.w, full[1]);
+                            back(0, full[3], r.w, r.h);
+                            back(0, full[1], full[0], full[3]);
+                            back(full[2], full[1], r.w, full[3]);
+                            if (c.img.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) vk::transition_image(vk::cmd(), c.img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                            if (r.vc.layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) vk::transition_image(vk::cmd(), r.vc, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                            vk_bind(static_cast<int>(fbp));
+                            vk::set_viewport(0, 0, r.w, r.h);
+                            prof::end(dz);
+                            g_date_run.on = false;
+                            swap_end = run_end;
+                            ++g_fb_swap_n;
+                        }
+                        if (!swap && perf_fb_box() != 0 && hb == nullptr && !verts.empty()) {  // (M53: this primitive's box and the run's next ones', below)
                             float s0, s1, t0, t1, px0, px1, py0, py1;
                             if (fb_box_of(r.w, r.h, s0, s1, t0, t1, px0, px1, py0, py1)) {
                                 // the next primitives of the same state (their vertices placed as this one's; at the turn of one outside the
@@ -5328,11 +5405,13 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                                 if (!boxed) box = {0, 0, r.w, r.h};
                             }
                         }
-                        const int dz = prof::detail_on() ? prof::begin(prof::kGpuRepCopy) : -1;  // (M41)
-                        vk::copy_image(r.vc, box[0], box[1], c.img, box[0], box[1], box[2] - box[0], box[3] - box[1], VK_IMAGE_ASPECT_COLOR_BIT,
-                                       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-                        prof::end(dz);
-                        ++g_fb_box_st[boxed ? 0 : 1];
+                        if (!swap) {
+                            const int dz = prof::detail_on() ? prof::begin(prof::kGpuRepCopy) : -1;  // (M41)
+                            vk::copy_image(r.vc, box[0], box[1], c.img, box[0], box[1], box[2] - box[0], box[3] - box[1], VK_IMAGE_ASPECT_COLOR_BIT,
+                                           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                            prof::end(dz);
+                            ++g_fb_box_st[boxed ? 0 : 1];
+                        }
                         if (boxed) g_fb_box_st[3] += static_cast<uint64_t>(box[2] - box[0]) * static_cast<uint64_t>(box[3] - box[1]);
                         g_fbc.on = perf_fb_box() != 0;
                         g_fbc.fbp = fbp, g_fbc.w = r.w, g_fbc.h = r.h;
