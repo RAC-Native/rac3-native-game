@@ -79,7 +79,7 @@ uint32_t dispatch_xmask(uint32_t addr) {
 }
 
 void dispatch_set_overlay(int overlay) {
-    if (overlay != g_overlay) std::fprintf(stderr, "[dispatch] the code in memory: %s %d\n", overlay == 0 ? "the boot module" : "level", overlay);
+    if (overlay != g_overlay) std::fprintf(stderr, "[dispatch] the code in memory: %s %d\n", overlay == 0 ? "the boot module" : overlay == kFrontAgain ? "the front end read back" : "level", overlay);
     g_overlay = overlay;
     lv_overlay_changed(overlay);  // (the host's level 1 addresses map to this level's: src/game/level_map.h)
 }
@@ -151,7 +151,7 @@ eer::TrRet dispatch_tr(uint32_t addr, uint64_t a0, uint64_t a1, uint64_t a2, uin
         for (int r = 0; r < 32; ++r) eer::g_xr[r] = saved[r];
         return {0, 0.0f};
     }
-    TODO_PORT(addr, g_overlay == 0 ? "an indirect call" : "an indirect call in a level");
+    TODO_PORT(addr, dispatch_front() ? "an indirect call" : "an indirect call in a level");
     return {0, 0.0f};
 }
 

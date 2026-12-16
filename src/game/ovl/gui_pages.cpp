@@ -138,13 +138,13 @@ void game(uint32_t addr, uint64_t a0 = 0, uint64_t a1 = 0, uint64_t a2 = 0) { di
 // orig: (none) (M7) the text lookup 0x4181a0 (hook): our texts' ids, the title of our page
 eer::TrRet text_hook(HOOK_PARAMS) {
     // (also the boot module's copy 0x3823f0: the main menu's Options shows our entries, src/game/front/fe_pages.h)
-    if (!level1() && !(dispatch_overlay() == 0 && g_n > 0)) return call_orig(orig, ORIG_ARGS);
+    if (!level1() && !(dispatch_front() && g_n > 0)) return call_orig(orig, ORIG_ARGS);
     const uint32_t id = static_cast<uint32_t>(a0);
     if (id >= kTextBase && id < kTextBase + static_cast<uint32_t>(g_n)) {
         const int k = static_cast<int>(id - kTextBase);
         return {put(kBlock + k * kSlot, gui_text(g_pages[k]->name), kSlot), f0};
     }
-    if (id == kTitleId && g_mode >= 0 && dispatch_overlay() != 0) return {put(kBlock + kMaxPages * kSlot, gui_text(g_pages[g_mode]->name), kSlot), f0};
+    if (id == kTitleId && g_mode >= 0 && !dispatch_front()) return {put(kBlock + kMaxPages * kSlot, gui_text(g_pages[g_mode]->name), kSlot), f0};
     // (M20) German's R1 help on the Options screens (R1 BILDPOSITION ANPASSEN) is too wide for the NTSC layout: Cross's UMSCHALTEN runs
     // under the R1 box. The PAL build's own shorter text (its bank's 0x1ebd), as the PAL layout has it
     if (id == kAdjustScreenId && lbu(kLanguage) == 3) return {put(kBlock + (kMaxPages + 1) * kSlot, "\x15" "BILD. ANPASSEN", kSlot), f0};

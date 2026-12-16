@@ -19,6 +19,8 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <string>
+#include <unordered_set>
 
 namespace rac3::mrpw {
 
@@ -449,6 +451,21 @@ bool export_level(const formats::LevelCore& core, const std::vector<uint8_t>& ov
         w.shrubs.push_back(std::move(c));
     }
     if (core.tfrags < core.data.size() && !decode_tfrag_block(core.data, core.tfrags, w, err, dump)) return false;
+    return true;
+}
+
+// orig: (none)
+bool export_chunk(const std::vector<uint8_t>& tfrags, World& w, std::string& err) {
+    World c;
+    if (tfrags.size() < 8 || !decode_tfrag_block(tfrags, 0, c, err, false)) return false;
+    auto key = [](const TfragEntry& t) { return std::string(reinterpret_cast<const char*>(t.data.data()), t.data.size()); };
+    std::unordered_set<std::string> have;
+    for (const auto& t : w.tfrags) have.insert(key(t));
+    for (auto& t : c.tfrags) {
+        if (!have.insert(key(t)).second) continue;
+        t.index = static_cast<uint32_t>(w.tfrags.size());
+        w.tfrags.push_back(std::move(t));
+    }
     return true;
 }
 

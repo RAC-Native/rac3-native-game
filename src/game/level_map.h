@@ -37,6 +37,7 @@ struct LevelTable {
     const Segment* segments;
     int nsegments;
 };
+extern const LevelTable kFrontTable;     // the boot module's addresses and the read back front end's (generated: src/game/front/front_map_data.cpp)
 extern const LevelTable kLevelTables[];  // (generated: src/game/level/level_map_data.cpp)
 extern const int kLevelTableCount;
 }  // namespace lvmap
@@ -45,6 +46,15 @@ extern const int kLevelTableCount;
 // level has no map or its map lacks the address (said once on stderr). The boot module (overlay 0): a1 below the overlays,
 // else 0.
 uint32_t lv_addr(uint32_t a1);
+// The overlay (src/game/dispatch.h) of the front end as the game reads it back when a level is left for the title (entry 0x37d200):
+// the boot module linked again without its start, so its code at other addresses. Here and not in dispatch.h, which every level's
+// generated code includes.
+constexpr int kFrontAgain = 100;
+// Whether the front end is in memory: the boot module, or the one read back.
+bool dispatch_front();
+// The front end in memory's address of the boot module's `a`: itself in the boot module and in the core, its copy in the front end
+// read back for the title (kFrontAgain); 0 when it has none.
+uint32_t front_addr(uint32_t a);
 // The same for a host routine the level's generated code calls (`orig(level1):` ports: the movie player's pad read): the level's
 // map even with `RAC3_LEVEL_MAPS=0` (that switch turns off the host's ports and hooks, not the routines the game's code needs);
 // 0 when the level has no map or it lacks the address.
@@ -59,6 +69,9 @@ bool lv_here();
 uint32_t lv_generation();
 // (the dispatcher: the overlay in memory changed)
 void lv_overlay_changed(int overlay);
+// The front end in memory given a map of level 1's addresses (the boot module's: `t`; the front end read back's made from it), while a
+// host's level-1 code runs on its copy of a thing: LV and lv_here as in a level. nullptr: as before. (src/render/view_flight.cpp)
+void lv_front_map(const lvmap::LevelTable* t);
 // The level 1 addresses the map lacked on this level so far (the testing runs print them).
 int lv_missing();
 

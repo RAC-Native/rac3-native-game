@@ -42,6 +42,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rac3::host {
@@ -951,13 +952,24 @@ gs::Viewport picture_box(const gs::Viewport& vp, int win_w, int win_h) {
 }  // namespace
 
 namespace {
-// orig: (none) whether the frame taken is the flight between two planets (mode 6, 0x16c5a0 == 2), drawn without the draw frame
-// 0x4010d0, so in the game's own 4:3 projection whatever the view (view_widen.cpp). Its packet was built in the frame before
-bool travel_shown() {
-    static bool before = false;
-    float sx = 1.0f, sy = 1.0f;
-    const bool now = mrpw::view_picture_scale(sx, sy) && lv_here() && ee_read<uint32_t>(LV(0x001d6694)) == 6 && ee_read<uint16_t>(0x0016c5a0) == 2;
-    const bool r = before;
+// orig: (none) whether the frame taken is the flight to a planet (mode 6) in the game's own 4:3 projection: 0x16c5a0 is 2 from one
+// planet to another, 3 (0 in its first frame) to the level in memory, as when a save of it is loaded (level_change 0x4a91d8), 1 while
+// the level left is still shown; and no draw frame 0x4010d0 was widened for it (view_widen.cpp: view_picture_scale may be a frame's
+// long past, or say nothing yet). The front end (a save loaded from the title, the level read meanwhile) flies with its own copy of
+// the code, its mode word at 0x1d5b94. Its packet was built in the frame before. 2: that flight drawn in the widened view
+// (view_widen_flight), 1 in the game's own, 0 no flight
+int travel_shown() {
+    static int before = 0;
+    static uint64_t drawn = 0, flights = 0;
+    const uint64_t nf = mrpw::view_flight_frames();
+    const uint64_t n = mrpw::view_widened_frames();
+    const uint16_t state = ee_read<uint16_t>(0x0016c5a0);
+    const bool level = lv_here() && ee_read<uint32_t>(LV(0x001d6694)) == 6 && state != 1;
+    const bool title = dispatch_front() && ee_read<uint32_t>(0x001d5b94) == 6 && state == 2;  // (0x3bd310, its frames 0x3bcd28)
+    const int now = nf != flights ? 2 : n == drawn && (level || title) ? 1 : 0;
+    drawn = n;
+    flights = nf;
+    const int r = before;
     before = now;
     return r;
 }
@@ -1045,7 +1057,9 @@ void gs_display_take(DisplayFrame& f) {
         f.movie_img.px.resize(static_cast<size_t>(mw) * static_cast<size_t>(mh));
         std::memcpy(f.movie_img.px.data(), movie->data(), f.movie_img.px.size() * 4);
     }
-    f.travel = travel_shown();
+    const int travel = travel_shown();
+    f.travel = travel != 0;
+    f.travel_wide = travel == 2;
     f.world = mrpw::scene_installed() ? mrpw::scene_take() : nullptr;  // (the world renderer's scene of the frame: its build under way)
     if (g_async == nullptr) {
         take_rest(f);
@@ -1084,17 +1098,21 @@ void gs_display_wait(DisplayFrame& f) {
 namespace {
 DisplayFilter g_filter;
 DisplayStats g_stats;
+bool g_stats_asked = false;  // (gs_display_stats called since the last frame drawn)
 }  // namespace
 
 // orig: (none)
 DisplayFilter& gs_display_filter() { return g_filter; }
 // orig: (none)
-DisplayStats gs_display_stats() { return g_stats; }
+DisplayStats gs_display_stats() {
+    g_stats_asked = true;
+    return g_stats;
+}
 
 // orig: (none) gs_display_frame's drawing
 void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
-    if (f.travel) travel_clear(f.prims);
-    {  // (the debug menu's numbers and its filter: a debug view)
+    gs::gpulog_frame();
+    if (std::exchange(g_stats_asked, false)) {  // (the debug menu's numbers, for the frame after one that showed them: a walk over the whole list)
         DisplayStats st;
         st.prims = f.prims.size();
         for (const gs::Primitive& p : f.prims) {
@@ -1109,6 +1127,8 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
         st.psm = f.psm;
         st.movie = f.movie;
         g_stats = st;
+    }
+    {  // (its filter: a debug view)
         if (g_filter.hide_vu || g_filter.hide_batches || g_filter.hide_2d)
             std::erase_if(f.prims, [](const gs::Primitive& p) {
                 if (p.type == 9) return g_filter.hide_batches;
@@ -1175,7 +1195,8 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     d.h = f.h;
     g_drawn = d;
     gs::Viewport vp = frame_viewport(d, win_w, win_h);
-    vp.vu_flat = f.travel;
+    vp.vu_flat = f.travel && !f.travel_wide && vp.xscale < 1.0f;  // (a picture wider than 4:3)
+    if (f.travel && vp.xscale < 1.0f) travel_clear(f.prims);
     gs::vk_targets_original(!enhance::graphics().enhanced);  // (M58)
     if (mrpw::scene_installed()) {
         mrpw::mrp_world_set_frame(f.world);

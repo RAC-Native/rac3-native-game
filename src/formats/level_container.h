@@ -84,6 +84,10 @@ bool read_level_files(const Disc& disc, int level, LevelFiles& out, std::string&
 // A primary range as a blob, WAD LZ decompressed when it is a WAD LZ stream.
 bool primary_range(const LevelFiles& f, PrimaryRange r, std::vector<std::uint8_t>& out, std::string& error);
 
+// Chunk k's tfrags (the LEVEL header's +0x30 + 8 k file: the offsets of its tfrags and its collision, WAD LZ each), decompressed;
+// empty when the level has no chunk k.
+bool read_chunk_tfrags(const Disc& disc, const LevelFiles& f, int k, std::vector<std::uint8_t>& out, std::string& error);
+
 std::uint32_t read_u32(const std::vector<std::uint8_t>& b, std::size_t at);  // (0 past the end)
 
 }  // namespace rac3::formats

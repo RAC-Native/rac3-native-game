@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <unordered_set>
+#include <vector>
 
 namespace rac3 {
 
@@ -66,11 +67,28 @@ uint32_t lv_addr(uint32_t a1) {
     return r;
 }
 
+bool dispatch_front() {
+    const int ov = g_overlay.load(std::memory_order_relaxed);
+    return ov == 0 || ov == kFrontAgain;
+}
+
+// orig: (none) the host's address of the boot module's thing in the front end in memory
+uint32_t front_addr(uint32_t a) {
+    if (a < kCoreEnd || g_overlay.load(std::memory_order_relaxed) != kFrontAgain) return a;
+    const lvmap::LevelTable& t = lvmap::kFrontTable;
+    if (const uint32_t r = lookup(t, a)) return r;
+    // (a function too short to be paired by its code, reached by pointers only, as 0x3b6530: between two copies moved by the same amount)
+    const lvmap::Copy* c = std::upper_bound(t.copies, t.copies + t.ncopies, a, [](uint32_t v, const lvmap::Copy& x) { return v < x.a1; });
+    if (c != t.copies && c != t.copies + t.ncopies && c->an - c->a1 == (c - 1)->an - (c - 1)->a1) return a + (c->an - c->a1);
+    missing(a, kFrontAgain);
+    return 0;
+}
+
 // orig: (none) see level_map.h
 uint32_t lv_addr_routine(uint32_t a1) {
     const int ov = g_overlay.load(std::memory_order_relaxed);
     if (a1 < kCoreEnd || ov == 1) return a1;
-    const lvmap::LevelTable* t = ov > 1 ? table_of(ov) : nullptr;
+    const lvmap::LevelTable* t = ov > 1 && ov != kFrontAgain ? table_of(ov) : nullptr;
     if (t == nullptr) return 0;
     const uint32_t r = lookup(*t, a1);
     if (r == 0) missing(a1, ov);
@@ -103,7 +121,31 @@ uint32_t lv_generation() { return g_gen.load(std::memory_order_relaxed); }
 
 void lv_overlay_changed(int overlay) {
     g_overlay.store(overlay, std::memory_order_relaxed);
-    g_table.store(overlay > 1 && maps_on() ? table_of(overlay) : nullptr, std::memory_order_release);
+    g_table.store(overlay > 1 && overlay != kFrontAgain && maps_on() ? table_of(overlay) : nullptr, std::memory_order_release);
+    g_gen.fetch_add(1, std::memory_order_acq_rel);
+}
+
+// orig: (none) see level_map.h
+void lv_front_map(const lvmap::LevelTable* t) {
+    if (!dispatch_front()) return;
+    static std::vector<lvmap::Copy> copies;  // (the front end read back's: the boot module's addresses taken to its own)
+    static std::vector<lvmap::Pair> globals;
+    static lvmap::LevelTable again{};
+    static const lvmap::LevelTable* of = nullptr;
+    if (t != nullptr && g_overlay.load(std::memory_order_relaxed) == kFrontAgain) {
+        if (of != t) {
+            of = t;
+            copies.assign(t->copies, t->copies + t->ncopies);
+            globals.assign(t->globals, t->globals + t->nglobals);
+            for (lvmap::Copy& c : copies) c.an = front_addr(c.an);
+            for (lvmap::Pair& p : globals) p.an = front_addr(p.an);
+            again = *t;
+            again.copies = copies.data();
+            again.globals = globals.data();
+        }
+        t = &again;
+    }
+    g_table.store(t, std::memory_order_release);
     g_gen.fetch_add(1, std::memory_order_acq_rel);
 }
 

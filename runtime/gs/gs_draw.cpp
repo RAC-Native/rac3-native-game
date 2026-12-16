@@ -1140,6 +1140,20 @@ bool texture_stale(const Gs& gs, uint64_t tex0, uint64_t texa, const TexImage* i
     return !(e.made() && e.gen == ver);
 }
 
+// testing (RAC3_GS_GPULOG=<drawn frame>,..): those frames' GPU time by the replica's flushes: a timestamp before and after each,
+// gpulog_frame() reads them back some frames later
+struct GpuLog {
+    VkQueryPool pool = VK_NULL_HANDLE;
+    std::vector<std::string> what;  // (one a timestamp; empty: the end of the one before)
+    bool on = false;
+    uint64_t frame = 0, at = 0;
+} g_gpulog;
+constexpr uint32_t kGpuLogMax = 8192;
+bool gpulog_on() { return g_gpulog.on && g_gpulog.what.size() + 2 < kGpuLogMax; }
+void gpulog_mark(const char* what) {
+    vkCmdWriteTimestamp(vk::cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_gpulog.pool, static_cast<uint32_t>(g_gpulog.what.size()));
+    g_gpulog.what.emplace_back(what != nullptr ? what : "");
+}
 struct V {
     float x, y;
     float r, g, b, a;
@@ -1217,6 +1231,28 @@ unsigned batch_program(const char* vs) {
 
 void set_batch_drawer(uint32_t kind, const BatchDrawer& d) { g_drawers[kind] = d; }
 
+// orig: (none) the characters' and the drop shadows' count (0x437b48, 0x4a0830): volumes drawn into the frame's alpha alone (FBMSK 0xffffff)
+// with the frame itself as their texture, modulated: the far faces At * 130 / 128, the near ones At * 127 / 128, from 0x80; where the near
+// face is seen and the far one is not (the ground inside the volume) bit 7 is left clear, and the DATE darkening falls there. Each face must
+// find what the one before wrote. The run's one copy of the target (feedback) gave every face 0x80: the last one, the near, won, and the
+// whole volume was darkened (upright boxes round the robots' feet). Here the count is the blending's, without a copy: one up, one down; bit
+// 7 as the GS's product leaves it, whose steps are 2 above 0x80 and 1 below. 1 up, 2 down, 0 not such a draw; RAC3_GS_ALPHA_COUNT=0 as before
+int alpha_count(const Primitive& p) {
+    static const bool on = std::getenv("RAC3_GS_ALPHA_COUNT") == nullptr || std::atoi(std::getenv("RAC3_GS_ALPHA_COUNT")) != 0;
+    const DrawState& st = p.st;
+    if (!on || p.type != 3 || p.batch != nullptr || p.v.size() < 3 || field(st.frame, 32, 32) != 0xffffffu || field(st.frame, 24, 6) != 0) return 0;
+    if (field(st.prim, 4, 1) == 0 || field(st.tex0, 0, 14) != field(st.frame, 0, 9) * 32 || field(st.tex0, 20, 6) != 0) return 0;  // (its own texture)
+    if (field(st.tex0, 34, 1) == 0 || field(st.tex0, 35, 2) != 0 || field(st.test, 14, 1) != 0) return 0;  // (the alpha modulated; no DATE)
+    if (field(st.test, 0, 1) != 0 && field(st.test, 1, 3) != 1 && !(field(st.test, 1, 3) == 0 && field(st.test, 12, 2) == 1)) return 0;  // (every pixel's colour written)
+    const int a = p.v[0].a;
+    if (p.v[1].a != a || p.v[2].a != a || a < 120 || a > 136 || a == 128) return 0;
+    return a > 128 ? 1 : 2;
+}
+void count_state(int count) {
+    glEnable(GL_BLEND);
+    glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ONE);
+    glBlendEquationSeparate(GL_FUNC_ADD, count == 1 ? GL_FUNC_ADD : GL_FUNC_REVERSE_SUBTRACT);
+}
 void blend_state(const DrawState& st, bool to_rt) {
     if (!field(st.prim, 6, 1)) {
         glDisable(GL_BLEND);
@@ -1499,17 +1535,19 @@ struct VkPipeKey {
     bool blend = false;
     int sf = 0, df = 0, op = 0;
     uint32_t mask = 0xf;
+    int count = 0;  // (alpha_count)
     int dfmt = 0;
     bool stencil = false;
-    int prog = 0;  // (0 the replica's, 1 the Z buffer views', 2 the replica's DATE local read)
+    int prog = 0;  // (0 the replica's, 1 the Z buffer views', 2 the replica's DATE local read, 3 + n the big fills' g_vfull_fs[n])
     uint64_t packed() const {  // (a hash map's key)
         auto f = [](int v) { return static_cast<uint64_t>(static_cast<uint32_t>(v)); };
-        return f(topo) | f(zt) << 4 | f(zw) << 5 | f(cmp) << 6 | f(blend) << 9 | f(sf) << 10 | f(df) << 15 | f(op) << 20 | static_cast<uint64_t>(mask) << 24 |
+        return f(topo) | f(zt) << 4 | f(zw) << 5 | f(cmp) << 6 | f(blend) << 9 | f(sf) << 10 | f(df) << 15 | f(op) << 20 | static_cast<uint64_t>(mask) << 24 | f(count) << 28 |
                (f(dfmt) & 0xffff) << 32 | f(stencil) << 48 | f(prog) << 49 | f(dyn) << 52;
     }
     bool dyn = false;  // (M44) the depth's write and compare and the colour writes' enable dynamic (zw, cmp left 0 in the key)
 };
 VkShaderModule g_vvs = VK_NULL_HANDLE, g_vfs = VK_NULL_HANDLE, g_vdate_fs = VK_NULL_HANDLE, g_zvs = VK_NULL_HANDLE, g_zfs = VK_NULL_HANDLE;
+VkShaderModule g_vfull_fs[3] = {};  // flat, flat with DATE, textured
 VkDescriptorSetLayout g_vset = VK_NULL_HANDLE, g_vdate_set = VK_NULL_HANDLE, g_zset = VK_NULL_HANDLE;
 VkPipelineLayout g_vlayout = VK_NULL_HANDLE, g_vdate_layout = VK_NULL_HANDLE, g_zlayout = VK_NULL_HANDLE;
 std::unordered_map<uint64_t, VkPipeline> g_vpipes;
@@ -1520,7 +1558,7 @@ void vk_draw_shutdown() {
     const VkDevice d = vk::device();
     for (auto& [k, p] : g_vpipes) vkDestroyPipeline(d, p, nullptr);
     g_vpipes.clear();
-    for (VkShaderModule* m : {&g_vvs, &g_vfs, &g_vdate_fs, &g_zvs, &g_zfs})
+    for (VkShaderModule* m : {&g_vvs, &g_vfs, &g_vdate_fs, &g_zvs, &g_zfs, &g_vfull_fs[0], &g_vfull_fs[1], &g_vfull_fs[2]})
         if (*m != VK_NULL_HANDLE) vkDestroyShaderModule(d, *m, nullptr), *m = VK_NULL_HANDLE;
     for (VkPipelineLayout* l : {&g_vlayout, &g_vdate_layout, &g_zlayout})
         if (*l != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, *l, nullptr), *l = VK_NULL_HANDLE;
@@ -1584,6 +1622,9 @@ void vk_draw_init() {
     g_vvs = vk::create_shader_module(vk::shaders::kGsDrawVs, sizeof(vk::shaders::kGsDrawVs));
     g_vfs = vk::create_shader_module(vk::shaders::kGsDrawFs, sizeof(vk::shaders::kGsDrawFs));
     g_vdate_fs = vk::create_shader_module(vk::shaders::kGsDrawDateFs, sizeof(vk::shaders::kGsDrawDateFs));
+    g_vfull_fs[0] = vk::create_shader_module(vk::shaders::kGsDrawFlatFs, sizeof(vk::shaders::kGsDrawFlatFs));
+    g_vfull_fs[1] = vk::create_shader_module(vk::shaders::kGsDrawFlatDateFs, sizeof(vk::shaders::kGsDrawFlatDateFs));
+    g_vfull_fs[2] = vk::create_shader_module(vk::shaders::kGsDrawTexFs, sizeof(vk::shaders::kGsDrawTexFs));
     g_zvs = vk::create_shader_module(vk::shaders::kGsZfxVs, sizeof(vk::shaders::kGsZfxVs));
     g_zfs = vk::create_shader_module(vk::shaders::kGsZfxFs, sizeof(vk::shaders::kGsZfxFs));
     g_vset = vk_set_layout(5);
@@ -1604,13 +1645,24 @@ void vk_target_formats(VkPipeKey& k) {
     k.dfmt = r.vd.image != VK_NULL_HANDLE ? static_cast<int>(VK_FORMAT_D32_SFLOAT) : 0;
     k.stencil = false;
 }
+// orig: (none) RAC3_PERF_FULL_PROG (Vulkan): the replica's fills of the frame (its clear, the DATE darkenings, a picture or a target over
+// it all) at a wide window's size, each some 1 ms of an integrated GPU with the program of every state. Bit 0: those drawn
+// by a program of their state (full_prog); bit 1: an alpha test NEVER's Z pass, all of whose pixels the program discards
+// unless AFAIL is ZB_ONLY, not drawn. Default both, 0 as before; the same pixels
+int perf_full_prog() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_FULL_PROG");
+        return e == nullptr ? 3 : std::atoi(e);
+    }();
+    return m;
+}
 VkPipeline vk_pipe(const VkPipeKey& k) {
     const auto it = g_vpipes.find(k.packed());
     if (it != g_vpipes.end()) return it->second;
     vk::GraphicsPipelineDesc d{};
-    d.layout = k.prog == 0 ? g_vlayout : k.prog == 2 ? g_vdate_layout : g_zlayout;
+    d.layout = k.prog == 0 || k.prog >= 3 ? g_vlayout : k.prog == 2 ? g_vdate_layout : g_zlayout;
     d.vs = k.prog != 1 ? g_vvs : g_zvs;
-    d.fs = k.prog == 0 ? g_vfs : k.prog == 2 ? g_vdate_fs : g_zfs;
+    d.fs = k.prog >= 3 ? g_vfull_fs[k.prog - 3] : k.prog == 0 ? g_vfs : k.prog == 2 ? g_vdate_fs : g_zfs;
     d.topology = static_cast<VkPrimitiveTopology>(k.topo);
     d.cull_mode = VK_CULL_MODE_NONE;
     d.depth_test = k.zt;
@@ -1623,6 +1675,11 @@ VkPipeline vk_pipe(const VkPipeKey& k) {
     d.src_alpha_blend = VK_BLEND_FACTOR_ONE;
     d.dst_alpha_blend = VK_BLEND_FACTOR_ZERO;
     d.alpha_blend_op = VK_BLEND_OP_ADD;
+    if (k.count != 0) {
+        d.blend_enable = true;
+        d.dst_alpha_blend = VK_BLEND_FACTOR_ONE;
+        d.alpha_blend_op = k.count == 1 ? VK_BLEND_OP_ADD : VK_BLEND_OP_REVERSE_SUBTRACT;
+    }
     d.color_write_mask = k.mask;
     d.has_depth_attachment = k.dfmt != 0;
     d.has_stencil_attachment = k.stencil;
@@ -1996,6 +2053,36 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                const DepthMap* depth, const Viewport* vp, int prim_filter, size_t from, size_t to);
 }  // namespace
 
+void gpulog_frame() {
+    static const char* const env = std::getenv("RAC3_GS_GPULOG");
+    if (env == nullptr) return;
+    GpuLog& g = g_gpulog;
+    ++g.frame;
+    if (g.on && g.what.size() > 0) g.on = false;
+    if (!g.what.empty() && g.frame == g.at + 6) {
+        std::vector<uint64_t> t(g.what.size());
+        vkGetQueryPoolResults(vk::device(), g.pool, 0, static_cast<uint32_t>(t.size()), t.size() * 8, t.data(), 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+        const double ms = 1e-5;  // (the Radeon's 100 MHz clock)
+        std::printf("[gpulog] frame %llu: %zu marks, %.3f ms first to last\n", static_cast<unsigned long long>(g.at), t.size(), static_cast<double>(t.back() - t.front()) * ms);
+        for (size_t i = 0; i + 1 < t.size(); i += 2)
+            std::printf("[gpulog] %4zu gap %.4f draw %.4f %s\n", i / 2, i ? static_cast<double>(t[i] - t[i - 1]) * ms : 0.0, static_cast<double>(t[i + 1] - t[i]) * ms, g.what[i].c_str());
+        g.what.clear();
+    }
+    for (const char* p = env; *p != '\0';) {
+        if (std::strtoull(p, nullptr, 10) == g.frame && g.what.empty()) {
+            if (g.pool == VK_NULL_HANDLE) {
+                VkQueryPoolCreateInfo ci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+                ci.queryType = VK_QUERY_TYPE_TIMESTAMP, ci.queryCount = kGpuLogMax;
+                if (vkCreateQueryPool(vk::device(), &ci, nullptr, &g.pool) != VK_SUCCESS) return;
+            }
+            vkResetQueryPool(vk::device(), g.pool, 0, kGpuLogMax);
+            g.on = true, g.at = g.frame;
+        }
+        const char* c = std::strchr(p, ',');
+        if (c == nullptr) break;
+        p = c + 1;
+    }
+}
 void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const DepthMap* depth, const Viewport* vp, int prim_filter, size_t from, size_t to) {
     draw_list(gs, gs.primitives(), gs.fx_external(), nullptr, win_w, win_h, FB_W, FB_H, depth, vp, prim_filter, from, to);
 }
@@ -2390,6 +2477,7 @@ struct RepKey {
     float mip_k = 0.0f, mip_l = 0.0f;
     std::uint64_t mip_id[3] = {0, 0, 0};
     bool blend = false;
+    int count = 0;  // (alpha_count: 1 up, 2 down)
     std::uint64_t alpha = 0;
     bool ztest = false, zwrite = false;
     int ztst = 0;
@@ -3330,6 +3418,20 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     // two passes and RGB_ONLY's mask as issue()'s), the replica's runs drawn from the vertices put in the frame's ring
     auto vk_flush_draw = [&] {
         if (batch.empty()) return;
+        if (gpulog_on()) {  // (testing)
+            const Key& lk = applied;
+            double ar = 0;
+            float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+            for (const V& v : batch) x0 = std::min(x0, v.x), x1 = std::max(x1, v.x), y0 = std::min(y0, v.y), y1 = std::max(y1, v.y);
+            if (!lk.lines)
+                for (size_t i = 0; i + 2 < batch.size(); i += 3)
+                    ar += std::abs((batch[i + 1].x - batch[i].x) * (batch[i + 2].y - batch[i].y) - (batch[i + 2].x - batch[i].x) * (batch[i + 1].y - batch[i].y)) / 2;
+            char b[400];
+            std::snprintf(b, sizeof b, "tris %5zu area %9.0f box %.0f,%.0f..%.0f,%.0f | rt %d tme %d tex %llx scr %d dt %d blend %d alpha %llx z %d/%d/%d ate %d/%d/%d mask %08x mip %d fb %.0fx%.0f", batch.size() / 3, ar, x0, y0, x1, y1,
+                          int(lk.to_rt), int(lk.tme), static_cast<unsigned long long>(lk.tex), int(lk.scr), int(lk.dt), int(lk.blend), static_cast<unsigned long long>(lk.alpha), int(lk.ztest), int(lk.ztst), int(lk.zwrite),
+                          int(lk.ate), int(lk.atst), int(lk.afail), static_cast<unsigned>(lk.fbmsk), int(lk.mip_n), FB_W, FB_H);
+            gpulog_mark(b);
+        }
         const bool active_before = vk::rendering_active();
         const uint64_t rpid_before = vk::render_pass_id();
         const Key& k = applied;
@@ -3371,8 +3473,11 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         if (pk.blend && replica_replace_on() && pk.sf == VK_BLEND_FACTOR_CONSTANT_ALPHA && pk.df == VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA &&
             pk.op == VK_BLEND_OP_ADD && hs.vk_fix == 1.0f)
             pk.blend = false, pk.sf = VK_BLEND_FACTOR_ONE, pk.df = VK_BLEND_FACTOR_ZERO, blend_const = false;
+        pk.count = k.count;
+        if (k.count != 0) pk.sf = VK_BLEND_FACTOR_ONE, pk.df = VK_BLEND_FACTOR_ZERO, pk.op = VK_BLEND_OP_ADD;  // (k.blend is false; the colour is masked)
         static const bool no_split = std::getenv("RAC3_GS_AFAIL_SPLIT") != nullptr && std::atoi(std::getenv("RAC3_GS_AFAIL_SPLIT")) == 0;
         const bool split = !no_split && k.ztest && k.zwrite && k.ate != 0 && k.atst != 1 && k.afail != 0;
+        const bool split_z = split && !((perf_full_prog() & 2) != 0 && k.atst == 0 && k.afail != 2);  // (the Z pass drawn)
         const bool rgb_only = k.ate != 0 && k.atst == 0 && k.afail == 3;
         if (g_zc.armed && g_zc.valid && k.ztest && k.zwrite && !(k.ate != 0 && k.atst == 0 && k.afail != 2) &&
             g_vk_bound == static_cast<int>(g_zc.page)) {  // (M52) depth written into the copy's target (not by an alpha test NEVER without ZB_ONLY: every pixel discarded where Z is written)
@@ -3440,6 +3545,14 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             if (k.ztst >= 2) pk.cmp = VK_COMPARE_OP_LESS_OR_EQUAL;
         }
         if (rgb_only) pk.mask &= ~8u;
+        // a big fill of a state the fixed programs know (the Z pass, when there is one, keeps the program of every state)
+        if ((perf_full_prog() & 1) != 0 && !split_z && !local_date && !k.lines && k.fge == 0 && k.scr == 0 && k.mip_n == 0 && !(k.dt != 0 && k.tme != 0) &&
+            (k.ate == 0 || k.atst == 1 || (k.atst == 0 && (k.afail == 1 || k.afail == 3))) && batch.size() <= 600) {
+            float ar = 0.0f;
+            for (size_t i = 0; i + 2 < batch.size(); i += 3)
+                ar += std::abs((batch[i + 1].x - batch[i].x) * (batch[i + 2].y - batch[i].y) - (batch[i + 2].x - batch[i].x) * (batch[i + 1].y - batch[i].y));
+            if (ar * 16.0f >= cur_fbw * cur_fbh) pk.prog = 3 + (k.tme != 0 ? 2 : k.dt != 0 ? 1 : 0);  // (twice the area: a 32nd of the frame)
+        }
         VkPipeKey dk = pk;
         if (dyn) dk.dyn = true, dk.zw = false, dk.cmp = 0;
         const VkPipeline cpipe = vk_pipe(dk);
@@ -3472,14 +3585,16 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             for (const Item& it : items)
                 if (!it.host) vkCmdDraw(cb, static_cast<uint32_t>(it.count), 1, static_cast<uint32_t>(it.first), 0);
         };
-        if (split) pass(zpipe, 1);
+        if (split_z) pass(zpipe, 1);
         pass(cpipe, 0);
     };
     auto flush = [&] {
         if (items.empty()) return;
         ++g_stat_draws;
         if (vkon) {  // (M23)
+            const bool logged = gpulog_on() && !batch.empty();
             vk_flush_draw();
+            if (logged) gpulog_mark(nullptr);
             batch.clear();
             items.clear();
             return;
@@ -4018,7 +4133,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     glActiveTexture(GL_TEXTURE0);
                 }
             }
-            if (chg(&Key::blend) || chg(&Key::alpha) || chg(&Key::to_rt)) {
+            if (chg(&Key::blend) || chg(&Key::count) || chg(&Key::alpha) || chg(&Key::to_rt)) {
                 DrawState bs{};  // (blend_state reads PRIM's ABE and ALPHA: the key's)
                 bs.prim = k.blend ? (1ull << 6) : 0;
                 bs.alpha = k.alpha;
@@ -4355,7 +4470,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             if (prim_filter == 1 && !p.moby) continue;
             if (prim_filter == 2 && p.moby) continue;
             const DrawState& st = p.st;
-            const bool tme = field(st.prim, 4, 1) != 0, fst = field(st.prim, 8, 1) != 0;
+            bool tme = field(st.prim, 4, 1) != 0;
+            const bool fst = field(st.prim, 8, 1) != 0;
             // the Z test (TEST ZTE / ZTST, ZBUF ZMSK) on the host's depth
             const uint32_t ztst = field(st.test, 17, 2);
             const uint32_t fbp = field(st.frame, 0, 9);
@@ -4374,6 +4490,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                                (is_sampled(fbp * 32) || (v.rt_min_fbp >= 0 && static_cast<int>(fbp) >= v.rt_min_fbp) ||
                                 (v.screen_psm >= 0 && psm16(field(st.frame, 24, 6)) && !psm16(static_cast<uint32_t>(v.screen_psm))) ||
                                 (v.screen_fbw > 0 && static_cast<int>(field(st.frame, 16, 6)) != v.screen_fbw));
+            const int count = to_rt ? alpha_count(p) : 0;
+            if (count != 0) tme = false;
             const bool scr_tex = tme && !to_rt && v.screen_fbp >= 0 && field(st.tex0, 0, 14) == static_cast<uint32_t>(v.screen_fbp) * 32 && field(st.tex0, 20, 6) == 0;
             // (M33c) the destination alpha test in a render target too (a 32-bit one: its alpha is the GS's raw byte, bit 7 = 0x80 and
             // above): the frame-sized target's drop shadows mark the frame's alpha (DATE, DATM 0: bit 7 set where clear), draw the
@@ -4517,6 +4635,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 }
             } else if (p.type == 3) {
                 verts = {mk(p.v[0]), mk(p.v[1]), mk(p.v[2])};
+                if (count != 0)
+                    for (V& q : verts) q.a = 1.0f / 255.0f;
             } else if (p.type == 1) {
                 verts = {mk(p.v[0]), mk(p.v[1])};
             }
@@ -4698,7 +4818,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             k.mxl = static_cast<int>(std::min(field(st.tex1, 2, 3), 3u));
             k.mip_k = static_cast<float>(static_cast<int32_t>(field(st.tex1, 32, 12) << 20) >> 20) / 16.0f;
             k.mip_l = static_cast<float>(1u << field(st.tex1, 19, 2));
-            k.blend = field(st.prim, 6, 1) != 0;
+            k.count = count;
+            k.blend = count == 0 && field(st.prim, 6, 1) != 0;
             k.alpha = k.blend ? st.alpha : 0;
             k.ztest = ztest;
             k.ztst = static_cast<int>(ztst);
@@ -5134,8 +5255,9 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                         glActiveTexture(GL_TEXTURE0);
                     }
                 }
-                if (chg(&Key::blend) || chg(&Key::alpha) || chg(&Key::to_rt)) {
-                    blend_state(st, to_rt);
+                if (chg(&Key::blend) || chg(&Key::count) || chg(&Key::alpha) || chg(&Key::to_rt)) {
+                    if (count != 0) count_state(count);
+                    else blend_state(st, to_rt);
                 }
                 if (chg(&Key::ztest) || chg(&Key::ztst) || chg(&Key::zwrite)) {
                     if (ztest) {

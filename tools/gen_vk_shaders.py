@@ -7,6 +7,7 @@ repository (build/generated_vk/).
 """
 
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -136,6 +137,19 @@ void main() {
 }
 """
 GS_DRAW_FS = "#version 450\n" + GS_DRAW_PUSH + GS_DRAW_FS_BODY
+# The same program with the state of the replica's big fills fixed (gs_draw.cpp full_prog: the frame's clear, the DATE darkening,
+# a target or the last picture over the whole frame): the alpha test passes or keeps only the Z, no fog, no mip levels
+def _gs_draw_fixed(tme: int, date: int) -> str:
+    body = GS_DRAW_FS_BODY
+    for name, v in (("uTme", tme), ("uDate", date), ("uAte", 0), ("uFge", 0), ("uScrTex", 0), ("uMipN", 0)):
+        assert name in body
+        body = re.sub(rf"\b{name}\b", str(v), body)
+    return "#version 450\n" + GS_DRAW_PUSH + body
+
+
+GS_DRAW_FLAT_FS = _gs_draw_fixed(0, 0)
+GS_DRAW_FLAT_DATE_FS = _gs_draw_fixed(0, 1)
+GS_DRAW_TEX_FS = _gs_draw_fixed(1, 0)
 GS_DRAW_DATE_FS_BODY = (
     GS_DRAW_FS_BODY
     .replace(
@@ -228,6 +242,9 @@ SHADERS = [
     ("kGsDrawVs", "vert", GS_DRAW_VS),
     ("kGsDrawFs", "frag", GS_DRAW_FS),
     ("kGsDrawDateFs", "frag", GS_DRAW_DATE_FS),
+    ("kGsDrawFlatFs", "frag", GS_DRAW_FLAT_FS),
+    ("kGsDrawFlatDateFs", "frag", GS_DRAW_FLAT_DATE_FS),
+    ("kGsDrawTexFs", "frag", GS_DRAW_TEX_FS),
     ("kGsZfxVs", "vert", GS_ZFX_VS),
     ("kGsZfxFs", "frag", GS_ZFX_FS),
     ("kPicVs", "vert", PIC_VS),

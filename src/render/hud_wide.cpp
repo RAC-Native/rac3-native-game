@@ -152,6 +152,8 @@ void on_part(int part, bool after) {
             ++g_ver;
             return;
         }
+        for (Note& n : g_notes)  // (another draw frame in the same packet: what was added after the one before ends here)
+            if (n.gen == g_gen && cursor() > n.first && cursor() < n.end) n.end = cursor();
         ++g_gen;
         ++g_frames;
         static const bool every = std::getenv("RAC3_HUD_LOG") != nullptr && std::atoi(std::getenv("RAC3_HUD_LOG")) == 2;  // (every frame)
@@ -299,6 +301,14 @@ void hud_wide_install() {
 void hud_wide_set(bool on, bool wide) {
     g_on.store(on, std::memory_order_relaxed);
     g_wide.store(wide, std::memory_order_relaxed);
+}
+
+void hud_wide_frame_end(uint32_t limit) {
+    if (!wanted()) return;
+    const uint32_t now = cursor();
+    if (limit <= now) return;
+    ++g_ver;
+    g_notes.push_back({now, limit, g_next_id++, 3, g_gen});
 }
 
 void hud_wide_packet_unnoted() {

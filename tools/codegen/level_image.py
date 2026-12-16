@@ -25,6 +25,15 @@ def read(f, sector, count):
     return f.read(count * SECTOR)
 
 
+def front_records(iso):
+    """(entry, records) of the front end as the game reads it back when a level is left for the title (front_reload_read 0x39a418):
+    the global header 1 (TOC +0x648), its pair at +0x20, records as a level's from the file's first byte."""
+    with open(iso, 'rb') as f:
+        h = read(f, 1001, 16)[0x648:]
+        prim = read(f, struct.unpack_from('<I', h, 4)[0] + struct.unpack_from('<I', h, 0x20)[0], struct.unpack_from('<I', h, 0x24)[0])
+    return records(prim, 0)
+
+
 def level_records(iso, level):
     """(the overlay's entry, [(dest, size, type, data)]) of `level`, or None when the TOC has no entry for it."""
     with open(iso, 'rb') as f:
@@ -36,7 +45,11 @@ def level_records(iso, level):
         base = struct.unpack_from('<I', lh, 4)[0]
         prel, pn = struct.unpack_from('<II', lh, 0x10)
         prim = read(f, base + prel, pn)
-    off = struct.unpack_from('<I', prim, 0)[0]
+    return records(prim, struct.unpack_from('<I', prim, 0)[0])
+
+
+def records(prim, off):
+    """load_overlay's records of a file from `off`: up to one of another entry."""
     first = 0
     recs = []
     while True:
@@ -53,9 +66,10 @@ def main():
     a = sys.argv[1:]
     if len(a) < 2:
         sys.exit(__doc__ or 'usage: level_image.py <iso> <level> [--out DIR]')
-    iso, level = a[0], int(a[1], 0)
+    iso, level = a[0], 'front2' if a[1] == 'front2' else int(a[1], 0)
+    name = 'rac3_' + (level if level == 'front2' else 'level%d' % level)
     out = a[a.index('--out') + 1] if '--out' in a else os.path.join(W, 'assets', 'dumps')
-    r = level_records(iso, level)
+    r = front_records(iso) if level == 'front2' else level_records(iso, level)
     if r is None:
         sys.exit('level_image: level %d has no TOC entry' % level)
     entry, recs = r
@@ -65,10 +79,10 @@ def main():
     img[:len(core)] = core
     for dest, size, _typ, data in recs:  # (exactly `size` bytes, as load_overlay copies)
         img[dest - BASE:dest - BASE + size] = data[:size]
-    path = os.path.join(out, 'rac3_level%d.bin' % level)
+    path = os.path.join(out, name + '.bin')
     open(path, 'wb').write(img)
     # its layout beside it (tools/codegen/image.py: the entry, and the records, the last one the code)
-    with open(os.path.join(out, 'rac3_level%d.txt' % level), 'w') as f:
+    with open(os.path.join(out, name + '.txt'), 'w') as f:
         f.write('entry %08x\n' % entry)
         for dest, size, typ, _x in recs:
             f.write('record %08x %08x %d\n' % (dest, size, typ))

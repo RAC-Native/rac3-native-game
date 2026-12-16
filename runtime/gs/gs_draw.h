@@ -132,6 +132,7 @@ extern bool g_mrp_dual;
 // (`vp`, else the whole win_w x win_h); with `depth`, the Z-tested ones against the host's
 // depth buffer (GEQUAL / GREATER as the host's LEQUAL / LESS, Z written unless ZMSK).
 // only the primitives [from, to) of the list; those the MRP draws (Primitive::fx with Gs::fx_external()) never.
+void gpulog_frame();  // testing (RAC3_GS_GPULOG)
 void draw(const Gs& gs, int win_w, int win_h, float fb_w, float fb_h, const DepthMap* depth = nullptr, const Viewport* vp = nullptr, int prim_filter = 0,
           size_t from = 0, size_t to = SIZE_MAX);
 // (host, the pipelined frame: src/host/gs_display.h) the same with a frame's primitives the replica handed over (Gs::take_primitives),

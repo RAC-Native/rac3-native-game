@@ -50,6 +50,7 @@ struct DisplayFrame {
     bool ready = false;    // taken (gs_display_wait)
     bool movie = false;    // a movie's picture instead (movie_img)
     bool travel = false;   // the flight between two planets in a widened view (travel_clear)
+    bool travel_wide = false;  // that flight drawn in the widened view (view_widen.h view_widen_flight)
     gs::TexImage movie_img;
     std::shared_ptr<mrpw::WorldFrame> world;  // the world renderer's scene of the frame (src/render/mrp_world_scene.h; null: none)
 };

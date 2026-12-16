@@ -48,6 +48,7 @@ HEAD = '''// Generated at build time by tools/vu0local/gen_vu0d.py from your gam
 #include <game/vu/vu_programs.h>
 
 #include <perf/vu0d.h>
+#include <runtime/vu/vu_bubble.h>
 #include <runtime/vu/vu_native.h>
 #include <runtime/vu/vu_native_fast.h>
 

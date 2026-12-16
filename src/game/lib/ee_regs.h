@@ -21,6 +21,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <emmintrin.h>
 
@@ -105,6 +106,11 @@ EE_ACC_SLOW inline uint64_t ld_slow(uint32_t a) {
         return v;
     }
     return is_hw(a) ? hw_read64(a) : ee_read<uint64_t>(a);
+}
+// orig: (none) a jump through a register, inside a ported function, to an address outside its table: said on stderr, the first 32
+EE_ACC_SLOW inline void jump_outside(uint32_t pc, uint32_t target) {
+    static int n = 0;
+    if (n++ < 32) std::fprintf(stderr, "[ee] TODO_PORT: the jump at 0x%08x to 0x%08x is outside its table\n", pc, target);
 }
 EE_ACC_SLOW inline void sw_slow(uint32_t a, uint32_t v) {
     if (uint8_t* p = spr_at(a)) std::memcpy(p, &v, 4);
