@@ -112,12 +112,37 @@ def main_hooks():
     return out
 
 
+def from_boot(spec, decls):
+    """The same for the front end read back (image `front2`), made from the boot module's: its host routines (the declarations with an
+    untagged `orig:` above the core, but the boot's own entries) and its hook points at their copies."""
+    import level_map
+    w = level_map.build('front2', 'main')[0]
+    out = dict(decls)
+    own = set()
+    for u in ('front_main', 'front_init'):
+        own |= set(int(e.split(':')[0], 16) for e in json.load(open(os.path.join(HERE, 'gen', 'mkall', u + '.json')))['entries'])
+    for a, d in declarations('main').items():
+        if a >= CORE_END and a not in own:
+            if a in w.copy:
+                out.setdefault(w.copy[a], d)
+            else:
+                sys.stderr.write('mkall: front2: the port %s (0x%08x) has no copy: generated as its own code\n' % (d[1], a))
+    hooks = {}
+    for a, key in main_hooks().items():
+        if a not in w.copy:
+            sys.exit('mkall: front2: the hook point 0x%08x has no copy' % a)
+        hooks[w.copy[a]] = key
+    return out, hooks, []
+
+
 def from_level(spec, decls):
     """A level's unit made from level 1's (tools/codegen/level_unit.py): (its declarations, its hook points). Level 1's
     host routines (its `orig(level1):` declarations that are no entry of level 1's unit) are declared at their copies'
     addresses here; level 1's hook points are hook points at their copies' addresses, under level 1's address as the key.
     The copies: tools/codegen/level_map.py (the functions compared equal, masked)."""
     import level_map
+    if spec['image'] == 'front2':
+        return from_boot(spec, decls)
     lv = int(spec['image'][5:])
     w, _fns, _glob, _dropped, _segs = level_map.build(lv, spec['from_level'])
     copy = w.copy
@@ -430,8 +455,9 @@ def run(spec, tmp):
         jts[ad] = {}
         for k, (a, w) in enumerate(ws):
             if (w >> 26) == 0 and (w & 0x3f) == 8 and ((w >> 21) & 31) != 31:  # jr <reg>
-                tl = (image.jump_table(img, [x for _a, x in ws[max(0, k - 40):k]]) or image.computed_jump(img, a)
-                      or image.code_constants(img, ws[0][0], ws[-1][0]))
+                tl = (image.jump_table(img, [x for _a, x in ws[max(0, k - 40):k]])
+                      or image.jump_table_again(img, [x for _a, x in ws[:k]], (w >> 21) & 31) or image.computed_jump(img, a)
+                      or image.stepped_jump(ws, a) or image.code_constants(img, ws[0][0], ws[-1][0]))
                 if tl and None not in tl:
                     jts[ad][a] = tl
             elif (w >> 26) == 0 and (w & 0x3f) == 9 and ((w >> 11) & 31) != 31:  # jalr <link>,<reg>: into its own code?
@@ -441,28 +467,65 @@ def run(spec, tmp):
     # the registers the hand-written routines pass outside the uniform ABI (tools/codegen/regflow.py)
     fns = {ad: regflow.Fn(words(lists[ad]), ad, jts[ad]) for ad in order}
     xin, export, back = regflow.exchange(fns, {ad for ad in order if ad not in entry_names})
+    # the vectors passed and returned by value in one register (regflow.wide): the unit's functions with the originals of
+    # the declared ports they call, and theirs, so that a port's 128-bit arguments are known at its call sites too
+    allf = dict(fns)
+    todo = [t for fn in fns.values() for t, _k in fn.calls.values()]
+    while todo:
+        t = todo.pop()
+        if t in allf or not img.in_code(t):
+            continue
+        allf[t] = regflow.Fn(words(image.listing(spec['image'], t)), t, {})
+        todo += [c for c, _k in allf[t].calls.values()]
+    hin, hout, vsite = regflow.wide(allf, back=back)
+    for ad in sorted(allf):  # (a declared port is called through its declaration, by hand-written code too, which fills no
+        if ad in decls and (hin[ad] or ad in hout):  # exchange: the lower halves, as its types say)
+            log.append('    wide: the port %08x %s: %s%s by its declaration' % (ad, decls[ad][1], sorted(hin[ad]), ', v0' if ad in hout else ''))
+            hin[ad] = set()
+            hout.discard(ad)
+    for ad in order:  # (the others go whole through the exchange already: one whose upper half alone is the caller's, with them)
+        if ad in entry_names:
+            continue
+        extra = {r for r in hin[ad] if not 4 <= r <= 11} - set(xin[ad])
+        if extra:
+            log.append('    upper: %08x %s' % (ad, sorted(extra)))
+            xin[ad] = set(xin[ad]) | extra
+        hin[ad] = {r for r in hin[ad] if 4 <= r <= 11}
+    for ad in allf:
+        hin[ad] = {r for r in hin[ad] if 4 <= r <= 11}
+    for ad in order:
+        if fns[ad].loops:
+            log.append('    loops: %08x %s' % (ad, ' '.join('%x->%s' % (a, ','.join('%x' % c for c in cs)) for a, cs in sorted(fns[ad].loops.items()))))
+            if any(t == ad for t, _k in fns[ad].calls.values()):
+                sys.exit('mkall: 0x%08x loops through ra and calls itself: its jr ra cannot be told apart' % ad)
+    for ad in hout:
+        if ad in export:
+            export[ad] = set(export[ad]) | {2}
     gen = []
     hdecls = []
-    # Write directly to the console on Windows so an outer subprocess capture
-    # cannot swallow the live progress display. Keep stderr on other platforms.
-    progress_stream = sys.stderr
+    # The progress of a long unit, on Windows' console (an outer capture of stderr does not swallow it there); elsewhere
+    # several units run at once, their output in generate_all.py's log: none
+    progress_stream = None
     if os.name == 'nt':
         try:
             progress_stream = open('CONOUT$', 'w', encoding='utf-8', buffering=1)
         except OSError:
-            progress_stream = sys.stderr
+            pass
     total_parts = len(order)
     for part_index, ad in enumerate(order, 1):
         nm = names[ad]
-        if total_parts:
+        if progress_stream is not None:
             bar_width = 10
-            filled = int(bar_width * (part_index - 1) / total_parts) if total_parts else bar_width
+            filled = int(bar_width * (part_index - 1) / total_parts)
             bar = '■' * filled + '□' * (bar_width - filled)
             progress_stream.write('\r%s [%d/%d] %s part %r' % (bar, part_index, total_parts, spec['image'], nm))
             progress_stream.flush()
         xf = os.path.join(tmp, '%08x.x.json' % ad)
         with open(xf, 'w') as f:
             json.dump({'xin': sorted(xin[ad]), 'export': sorted(export[ad]), 'spdata': fns[ad].spdata,
+                       'loops': {'%x' % a: c for a, c in fns[ad].loops.items()},
+                       'hin': sorted(hin[ad]), 'wide_v0': ['%x' % a for a in vsite[ad]],
+                       'wide': {'%x' % a: sorted(hin.get(c[0], ())) for a, c in fns[ad].calls.items() if hin.get(c[0])},
                        'sites': {'%x' % a: {'in': sorted(xin[fns[ad].calls[a][0]]), 'back': sorted(back[ad].get(a, ()))}
                                  for a in fns[ad].calls if fns[ad].calls[a][0] in xin and
                                  (xin[fns[ad].calls[a][0]] or back[ad].get(a))}}, f)
@@ -495,10 +558,8 @@ def run(spec, tmp):
         log.append('%08x %-28s %5d lines, %d errors' % (ad, nm, code.count('\n') + 1, len(errs)))
         log += ['    ' + e for e in errs[:6]]
         gen.append(code)
-    if total_parts:
+    if progress_stream is not None:
         progress_stream.write('\n')
-        progress_stream.flush()
-    if progress_stream is not sys.stderr:
         progress_stream.close()
     return gen, hdecls, log, registration(spec, order, names, entry_names, decls, export), sorted(headers)
 

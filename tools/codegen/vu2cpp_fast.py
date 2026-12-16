@@ -27,6 +27,7 @@ import struct
 import sys
 
 import vu2cpp as X
+import vu_timing
 
 BRANCH_OPS = {0x20: 'b', 0x21: 'bal', 0x24: 'jr', 0x25: 'jalr', 0x28: 'bc', 0x29: 'bc', 0x2c: 'bc', 0x2d: 'bc', 0x2e: 'bc', 0x2f: 'bc'}
 
@@ -133,6 +134,7 @@ class Gen:
         self.entries, self.exact, self.stop_back, self.size = entries, exact, stop_back, size
         self.I = {pc: decode(mem, pc) for pc in range(first, last + 1)}
         self.reads = reads_of(mem, first, last)
+        self.stall = vu_timing.bubbles(mem, first, last, X.TGT_MASK, entries)
         self.has_q = any(i.efu is not None for i in self.I.values())
         self.done, self.need = {}, list(entries)
         self.links = sorted({i.br['link'] for i in self.I.values() if i.br and 'link' in i.br and first <= i.br['link'] <= last})
@@ -237,6 +239,11 @@ class Gen:
         clean0 = dict(B.clean)
         acc0 = B.acc_clean
         L.append(f'{ind}// 0x{pc:03x}')
+        if pc in self.stall:  # (an operand not ready yet: the cycles that pass, as vun::bubble)
+            k = self.stall[pc]
+            if self.has_q: L.append(f'{ind}if (qp) qr -= {k};')
+            for f in 'msc':
+                if self.reads[f]: B.win[f] = B.win[f][:j] + (B.win[f][j:] + B.win[f][-1:] * k)[k:]
         if ins.br is not None:
             L.append(f'{ind}bool tk = false; uint32_t jt = 0; (void)tk; (void)jt;')
         body = []

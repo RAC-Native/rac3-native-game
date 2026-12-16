@@ -35,10 +35,12 @@ DECLS = '//@decls'
 def units():
     """The hand-written units (gen/mkall/<unit>.json) and the levels made from level 1's (tools/codegen/level_unit.py)."""
     return sorted(os.path.splitext(f)[0] for f in os.listdir(SPEC) if f.endswith('.json')) + \
-        ['level%d' % n for n in level_unit.LEVELS]
+        ['level%d' % n for n in level_unit.LEVELS] + ['front2']
 
 
 def load(name):
+    if name == 'front2':
+        return level_unit.spec_front2()
     if not os.path.exists(os.path.join(SPEC, name + '.json')) and name.startswith('level'):
         return level_unit.spec(int(name[5:]))
     d = json.load(open(os.path.join(SPEC, name + '.json')))
@@ -48,6 +50,8 @@ def load(name):
 
 def files_of(name):
     """The files a unit writes (without running it)."""
+    if name == 'front2':
+        return [level_unit.FRONT2]
     if not os.path.exists(os.path.join(SPEC, name + '.json')) and name.startswith('level'):
         return ['src/game/level/%s.cpp' % name]
     return json.load(open(os.path.join(SPEC, name + '.json')))['files']
@@ -84,7 +88,8 @@ def cmd_gen(name, out_root, strip, tmp):
     for rel in d['files']:
         out = []
         if d.get('_auto'):  # (a level made from level 1's: its skeleton the run's order)
-            skel = level_unit.SKELETON % {'n': int(name[5:]), 'entry': int(d['callbacks'][0], 16),
+            skel = (level_unit.SKELETON_FRONT2 if name == 'front2' else level_unit.SKELETON) % {
+                                          'n': 0 if name == 'front2' else int(name[5:]), 'entry': int(d['callbacks'][0], 16),
                                           'gen': ''.join('%s%s\n\n' % (MARK, nm) for nm in fns)}
         else:
             skel = open(skel_path(rel)).read()

@@ -274,6 +274,9 @@ def main():
             continue
         subprocess.run([sys.executable, os.path.join(ROOT, "tools", "codegen", "level_image.py"), iso,
                         str(level), "--out", os.path.join(ASSETS, "dumps")], check=True)
+    # (the front end as the game reads it back when a level is left for the title: src/game/level_map.h kFrontAgain)
+    subprocess.run([sys.executable, os.path.join(ROOT, "tools", "codegen", "level_image.py"), iso, "front2",
+                    "--out", os.path.join(ASSETS, "dumps")], check=True)
     # the MRP's assets from the levels' cores (docs/formats/level-core.md): the textures as rac1's MRPT, assets/generated/mrp/
     build("--target", "rac3-levelcore")
     print("[setup] exporting the levels' textures")

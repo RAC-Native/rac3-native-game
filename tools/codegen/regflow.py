@@ -40,8 +40,20 @@ _TWO_READ = {'mult', 'multu', 'div', 'divu', 'mult1', 'multu1', 'div1', 'divu1',
              'dmult', 'dmultu', 'ddiv', 'ddivu'}  # with two registers: both read (with three: rd written)
 
 
+_RW = {}
+
+
 def rw(word, addr):
-    """(reads, writes) of the instruction: sets of general register numbers (r0 left out)."""
+    """(reads, writes) of the instruction: frozensets of general register numbers (r0 left out), computed once per
+    (word, address): the exchange's rounds ask again for every instruction of the unit."""
+    k = (word, addr)
+    if k not in _RW:
+        r, w = _rw(word, addr)
+        _RW[k] = (frozenset(r), frozenset(w))
+    return _RW[k]
+
+
+def _rw(word, addr):
     import r5900dis
     mn, ops = r5900dis.text(word, addr) if r5900dis.text.__code__.co_argcount > 1 else r5900dis.text(word)
     mn = mn.split('.')[0] if mn.startswith(('qmfc2', 'qmtc2', 'cfc2', 'ctc2')) else mn
@@ -103,9 +115,17 @@ class Fn:
         self.idx = {a: i for i, (a, _w) in enumerate(ws)}
         self.jts = jts                    # {jr addr: [targets]}
         self.calls = {}                   # delay slot addr -> (callee addr, kind 'jal' / 'j')
+        self.maybe = set()                # the delay slots of the calls that may not be taken (bltzal / bgezal)
         lo, hi = ws[0][0], ws[-1][0]
         self.lo, self.hi = lo, hi
         self.succ = {}
+        # (a jalr <link>,<reg> into the function's own code: once for the listing, not at each jal / jr ra)
+        self_jalr = any(x >> 26 == 0 and x & 0x3f == 9 and (x >> 11) & 31 != 31 and b in jts for b, x in ws)
+        # the addresses after which a `jr ra` may come back into the function: its jalr into its own code, its jal into
+        # its own code when it has such a jalr
+        returns_to = [b + 8 for b, x in ws if b + 8 in self.idx and (
+            ((x >> 26) == 0 and (x & 0x3f) == 9 and b in jts) or
+            ((x >> 26) == 3 and lo <= (((b + 4) & 0xf0000000) | ((x & 0x3ffffff) << 2)) <= hi and self_jalr))]
         for i, (a, w) in enumerate(ws):
             nxt = ws[i + 1][0] if i + 1 < len(ws) else None
             op = w >> 26
@@ -113,7 +133,7 @@ class Fn:
             if op == 3:  # jal: the call after the delay slot
                 t = ((a + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2)
                 self.succ[a] = [a + 4]
-                if lo <= t <= hi and any(x >> 26 == 0 and x & 0x3f == 9 and (x >> 11) & 31 != 31 and b in jts for b, x in ws):
+                if lo <= t <= hi and self_jalr:
                     # (a routine calling its own code, mkall's with_fragments: a goto, its jr ra back to a+8)
                     self.succ[a + 4] = [t]
                     continue
@@ -132,14 +152,19 @@ class Fn:
                 rs = (w >> 21) & 31
                 self.succ[a + 4] = [] if rs == RA else [t for t in jts.get(a, []) if t in self.idx]
                 if rs == RA:  # (back to a jalr / jal into the function's own code, when ra holds its continuation)
-                    self.succ[a + 4] = [b + 8 for b, x in ws if b + 8 in self.idx and (
-                        ((x >> 26) == 0 and (x & 0x3f) == 9 and b in jts) or
-                        ((x >> 26) == 3 and lo <= (((b + 4) & 0xf0000000) | ((x & 0x3ffffff) << 2)) <= hi and
-                         any(y >> 26 == 0 and y & 0x3f == 9 and (y >> 11) & 31 != 31 and c in jts for c, y in ws)))]
+                    self.succ[a + 4] = list(returns_to)
             elif op == 0 and (w & 0x3f) == 9:  # jalr: an indirect call (the dispatcher's: no exchange)
                 self.succ[a] = [a + 4]
                 self.succ[a + 4] = ([a + 8] if a + 8 in self.idx else []) + [t for t in jts.get(a, []) if t in self.idx]
                 # (a jalr <link>,<reg> into the function's own code: its fragments too)
+            elif op == 1 and ((w >> 16) & 31) in (0x10, 0x11):  # bltzal / bgezal: a call when the condition holds
+                # (a hand-written routine's: the particles' and the effects' texture upload, 0x491878 / 0x4df770, whose texture
+                # register comes back in t0 and whose place in the local memory goes on in s0)
+                self.succ[a] = [a + 4]
+                self.calls[a + 4] = (branch_target(w, a), 'jal')
+                self.succ[a + 4] = [a + 8] if a + 8 in self.idx else []
+                if not (((w >> 21) & 31) == ZERO and ((w >> 16) & 31) == 0x11):  # (bal: always taken)
+                    self.maybe.add(a + 4)
             elif is_branch(w):
                 t = branch_target(w, a)
                 likely = op in (0x14, 0x15, 0x16, 0x17) or (op == 1 and ((w >> 16) & 31) in (2, 3, 0x12, 0x13))
@@ -167,6 +192,42 @@ class Fn:
         # ra written otherwise than by a call (a hand-written routine's base register, or handed back changed)
         self.ra_data = any(RA in rw(w, a)[1] and (w >> 26) != 3 and not ((w >> 26) == 0 and (w & 0x3f) == 9)
                            for a, w in ws)
+
+        self.loops = self._loop_returns()  # {jr ra addr: [continuations in the function it may come back to]}
+
+    def _loop_returns(self):
+        """A hand-written loop over a subroutine whose code is in the listing: `jal F` (ra = the continuation c), then at c
+        `bne s1,zero,F`, a branch that leaves ra as it is, so F's `jr ra` comes back to c and not to the caller (the
+        animation decoder, level 1's 0x5894f0 over 0x589638). ra's possible continuations forward from the entry (none
+        once it is written otherwise: restored from the stack, the caller's); their edges join the flow."""
+        n = len(self.ws)
+        state = [None] * n  # (None: not reached)
+        loops = {}
+        start = self.idx.get(self.entry, 0)
+        state[start] = frozenset()
+        work = [start]
+        while work:
+            i = work.pop()
+            a, w = self.ws[i]
+            op, out = w >> 26, state[i]
+            if op == 3 or (op == 0 and (w & 0x3f) == 9 and ((w >> 11) & 31) == RA) or (op == 1 and ((w >> 16) & 31) in (0x10, 0x11)):
+                out = frozenset({a + 8})
+            elif RA in rw(w, a)[1]:
+                out = frozenset()
+            if i and (self.ws[i - 1][1] >> 26) == 0 and (self.ws[i - 1][1] & 0x3f) == 8 and ((self.ws[i - 1][1] >> 21) & 31) == RA:
+                for c in out:
+                    j = self.ws[i - 1][0]
+                    if c in self.idx and c not in loops.setdefault(j, []):
+                        loops[j].append(c)
+                        if c not in self.succ[a]:
+                            self.succ[a].append(c)
+            for t in self.succ.get(a, []):
+                k = self.idx[t]
+                new = out if state[k] is None else state[k] | out
+                if new != state[k]:
+                    state[k] = new
+                    work.append(k)
+        return {j: sorted(c) for j, c in loops.items() if c}
 
     @staticmethod
     def _is_ctl(w):
@@ -238,31 +299,85 @@ def analyse(fns, helpers, extra=None):
     return xin, wr
 
 
-def liveness(fn, saved, xin, wr, helpers):
-    """{addr: registers live before the instruction}."""
-    live = {a: set() for a, _w in fn.ws}
-    order = [a for a, _w in reversed(fn.ws)]
-    words = dict(fn.ws)
-    changed = True
-    while changed:
-        changed = False
-        for a in order:
-            out = set()
-            for s in fn.succ.get(a, []):
-                out |= live[s]
+def _mask(regs):
+    m = 0
+    for r in regs:
+        m |= 1 << r
+    return m
+
+
+def _regs(m):
+    return {r for r in range(32) if m >> r & 1}
+
+
+class _Live:
+    """liveness's answer: {addr: registers live before the instruction}, as sets on demand (the masks inside)."""
+
+    def __init__(self, fn, live):
+        self.fn, self.live = fn, live
+
+    def get(self, a, default=None):
+        i = self.fn.idx.get(a)
+        return default if i is None else _regs(self.live[i])
+
+
+def _flow(fn, saved):
+    """The listing's fixed parts for liveness, once per (function, saved): each instruction's (reads, writes) masks
+    (Fn.own), its successors and predecessors by index, its call's callee."""
+    key = frozenset(saved)
+    cache = fn.__dict__.setdefault('_flow', {})
+    if key not in cache:
+        n = len(fn.ws)
+        rmask, wmask = [0] * n, [0] * n
+        succ = [[] for _ in range(n)]
+        pred = [[] for _ in range(n)]
+        call = [None] * n
+        for i, (a, w) in enumerate(fn.ws):
+            r, wr_ = fn.own(a, w, saved)
+            rmask[i], wmask[i] = _mask(r), _mask(wr_)
+            for t in fn.succ.get(a, []):
+                k = fn.idx[t]
+                succ[i].append(k)
+                pred[k].append(i)
             c = fn.calls.get(a)
-            if c:  # after the delay slot: the callee's effect
-                t = c[0]
-                if t in helpers:
-                    out = (out - wr[t]) | xin[t] | ARGS
-                else:
-                    out = (out - {V0, V1}) | ARGS
-            r, w = fn.own(a, words[a], saved)
-            new = (out - w) | r
-            if new != live[a]:
-                live[a] = new
-                changed = True
-    return live
+            call[i] = c[0] if c else None
+        cache[key] = (rmask, wmask, succ, pred, call)
+    return cache[key]
+
+
+def liveness(fn, saved, xin, wr, helpers):
+    """{addr: registers live before the instruction} (a .get mapping): backward, a worklist over the instructions,
+    the registers as bit masks."""
+    rmask, wmask, succ, pred, call = _flow(fn, saved)
+    n = len(fn.ws)
+    args, v01 = _mask(ARGS), _mask({V0, V1})
+    cm = {}  # a callee's (kill, gen) masks
+    for t in set(call):
+        if t is None:
+            continue
+        cm[t] = (_mask(wr[t]), _mask(xin[t]) | args) if t in helpers else (v01, args)
+    maybe = [a in fn.maybe for a, _w in fn.ws]
+    live = [0] * n
+    work = list(range(n))  # (popped from the end: the last instruction first, as the backward order has it)
+    queued = [True] * n
+    while work:
+        i = work.pop()
+        queued[i] = False
+        out = 0
+        for k in succ[i]:
+            out |= live[k]
+        t = call[i]
+        if t is not None:  # after the delay slot: the callee's effect
+            kill, gen = cm[t]
+            out = (out if maybe[i] else out & ~kill) | gen  # (a call not taken leaves the registers as they are)
+        new = (out & ~wmask[i]) | rmask[i]
+        if new != live[i]:
+            live[i] = new
+            for k in pred[i]:
+                if not queued[k]:
+                    queued[k] = True
+                    work.append(k)
+    return _Live(fn, live)
 
 
 def exchange(fns, helpers):
@@ -307,6 +422,165 @@ def site_back(fn, f, xin, wr, helpers):
         if back:
             out[a] = back
     return out
+
+
+# The arguments and results used as 128-bit values. The uniform ABI (and a declaration) carries the lower half of a0..t3
+# and of v0; the game's compiled code also passes a vector by value in one register (a TImode argument: `lq a1,..` /
+# `qmfc2 a1,vf1` in the caller, `sq a1,..` / `qmtc2 a1,vf1` in the callee: the camera's target to level 1's 0x562e40) and
+# returns one in v0. wide() finds them; their whole registers go through the exchange (eer::g_xr).
+# A hand-written routine also keeps a value in the upper half of a register whose lower half its callee works on (the drop
+# shadows' 0x620270: the vertex count in a1's, around 0x61ff78, which counts a1 down): what a callee hands back with its upper
+# half read after the call has to hold the caller's there where the callee does not write it.
+_TEMPS = {1, V0, V1} | ARGS | {12, 13, 14, 15, 24, 25}
+_LOW_READ = {'pextlw', 'pextlh', 'pextlb', 'pcpyld', 'plzcw', 'pref'}  # (MMI operations that read the lower halves only)
+_KEEP = {'movz', 'movn', 'lwl', 'lwr', 'ldl', 'ldr'}  # (the old value stays, whole or in part)
+_WIDE = {}
+
+
+def wide_rw(word, addr):
+    """(reads, writes, narrow) of the instruction among the caller-saved registers: the registers whose upper halves it reads, those it
+    writes whole, those it writes in the lower half only (what their upper halves held is no value any more)."""
+    k = (word, addr)
+    if k not in _WIDE:
+        import r5900dis
+        t = r5900dis.text(word, addr) if r5900dis.text.__code__.co_argcount > 1 else r5900dis.text(word)
+        mn = t[0].split('.')[0]
+        r, w = rw(word, addr)
+        par = (mn.startswith('p') and mn not in ('plzcw', 'pref')) or mn == 'qfsrv'
+        reads = set()
+        if mn in ('sq', 'qmtc2'):
+            reads = {(word >> 16) & 31}
+        elif par and mn not in _LOW_READ:
+            reads = set(r)
+        whole = set(w) if par or mn in ('lq', 'qmfc2') else set()
+        # (every ordinary write leaves the upper half as it is; one that steps the register in place -- a counter, a pointer --
+        # may carry a value there, a fresh value in the lower half is taken as a new register: the compiled code reads the upper
+        # halves of such ones in its parallel operations, without a value there)
+        narrow = set() if mn in _KEEP else {x for x in w if x not in whole and (x == V0 or x not in r)}
+        keep = _TEMPS
+        _WIDE[k] = (_mask(reads & keep), _mask(whole & keep), _mask(narrow & keep))
+    return _WIDE[k]
+
+
+def wide(fns, outside=None, back=None):
+    """(hin, hout, site): hin {fn: the arguments whose upper halves it, or a callee it hands them on to, reads}; hout the
+    functions that return a 128-bit v0; site {fn: {delay slot: True}}: the calls after which v0's upper half is read.
+    outside: {addr: (hin, hout)} of the callees outside the unit; back: exchange's {fn: {delay slot: registers taken back}}."""
+    back = back or {}
+    need = {f: 0 for f in fns}  # the registers whose upper halves a caller reads after taking them back
+    outside = outside or {}
+    args, v0 = _mask(ARGS), 1 << V0
+    hin = {f: 0 for f in fns}
+    hout = {f: False for f in fns}
+    flow = {}
+    for f, fn in fns.items():
+        _r, _w, succ, pred, call = _flow(fn, set())
+        ops = [wide_rw(w, a) for a, w in fn.ws]
+        ind = [False] * len(fn.ws)  # (the delay slots of the indirect calls: every register handed over, v0 taken back)
+        ret = []
+        for i, (a, w) in enumerate(fn.ws):
+            if (w >> 26) == 0 and (w & 0x3f) in (8, 9) and i + 1 < len(fn.ws):
+                if a in fn.jts:
+                    continue
+                if (w & 0x3f) == 9 or (((w >> 21) & 31) != RA and ((w >> 21) & 31) in fn.written):
+                    ind[i + 1] = True
+                if (w & 0x3f) == 8:
+                    ret.append(i + 1)
+            if a in fn.calls and fn.calls[a][1] == 'j':
+                ret.append(i)
+        flow[f] = (ops, succ, pred, call, ind, ret, [a in fn.maybe for a, _w in fn.ws])
+
+    def callee(t):
+        if t in fns:
+            return hin[t], hout[t]
+        return outside.get(t, (0, False))
+
+    # the functions whose v0 at a return may be a whole register: the last writes that reach it, forward
+    changed = True
+    while changed:
+        changed = False
+        for f, fn in fns.items():
+            if hout[f]:
+                continue
+            ops, succ, _p, call, _ind, ret, maybe = flow[f]
+            n = len(ops)
+            st = [False] * n  # (a whole v0 may reach the instruction)
+            work = [0] if n else []
+            for i in range(n):
+                if ops[i][1] & v0 or (call[i] is not None and callee(call[i])[1]):
+                    work.append(i)
+            def after(i):
+                o = True if ops[i][1] & v0 else False if ops[i][2] & v0 else st[i]
+                if call[i] is not None:
+                    h = callee(call[i])[1]
+                    o = (o or h) if maybe[i] else h
+                return o
+            while work:
+                i = work.pop()
+                if after(i):
+                    for k in succ[i]:
+                        if not st[k]:
+                            st[k] = True
+                            work.append(k)
+            if any(after(i) for i in ret):
+                hout[f] = True
+                changed = True
+    # (two planes: bits 0..31 every upper half that may be wanted, 32..63 those an instruction reads; an indirect call is
+    # handed every argument whole, which is no reading: only the second plane asks a callee to hand an upper half back)
+    both = (1 << 32) | 1
+    live = {}
+    taken = {f: [_mask(back.get(f, {}).get(a, ())) & ~v0 for a, _w in fn.ws] for f, fn in fns.items()}
+    changed = True
+    while changed:
+        changed = False
+        for f, fn in fns.items():
+            ops, succ, pred, call, ind, ret, maybe = flow[f]
+            n = len(ops)
+            lv = [0] * n
+            rets = set(ret)
+            work = list(range(n))
+            queued = [True] * n
+            while work:
+                i = work.pop()
+                queued[i] = False
+                out = ((v0 if hout[f] else 0) | need[f]) * both if i in rets else 0
+                for k in succ[i]:
+                    out |= lv[k]
+                if ind[i]:
+                    out = (out & ~(v0 * both)) | args
+                elif call[i] is not None:
+                    h, ho = callee(call[i])
+                    t = call[i]
+                    up = (out >> 32) & taken[f][i] & _mask(_TEMPS)
+                    if t in need and up & ~need[t]:
+                        need[t] |= up
+                        changed = True
+                    out = (out if maybe[i] else out & ~(_mask(_TEMPS) * both)) | h  # (past the call: the callee's, by need)
+                r, w, nw = ops[i]
+                new = (out & ~((w | nw) * both)) | r * both
+                if new != lv[i]:
+                    lv[i] = new
+                    for k in pred[i]:
+                        if not queued[k]:
+                            queued[k] = True
+                            work.append(k)
+            live[f] = lv
+            h = (lv[fn.idx[fn.entry]] if n else 0) & ~(v0 * both)
+            if h & ~hin[f]:
+                hin[f] |= h
+                changed = True
+    site = {}
+    for f, fn in fns.items():
+        ops, succ, _p, call, ind, ret, _m = flow[f]
+        rets = set(ret)
+        site[f] = {}
+        for i, (a, _w) in enumerate(fn.ws):
+            if call[i] is None and not ind[i]:
+                continue
+            if any(live[f][k] & v0 for k in succ[i]) or (i in rets and hout[f]):
+                if ind[i] or callee(call[i])[1]:
+                    site[f][a] = True
+    return {f: _regs(m & 0xffffffff) for f, m in hin.items()}, {f for f in fns if hout[f]}, site
 
 
 if __name__ == '__main__':

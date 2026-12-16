@@ -6,6 +6,7 @@
 #include <enhance/voice.h>
 
 #include <game/dispatch.h>
+#include <game/level_map.h>
 #include <game/lib/ee_regs.h>
 #include <platform/platform.h>
 #include <runtime/kernel/ee_memory.h>
@@ -118,7 +119,7 @@ void row_step(int r, int dir) {
         if ((dir > 0 && on) || (dir < 0 && !on)) return;
         eer::Q128 keep[32];  // (the game's handler called by address, the exchange's registers kept)
         std::memcpy(keep, eer::g_xr, sizeof keep);
-        dispatch_tr(kSubtitlesToggle, 0, 0, 0, 0, 0, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        dispatch_tr(front_addr(kSubtitlesToggle), 0, 0, 0, 0, 0, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
         std::memcpy(eer::g_xr, keep, sizeof keep);
         return;
     }
@@ -184,7 +185,7 @@ void sound_step(int r, int dir) {
         if ((dir > 0 && stereo) || (dir < 0 && !stereo)) return;
         eer::Q128 keep[32];  // (the game's handler called by address, the exchange's registers kept)
         std::memcpy(keep, eer::g_xr, sizeof keep);
-        dispatch_tr(kSoundToggle, 0, 0, 0, 0, 0, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        dispatch_tr(front_addr(kSoundToggle), 0, 0, 0, 0, 0, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
         std::memcpy(eer::g_xr, keep, sizeof keep);
         return;
     }
@@ -314,7 +315,7 @@ bool advanced_intro_movie(uint32_t /*lsn*/, uint32_t /*mode*/, bool front) {
 }
 
 void advanced_game_frame() {
-    if (dispatch_overlay() != 0) return;  // (the front end)
+    if (!dispatch_front()) return;  // (the front end)
     const uint32_t pad = ee_read<uint32_t>(0x001d52fcu);  // (the menu's pad record: +0x1a4 the buttons pressed this frame)
     if (pad != 0 && pad < 0x2000000u && ee_read<uint32_t>(pad + 0x1a4) != 0) g_pressed_since_movie.store(true);
 }

@@ -4,6 +4,7 @@
 
 #include <game/common.h>
 #include <game/dispatch.h>
+#include <game/level_map.h>
 #include <game/lib/ee_regs.h>
 #include <game/lib/orig_regs.h>
 #include <game/ovl/gui_pages.h>
@@ -16,7 +17,7 @@ namespace rac3 {
 
 namespace {
 // the Options list's table (the boot module's data): 5 entries of 0x10 bytes, ended by a 0 text id
-constexpr uint32_t kTable = 0x0037f8b0;
+constexpr uint32_t kBootTable = 0x0037f8b0;  // (at its own address in the front end read back: table())
 constexpr uint32_t kEntry = 0x10;
 constexpr uint32_t kGameIds[5] = {0x508, 0x509, 0x148, 0x146, 0x14f};  // 16:9, Progressive Scan, 0x148, 0x146, the language
 constexpr int kMaxOurs = 4;  // our entries: in the places of the first four (16:9, Progressive Scan, Subtitles: M17, Sound: M20)
@@ -31,6 +32,8 @@ constexpr uint32_t kTextBase = 0x7e00;           // our pages' names (gui_pages.
 constexpr uint32_t kBlock = 0x000f0800, kSlot = 0x40;  // our strings here: the page's title
 constexpr uint32_t kTitle = 0x001c0004;           // the screen's title element (0x3e7ee8: its text)
 
+uint32_t table() { return front_addr(kBootTable); }
+
 int g_mode = -1;      // our page shown in the list (gui_pages' index), -1 the game's list
 int g_pending = -1;   // the page Cross chose (the handler ran inside the input's original)
 int g_swaps = 0;
@@ -39,7 +42,7 @@ const GuiPage* g_fe[kMaxOurs] = {};
 int g_fe_n = 0;
 PortedFn g_lang = nullptr;
 
-bool on() { return dispatch_overlay() == 0 && g_fe_n > 0; }
+bool on() { return dispatch_front() && g_fe_n > 0; }
 const GuiPage* fe_page(int k) { return k >= 0 && k < g_fe_n ? g_fe[k] : nullptr; }
 
 uint32_t put(uint32_t at, const std::string& s, uint32_t n) { return gui_put(at, s, n); }  // (M20: the accents, gui_pages.h)
@@ -51,19 +54,19 @@ bool swap_in() {
         return true;
     }
     for (int i = 0; i < 5; ++i)
-        if (lw(kTable + i * kEntry) != kGameIds[i]) return false;
-    for (uint32_t i = 0; i < sizeof g_saved; ++i) g_saved[i] = static_cast<uint8_t>(lbu(kTable + i));
+        if (lw(table() + i * kEntry) != kGameIds[i]) return false;
+    for (uint32_t i = 0; i < sizeof g_saved; ++i) g_saved[i] = static_cast<uint8_t>(lbu(table() + i));
     for (int k = 0; k < g_fe_n; ++k) {
-        sw(kTable + k * kEntry, kTextBase + static_cast<uint32_t>(k));
-        sw(kTable + k * kEntry + 8, kHandler);
+        sw(table() + k * kEntry, kTextBase + static_cast<uint32_t>(k));
+        sw(table() + k * kEntry + 8, kHandler);
     }
-    if (g_lang != nullptr) sw(kTable + kLangEntry * kEntry + 8, kLangHandler);
+    if (g_lang != nullptr) sw(table() + kLangEntry * kEntry + 8, kLangHandler);
     g_swaps = 1;
     return true;
 }
 void swap_out() {
     if (--g_swaps > 0) return;
-    for (uint32_t i = 0; i < sizeof g_saved; ++i) sb(kTable + i, g_saved[i]);
+    for (uint32_t i = 0; i < sizeof g_saved; ++i) sb(table() + i, g_saved[i]);
 }
 
 #define HOOK_PARAMS                                                                                                                  \
@@ -76,10 +79,10 @@ struct XrKeep {
     XrKeep() { std::memcpy(r, eer::g_xr, sizeof r); }
     ~XrKeep() { std::memcpy(eer::g_xr, r, sizeof r); }
 };
-// a function of the boot module called by address
+// a function of the boot module called by address (its copy in the front end read back)
 eer::TrRet game(uint32_t addr, uint64_t a0 = 0, uint64_t a1 = 0, uint64_t a2 = 0, uint64_t a3 = 0, float f12 = 0, float f13 = 0,
                 float f14 = 0, float f15 = 0, float f16 = 0) {
-    return dispatch_tr(addr, a0, a1, a2, a3, 0, 0, 0, 0, 0.0f, f12, f13, f14, f15, f16, 0.0f, 0.0f, 0.0f);
+    return dispatch_tr(front_addr(addr), a0, a1, a2, a3, 0, 0, 0, 0, 0.0f, f12, f13, f14, f15, f16, 0.0f, 0.0f, 0.0f);
 }
 float bits(uint32_t w) {
     float f;

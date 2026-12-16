@@ -2,6 +2,7 @@
 #include <enhance/language.h>
 
 #include <game/dispatch.h>
+#include <game/level_map.h>
 #include <game/lib/ee_regs.h>
 #include <platform/platform.h>
 #include <runtime/kernel/ee_memory.h>
@@ -92,12 +93,12 @@ void language_start(bool keep) {
 }
 
 void language_frame() {
-    if (dispatch_overlay() != 0) return;  // (the front end: its code, its bank)
+    if (!dispatch_front()) return;  // (the front end: its code, its bank)
     if (g_pending >= 0) {
         if (ee_read<uint32_t>(kBank) == 0) return;
         // orig: (none) as the menu's row sets it (language_cycle_ntsc 0x3b64d8, PAL 0x3b65b8): the byte, the bank loaded
         ee_write<uint8_t>(kLanguage, static_cast<uint8_t>(g_pending));
-        game_call(kTextBankLoad);
+        game_call(front_addr(kTextBankLoad));
         std::printf("[language] the text language set: %d\n", g_pending);
         g_pending = -1;
     }
@@ -124,7 +125,7 @@ void language_cycle() {
     if (lang == 0) lang = 1;
     lang = (lang + 1) % 6;
     ee_write<uint8_t>(kLanguage, static_cast<uint8_t>(lang));
-    game_call(kTextBankLoad);
+    game_call(front_addr(kTextBankLoad));
 }
 
 }  // namespace rac3::enhance

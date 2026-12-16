@@ -94,6 +94,7 @@ HEAD = '''// Generated at build time by tools/vu1local/gen_vu1l.py from your gam
 #include <game/vu/vu_programs.h>
 
 #include <runtime/vu/vu_efu.h>
+#include <runtime/vu/vu_bubble.h>
 #include <runtime/vu/vu_native.h>
 {inc}
 namespace rac3 {{

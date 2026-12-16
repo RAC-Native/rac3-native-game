@@ -478,6 +478,11 @@ def main():
     # continuations a+8, where a `jr ra` holding one goes back to (the fragment's `move ra,<link>` .. `jr ra`)
     inner_links = set()
     inner_jal = any((w >> 26) == 0 and (w & 0x3f) == 9 and ((w >> 11) & 31) != 31 and a in jts for a, w, _m, _o in ins)
+    import json as _json
+    xr = _json.load(open(o.xregs)) if o.xregs else {'xin': [], 'export': [], 'sites': {}}
+    loops = {int(k, 16): v for k, v in xr.get('loops', {}).items()}  # (regflow.Fn.loops: jr ra back to a jal's continuation)
+    for v in loops.values():
+        targets.update(v)
     for a, w, mn, ops in ins:  # first pass: the branch targets
         if (w >> 26) == 0 and (w & 0x3f) == 9 and ((w >> 11) & 31) != 31 and a in jts:
             inner_links.add(a + 8)
@@ -542,19 +547,23 @@ def main():
     out.extend(init)
     import json as _json
     import r5900dis as _dis
-    xr = _json.load(open(o.xregs)) if o.xregs else {'xin': [], 'export': [], 'sites': {}}
     for r in xr['xin']:  # (the registers the caller hands over beyond the arguments: those come as the parameters)
         if not 4 <= r <= 11:
             out.append(f'    {_dis.GPR[r]} = g_xr[{r}];')
+    for r in xr.get('hin', []):  # (a vector passed by value in one register: the argument's upper half, regflow.wide)
+        out.append(f'    {_dis.GPR[r]}.hi = g_xr[{r}].hi;')
     exports = ' '.join(f'g_xr[{r}] = {_dis.GPR[r]};' for r in xr['export'])
     sp_data = bool(xr.get('spdata'))  # (sp as data: a jalr's callee hands it back moved)
+    wide_v0 = set(xr.get('wide_v0', []))  # (the calls whose 128-bit v0 is read)
     def site(ds_addr):
         """(before, after) a call whose delay slot is at ds_addr: the callee's registers handed over and taken back."""
         e = xr['sites'].get('%x' % ds_addr)
+        vec = ''.join(f'g_xr[{r}] = {_dis.GPR[r]}; ' for r in xr.get('wide', {}).get('%x' % ds_addr, []))
+        v0hi = ' v0.hi = g_xr[2].hi;' if '%x' % ds_addr in wide_v0 else ''
         if not e:
-            return '', ''
-        return (''.join(f'g_xr[{r}] = {_dis.GPR[r]}; ' for r in e['in'] if not 4 <= r <= 11),
-                ''.join(f' {_dis.GPR[r]} = g_xr[{r}];' for r in e['back']))
+            return vec, v0hi
+        return (''.join(f'g_xr[{r}] = {_dis.GPR[r]}; ' for r in e['in'] if not 4 <= r <= 11) + vec,
+                ''.join(f' {_dis.GPR[r]} = g_xr[{r}];' for r in e['back']) + v0hi)
     if gp_const is not None:
         out.append(f'    set32(gp, {lit(gp_const)});  // the image\'s $gp (crt0)')
     if 29 in xr['xin']:  # (sp used as data: the caller's, from the exchange, already loaded)
@@ -628,6 +637,9 @@ def main():
                 out.append(f'    {dst}{dcomment}')
             for lk in sorted(inner_links):  # (ra set to the continuation of a jalr into the function's own code)
                 out.append(f'    if (ra.w() == {lit(lk)}) goto L_{lk:06x};  // jr ra: back to the jalr at 0x{lk - 8:08x}')
+            for lk in loops.get(a, []):
+                if lk not in inner_links:
+                    out.append(f'    if (ra.w() == {lit(lk)}) goto L_{lk:06x};  // jr ra: the loop over the subroutine called at 0x{lk - 8:08x}')
             out.append(f'    {ret_stmt()}  // jr ra')
         elif kind == 'jr' and (cond in ra_copies or cond in link_regs) and a not in jts:  # (a copy of ra: `move t9,ra` .. `jr t9`, or the link
             # register a hand-written caller's `jalr t7,..` set, which the function never writes: a return)
@@ -646,7 +658,7 @@ def main():
                 out.append('        const TrRet r = dispatch_tr(target, ' + ', '.join('%s.lo' % x for x in IREGS) + ', '
                            + ', '.join('fr[%d]' % k for k in UFREGS) + ');')
                 out.append('        ' + ' '.join(f'{_d6.GPR[r]} = g_xr[{r}];' for r in range(1, 32) if r not in (2, 28, 29)))
-                out.append('        v0.lo = r.v0;')
+                out.append('        v0.lo = r.v0;' + (' v0.hi = g_xr[2].hi;' if '%x' % (a + 4) in wide_v0 else ''))
                 out.append('        fr[0] = r.f0;')
                 out.append('    }')
                 out.append(f'    {ret_stmt()}')
@@ -656,7 +668,7 @@ def main():
                 out.append(f'    switch ({cond}.w()) {{  // jr {cond}')
                 for tv in dict.fromkeys(tl):
                     out.append(f'    case 0x{tv:x}u: goto L_{tv:06x};')
-                out.append(f'    default: {ret_stmt()}  // (a target outside the table)')
+                out.append(f'    default: jump_outside(0x{a:x}u, {cond}.w()); {ret_stmt()}  // (a target outside the table)')
                 out.append('    }')
         elif kind == 'jalrx':  # jalr rd,rs: the whole register file handed over and taken back (the callee's are unknown here)
             import r5900dis as _d3
@@ -678,7 +690,7 @@ def main():
             out.append('        const TrRet r = dispatch_tr(target, ' + ', '.join('%s.lo' % x for x in IREGS) + ', '
                        + ', '.join('fr[%d]' % k for k in UFREGS) + ');')
             out.append('        ' + ' '.join(f'{_d3.GPR[r]} = g_xr[{r}];' for r in allr + ([29] if sp_data else []) if r != 2))
-            out.append('        v0.lo = r.v0;')
+            out.append('        v0.lo = r.v0;' + (' v0.hi = g_xr[2].hi;' if '%x' % (a + 4) in wide_v0 else ''))
             out.append('        fr[0] = r.f0;')
             out.append('    }')
         elif kind == 'jalr':  # the target read before the delay slot; the callee through the dispatcher (src/game/dispatch.h),
@@ -693,7 +705,7 @@ def main():
             out.append('        const TrRet r = dispatch_tr(target, ' + ', '.join('%s.lo' % x for x in IREGS) + ', '
                        + ', '.join('fr[%d]' % k for k in UFREGS) + ');')
             out.append('        ' + ' '.join(f'{_d5.GPR[r]} = g_xr[{r}];' for r in range(1, 32) if r not in (2, 28) and (r != 29 or sp_data)))
-            out.append('        v0.lo = r.v0;')
+            out.append('        v0.lo = r.v0;' + (' v0.hi = g_xr[2].hi;' if '%x' % (a + 4) in wide_v0 else ''))
             out.append('        fr[0] = r.f0;')
             out.append('    }')
         elif kind == 'bal':  # bltzal / bgezal: the condition (read before the delay slot), the slot, ra, the call when it holds

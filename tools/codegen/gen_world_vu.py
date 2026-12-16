@@ -52,6 +52,7 @@ HEAD_EXACT = '''// Ported VU1 micro code (tools/codegen/gen_world_vu.py: tools/c
 // Each step runs the instruction at the pipeline's pc exactly as the VU interpreter does (runtime/vu/vu_native.h).
 #include <game/vu/vu_programs.h>
 
+#include <runtime/vu/vu_bubble.h>
 #include <runtime/vu/vu_native.h>
 
 namespace rac3 {{
@@ -65,6 +66,7 @@ HEAD_FAST = '''// Ported VU1 micro code, fast form (tools/codegen/gen_world_vu.p
 // and to the VU interpreter (RAC3_VU_SELFCHECK=1 compares it with the interpreter at every start).
 #include <game/vu/vu_programs.h>
 
+#include <runtime/vu/vu_bubble.h>
 #include <runtime/vu/vu_native.h>
 #include <runtime/vu/vu_native_fast.h>
 
@@ -78,6 +80,7 @@ HEAD_VU0 = '''// Ported VU0 micro code (tools/codegen/gen_world_vu.py: tools/cod
 // MPG'd from the core's data ({src}). {form}
 #include <game/vu/vu_programs.h>
 
+#include <runtime/vu/vu_bubble.h>
 #include <runtime/vu/vu_native.h>
 {fast_inc}
 namespace rac3 {{
@@ -130,7 +133,7 @@ def main():
         mem += b'\0' * (16384 - len(mem))
         last = n - 1
         fmt = dict(name=name, n=n, last=last, src=src, what=WHAT[name])
-        exact = HEAD_EXACT.format(**fmt) + vu2cpp.gen(mem, 0, last, 'vu1_%s_step' % name) + '\n\n}  // namespace rac3\n'
+        exact = HEAD_EXACT.format(**fmt) + vu2cpp.gen(mem, 0, last, 'vu1_%s_step' % name, [e for e in entries if e < n]) + '\n\n}  // namespace rac3\n'
         gen_common.write_if_changed(os.path.join(out, 'vu1_%s.cpp' % name), exact)
         fast = HEAD_FAST.format(**fmt) + vu2cpp_fast.gen_fast(mem, 0, last, 'vu1_%s_fast' % name, [e for e in entries if e < n], 'vu1_%s_step' % name, False, 2048,
                                                               False, None) + '\n\n}  // namespace rac3\n'
@@ -142,7 +145,7 @@ def main():
         src = ', '.join('MPG %#010x' % m for m in mpgs)
         exact = HEAD_VU0.format(fast='', first=first, last=last, src=src, src0=mpgs[0] + 4, fast_inc='',
                                 form='Each step runs the instruction at the pipeline\'s pc exactly as the VU interpreter does, resumable at any address.')
-        exact += vu2cpp.gen(mem, first, last, 'vu0_%s_step' % name) + '\n\n}  // namespace rac3\n'
+        exact += vu2cpp.gen(mem, first, last, 'vu0_%s_step' % name, entries) + '\n\n}  // namespace rac3\n'
         gen_common.write_if_changed(os.path.join(out, 'vu0_%s.cpp' % name), exact)
         fast = HEAD_VU0.format(fast=' --fast', first=first, last=last, src=src, src0=mpgs[0] + 4, fast_inc='#include <runtime/vu/vu_native_fast.h>\n',
                                form='The fast form of vu0_%s.cpp: basic blocks, a taken backward jump a stop (the EE looks at VU0 there).' % name)

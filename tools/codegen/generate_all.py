@@ -168,6 +168,10 @@ def verify_strip(sel, us, jobs):
 
 def main():
     a = sys.argv[1:]
+    known = ('--out', '--no-insn-comments', '--jobs', '--only', '--check', '--verify-strip', '--list', '--files', '--code-inputs')
+    bad = [x for x in a if x.startswith('-') and x not in known]
+    if bad:  # (nothing generated for an option unknown: --help rewrote the player's files)
+        sys.exit('generate_all: %s: not an option; see the top of this file' % ' '.join(bad))
     opt = lambda k, dflt=None: a[a.index(k) + 1] if k in a else dflt
     us = units()
     if '--list' in a:
