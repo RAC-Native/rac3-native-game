@@ -1,3 +1,7 @@
+// Grouped pause pages (M3): pause_list.h, enhance/pause_menu.h and docs/settings.md.
+// In this layout Controls takes the camera entry and links to the original screen.
+// The front end and the legacy headless layout retain the M7 descriptors below.
+//
 // The Options pages of ours (M7; docs/settings.md "The in-game pages"): entries added to level 1's pause menu Options list
 // (Save, Load, Controls / Camera, Audio / Visual, then ours, then Quit Game), each opening the Audio / Visual page's screen with
 // our rows instead of the game's. Everything on screen is the game's own GUI code drawing it: the Options page's start, update

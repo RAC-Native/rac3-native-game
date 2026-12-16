@@ -140,12 +140,20 @@ void on_call(uint32_t addr, uint64_t a0, bool after) {
     else close_element();
 }
 
+// orig: (none) on_call set or taken away, the observer there before (src/enhance/control_style.cpp's) put back
+void observe(bool on) {
+    static TrCallObserver before = nullptr;
+    if (on == (g_tr_call_observer == &on_call)) return;
+    if (on) before = g_tr_call_observer;
+    g_tr_call_observer = on ? &on_call : before;
+}
+
 // orig: (none) render_frame_window.h: the draw frame's start (part 0) and its HUD block's calls
 void on_part(int part, bool after) {
     if (view_widen_run() == 2) return;  // (the game's own run: its drawing is not shown)
     if (part == 0) {
         g_open.clear();
-        g_tr_call_observer = nullptr;
+        observe(false);
         if (!wanted()) {
             g_notes.clear();
             ++g_ver;
@@ -167,10 +175,10 @@ void on_part(int part, bool after) {
     if (!wanted()) return;
     if (!after) {
         open_element(part, 0, 0);
-        g_tr_call_observer = &on_call;  // (the calls by address inside the block: only there)
+        observe(true);  // (the calls by address inside the block: only there)
     } else {
         close_element();
-        if (g_open.empty()) g_tr_call_observer = nullptr;
+        if (g_open.empty()) observe(false);
     }
 }
 

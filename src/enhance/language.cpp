@@ -57,6 +57,19 @@ int read_kept() {
     return got;
 }
 
+// orig: (none) the language written to console.txt
+void write_kept(int lang) {
+    g_kept = lang;
+    const std::filesystem::path p = file();
+    std::error_code ec;
+    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+    if (std::FILE* f = platform::open_file(p, "w")) {
+        std::fprintf(f, "language %d\n", lang);
+        std::fclose(f);
+        std::printf("[language] the console's language kept: %d (%s)\n", lang, p.string().c_str());
+    }
+}
+
 // a game function of the boot module called by address between frames, the exchange's registers put back
 void game_call(uint32_t addr) {
     eer::Q128 keep[32];
@@ -92,6 +105,20 @@ void language_start(bool keep) {
     if (want != 0) g_pending = want;
 }
 
+// orig: (none) The level has no front-end bank loader. Keep its active
+// language unchanged until the title screen is back in memory. The choice is
+// kept at once: the player may quit from the level.
+int pause_language(int direction) {
+    const int lang = g_pending >= 0 ? g_pending : ee_read<uint8_t>(kLanguage);
+    int index = valid(lang) && lang > 0 ? lang - 1 : 0;
+    if (direction) {
+        index = (index + direction + 5) % 5;
+        g_pending = index ? index + 1 : 0;
+        if (g_keep && !g_env) write_kept(g_pending);
+    }
+    return index;
+}
+
 void language_frame() {
     if (!dispatch_front()) return;  // (the front end: its code, its bank)
     if (g_pending >= 0) {
@@ -105,15 +132,7 @@ void language_frame() {
     if (!g_keep || g_env) return;
     const int lang = ee_read<uint8_t>(kLanguage);
     if (lang == g_kept || !valid(lang)) return;
-    g_kept = lang;
-    const std::filesystem::path p = file();
-    std::error_code ec;
-    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
-    if (std::FILE* f = platform::open_file(p, "w")) {
-        std::fprintf(f, "language %d\n", lang);
-        std::fclose(f);
-        std::printf("[language] the console's language kept: %d (%s)\n", lang, p.string().c_str());
-    }
+    write_kept(lang);
 }
 
 bool language_all_texts() { return g_all; }

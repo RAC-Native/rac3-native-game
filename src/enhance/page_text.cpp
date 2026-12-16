@@ -16,6 +16,74 @@ struct Text {
     const char* t[5];
 };
 constexpr Text kTexts[] = {
+    // Pause sections and contextual help
+    {{"CAMERA", "CAMÉRA", "KAMERA", "CÁMARA", "TELECAMERA"}},
+    {{"DISPLAY", "AFFICHAGE", "ANZEIGE", "PANTALLA", "SCHERMO"}},
+    {{"GAMEPLAY", "JEU", "SPIEL", "JUEGO", "GIOCO"}},
+    {{"LANGUAGE", "LANGUE", "SPRACHE", "IDIOMA", "LINGUA"}},
+    {{"Style", "Style", "Stil", "Estilo", "Stile"}},
+    {{"Buttons", "Touches", "Tasten", "Botones", "Tasti"}},
+    {{"Feedback", "Retour", "Rückmeldung", "Respuesta", "Feedback"}},
+    {{"Camera mode", "Mode caméra", "Kameramodus", "Modo cámara", "Mod. telecamera"}},
+    {{"3rd", "3ème pers.", "3. Person", "3a pers.", "3a pers."}},
+    {{"Strafe", "Dépl. lat.", "Seitw.", "Bloqueado", "Bloccato"}},
+    {{"1st", "1ère pers.", "1. Person", "1a pers.", "1a pers."}},
+    {{"Text", "Texte", "Text", "Texto", "Testo"}},
+    {{"Device to configure", "Périphérique à configurer", "Gerät für die Belegung wählen", "Dispositivo para configurar", "Dispositivo da configurare"}},
+    {{"Choose the controller", "Choisir la manette", "Controller wählen", "Elegir el mando", "Scegli il controller"}},
+    {{"Cross, then press a button on the pad", "Croix, puis un bouton de la manette", "Kreuz, dann Taste am Controller", "Equis y un botón del mando", "Croce, poi un tasto sul controller"}},
+    {{"AUTO: every connected pad", "AUTO : toutes les manettes", "AUTO: alle Controller", "AUTO: todos los mandos", "AUTO: tutti i controller"}},
+    {{"Change the buttons", "Modifier les touches", "Tasten ändern", "Cambiar los botones", "Cambia i tasti"}},
+    {{"Output mode", "Mono ou stéréo", "Mono oder Stereo", "Mono o estéreo", "Mono o stereo"}},
+    {{"Menus and subtitles", "Menus et sous-titres", "Menüs und Untertitel", "Menús y subtítulos", "Menu e sottotitoli"}},
+    {{"Subtitles in the movies", "Sous-titres des vidéos", "Untertitel in den Filmen", "Subtítulos de los vídeos", "Sottotitoli dei filmati"}},
+    {{"The PAL version's texts", "Textes de la version PAL", "Texte der PAL-Version", "Textos de la versión PAL", "Testi della versione PAL"}},
+    {{"Style and aim", "Style et visée", "Stil und Zielen", "Estilo y puntería", "Stile e mira"}},
+    {{"Press X to assign", "Appuie sur X pour attribuer", "Mit X neu belegen", "Pulsa X para asignar", "Premi X per assegnare"}},
+    {{"Reset device", "Rétablir les touches", "Standardbelegung laden", "Restaurar botones", "Ripristina i comandi"}},
+    {{"Mouse settings", "Régler la vue à la souris", "Kamera mit der Maus steuern", "Ajustar vista con ratón", "Regola la visuale col mouse"}},
+    {{"Mouse input", "Direct ou via le joystick", "Direkt oder Stick simulieren", "Directo o con joystick", "Diretto o tramite levetta"}},
+    {{"Mouse speed", "Vitesse de la souris", "Mausgeschwindigkeit", "Velocidad del ratón", "Velocità del mouse"}},
+    {{"Vertical axis", "Inverser la vue verticale", "Blickrichtung umkehren", "Invertir el eje vertical", "Inverti la visuale verticale"}},
+    {{"Pad effects", "Vibration de la manette", "Controller-Vibration", "Vibración del mando", "Vibrazione del controller"}},
+    {{"Restart to apply", "Redémarrer pour appliquer", "Neustart erforderlich", "Reinicia para aplicar", "Riavvia per applicare"}},
+    {{"Picture effects", "Active les effets avancés", "Grafikeffekte aktivieren", "Activar efectos avanzados", "Attiva gli effetti avanzati"}},
+    {{"Audio mix", "Précision du mixage", "Genauigkeit der Mischung", "Precisión de la mezcla", "Precisione del mix"}},
+    {{"Output channels", "Canaux de sortie", "Ausgabekanäle", "Canales de salida", "Canali di uscita"}},
+    {{"On return to title", "Au retour au menu principal", "Ab Rückkehr ins Hauptmenü", "Al volver al menú principal", "Al ritorno al menu principale"}},
+    {{"Voice language", "Langue des voix", "Sprachausgabe", "Idioma de las voces", "Lingua del doppiaggio"}},
+    {{"Inactive window", "Pause en arrière-plan", "Pause im Hintergrund", "Pausa en segundo plano", "Pausa in secondo piano"}},
+    {{"Opening movies", "Vidéos de démarrage", "Startvideos abspielen", "Vídeos de inicio", "Filmati di avvio"}},
+    {{"Transition speed", "Vitesse des transitions", "Tempo der Übergänge", "Velocidad de transición", "Velocità delle transizioni"}},
+
+    {{"Enable Enhanced for more", "Active Amélioré pour régler", "Mehr Optionen mit Verbessert", "Activa Mejorado para ajustar", "Attiva Migliorata per regolare"}},
+    {{"Change style", "Changer de style", "Stil wechseln", "Cambiar estilo", "Cambia stile"}},
+    {{"Axes and rotation speed", "Axes et vitesse de rotation", "Achsen und Drehgeschwindigkeit", "Ejes y velocidad de giro", "Assi e velocità di rotazione"}},
+    {{"Controls / Camera", "Commandes / Caméra", "Steuerung / Kamera", "Controles / Cámara", "Controlli / Telecamera"}},
+    {{"Triggers", "Gâchettes", "Trigger", "Gatillos", "Grilletti"}},
+    {{"Modern + DualSense", "Moderne + DualSense", "Modern + DualSense", "Moderno + DualSense", "Moderna + DualSense"}},
+    {{"Window or full screen", "Fenêtre ou plein écran", "Fenster oder Vollbild", "Ventana o pantalla completa", "Finestra o schermo intero"}},
+    {{"Full-screen monitor", "Écran du mode plein écran", "Monitor für Vollbild", "Monitor de pantalla completa", "Monitor a schermo intero"}},
+    {{"Size in windowed mode", "Dimensions de la fenêtre", "Größe im Fenstermodus", "Tamaño de la ventana", "Dimensioni della finestra"}},
+    {{"Sync to the monitor", "Synchroniser avec l'écran", "Mit Monitor synchronisieren", "Sincronizar con la pantalla", "Sincronizza col monitor"}},
+    {{"Maximum frames per second", "Images par seconde au maximum", "Maximale Bilder pro Sekunde", "Máximo de imágenes por segundo", "Limite fotogrammi al secondo"}},
+    {{"3D resolution only", "Résolution de la 3D seule", "Nur die 3D-Auflösung", "Solo resolución 3D", "Solo risoluzione 3D"}},
+    {{"Width of the game view", "Largeur de la vue du jeu", "Breite des Spielbildes", "Anchura de la vista del juego", "Larghezza della visuale"}},
+    {{"Black bars or stretch", "Bandes noires ou étirement", "Balken oder Streckung", "Barras negras o estirar", "Bande nere o estensione"}},
+    {{"Counter placement", "Position des compteurs", "Position der Anzeigen", "Posición de contadores", "Posizione dei contatori"}},
+    {{"Camera viewing angle", "Angle de la caméra", "Blickwinkel der Kamera", "Ángulo de visión", "Angolo di visuale"}},
+    {{"Detail of distant objects", "Détail des objets éloignés", "Details entfernter Objekte", "Detalle de objetos lejanos", "Dettaglio oggetti lontani"}},
+    {{"Texture resolution", "Résolution des textures", "Texturauflösung", "Resolución de texturas", "Risoluzione texture"}},
+    {{"Apply a group of settings", "Appliquer un profil", "Grafikprofil anwenden", "Aplicar un perfil", "Applica un profilo grafico"}},
+    {{"Scene lighting quality", "Qualité de l'éclairage", "Qualität der Beleuchtung", "Calidad de iluminación", "Qualità illuminazione"}},
+    {{"Darkness of shadows", "Intensité des ombres", "Dunkelheit der Schatten", "Intensidad de sombras", "Intensità delle ombre"}},
+    {{"Shadow range", "Portée des ombres", "Schattenreichweite", "Alcance de sombras", "Distanza delle ombre"}},
+    {{"Moving shadows", "Ombres mobiles", "Bewegliche Schatten", "Sombras en movimiento", "Ombre in movimento"}},
+    {{"Extra light sources", "Éclairages supplémentaires", "Weitere Lichtquellen", "Luces adicionales", "Luci aggiuntive"}},
+    {{"Shading in corners", "Ombres dans les angles", "Schatten in Ecken", "Sombras en esquinas", "Ombre negli angoli"}},
+    {{"Depth of contact shadows", "Densité des ombres de contact", "Stärke der Kontaktschatten", "Sombras de contacto", "Intensità ombre di contatto"}},
+    {{"Sunbeam quality", "Qualité des rayons", "Qualität der Sonnenstrahlen", "Calidad de rayos solares", "Qualità raggi solari"}},
+    {{"Airborne particles", "Particules en suspension", "Partikel in der Luft", "Partículas en el aire", "Particelle in sospensione"}},
     // the pages (their Options entries and titles)
     {{"GRAPHICS", "GRAPHISMES", "GRAFIK", "GRÁFICOS", "GRAFICA"}},  // (rac1)
     {{"CONTROLS", "COMMANDES", "STEUERUNG", "CONTROLES", "CONTROLLI"}},  // (rac1; French the game's COMMANDES / CAMÉRA)
@@ -75,6 +143,8 @@ constexpr Text kTexts[] = {
     {{"Device", "Périphérique", "Gerät", "Dispositivo", "Dispositivo"}},  // (rac1)
     {{"Gamepad", "Manette", "Gamepad", "Mando", "Gamepad"}},  // (rac1)
     {{"Keyboard / Mouse", "Clavier / Souris", "Tastatur / Maus", "Teclado / Ratón", "Tastiera / Mouse"}},  // (rac1)
+    {{"Controller", "Manette", "Controller", "Mando", "Controller"}},  // (2026-12-15: which gamepad, rac-engine pad-choose.md)
+    {{"not connected", "non connectée", "nicht verbunden", "no conectado", "non collegato"}},
     {{"Cross", "Croix", "Kreuz", "Equis", "Croce"}},  // (rac1)
     {{"Circle", "Rond", "Kreis", "Círculo", "Cerchio"}},  // (rac1)
     {{"Square", "Carré", "Quadrat", "Cuadrado", "Quadrato"}},  // (rac1)
@@ -108,6 +178,23 @@ constexpr Text kTexts[] = {
     {{"Stick", "Joystick", "Stick", "Stick", "Levetta"}},  // (rac1; French as the Right Stick row's)
     {{"Mouse Sensitivity", "Sensibilité souris", "Mausempfindlichkeit", "Sensibilidad del ratón", "Sensibilità mouse"}},  // (rac1)
     {{"Vibration Strength", "Force des vibrations", "Vibrationsstärke", "Intensidad de vibración", "Intensità vibrazione"}},
+    // (the Modern control style; "Modern" and the triggers' name rac1's)
+    {{"Control Style", "Style de commandes", "Steuerungsstil", "Estilo de control", "Stile di controllo"}},
+    {{"Third Person", "Troisième personne", "Third-Person", "Tercera persona", "Terza persona"}},
+    {{"Modern", "Moderne", "Modern", "Moderno", "Moderno"}},
+    {{"MODERN", "MODERNE", "MODERN", "MODERNO", "MODERNA"}},
+    {{"MODERN MODE", "MODE MODERNE", "MODERNER MODUS", "MODO MODERNO", "STILE MODERNO"}},  // (the game's Camera Mode row)
+    {{"Aim", "Viser", "Zielen", "Apuntar", "Mira"}},  // (its pad picture)
+    {{"Aim View", "Vue de visée", "Zielansicht", "Vista de apuntado", "Visuale di mira"}},
+    {{"Shoulder", "Épaule", "Schulter", "Hombro", "Spalla"}},
+    {{"SHOULDER", "ÉPAULE", "SCHULTER", "HOMBRO", "IN SPALLA"}},
+    {{"Centred", "Centrée", "Zentriert", "Centrada", "Centrata"}},
+    {{"Aim Distance", "Distance de visée", "Zielabstand", "Distancia de apuntado", "Distanza di mira"}},
+    {{"Aim Side Offset", "Décalage de visée", "Seitenversatz", "Desvío lateral", "Scarto laterale"}},
+    {{"Trigger Fire", "Tir à la gâchette", "Feuern mit Trigger", "Disparo con gatillo", "Fuoco col grilletto"}},
+    {{"Aim in Fixed Cameras", "Visée en caméra fixe", "Zielen bei fester Kamera", "Apuntar con cámara fija", "Mira con camera fissa"}},
+    {{"Adaptive Triggers", "Gâchettes adaptatives", "Adaptive Trigger", "Gatillos adaptativos", "Grilletti adattivi"}},
+    {{"DualSense only", "DualSense seul", "Nur DualSense", "Solo DualSense", "Solo DualSense"}},
 
     // Advanced
     {{"Subtitles", "Sous-titres", "Untertitel", "Subtítulos", "Sottotitoli"}},  // (game: 0x148)
