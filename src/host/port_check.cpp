@@ -3,6 +3,7 @@
 #include <game/level_map.h>
 
 #include <host/ee_run_state.h>
+#include <perf/collision.h>
 
 #include <game/dispatch.h>
 #include <game/lib/ee_regs.h>
@@ -30,7 +31,7 @@ namespace rac3::host {
 
 namespace {
 
-constexpr int kMax = 8;
+constexpr int kMax = 12;
 constexpr uint32_t kCursor = 0x001e10e8;  // the frame packet's cursor (level 1)
 
 struct Point {
@@ -38,6 +39,7 @@ struct Point {
     const char* name = "";
     HookFn port = nullptr;
     bool checked = false;
+    bool query = false;  // (a collision query, src/perf/collision.h: its work is on the host, what it leaves is compared)
     uint64_t calls = 0, outside = 0, bad = 0, bytes = 0, chain = 0, sink = 0, xr_caller_saved = 0;
 };
 Point g_pts[kMax];
@@ -50,6 +52,10 @@ using State = EeRunState;
 void save(State& s) { ee_run_save(s); }
 void restore(const State& s) { ee_run_restore(s); }
 void undo(const std::vector<EeByteRun>& runs) { ee_run_undo(runs); }
+struct ByteDiff;
+// what a query leaves for the game: not the scratchpad, its part of the stack, the second word of a joint cache's key and the fourth
+// lanes left with an old register's value (the hit block's, a triangle list's: engine/docs/shared-collision.md "Not compared")
+std::vector<ByteDiff> query_diffs(const std::vector<EeByteRun>& a, const std::vector<EeByteRun>& b);
 uint64_t run_bytes(const std::vector<EeByteRun>& runs) {
     uint64_t n = 0;
     for (const EeByteRun& r : runs) n += r.after.size();
@@ -87,6 +93,19 @@ std::vector<ByteDiff> byte_diffs(const std::vector<EeByteRun>& a, const std::vec
             out.push_back({all[i].addr, all[i].side == 0 ? all[i].v : -1, all[i].side == 1 ? all[i].v : -1, all[i].before});
             ++i;
         }
+    }
+    return out;
+}
+std::vector<ByteDiff> query_diffs(const std::vector<EeByteRun>& a, const std::vector<EeByteRun>& b) {
+    std::vector<ByteDiff> out;
+    const uint32_t hit = LV(0x001eaa80), keys = ee_read<uint32_t>(hit + 8), list = ee_read<uint32_t>(LV(0x001dfc88)), sp = ee_stack_ptr();
+    for (const ByteDiff& d : byte_diffs(a, b, 100000)) {
+        const uint32_t x = d.addr;
+        if (x >= 0x70000000u || (x < sp && x >= sp - 0x4000)) continue;
+        if (x >= keys && x < keys + 0x40 && ((x - keys) & 4) != 0) continue;
+        if (x >= hit && x < hit + 0x80 && ((x - hit) & 0xc) == 0xc && (x - hit) >= 0x2c) continue;
+        if (x >= list && x < list + 512 * 0x40 && ((x - list) & 0x3c) == 0x2c) continue;
+        out.push_back(d);
     }
     return out;
 }
@@ -197,6 +216,21 @@ eer::TrRet check_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
                       static_cast<unsigned long long>(after_p.xr[r].lo));
         xd += t;
     }
+    if (p.query) {
+        const std::vector<ByteDiff> diffs = query_diffs(ro, rp);
+        std::string vf;
+        for (int i = 25; i < 30; ++i)
+            if (std::memcmp(&after_o.vu0.st.vf[i], &after_p.vu0.st.vf[i], 12) != 0) vf += " vf" + std::to_string(i);
+        if (diffs.empty() && vf.empty() && static_cast<uint32_t>(o.v0) == static_cast<uint32_t>(q.v0)) return q;
+        ++p.bad;
+        if (g_described++ < g_describe) {
+            std::fprintf(stderr, "[port check] %s frame %llu: DIFFERS (v0 %x / %x, %zu bytes;%s; flags %x %x)\n", p.name, static_cast<unsigned long long>(g_frame),
+                         static_cast<uint32_t>(o.v0), static_cast<uint32_t>(q.v0), diffs.size(), vf.c_str(), static_cast<uint32_t>(a1), static_cast<uint32_t>(a2));
+            for (size_t i = 0; i < diffs.size() && i < 24; ++i)
+                std::fprintf(stderr, "[port check]   %08x: before %02x, orig %s, port %s\n", diffs[i].addr, diffs[i].before, hex2(diffs[i].orig).c_str(), hex2(diffs[i].port).c_str());
+        }
+        return q;
+    }
     const bool ret_same = o.v0 == q.v0 && std::memcmp(&o.f0, &q.f0, 4) == 0;
     if (mem_same && vd.empty() && hd.empty() && xd.empty() && ret_same && cur_o == cur_p && sink_o == sink_p && hash_o == hash_p) return q;
     ++p.bad;
@@ -216,7 +250,8 @@ eer::TrRet check_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
 }
 
 constexpr HookFn kHooks[kMax] = {&check_hook<0>, &check_hook<1>, &check_hook<2>, &check_hook<3>,
-                                 &check_hook<4>, &check_hook<5>, &check_hook<6>, &check_hook<7>};
+                                 &check_hook<4>, &check_hook<5>, &check_hook<6>, &check_hook<7>,
+                                 &check_hook<8>, &check_hook<9>, &check_hook<10>, &check_hook<11>};
 
 bool wanted(const char* list, const char* name) {
     if (std::strcmp(list, "all") == 0 || std::strcmp(list, "1") == 0) return true;
@@ -249,6 +284,13 @@ bool port_check_install() {
         dispatch_set_hook(pts[i].addr, kHooks[i]);
     }
     g_n = n < kMax ? n : kMax;
+    const perf::collision::Query* queries = perf::collision::queries(&n);
+    for (int i = 0; i < n && g_n < kMax; ++i, ++g_n) {
+        Point& p = g_pts[g_n];
+        p.addr = queries[i].addr, p.name = queries[i].name, p.port = queries[i].hook, p.query = true;
+        p.checked = wanted(list, p.name);
+        dispatch_set_hook(p.addr, kHooks[g_n]);
+    }
     g_on = true;
     g_dma_sink_hash_on = true;  // (M24: the sink's hash made for the check only)
     std::fprintf(stderr, "[port check] on: frames %llu..%llu\n", static_cast<unsigned long long>(g_from), static_cast<unsigned long long>(g_to));

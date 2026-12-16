@@ -71,3 +71,9 @@
 0x0049cc58  # the Controls / Camera pages
 0x0049cda8  # the Controls / Camera pages
 0x0049cb48  # the Controls / Camera pages
+# the collision queries (the engine's module `collision`, engine/docs/shared-collision.md; src/perf/collision.h)
+0x003f8448  # the segment
+0x003f9498  # the sphere
+0x003fa2d8  # the upright capsule
+0x003fb1d0  # the mobys a sphere touches
+0x003fbaf8  # the hero's mesh
