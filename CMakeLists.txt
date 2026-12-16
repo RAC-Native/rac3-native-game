@@ -242,6 +242,7 @@ set(RAC3_HOST_SOURCES
     src/render/render_view.cpp
     src/render/view_flight.cpp
     src/render/view_widen.cpp
+    src/render/stage_ends.cpp  # (the vid-comics: the wide picture stops at the stage's ends)
     src/render/hud_wide.cpp
     src/render/view_lod.cpp
     src/render/mrp_lighting.cpp  # (M12: rac1's modern lighting, docs/lighting.md)

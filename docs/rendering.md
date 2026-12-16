@@ -1144,6 +1144,16 @@ In a flight that starts in a level the two packet buffers are 0x100000 apart, no
 (`hud_wide_frame_end`) is bounded by the other buffer's start (`packet_end`), or that frame's later parts (the particles, the planet)
 are taken for the HUD and narrowed. `tools/checks/flight_wide.py <shots>` checks the stars at both sides and the planet's roundness.
 
+## The vid-comics' stages (2026-12-16)
+
+Levels 30 to 36 are side-scrollers: a stage ends where the 4:3 picture no longer looks, and a wide picture showed nothing there (black, or
+level 35's grey clear colour). `src/render/stage_ends.cpp` puts the drawn camera along the stage for the frame, as a side-scroller's does at
+the edge of its map: the picture's side stops at the stage's end and the hero is off the middle, never nearer to the side than 0.85 of the
+half picture (at the very end of a stage a thin black strip stays). A stage narrower than the picture (level 35's shafts) is in its middle,
+black beside it. The game's camera is put back after the frame, so the game plays as before; at 4:3 nothing changes. The ends are in a
+table, by level and height, measured with `RAC3_STAGE_AT=<along>:<height>,...` (the drawn camera 40 frames at each place) and from the
+ground's vertices; levels 31 to 34 have a backdrop behind everything and need none.
+
 ## Switches
 
 - M60's: `RAC3_PERF_REPLICA_REPLACE=0` (Vulkan) the replica's replace blends drawn blended as before (default: blending off for them, above, "M60").

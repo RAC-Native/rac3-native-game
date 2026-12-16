@@ -1,6 +1,7 @@
 // The widened view (view_widen.h). Host code, and the hand port of RAC3's projection set-up 0x3ffac8.
 #include <render/view_widen.h>
 #include <render/hud_wide.h>
+#include <render/stage_ends.h>
 #include <render/view_lod.h>
 
 #include <game/level_map.h>
@@ -2213,6 +2214,7 @@ eer::TrRet once_frame(const Run& run, float xs, float ys, float lod) {
     static std::vector<EeByteRun> lod_runs;
     lod_runs.clear();
     g_once_frame = true;
+    StageCamera stage(lwf(P() + 0xb0), xs);  // (the vid-comics' stages: their ends)
     window_open(xs, ys);
     if (lod != 1.0f) {
         host::EeRunState before;
@@ -2234,6 +2236,7 @@ eer::TrRet once_frame(const Run& run, float xs, float ys, float lod) {
             uint8_t* m = OwnWorld::mem(OwnWorld::idx(r.addr + static_cast<uint32_t>(i)));
             if (*m == r.after[i]) *m = r.before[i];
         }
+    stage.back();
     window_close();
     g_once_frame = false;
     const uint32_t base = lw(kBuffers() + 4 * lw(kCurrent())) & 0x01fffff0u;
