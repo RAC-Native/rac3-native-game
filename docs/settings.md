@@ -248,40 +248,51 @@ Pictures: `scratch/m18/presets_3000.png` (main | Low | Medium | High | Lighting 
 
 ## Pause Options, grouped pages (M3)
 
-In a window, or with `RAC3_GUI_PAGES=1` for a headless test, the list reads Save, Load, Controls, Audio / Visual, Display,
-Graphics, Sound, Language, Gameplay and Quit Game. The descriptions of M7 and M20 below record the earlier layout.
-`RAC3_GUI_PAGES=0` keeps the original game table. A headless run without that variable keeps its previous behaviour.
-The title screen still uses the old four page descriptors.
+In a window, or with `RAC3_GUI_PAGES=1` for a headless test, the pause menu's Options reads Save, Load, Controls, Audio / Visual,
+Display, Graphics, Sound, Language, Gameplay and Quit Game, and the main menu's Controls, Display, Graphics, Sound, Language and
+Gameplay. The descriptions of M7, M10, M17 and M20 below record the earlier layout, which a headless run without that variable still
+has. `RAC3_GUI_PAGES=0` keeps the original game tables.
 
-- Controls opens Controller, Style, Camera, Buttons, Mouse and Feedback. Controller chooses the device whose assignments
-  Buttons edits. The separate physical pad chooser is not in this revision of the host. Its Controller row can go first,
-  using the existing host callbacks. Buttons includes the device reset. Mouse includes vertical inversion.
+- Controls opens Controller, Style, Camera, Buttons, Mouse and Feedback. Controller chooses the gamepad that plays (input.md:
+  Auto, one pad, Cross and a press). Buttons starts with the device whose assignments it edits, gamepad or keyboard and mouse,
+  and ends with that device's reset. Mouse includes vertical inversion.
 - On Style, L1 / R1 from any row or Left / Right on the tabs changes the active mode. Third Person, Lock-Strafe and
-  First Person use the saved mode at 0x1439f4. Modern uses mode zero with the control profile's Modern flag. The page
-  reads both on entry. The engine's `shown` filters aim options, including the shoulder offsets and DualSense triggers.
-  Clank keeps the game's mode restriction.
+  First Person use the saved mode at 0x1439f4, put in force with 0x510530 as the game's Camera page does when it closes (0x49cb48).
+  Modern uses mode zero with the control profile's Modern flag. The page reads both on entry. The engine's `shown` filters aim
+  options, including the shoulder offsets and DualSense triggers. Clank keeps the game's mode restriction.
 - Camera opens the game's own pad diagram and axis, speed, vibration and quick select settings. Its mode line is
   informational when entered through Controls. The vibration switch on Camera enables the effect in the game and
   Feedback adjusts its output strength. Neither changes the other.
 - Display groups the 13 screen and view settings. Graphics shows the switch first and reveals the picture settings
-  when Enhanced is active. Sound has Mix and Speakers. Language has text and voice, with the text choice applied at
-  the next return to the title screen, when the front end can reload the bank. Gameplay keeps focus, movies and fades.
+  when Enhanced is active. Sound has Mix and Speakers. Language has text and voice. A text language chosen in a level is kept in
+  console.txt at once and shown from the next return to the title screen, when the front end can reload the bank. Gameplay keeps
+  focus, movies and fades.
 - Cross enters a section or steps the current setting. Triangle returns from a child list to the corresponding row.
   Camera retains its native Triangle destination, Options with Controls highlighted. Start closes the menu.
   The native widget handles cursor movement, stick repeat and sounds.
 
-The list uses six settings at a time and two status lines in the eight shared bars. A cell flag of 4 keeps the cursor
-off help and blank lines. Long help rotates at word boundaries. The frame, font, pad glyphs, animation and pictures
-come from the game at runtime. The host supplies the rows via `enhance/pause_menu.h` and `host/host_pad.cpp`.
-`game/ovl/gui_pages.cpp` uses temporary ids 0x7e20 through 0x7e25 and slots in 0xf0200..0xf03ff.
-The Camera setup uses the existing 0x49c590 hook. No generated sources, new hook points, settings keys or shipped assets.
+The pause list uses six settings at a time and two status lines in the eight shared bars: the place in the list ("7/19", with a
+minus when there are rows above and a plus when there are rows below) and the selected row's help. A cell flag of 4 keeps the
+cursor off those two and the free bars, and draws them muted. The widget jumps over the status lines by itself when a free cell
+follows them, so a list that goes on has one more cell at its end, and the cursor is put back on the next setting. Long help
+rotates at word boundaries. The screen's title is the section's. The frame, font, pad glyphs, animation and pictures come from the
+game at runtime. The host supplies the rows via `enhance/pause_menu.h` and `host/host_pad.cpp`. `game/ovl/gui_pages.cpp` uses
+temporary ids 0x7e20 through 0x7e25 and slots in 0xf0200..0xf03ff. The Camera setup uses the existing 0x49c590 hook. No generated
+sources, new hook points, settings keys or shipped assets.
+
+The main menu (`game/front/fe_pages.cpp`) shows the same model in its own screen: four rows and the selected one's help in the
+fifth bar (the lists of entries, five rows), the section's name as the title, the place in the list in the box under it, where
+the sections' list keeps the game's R1 ADJUST SCREEN. There
+Style offers Modern and Third Person only (the other two are each save's), Controls has no Camera entry (that page is the
+level's code), Sound has the game's Mono / Stereo first, Gameplay the game's Subtitles and, with a PAL data disc, Corrected Texts,
+and the text language changes at once.
 
 For a regression run use the same headless pad input at 640x480 with `RAC3_GUI_PAGES=0`, `RAC3_RAMHASH=1`
 and a separate `RAC3_RAMHASH_FILE` for each build. Compare all 4,000 lines. With pages enabled, enter Options,
 move down twice, open Controls, then choose Style. Step left to Modern. Check that the aim rows follow the
 active tab, that L1 and R1 also work from below the tabs, and that Back restores the Style row.
 Open Camera and check that Up skips the read-only line. On Graphics switch from Original to Enhanced and back,
-then check that Down cannot reach a hidden setting.
+then check that Down cannot reach a hidden setting. On Buttons go down to the last row and back up.
 
 ## The in-game pages (Graphics, Controls, Advanced): what RAC3's menu is, and the plan
 

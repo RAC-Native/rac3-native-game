@@ -45,18 +45,21 @@ constexpr uint32_t kL1 = 0x4, kR1 = 0x8, kBack = 0x10;
 constexpr int kWindow = 6, kCapacity = 24;
 constexpr const char* titles[] = {"CONTROLS",   "DISPLAY", "GRAPHICS", "SOUND", "LANGUAGE", "GAMEPLAY",
                                   "Controller", "Style",   "Buttons",  "Mouse", "Feedback"};
-constexpr int kSections = 6;
 constexpr uint32_t kPauseText = 0x7e20;
 constexpr uint32_t kPauseBlock = 0xf0200; // 0xf0800 starts the front end
+constexpr uint32_t kTitleSlot = kPauseBlock + 7 * kSlot;
+constexpr uint32_t kTitleElement = 0x000d0005;  // the frame's title (0x512fe8: its text)
+constexpr uint32_t kCameraByte = 0x001439f4;    // the saved camera mode, put in force by 0x510530
 PauseModel model = nullptr;
 struct PauseState {
     Section section = Section::Controls;
     int returnRow = 0;
+    int last = 0, lastFirst = 0; // the frame before's
+    int title = -1;
     int picture = -1;
     bool opening = true;
     unsigned wide = 0;
-    std::string hint;
-    unsigned ticks = 0;
+    HintLine hint;
     int mode = -1;
     bool child() const { return section >= Section::Controller; }
 };
@@ -175,10 +178,9 @@ eer::TrRet text_hook(HOOK_PARAMS) {
     if (model && !dispatch_front()) {
         if (id >= kPauseText && id < kPauseText + kSections) {
             const int i = id - kPauseText;
-            return {put(kPauseBlock + i * kSlot, gui_text(titles[i]), kSlot), f0};
+            return {put(kPauseBlock + i * kSlot, gui_text(section_title(static_cast<Section>(i))), kSlot), f0};
         }
-        if (id==kTitleId && ui.mode>=0)
-            return {put(kPauseBlock+7*kSlot,gui_text(titles[ui.mode]),kSlot),f0};
+        if (id == kTitleId && ui.mode >= 0) return {put(kTitleSlot, gui_text(section_title(ui.section)), kSlot), f0};
     }
     if (id >= kTextBase && id < kTextBase + static_cast<uint32_t>(g_n)) {
         const int k = static_cast<int>(id - kTextBase);
@@ -247,30 +249,8 @@ void select_row(int pos) {
     sw(kList() + 4, first);
     sw(kList() + 8, pos - first);
     sw(kAvSel(), pos);
-}
-
-// orig: (none) Long engine help strings span more than one 64-byte cell.
-// Rotate at word breaks while focus stays on the same setting.
-std::string hint_line(const std::string& help) {
-    if (ui.hint != help) {
-        ui.hint = help;
-        ui.ticks = 0;
-    }
-    constexpr size_t limit = 38;
-    if (help.size() <= limit) return help;
-    std::vector<std::string> lines;
-    for (size_t start = 0; start < help.size();) {
-        auto end = help.size();
-        if (end - start > limit) {
-            end = help.rfind(' ', start + limit);
-            if (end == std::string::npos || end <= start) end = start + limit;
-        }
-        lines.push_back(help.substr(start, end - start));
-        start = end;
-        while (start < help.size() && help[start] == ' ')
-            ++start;
-    }
-    return lines[(ui.ticks++ / 180) % lines.size()];
+    ui.last = pos;
+    ui.lastFirst = first;
 }
 
 void pause_values() {
@@ -279,21 +259,41 @@ void pause_values() {
         ui.opening = false;
     }
     const auto page = model(ui.section, -1, 0);
-    const int n = std::min(static_cast<int>(page.rows.size()), kCapacity - 2);
+    const int n = std::min(static_cast<int>(page.rows.size()), kCapacity - 3);
     if (!n) return;
-    const int sel = std::clamp(static_cast<int>(lw(kAvSel())), 0, n - 1);
+    int sel = static_cast<int>(lw(kAvSel()));
+    // Down from the last bar of a longer list: the two status bars under it
+    // are skipped by the widget (flag 4), the row behind them is the next one.
+    // Its own slide by one row (+0x1c the state, +0x58 how far) is not for this.
+    if (sel > ui.last && ui.last == ui.lastFirst + kWindow - 1) {
+        sel = ui.last + 1;
+        sw(kList() + 0x1c, 0);
+        sw(kList() + 0x58, 0);
+    }
+    sel = std::clamp(sel, 0, n - 1);
     const int first = std::clamp(static_cast<int>(lw(kList() + 4)), std::max(0, sel - kWindow + 1), std::min(sel, std::max(0, n - kWindow)));
     sw(kList() + 4, first);
     sw(kList() + 8, sel - first);
     sw(kAvSel(), sel);
-    sw(kList() + 0xc, std::max(n, kWindow) + 2);
-    // 0x495c98 skips a cell marked 4 in column zero. Only actual settings
-    // can take focus, even if a tab change just hid a group of rows.
-    for (int i = 0; i < std::max(n, kWindow) + 2; ++i)
-        sw(cell(0, i) + 0x40, i < n ? 0 : 4);
+    ui.last = sel;
+    ui.lastFirst = first;
+    // 0x495c98 skips a cell marked 4 in column zero, which is also drawn
+    // muted: the status bars and the free ones. It needs a free cell to land
+    // on past them, so a list that goes on has one more at its end.
+    const int foot = first + kWindow;
+    const bool more = foot < n;
+    const int cells = std::max(n, kWindow) + 2 + (more ? 1 : 0);
+    sw(kList() + 0xc, cells);
+    for (int i = 0; i < cells; ++i)
+        sw(cell(0, i) + 0x40, (i < n || (more && i == cells - 1)) && i != foot && i != foot + 1 ? 0 : 4);
     for (int i = 0; i < 8; ++i) {
         put(cell(0, first + i), "", 64);
         put(cell(1, first + i), "", 64);
+    }
+    const int title = static_cast<int>(ui.section);
+    if (ui.title != title) {
+        ui.title = title;
+        game(0x00512fe8, kTitleElement, put(kTitleSlot, gui_text(section_title(ui.section)), kSlot));
     }
     unsigned wide = 1u << 7;
     const auto& active = page.rows[sel];
@@ -302,7 +302,7 @@ void pause_values() {
         const auto& r = page.rows[i];
         std::string name = r.name, value = r.value;
         if (i == sel && r.adjustable) value = "< " + value + " >";
-        if (hub) value += "  >";
+        if (hub) value += value.empty() ? ">" : "  >";
         if (i == 0 && page.tab >= 0) {
             auto tab = [&](int k) {
                 constexpr const char* labels[] = {"MODERN", "3rd", "Strafe", "1st"};
@@ -316,38 +316,17 @@ void pause_values() {
         put(cell(0, i), name, 64);
         put(cell(1, i), value, 64);
     }
-    // Use spare bars as a contextual guide, outside the cursor's range.
-    // Reuse the game's muted colour for non-selectable text.
-    if (n == 1) {
-        auto guide = [&](int i, const std::string& line) {
-            wide |= 1u << i;
-            put(cell(0, i), line, 64);
-        };
-        switch (ui.section) {
-        case Section::Controller:
-            guide(3, gui_text("Choose what to remap"));
-            guide(4, gui_text("Then open Buttons"));
-            break;
-        case Section::Style:
-            guide(2, "\x14 / \x15  " + gui_text("Change style"));
-            guide(4, gui_text("Axes and rotation speed"));
-            guide(5, "> " + gui_text("Controls / Camera"));
-            break;
-        case Section::Feedback:
-            guide(3, gui_text("Triggers"));
-            guide(4, gui_text("Modern + DualSense"));
-            break;
-        case Section::Graphics: guide(3, gui_text("Enable Enhanced for more")); break;
-        default: break;
+    // The bars left free hold the page's guide, outside the cursor's range,
+    // in the game's muted colour.
+    if (!page.guide.empty()) {
+        const int lines = static_cast<int>(page.guide.size());
+        for (int i = 0, at = std::max(n + 1, kWindow - 1 - lines); i < lines && at + i < kWindow; ++i) {
+            wide |= 1u << (at + i);
+            put(cell(0, at + i), page.guide[i], 64);
         }
     }
-    const int foot = first + kWindow;
-    std::string caption = gui_text(titles[static_cast<int>(ui.section)]);
-    if (page.tab >= 0) caption = page.rows[0].name + ": " + page.rows[0].value;
-    put(cell(0, foot), caption, 64);
-    std::string pos = std::to_string(sel + 1) + "/" + std::to_string(n);
-    if (first > 0) pos = gui_text("Above") + " " + pos;
-    if (first + kWindow < n) pos += " " + gui_text("Below");
+    put(cell(0, foot), page.tab >= 0 ? page.rows[0].name + ": " + page.rows[0].value : "", 64);
+    const std::string pos = (first > 0 ? "- " : "") + std::to_string(sel + 1) + "/" + std::to_string(n) + (more ? " +" : "");
     put(cell(1, foot), pos, 64);
     if (page.tab >= 0) wide |= 1u << 6;
     for (int i = 0; i < 8; ++i) {
@@ -355,9 +334,9 @@ void pause_values() {
         if ((ui.wide ^ wide) & bit) width(i, wide & bit ? (i == 6 ? 0.57f : 0.78f) : std::bit_cast<float>(lw(kList() + 0x40)));
     }
     ui.wide = wide;
-    put(cell(0, foot + 1), hint_line(active.help), 64);
-    if (ui.picture != page.picture) {
-        ui.picture = page.picture;
+    put(cell(0, foot + 1), ui.hint.line(active.help, 38), 64);
+    if (const int picture = section_picture(ui.section); ui.picture != picture) {
+        ui.picture = picture;
         sw(kAvPicDelay(), 30);
     }
     const int delay = static_cast<int>(lw(kAvPicDelay()));
@@ -370,6 +349,14 @@ void pause_values() {
     }
 }
 
+// orig: (none) A row stepped. A camera mode chosen on Style is put in force as
+// the game's own Camera page does as it closes (0x49cb48: the byte, 0x510530).
+void step(int row, int direction) {
+    const uint32_t before = lbu(kCameraByte);
+    model(ui.section, row, direction);
+    if (const uint32_t now = lbu(kCameraByte); now != before) game(0x00510530, now);
+}
+
 // orig: (none) The game moves its cursor before the input hook. Leave
 // Start, Select and returning from a top-level page to the native menu.
 bool pause_input(uint32_t keys, uint32_t screen) {
@@ -378,25 +365,28 @@ bool pause_input(uint32_t keys, uint32_t screen) {
         ui.section = Section::Controls;
         select_row(ui.returnRow);
     } else if (ui.section == Section::Style && (keys & (kL1 | kR1))) {
-        model(ui.section, 0, (keys & kL1) ? -1 : 1);
+        step(0, (keys & kL1) ? -1 : 1);
         select_row(0);
     } else if (keys & (kLeft | kRight | kCross)) {
-        if (ui.section == Section::Controls) {
-            if (sel < 0 || sel >= 6 || (keys & kLeft)) return true;
-            if (sel == 2) {
-                // As in the original Camera action (0x48ef40), but close
-                // the active Controls screen, not its Options parent.
-                game(0x004a7368,4);
-                const auto camera=dispatch_hook_call(0x0049b908,0);
-                game(0x00513758,camera.v0);
-                game(0x005120b8,screen);
-                return true;
-            }
-            ui.returnRow = sel;
-            ui.section = static_cast<Section>(static_cast<int>(Section::Controller) + sel - (sel > 2 ? 1 : 0));
-            select_row(0);
+        const auto page = model(ui.section, -1, 0);
+        if (sel < 0 || sel >= static_cast<int>(page.rows.size())) return true;
+        const int link = page.rows[sel].link;
+        if (link == -1) {
+            step(sel, (keys & kLeft) ? -1 : (keys & kRight) ? 1 : 0);
+        } else if (keys & kLeft) {
+            return true;
+        } else if (link == kLinkCamera) {
+            // As in the original Camera action (0x48ef40), but close
+            // the active Controls screen, not its Options parent.
+            game(0x004a7368, 4);
+            const auto camera = dispatch_hook_call(0x0049b908, 0);
+            game(0x00513758, camera.v0);
+            game(0x005120b8, screen);
+            return true;
         } else {
-            model(ui.section, sel, (keys & kLeft) ? -1 : (keys & kRight) ? 1 : 0);
+            ui.returnRow = sel;
+            ui.section = static_cast<Section>(link);
+            select_row(0);
         }
     } else
         return false;
@@ -455,9 +445,12 @@ eer::TrRet av_values_hook(HOOK_PARAMS) {
 // orig: (none) (M7) the Audio / Visual page's input (0x48d0c8, hook; a1 the presses): Left / Right / Cross step our selected row
 // (the game's toggle sound); Triangle, Start, Select as the game's
 eer::TrRet av_input_hook(HOOK_PARAMS) {
-    if (model && level1() && ui.mode>=0) {
-        { const XrKeep keep; if (pause_input(static_cast<uint32_t>(a1), static_cast<uint32_t>(a0))) return {0,f0}; }
-        return call_orig(orig,ORIG_ARGS);
+    if (model && level1() && ui.mode >= 0) {
+        {
+            const XrKeep keep;
+            if (pause_input(static_cast<uint32_t>(a1), static_cast<uint32_t>(a0))) return {0, f0};
+        }
+        return call_orig(orig, ORIG_ARGS);
     }
     if (!level1() || ui.mode < 0 || (a1 & (kCross | kLeft | kRight)) == 0) return call_orig(orig, ORIG_ARGS);
     const XrKeep keep;
@@ -489,6 +482,31 @@ int gui_pages_count() { return g_n; }
 const GuiPage* gui_page(int k) { return k >= 0 && k < g_n ? g_pages[k] : nullptr; }
 
 void gui_pause_set(PauseModel m) { model = m; }
+PauseModel gui_pause_model() { return model; }
+int section_picture(Section section) {
+    constexpr int pictures[kSections] = {4, 5, 6, 3, 9, 2};
+    return pictures[section < Section::Controller ? static_cast<int>(section) : 0];
+}
+std::string HintLine::line(const std::string& help, size_t limit) {
+    if (text != help) {
+        text = help;
+        ticks = 0;
+    }
+    if (help.size() <= limit) return help;
+    std::vector<std::string> lines;
+    for (size_t start = 0; start < help.size();) {
+        size_t end = help.size();
+        if (end - start > limit) {
+            end = help.rfind(' ', start + limit);
+            if (end == std::string::npos || end <= start) end = start + limit;
+        }
+        lines.push_back(help.substr(start, end - start));
+        start = end;
+        while (start < help.size() && help[start] == ' ') ++start;
+    }
+    return lines[(ticks++ / 180) % lines.size()];
+}
+const char* section_title(Section section) { return titles[static_cast<int>(section)]; }
 int gui_page_rows() {
     if (!level1() || ui.mode < 0) return -1;
     return model ? kCapacity : g_pages[ui.mode]->rows;
@@ -526,8 +544,8 @@ uint32_t gui_put(uint32_t at, const std::string& s, uint32_t n) {
 
 void gui_pages_install() {
     if (model) {
-        prior_camera=dispatch_hook_of(0x0049c590);
-        dispatch_set_hook(0x0049c590,&camera_list_hook);
+        prior_camera = dispatch_hook_of(0x0049c590);
+        dispatch_set_hook(0x0049c590, &camera_list_hook);
     }
     dispatch_set_hook(0x004181a0, &text_hook);
     dispatch_set_hook(0x0048e948, &options_list_hook);

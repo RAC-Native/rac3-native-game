@@ -21,7 +21,6 @@ constexpr Text kTexts[] = {
     {{"DISPLAY", "AFFICHAGE", "ANZEIGE", "PANTALLA", "SCHERMO"}},
     {{"GAMEPLAY", "JEU", "SPIEL", "JUEGO", "GIOCO"}},
     {{"LANGUAGE", "LANGUE", "SPRACHE", "IDIOMA", "LINGUA"}},
-    {{"Controller", "Manette", "Controller", "Mando", "Controller"}},
     {{"Style", "Style", "Stil", "Estilo", "Stile"}},
     {{"Buttons", "Touches", "Tasten", "Botones", "Tasti"}},
     {{"Feedback", "Retour", "Rückmeldung", "Respuesta", "Feedback"}},
@@ -30,13 +29,16 @@ constexpr Text kTexts[] = {
     {{"Strafe", "Dépl. lat.", "Seitw.", "Bloqueado", "Bloccato"}},
     {{"1st", "1ère pers.", "1. Person", "1a pers.", "1a pers."}},
     {{"Text", "Texte", "Text", "Texto", "Testo"}},
-    {{"Above", "Haut", "Oben", "Arriba", "Su"}},
-    {{"Below", "Bas", "Unten", "Abajo", "Giù"}},
-    {{"Choose device", "Choisir le périphérique", "Eingabegerät wählen", "Elegir dispositivo", "Scegli il dispositivo"}},
     {{"Device to configure", "Périphérique à configurer", "Gerät für die Belegung wählen", "Dispositivo para configurar", "Dispositivo da configurare"}},
+    {{"Choose the controller", "Choisir la manette", "Controller wählen", "Elegir el mando", "Scegli il controller"}},
+    {{"Cross, then press a button on the pad", "Croix, puis un bouton de la manette", "Kreuz, dann Taste am Controller", "Equis y un botón del mando", "Croce, poi un tasto sul controller"}},
+    {{"AUTO: every connected pad", "AUTO : toutes les manettes", "AUTO: alle Controller", "AUTO: todos los mandos", "AUTO: tutti i controller"}},
+    {{"Change the buttons", "Modifier les touches", "Tasten ändern", "Cambiar los botones", "Cambia i tasti"}},
+    {{"Output mode", "Mono ou stéréo", "Mono oder Stereo", "Mono o estéreo", "Mono o stereo"}},
+    {{"Menus and subtitles", "Menus et sous-titres", "Menüs und Untertitel", "Menús y subtítulos", "Menu e sottotitoli"}},
+    {{"Subtitles in the movies", "Sous-titres des vidéos", "Untertitel in den Filmen", "Subtítulos de los vídeos", "Sottotitoli dei filmati"}},
+    {{"The PAL version's texts", "Textes de la version PAL", "Texte der PAL-Version", "Textos de la versión PAL", "Testi della versione PAL"}},
     {{"Style and aim", "Style et visée", "Stil und Zielen", "Estilo y puntería", "Stile e mira"}},
-    {{"Axes and speed", "Axes et vitesse", "Achsen und Tempo", "Ejes y velocidad", "Assi e velocità"}},
-    {{"Camera options", "Régler la caméra", "Kamera einstellen", "Ajustar la cámara", "Regola la telecamera"}},
     {{"Press X to assign", "Appuie sur X pour attribuer", "Mit X neu belegen", "Pulsa X para asignar", "Premi X per assegnare"}},
     {{"Reset device", "Rétablir les touches", "Standardbelegung laden", "Restaurar botones", "Ripristina i comandi"}},
     {{"Mouse settings", "Régler la vue à la souris", "Kamera mit der Maus steuern", "Ajustar vista con ratón", "Regola la visuale col mouse"}},
@@ -54,8 +56,6 @@ constexpr Text kTexts[] = {
     {{"Opening movies", "Vidéos de démarrage", "Startvideos abspielen", "Vídeos de inicio", "Filmati di avvio"}},
     {{"Transition speed", "Vitesse des transitions", "Tempo der Übergänge", "Velocidad de transición", "Velocità delle transizioni"}},
 
-    {{"Choose what to remap", "Périphérique à configurer", "Gerät für die Belegung", "Dispositivo que configurar", "Scegli cosa configurare"}},
-    {{"Then open Buttons", "Puis ouvre Touches", "Danach Tasten öffnen", "Después abre Botones", "Poi apri Tasti"}},
     {{"Enable Enhanced for more", "Active Amélioré pour régler", "Mehr Optionen mit Verbessert", "Activa Mejorado para ajustar", "Attiva Migliorata per regolare"}},
     {{"Change style", "Changer de style", "Stil wechseln", "Cambiar estilo", "Cambia stile"}},
     {{"Axes and rotation speed", "Axes et vitesse de rotation", "Achsen und Drehgeschwindigkeit", "Ejes y velocidad de giro", "Assi e velocità di rotazione"}},
@@ -143,6 +143,8 @@ constexpr Text kTexts[] = {
     {{"Device", "Périphérique", "Gerät", "Dispositivo", "Dispositivo"}},  // (rac1)
     {{"Gamepad", "Manette", "Gamepad", "Mando", "Gamepad"}},  // (rac1)
     {{"Keyboard / Mouse", "Clavier / Souris", "Tastatur / Maus", "Teclado / Ratón", "Tastiera / Mouse"}},  // (rac1)
+    {{"Controller", "Manette", "Controller", "Mando", "Controller"}},  // (2026-12-15: which gamepad, rac-engine pad-choose.md)
+    {{"not connected", "non connectée", "nicht verbunden", "no conectado", "non collegato"}},
     {{"Cross", "Croix", "Kreuz", "Equis", "Croce"}},  // (rac1)
     {{"Circle", "Rond", "Kreis", "Círculo", "Cerchio"}},  // (rac1)
     {{"Square", "Carré", "Quadrat", "Cuadrado", "Quadrato"}},  // (rac1)

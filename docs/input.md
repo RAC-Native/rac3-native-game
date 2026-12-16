@@ -125,7 +125,8 @@ weapon in hand (not the wrench), **L2 held aims, R2 fires**. It is picked in two
 
 - the game's own **Controls / Camera** page: Camera Mode has MODERN MODE after THIRD-PERSON MODE, and the pad's picture shows its
   buttons. (As Clank the game locks the row.)
-- our **Controls** page (Pause, or the main menu, > Options), after Device, with the rest of its settings:
+- our **Controls > Style** page (Pause, or the main menu, > Options; settings.md "Pause Options, grouped pages"), with the rest of its
+  settings (Adaptive Triggers on Controls > Feedback):
 
 | Row | Values | Default | What it does |
 |---|---|---|---|
@@ -194,6 +195,16 @@ Pause > Options > Controls (and the main menu's): Device, the 7 rows of the Mode
 Weapon**, **Previous Weapon**), Invert Look (Y), **Mouse Look** (Off, On), **Mouse Mode** (Stick, Direct: M22), **Mouse Sensitivity** (0.25 to 4 by 0.25),
 **Vibration Strength** (Off, 25 %, 50 %, 75 %, 100 %), the device's Defaults (the gamepad's put back the vibration's
 strength, the keyboard and mouse's the sensitivity). Every row in the five languages (`src/enhance/page_text.cpp`).
+
+**Controller** (2026-12-15; Controls > Controller): which gamepad plays. Until then the game read the first gamepad GLFW listed and
+ignored the others: with an Xbox pad left on beside a DualSense only the Xbox one played (Daino). Now the engine's chooser
+(rac-engine `rac/pad/choose.h`, docs/pad-choose.md) decides: **Auto** (the default: every pad that has been used, merged,
+the last pressed leading its rumble and button labels; the value shows it, "Auto (DualSense)"), or one pad, by its GUID
+and its place among pads of that model (left / right go through Auto and each pad connected). **Cross** on the row: "Press
+a button", and the next pad pressed is chosen (that press is not the game's). A chosen pad that is not connected shows
+"(not connected)" and the game reads the other pads until it comes back. The choice is kept in `pads.txt` beside
+controls.txt. Needs an engine with the chooser (`__has_include`): with an older one the row shows Auto and the first pad
+plays, as before.
 
 ## Testing input headless
 
