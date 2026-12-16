@@ -5835,6 +5835,20 @@ The primitives' list (`RAC3_PERF_PRIM_PREFETCH`, the engine's gs_emu, rac3's for
 10 MB a frame and out of the cache when the next frame writes it. Its memory is asked for four primitives ahead: level 2's sink
 9.9 -> 8.6 ms a frame in three alternated pairs.
 
+## The drop shadows' two fills without the frame's copy (2026-12-16)
+
+`RAC3_PERF_SHADOW_MARK` (Vulkan, default 1; 0 as before). The shadows are two DATE fills of the whole frame, 16 sprites each: the first
+gives 0x80 to the alpha whose bit 7 is clear, the second darkens the pixels whose bit 7 the shadows' volumes cleared since. Each copied the
+whole target for its test.
+
+- The first is the larger of the two alphas (its colour has FIX 0): a MAX blend of the alpha alone, no copy.
+- The second can only change pixels drawn since the first: it is drawn, and the target copied, in the box of what the replica drew in
+  between. A host's place, a batch, a picture or a target made again in between: the second as before.
+
+Level 2's tour (30 places, frames 4530..11700), 5120x1440, Original, Radeon 890M, paced, two alternated pairs of the same binary:
+GPU ms a frame 8.57, 8.60 -> 7.75, 7.74; the replica's stage 4.38, 4.39 -> 3.41, 3.42; main thread 4.08, 4.05 -> 3.92, 3.91.
+Pictures off against on, the same bytes: 13 frames of the tour in Original and 13 in Enhanced, 6 on level 1, 5 on level 23.
+
 ## What is left toward 60 frames a second
 
 M35's census (above) ranks what is left: the sink's cost on the 12 levels that run M28a's program, the widened view's game thread, and
