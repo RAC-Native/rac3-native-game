@@ -3549,7 +3549,7 @@ void draw_casters_opt(const SceneFrame& S, const uint64_t* regs0, const gs::Host
         cu.depth_clamp = is_cube ? 0u : 1u;
         cu.solid_count = plan.solid_count;
         cu.diag = do_diag ? 1u : 0u;
-        const vk::RingAlloc cura = vk::alloc_ring(sizeof cu, 16);
+        const vk::RingAlloc cura = vk::alloc_ring(sizeof cu, 256);
         std::memcpy(cura.ptr, &cu, sizeof cu);
 
         VkDescriptorBufferInfo cbi[7] = {
