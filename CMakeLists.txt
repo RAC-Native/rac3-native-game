@@ -246,6 +246,7 @@ set(RAC3_HOST_SOURCES
     src/render/mrp_scene.cpp
     src/render/mrp_moby_renderer.cpp
     src/render/render_view.cpp
+    src/render/view_flight.cpp
     src/render/view_widen.cpp
     src/render/hud_wide.cpp
     src/render/view_lod.cpp

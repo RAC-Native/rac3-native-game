@@ -103,6 +103,16 @@ The texture of a draw is the level texture its packet's prim names (the asset's 
 VU1 1 + 5 k whose TEX0 the buffer's A+D carries), never what the GS memory holds at the time: the game streams its
 textures' levels 0 and 1 into a few slots each frame.
 
+Which packet a tie's draw is: its list, tags and registers as the asset has them, among the packets of the class whose data the
+list's UNPACK read, **and the packet that data belongs to** (`own_packet`; 15/12). Two packets of a class can be the same but for
+their positions, which the matcher allows to differ (`dyn`: the game writes lists anew), and name other textures: 84 pairs in level
+2 alone. By the class alone (`RAC3_MRPW_TIE_PACKET=0`) the first one found gave its textures to the other's triangles.
+`tools/tie_twins` counts such pairs per level.
+
+A shiny tie's second pass (start 0x012, additive) sends the class's last texture prim, the reflection, over the packet's: its texture
+is told by the address the UNPACK read it from in the class's table (`tie_prim_texture`), not by the packet's list, which gave the
+first texture again (level 2's round windows with rings instead of the reflected sky).
+
 **The drawing** (`mrp_world_renderer.cpp`): per run of one GS state (the replica's runs), a multi-draw per kind: the GS
 streams' vertices, the compute program's (its vertices XYZF2's words, STQ and RGBA as tfrag A kicks them), shrub A's and
 tie A's templates evaluated in the vertex shader with the VU's arithmetic (the batch MRP's GLSL: `mrp_batch.h` kVuGlsl, tie
@@ -766,6 +776,13 @@ reads a copy of that target (its box) at the fragment's own position, bit 7 of t
 1-level change on levels 9 and 12 is a fogged sky layer drawn unfogged; the fog's default is left off until level 9's sky is
 checked with the camera matched (performance.md "M33c").
 
+**The count of the shadows' volumes** (15/12). Between the mark and the darkening, a character's shadow is a volume drawn into the
+alpha alone (FBMSK 0xffffff) with the target itself as texture, modulated: the far faces multiply it by 130/128, the near ones by
+127/128, from 0x80, so bit 7 is clear only where the near face is seen and the far one is not. Every face needs what the one before
+wrote, and the replica copies the target once a run: each face read 0x80 and the last one won, the whole volume dark (upright boxes
+at the characters' feet). `alpha_count` (`runtime/gs/gs_draw.cpp`) knows these draws and counts with the blending, one up and one
+down, without a copy; `RAC3_GS_ALPHA_COUNT=0` (testing) as before.
+
 ## M34: the casters' and the world's lit vertices once a frame (2026-11-30)
 
 [performance.md](performance.md) "M34": with Graphics Enhanced, the shrub, tie and moby vertices' VU arithmetic (the vertex shaders'
@@ -1110,6 +1127,22 @@ match: blended draws, one sample, consecutive draws over the same quads (the sur
 4. Lead 4 (OpenGL): level 20 OpenGL Original frame 6381, run several times with a picture dump. Is it radeonsi with the same quad? Not done.
 5. Secondary, not looked at: level 12's bottom rows (target rows 1000-1001) vary between redraws; Original's bottom edge after Enhanced and back.
 6. Report the export conflict question to Mesa (the user's decision).
+
+## The flight between planets (2026-12-15)
+
+The game flies from planet to planet with code of its own, in every level (the loop 0x4d3e20) and in the front end (0x3bd798: a save
+loaded at the title). Its frames do not go through the draw frame 0x4010d0: a small one, 0x4d3460 (the front end's 0x3bcdd8), sets the
+4:3 projection up by itself (0x3ffac8) and draws the stars, the mobys (the ship, the planets), the lists and the particles. The widened
+view never reached it, so the 2D rule narrowed it all to 4:3 with the clear colour beside it; for a while the sides were only made black.
+
+Now 0x4d3460 is a hook point (`tools/codegen/gen/hooks.txt`) and `src/render/view_flight.cpp` draws that frame by hand inside the widened
+view (`view_widen_flight`): the same passes, the projection of the picture's shape, the field of view the flight's own. In the front end
+the host's level-1 addresses go through a small map of the boot module's copies (`lv_front_map`), only while the frame is drawn. At 4:3
+the hook passes through to the game's code. `RAC3_VIEW_FLIGHT=0`: as before, the flight in 4:3 with black sides.
+
+In a flight that starts in a level the two packet buffers are 0x100000 apart, not 0x180000: the 2D marked after a frame's end
+(`hud_wide_frame_end`) is bounded by the other buffer's start (`packet_end`), or that frame's later parts (the particles, the planet)
+are taken for the HUD and narrowed. `tools/checks/flight_wide.py <shots>` checks the stars at both sides and the planet's roundness.
 
 ## Switches
 

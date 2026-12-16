@@ -63,6 +63,7 @@ std::atomic<float> g_widen{1.0f}, g_fov{1.0f};
 float g_tx = 0, g_ty = 0;
 float g_sx = 1, g_sy = 1;  // (the last widened draw frame's tangents over the game's: view_picture_scale)
 bool g_last = false;  // (the last draw frame was drawn widened: its tangents g_tx / g_ty)
+uint64_t g_widened = 0;  // (the draw frames drawn widened)
 }  // namespace
 
 // orig: 0x003ffac8 (hand port; see view_widen.h)
@@ -1488,6 +1489,16 @@ bool in_packets(uint32_t i) { return (i >= g_b0 && i < g_b0 + 0x180000u) || (i >
 // The frame packet being written, in the own world: its pages where the own runs' packet differs from the picture's (the passes
 // read back what they wrote: a tag's place, a block's start), kept apart; memory holds the picture's packet.
 constexpr uint32_t kPktSize = 0x180000u, kPktMax = 0x400000u;
+// orig: (none) the end of the packet buffer at `base`: never past the other buffer's start. The flight between planets has them 0x100000
+// apart: its marks of the 2D after a frame reached into the other buffer, and that frame's later parts were drawn narrowed
+uint32_t packet_end(uint32_t base) {
+    uint32_t end = base + kPktSize;
+    for (const uint32_t i : {0u, 1u}) {
+        const uint32_t b = lw(kBuffers() + 4 * i) & 0x01fffff0u;
+        if (b > base) end = std::min(end, b);
+    }
+    return end;
+}
 uint32_t g_pkt = 0, g_pkt_size = 0;    // (the two buffers' span - both: the skinning's records and vertex cache are in the other one -
                                        // or the one being written when they are apart; taken when the window opens; 0 none)
 std::vector<uint8_t> g_pkt_own;        // its own world's bytes, valid in the pages flagged
@@ -1619,6 +1630,7 @@ void window_open(float xs, float ys) {
     g_tx = lwf(P() + 0xb0);
     g_ty = lwf(P() + 0xb4);
     g_last = true;
+    ++g_widened;
     g_window = true;
 }
 
@@ -2227,9 +2239,33 @@ eer::TrRet once_frame(const Run& run, float xs, float ys, float lod) {
     const uint32_t base = lw(kBuffers() + 4 * lw(kCurrent())) & 0x01fffff0u;
     std::erase_if(g_once_packets, [&](const OncePacket& p) { return p.base == base; });
     g_once_packets.push_back({base, false, xs / ys});
+    hud_wide_frame_end(packet_end(base));
     if (g_once_packets.size() > 2) g_once_packets.erase(g_once_packets.begin());
     ++g_once_frames;
     return ret;
+}
+
+// orig: (none) see view_widen.h. `run` draws with the projection set up here in place of the flight's own call of 0x3ffac8. The field of
+// view is the flight's own (its camera is a scene's); the game's 16:9 option undone as in the draw frame
+uint64_t g_flights = 0;
+bool flight_frame(const std::function<void()>& run) {
+    const float w = g_widen.load(std::memory_order_relaxed);
+    static const bool on = std::getenv("RAC3_VIEW_FLIGHT") == nullptr || std::atoi(std::getenv("RAC3_VIEW_FLIGHT")) != 0;  // (testing: 0 as before)
+    if (!on || w == 1.0f || !g_once || g_exact.load(std::memory_order_relaxed) || !lv_here() || ee_journal_active() || !(lwf(P() + 0xb0) > 0.0f)) return false;
+    const float ys = lbu(0x001439fd) != 0 ? 4.0f / 3.0f : 1.0f;
+    g_once_frame = true;
+    window_open(w, ys);
+    particle_shape(w / ys);  // (the menu's copy: no level's map when its packet is sent)
+    run();
+    window_close();
+    g_once_frame = false;
+    const uint32_t base = lw(kBuffers() + 4 * lw(kCurrent())) & 0x01fffff0u;
+    std::erase_if(g_once_packets, [&](const OncePacket& p) { return p.base == base; });
+    g_once_packets.push_back({base, false, w / ys});
+    hud_wide_frame_end(packet_end(base));
+    if (g_once_packets.size() > 2) g_once_packets.erase(g_once_packets.begin());
+    if (g_flights++ == 0) std::printf("[view] the flight between planets in the widened view: x %.3f\n", static_cast<double>(w));
+    return true;
 }
 
 // orig: (none) the draw frame 0x4010d0 (the outermost hook): with the defaults as it is; widened, once with the targeted fixes (or
@@ -2457,6 +2493,8 @@ void view_widen_frame(uint64_t frame) {
     if (stop != 0 && frame == stop) ee_read_watch_stop();
 }
 
+uint64_t view_widened_frames() { return g_widened; }
+
 bool view_picture_scale(float& sx, float& sy) {
     if (!g_last) return false;
     sx = g_sx;
@@ -2466,7 +2504,31 @@ bool view_picture_scale(float& sx, float& sy) {
 
 int view_widen_run() { return g_run; }
 
+bool view_widen_flight(const std::function<void()>& run) { return flight_frame(run); }
+uint64_t view_flight_frames() { return g_flights; }
+
 void view_widen_exact(bool on) { g_exact.store(on, std::memory_order_relaxed); }
+
+// orig: (none) (view_widen.h) the once run and the double run's picture: there the window is open and nothing else is kept apart
+bool g_inner = false;
+bool view_inner_begin() {
+    if (!g_window || !(g_once_frame || g_run == 1)) return false;
+    swf(P() + 0xb0, g_own_x);
+    projection_setup_scaled(1.0f, 1.0f);
+    g_tx = lwf(P() + 0xb0);
+    g_ty = lwf(P() + 0xb4);
+    g_inner = true;
+    return true;
+}
+bool view_inner_end() {
+    if (!g_inner) return false;
+    g_inner = false;
+    swf(P() + 0xb0, g_own_x);
+    projection_setup_scaled(g_sx, g_sy);
+    g_tx = lwf(P() + 0xb0);
+    g_ty = lwf(P() + 0xb4);
+    return true;
+}
 
 bool view_window_tangents(float& tx, float& ty) {
     if (!g_last) return false;

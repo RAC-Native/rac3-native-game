@@ -1027,6 +1027,7 @@ int main(int /*argc*/, char** /*argv*/) {
     // notes, the DMA's observer, the replica's world places
     const bool world_renderer = mrpw::mrp_world_install();
     mrp::frame_hooks_install(world_renderer);  // (the draw frame's hook points observed, after the skinning's: the world renderer's notes; RAC3_FRAME_HOOKS / _CHECK testing)
+    mrpw::view_flight_install();  // (the flight between two planets in the widened view: src/render/view_flight.cpp)
     mrpw::view_widen_install();  // (M7: the widened view's two draw frames, the outermost hook of 0x4010d0: src/render/view_widen.h)
     mrpw::hud_wide_install();  // (M8: a HUD wider than 4:3, its side elements noted where the game draws them: src/render/hud_wide.h)
     host::host_pad_init(window, headless);  // the keyboard and gamepads as port 0's DualShock 2 (src/game/lib/libpad.h)

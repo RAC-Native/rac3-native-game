@@ -17,6 +17,8 @@
 #ifndef RAC3_RENDER_HUD_WIDE_H
 #define RAC3_RENDER_HUD_WIDE_H
 
+#include <cstdint>
+
 namespace rac3::mrpw {
 
 // orig: (none) the observers installed (the host, after the world renderer's: the stream observer chained after it)
@@ -28,6 +30,9 @@ void hud_wide_set(bool on, bool wide);
 // orig: (none) the frame start sends a packet no draw frame built (the pause menu's: mode 3's 0x401918 draws without 0x4010d0;
 // view_widen.cpp on_kick): the notes dropped, the draw frames' packets they were taken for all sent (their buffers now hold others)
 void hud_wide_packet_unnoted();
+// orig: (none) a widened draw frame drawn: what the game's mode adds to its packet after it (up to `limit`, the packet buffer's end) is
+// 2D, as the HUD block's middle: message boxes such as the first save's "Progress is saving"
+void hud_wide_frame_end(uint32_t limit);
 
 }  // namespace rac3::mrpw
 

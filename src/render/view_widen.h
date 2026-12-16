@@ -43,6 +43,7 @@
 #define RAC3_RENDER_VIEW_WIDEN_H
 
 #include <cstdint>
+#include <functional>
 
 namespace rac3::mrpw {
 
@@ -65,6 +66,21 @@ bool view_window_tangents(float& tx, float& ty);
 // game's. A point of the game's 4:3 frame at (x, y) is in the widened picture at (c + (x - c) / sx, cy + (y - cy) / sy) about the
 // screen's centre (the GS's Z read back for the game's occlusion queries, src/host/gs_display.cpp)
 bool view_picture_scale(float& sx, float& sy);
+// orig: (none) a second view inside the draw frame, into a small target of its own (the talking screens' character, the moby pass
+// 0x400930: src/game/ovl/moby_pass.cpp): in the game's own 4:3 projection, its picture's shape. `begin` before that view's set-up;
+// `end` in place of the projection set-up after it: the widened view's again. false: nothing done (the frame not widened, or the
+// game's own run), the game's code as it is
+bool view_inner_begin();
+bool view_inner_end();
+// orig: (none) the flight between two planets (view_flight.cpp): its own small draw frame 0x4d3460 run in the widened view, as the once
+// run. false: not now (the view the game's own, online's exact one, the double run): `run` not called
+bool view_widen_flight(const std::function<void()>& run);
+// orig: (none) how many of those were drawn (the game's thread)
+uint64_t view_flight_frames();
+// orig: (none) the hook at 0x4d3460 (the host, after view_widen_install)
+void view_flight_install();
+// orig: (none) how many draw frames were drawn widened (the game's thread)
+uint64_t view_widened_frames();
 
 // orig: 0x003ffac8 (hand port, RAC3's projection set-up, rac1's projection_setup 0x1f7980) the projection block 0x1e7600 derived
 // from its x tangent +0xb0: the y tangent (x times 0.755, 0.775 when 0x143950 is 0; over 4/3 with the game's 16:9 option 0x1439fd),
