@@ -5,7 +5,7 @@
 // than 4:3 the HUD's elements anchored to a side of the frame are moved toward the picture's edges (Viewport::hud_widen), the rest
 // (the HUD's middle, the menus, the text) stays. Which primitives are a side element's is noted where the game draws them: the draw
 // frame's HUD block (render_frame.cpp: the GUI's draw, the HUD slots, the GUI screens, the help messages; render_frame_window.h
-// g_hud_part_observer) and the calls by address inside it (src/game/dispatch_observe.h g_tr_call_observer) each note the frame
+// g_hud_part_observer) and the calls by address inside it (rac/ps2/dispatch.h g_tr_call_observer) each note the frame
 // packet's cursor 0x1e10e8 before and after, so the bytes each element appended to the packet, [first, end); when the packet is sent
 // (the VIF1 stream's pieces and the tags they came from, ee_hw_observe.h g_vif1_stream_observer) the pieces whose tag is in a side
 // element's bytes are handed to the GS replica with that side (gs_display_vif1_hud, gs_emu.h Gs::set_stream_hud, Primitive::hud).

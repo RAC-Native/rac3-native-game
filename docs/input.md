@@ -20,7 +20,7 @@ actions). Since stage A0 of the shared engine (2026-12-05) the rumble and the Du
 `engine/src/rac/pad/{rumble,dualsense}.{h,cpp}` (target `rac::pad`, namespace `rac::rumble` / `rac::dualsense`; the same
 code as M21's `src/host/rumble.*` / `dualsense.*`, which are gone). `host_pad.cpp` includes `<rac/pad/rumble.h>` and calls
 `rac::rumble::` (since A1; A0's forwarding `src/host/rumble.h` is gone), and `RAC3_DUALSENSE_OUT` keeps its name (the engine's `RAC_ENV("DUALSENSE_OUT")`). Nothing under `src/game/` changes but libpad's stand-in (a host file: the motors' counter for the
-host, `libpad_host.h`); M21 needed no regeneration, M22's Direct mouse one hook point (below).
+host; since 2026-12-16 the stand-in itself is the engine's, `rac/ps2/padlib.h`); M21 needed no regeneration, M22's Direct mouse one hook point (below).
 
 ## The bindings, `controls.txt`
 

@@ -4,7 +4,6 @@
 #include <game/level_map.h>
 #include <game/common.h>
 #include <game/dispatch.h>
-#include <game/dispatch_observe.h>
 #include <game/render/render_frame_window.h>
 #include <host/gs_display.h>
 #include <render/view_widen.h>
@@ -134,7 +133,7 @@ void close_element() {
     if (!g_open.empty()) g_open.back().seg = now;
 }
 
-// orig: (none) dispatch_observe.h: a call by address inside the HUD block
+// orig: (none) rac/ps2/dispatch.h: a call by address inside the HUD block
 void on_call(uint32_t addr, uint64_t a0, bool after) {
     if (g_open.empty() || view_widen_run() == 2) return;
     if (!after) open_element(g_open.back().part, addr, static_cast<uint32_t>(a0));

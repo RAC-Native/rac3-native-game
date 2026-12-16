@@ -31,7 +31,7 @@
 //                     RAC3_PROFILER_CSV=<file> a row a frame; RAC3_PROFILER_TRACE=<file>[,<from>[,<frames>]] a Chrome trace (default
 //                     from 120, 300 frames); RAC3_PROFILER_OVERLAY=1 the debug menu's profiler overlay on from the start
 //   RAC3_PAD_SCRIPT=<frame>:<buttons>,..  presses port 0's buttons from those frames on (src/game/lib/libpad.h)
-//   RAC3_WORLD_MRP_CHECK=1  the world's CPU reference checked at every tfrag / shrub start (src/mrp/mrp_world_check.h)
+//   RAC3_WORLD_MRP_CHECK=1  the world's CPU reference checked at every tfrag / shrub start (rac/ps2/world_check.h)
 //   RAC3_MRP_MOBY=0..5  the MRP's mobys (src/mrp/moby_draw_mrp.h): 0 off, 1 on (the default), 2 the skinning's CPU reference checked (src/mrp/moby_mrp.h), 3..5 the draws' checks, 6 / 7 the skinning replacement's (src/mrp/moby_skin_mrp.h)
 //   RAC3_MRP_TIE=0..4  the MRP's ties (src/mrp/tie_mrp.h): 0 off, 1 on (the default), 2 the draws' check, 3 the GPU's vertices checked, 4 dual
 //   RAC3_MRP_TFRAG=0..4  the MRP's terrain (src/mrp/tfrag_mrp.h): 0 off, 1 on (the default), 2 the draws' check, 3 the GPU's vertices checked, 4 dual
@@ -113,10 +113,11 @@
 #include <mrp/moby_mrp.h>
 #include <mrp/moby_skin_mrp.h>
 #include <mrp/mrp_prof.h>
-#include <mrp/mrp_world_check.h>
 #include <mrp/shrub_mrp.h>
 #include <mrp/tfrag_mrp.h>
 #include <mrp/tie_mrp.h>
+#include <rac/ps2/world_check.h>
+#include <rac/ps2/padlib.h>
 #include <render/mrp_lighting.h>
 #include <render/mrp_world_renderer.h>
 #include <render/mrp_world_scene.h>
@@ -850,7 +851,23 @@ int main(int /*argc*/, char** /*argv*/) {
     bridge_guard_init();  // (M26, testing: RAC3_BRIDGE_GUARD, src/game/bridge/guard.h; before the host's other threads)
     behav_trace_init();   // (M26, testing: RAC3_BEHAV_TRACE, src/host/behav_trace.h)
     vu1_programs_register();  // (the 3D's VU1 programs as C++: src/game/vu/vu_programs.h)
-    mrpw::world_check_install();  // (testing, RAC3_WORLD_MRP_CHECK=1: the world's CPU reference against the programs' kicks)
+    {  // (testing, RAC3_WORLD_MRP_CHECK=1: the world's CPU reference against the programs' kicks)
+        mrpw::WorldCheckPrograms w;
+        int n = 0;
+        const Vu1Program* progs = vu1_programs(n);
+        for (int i = 0; i < n; ++i) {
+            const std::string_view name = progs[i].name;
+            if (name == "tfrag A") w.tfrag_a = progs[i].hash;
+            if (name == "tfrag B") w.tfrag_b = progs[i].hash;
+            if (name == "shrub B") w.shrub_b = progs[i].hash;
+            if (name == "shrub A") w.shrub_a = progs[i].hash, w.shrub_a_step = std::getenv("RAC3_VU_EXACT") != nullptr ? progs[i].exact : progs[i].fast;
+        }
+        mrpw::world_check_install(w);
+    }
+    pad_autopilot_source([](float& x, float& y, float& yaw) {  // (testing, RAC3_AUTOPILOT: Ratchet's place, the camera's yaw)
+        x = std::bit_cast<float>(lw(0x001a4c60)), y = std::bit_cast<float>(lw(0x001a4c64)), yaw = std::bit_cast<float>(lw(LV(0x001e2ad8)));
+        return true;
+    });
     mrpm::moby_check_install();   // (testing, RAC3_MRP_MOBY=2: the moby skinning's CPU reference against the game's)
     mrpm::moby_skin_install();    // (the MRP's mobys: the skinning replaced by its CPU reference, RAC3_MRP_MOBY)
     iop_modules_start();

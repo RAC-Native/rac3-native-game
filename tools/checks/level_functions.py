@@ -7,7 +7,7 @@ import re
 import sys
 
 R = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
-sys.path.insert(0, os.path.join(R, 'tools', 'codegen'))
+sys.path[:0] = [os.path.join(R, 'tools', 'codegen'), os.path.join(R, 'engine', 'tools', 'codegen')]
 import image  # noqa: E402
 import level_unit  # noqa: E402
 

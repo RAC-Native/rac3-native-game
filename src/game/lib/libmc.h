@@ -15,9 +15,9 @@
 #ifndef RAC3_GAME_LIB_LIBMC_H
 #define RAC3_GAME_LIB_LIBMC_H
 
+#include <rac/ps2/memcard.h>  // (the stand-ins and the host's side; below, the addresses they stand in for: the generators' input)
+
 #include <cstdint>
-#include <string>
-#include <vector>
 
 namespace rac3 {
 
@@ -65,27 +65,6 @@ int32_t mc_unformat(int32_t port, int32_t slot);
 // sceMcSync(mode, &cmd, &result): 1 the command finished (*cmd, *result written), -1 none.
 // orig: 0x0012e2e0 — sceMcSync (host: the virtual card)
 int32_t mc_sync(int32_t mode, uint32_t cmd, uint32_t result);
-
-// The host's card: inserted backed by `dir` (created when missing; empty: in memory only), or
-// removed. The default card directory: $RAC3_MEMCARD_DIR, else $XDG_DATA_HOME/rac3-native/memcard,
-// else ~/.local/share/rac3-native/memcard.
-void mc_card_insert(const std::string& dir);
-void mc_card_remove();
-bool mc_card_present();
-std::string mc_default_card_dir();
-// testing: the stand-in's state cleared (no card, no command pending), or a command pending set
-void mc_reset();
-void mc_set_pending(bool on, int32_t cmd, int32_t result);
-void mc_snapshot_take();     // the card and the pending command kept / put back
-void mc_snapshot_restore();
-void mc_set_trace(uint32_t ee_word);  // a hash of the calls (and the data written) kept in this EE word
-void mc_card_put(const std::string& path, const std::vector<uint8_t>& data);  // "DIR/FILE"
-std::vector<uint8_t> mc_card_get(const std::string& path);
-// The host's own files on the card (the PC version's per-save settings next to the
-// game's files, which stay as the game wrote them): "DIR/FILE" written (through to the backing
-// directory) when the card is present and DIR exists, else false; read: false when absent.
-bool mc_card_file_write(const std::string& path, const std::vector<uint8_t>& data);
-bool mc_card_file_read(const std::string& path, std::vector<uint8_t>& out);
 
 }  // namespace rac3
 

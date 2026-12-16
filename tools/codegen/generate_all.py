@@ -7,6 +7,8 @@
 # setup unpacks from the disc) and the committed, hand-written generator inputs (no generated file is read). The units:
 #   mkall:<unit>    tools/codegen/gen_mkall.py   mips2cpp / mkall transliterations (tools/codegen/gen/mkall/<unit>.json, .glue, gen/skel/)
 #   vu:world        tools/codegen/gen_world_vu.py  the 3D's VU1 micro programs (vu2cpp / vu2cpp_fast, from the core's MPG data)
+#   fold:levels     engine/tools/codegen/fold_levels.py  the functions the levels repeat written once, made from their units when
+#                   every other unit is there (engine docs/codegen.md): what is compiled; the units stay, tools/vu0local reads them
 #   map:levels      tools/codegen/gen_level_table.py  the levels' address maps (src/game/level_map.h; tools/codegen/level_map.py)
 #
 # --out ROOT          write ROOT/src/... (default assets/generated: the generated files are never in the repository), and
@@ -40,13 +42,15 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 W = os.path.abspath(os.path.join(HERE, '..', '..'))
 LIST = 'src/generated_sources.cmake'
+FOLD = os.path.join(W, 'engine', 'tools', 'codegen', 'fold_levels.py')
+FOLD_PARTS = 24
 # The generated code's inputs: the generators and their committed inputs (not their .md documentation), and the headers of src/game/ with an `orig:` or
 # a `time point:` line, the lines the generators read there (mkall.py: the entries' signatures, the callees' glue, the
 # time points). (The game image they also read is the setup's own step.) A header with neither is not an input: mkall.py
 # looks at nothing else, so a hand port's header (its declarations without `orig:`, the addresses on its definitions in
 # the .cpp) changes nothing they make and asks for no regeneration. CMake still reconfigures when any header of
 # src/game/ changes (one may gain such a line): --code-inputs lists them all after the fingerprint.
-CODE_INPUTS = ['tools/codegen/**/*']
+CODE_INPUTS = ['tools/codegen/**/*', 'engine/tools/codegen/**/*']
 HEADERS = 'src/game/**/*.h'
 HEADER_MARKER = re.compile(rb'orig(?:\(\w+\))?:\s*0x[0-9a-fA-F]|time point:\s*0x[0-9a-fA-F]')
 
@@ -62,7 +66,15 @@ def units():
     out['vu:world'] = gen_world_vu.files()
     import gen_level_table
     out['map:levels'] = gen_level_table.files()
+    out['fold:levels'] = ['src/game/level/fold/' + f for f in
+                          ['fold.h', 'fold_select.cpp'] + ['fold_shared%d.cpp' % i for i in range(FOLD_PARTS)] + ['fold_level%d.cpp' % n for n in level_numbers()]]
     return out
+
+
+def level_numbers():
+    sys.path.insert(0, HERE)
+    import level_unit
+    return [1] + list(level_unit.LEVELS)
 
 
 def _files(pat):
@@ -95,7 +107,7 @@ def fingerprint():
 
 
 def write_list(root, us):
-    sys.path.insert(0, HERE)
+    sys.path[:0] = [HERE, os.path.dirname(FOLD)]
     import gen_common
     rel = [f[len('src/'):] for fs in us.values() for f in fs]
     gen_common.write_if_changed(os.path.join(root, LIST),
@@ -111,6 +123,10 @@ def write_list(root, us):
 
 def command(unit, root, strip, tmp):
     kind, name = unit.split(':', 1)
+    if kind == 'fold':
+        level = os.path.join(root, 'src', 'game', 'level')
+        return [sys.executable, FOLD, '--ns', 'rac3', '--out', os.path.join(level, 'fold'), '--parts', str(FOLD_PARTS)] + \
+               ['%d=%s' % (n, os.path.join(level, 'level%d.cpp' % n)) for n in level_numbers()]
     if kind == 'mkall':
         return [sys.executable, os.path.join(HERE, 'gen_mkall.py'), 'gen', name, '--out', root, '--tmp', tmp] + (['--no-insn-comments'] if strip else [])
     if kind == 'vu':
@@ -129,6 +145,10 @@ def run_unit(unit, root, strip, tmpbase):
 
 
 def run_all(sel, root, strip, tmpbase, jobs):
+    last = [u for u in sel if u.startswith('fold:')]  # (made from the others' files)
+    if last and len(sel) > len(last):
+        failed = run_all([u for u in sel if u not in last], root, strip, tmpbase, jobs)
+        return failed or run_all(last, root, strip, tmpbase, jobs)
     failed = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
         for f in concurrent.futures.as_completed([ex.submit(run_unit, u, root, strip, tmpbase) for u in sel]):

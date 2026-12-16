@@ -6,7 +6,9 @@ result like any other port. Because such a file is a mechanical rewrite of the g
 `./setup.sh` generates it from the player's own disc into `assets/generated/src/` (the same tree as `src/`). See
 [docs/architecture.md, "The generated code"](../../docs/architecture.md#the-generated-code).
 
-The mechanism is rac1-native-game's (its `tools/codegen/`), cut down to whole-function MIPS translation.
+**The translators are the engine's** (`engine/tools/codegen/`: `mips2cpp.py`, `regflow.py`, `r5900dis.py`, `vu2cpp.py`, `vu2cpp_fast.py`,
+`vu_micro.py`, `vu_timing.py`, `mkall_units.py`, `vu_sets.py`, `fold_levels.py`); this folder has what is RAC3's: its image, its units, its levels'
+maps. The mechanism is rac1-native-game's (its `tools/codegen/`), cut down to whole-function MIPS translation.
 
 ## The pipeline
 
@@ -26,6 +28,7 @@ assets/dumps/rac3_main.bin           (the setup: build/rac3-unpack, the ported l
 | `mkall.py` | the closure: entries (declared in a header of `src/game/` with `// orig: 0x...`, which gives each its signature), callees glued from their declarations, stubs, the rest transliterated as helpers in the uniform ABI; the time points (`// time point: 0x...` in a header: `lib_time_passes_hyp()` before that instruction, decision 15) |
 | `mips2cpp.py` | one function: the EE core and its 64-bit ops, the MMI ops of `ee_regs.h`, the FPU, loads / stores, branches and delay slots, jump tables, tail calls; anything else is an `#error` that fails the generation |
 | `regflow.py` | the registers the hand-written routines pass outside the uniform ABI: each function's live-in and written registers, the liveness after each call; the generated code hands them over through `eer::g_xr` (an indirect call: the whole register file, the callee's export mask in the dispatcher) |
+| `fold:levels` (`generate_all.py`, the engine's `fold_levels.py`) | the last unit: the levels' functions written once where the levels have the same one (178,855 functions, 10,425 bodies), each level's addresses in a table `fold_select` picks; the program goes from 1.2 GB to 390 MB, the levels compile in ten minutes. `-DRAC3_LEVELS_FOLDED=OFF` compiles the level units as they are |
 | `level_image.py` | a level's image (`level<N>`): the core and the level's overlay as `load_overlay` lays it out, from the disc; its layout (entry, records) in `rac3_level<N>.txt` beside it |
 | `level_map.py` | level 1's functions and globals paired with another level's (or the boot module's): the levels' address map (below) |
 | `level_unit.py` | a level's unit made from level 1's for its own image (`LEVELS`: the levels generated) |

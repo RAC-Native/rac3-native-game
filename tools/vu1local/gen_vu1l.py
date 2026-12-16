@@ -20,7 +20,7 @@ import sys
 
 sys.dont_write_bytecode = True  # (nothing written into tools/codegen/)
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'codegen'))
+sys.path[:0] = [os.path.join(HERE, '..', 'codegen'), os.path.join(HERE, '..', '..', 'engine', 'tools', 'codegen')]
 
 # name, instructions (from micro 0), fnv1a64 of them (the hash the registration checks), the address of the set's first
 # instruction in the core (its MPG code right before it), the starts seen (RAC3_VU_FALLBACK=1), what it is.
@@ -40,7 +40,7 @@ SETS = [
 EFU_OPS = {0x70: 'ESADD', 0x71: 'ERSADD', 0x72: 'ELENG', 0x73: 'ERLENG', 0x74: 'EATANxy', 0x75: 'EATANxz', 0x76: 'ESUM', 0x78: 'ESQRT',
            0x79: 'ERSQRT', 0x7a: 'ERCPR', 0x7c: 'ESIN', 0x7d: 'EATAN', 0x7e: 'EEXP'}
 MFP, WAITP = 0x64, 0x7b
-ISS = '@EFU_ISS@'  # (the issue index, put in per form)
+ISS = '@EFU_NOW@'
 # testing (RAC3_VU1L_MUTATE=efu): the fast form's ESUM leaves w out, to show the check (RAC3_VU1L_CHECK) catches a wrong EFU
 
 

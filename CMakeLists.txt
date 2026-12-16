@@ -81,13 +81,13 @@ if(RAC3_MOVIES)
         message(STATUS "Movies: libavcodec not found (pkg-config): the game's movies cannot be opened")
     endif()
 endif()
-set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3 iop=rac3 movie=rac3 gs_emu=rac3 disc=rac3)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
-set(RAC_GAME_OPT_IN content)       # (the mods: the engine's rac::content, opt-in; runtime/kernel/mods.cpp, M8 of its docs/modding.md)
+set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3 iop=rac3 movie=rac3 gs_emu=rac3 disc=rac3 world memcard padlib dispatch boot_loader)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
+set(RAC_GAME_OPT_IN content formats)  # (formats: the levels' decoders; content, the mods: the engine's rac::content, opt-in; runtime/kernel/mods.cpp, M8 of its docs/modding.md)
 # ---- online play (docs/online-mp.md step A, testing): src/net/online.h over the engine's opt-in module net. OFF: no module
 # list is named, so the engine gives RAC3 every module but the opt-in ones, as before; ON names that same list and net ----
 option(RAC3_NET "testing: online play, step A (src/net/online.h; needs an engine with the module net)" OFF)
 if(RAC3_NET)
-    set(RAC_GAME_MODULES platform io audio pad profiler jobs vk_safety vk verify ps2 facade engine content net)
+    set(RAC_GAME_MODULES platform io audio pad profiler jobs vk_safety vk verify ps2 facade engine content formats net)
 endif()
 # (local engine work: -DRAC_ENGINE_DIR=<a rac-engine checkout> instead of the submodule; tools/native/gate.sh refuses it)
 set(RAC_ENGINE_DIR "" CACHE PATH "a rac-engine checkout to build instead of the submodule engine/ (local engine work only)")
@@ -177,15 +177,12 @@ target_link_libraries(rac3_runtime PRIVATE rac3_vk rac::vk rac::profiler)
 # ---- src/formats/ : decoders for the game's file formats (the level container and core; docs/formats/level-core.md).
 # Host code for the setup's export and the dev tools; not linked by the game ----
 add_library(rac3_formats STATIC
-    src/formats/wad_lz.cpp
     src/formats/level_container.cpp
     src/formats/level_core.cpp
-    src/formats/mrp_textures.cpp
-    src/formats/world_mrp.cpp
     src/formats/moby_mrp.cpp
 )
 target_include_directories(rac3_formats PUBLIC src)
-target_link_libraries(rac3_formats PUBLIC rac3_platform)
+target_link_libraries(rac3_formats PUBLIC rac3_platform rac::formats)  # (the decoders RAC3 shares with the other games: the engine's)
 # (A1: MappedFile is the engine's, rac/io/mapped_file.h; its include path for the decoders' own .cpp files only: the setup's
 # exporters, which link this and compile generated VU units of their own, keep their flags; src/io/mapped_file.h)
 target_link_libraries(rac3_formats PRIVATE rac::io)
@@ -219,10 +216,7 @@ set(RAC3_HOST_SOURCES
     # CPU references and their in-game checks, RAC3_WORLD_MRP_CHECK=1, RAC3_MRP_MOBY=2; the batches the GPU draws inside the GS
     # replica's order, mrp_batch.h: the shrubs, the mobys, the ties, the terrain; mrp_prof.h the VU1 starts timed). Outside
     # src/game/ (no original function; its headers are not the generators')
-    src/mrp/world_mrp.cpp
-    src/mrp/world_assets.cpp
     src/mrp/mrp_asset_check.cpp
-    src/mrp/mrp_world_check.cpp
     src/mrp/moby_mrp.cpp
     src/mrp/moby_skin_ref.cpp
     src/mrp/moby_skin_simd.cpp
@@ -331,7 +325,7 @@ foreach(_f IN LISTS _rac3_world_vu)
     endif()
 endforeach()
 if(_rac3_world_vu_there)
-    add_executable(rac3-worldexport src/setup/world_export_tool.cpp src/setup/world_trace.cpp src/mrp/world_assets.cpp src/mrp/world_mrp.cpp
+    add_executable(rac3-worldexport src/setup/world_export_tool.cpp src/setup/world_trace.cpp
                    src/mrp/tie_trace.cpp ${_rac3_world_vu})
     target_link_libraries(rac3-worldexport PRIVATE rac3_formats rac3_runtime)
     if(WIN32)

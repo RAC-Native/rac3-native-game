@@ -2,7 +2,6 @@
 
 #include <enhance/controls.h>
 #include <game/lib/libpad.h>
-#include <game/lib/libpad_host.h>
 #include <host/host_input.h>
 #include <rac/pad/rumble.h>
 #include <runtime/kernel/ee_memory.h>

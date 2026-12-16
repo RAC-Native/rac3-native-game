@@ -48,12 +48,17 @@ engine/            rac-engine, the engine the native ports share: a git submodul
                    engine/tools/ (verify_trace.py, guard_report.py): docs/native.md. src/platform/platform.h, src/io/mapped_file.h,
                    src/profiler/host_profiler.h and runtime/vk/vk_context.h forward (rac3::platform, rac3::MappedFile,
                    rac3::prof, rac3::vk). The engine's include path is
-                   never given to the game's units: rac3_game (libmc.cpp) and the exporters (they compile generated
+                   never given to the game's units: the exporters (they compile generated
                    VU units) reach the first two headers by their path into engine/, so their flags stay as they
                    were, and rac3_vk is the built shaders alone. ./setup.sh fetches it (git submodule update --init;
                    --update is the launcher's name for a plain run), setup.py --check reports it, the gate's engine
                    row refuses a moved, dirty or overridden one (-DRAC_ENGINE_DIR: local engine work) and one with
-                   game names in its code (engine/tools/checks/game_names.py)
+                   game names in its code (engine/tools/checks/game_names.py).
+                   What RAC3 had as copies of its own and takes from it since 2026-12-16 (engine/docs/shared-code.md): the
+                   dispatcher, the register file and the EE's helpers, the boot loader, the memory card and pad
+                   stand-ins, the world's CPU reference and its check (rac/ps2), the level decoders (rac/formats). The
+                   headers of the old names stay under src/ and forward; kDispatchGame (src/game/level_map.cpp) is
+                   RAC3's part of the dispatcher
 docs/reversing/    notes on how the game works, with the evidence for each claim
 assets/generated/src/
                    the generated code, written by the setup from the player's disc (not in the repository)

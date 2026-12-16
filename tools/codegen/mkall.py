@@ -34,7 +34,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 W = os.path.abspath(os.path.join(HERE, '..', '..'))
-sys.path.insert(0, HERE)
+sys.path[:0] = [HERE, os.path.join(HERE, '..', '..', 'engine', 'tools', 'codegen')]  # (the translators the games share: engine docs/codegen.md)
 import image  # noqa: E402
 import mips2cpp  # noqa: E402
 import regflow  # noqa: E402
@@ -532,7 +532,7 @@ def run(spec, tmp):
         lf = os.path.join(tmp, '%08x.s' % ad)
         with open(lf, 'w') as f:
             f.write('\n'.join(lists[ad]) + '\n')
-        cmd = [sys.executable, os.path.join(HERE, 'mips2cpp.py'), lf, '--name', nm, '--callees', gl_file, '--gp', '0x%x' % img.gp,
+        cmd = [sys.executable, mips2cpp.__file__, lf, '--name', nm, '--callees', gl_file, '--gp', '0x%x' % img.gp,
                '--xregs', xf, '--hooks', hk_file]
         if ad in starts:
             cmd += ['--entry', '%x' % ad]

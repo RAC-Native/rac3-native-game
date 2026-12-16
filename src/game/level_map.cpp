@@ -1,4 +1,6 @@
 // The levels' address maps (level_map.h).
+#include <game/common.h>
+#include <game/dispatch.h>
 #include <game/level_map.h>
 
 #include <algorithm>
@@ -150,5 +152,22 @@ void lv_front_map(const lvmap::LevelTable* t) {
 }
 
 int lv_missing() { return g_missing.load(std::memory_order_relaxed); }
+
+#ifdef RAC3_LEVELS_FOLDED
+void fold_select(int level);  // (the generated level/fold/fold.h: that level's table for the functions the levels share)
+#endif
+
+// orig: (none) what the engine's dispatcher asks (rac/ps2/dispatch.h)
+const DispatchGame kDispatchGame{
+    0, GP,
+    [](int o) -> const char* { return o == 0 ? "the boot module" : o == kFrontAgain ? "the front end read back" : nullptr; },
+    [](int o) {
+#ifdef RAC3_LEVELS_FOLDED
+        fold_select(o);
+#endif
+        lv_overlay_changed(o);  // (the host's level 1 addresses map to this level's)
+    },
+    [](uint32_t a) { return dispatch_overlay() > 1 ? lv_addr(a) : a; },
+    [](int o) { return o > 1 && lv_here(); }};
 
 }  // namespace rac3
