@@ -246,6 +246,54 @@ particles); the Display rows above it apply in both.
 Pictures: `scratch/m18/presets_3000.png` (main | Low | Medium | High | Lighting Original), `high_tour.png`, `ao_modes_grid.png`,
 `ao_ratio.png`, `page_grid.png`.
 
+## Pause Options, grouped pages (M3)
+
+In a window, or with `RAC3_GUI_PAGES=1` for a headless test, the pause menu's Options reads Save, Load, Controls, Audio / Visual,
+Display, Graphics, Sound, Language, Gameplay and Quit Game, and the main menu's Controls, Display, Graphics, Sound, Language and
+Gameplay. The descriptions of M7, M10, M17 and M20 below record the earlier layout, which a headless run without that variable still
+has. `RAC3_GUI_PAGES=0` keeps the original game tables.
+
+- Controls opens Controller, Style, Camera, Buttons, Mouse and Feedback. Controller chooses the gamepad that plays (input.md:
+  Auto, one pad, Cross and a press). Buttons starts with the device whose assignments it edits, gamepad or keyboard and mouse,
+  and ends with that device's reset. Mouse includes vertical inversion.
+- On Style, L1 / R1 from any row or Left / Right on the tabs changes the active mode. Third Person, Lock-Strafe and
+  First Person use the saved mode at 0x1439f4, put in force with 0x510530 as the game's Camera page does when it closes (0x49cb48).
+  Modern uses mode zero with the control profile's Modern flag. The page reads both on entry. The engine's `shown` filters aim
+  options, including the shoulder offsets and DualSense triggers. Clank keeps the game's mode restriction.
+- Camera opens the game's own pad diagram and axis, speed, vibration and quick select settings. Its mode line is
+  informational when entered through Controls. The vibration switch on Camera enables the effect in the game and
+  Feedback adjusts its output strength. Neither changes the other.
+- Display groups the 13 screen and view settings. Graphics shows the switch first and reveals the picture settings
+  when Enhanced is active. Sound has Mix and Speakers. Language has text and voice. A text language chosen in a level is kept in
+  console.txt at once and shown from the next return to the title screen, when the front end can reload the bank. Gameplay keeps
+  focus, movies and fades.
+- Cross enters a section or steps the current setting. Triangle returns from a child list to the corresponding row.
+  Camera retains its native Triangle destination, Options with Controls highlighted. Start closes the menu.
+  The native widget handles cursor movement, stick repeat and sounds.
+
+The pause list uses six settings at a time and two status lines in the eight shared bars: the place in the list ("7/19", with a
+minus when there are rows above and a plus when there are rows below) and the selected row's help. A cell flag of 4 keeps the
+cursor off those two and the free bars, and draws them muted. The widget jumps over the status lines by itself when a free cell
+follows them, so a list that goes on has one more cell at its end, and the cursor is put back on the next setting. Long help
+rotates at word boundaries. The screen's title is the section's. The frame, font, pad glyphs, animation and pictures come from the
+game at runtime. The host supplies the rows via `enhance/pause_menu.h` and `host/host_pad.cpp`. `game/ovl/gui_pages.cpp` uses
+temporary ids 0x7e20 through 0x7e25 and slots in 0xf0200..0xf03ff. The Camera setup uses the existing 0x49c590 hook. No generated
+sources, new hook points, settings keys or shipped assets.
+
+The main menu (`game/front/fe_pages.cpp`) shows the same model in its own screen: four rows and the selected one's help in the
+fifth bar (the lists of entries, five rows), the section's name as the title, the place in the list in the box under it, where
+the sections' list keeps the game's R1 ADJUST SCREEN. There
+Style offers Modern and Third Person only (the other two are each save's), Controls has no Camera entry (that page is the
+level's code), Sound has the game's Mono / Stereo first, Gameplay the game's Subtitles and, with a PAL data disc, Corrected Texts,
+and the text language changes at once.
+
+For a regression run use the same headless pad input at 640x480 with `RAC3_GUI_PAGES=0`, `RAC3_RAMHASH=1`
+and a separate `RAC3_RAMHASH_FILE` for each build. Compare all 4,000 lines. With pages enabled, enter Options,
+move down twice, open Controls, then choose Style. Step left to Modern. Check that the aim rows follow the
+active tab, that L1 and R1 also work from below the tabs, and that Back restores the Style row.
+Open Camera and check that Up skips the read-only line. On Graphics switch from Original to Enhanced and back,
+then check that Down cannot reach a hidden setting. On Buttons go down to the last row and back up.
+
 ## The in-game pages (Graphics, Controls, Advanced): what RAC3's menu is, and the plan
 
 rac1 and rac2 add their pages to the game's Options built from the game's own widgets (rac1: copies of the Camera page and its
@@ -389,6 +437,7 @@ rest are listed with estimates in [port-inventory.md](port-inventory.md).
 | Intro Movies (`skip_intro`) | Original, Skip | Original | Skip: the movies the front end plays on its own are ended at their first picture by the movie player's own skip (the return value START gives): the logos at the start (sector 0x63444, the front end's mode 0x80: START cannot skip them in the original) - the game then goes to the main menu without the intro (0x9d5), as when START skips the intro - and the attract loop's movies when the main menu waits. "On its own": no button pressed in the front end since the start or since its movie before; NEW GAME's movie (0x47d0) and the multiplayer tutorial follow a press and play, the levels' movies always play |
 | **Voice** (`voice_language`: `same`, `en`, `fr`, `de`, `es`, `it`; M19) | Same as Text, English, French, German, Spanish, Italian | Same as Text | the spoken language apart from the text's (below, "Voice and Fades (M19)") |
 | **Fades** (`fades`: 1 Original, 0 Fast; M19) | Original, Fast | Original | Fast: the screen fade's frames run inside one host frame, the screen cuts (below) |
+| the control style and its settings (`control_styles.txt`; the old keys `control_style`, `aim_view`, `aim_distance`, `aim_side`, `trigger_fire`, `aim_fixed_cameras`, `adaptive_triggers` still read) | on the Controls page, and the game's own Camera Mode row | Third Person | [input.md](input.md), "The Modern control style" |
 | **Corrected Texts** (`corrected_texts`: 0, 1; rac1's key) | Off, On | Off | the main menu's page only, shown only when the PAL disc is a data disc: the North American texts as the PAL disc corrects them (below, "Corrected Texts") |
 
 Proofs (`RAC3_RAMHASH`, every frame, headless, one run at a time; scratch/m17):

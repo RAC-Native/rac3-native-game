@@ -6,6 +6,9 @@
 #include <game/level_map.h>
 #include <game/lib/ee_regs.h>
 
+#include <game/ovl/pause_list.h>
+#include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cstring>
 
@@ -38,9 +41,33 @@ constexpr uint32_t kCross = 0x40, kRight = 0x2000, kLeft = 0x8000;
 
 const GuiPage* g_pages[kMaxPages] = {};
 int g_n = 0;
-int g_mode = -1;   // our page shown on the Audio / Visual screen (an index of g_pages), -1 the game's own
+constexpr uint32_t kL1 = 0x4, kR1 = 0x8, kBack = 0x10;
+constexpr int kWindow = 6, kCapacity = 24;
+constexpr const char* titles[] = {"CONTROLS",   "DISPLAY", "GRAPHICS", "SOUND", "LANGUAGE", "GAMEPLAY",
+                                  "Controller", "Style",   "Buttons",  "Mouse", "Feedback"};
+constexpr uint32_t kPauseText = 0x7e20;
+constexpr uint32_t kPauseBlock = 0xf0200; // 0xf0800 starts the front end
+constexpr uint32_t kTitleSlot = kPauseBlock + 7 * kSlot;
+constexpr uint32_t kTitleElement = 0x000d0005;  // the frame's title (0x512fe8: its text)
+constexpr uint32_t kCameraByte = 0x001439f4;    // the saved camera mode, put in force by 0x510530
+PauseModel model = nullptr;
+struct PauseState {
+    Section section = Section::Controls;
+    int returnRow = 0;
+    int last = 0, lastFirst = 0; // the frame before's
+    int title = -1;
+    int picture = -1;
+    bool opening = true;
+    unsigned wide = 0;
+    HintLine hint;
+    int mode = -1;
+    bool child() const { return section >= Section::Controller; }
+};
+PauseState ui;
+int entries() { return model ? kSections - 1 : g_n; }
+
 int g_swaps = 0;   // (the table swapped in: nested calls leave it)
-uint8_t g_saved[(5 + kMaxPages + 1) * kEntry];
+uint8_t g_saved[(5 + kSections + 1) * kEntry];
 
 bool level1() { return lv_here() && g_n > 0; }  // (level 1, or a level with a map: src/game/level_map.h)
 
@@ -78,7 +105,7 @@ uint32_t font_accent(uint32_t cp) {
 // a string into EE RAM (gui_put, gui_pages.h)
 uint32_t put(uint32_t at, const std::string& s, uint32_t n) { return gui_put(at, s, n); }
 
-uint32_t table_bytes() { return (5 + static_cast<uint32_t>(g_n) + 1) * kEntry; }
+uint32_t table_bytes() { return (5 + static_cast<uint32_t>(entries()) + 1) * kEntry; }
 
 // orig: (none) (M7) the Options list's table with our entries put in place (after Audio / Visual, before Quit Game); false when the
 // table is not level 1's
@@ -95,14 +122,20 @@ bool swap_in() {
     const uint32_t av = kTable() + kAudioVisual * kEntry;
     uint32_t quit[4];
     for (uint32_t o = 0; o < 4; ++o) quit[o] = lw(kTable() + kQuit * kEntry + o * 4);
-    for (int k = 0; k < g_n; ++k) {  // ours: the Audio / Visual entry's action (it opens that page's screen) and picture
+    if (model) {
+        // Controls takes the camera entry's place and pad illustration.
+        // Leave the original camera action in the restored table for the hub.
+        sw(kTable() + 2 * kEntry, kPauseText);
+        sw(kTable() + 2 * kEntry + 8, lw(av + 8));
+    }
+    for (int k = 0; k < entries(); ++k) { // ours: the Audio / Visual entry's action (it opens that page's screen) and picture
         const uint32_t e = kTable() + (kQuit + k) * kEntry;
-        sw(e, kTextBase + k);
+        sw(e, (model ? kPauseText + 1 : kTextBase) + k);
         sw(e + 4, 1);
         sw(e + 8, lw(av + 8));
         sw(e + 0xc, lw(av + 0xc));
     }
-    const uint32_t q = kTable() + (kQuit + g_n) * kEntry;
+    const uint32_t q = kTable() + (kQuit + entries()) * kEntry;
     for (uint32_t o = 0; o < 4; ++o) {
         sw(q + o * 4, quit[o]);
         sw(q + kEntry + o * 4, 0);
@@ -114,6 +147,8 @@ bool swap_in() {
 void swap_out() {
     if (--g_swaps > 0) return;
     const uint32_t n = table_bytes();
+    if (model)
+        for (uint32_t i = 2 * kEntry; i < 3 * kEntry; ++i) sb(kTable() + i, g_saved[i]);
     for (uint32_t i = kQuit * kEntry; i < n; ++i) sb(kTable() + i, g_saved[i]);
 }
 
@@ -140,11 +175,18 @@ eer::TrRet text_hook(HOOK_PARAMS) {
     // (also the boot module's copy 0x3823f0: the main menu's Options shows our entries, src/game/front/fe_pages.h)
     if (!level1() && !(dispatch_front() && g_n > 0)) return call_orig(orig, ORIG_ARGS);
     const uint32_t id = static_cast<uint32_t>(a0);
+    if (model && !dispatch_front()) {
+        if (id >= kPauseText && id < kPauseText + kSections) {
+            const int i = id - kPauseText;
+            return {put(kPauseBlock + i * kSlot, gui_text(section_title(static_cast<Section>(i))), kSlot), f0};
+        }
+        if (id == kTitleId && ui.mode >= 0) return {put(kTitleSlot, gui_text(section_title(ui.section)), kSlot), f0};
+    }
     if (id >= kTextBase && id < kTextBase + static_cast<uint32_t>(g_n)) {
         const int k = static_cast<int>(id - kTextBase);
         return {put(kBlock + k * kSlot, gui_text(g_pages[k]->name), kSlot), f0};
     }
-    if (id == kTitleId && g_mode >= 0 && !dispatch_front()) return {put(kBlock + kMaxPages * kSlot, gui_text(g_pages[g_mode]->name), kSlot), f0};
+    if (id == kTitleId && ui.mode >= 0 && !dispatch_front()) return {put(kBlock + kMaxPages * kSlot, gui_text(g_pages[ui.mode]->name), kSlot), f0};
     // (M20) German's R1 help on the Options screens (R1 BILDPOSITION ANPASSEN) is too wide for the NTSC layout: Cross's UMSCHALTEN runs
     // under the R1 box. The PAL build's own shorter text (its bank's 0x1ebd), as the PAL layout has it
     if (id == kAdjustScreenId && lbu(kLanguage) == 3) return {put(kBlock + (kMaxPages + 1) * kSlot, "\x15" "BILD. ANPASSEN", kSlot), f0};
@@ -154,7 +196,7 @@ eer::TrRet text_hook(HOOK_PARAMS) {
 // orig: (none) (M7) the Options list made (0x48e948, hook): with our entries; the Audio / Visual screen the game's own again
 eer::TrRet options_list_hook(HOOK_PARAMS) {
     if (!level1()) return call_orig(orig, ORIG_ARGS);
-    g_mode = -1;
+    ui.mode = -1;
     if (!swap_in()) return call_orig(orig, ORIG_ARGS);
     const eer::TrRet r = call_orig(orig, ORIG_ARGS);
     swap_out();
@@ -178,22 +220,204 @@ eer::TrRet options_input_hook(HOOK_PARAMS) {
     if (!level1() || !swap_in()) return call_orig(orig, ORIG_ARGS);
     if ((a1 & kCross) != 0) {
         const int sel = static_cast<int>(lw(kList() + 4) + lw(kList() + 8));
-        if (sel == kAudioVisual) g_mode = -1;
-        else if (sel >= kQuit && sel < kQuit + g_n) g_mode = sel - kQuit;
+        ui = {};
+        if (model && sel == 2)
+            ui.mode = 0;
+        else if (sel >= kQuit && sel < kQuit + entries())
+            ui.mode = sel - kQuit + (model ? 1 : 0);
+        if (model && ui.mode >= 0) ui.section = static_cast<Section>(ui.mode);
     }
     const eer::TrRet r = call_orig(orig, ORIG_ARGS);
     swap_out();
     return r;
 }
 
-uint32_t cell(int col, int row) { return lw(kList() + 0xb0) + (lw(kList() + 0x14) * static_cast<uint32_t>(row) + static_cast<uint32_t>(col)) * kCell; }
+uint32_t cell(int col, int row) {
+    return lw(kList() + 0xb0) + (lw(kList() + 0x14) * static_cast<uint32_t>(row) + static_cast<uint32_t>(col)) * kCell;
+}
+
+// orig: (none) The native widget creates two columns of ten labels (eight
+// bars and two for animation). Extend the left label across both columns
+// only for non-interactive lines. No change to the frame geometry.
+void width(int row, float w) {
+    const auto id = dispatch_hook_call(0x004950c8, kList(), 0, row + 1).v0;
+    dispatch_hook_call(0x00513ea8, id, 0, 0, 0, 0, 0, 0, 0, 0, w, std::bit_cast<float>(lw(kList() + 0x30)));
+}
+
+void select_row(int pos) {
+    const int first = std::max(0, pos - kWindow + 1);
+    sw(kList() + 4, first);
+    sw(kList() + 8, pos - first);
+    sw(kAvSel(), pos);
+    ui.last = pos;
+    ui.lastFirst = first;
+}
+
+void pause_values() {
+    if (ui.opening) {
+        select_row(0);
+        ui.opening = false;
+    }
+    const auto page = model(ui.section, -1, 0);
+    const int n = std::min(static_cast<int>(page.rows.size()), kCapacity - 3);
+    if (!n) return;
+    int sel = static_cast<int>(lw(kAvSel()));
+    // Down from the last bar of a longer list: the two status bars under it
+    // are skipped by the widget (flag 4), the row behind them is the next one.
+    // Its own slide by one row (+0x1c the state, +0x58 how far) is not for this.
+    if (sel > ui.last && ui.last == ui.lastFirst + kWindow - 1) {
+        sel = ui.last + 1;
+        sw(kList() + 0x1c, 0);
+        sw(kList() + 0x58, 0);
+    }
+    sel = std::clamp(sel, 0, n - 1);
+    const int first = std::clamp(static_cast<int>(lw(kList() + 4)), std::max(0, sel - kWindow + 1), std::min(sel, std::max(0, n - kWindow)));
+    sw(kList() + 4, first);
+    sw(kList() + 8, sel - first);
+    sw(kAvSel(), sel);
+    ui.last = sel;
+    ui.lastFirst = first;
+    // 0x495c98 skips a cell marked 4 in column zero, which is also drawn
+    // muted: the status bars and the free ones. It needs a free cell to land
+    // on past them, so a list that goes on has one more at its end.
+    const int foot = first + kWindow;
+    const bool more = foot < n;
+    const int cells = std::max(n, kWindow) + 2 + (more ? 1 : 0);
+    sw(kList() + 0xc, cells);
+    for (int i = 0; i < cells; ++i)
+        sw(cell(0, i) + 0x40, (i < n || (more && i == cells - 1)) && i != foot && i != foot + 1 ? 0 : 4);
+    for (int i = 0; i < 8; ++i) {
+        put(cell(0, first + i), "", 64);
+        put(cell(1, first + i), "", 64);
+    }
+    const int title = static_cast<int>(ui.section);
+    if (ui.title != title) {
+        ui.title = title;
+        game(0x00512fe8, kTitleElement, put(kTitleSlot, gui_text(section_title(ui.section)), kSlot));
+    }
+    unsigned wide = 1u << 7;
+    const auto& active = page.rows[sel];
+    const bool hub = ui.section == Section::Controls;
+    for (int i = first; i < std::min(n, first + kWindow); ++i) {
+        const auto& r = page.rows[i];
+        std::string name = r.name, value = r.value;
+        if (i == sel && r.adjustable) value = "< " + value + " >";
+        if (hub) value += value.empty() ? ">" : "  >";
+        if (i == 0 && page.tab >= 0) {
+            auto tab = [&](int k) {
+                constexpr const char* labels[] = {"MODERN", "3rd", "Strafe", "1st"};
+                const auto t = gui_text(labels[k]);
+                return page.tab == k ? ">" + t + "<" : t;
+            };
+            wide |= 1;
+            name = "\x14  " + tab(0) + "   " + tab(1) + "   " + tab(2) + "   " + tab(3) + "  \x15";
+            value.clear();
+        }
+        put(cell(0, i), name, 64);
+        put(cell(1, i), value, 64);
+    }
+    // The bars left free hold the page's guide, outside the cursor's range,
+    // in the game's muted colour.
+    if (!page.guide.empty()) {
+        const int lines = static_cast<int>(page.guide.size());
+        for (int i = 0, at = std::max(n + 1, kWindow - 1 - lines); i < lines && at + i < kWindow; ++i) {
+            wide |= 1u << (at + i);
+            put(cell(0, at + i), page.guide[i], 64);
+        }
+    }
+    put(cell(0, foot), page.tab >= 0 ? page.rows[0].name + ": " + page.rows[0].value : "", 64);
+    const std::string pos = (first > 0 ? "- " : "") + std::to_string(sel + 1) + "/" + std::to_string(n) + (more ? " +" : "");
+    put(cell(1, foot), pos, 64);
+    if (page.tab >= 0) wide |= 1u << 6;
+    for (int i = 0; i < 8; ++i) {
+        const unsigned bit = 1u << i;
+        if ((ui.wide ^ wide) & bit) width(i, wide & bit ? (i == 6 ? 0.57f : 0.78f) : std::bit_cast<float>(lw(kList() + 0x40)));
+    }
+    ui.wide = wide;
+    put(cell(0, foot + 1), ui.hint.line(active.help, 38), 64);
+    if (const int picture = section_picture(ui.section); ui.picture != picture) {
+        ui.picture = picture;
+        sw(kAvPicDelay(), 30);
+    }
+    const int delay = static_cast<int>(lw(kAvPicDelay()));
+    if (delay > 0) {
+        sw(kAvPicDelay(), delay - 1);
+        if (delay == 1) {
+            game(0x005131a0, kPicture, ui.picture);
+            game(0x00512d70, kPicture, 1);
+        }
+    }
+}
+
+// orig: (none) A row stepped. A camera mode chosen on Style is put in force as
+// the game's own Camera page does as it closes (0x49cb48: the byte, 0x510530).
+void step(int row, int direction) {
+    const uint32_t before = lbu(kCameraByte);
+    model(ui.section, row, direction);
+    if (const uint32_t now = lbu(kCameraByte); now != before) game(0x00510530, now);
+}
+
+// orig: (none) The game moves its cursor before the input hook. Leave
+// Start, Select and returning from a top-level page to the native menu.
+bool pause_input(uint32_t keys, uint32_t screen) {
+    const int sel = static_cast<int>(lw(kAvSel()));
+    if ((keys & kBack) && ui.child()) {
+        ui.section = Section::Controls;
+        select_row(ui.returnRow);
+    } else if (ui.section == Section::Style && (keys & (kL1 | kR1))) {
+        step(0, (keys & kL1) ? -1 : 1);
+        select_row(0);
+    } else if (keys & (kLeft | kRight | kCross)) {
+        const auto page = model(ui.section, -1, 0);
+        if (sel < 0 || sel >= static_cast<int>(page.rows.size())) return true;
+        const int link = page.rows[sel].link;
+        if (link == -1) {
+            step(sel, (keys & kLeft) ? -1 : (keys & kRight) ? 1 : 0);
+        } else if (keys & kLeft) {
+            return true;
+        } else if (link == kLinkCamera) {
+            // As in the original Camera action (0x48ef40), but close
+            // the active Controls screen, not its Options parent.
+            game(0x004a7368, 4);
+            const auto camera = dispatch_hook_call(0x0049b908, 0);
+            game(0x00513758, camera.v0);
+            game(0x005120b8, screen);
+            return true;
+        } else {
+            ui.returnRow = sel;
+            ui.section = static_cast<Section>(link);
+            select_row(0);
+        }
+    } else
+        return false;
+    game(0x004a7368, 4);
+    return true;
+}
+
+// orig: (none) Camera keeps the game's diagram, explanations and values.
+// Its first line reflects Style. Start at the first editable row, as for
+// the game's own restricted camera list. No second mode selector.
+HookFn prior_camera = nullptr;
+eer::TrRet camera_list_hook(HOOK_PARAMS) {
+    const auto ret = prior_camera ? prior_camera(orig, ORIG_ARGS) : call_orig(orig, ORIG_ARGS);
+    if (level1() && ui.mode == 0 && ui.section == Section::Controls && lw(kList() + 0xc) == 6) {
+        const XrKeep keep;
+        game(0x00495108, kList(), 0, 4);
+        sw(kList() + 8, 1);
+    }
+    return ret;
+}
 
 // orig: (none) (M7) the Audio / Visual page's rows' texts and values (0x48d1a8, hook): ours while our page is shown; its picture
 // as the original shows it (the selected row's, 30 frames after the cursor stops)
 eer::TrRet av_values_hook(HOOK_PARAMS) {
-    if (!level1() || g_mode < 0) return call_orig(orig, ORIG_ARGS);
+    if (!level1() || ui.mode < 0) return call_orig(orig, ORIG_ARGS);
     const XrKeep keep;
-    const GuiPage& p = *g_pages[g_mode];
+    if (model) {
+        pause_values();
+        return {0, f0};
+    }
+    const GuiPage& p = *g_pages[ui.mode];
     std::string name, value;
     for (int i = 0; i < p.rows; ++i) {
         name.clear();
@@ -221,9 +445,16 @@ eer::TrRet av_values_hook(HOOK_PARAMS) {
 // orig: (none) (M7) the Audio / Visual page's input (0x48d0c8, hook; a1 the presses): Left / Right / Cross step our selected row
 // (the game's toggle sound); Triangle, Start, Select as the game's
 eer::TrRet av_input_hook(HOOK_PARAMS) {
-    if (!level1() || g_mode < 0 || (a1 & (kCross | kLeft | kRight)) == 0) return call_orig(orig, ORIG_ARGS);
+    if (model && level1() && ui.mode >= 0) {
+        {
+            const XrKeep keep;
+            if (pause_input(static_cast<uint32_t>(a1), static_cast<uint32_t>(a0))) return {0, f0};
+        }
+        return call_orig(orig, ORIG_ARGS);
+    }
+    if (!level1() || ui.mode < 0 || (a1 & (kCross | kLeft | kRight)) == 0) return call_orig(orig, ORIG_ARGS);
     const XrKeep keep;
-    const GuiPage& p = *g_pages[g_mode];
+    const GuiPage& p = *g_pages[ui.mode];
     const int32_t sel = static_cast<int32_t>(lw(kAvSel()));
     if (sel >= 0 && sel < p.rows) {
         p.step(sel, (a1 & kLeft) != 0 ? -1 : (a1 & kRight) != 0 ? 1 : 0);
@@ -234,7 +465,7 @@ eer::TrRet av_input_hook(HOOK_PARAMS) {
 
 // orig: (none) (M7) the Audio / Visual page's volume sliders (0x48d720, hook): hidden while our page is shown
 eer::TrRet av_sliders_hook(HOOK_PARAMS) {
-    if (!level1() || g_mode < 0) return call_orig(orig, ORIG_ARGS);
+    if (!level1() || ui.mode < 0) return call_orig(orig, ORIG_ARGS);
     const XrKeep keep;
     for (uint32_t id = 0x001e0007; id <= 0x001e000c; ++id) game(0x00512d70, id, 0);
     return {0, f0};
@@ -250,7 +481,36 @@ int gui_pages_count() { return g_n; }
 
 const GuiPage* gui_page(int k) { return k >= 0 && k < g_n ? g_pages[k] : nullptr; }
 
-int gui_page_rows() { return level1() && g_mode >= 0 ? g_pages[g_mode]->rows : -1; }
+void gui_pause_set(PauseModel m) { model = m; }
+PauseModel gui_pause_model() { return model; }
+int section_picture(Section section) {
+    constexpr int pictures[kSections] = {4, 5, 6, 3, 9, 2};
+    return pictures[section < Section::Controller ? static_cast<int>(section) : 0];
+}
+std::string HintLine::line(const std::string& help, size_t limit) {
+    if (text != help) {
+        text = help;
+        ticks = 0;
+    }
+    if (help.size() <= limit) return help;
+    std::vector<std::string> lines;
+    for (size_t start = 0; start < help.size();) {
+        size_t end = help.size();
+        if (end - start > limit) {
+            end = help.rfind(' ', start + limit);
+            if (end == std::string::npos || end <= start) end = start + limit;
+        }
+        lines.push_back(help.substr(start, end - start));
+        start = end;
+        while (start < help.size() && help[start] == ' ') ++start;
+    }
+    return lines[(ticks++ / 180) % lines.size()];
+}
+const char* section_title(Section section) { return titles[static_cast<int>(section)]; }
+int gui_page_rows() {
+    if (!level1() || ui.mode < 0) return -1;
+    return model ? kCapacity : g_pages[ui.mode]->rows;
+}
 
 void gui_pages_set_translator(std::string (*tr)(const std::string&)) { g_tr = tr; }
 
@@ -283,6 +543,10 @@ uint32_t gui_put(uint32_t at, const std::string& s, uint32_t n) {
 }
 
 void gui_pages_install() {
+    if (model) {
+        prior_camera = dispatch_hook_of(0x0049c590);
+        dispatch_set_hook(0x0049c590, &camera_list_hook);
+    }
     dispatch_set_hook(0x004181a0, &text_hook);
     dispatch_set_hook(0x0048e948, &options_list_hook);
     dispatch_set_hook(0x0048e830, &options_picture_hook);

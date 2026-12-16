@@ -84,6 +84,8 @@
 #include <enhance/fades.h>
 #include <enhance/voice.h>
 #include <enhance/page_text.h>
+#include <enhance/pause_menu.h>
+#include <enhance/control_style.h>
 #include <enhance/controls.h>
 #include <enhance/corrected_texts.h>
 #include <game/lib/movie_skip.h>
@@ -850,6 +852,7 @@ int main(int /*argc*/, char** /*argv*/) {
     bridge_guard_init();  // (M26, testing: RAC3_BRIDGE_GUARD, src/game/bridge/guard.h; before the host's other threads)
     behav_trace_init();   // (M26, testing: RAC3_BEHAV_TRACE, src/host/behav_trace.h)
     vu1_programs_register();  // (the 3D's VU1 programs as C++: src/game/vu/vu_programs.h)
+    enhance::control_style_install();  // (the Modern control style's hooks: they pass through with any other style)
     mrpw::world_check_install();  // (testing, RAC3_WORLD_MRP_CHECK=1: the world's CPU reference against the programs' kicks)
     mrpm::moby_check_install();   // (testing, RAC3_MRP_MOBY=2: the moby skinning's CPU reference against the game's)
     mrpm::moby_skin_install();    // (the MRP's mobys: the skinning replaced by its CPU reference, RAC3_MRP_MOBY)
@@ -1002,6 +1005,7 @@ int main(int /*argc*/, char** /*argv*/) {
         if (e == nullptr || std::atoi(e) != 0) {
             static const GuiPage* const pages[] = {&enhance::graphics_page(), &host::controls_page(), &enhance::advanced_page(), &enhance::sound_page()};
             gui_pages_set(pages, 4);
+            if (!headless || e != nullptr) gui_pause_set(&enhance::pause_menu);
             // (M17) the main menu's: the Advanced page with the game's Subtitles row, whose place it takes; the Language row's five
             // languages (src/enhance/language.h)
             // (M20) and the Sound page with the game's Sound row (Mono / Stereo), whose place it takes
@@ -1113,6 +1117,7 @@ int main(int /*argc*/, char** /*argv*/) {
                 enhance::language_frame();
                 enhance::advanced_game_frame();
                 enhance::controls_game_frame();  // (M21: the PC's next / previous weapon)
+                enhance::control_style_game_frame(true);  // (the Modern style: the aim on or off, the player's mode put back)
             }  // (M17: the text language set once the front end's bank is loaded, kept)
             {
                 RAC3_PROF_ZONE(kAudioStep);
@@ -1399,10 +1404,16 @@ int main(int /*argc*/, char** /*argv*/) {
 #ifdef RAC3_DEVTOOLS
         if (game_frames == 0) devtools::dev_menu_game_frame();  // (paused: its requests still done)
 #endif
+#ifdef RAC3_NET
+        const bool online_game = online::online_wanted();
+#else
+        constexpr bool online_game = false;
+#endif
         if (game_frames > 0) {
             enhance::language_frame();
             enhance::advanced_game_frame();
             enhance::controls_game_frame();  // (M21: the PC's next / previous weapon)
+            enhance::control_style_game_frame(!online_game);  // (the Modern style: the aim on or off, the player's mode put back)
         }  // (M17: the text language set once the front end's bank is loaded, kept)
         {
             RAC3_PROF_ZONE(kAudioStep);
