@@ -152,6 +152,11 @@ the game's own on the Controls / Camera page, third person's.
   fires, Cross jumps, R1 crouches. The other readers of the byte are texts, hints and the follow camera's own settings.
 - **The view**: the aim's offset `0x1a61e0` (x ahead, y to the left) is (-distance, -side), written before each frame of the aim:
   0x510000 puts x back to -6 at its end, after it was used.
+- **The pivot** the view turns about (`0x1a6100`, made by 0x510000 for the next frame) is 1.3 over the hero's feet, rac1's (1.2, its
+  view 0.1 over it), or 1.6 with Centred (his ears below the reticle), not the lock-strafe's 2.0, which is made for a view 6 behind:
+  from 3.5 behind it left Ratchet at the picture's bottom edge, at every aspect ratio. The hook on 0x510000 lowers the game's own
+  point by the difference, so its spring, its stillness in a jump and its wall test are kept; in the water it stays 0.75 over the
+  surface. The game's Lock-Strafe Mode is as it was.
 - **The shots**: a weapon fires from its place along the camera's forward row (`0x1e2a60`) or the aim's (`0x1e2e40`), which with the
   view beside the hand misses the reticle up close. For the weapon's own update only (its moby's, seen by `dispatch_observe.h`),
   both frames are turned from the weapon toward the point the ray through the screen's centre meets (0x3f8448, 120 units). The RY3NO
