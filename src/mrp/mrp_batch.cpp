@@ -16,6 +16,22 @@ namespace rac3::mrp {
 // (every operation `precise`: no contraction into FMAs, no reassociation; no fma() for an error term: RADV computes it as a
 // multiply and an add, the term then 0 and half the products a unit off)
 const char* const kVuGlsl = R"(
+// the window depth of a render target's vertex, 1 - z 2^-s toward zero (gs_draw.cpp mk: in double, then a float): `scale` the power of
+// two 2^-s (the ZBUF's format: s 16, 24, 32). In integers, the same float for every z: no shaderFloat64, which Intel's integrated GPUs
+// lack (and their OpenGL works out in software)
+float vu_rt_depth(float scale, uint z) {
+    int s = 127 - int((floatBitsToUint(scale) >> 23) & 0xffu);
+    if (z == 0u) return 1.0;
+    uint n = 0u - z;
+    if (s < 32) {
+        uint one = 1u << s;
+        if (z >= one) return 0.0;
+        n = one - z;
+    }
+    int m = findMSB(n) - 23;
+    if (m > 0) n = (n >> m) << m;
+    return float(n) * scale;
+}
 const uint VU_SIGN = 0x80000000u, VU_MAX = 0x7f7fffffu;
 const float VU_FLT_MIN = 1.17549435e-38;
 uint vu_cop_u(uint u) {

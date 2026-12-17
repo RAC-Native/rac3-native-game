@@ -811,17 +811,8 @@ void main() {
     vFog = float(fog);
     vClamp = vec4(1.0, 1.0, float(uLaunder), float(uLaunder));
     float d = 0.5;
-    if (uDepthMode != 0) {
-        double dd;
-        if (uDepthMode == 2) {
-            dd = clamp(1.0lf - double(uDepthAB.x) * double(z24), 0.0lf, 1.0lf);
-        } else {
-            double da = double(uDepthAB.x) + double(uDepthAB.y), db = double(uDepthAB.z) + double(uDepthAB.w);
-            dd = clamp(da + db * double(z24), 0.0lf, 1.0lf);
-        }
-        d = float(dd);
-        if (double(d) > dd) d = uintBitsToFloat(floatBitsToUint(d) - 1u);
-    }
+    if (uDepthMode == 2) d = vu_rt_depth(uDepthAB.x, z24);
+    else if (uDepthMode != 0) d = clamp((uDepthAB.x + uDepthAB.y) + (uDepthAB.z + uDepthAB.w) * float(z24), 0.0, 1.0);  // (a DepthMap: no caller gives one)
     if (uVerify != 0) {
         int o = (uVbase + (gl_VertexID - uFirst)) * 15;
         vw[o] = floatBitsToUint(x);
