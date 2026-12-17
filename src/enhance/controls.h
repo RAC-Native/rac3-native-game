@@ -1,5 +1,5 @@
 // The PC's weapon actions (M21; rac1-native-game's Next / Previous Weapon, its #61): two actions of the PC version that are no PS2
-// button, bound in controls.txt (`next_item`, `prev_item`; by default the mouse wheel and X: src/host/host_input.h) and given to
+// button, bound in controls.txt (`next_item`, `prev_item`; by default the mouse wheel and X: src/host/game_input.h) and given to
 // the game beside the pad. Host code, outside src/game/ (no regeneration): it reads the game's state and calls the game's own
 // functions between game frames, as the quick select does when it is let go (docs/input.md "Next and previous weapon").
 //

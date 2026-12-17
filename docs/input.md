@@ -6,7 +6,7 @@ says what RAC3 has of it and how it differs. How the game reads its pad: [revers
 
 ```
 GLFW: keys, mouse buttons, the captured cursor's movement, the wheel, the first gamepad
-  -> host_input.h: controls.txt's bindings -> the DualShock 2's buttons and sticks (compute, to_packet)
+  -> rac/input/host_input.h (the engine): controls.txt's bindings -> the DualShock 2's buttons and sticks (compute, to_packet)
   -> libpad's stand-in (src/game/lib/libpad.h): port 0's pad, read by the game's own 0x3a3a00 / 0x3a3088
   -> the pad record *(0x1d52fc): +0x1a0 buttons held, +0x100..+0x10c the sticks (right x, y, left x, y)
 the PC's actions (next / previous weapon) -> src/enhance/controls.h, between game frames
@@ -14,7 +14,7 @@ the PC's actions (next / previous weapon) -> src/enhance/controls.h, between gam
 the game's motors (scePadSetActDirect) -> host_pad.cpp vibration_frame -> rumble.h (engine: rac::rumble) -> the gamepad
 ```
 
-Host code only: `src/host/host_input.{h,cpp}` (the bindings, rac1's), `src/host/host_pad.{h,cpp}` (the devices, the
+Host code only: the engine's module `input` (`rac/input/host_input.h`: the bindings; RAC3's defaults in `src/host/game_input.h`), `src/host/host_pad.{h,cpp}` (the devices, the
 Controls page), the rumble and the DualSense's report (rac1's, as they are), `src/enhance/controls.{h,cpp}` (the weapon
 actions). Since stage A0 of the shared engine (2026-12-05) the rumble and the DualSense's report are the engine's:
 `engine/src/rac/pad/{rumble,dualsense}.{h,cpp}` (target `rac::pad`, namespace `rac::rumble` / `rac::dualsense`; the same

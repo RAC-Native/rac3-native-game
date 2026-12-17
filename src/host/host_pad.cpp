@@ -6,7 +6,7 @@
 #include <enhance/controls.h>
 #include <game/level_map.h>
 #include <game/lib/libpad.h>
-#include <host/host_input.h>
+#include <host/game_input.h>
 #include <rac/control/menu.h>
 #include <rac/pad/dualsense.h>
 #include <rac/pad/rumble.h>
@@ -19,6 +19,7 @@
 #endif
 
 #include <GLFW/glfw3.h>
+#include <rac/input/check_glfw.h>
 
 #include <algorithm>
 #include <array>
@@ -39,9 +40,9 @@ namespace rac3::host {
 
 namespace {
 
-namespace hi = host_input;
+namespace hi = rac::host_input;
 
-hi::Bindings g_bindings = hi::default_bindings();
+hi::Bindings g_bindings = game_input_start();  // (the engine's controls told of the game before anything asks for a default)
 bool g_ready = false;
 bool g_headless = false;
 // the Controls page's (controls_page): guarded by g_m, the game's thread reading and stepping, the host's feeding the rebinding
