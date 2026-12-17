@@ -1055,6 +1055,8 @@ uint32_t tfrag_gpu_ibo() { return g_gpu.buf[9]; }
 uint64_t tfrag_gpu_vk_vbo() { return reinterpret_cast<uint64_t>(g_vk.verts.buffer); }
 // orig: (none) see mrp_tfrag_gpu.h
 uint64_t tfrag_gpu_vk_ibo() { return reinterpret_cast<uint64_t>(g_vk.idx.buffer); }
+// orig: (none) see mrp_tfrag_gpu.h
+uint64_t tfrag_gpu_vk_indices() { return g_vk.idx.buffer != VK_NULL_HANDLE ? static_cast<uint64_t>(g_vk.idx.size) / 4 : 0; }
 
 // orig: (none) see mrp_tfrag_gpu.h
 void tfrag_gpu_dispatch(const TfragGpuFrame& f, uint32_t vertex_bytes) {
