@@ -1009,7 +1009,7 @@ int main(int /*argc*/, char** /*argv*/) {
     render_ports_install();         // (level 1's draw frame and moby pass ported by hand, at their hook points; RAC3_HAND_PORTS=0: the originals)
     vu0l::install();  // (M25: level 1's hottest VU0 routines on a copy of VU0's registers, inside the frame hooks': src/perf/vu0l.h)
     perf::collision::install();  // (the collision queries from the engine, on every level: src/perf/collision.h)
-    perf::pose::install();  // (M30a: the pose 0x439e00 by hand on every level: src/perf/pose.h)
+    perf::pose::install();  // (the pose 0x439e00 from the engine on every level: src/perf/pose.h)
     perf::world_cull::install();  // (M29a: the world passes' culls by hand on every level, over M25's copies: src/perf/world_cull.h)
     perf::tfrag_light::install();  // (M54: tfrag's lighting 0x4aec50 by hand on every level, at M54's hook point: src/perf/tfrag_light.h)
     perf::tie_light::install();  // (M55: the ties' lighting 0x4b3368 by hand on every level, at the draw frame's step 2: src/perf/tie_light.h)

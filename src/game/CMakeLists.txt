@@ -134,8 +134,11 @@ else()
     add_library(rac3_vu0l OBJECT ${_rac3_vu0l_srcs} "${_rac3_vu0l_index}")
     target_link_libraries(rac3_vu0l PRIVATE rac3_game)
     target_compile_options(rac3_vu0l PRIVATE -g0)
-    # (M30a) the pose 0x439e00 by hand on every level (src/perf/pose.h)
-    target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/pose.cpp" "${CMAKE_SOURCE_DIR}/src/perf/pose_hand.cpp")
+    # the pose 0x439e00 from the engine on every level (src/perf/pose.h)
+    target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/pose.cpp")
+    # the mobys' lists and places, which the folded levels call (src/perf/mobys.h)
+    target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/mobys.cpp")
+    target_link_libraries(rac3_game PUBLIC rac::math rac::moby rac::anim)
     # (M29a) the world passes' culls by hand on every level (src/perf/world_cull.h)
     target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/world_cull.cpp" "${CMAKE_SOURCE_DIR}/src/perf/world_shrub_hand.cpp"
                                      "${CMAKE_SOURCE_DIR}/src/perf/world_tfrag_hand.cpp"

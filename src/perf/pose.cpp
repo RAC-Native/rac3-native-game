@@ -3,8 +3,8 @@
 
 #include <game/dispatch.h>
 #include <game/level_map.h>
-#include <perf/port_cmp.h>
 #include <perf/vu0l.h>
+#include <rac/anim/pose.h>
 #include <runtime/kernel/ee_memory.h>
 
 #include <algorithm>
@@ -23,8 +23,8 @@ constexpr uint64_t kHash = 0xd8552ced58005d44ull;
 
 int g_mode = 1;
 uint64_t g_every = 1;
-int g_check_level = -1;  // (RAC3_PERF_POSE_HAND_LEVEL: the check on that level only)
-uint64_t g_calls = 0, g_hand = 0, g_fallback = 0, g_old = 0, g_checked = 0, g_differ = 0;
+int g_check_level = -1;  // (RAC3_PERF_POSE_LEVEL: the check on that level only)
+uint64_t g_calls = 0, g_old = 0, g_checked = 0, g_differ = 0;
 uint32_t g_gen = 0;
 bool g_same = false;
 int g_notes = 0;
@@ -59,7 +59,7 @@ bool here() {
         g_same = a != 0 && (kHash == 0 ? ov == 1 : h == kHash);
         if (ov >= 0 && ov < 40) g_level[ov].hash = h;
         std::fprintf(stderr, "[pose] level %d: the routine at %08x, hash %016llx: %s\n", ov, a, static_cast<unsigned long long>(h),
-                     g_same ? "the hand port" : "as before");
+                     g_same ? "the engine's" : "as before");
     }
     return g_same;
 }
@@ -67,10 +67,10 @@ bool here() {
 }  // namespace
 
 void install() {
-    if (const char* e = std::getenv("RAC3_PERF_POSE_HAND")) g_mode = std::atoi(e);
-    if (const char* e = std::getenv("RAC3_PERF_POSE_HAND_EVERY")) g_every = std::max<uint64_t>(1, std::strtoull(e, nullptr, 10));
-    if (const char* e = std::getenv("RAC3_PERF_POSE_HAND_LEVEL")) g_check_level = std::atoi(e);
-    if (g_mode != 0) std::printf("[pose] the pose 0x439e00 by hand (%s)\n", g_mode == 2 ? "checked against the generated one" : "on");
+    if (const char* e = std::getenv("RAC3_PERF_POSE")) g_mode = std::atoi(e);
+    if (const char* e = std::getenv("RAC3_PERF_POSE_EVERY")) g_every = std::max<uint64_t>(1, std::strtoull(e, nullptr, 10));
+    if (const char* e = std::getenv("RAC3_PERF_POSE_LEVEL")) g_check_level = std::atoi(e);
+    if (g_mode != 0) std::printf("[pose] the pose 0x439e00 by the engine (%s)\n", g_mode == 2 ? "checked against the generated one" : "on");
 }
 
 eer::TrRet call(OrigRegs& r, uint32_t ra, uint32_t readback) {
@@ -82,42 +82,36 @@ eer::TrRet call(OrigRegs& r, uint32_t ra, uint32_t readback) {
     }
     const int ov = dispatch_overlay();
     if (ov >= 0 && ov < 40) ++g_level[ov].calls;
-    return r.call(ra, readback, [&] {
-        auto gen = [&]() {
-            return dispatch_tr(ov > 1 ? lv_addr(kPose) : kPose, r.r[R_A0].lo, r.r[R_A1].lo, r.r[R_A2].lo, r.r[R_A3].lo, r.r[R_T0].lo, r.r[R_T1].lo,
-                               r.r[R_T2].lo, r.r[R_T3].lo, r.f0, r.fa[0], r.fa[1], r.fa[2], r.fa[3], r.fa[4], r.fa[5], r.fa[6], r.fa[7]);
-        };
-        auto hand = [&]() {
-            eer::TrRet o;
-            if (pose_hand::run(r.r[R_A0].lo, r.r[R_A1].lo, r.r[R_A2].lo, r.r[R_A3].lo, r.r[R_T0].lo, r.r[R_T1].lo, r.r[R_T2].lo, r.r[R_T3].lo, r.f0, o)) {
-                ++g_hand;
-                return o;
-            }
-            ++g_fallback;
-            return gen();
-        };
-        if (g_mode != 2 || g_calls % g_every != 0 || (g_check_level >= 0 && ov != g_check_level)) return hand();
-        eer::TrRet out;
-        const std::string d = port_check(gen, hand, out);
-        ++g_checked;
-        if (!d.empty()) {
-            ++g_differ;
-            if (g_notes++ < 40)
-                std::fprintf(stderr, "[pose] level %d call %llu (record %08x) differs:%s\n", ov, static_cast<unsigned long long>(g_calls),
-                             static_cast<uint32_t>(r.r[R_A0].lo), d.c_str());
-        }
-        return out;
-    });
+    const uint32_t job = r.w(R_A0);
+    auto* joints = reinterpret_cast<math::Mat4*>(ee_get_scratchpad_base());  // where the skinning reads them
+    if (g_mode != 2 || g_calls % g_every != 0 || (g_check_level >= 0 && ov != g_check_level)) {
+        anim::pose_joints(job, joints);
+        return {r.r[R_V0].lo, r.f0};  // (no one reads an answer: the caller takes the next record from the skinning)
+    }
+    const eer::TrRet o = r.tr(kPose, ra, readback);
+    static math::Mat4 m[anim::kMaxJoints];
+    const int32_t n = anim::pose_joints(job, m);
+    ++g_checked;
+    if (std::memcmp(m, joints, static_cast<size_t>(n) * sizeof m[0]) != 0) {
+        ++g_differ;
+        int32_t at = 0;
+        while (std::memcmp(&m[at], &joints[at], sizeof m[0]) == 0) ++at;
+        if (g_notes++ < 40)
+            std::fprintf(stderr, "[pose] level %d call %llu (record %08x) differs from joint %d of %d on\n", ov, static_cast<unsigned long long>(g_calls), job,
+                         at, n);
+    }
+    return o;
 }
+
+bool no_transfer() { return g_mode == 1 && g_same; }
 
 void report() {
     if (g_calls == 0) return;
-    std::fprintf(stderr, "[pose] %llu calls: %llu by hand, %llu fell back (VU0 busy), %llu as before; %llu checked, %llu differ\n",
-                 static_cast<unsigned long long>(g_calls), static_cast<unsigned long long>(g_hand), static_cast<unsigned long long>(g_fallback),
+    std::fprintf(stderr, "[pose] %llu calls: %llu as before; %llu checked, %llu differ\n", static_cast<unsigned long long>(g_calls),
                  static_cast<unsigned long long>(g_old), static_cast<unsigned long long>(g_checked), static_cast<unsigned long long>(g_differ));
     for (int l = 0; l < 40; ++l)
         if (g_level[l].calls != 0 || g_level[l].hash != 0)
-            std::fprintf(stderr, "[pose]   level %d: hash %016llx, %llu by hand\n", l, static_cast<unsigned long long>(g_level[l].hash),
+            std::fprintf(stderr, "[pose]   level %d: hash %016llx, %llu by the engine\n", l, static_cast<unsigned long long>(g_level[l].hash),
                          static_cast<unsigned long long>(g_level[l].calls));
 }
 

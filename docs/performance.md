@@ -905,6 +905,8 @@ either equal or level 1's through the level's map:
 
 ### What changed (behind a switch, `=0` as before; exact)
 
+- (Since 2026-12-17 the pose is the engine's, `rac/anim/pose.h`, and the hand port below is gone: the same matrices at all of 543,382
+  calls on 11 levels, 0.4 to 0.7 us a call against the hand port's 3 to 5.3 in the same runs. `RAC3_PERF_POSE`, `src/perf/pose.h`.)
 - **The pose by hand** (`RAC3_PERF_POSE_HAND`, `src/perf/pose.h`, `pose_hand.cpp`): rac1's `moby_joints_pose` (native/1.0
   `moby_joints.cpp`) is the same hand-written VU0 routine; RAC3's version is ported from RAC3's own listing, in its control flow and
   its register use: the EE's registers as 128-bit values as the routine leaves them (the caller and the next record's skinning
@@ -5970,7 +5972,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_SKIN_THREAD=0` | (M28d) every moby skinning record in place on the game's thread (`=2`: both, the workers' results and writes compared at each loop's end) |
 | `RAC3_PERF_SKIN_THREADS=n` | (M28d) the skinning's worker threads (2; `0`: the jobs on the game's thread, each written at once) |
 | `RAC3_SKIN_CENSUS=1` | (M28d, testing) per skinning loop: what a record reads that the loop's earlier records wrote, the poses' transfers, the shadow records |
-| `RAC3_PERF_POSE_HAND=0` | (M30a) the pose 0x439e00 as before: M25's VU0 copy on level 1, the generated function elsewhere (`=2`: the generated function and the port from the same state at every call, compared; `RAC3_PERF_POSE_HAND_EVERY=n` one in n, `RAC3_PERF_POSE_HAND_LEVEL=n` on level n only) |
+| `RAC3_PERF_POSE=0` | the pose 0x439e00 as before the engine's: M25's VU0 copy on level 1, the generated function elsewhere (`=2`: the generated function and the engine's at every call, the matrices compared; `RAC3_PERF_POSE_EVERY=n` one in n, `RAC3_PERF_POSE_LEVEL=n` on level n only) |
 | `RAC3_PERF_WORLD_CULL_HAND=0` | (M29a, M29b) the shrub, tfrag and tie passes as before: M25's VU0 copies (`=2`: the level's generated pass and the hand port from the same state at every call, compared; `RAC3_PERF_WORLD_CULL_HAND_EVERY=n` one in n, `RAC3_PERF_WORLD_CULL_HAND_LEVEL=n` on level n only) |
 | `RAC3_PERF_SINK_HANDOFF=0` | (M31) the walk's stream copied into the DMA sink's queue (by default handed over by its buffer) |
 | `RAC3_PERF_CAPTURE_SLICES=0` | (M31) the world capture's pieces copied at the kick on the game's thread (`=2`: also kept as slices, the scene workers' copy compared) |
