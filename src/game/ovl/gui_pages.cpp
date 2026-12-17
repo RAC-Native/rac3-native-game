@@ -563,10 +563,6 @@ std::string menu_title(Section section) {
     if (section >= Section::Controller) title += gui_text("CONTROLS") + " > ";
     return title + gui_text(section_title(section));
 }
-int section_picture(Section section) {
-    constexpr int pictures[kSections] = {4, 5, 6, 3, 9, 2};
-    return pictures[section < Section::Controller ? static_cast<int>(section) : 0];
-}
 std::string HintLine::line(const std::string& help, size_t limit) {
     if (text != help) {
         text = help;

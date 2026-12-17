@@ -54,6 +54,5 @@ struct HintLine {
 const char* section_title(Section section);
 std::string row_prompt(const PauseRow& row);
 std::string menu_title(Section section);
-int section_picture(Section section);
 
 } // namespace rac3
