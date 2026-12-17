@@ -27,6 +27,8 @@ namespace {
 // ---- the game's memory (the core's, below 0x1d5680: the same in every level) ----
 constexpr uint32_t CONTROL_MODE = 0x001439f4;  // (byte) the Camera Mode, saved: 0 third person, 1 lock-strafe, 2 first person
 constexpr uint32_t VIEW_OFFSET = 0x001a61e0;   // the aim's view from its pivot, in the aim's frame: x ahead, y to the left, z up
+constexpr uint32_t PIVOT = 0x001a6100;         // the point the aim's view turns about: over the hero's feet, for the next frame
+constexpr uint32_t PIVOT_HEIGHT = 0x001a62ac;  // its height as the game springs it (its speed after it)
 constexpr uint32_t CAMERA_ASKED = 0x001a73ec;  // the camera type the hero asks for (0x4de348: 0x20 in a mode other than 0)
 constexpr uint32_t IN_HAND = 0x001a5e08;       // the item in Ratchet's hand
 constexpr uint32_t HERO_MOBY = 0x001a71a0;
@@ -36,6 +38,11 @@ constexpr uint32_t HERO_KIND = 0x001a71c4;     // (byte) 0 Ratchet himself
 constexpr uint32_t HEALTH = 0x001a7430;
 constexpr int WRENCH = 9;
 constexpr int CAMERA_AIM = 0x20, CAMERA_LOOK = 4;
+
+// The pivot's height: rac1's (1.2, its view 0.1 over it). The game's lock-strafe has 2, for a view 6 behind: from ours, twice as
+// near, Ratchet would stand at the picture's bottom edge, his legs under it. Centred he is under the reticle: a little higher, for
+// his ears to stay below it
+constexpr float GAME_HEIGHT = 2.0f, SHOULDER_HEIGHT = 1.3f, CENTRED_HEIGHT = 1.6f;
 
 constexpr uint32_t CAMERA_ZONE = 0x001a4e18;   // frames left of a hold on the modes: the level's camera zones (0x3ec0b0) set 10 each frame
 constexpr int ZONE_FRAMES = 10;
@@ -48,6 +55,7 @@ std::atomic<bool> g_ready{false};  // the aim can start (the game's thread write
 std::atomic<bool> g_on{false};     // the aim is on
 std::atomic<uint32_t> g_trigger_l2{0}, g_trigger_r2{0};  // the triggers' effects: kind, a, b, c (a byte each, the kind on top)
 std::atomic<uint64_t> g_frames{0};                       // the game's frames that set them
+bool g_aim_frame = false;          // (the game's thread) in the aim object's frame, with our aim
 bool g_zone = false;               // (the game's thread) the hold on the modes is a camera zone's
 
 int32_t r32(uint32_t a) { return ee_read<int32_t>(a); }
@@ -140,12 +148,23 @@ void triggers_frame(bool ready, bool on) {
     g_frames.fetch_add(1, std::memory_order_acq_rel);
 }
 
+void lower_pivot() {
+    const float height = advanced_aim_centred() ? CENTRED_HEIGHT : SHOULDER_HEIGHT;
+    ee_write<float>(PIVOT + 8, ee_read<float>(PIVOT + 8) - (GAME_HEIGHT - height));
+}
+
 void aim_start() {
     set_mode(1);
     ee_write<float>(0x001a6288, 1.0f);  // (what 0x50ee90 sets when it takes a mode up)
     ee_write<uint32_t>(0x001a628c, 0);
     ee_write<uint32_t>(0x001a629c, 0);
     set_view();
+    // (the first frame's pivot, made in third person's, at the height the spring would reach: lower, what stands behind the hero would
+    // push the view near him at each start)
+    ee_write<float>(PIVOT + 8, ee_read<float>(PIVOT + 8) + (GAME_HEIGHT - ee_read<float>(PIVOT_HEIGHT)));
+    ee_write<float>(PIVOT_HEIGHT, GAME_HEIGHT);
+    ee_write<float>(PIVOT_HEIGHT + 4, 0.0f);
+    lower_pivot();
 }
 
 // ---- the hooks ----
@@ -166,9 +185,22 @@ eer::TrRet aim_frame_hook(STYLE_HOOK_PARAMS) {
     }
     set_view();
     ee_write<uint8_t>(CONTROL_MODE, 1);
+    g_aim_frame = true;
     const eer::TrRet r = STYLE_ORIG();
+    g_aim_frame = false;
     ee_write<uint8_t>(CONTROL_MODE, 0);
     for (int i = 0; i < 3; ++i) ee_write<uint32_t>(kByMode[i] + 0x20, own[i]);
+    return r;
+}
+
+// The pivot's place (0x510000, from the aim object's frame): the game's, its spring and its stillness in a jump, lower. In the water
+// (the kind of state 0x19, the state 0x6b) it stays 0.75 over the surface, as the game keeps it
+eer::TrRet pivot_hook(STYLE_HOOK_PARAMS) {
+    const eer::TrRet r = STYLE_ORIG();
+    if (!g_aim_frame) return r;
+    lower_pivot();
+    if (r32(HERO_GROUP) == 0x19 || r32(HERO_STATE) == 0x6b)
+        ee_write<float>(PIVOT + 8, std::max(ee_read<float>(PIVOT + 8), ee_read<float>(0x001a4f34) + 0.75f));
     return r;
 }
 
@@ -325,6 +357,7 @@ void aim_end() {
 void control_style_install() {
     dispatch_set_hook(0x0050ee90, &aim_frame_hook);
     dispatch_set_hook(0x0050ff18, &mode_hook);
+    dispatch_set_hook(0x00510000, &pivot_hook);
     dispatch_set_hook(0x0049cf28, &page_texts_hook);
     dispatch_set_hook(0x0049c368, &page_step_hook);
     dispatch_set_hook(0x0049cc58, &page_values_hook);
