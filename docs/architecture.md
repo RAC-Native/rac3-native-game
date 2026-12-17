@@ -116,6 +116,9 @@ as in rac1-native-game ([its Architecture page](https://github.com/RAC-Native/ra
   the other operations by the VU interpreter's own routine folded on the operation (`tools/codegen/README.md`). Each
   keeps the interpreter's results bit for bit; a change here is proved like the generator's (the oracle, and the RAM
   dumps of a headless run against those before it).
+- **The levels' maths is the engine's.** `tools/codegen/gen/math.txt` names level 1's vector, matrix, quaternion and angle
+  routines; the folding step (`fold:levels`) proves each the same in all the levels and writes it as a call of `rac/math`
+  (`engine/docs/shared-math.md`).
 
 The first unit is `libc_string`: newlib's `strcmp` (0x11b610) and `strncmp` (0x11b9a0), which `main` 0x13b330 uses on
 its arguments; oracle batch 2 proves them.

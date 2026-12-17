@@ -125,7 +125,7 @@ def command(unit, root, strip, tmp):
     kind, name = unit.split(':', 1)
     if kind == 'fold':
         level = os.path.join(root, 'src', 'game', 'level')
-        return [sys.executable, FOLD, '--ns', 'rac3', '--out', os.path.join(level, 'fold'), '--parts', str(FOLD_PARTS)] + \
+        return [sys.executable, FOLD, '--ns', 'rac3', '--out', os.path.join(level, 'fold'), '--parts', str(FOLD_PARTS), '--math', os.path.join(HERE, 'gen', 'math.txt')] + \
                ['%d=%s' % (n, os.path.join(level, 'level%d.cpp' % n)) for n in level_numbers()]
     if kind == 'mkall':
         return [sys.executable, os.path.join(HERE, 'gen_mkall.py'), 'gen', name, '--out', root, '--tmp', tmp] + (['--no-insn-comments'] if strip else [])
