@@ -20,7 +20,9 @@ inline PauseList pause_menu(Section section, int action, int direction) {
         page.row(i, name, value);
         if (name.empty()) return;
         if (action == static_cast<int>(list.rows.size())) page.step(i, direction);
-        list.rows.push_back({page_text(name), page_text(value), page_text(help)});
+        list.rows.push_back({page_text(name), page_text(value), page_text(help),
+                             name == "V-Sync" || name == "Dynamic Shadows" || section == Section::Gameplay
+                                 ? RowType::Toggle : RowType::Choice});
     };
     switch (section) {
     case Section::Display:

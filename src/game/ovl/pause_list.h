@@ -11,10 +11,29 @@ namespace rac3 {
 enum class Section { Controls, Display, Graphics, Sound, Language, Gameplay, Controller, Style, Buttons, Mouse, Feedback };
 constexpr int kSections = 6; // those the Options list itself shows
 constexpr int kLinkCamera = -2; // PauseRow::link: the game's own Camera page
+enum class RowType { Choice, Toggle, Slider, Action, Reset, Controller, Tab };
 struct PauseRow {
     std::string name, value, help;
-    bool adjustable = true;
+    RowType type = RowType::Choice;
     int link = -1; // the Section that Cross opens, kLinkCamera, or -1
+
+    float fraction = -1.0f; // slider fill, normalized by the settings provider
+
+    bool horizontal() const {
+        return link == -1 && type != RowType::Action && type != RowType::Reset && type != RowType::Tab;
+    }
+    bool cross() const {
+        return link != -1 || type == RowType::Action || type == RowType::Reset || type == RowType::Toggle || type == RowType::Controller;
+    }
+    // A diagonal or simultaneous press must never activate a link or reset.
+    bool accepts(int direction) const { return direction ? horizontal() : cross(); }
+    std::string label(bool active) const {
+        if (link != -1) return value.empty() ? ">" : value + "  >";
+        if (type == RowType::Reset) return "\x10";
+        if (type == RowType::Toggle) return "[ " + value + " ]";
+        if (horizontal() && active) return "< " + value + " >";
+        return value;
+    }
 };
 struct PauseList {
     std::vector<PauseRow> rows;
@@ -33,8 +52,8 @@ struct HintLine {
 };
 // The section's title, English.
 const char* section_title(Section section);
-// Its picture: the number in the two screens' bank (the nearest of the game's own: 2 subtitles, 3 music, 4 effects, 5 the wide
-// view, 6 Progressive Scan, 9 the language). The pages of Controls have theirs.
+std::string row_prompt(const PauseRow& row);
+std::string menu_title(Section section);
 int section_picture(Section section);
 
 } // namespace rac3

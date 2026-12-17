@@ -51,6 +51,7 @@ int gui_pages_count();
 const GuiPage* gui_page(int k);
 // Our page shown on the Audio / Visual screen now: its rows' count, else -1 (the game's own page; options_page.cpp).
 int gui_page_rows();
+bool gui_grouped_page();
 
 // (M20) The pages' texts in the game's language: the host's translator (English in, UTF-8 out; src/enhance/page_text.h), given to
 // every name, row and value the pages show; none: as they are.

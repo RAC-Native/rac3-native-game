@@ -671,11 +671,15 @@ PauseList pause_controls(Section section, int action, int direction) {
     PauseList list;
     auto tr = enhance::page_text;
     auto style_name = [&] { return style.style == Style::kModern ? tr("MODERN") : row_value(Row::kStyle, style, lang); };
-    auto add = [&](int i, const char* hint, bool adjustable = true) {
+    auto add = [&](int i, const char* hint, RowType type = RowType::Choice) {
         if (action == static_cast<int>(list.rows.size())) controls_step(i, direction);
         std::string name, value;
         controls_row(i, name, value);
-        list.rows.push_back({tr(name), tr(value), tr(hint), adjustable});
+        list.rows.push_back({tr(name), tr(value), tr(hint), type});
+        if (type == RowType::Slider) {
+            std::lock_guard<std::mutex> lk(g_m);
+            list.rows.back().fraction = i == kRowVibration ? g_bindings.vibration : (g_bindings.mouse_sensitivity - 0.25f) / 3.75f;
+        }
     };
     auto option = [&](int i) {
         const Row row = style_row_of(i);
@@ -686,12 +690,16 @@ PauseList pause_controls(Section section, int action, int direction) {
         }
         list.rows.push_back({tr(row_name(row, Lang::kEn)),
                              tr(row == Row::kAimView && style.view == AimView::kShoulder ? "SHOULDER" : row_value(row, style, Lang::kEn)),
-                             row_help(row, lang)});
+                             row_help(row, lang),
+                             row == Row::kTriggerFire || row == Row::kFixedCameraAim || row == Row::kAdaptiveTriggers
+                                 ? RowType::Toggle : row == Row::kAimView ? RowType::Choice : RowType::Slider});
+        if (row == Row::kAimDistance) list.rows.back().fraction = (style.aim_distance - 2.5f) / 3.5f;
+        if (row == Row::kAimSide) list.rows.back().fraction = style.aim_side / 1.2f;
     };
     switch (section) {
     case Section::Controls: {
         auto link = [&](Section to, const char* name, const std::string& value, const char* hint) {
-            list.rows.push_back({tr(name), tr(value), tr(hint), false, static_cast<int>(to)});
+            list.rows.push_back({tr(name), tr(value), tr(hint), RowType::Choice, static_cast<int>(to)});
         };
         auto value_of = [](int i) {
             std::string name, value;
@@ -700,14 +708,14 @@ PauseList pause_controls(Section section, int action, int direction) {
         };
         link(Section::Controller, "Controller", value_of(kRowController), "Choose the controller");
         link(Section::Style, "Style", style_name(), "Style and aim");
-        if (!front) list.rows.push_back({tr("CAMERA"), "", tr("Axes and rotation speed"), false, kLinkCamera});
+        if (!front) list.rows.push_back({tr("CAMERA"), "", tr("Axes and rotation speed"), RowType::Choice, kLinkCamera});
         link(Section::Buttons, "Buttons", value_of(kRowDevice), "Change the buttons");
         link(Section::Mouse, "Mouse", "", "Mouse settings");
         link(Section::Feedback, "Feedback", value_of(kRowVibration), "Pad effects");
         break;
     }
     case Section::Controller:
-        add(kRowController, "Cross, then press a button on the pad");
+        add(kRowController, "Cross, then press a button on the pad", RowType::Controller);
         list.guide = {tr("AUTO: every connected pad")};
         break;
     case Section::Style: {
@@ -720,25 +728,25 @@ PauseList pause_controls(Section section, int action, int direction) {
             if (!front) ee_write<uint8_t>(mode, next == Style::kLockStrafe ? 1 : next == Style::kFirstPerson ? 2 : 0);
             read_style();
         }
-        list.tab = front ? -1 : tab;
-        list.rows.push_back({tr("Camera mode"), style_name(), tab == 0 ? row_help(Row::kStyle, lang) : tr("Style and aim"), front});
+        list.tab = tab;
+        list.rows.push_back({tr("Camera mode"), style_name(), tab == 0 ? row_help(Row::kStyle, lang) : tr("Style and aim"), RowType::Tab});
         for (int i = kRowAimView; i <= kRowFixedCameras; ++i) option(i);
         if (!front) list.guide = {tr("Axes and rotation speed") + ":", "> " + tr("Controls / Camera")};
         break;
     }
     case Section::Buttons:
         add(kRowDevice, "Device to configure");
-        for (int i = kRowFirstRemap; i < kRowInvert; ++i) add(i, "Press X to assign", false);
-        add(kRowReset, "Reset device", false);
+        for (int i = kRowFirstRemap; i < kRowInvert; ++i) add(i, "Press X to assign", RowType::Action);
+        add(kRowReset, "Reset device", RowType::Reset);
         break;
     case Section::Mouse:
-        add(kRowMouseLook, "Mouse settings");
+        add(kRowMouseLook, "Mouse settings", RowType::Toggle);
         add(kRowMouseMode, "Mouse input");
-        add(kRowMouseSens, "Mouse speed");
-        add(kRowInvert, "Vertical axis");
+        add(kRowMouseSens, "Mouse speed", RowType::Slider);
+        add(kRowInvert, "Vertical axis", RowType::Toggle);
         break;
     case Section::Feedback:
-        add(kRowVibration, "Pad effects");
+        add(kRowVibration, "Pad effects", RowType::Slider);
         option(kRowAdaptive);
         if (list.rows.size() == 1) list.guide = {tr("Triggers") + ":", tr("Modern + DualSense")};
         break;

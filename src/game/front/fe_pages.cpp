@@ -222,7 +222,7 @@ void help_bar(bool wide) {
 PauseList fe_rows() {
     if (!fe.top) return gui_pause_model()(fe.section, -1, 0);
     PauseList l;
-    for (int i = 0; i < kSections; ++i) l.rows.push_back({gui_text(section_title(static_cast<Section>(i))), "", "", false, i});
+    for (int i = 0; i < kSections; ++i) l.rows.push_back({gui_text(section_title(static_cast<Section>(i))), "", "", RowType::Choice, i});
     return l;
 }
 
@@ -271,7 +271,7 @@ void fe_values() {
         } else if (i < n) {
             const PauseRow& r = page.rows[static_cast<size_t>(i)];
             name = r.name;
-            value = i == sel && r.adjustable ? "< " + r.value + " >" : r.value;
+            value = r.label(i == sel);
         }
         put(cell(0, i), name, kSlot);
         put(cell(1, i), value, kSlot);

@@ -86,6 +86,11 @@ constexpr Text kTexts[] = {
     {{"Airborne particles", "Particules en suspension", "Partikel in der Luft", "Partículas en el aire", "Particelle in sospensione"}},
     // the pages (their Options entries and titles)
     {{"GRAPHICS", "GRAPHISMES", "GRAFIK", "GRÁFICOS", "GRAFICA"}},  // (rac1)
+    {{"Confirm reset", "Confirmer la réinitialisation", "Zurücksetzen bestätigen", "Confirmar reinicio", "Conferma ripristino"}},
+    {{"Open", "Ouvrir", "Öffnen", "Abrir", "Apri"}},
+    {{"Select", "Choisir", "Wählen", "Elegir", "Scegli"}},
+    {{"Change", "Modifier", "Ändern", "Cambiar", "Cambia"}},
+    {{"OPTIONS", "OPTIONS", "OPTIONEN", "OPCIONES", "OPZIONI"}},
     {{"CONTROLS", "COMMANDES", "STEUERUNG", "CONTROLES", "CONTROLLI"}},  // (rac1; French the game's COMMANDES / CAMÉRA)
     {{"ADVANCED", "AVANCÉ", "ERWEITERT", "AVANZADO", "AVANZATE"}},  // (rac1)
     {{"SOUND", "SON", "AUDIO", "SONIDO", "AUDIO"}},  // (game: 0x146)
