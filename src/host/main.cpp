@@ -25,7 +25,7 @@
 //                     src/host/crash_report.h
 //   RAC3_DEVMENU_SHOT=<tab>  the debug menu open on that tab (a headless screenshot of it)
 //   RAC3_DEVMENU_DO=<frame>:<action>[:<arg>],..  the debug menu's buttons pressed at those game frames (give:27, equip:27, retire:<class>,
-//                     freeze:<class>, unfreeze, kill, level:<n>, save, load, move:x/y/z, select:<class>, mrpoff:<layer>, hide:<layer>, renderer:mrp1|batch,
+//                     freeze:<class>, unfreeze, kill, level:<n>, save, load, move:x/y/z, bolts:<n>, mobys:0, items:0, select:<class>, mrpoff:<layer>, hide:<layer>, renderer:mrp1|batch,
 //                     filter:vu|batches|2d; src/_devtools/README.md)
 //   RAC3_PROFILER_DUMP=N  the host profiler's summary every N frames (stages, workers, threads, memory; src/profiler/host_profiler.h);
 //                     RAC3_PROFILER_CSV=<file> a row a frame; RAC3_PROFILER_TRACE=<file>[,<from>[,<frames>]] a Chrome trace (default
