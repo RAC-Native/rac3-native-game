@@ -6061,3 +6061,9 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_PERF_FX_DROP=0` | (M59, Vulkan) the effects' blended pixels that change nothing drawn with Graphics Original too (`=2`, `=3` as above) |
 | `RAC3_FX_COUNTS=1` | (M59, testing) a line a frame: the Graphics setting, the Z passes left out, the draws with a discarding program (`[fxcount]`) |
 | `RAC3_VK_BEGIN_BARRIER=0` | (M58, testing, Vulkan) no barrier where a rendering begins on what another stored (rendering.md "M58") |
+
+No program uses doubles (17/12): the window depth of a render target's vertex is made in integers (`vu_rt_depth`, mrp_batch.cpp; the
+same float as the double's for every Z of the three formats), and the tfrag compute's unused double routines are gone. Intel's
+integrated GPUs have no shaderFloat64: on an Iris Xe the tfrag program was never made, and the frame's later marks drew its triangles
+with no index buffer bound (the device was lost at level 1's first frames). A frame whose world could not be made now draws none of
+it, and the tfrags' draws are left out without their index buffer. `RAC3_GPU=<a number or a part of the name>` picks the Vulkan device.
