@@ -191,6 +191,7 @@ constexpr Text kTexts[] = {
     {{"Centred", "Centrée", "Zentriert", "Centrada", "Centrata"}},
     {{"Aim Distance", "Distance de visée", "Zielabstand", "Distancia de apuntado", "Distanza di mira"}},
     {{"Aim Side Offset", "Décalage de visée", "Seitenversatz", "Desvío lateral", "Scarto laterale"}},
+    {{"Aim Height", "Hauteur de visée", "Zielhöhe", "Altura de apuntado", "Altezza di mira"}},
     {{"Trigger Fire", "Tir à la gâchette", "Feuern mit Trigger", "Disparo con gatillo", "Fuoco col grilletto"}},
     {{"Aim in Fixed Cameras", "Visée en caméra fixe", "Zielen bei fester Kamera", "Apuntar con cámara fija", "Mira con camera fissa"}},
     {{"Adaptive Triggers", "Gâchettes adaptatives", "Adaptive Trigger", "Gatillos adaptativos", "Grilletti adattivi"}},

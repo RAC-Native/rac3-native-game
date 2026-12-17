@@ -134,6 +134,7 @@ weapon in hand (not the wrench), **L2 held aims, R2 fires**. It is picked in two
 | Aim View | Shoulder, Centred | Shoulder | Centred takes the side offset away |
 | Aim Distance | 2.5 to 6.0 by 0.5 | 3.5 | the camera behind the aim's pivot; 6 is the game's lock-strafe |
 | Aim Side Offset | 0.00 to 1.20 by 0.15 | 0.90 | the camera to the right; 0 with Centred |
+| Aim Height | -0.5 to +1.5 by 0.1 | 0.0 | the pivot higher or lower than the style's own height, in both views |
 | Trigger Fire | Off, On | On | Off: only Circle fires |
 | Aim in Fixed Cameras | Off, On | Off | On: L2 aims in the level's camera zones too (below) |
 | Adaptive Triggers | Off, On | On | a DualSense's trigger effects (below); "DualSense only" with another pad |
@@ -157,6 +158,7 @@ the game's own on the Controls / Camera page, third person's.
   from 3.5 behind it left Ratchet at the picture's bottom edge, at every aspect ratio. The hook on 0x510000 lowers the game's own
   point by the difference, so its spring, its stillness in a jump and its wall test are kept; in the water it stays 0.75 over the
   surface. The game's Lock-Strafe Mode is as it was.
+  Aim Height is added to ours; where that goes over 2 a ray from our height up looks for a ceiling, and the pivot stays 0.3 under it.
 - **The shots**: a weapon fires from its place along the camera's forward row (`0x1e2a60`) or the aim's (`0x1e2e40`), which with the
   view beside the hand misses the reticle up close. For the weapon's own update only (its moby's, seen by `dispatch_observe.h`),
   both frames are turned from the weapon toward the point the ray through the screen's centre meets (0x3f8448, 120 units). The RY3NO

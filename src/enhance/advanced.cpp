@@ -31,7 +31,7 @@ std::atomic<bool> g_fast_fades{false};
 std::atomic<int> g_voice{-1};
 std::atomic<bool> g_corrected_texts{false};
 std::atomic<bool> g_modern{false}, g_aim_centred{false};
-std::atomic<float> g_aim_distance{3.5f}, g_aim_side{0.9f};
+std::atomic<float> g_aim_distance{3.5f}, g_aim_side{0.9f}, g_aim_height{0.0f};
 std::atomic<bool> g_trigger_fire{true}, g_aim_fixed{false}, g_adaptive{true};
 rac::control::Profiles g_styles;  // (control_styles.txt, every player's: only player 1 plays here, the others' lines are kept)
 
@@ -42,6 +42,7 @@ void style_publish() {
     g_aim_centred.store(c.view == rac::control::AimView::kCentred, std::memory_order_release);
     g_aim_distance.store(c.aim_distance, std::memory_order_release);
     g_aim_side.store(c.aim_side, std::memory_order_release);
+    g_aim_height.store(c.aim_height, std::memory_order_release);
     g_trigger_fire.store(c.trigger_fire, std::memory_order_release);
     g_aim_fixed.store(c.fixed_camera_aim, std::memory_order_release);
     g_adaptive.store(c.adaptive_triggers, std::memory_order_release);
@@ -57,10 +58,10 @@ bool apply_key(Advanced& a, const char* key, const char* val) {
         a.voice = c;
         return true;
     }
-    if (std::strcmp(key, "aim_distance") == 0 || std::strcmp(key, "aim_side") == 0) {
+    if (std::strcmp(key, "aim_distance") == 0 || std::strcmp(key, "aim_side") == 0 || std::strcmp(key, "aim_height") == 0) {
         float f = 0.0f;
         if (std::sscanf(val, "%f", &f) != 1 || !(f > -100.0f && f < 100.0f)) return false;
-        (key[4] == 'd' ? a.control.aim_distance : a.control.aim_side) = f;
+        (key[4] == 'd' ? a.control.aim_distance : key[4] == 's' ? a.control.aim_side : a.control.aim_height) = f;
         a.control = rac::control::clamped(a.control);
         return true;
     }
@@ -366,6 +367,8 @@ bool advanced_aim_centred() { return g_aim_centred.load(std::memory_order_acquir
 float advanced_aim_distance() { return g_aim_distance.load(std::memory_order_acquire); }
 
 float advanced_aim_side() { return g_aim_side.load(std::memory_order_acquire); }
+
+float advanced_aim_height() { return g_aim_height.load(std::memory_order_acquire); }
 
 bool advanced_trigger_fire() { return g_trigger_fire.load(std::memory_order_acquire); }
 
