@@ -106,9 +106,32 @@ StageCamera::StageCamera(float tx, float widen) {
     }
 }
 
+bool StageCamera::own_place(uint32_t* to) const {
+    if (!moved_) return false;
+    for (int i = 0; i < 3; ++i) to[i] = std::bit_cast<uint32_t>(std::bit_cast<float>(words_[i].own) * 1024.0f);  // (the draw loop's units)
+    to[3] = lw(words_[0].at + 12);
+    return true;
+}
+
+void StageCamera::zones(void (*make)(), uint32_t* own) {
+    if (!moved_) return make();
+    const uint32_t mask = LV(0x001ea8c0);
+    for (int i = 0; i < 3; ++i) sw(words_[i].at, words_[i].own);
+    make();
+    for (uint32_t i = 0; i < 32; ++i) own[i] = zones_own_[i] = lw(mask + 4 * i);
+    for (int i = 0; i < 3; ++i) sw(words_[i].at, words_[i].set);
+    make();
+    for (uint32_t i = 0; i < 32; ++i) sw(mask + 4 * i, zones_set_[i] = lw(mask + 4 * i) | zones_own_[i]);
+    zones_made_ = true;
+}
+
 void StageCamera::back() {
     if (!moved_) return;
     moved_ = false;
+    for (uint32_t i = 0; zones_made_ && i < 32; ++i) {
+        const uint32_t at = LV(0x001ea8c0) + 4 * i;
+        if (lw(at) == zones_set_[i]) sw(at, zones_own_[i]);
+    }
     for (const Word& w : words_)
         if (lw(w.at) == w.set) sw(w.at, w.own);
 }

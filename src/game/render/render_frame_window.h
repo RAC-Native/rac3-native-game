@@ -8,9 +8,12 @@
 namespace rac3 {
 
 // while the draw frame draws in the widened projection: the game's own (4:3) VU0 culling constants the moby draw loop loads
-// (0x1e76b0: the tangents and the side scales, vf20; 0x1e77f0, vf22), 8 words; nullptr otherwise. The draw loop's drawn flag
+// (0x1e76b0: the tangents and the side scales, vf20; 0x1e77f0, vf22), 8 words, then the game's own camera's place (4 words) and whether the drawn one is
+// elsewhere (a vid-comic's stage end, src/render/stage_ends.h), and the zones it sees (0x1ea8c0, 32 words); nullptr otherwise. The draw loop's drawn flag
 // (+0x31, which the mobys' updates read) is kept as the 4:3 view decides it (moby_draw.cpp)
 extern const uint32_t* (*g_view_own_cull)();
+// the draw frame's zones' mask (zones_update) made by `make`, when the drawn camera is not at the game's place; nullptr: as it is
+extern void (*g_zones_wrap)(void (*make)());
 
 // (M8, a HUD wider than 4:3: src/render/hud_wide.h) the draw frame's HUD block (render_frame.cpp), around each of its calls: `part`
 // 1 the GUI's draw 0x433370, 2 the HUD slots 0x41d750, 3 0x475248, 4 the GUI screens 0x4752b8, 5 0x475280, 6 the help messages

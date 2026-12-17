@@ -17,6 +17,11 @@ public:
     ~StageCamera();
     StageCamera(const StageCamera&) = delete;
     StageCamera& operator=(const StageCamera&) = delete;
+    // The game's own camera's place (x, y, z in 1024ths, w) while the drawn one is elsewhere; false: it is not
+    bool own_place(uint32_t* to) const;
+    // The zones' mask (0x1ea8c0) made by `make` from both places: the game's own to `own` (32 words) and back in memory at the end, the two
+    // together for the frame
+    void zones(void (*make)(), uint32_t* own);
     void back();  // (before the view's matrices are made again from the game's projection)
 
 private:
@@ -25,6 +30,8 @@ private:
         uint32_t at = 0, own = 0, set = 0;
     };
     void put(int i, uint32_t at, uint32_t value);
+    uint32_t zones_own_[32] = {}, zones_set_[32] = {};
+    bool zones_made_ = false;
     Word words_[6];  // (the camera's place, the background's colour)
 };
 

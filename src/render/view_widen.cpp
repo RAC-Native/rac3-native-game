@@ -1358,7 +1358,7 @@ void on_kick(int ch, uint32_t tadr) {
 // (testing, RAC3_VIEW_PASS_PROF: the single run's own costs, seconds)
 double g_t_save = 0, g_t_apply = 0, g_t_ownrun = 0, g_t_commit = 0, g_t_restore = 0, g_t_wide = 0, g_t_wcommit = 0, g_t_mark = 0, g_t_close = 0;
 double t_now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-uint32_t g_own_cull[8] = {};   // (the game's own VU0 culling constants while the window is open: 0x1e76b0, 0x1e77f0)
+uint32_t g_own_cull[45] = {};  // (the game's own VU0 culling constants while the window is open: 0x1e76b0, 0x1e77f0; its camera, whether moved, the zones it sees)
 bool g_window = false;          // (the window open: the frame drawing in the widened projection)
 float g_own_x = 0.0f;           // (the game's own x tangent when the window opened)
 constexpr uint32_t kStackSave = 0x4000;  // (the EE stack's bytes below sp the host's calls of the game's functions use)
@@ -2208,6 +2208,12 @@ void plain_picture() {
     if (g_pics.front()->plain) g_pics.clear();
 }
 
+StageCamera* g_stage = nullptr;  // (the once run's)
+void zones_wrap(void (*make)()) {
+    if (g_stage == nullptr) return make();
+    g_stage->zones(make, g_own_cull + 13);
+}
+
 // orig: (none) the once run (view_widen.h): the draw frame run one time, widened, its Level of Detail's distances put back after it
 template <class Run>
 eer::TrRet once_frame(const Run& run, float xs, float ys, float lod) {
@@ -2215,7 +2221,9 @@ eer::TrRet once_frame(const Run& run, float xs, float ys, float lod) {
     lod_runs.clear();
     g_once_frame = true;
     StageCamera stage(lwf(P() + 0xb0), xs);  // (the vid-comics' stages: their ends)
+    g_stage = &stage;
     window_open(xs, ys);
+    g_own_cull[12] = stage.own_place(g_own_cull + 8) ? 1 : 0;
     if (lod != 1.0f) {
         host::EeRunState before;
         host::ee_run_save(before);
@@ -2237,6 +2245,8 @@ eer::TrRet once_frame(const Run& run, float xs, float ys, float lod) {
             if (*m == r.after[i]) *m = r.before[i];
         }
     stage.back();
+    g_stage = nullptr;
+    g_own_cull[12] = 0;
     window_close();
     g_once_frame = false;
     const uint32_t base = lw(kBuffers() + 4 * lw(kCurrent())) & 0x01fffff0u;
@@ -2458,6 +2468,7 @@ void view_widen_install() {
     g_prev = dispatch_hook_of(kFrame);
     dispatch_set_hook(kFrame, &frame_hook);
     g_view_own_cull = &own_cull;
+    g_zones_wrap = &zones_wrap;
     if (const char* e = std::getenv("RAC3_VIEW_RERUN")) g_rerun_on = std::atoi(e) != 0;  // (testing: 0 every pass once, widened)
     rr_install(std::make_integer_sequence<int, sizeof g_rr / sizeof g_rr[0]>{});
     g_frame_step_wrap = &step_wrap;

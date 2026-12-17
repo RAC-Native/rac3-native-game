@@ -106,7 +106,8 @@ void render_frame(OrigRegs& r) {
         if (lv == 0 || lh(lv + 4) != 0 || (lbu(kPassBits()) & 1) == 0) lve::packet_ref_1d07b0(0);
         lve::render_view_setup();
         lve::sub_00437500();
-        lve::zones_update();
+        if (g_zones_wrap != nullptr) g_zones_wrap([] { lve::zones_update(); });  // (host: a vid-comic's stage end)
+        else lve::zones_update();
         lve::render_static_packets();
         sw(LV(0x001dfbdc), 0xffffffffu);
         sw(LV(0x001dbce0), 0);
