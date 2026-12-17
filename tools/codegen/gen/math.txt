@@ -1,6 +1,9 @@
-# The maths routines every level has (engine docs/shared-math.md), by their address in level 1: the folded levels call rac/math for them
+# The maths routines every level has (engine docs/shared-math.md) and the mobys' lists (docs/shared-moby.md), by their address in level 1: the folded levels call the engine for them
 # (engine/tools/codegen/fold_math.py).
 programs Second
+game 3
+seed 1d4d80
+mobys perf/mobys.h
 40ba90 timer_tick_i32
 40bac0 timer_tick_i16
 40baf0 timer_tick_u8
@@ -75,3 +78,49 @@ programs Second
 40cbf8 quat_rotate3
 40cca0 rotate_about
 40ce78 pose_lerp
+# how things move. Not these:
+#   4059f8 closest_on_segment: 4060d8, written by hand, goes on with the VU0 registers it leaves (levels 12, 30 and 35 stop without them)
+#   443080 solve_quadratic, 445300 seek_1d, 445758 yaw_seek: the engine's SQRT.S is to the nearest, the generated code's fpu_sqrt
+#     (ee_regs.h) toward zero: a unit in the last place apart (yaw_seek: 807 of 10695 calls on level 2)
+440848 rand_mod
+440878 rand_range
+4408c0 rand_range_f
+440918 rand_range_signed_f
+440978 rand_angle
+440b30 rand_dir_scaled
+440a88 rand_sphere_point
+440cf8 vec_from_spherical
+443fd8 quat_from_euler
+442098 cubic_interp
+4420d0 vec3_cubic_interp
+4421e8 cos_ease
+442280 angle_cos_ease
+442300 vec3_cos_ease
+4423d8 angles_cos_ease
+4432c0 point_in_polygon
+444f60 lerp_f
+444f70 vec4_lerp
+445010 spring_step
+4450c0 approach_f
+445110 approach_i
+445168 spring_to
+445208 spring_vec
+4454a8 turn_diff
+445558 turn_towards
+4455f0 spring_angle
+445bf0 swap3_by_mask
+445c50 color_swap_channels
+445cd8 mat3_normalize_columns
+445d88 local_offset_coord
+445df8 vec_damp_along
+# the mobys in the grid, groups and sets, and their place (not 44b4b8, retire_children: it calls the game's own)
+439330 grid_move
+439258 blocks_free
+4392b8 blocks_take
+442b10 group_first
+442bf8 group_next
+448bd8 set_add
+448c50 set_remove
+4373d8 node_unlink
+439610 place
+4397b0 place_kept
