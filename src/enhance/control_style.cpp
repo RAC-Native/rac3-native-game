@@ -43,6 +43,9 @@ constexpr int CAMERA_AIM = 0x20, CAMERA_LOOK = 4;
 // near, Ratchet would stand at the picture's bottom edge, his legs under it. Centred he is under the reticle: a little higher, for
 // his ears to stay below it
 constexpr float GAME_HEIGHT = 2.0f, SHOULDER_HEIGHT = 1.3f, CENTRED_HEIGHT = 1.6f;
+constexpr float CEILING_ROOM = 0.3f, RAISE_STEP = 0.1f;  // (a raised pivot under a ceiling: lower_pivot)
+constexpr uint32_t RAY_HIT = 0x001eaaa0;     // 0x3f8448's point
+constexpr uint32_t RAY_TO = 0x001a6110;      // (16 bytes of the hero's the ray's end is put in for the call)
 
 constexpr uint32_t CAMERA_ZONE = 0x001a4e18;   // frames left of a hold on the modes: the level's camera zones (0x3ec0b0) set 10 each frame
 constexpr int ZONE_FRAMES = 10;
@@ -148,9 +151,26 @@ void triggers_frame(bool ready, bool on) {
     g_frames.fetch_add(1, std::memory_order_acq_rel);
 }
 
-void lower_pivot() {
-    const float height = advanced_aim_centred() ? CENTRED_HEIGHT : SHOULDER_HEIGHT;
-    ee_write<float>(PIVOT + 8, ee_read<float>(PIVOT + 8) - (GAME_HEIGHT - height));
+// The pivot put at our height: the style's, and the player's Aim Height over it. Over the game's own 2 nothing of the game's has looked
+// for a ceiling: the last free height under one, taken at once and left by a step a frame
+float g_raise = 0.0f;  // (the game's thread) the Aim Height in force
+void lower_pivot(bool start = false) {
+    const float height = advanced_aim_centred() ? CENTRED_HEIGHT : SHOULDER_HEIGHT, wanted = advanced_aim_height();
+    const float base = ee_read<float>(PIVOT + 8) - (GAME_HEIGHT - height);
+    float raise = wanted;
+    if (height + wanted > GAME_HEIGHT) {
+        std::array<uint32_t, 4> kept;
+        for (uint32_t i = 0; i < 4; ++i) kept[i] = ru(RAY_TO + i * 4);
+        ee_write<float>(PIVOT + 8, base);
+        for (uint32_t i = 0; i < 4; ++i) ee_write<uint32_t>(RAY_TO + i * 4, ru(PIVOT + i * 4));
+        ee_write<float>(RAY_TO + 8, base + wanted + CEILING_ROOM);
+        if (call(0x003f8448, PIVOT, RAY_TO, 0, ru(HERO_MOBY), 0).v0 != 0)
+            raise = std::clamp(ee_read<float>(LV(RAY_HIT) + 8) - CEILING_ROOM - base, 0.0f, wanted);
+        for (uint32_t i = 0; i < 4; ++i) ee_write<uint32_t>(RAY_TO + i * 4, kept[i]);
+        if (!start && raise > g_raise) raise = std::min(raise, g_raise + RAISE_STEP);
+    }
+    g_raise = raise;
+    ee_write<float>(PIVOT + 8, base + raise);
 }
 
 void aim_start() {
@@ -164,7 +184,7 @@ void aim_start() {
     ee_write<float>(PIVOT + 8, ee_read<float>(PIVOT + 8) + (GAME_HEIGHT - ee_read<float>(PIVOT_HEIGHT)));
     ee_write<float>(PIVOT_HEIGHT, GAME_HEIGHT);
     ee_write<float>(PIVOT_HEIGHT + 4, 0.0f);
-    lower_pivot();
+    lower_pivot(true);
 }
 
 // ---- the hooks ----
@@ -290,8 +310,6 @@ eer::TrRet page_pad_hook(STYLE_HOOK_PARAMS) {  // 0x49cda8: the pad picture's la
 // meets. The RY3NO casts the camera's ray itself.
 constexpr uint32_t WEAPON_MOBY = 0x001a5de0;
 constexpr uint32_t VIEW_POS = 0x001e2a40, VIEW_FRAME = 0x001e2a60, AIM_FRAME = 0x001e2e40;
-constexpr uint32_t RAY_HIT = 0x001eaaa0;     // 0x3f8448's point
-constexpr uint32_t RAY_TO = 0x001a6110;      // (16 bytes of the hero's the ray's end is put in for the call)
 constexpr uint32_t RYNO_UPDATE = 0x003805b0;
 constexpr float RAY = 120.0f;
 std::array<uint32_t, 24> g_frames_kept{};    // the two frames, while a weapon's update runs

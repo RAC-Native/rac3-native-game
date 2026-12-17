@@ -27,7 +27,7 @@
 //    (`rac::control::Profiles`; RAC3 has one player here). Their rows are on our Controls page (src/host/host_pad.cpp), and the
 //    style is the game's own Camera Mode row's too (src/enhance/control_style.h). With no such file yet, the keys the first builds
 //    wrote here are read (`control_style` 0 / 1, `aim_view` 0 / 1, `aim_distance`, `aim_side`, `trigger_fire`, `aim_fixed_cameras`,
-//    `adaptive_triggers`); RAC3_ADVANCED takes them too.
+//    `adaptive_triggers`); RAC3_ADVANCED takes them too, and `aim_height`.
 //  - The main menu's version of the page adds the game's own Subtitles row (0x148, its byte 0x143956, its handler 0x3b6530), whose
 //    place in the main menu's Options list the page takes (src/game/front/fe_pages.h).
 #ifndef RAC3_ENHANCE_ADVANCED_H
@@ -96,6 +96,7 @@ bool advanced_modern();
 bool advanced_aim_centred();
 float advanced_aim_distance();
 float advanced_aim_side();
+float advanced_aim_height();
 bool advanced_trigger_fire();
 bool advanced_aim_fixed_cameras();
 bool advanced_adaptive_triggers();

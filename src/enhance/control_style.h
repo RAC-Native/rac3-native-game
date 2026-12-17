@@ -4,7 +4,7 @@
 // Modern: with the game's Camera Mode on Third-Person, L2 held with a weapon in hand aims and R2 fires. The aim is the game's own
 // lock-strafe, on while L2 is held: its aim object (0x1a6120: the right stick's yaw and pitch, the position tested against the
 // walls), its camera (type 0x20), its strafe with the real animations, and its weapons firing along the camera. Ours is when it is
-// on, the view's place (Aim View, Aim Distance, Aim Side Offset), where the shots go (the point under the screen's centre, not
+// on, the view's place (Aim View, Aim Distance, Aim Side Offset, Aim Height), where the shots go (the point under the screen's centre, not
 // parallel to a view that is beside the hand) and the triggers (Trigger Fire, Adaptive Triggers). Aim in Fixed Cameras lets it start
 // in the level's camera zones too, where the game refuses its lock-strafe.
 //

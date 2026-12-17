@@ -500,8 +500,8 @@ namespace {
 // the Controls page's rows: the device, (2026-12-15) the controller, the control style's (kept in control_styles.txt), the remapping rows
 // (host_input.h's 17: M21 adds the next / previous weapon), the look's inversion, (M21) the mouse's look and sensitivity, the gamepad's
 // vibration, the device's defaults; (M22) the mouse's mode
-constexpr int kRowDevice = 0, kRowController = 1, kRowStyle = 2, kRowAimView = 3, kRowAimDistance = 4, kRowAimSide = 5, kRowTriggerFire = 6,
-              kRowFixedCameras = 7, kRowAdaptive = 8, kRowFirstRemap = 9, kRowInvert = kRowFirstRemap + hi::kRemapRowCount, kRowMouseLook = kRowInvert + 1,
+constexpr int kRowDevice = 0, kRowController = 1, kRowStyle = 2, kRowAimView = 3, kRowAimDistance = 4, kRowAimSide = 5, kRowAimHeight = 6,
+              kRowTriggerFire = 7, kRowFixedCameras = 8, kRowAdaptive = 9, kRowFirstRemap = 10, kRowInvert = kRowFirstRemap + hi::kRemapRowCount, kRowMouseLook = kRowInvert + 1,
               kRowMouseMode = kRowMouseLook + 1, kRowMouseSens = kRowMouseMode + 1, kRowVibration = kRowMouseSens + 1, kRowReset = kRowVibration + 1;
 constexpr int kControlsRows = kRowReset + 1;
 constexpr const char* kDirs[4] = {"Up", "Down", "Left", "Right"};
@@ -514,6 +514,7 @@ rac::control::Row style_row_of(int i) {
     case kRowAimView: return Row::kAimView;
     case kRowAimDistance: return Row::kAimDistance;
     case kRowAimSide: return Row::kAimSide;
+    case kRowAimHeight: return Row::kAimHeight;
     case kRowTriggerFire: return Row::kTriggerFire;
     case kRowFixedCameras: return Row::kFixedCameraAim;
     case kRowAdaptive: return Row::kAdaptiveTriggers;
