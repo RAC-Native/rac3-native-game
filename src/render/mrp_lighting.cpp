@@ -2509,6 +2509,7 @@ uniform int uPtN;
 uniform int uPtGame;
 uniform vec4 uPtPos[32];
 uniform vec4 uPtCol[32];
+uniform mat3 uShRot;      // (the vertex program's: OpenGL wants it declared in each stage)
 uniform vec4 uPtGrid;      // (RAC3_PERF_LIGHT_TILES) tiles a unit of x / z and y / z, 1 when the masks are there
 uniform uvec4 uPtTile[128];  // 32 x 16 tiles of the view: the lights that can reach a point seen there, a bit each
 uniform samplerCubeArrayShadow uPtMap;
