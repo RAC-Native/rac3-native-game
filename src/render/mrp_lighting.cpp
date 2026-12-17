@@ -852,6 +852,44 @@ void lighting_bind_caster(const LitLocs& l, const RenderView& v, const float* li
     if (cube != nullptr) glUniform4f(l.cube, cube[0], cube[1], cube[2], cube[3]);
 }
 
+// RAC3_PERF_LIGHT_TILES (Vulkan, default 1): the point lights a pixel goes through are those whose sphere covers its tile of the view;
+// =0 all of them, the ones out of reach left out by the pixel itself
+bool perf_light_tiles() {
+    static const bool on = env_int("RAC3_PERF_LIGHT_TILES", 1) != 0;
+    return on;
+}
+struct LightTileStats {
+    uint64_t frames = 0, lights = 0, bits = 0;
+} g_lts;
+// the tiles' masks: a light's sphere in the view's x / z and y / z (its tangent planes', a little wider), its bit in the tiles between.
+// A point of the sphere projects inside these bounds, so a pixel whose tile lacks the bit is out of the light's reach. The tiles at the
+// edges take what lies past them too (the shader clamps the same way)
+void light_tiles(const RenderView& v, float fx, float fy, uint32_t tiles[16 * 32], float grid[4]) {
+    const float hx = std::max(v.tx, 256.0f / fx), hy = std::max(v.ty, 224.0f / fy);
+    grid[0] = 16.0f / hx, grid[1] = 8.0f / hy, grid[2] = 1.0f, grid[3] = 0.0f;
+    std::memset(tiles, 0, 16 * 32 * sizeof tiles[0]);
+    for (int i = 0; i < g.npts; ++i) {
+        const V3 d = V3{g.pt_pos[i][0], g.pt_pos[i][1], g.pt_pos[i][2]} - g.cam;
+        float c[3];
+        for (int k = 0; k < 3; ++k) c[k] = v.rot[0][k] * d.x + v.rot[1][k] * d.y + v.rot[2][k] * d.z;
+        const float r = g.pt_pos[i][3] * 1.01f + 0.05f;
+        if (c[2] + r <= 0.0f) continue;  // (behind the view)
+        int lo[2] = {0, 0}, hi[2] = {31, 15};
+        if (c[2] - r > 0.05f) {
+            for (int k = 0; k < 2; ++k) {
+                const float a = std::atan2(c[k], c[2]), b = std::asin(std::min(r / std::sqrt(c[k] * c[k] + c[2] * c[2]), 1.0f));
+                const float mid = k == 0 ? 16.0f : 8.0f, last = k == 0 ? 31.0f : 15.0f;
+                lo[k] = static_cast<int>(std::clamp(std::floor(std::tan(a - b) * grid[k] + mid - 0.1f), 0.0f, last));
+                hi[k] = static_cast<int>(std::clamp(std::floor(std::tan(a + b) * grid[k] + mid + 0.1f), 0.0f, last));
+            }
+        }
+        for (int y = lo[1]; y <= hi[1]; ++y)
+            for (int x = lo[0]; x <= hi[0]; ++x) tiles[y * 32 + x] |= 1u << i;
+        g_lts.bits += static_cast<uint64_t>(hi[0] - lo[0] + 1) * static_cast<uint64_t>(hi[1] - lo[1] + 1);
+    }
+    ++g_lts.frames, g_lts.lights += static_cast<uint64_t>(g.npts);
+}
+
 // orig: (none) (M23) lighting_bind_receiver / lighting_bind_caster's values in the lit programs' block (vk_shaders.h ubo::kLit_*):
 // the receivers' (`light_vp` null) or a caster pass's
 void lighting_vk_block(uint8_t* b, const RenderView& v, const float* light_vp, const float* cube) {
@@ -898,6 +936,13 @@ void lighting_vk_block(uint8_t* b, const RenderView& v, const float* light_vp, c
     i(U::kLit_uPtN, g.npts);
     i(U::kLit_uPtGame, g.ngame);
     f(U::kLit_uPtNear, kPtNear);
+    if (g.npts > 0 && perf_light_tiles()) {
+        uint32_t tiles[16 * 32];
+        float grid[4];
+        light_tiles(v, fx, fy, tiles, grid);
+        fv(U::kLit_uPtGrid, grid, 4);
+        std::memcpy(b + U::kLit_uPtTile, tiles, sizeof tiles);
+    }
     for (int p = 0; p < g.npts; ++p) fv(U::kLit_uPtPos + 16 * p, g.pt_pos[p], 4), fv(U::kLit_uPtCol + 16 * p, g.pt_col[p], 4);
 }
 // orig: (none) (M23) the maps' views for the lit programs' set (VkImageView handles; a dummy's where none was made)
@@ -2389,6 +2434,9 @@ void lighting_report() {
                      static_cast<unsigned long long>(g_vp_cmp_gt1));
     if (g.frames == 0 || g.lit_frames == 0) return;
     if (g_post.frames != 0) std::fprintf(stderr, "[lighting] post pass (occlusion, rays): %llu frames\n", static_cast<unsigned long long>(g_post.frames));
+    if (g_lts.frames != 0)
+        std::fprintf(stderr, "[lighting] point lights by tile (RAC3_PERF_LIGHT_TILES): %.1f a frame, %.1f a tile\n", static_cast<double>(g_lts.lights) / static_cast<double>(g_lts.frames),
+                     static_cast<double>(g_lts.bits) / 512.0 / static_cast<double>(g_lts.frames));
     std::fprintf(stderr, "[lighting] frames %llu lit, %llu with the sun's cascades, %llu with point lights per pixel, %llu with their cube shadows\n",
                  static_cast<unsigned long long>(g.lit_frames), static_cast<unsigned long long>(g.sun_frames), static_cast<unsigned long long>(g.pt_frames),
                  static_cast<unsigned long long>(g.cube_frames));
@@ -2461,6 +2509,8 @@ uniform int uPtN;
 uniform int uPtGame;
 uniform vec4 uPtPos[32];
 uniform vec4 uPtCol[32];
+uniform vec4 uPtGrid;      // (RAC3_PERF_LIGHT_TILES) tiles a unit of x / z and y / z, 1 when the masks are there
+uniform uvec4 uPtTile[128];  // 32 x 16 tiles of the view: the lights that can reach a point seen there, a bit each
 uniform samplerCubeArrayShadow uPtMap;
 uniform float uPtNear;
 noperspective in vec4 vShW;
@@ -2524,7 +2574,15 @@ void sh_prepare() {
 vec3 sh_points(vec3 c) {
     if (uShOn == 0 || uPtN <= 0) return c;
     vec3 add = vec3(0.0);
-    for (int i = 0; i < uPtN; ++i) {
+    uint lights = uPtN >= 32 ? 0xffffffffu : (1u << uint(uPtN)) - 1u;
+    if (uPtGrid.z != 0.0) {
+        vec3 vp = (vShWorld - uShCam) * uShRot;
+        vec2 tl = min(max(floor(vp.xy / vp.z * uPtGrid.xy + vec2(16.0, 8.0)), vec2(0.0)), vec2(31.0, 15.0));
+        uint ti = uint(tl.y) * 32u + uint(tl.x);
+        lights &= uPtTile[ti >> 2u][ti & 3u];
+    }
+    for (; lights != 0u; lights &= lights - 1u) {  // (in the lights' order: the same sum)
+        int i = findLSB(lights);
         vec3 L = uPtPos[i].xyz - vShWorld;
         float r = uPtPos[i].w, d2 = dot(L, L);
         if (d2 >= r * r || d2 <= 0.0) continue;
