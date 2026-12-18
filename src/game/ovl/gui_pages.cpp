@@ -57,6 +57,7 @@ struct PauseState {
     Section section = Section::Controls;
     int returnRow = 0;
     int cameraRow = -1;
+    bool resumeAfterCamera = false;
     int last = 0, lastFirst = 0; // the frame before's
     int title = -1;
 
@@ -281,7 +282,12 @@ eer::TrRet options_input_hook(HOOK_PARAMS) {
     // Camera's native Back opens Options. Once that screen owns the
     // widget again, use the normal Controls action to restore its parent.
     const int resume = ui.cameraRow;
-    if (model && resume >= 0) {
+    if (model && ui.resumeAfterCamera) {
+        // The native Camera action always goes through Options. Forward
+        // Start once so the parent performs its own resume action.
+        ui.resumeAfterCamera = false;
+        a1 = 0x800;
+    } else if (model && resume >= 0) {
         ui.cameraRow = -1;
         sw(kList() + 4, 0);
         sw(kList() + 8, 2);
@@ -476,11 +482,16 @@ bool pause_input(uint32_t keys, uint32_t screen) {
 HookFn prior_camera = nullptr;
 HookFn prior_values = nullptr;
 eer::TrRet camera_values_hook(HOOK_PARAMS) {
-    // 0x49bf38 refreshes the values after input. Start/Select close the
-    // pause stack, so the next visit must not reopen Controls.
+    // 0x49bf38 refreshes the values immediately after 0x49cbd0. That
+    // handler gives changes priority, then opens Options for all three
+    // exit keys. Only Triangle should restore the Controls row.
     if (level1() && ui.cameraRow >= 0) {
         const auto pad = lw(0x001d52fc);
-        if (pad && (lw(pad + 0x1c4) & 0x900)) ui.cameraRow = -1;
+        const uint32_t keys = pad ? lw(pad + 0x1c4) : 0;
+        if (!(keys & 0xa040) && (keys & 0x900)) {
+            ui.resumeAfterCamera = (keys & 0x800) != 0;
+            ui.cameraRow = -1;
+        }
     }
     return prior_values ? prior_values(orig, ORIG_ARGS) : call_orig(orig, ORIG_ARGS);
 }
