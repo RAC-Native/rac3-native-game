@@ -315,17 +315,8 @@ void emit(uint X, uint Y, uint z, uint fog, uint c, float s, float t, float q) {
     vFog = float(fog);
     vClamp = vec4(1.0, 1.0, float(uLaunder), float(uLaunder));
     float d = 0.5;
-    if (uDepthMode != 0) {
-        double dd;
-        if (uDepthMode == 2) {
-            dd = clamp(1.0lf - double(uDepthAB.x) * double(z), 0.0lf, 1.0lf);
-        } else {
-            double da = double(uDepthAB.x) + double(uDepthAB.y), db = double(uDepthAB.z) + double(uDepthAB.w);
-            dd = clamp(da + db * double(z), 0.0lf, 1.0lf);
-        }
-        d = float(dd);
-        if (double(d) > dd) d = uintBitsToFloat(floatBitsToUint(d) - 1u);
-    }
+    if (uDepthMode == 2) d = vu_rt_depth(uDepthAB.x, z);
+    else if (uDepthMode != 0) d = clamp((uDepthAB.x + uDepthAB.y) + (uDepthAB.z + uDepthAB.w) * float(z), 0.0, 1.0);  // (a DepthMap: no caller gives one)
     vec2 aPos = vec2(uintBitsToFloat(floatBitsToUint(x) ^ uLaunder), uintBitsToFloat(floatBitsToUint(y) ^ uLaunder));
     float aDepth = uintBitsToFloat(floatBitsToUint(d) ^ uLaunder);
     float yy = uRt != 0 ? aPos.y / uFb.y * 2.0 - 1.0 : 1.0 - aPos.y / uFb.y * 2.0;
@@ -1615,6 +1606,7 @@ Stats g_st;
 std::shared_ptr<WorldFrame> g_wf;  // the frame being drawn's
 float g_ndc[2] = {1.0f, 1.0f};     // (projection 0) the host's NDC over the VU's, the frame's view (render_view_ndc_scale)
 uint64_t g_prepared = 0;           // its serial once its GPU data is up
+bool g_prepared_ok = false;        // ... and whether it is: the frame's later marks draw nothing either when it could not be made
 TfragGpuFrame g_tf;
 std::vector<uint32_t> g_tf_ntri;  // per tfrag draw its triangles
 std::vector<uint8_t> g_tfrag_alpha1;  // (M48) per tfrag draw: form >= 2 (no morph/scale drop below 0x80)
@@ -2342,10 +2334,16 @@ bool mrp_world_plan_cmds_same(const WorldPlan& a, const WorldPlan& b) {
 namespace {
 
 // orig: (none) the frame's GPU data (once a scene): the tfrag frame dispatched, the commands and words uploaded (M28c: the workers' when planned)
+bool prepare_new(WorldFrame& wf);
 bool prepare(WorldFrame& wf) {
     // (M32: by the capture's serial - the scene's is the worker's to write until ready() below, ThreadSanitizer's data race; the scene
     // takes the capture's at its build's start, so the same frames are skipped)
-    if (g_prepared == wf.cap->serial && g_prepared != 0) return wf.scene.ok;
+    if (g_prepared == wf.cap->serial && g_prepared != 0) return g_prepared_ok && wf.scene.ok;
+    g_prepared_ok = false;
+    g_prepared_ok = prepare_new(wf);
+    return g_prepared_ok;
+}
+bool prepare_new(WorldFrame& wf) {
     const auto t0 = std::chrono::steady_clock::now();
     {
         const prof::Zone wait_zone(prof::kSceneWait);  // (M28b: the wait for the scene's workers, apart from the drawing's own work)
