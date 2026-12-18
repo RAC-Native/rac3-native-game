@@ -17,26 +17,21 @@ namespace rac3 {
 template <class Lookup>
 void menu_frame(Lookup find, uint32_t list, uint32_t picture, int shown, int selected, float pitch, const PauseList* page = nullptr, bool front = false) {
     auto number = [](uint32_t at, float value) { sw(at, std::bit_cast<uint32_t>(value)); };
-    // A solid backdrop in the old illustration's slot. The GS clips it
-    // to the output, including the wings of a 32:9 picture. The current
-    // screen owns this quad, never the texture or its bank.
-    if (const auto panel = find(picture); panel && lw(panel + 0x4c) == 10) {
-        sw(panel + 0x0c, (lw(panel + 0x0c) & ~0x8000u) | 1);
-        number(panel + 0x10, 0.50f);
-        number(panel + 0x14, 0.50f);
-        number(panel + 0x18, 2.70f);
-        number(panel + 0x1c, 0.73f);
-        sw(panel + 0x48, 0);
-        sw(panel + 0x50, 0);
-        sw(panel + 0x38, 0x510b1527);
-        sw(panel + 0x3c, 0x510b1527);
-        sw(panel + 0x40, 0x5c050509);
-        sw(panel + 0x44, 0x5c050509);
-    }
+    // The old illustration's element is hidden by the caller each frame
+    // (pause: 0x512d70, title: 0x3e7c70). It is not restyled into a
+    // backdrop: once the game loads a row's picture into it (0x48e830,
+    // 0x5131a0) it is a textured sprite, and showing it again put the old
+    // artwork behind the rows. Nothing here may reach past the 4:3 frame
+    // (x 0..1, the GS draws wider values into the wings of a wide view):
+    // the label that frames the list keeps the list clip's width.
+    const auto clip = find(0x004f00a8);
+    float inner = clip ? std::bit_cast<float>(lw(clip + 0x18)) : 0.0f;
+    if (!(inner > 0.2f && inner <= 1.0f)) inner = 0.84f;
     // The title screen has a label between its illustration and list.
     if (const auto outer = find(picture - 1)) {
+        number(outer + 0x10, 0.50f);
         number(outer + 0x14, 0.50f);
-        number(outer + 0x18, 2.70f);
+        number(outer + 0x18, inner);
         number(outer + 0x1c, 0.735f);
     }
     if (const auto border = find(picture + (front ? 3 : 2))) {
@@ -45,7 +40,7 @@ void menu_frame(Lookup find, uint32_t list, uint32_t picture, int shown, int sel
     }
     number(list + 0x80, 0.50f);
     number(list + 0x88, 0.72f);
-    if (const auto clip = find(0x004f00a8)) {
+    if (clip) {
         number(clip + 0x14, 0.50f);
         number(clip + 0x1c, 0.72f);
     }

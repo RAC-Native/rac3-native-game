@@ -207,7 +207,9 @@ uint32_t element(uint32_t id) {
 }
 
 void full_frame(uint32_t picture, const PauseList* page = nullptr) {
-    game(0x00512d70, picture, 1);
+    // The illustration stays hidden on our pages: the game's own picture
+    // update for the selected row loads a texture into it and shows it.
+    game(0x00512d70, picture, 0);
     game(0x00512d70, picture - 1, 1);
     const bool root = picture != kPicture;
     menu_frame(element, kList(), picture, root ? 6 : 8, static_cast<int>(lw(kList() + 8)), root ? 0.12f : 0.09f, page);
@@ -279,6 +281,7 @@ eer::TrRet options_input_hook(HOOK_PARAMS) {
         a1 = kCross;
     }
     if (model && (a1 & (kLeft | kRight))) a1 &= ~(kLeft | kRight | kCross);
+    const bool root = ui.mode < 0;
     if ((a1 & kCross) != 0) {
         const int sel = static_cast<int>(lw(kList() + 4) + lw(kList() + 8));
         ui = {};
@@ -291,6 +294,12 @@ eer::TrRet options_input_hook(HOOK_PARAMS) {
     }
     const eer::TrRet r = call_orig(orig, ORIG_ARGS);
     swap_out();
+    // Runs every frame on the Options list: a picture the game shows after
+    // its delay is hidden again before the frame is drawn.
+    if (model && root && ui.mode < 0) {
+        const XrKeep keep;
+        game(0x00512d70, 0x001c0003, 0);
+    }
     return r;
 }
 
