@@ -1,4 +1,5 @@
 #include <host/gs_display.h>
+#include <host/menu_screen.h>
 #include <game/level_map.h>
 
 #include <enhance/graphics.h>
@@ -818,7 +819,23 @@ void gs_display_stop() {
     g_async = nullptr;
 }
 
+// orig: (none) A menu owns the output even with gameplay set to black
+// bars. Only override this draw's viewport, never the saved aspect or the
+// projection used by the game. Keep the underlying frame's GS work intact.
+static void draw_options(const MenuFrame& menu, std::vector<gs::Primitive>& prims, gs::Viewport& vp,
+                         int win_w, int win_h, const Display& d) {
+    if (win_w <= 0 || win_h <= 0) return;
+    const uint64_t frame = d.fbp | (uint64_t(d.fbw) << 16) | (uint64_t(d.psm) << 24);
+    options::Screen screen(menu, prims, 540.f * win_w / win_h, d.w, d.h, frame);
+    screen.draw();
+    vp.x = vp.y = 0;
+    vp.w = win_w;
+    vp.h = win_h;
+    vp.xscale = vp.xscale_3d = 1.f;
+}
+
 void gs_display_frame(int win_w, int win_h) {
+    auto menu = options::take();
     sink_drain();
     ++g_shown;
     mrp::frame_end();  // (the MRP's templates' clock; take_rest's frame_words_cut the same)
@@ -877,6 +894,12 @@ void gs_display_frame(int win_w, int win_h) {
         dual_draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), vp);
     } else {
         mrp::prof_prims();
+        if (menu) {
+            std::vector<gs::Primitive> prims;
+            gs.take_primitives(prims);
+            draw_options(*menu, prims, vp, win_w, win_h, d);
+            gs.take_primitives(prims);
+        }
         gs::draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
     }
     if (g_pic_page >= 0) {  // the picture area while the game puts the picture back there (the pause menu), then none: the
@@ -1022,6 +1045,7 @@ void take_rest(DisplayFrame& f) {
 // orig: (none) gs_display_frame's work on the game's state, in its order (the drawing reads none of what follows it): the display's
 // registers and a movie's picture now, the replica's part where the sink runs
 void gs_display_take(DisplayFrame& f) {
+    f.menu = options::take();
     const Display d = display();
     static const bool pcrtc = std::getenv("RAC3_GS_PCRTC") != nullptr;  // testing (M33c): the read circuits' registers, when they change
     if (pcrtc) {
@@ -1207,7 +1231,10 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     } else {
         if (zread_early_mode() != 0) gs::set_zread_early(&g_zre_hooks);  // (M42: the game's Z read of this frame served inside its drawing)
         gs::set_zread_copy(&g_zcp_hooks);  // (M52: its area copied where the frame's Z writes end)
+        const auto count = f.prims.size();
+        if (f.menu) draw_options(*f.menu, f.prims, vp, win_w, win_h, d);
         gs::draw(gs::gs_global(), f.prims, f.fx_external, f.tex, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
+        if (f.menu) f.prims.resize(count);  // redraw_check can draw the same frame repeatedly
         gs::set_zread_early(nullptr);
         gs::set_zread_copy(nullptr);
     }

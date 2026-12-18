@@ -182,13 +182,10 @@ struct Grouped {
     int topRow = 0, hubRow = 0;  // where Triangle goes back to
     int title = -1;              // the title shown (the section and the language)
     int last = 0, lastFirst = 0;  // the row and the first one shown, the frame before
-    bool wide = false;            // the help's bar (its label over both columns)
-    uint32_t width = 0;           // its width before
-    HintLine hint;
     bool child() const { return !top && section >= Section::Controller; }
-    // Reserve the bottom label for help on settings pages.
-    bool help() const { return !top; }
-    int shown() const { return help() ? kShown - 1 : kShown; }
+    // Keep B's disabled spacer in the native cursor window.
+    bool spacer() const { return !top; }
+    int shown() const { return spacer() ? kShown - 1 : kShown; }
 };
 Grouped fe;
 bool grouped() { return on() && gui_pause_model() != nullptr; }
@@ -200,24 +197,6 @@ void select(int row) {
     sw(list() + 8, static_cast<uint32_t>(row - first));
     fe.last = row;
     fe.lastFirst = first;
-}
-
-// orig: (none) the last bar's label over both columns, or its own width again: the width is the element's +0x48 (level 1's
-// 0x51b900; the boot module has no setter of it), the element found as the boot module's setters find it (0x3e80a0)
-void help_bar(bool wide) {
-    if (fe.wide == wide) return;
-    constexpr uint32_t kElements = 0x001da9b8, kWidth = 0x48;
-    if (lw(kElements + 4) == 0) return;
-    const uint64_t id = game(0x003ba130, list(), 0, kShown).v0;
-    const uint32_t e = static_cast<uint32_t>(game(0x003e65e8, game(0x003e7058, kElements).v0, id).v0);
-    if (e == 0) return;
-    if (wide) {
-        fe.width = lw(e + kWidth);
-        swf(e + kWidth, 0.78f);
-    } else {
-        sw(e + kWidth, fe.width);
-    }
-    fe.wide = wide;
 }
 
 PauseList fe_rows() {
@@ -238,13 +217,13 @@ void fe_open() {
 }
 
 void fe_values() {
-    const PauseList page = fe_rows();
+    PauseList page = fe_rows();
     const int n = std::min(static_cast<int>(page.rows.size()), kCells - 2);
     if (n == 0) return;
     const int shown = fe.shown();
     int sel = selected();
-    // (Down from the last bar above the help: the widget skips it, the next row is the one behind it; gui_pages.cpp's pause_values)
-    if (fe.help() && sel > fe.last && fe.last == fe.lastFirst + shown - 1) {
+    // (Down from the last bar above the spacer: the widget skips it, the next row is the one behind it; gui_pages.cpp's pause_values)
+    if (fe.spacer() && sel > fe.last && fe.last == fe.lastFirst + shown - 1) {
         sel = fe.last + 1;
         sw(list() + 0x1c, 0);
         sw(list() + 0x58, 0);
@@ -259,32 +238,22 @@ void fe_values() {
     if (page.rows[sel].type != RowType::Reset) fe.resetPending = false;
     fe.last = sel;
     fe.lastFirst = first;
-    const int foot = fe.help() ? first + shown : -1;
+    const int foot = fe.spacer() ? first + shown : -1;
     const bool more = foot >= 0 && foot < n;
     const int cells = std::max(n, shown) + (foot >= 0 ? 1 : 0) + (more ? 1 : 0);
     sw(list() + 0xc, static_cast<uint32_t>(cells));
-    help_bar(foot >= 0);
     for (int i = 0; i < cells; ++i) {
         // (a cell marked 4 in column zero: skipped by the cursor, drawn muted)
         sw(cell(0, i) + 0x40, (i < n || (more && i == cells - 1)) && i != foot ? 0 : 4);
         std::string name, value;
-        if (i == foot) {
-            name = fe.resetPending ? gui_text("Confirm reset") : fe.hint.line(page.rows[static_cast<size_t>(sel)].help, 38);
-        } else if (i < n) {
-            const PauseRow& r = page.rows[static_cast<size_t>(i)];
-            name = r.name;
-            value = r.label(i == sel);
-            if (r.type == RowType::Tab) {
-                name = "\x14  " + gui_text("MODERN");
-                value = gui_text("3rd") + "  \x15";
-                if (page.tab == 0) name += " <";
-                else value = "> " + value;
-            }
+        if (i != foot && i < n) {
+            name = page.rows[i].name;
+            value = page.rows[i].value;
         }
         put(cell(0, i), name, kSlot);
         put(cell(1, i), value, kSlot);
     }
-    game(0x003e7ee8, 0x000d0006, put(kBlock + 2 * kSlot, row_prompt(page.rows[sel]), kSlot));
+    menu_publish(std::move(page), fe.section, sel, first, true, fe.top, fe.resetPending);
     const int title = (fe.top ? 0x1000 : static_cast<int>(fe.section) << 8) | static_cast<int>(lbu(kLanguage));
     if (fe.title != title) {
         fe.title = title;
@@ -304,15 +273,7 @@ void fe_values() {
 void fe_picture() {
     const int sel = selected();
     if (sel >= 0) sw(GP - 0x3ec8, static_cast<uint32_t>(fe.top ? std::min(sel, kLangEntry) : 0));
-    const auto page = fe_rows();
-    game(0x003e7c70, kPicture, 0);  // the illustration hidden, as on the pause pages (menu_frame.h)
-    game(0x003e7c70, kPicture - 1, 1);
-    constexpr uint32_t elements = 0x001da9b8;
-    if (lw(elements + 4)) {
-        const auto bank = game(0x003e7058, elements).v0;
-        if (bank) menu_frame([&](uint32_t id) { return static_cast<uint32_t>(game(0x003e65e8, bank, id).v0); },
-                             list(), kPicture, kShown, static_cast<int>(lw(list() + 8)), 0.09f, &page, true);
-    }
+    game(0x003e7c70, kPicture, 0);
 }
 
 // false: the screen's own input (R1, Triangle on the sections' list)

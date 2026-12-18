@@ -61,8 +61,6 @@ struct PauseState {
 
     bool opening = true;
     bool resetPending = false;
-    unsigned wide = 0;
-    HintLine hint;
     int mode = -1;
     bool child() const { return section >= Section::Controller; }
 };
@@ -196,23 +194,11 @@ eer::TrRet text_hook(HOOK_PARAMS) {
     return call_orig(orig, ORIG_ARGS);
 }
 
-// orig: (none) The list clip and the two bevels belong to the screen.
-// Move them together. The original picture and its border are separate
-// elements. Addresses are resolved for the current player on every visit.
-uint32_t element(uint32_t id) {
-    const auto gui = LV(0x001e1660);
-    if (!lw(gui + 4)) return 0;
-    const auto bank = dispatch_hook_call(0x00511e28, gui).v0;
-    return bank ? static_cast<uint32_t>(dispatch_hook_call(0x00511368, bank, id).v0) : 0;
-}
-
-void full_frame(uint32_t picture, const PauseList* page = nullptr) {
-    // The illustration stays hidden on our pages: the game's own picture
-    // update for the selected row loads a texture into it and shows it.
-    game(0x00512d70, picture, 0);
-    game(0x00512d70, picture - 1, 1);
-    const bool root = picture != kPicture;
-    menu_frame(element, kList(), picture, root ? 6 : 8, static_cast<int>(lw(kList() + 8)), root ? 0.12f : 0.09f, page);
+// The game's own picture update may show the art again after a delay.
+void options_frame() {
+    game(0x00512d70, 0x001c0003, 0);
+    const int sel = static_cast<int>(lw(kList() + 4) + lw(kList() + 8));
+    menu_publish({}, Section::Controls, sel, 0, false, true, false);
 }
 
 // orig: (none) (M7) the Options list made (0x48e948, hook): with our entries; the Audio / Visual screen the game's own again
@@ -220,33 +206,11 @@ eer::TrRet options_list_hook(HOOK_PARAMS) {
     if (!level1()) return call_orig(orig, ORIG_ARGS);
     ui.mode = -1;
     if (!swap_in()) return call_orig(orig, ORIG_ARGS);
-    // 0x494ee0 copies origin and pitch when it builds the animated labels.
-    // Place six row centres in the full-height frame.
-    const auto origin = LV(0x001d8e6c), pitch = LV(0x001d8e70);
-    const auto oldOrigin = lw(origin), oldPitch = lw(pitch);
-    if (model) {
-        sw(origin, std::bit_cast<uint32_t>(0.20f));
-        sw(pitch, std::bit_cast<uint32_t>(0.12f));
-    }
     const eer::TrRet r = call_orig(orig, ORIG_ARGS);
     swap_out();
     if (model) {
-        sw(origin, oldOrigin);
-        sw(pitch, oldPitch);
         const XrKeep keep;
-        full_frame(0x001c0003);
-        // Keep the original localized labels, including the encoded accents.
-        for (uint32_t i = 0; i < lw(kList() + 0xc); ++i) {
-            const auto at = lw(kList() + 0xb0) + i * kCell;
-            for (uint32_t j = 0; j + 3 < kCell - 4; ++j) {
-                if (lbu(at + j)) continue;
-                sb(at + j, ' ');
-                sb(at + j + 1, ' ');
-                sb(at + j + 2, '>');
-                sb(at + j + 3, 0);
-                break;
-            }
-        }
+        options_frame();
         return r;
     }
     // the rows shown at a time: the game's 5 (its frame has 5 bars; 0x48e948 shows up to 6, its sixth row is drawn under the
@@ -262,7 +226,7 @@ eer::TrRet options_picture_hook(HOOK_PARAMS) {
     swap_out();
     if (model) {
         const XrKeep keep;
-        full_frame(0x001c0003);
+        options_frame();
     }
     return r;
 }
@@ -298,21 +262,13 @@ eer::TrRet options_input_hook(HOOK_PARAMS) {
     // its delay is hidden again before the frame is drawn.
     if (model && root && ui.mode < 0) {
         const XrKeep keep;
-        game(0x00512d70, 0x001c0003, 0);
+        options_frame();
     }
     return r;
 }
 
 uint32_t cell(int col, int row) {
     return lw(kList() + 0xb0) + (lw(kList() + 0x14) * static_cast<uint32_t>(row) + static_cast<uint32_t>(col)) * kCell;
-}
-
-// orig: (none) The native widget creates two columns of ten labels (eight
-// bars and two for animation). Extend the left label across both columns
-// only for non-interactive lines. No change to the frame geometry.
-void width(int row, float w) {
-    const auto id = dispatch_hook_call(0x004950c8, kList(), 0, row + 1).v0;
-    dispatch_hook_call(0x00513ea8, id, 0, 0, 0, 0, 0, 0, 0, 0, w, std::bit_cast<float>(lw(kList() + 0x30)));
 }
 
 void select_row(int pos) {
@@ -329,11 +285,11 @@ void pause_values() {
         select_row(ui.returnRow);
         ui.opening = false;
     }
-    const auto page = model(ui.section, -1, 0);
+    auto page = model(ui.section, -1, 0);
     const int n = std::min(static_cast<int>(page.rows.size()), kCapacity - 3);
     if (!n) return;
     int sel = static_cast<int>(lw(kAvSel()));
-    // Down from the last bar of a longer list: the two status bars under it
+    // Down from the last bar of a longer list: the two spacer cells under it
     // are skipped by the widget (flag 4), the row behind them is the next one.
     // Its own slide by one row (+0x1c the state, +0x58 how far) is not for this.
     if (sel > ui.last && ui.last == ui.lastFirst + kWindow - 1) {
@@ -349,7 +305,7 @@ void pause_values() {
     ui.last = sel;
     ui.lastFirst = first;
     // 0x495c98 skips a cell marked 4 in column zero, which is also drawn
-    // muted: the status bars and the free ones. It needs a free cell to land
+    // muted: the spacers and the free ones. It needs a free cell to land
     // on past them, so a list that goes on has one more at its end.
     const int foot = first + kWindow;
     const bool more = foot < n;
@@ -366,46 +322,15 @@ void pause_values() {
         ui.title = title;
         game(0x00512fe8, kTitleElement, put(kTitleSlot, menu_title(ui.section), kSlot));
     }
-    unsigned wide = 1u << 7;
-    const auto& active = page.rows[sel];
-    if (active.type != RowType::Reset) ui.resetPending = false;
+    if (page.rows[sel].type != RowType::Reset) ui.resetPending = false;
+    // Keep the native labels meaningful during transitions.
     for (int i = first; i < std::min(n, first + kWindow); ++i) {
-        const auto& r = page.rows[i];
-        std::string name = r.name, value = r.label(i == sel);
-        if (i == 0 && page.tab >= 0) {
-            auto tab = [&](int k) {
-                constexpr const char* labels[] = {"MODERN", "3rd", "Strafe", "1st"};
-                const auto t = gui_text(labels[k]);
-                return page.tab == k ? ">" + t + "<" : t;
-            };
-            wide |= 1;
-            name = "\x14  " + tab(0) + "   " + tab(1) + "   " + tab(2) + "   " + tab(3) + "  \x15";
-            value.clear();
-        }
-        put(cell(0, i), name, 64);
-        put(cell(1, i), value, 64);
+        const auto& row = page.rows[i];
+        put(cell(0, i), row.name, 64);
+        put(cell(1, i), row.value, 64);
     }
-    // The bars left free hold the page's guide, outside the cursor's range,
-    // in the game's muted colour.
-    if (!page.guide.empty()) {
-        const int lines = static_cast<int>(page.guide.size());
-        for (int i = 0, at = std::max(n + 1, kWindow - 1 - lines); i < lines && at + i < kWindow; ++i) {
-            wide |= 1u << (at + i);
-            put(cell(0, at + i), page.guide[i], 64);
-        }
-    }
-    put(cell(0, foot), page.tab >= 0 ? page.rows[0].name + ": " + page.rows[0].value : "", 64);
-    const std::string pos = (first > 0 ? "- " : "") + std::to_string(sel + 1) + "/" + std::to_string(n) + (more ? " +" : "");
-    put(cell(1, foot), pos, 64);
-    if (page.tab >= 0) wide |= 1u << 6;
-    for (int i = 0; i < 8; ++i) {
-        const unsigned bit = 1u << i;
-        if ((ui.wide ^ wide) & bit) width(i, wide & bit ? (i == 6 ? 0.57f : 0.78f) : std::bit_cast<float>(lw(kList() + 0x40)));
-    }
-    ui.wide = wide;
-    put(cell(0, foot + 1), ui.resetPending ? gui_text("Confirm reset") : ui.hint.line(active.help, 38), 64);
-    full_frame(kPicture, &page);
-    game(0x00512fe8, 0x000d0006, put(0x000f0400, row_prompt(active), kSlot));
+    game(0x00512d70, kPicture, 0);
+    menu_publish(std::move(page), ui.section, sel, first, false, false, ui.resetPending);
 }
 
 // orig: (none) A row stepped. A camera mode chosen on Style is put in force as
@@ -560,36 +485,50 @@ const GuiPage* gui_page(int k) { return k >= 0 && k < g_n ? g_pages[k] : nullptr
 
 void gui_pause_set(PauseModel m) { model = m; }
 PauseModel gui_pause_model() { return model; }
-std::string row_prompt(const PauseRow& row) {
-    if (row.link != -1) return "\x10 " + gui_text("Open");
-    if (row.type == RowType::Tab) return "\x14  \x15";
-    if (row.type == RowType::Action || row.type == RowType::Reset) return "\x10 " + gui_text("Select");
-    return (row.cross() ? "\x10  " : "") + std::string("< > ") + gui_text("Change");
+// Consumed on the game thread at frame handoff. No sticky "open" bit:
+// leaving by Start, a native action or an overlay change stops publication.
+static std::unique_ptr<MenuFrame> pending;
+std::unique_ptr<MenuFrame> menu_take() { return std::move(pending); }
+
+void menu_publish(PauseList list, Section section, int selected, int first, bool front, bool root, bool confirming) {
+    if (root) {
+        // Several native callbacks may refresh the same root in one frame.
+        if (pending && pending->root && pending->front == front && pending->selected == selected &&
+            pending->language == static_cast<int>(lbu(kLanguage))) return;
+        constexpr const char* names[] = {"Save", "Load", "CONTROLS", "Audio / Visual", "DISPLAY", "GRAPHICS",
+                                         "SOUND", "LANGUAGE", "GAMEPLAY", "Quit Game"};
+        constexpr const char* notes[] = {"Save progress", "Open a save", "Pad, aim and buttons", "Original options",
+                                         "Window and resolution", "Quality and detail", "Mix and speakers",
+                                         "Text and voices", "Game options", "Return to title"};
+        constexpr const char* hints[] = {"Save your progress.", "Continue from a saved game.", "Set up your controller, aim and buttons.",
+                                         "Open the game's audio and video settings.", "Choose the window size, resolution and field of view.",
+                                         "Adjust lighting, shadows and effects.", "Choose the audio mix and output channels.",
+                                         "Choose the languages for text and speech.", "Set up movies, fades and focus behaviour.",
+                                         "Leave the game and return to the title screen."};
+        list = {};
+        for (int i = 0; i < 10; ++i) {
+            if (front && (i < 2 || i == 3 || i == 9)) continue;
+            list.rows.push_back({gui_text(names[i]), gui_text(notes[i]), gui_text(hints[i]), RowType::Choice, i});
+        }
+        first = 0;
+    }
+    if (selected < 0 || selected >= static_cast<int>(list.rows.size())) return;
+    if (!pending) pending = std::make_unique<MenuFrame>();
+    auto& screen = *pending;
+    screen.list = std::move(list);
+    screen.section = section;
+    screen.selected = selected;
+    screen.first = first;
+    screen.front = front;
+    screen.root = root;
+    screen.confirming = confirming;
+    screen.language = static_cast<int>(lbu(kLanguage));
 }
 
 std::string menu_title(Section section) {
     std::string title = gui_text("OPTIONS") + " > ";
     if (section >= Section::Controller) title += gui_text("CONTROLS") + " > ";
     return title + gui_text(section_title(section));
-}
-std::string HintLine::line(const std::string& help, size_t limit) {
-    if (text != help) {
-        text = help;
-        ticks = 0;
-    }
-    if (help.size() <= limit) return help;
-    std::vector<std::string> lines;
-    for (size_t start = 0; start < help.size();) {
-        size_t end = help.size();
-        if (end - start > limit) {
-            end = help.rfind(' ', start + limit);
-            if (end == std::string::npos || end <= start) end = start + limit;
-        }
-        lines.push_back(help.substr(start, end - start));
-        start = end;
-        while (start < help.size() && help[start] == ' ') ++start;
-    }
-    return lines[(ticks++ / 180) % lines.size()];
 }
 const char* section_title(Section section) { return titles[static_cast<int>(section)]; }
 bool gui_grouped_page() { return model && level1() && ui.mode >= 0; }
@@ -602,12 +541,12 @@ void gui_pages_set_translator(std::string (*tr)(const std::string&)) { g_tr = tr
 
 std::string gui_text(const std::string& english) { return g_tr != nullptr && !english.empty() ? g_tr(english) : english; }
 
-uint32_t gui_put(uint32_t at, const std::string& s, uint32_t n) {
-    uint32_t w = 0;
-    for (size_t i = 0; i < s.size() && w + 1 < n; ++i) {
+std::string menu_glyphs(const std::string& s) {
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
         const unsigned char c = static_cast<unsigned char>(s[i]);
         if (c < 0x80) {
-            sb(at + w++, (c >= 0x20 && c < 0x7f) ? static_cast<uint32_t>(std::toupper(c)) : (c >= 0x10 && c <= 0x19) ? c : '?');  // (0x10..0x19: the font's pad glyphs)
+            out.push_back((c >= 0x20 && c < 0x7f) ? static_cast<uint32_t>(std::toupper(c)) : (c >= 0x10 && c <= 0x19) ? c : '?');  // (0x10..0x19: the font's pad glyphs)
             continue;
         }
         // (M20) a UTF-8 sequence: its code point, an accented letter as the font's pair
@@ -615,14 +554,20 @@ uint32_t gui_put(uint32_t at, const std::string& s, uint32_t n) {
         uint32_t cp = more == 1 ? (c & 0x1fu) : more == 2 ? (c & 0x0fu) : (c & 0x07u);
         for (; more > 0 && i + 1 < s.size() && (static_cast<unsigned char>(s[i + 1]) & 0xc0) == 0x80; --more) cp = (cp << 6) | (static_cast<unsigned char>(s[++i]) & 0x3fu);
         const uint32_t f = more == 0 ? font_accent(cp) : 0;
-        if (f != 0 && w + 2 < n) {
+        out.push_back(f ? static_cast<char>(0x7f + f) : '?');
+    }
+    return out;
+}
+
+uint32_t gui_put(uint32_t at, const std::string& s, uint32_t n) {
+    uint32_t w = 0;
+    for (unsigned char c : menu_glyphs(s)) {
+        if (w + (c >= 0x80 ? 2 : 1) >= n) break;
+        if (c >= 0x80) {
             sb(at + w++, 0x80);
-            sb(at + w++, f);
-        } else if (f == 0) {
-            sb(at + w++, '?');
-        } else {
-            break;  // (the pair does not fit)
+            c -= 0x7f;
         }
+        sb(at + w++, c);
     }
     sb(at + w, 0);
     return at;

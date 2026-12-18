@@ -27,13 +27,6 @@ struct PauseRow {
     }
     // A diagonal or simultaneous press must never activate a link or reset.
     bool accepts(int direction) const { return direction ? horizontal() : cross(); }
-    std::string label(bool active) const {
-        if (link != -1) return value.empty() ? ">" : value + "  >";
-        if (type == RowType::Reset) return "\x10";
-        if (type == RowType::Toggle) return "[ " + value + " ]";
-        if (horizontal() && active) return "< " + value + " >";
-        return value;
-    }
 };
 struct PauseList {
     std::vector<PauseRow> rows;
@@ -43,16 +36,8 @@ struct PauseList {
 using PauseModel = PauseList (*)(Section section, int action, int direction);
 void gui_pause_set(PauseModel model);
 PauseModel gui_pause_model();
-// orig: (none) A help text of any length on one line: longer ones turn at word
-// breaks, three seconds each, while the same setting is selected.
-struct HintLine {
-    std::string text;
-    unsigned ticks = 0;
-    std::string line(const std::string& help, size_t limit);
-};
 // The section's title, English.
 const char* section_title(Section section);
-std::string row_prompt(const PauseRow& row);
 std::string menu_title(Section section);
 
 } // namespace rac3

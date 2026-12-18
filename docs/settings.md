@@ -246,7 +246,7 @@ particles); the Display rows above it apply in both.
 Pictures: `scratch/m18/presets_3000.png` (main | Low | Medium | High | Lighting Original), `high_tour.png`, `ao_modes_grid.png`,
 `ao_ratio.png`, `page_grid.png`.
 
-## Pause and title Options, grouped pages (M3, revision B)
+## Pause and title Options, grouped pages (M3, revision C)
 
 In a window, or with `RAC3_GUI_PAGES=1` for a headless test, the pause menu's Options reads Save, Load, Controls, Audio / Visual,
 Display, Graphics, Sound, Language, Gameplay and Quit Game, and the main menu's Controls, Display, Graphics, Sound, Language and
@@ -270,21 +270,26 @@ has. `RAC3_GUI_PAGES=0` keeps the original game tables.
 - Cross opens a section, toggles a switch, listens for a controller or assigns a button. Defaults asks for a second
   Cross. Triangle cancels the confirmation. Left and Right adjust values, including sliders, and do nothing on
   links and actions. Triangle restores the parent row, including when leaving Camera. Start closes pause.
-  Stick and D-pad repeat, the pulse and the sounds still belong to the game.
+  The game handles stick and D-pad repeat and the sounds.
 
-The section title shows the path. The original picture quad becomes a dark backdrop extending to 32:9, with the
-original font, bevels and controls kept inside the 4:3 safe area. The widget creates its labels at the new pitch at
-screen start. The clip, backdrop and selection use normalized coordinates in `game/ovl/menu_frame.h`. The thin bars
-beside labels come from the divider quads, which draw over the text. A slider uses its bar for the fill instead.
-No game textures, generated code or new hook points are required.
+The header shows the parent path, current page and position. The pause root fits all ten entries.
+Long settings pages show six rows in pause or seven at the title, with a scroll indicator on the right.
+Style uses a separate tab strip. Help stays in a fixed panel and wraps to two lines at word boundaries.
+The bar underneath lists the current actions. R1 on the title root still opens Adjust Screen.
 
-The pause page shows six settings, position and help. The title menu shows up to seven settings plus help and
-uses the centre of its bottom bar for position or R1 Adjust Screen. Flag 4 keeps the cursor off help and blank cells.
-The widget can jump across a disabled cell, so a list with more settings has one extra cell at the end and the
-update restores the next setting as the window advances. Help longer than one line rotates at word boundaries.
-The model is in `enhance/pause_menu.h` and `host/host_pad.cpp`. Temporary ids 0x7e20..0x7e25 and EE strings
-at 0xf0200..0xf043f are for pause. Title strings begin at 0xf0800. Camera uses the existing 0x49c590 and
-0x49cc58 hook chains. Its native page closes to Options, which immediately routes back to Controls on Back.
+The model is in `enhance/pause_menu.h` and `host/host_pad.cpp`. The two native widgets still drive input, including
+the disabled spacer cells that keep the same repeat and scrolling behaviour as revision B. No text is read from
+those cells for display. The original picture stays hidden every frame. Temporary ids 0x7e20..0x7e25 and strings
+from 0xf0200 are for pause. Title strings begin at 0xf0800. Camera uses the existing 0x49c590 and 0x49cc58 hook
+chains. Its native page closes to Options, which immediately routes back to Controls on Back.
+
+The existing Options updates publish a `MenuFrame` for one frame only. At the display handoff the game thread
+reads the resident font table (0x143e40) and indexed font and pad sheets (bank 0x144440) once, on first use.
+The render thread receives immutable glyph data and a copy of the page, including its language. In both display
+paths `host/menu_screen.h` adds GS triangles and sprites after the HUD. The viewport covers the output for that
+draw only, including with gameplay letterboxed. The frame uses a height of 540 design units and a centre column
+up to 1,000 units wide. The rails and side instruments extend to the edges. All category icons are drawn from
+lines. No new game hooks, graphics API calls, settings keys or asset files.
 
 At the title, Style offers Modern and Third Person. The per-save modes and Camera need a loaded game.
 Sound includes Mono / Stereo, Gameplay includes Subtitles and, with PAL data, Corrected Texts. Text language
@@ -292,15 +297,26 @@ changes immediately at the title.
 
 ### Input regression checks
 
-1. Open Options, highlight Controls and press Left and Right. The page and highlighted entry must stay put.
-   Open Controls with Cross. Repeat on Style and on Buttons. Repeat with mapped keyboard controls.
-2. Open Style. L1 / R1 changes tab even with no aim rows. Cross on a list value leaves it unchanged.
-   Check the enabled aim rows after every switch. Triangle returns to Style. Camera then Back returns to Camera in Controls.
-3. Scroll Buttons all the way down and back, holding the stick as well as tapping the D-pad. No stop on help,
-   position or a blank line. Left and Right on Defaults do nothing. Cross then Triangle must leave bindings intact.
-4. Switch Graphics between Original and Enhanced. Hidden settings must be unreachable. Start resumes play.
-5. Compare all 4,000 lines of a fixed headless pad run without opening Options, using `RAC3_RAMHASH=1` and separate
-   `RAC3_RAMHASH_FILE` paths for the reference, `RAC3_GUI_PAGES=0` and `RAC3_GUI_PAGES=1`.
+Use a fresh profile in a window. Repeat with mapped keys (arrows, Space for Cross, E for Triangle,
+Q and Left Shift for L1 and R1, Enter for Start). Check each prompt against the selected row.
+
+1. At the title, open Options. Check all six links and R1 Adjust Screen. Back out and enter Options again.
+   In pause select Controls. Wait for the old artwork delay. No illustration should appear.
+2. On Controls, Style and Buttons links press Left, Right and Right with Cross. The selection must stay on the
+   link. Cross alone opens it. Triangle goes back to that link.
+3. On Style switch tabs from a page with no aim rows, then from a lower row. Check that Modern reveals aim
+   settings and the selected tab stays framed. Cross on a choice or slider leaves it alone. Left and Right
+   adjust the value. Cross toggles a switch. Check two modes at the title and four in a Ratchet level.
+4. In pause open Camera, check that Up skips its read-only mode line, then press Triangle. Controls must
+   reopen on Camera. Start on Camera should resume without reopening Controls on the next visit.
+5. Scroll Buttons to Defaults and back. Try single D-pad taps and a held stick across the scroll boundary.
+   The cursor must skip all blank cells. Switch devices with Left and Right. On a binding Cross starts assignment.
+   Left and Right on Defaults do nothing. Cross then Triangle cancels. In a disposable profile only, press Cross
+   twice and verify that just the chosen device resets.
+6. On Display go to the last row, then back. On Graphics switch from Original to Enhanced and back.
+   Down must not reach hidden settings. Start resumes play. At the title check that no Resume help is offered.
+7. Compare all 4,000 lines of a fixed headless pad run without opening Options, using `RAC3_RAMHASH=1` and
+   separate `RAC3_RAMHASH_FILE` paths for the base, `RAC3_GUI_PAGES=0` and `RAC3_GUI_PAGES=1`.
 
 ## The in-game pages (Graphics, Controls, Advanced): what RAC3's menu is, and the plan
 
