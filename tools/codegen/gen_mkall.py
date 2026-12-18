@@ -35,6 +35,18 @@ class Levels:
 
 
 mkall_units.setup(HERE, Levels)
+_run = mkall_units.run
+
+
+def run(name, tmp):
+    """The engine's run, then the front end's copies of the shared maths written as calls (boot_math.py)."""
+    fns, hdecls, reg, headers = _run(name, tmp)
+    import boot_math
+    boot_math.apply(name, fns, hdecls)
+    return fns, hdecls, reg, headers
+
+
+mkall_units.run = run  # (cmd_gen's)
 units, files_of, load = mkall_units.units, mkall_units.files_of, mkall_units.load
 
 if __name__ == '__main__':

@@ -192,6 +192,10 @@ SKELETON_FRONT2 = '''// The front end as the game reads it back when a level is 
 #include <game/lib/ee_regs.h>
 #include <game/port_stubs.h>
 
+#include <rac/math/mem.h>
+#include <rac/math/motion.h>
+#include <rac/math/trig.h>
+
 namespace rac3 {
 
 using namespace eer;
