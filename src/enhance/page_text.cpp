@@ -50,7 +50,9 @@ constexpr Text kTexts[] = {
     {{"Confirm", "Confirmer", "Bestätigen", "Confirmar", "Conferma"}},
     {{"Cancel", "Annuler", "Abbrechen", "Cancelar", "Annulla"}},
     {{"Assign", "Attribuer", "Belegen", "Asignar", "Assegna"}},
-    {{"Toggle", "Basculer", "Umschalten", "Alternar", "Attiva"}},
+    {{"Enable", "Activer", "Einschalten", "Activar", "Attiva"}},
+    {{"Disable", "Désactiver", "Ausschalten", "Desactivar", "Disattiva"}},
+    {{"Toggle", "Basculer", "Umschalten", "Alternar", "Commuta"}},
     {{"Reset", "Réinitialiser", "Zurücksetzen", "Restablecer", "Ripristina"}},
     // Pause sections and contextual help
     {{"CAMERA", "CAMÉRA", "KAMERA", "CÁMARA", "TELECAMERA"}},

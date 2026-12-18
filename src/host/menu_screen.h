@@ -751,10 +751,11 @@ inline void Screen::footer() {
     if (menu.list.rows.size() > (menu.list.tab >= 0 ? 2u : 1u)) prompts.push_back({Choose, "Select"});
     if (row.horizontal()) prompts.push_back({Change, "Change"});
     if (row.cross()) {
+        const char* toggle = row.value == tr("On") ? "Disable" : row.value == tr("Off") ? "Enable" : "Toggle";
         const char* action = row.link != -1                ? "Open"
                              : row.type == RowType::Action ? "Assign"
                              : row.type == RowType::Reset  ? (menu.confirming ? "Confirm" : "Reset")
-                             : row.type == RowType::Toggle ? "Toggle"
+                             : row.type == RowType::Toggle ? toggle
                                                            : "Select";
         prompts.push_back({Cross, action});
     }
