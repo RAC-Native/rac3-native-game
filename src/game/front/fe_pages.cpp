@@ -305,7 +305,7 @@ void fe_picture() {
     const int sel = selected();
     if (sel >= 0) sw(GP - 0x3ec8, static_cast<uint32_t>(fe.top ? std::min(sel, kLangEntry) : 0));
     const auto page = fe_rows();
-    game(0x003e7c70, kPicture, 1);
+    game(0x003e7c70, kPicture, 0);  // the illustration hidden, as on the pause pages (menu_frame.h)
     game(0x003e7c70, kPicture - 1, 1);
     constexpr uint32_t elements = 0x001da9b8;
     if (lw(elements + 4)) {
