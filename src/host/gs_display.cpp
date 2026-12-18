@@ -826,7 +826,7 @@ static void draw_options(const MenuFrame& menu, std::vector<gs::Primitive>& prim
                          int win_w, int win_h, const Display& d) {
     if (win_w <= 0 || win_h <= 0) return;
     const uint64_t frame = d.fbp | (uint64_t(d.fbw) << 16) | (uint64_t(d.psm) << 24);
-    options::Screen screen(menu, prims, 540.f * win_w / win_h, d.w, d.h, frame);
+    options::Screen screen(menu, prims, win_w, win_h, d.w, d.h, frame);
     screen.draw();
     vp.x = vp.y = 0;
     vp.w = win_w;

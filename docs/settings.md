@@ -263,7 +263,7 @@ has. `RAC3_GUI_PAGES=0` keeps the original game tables.
 - Camera opens the game's own pad diagram and axis, speed, vibration and quick select settings. Its mode line is
   informational when entered through Controls. The vibration switch on Camera enables the effect in the game and
   Feedback adjusts its output strength. Neither changes the other.
-- Display groups the 13 screen and view settings. Graphics shows the switch first and reveals the picture settings
+- Display starts with HD Menus, followed by the 13 screen and view settings. Graphics shows the switch first and reveals the picture settings
   when Enhanced is active. Sound has Mix and Speakers. Language has text and voice. A text language chosen in a level is kept in
   console.txt at once and shown from the next return to the title screen, when the front end can reload the bank. Gameplay keeps
   focus, movies and fades.
@@ -272,14 +272,20 @@ has. `RAC3_GUI_PAGES=0` keeps the original game tables.
   links and actions. Triangle restores the parent row, including when leaving Camera. Start closes pause.
   The game handles stick and D-pad repeat and the sounds.
 
-The header shows the parent path, current page and position. The pause root fits all ten entries.
+**Display → HD Menus** switches the grouped pages between full-screen (default) and the classic revision B
+layout immediately, including at the title. The classic version keeps the 4:3 frame, native list, scrolling
+help and artwork fix from #11. Both versions use the same controls and settings. The only new preference,
+`hd_menus 0` in `graphics_options.txt`, is written only when the classic layout is selected. An absent key means HD.
+The choice is independent of Graphics Original / Enhanced and does not change gameplay resolution.
+
+In HD the header shows the parent path, current page and position. The pause root fits all ten entries.
 Long settings pages show six rows in pause or seven at the title, with a scroll indicator on the right.
 Style uses a separate tab strip. Help stays in a fixed panel and wraps to two lines at word boundaries.
 The bar underneath lists the current actions. R1 on the title root still opens Adjust Screen.
 
 The model is in `enhance/pause_menu.h` and `host/host_pad.cpp`. The two native widgets still drive input, including
-the disabled spacer cells that keep the same repeat and scrolling behaviour as revision B. No text is read from
-those cells for display. The original picture stays hidden every frame. Temporary ids 0x7e20..0x7e25 and strings
+the disabled spacer cells that keep the same repeat and scrolling behaviour as revision B. HD reads the model directly,
+so its strings are independent of the native cells’ limits. The original picture stays hidden every frame. Temporary ids 0x7e20..0x7e25 and strings
 from 0xf0200 are for pause. Title strings begin at 0xf0800. Camera uses the existing 0x49c590 and 0x49cc58 hook
 chains. Its native page closes to Options, which immediately routes back to Controls on Back.
 
@@ -287,9 +293,10 @@ The existing Options updates publish a `MenuFrame` for one frame only. At the di
 reads the resident font table (0x143e40) and indexed font and pad sheets (bank 0x144440) once, on first use.
 The render thread receives immutable glyph data and a copy of the page, including its language. In both display
 paths `host/menu_screen.h` adds GS triangles and sprites after the HUD. The viewport covers the output for that
-draw only, including with gameplay letterboxed. The frame uses a height of 540 design units and a centre column
-up to 1,000 units wide. The rails and side instruments extend to the edges. All category icons are drawn from
-lines. No new game hooks, graphics API calls, settings keys or asset files.
+draw only, including with gameplay letterboxed. The canvas is 1280 × 720, scaled uniformly. Wider outputs add room on
+both sides (Hor+), with a central text column and instruments reaching the edges. A narrower output fits
+the same canvas vertically centred, for example 640 × 360 inside 640 × 480. Category icons are drawn from
+lines. No new game hooks, graphics API calls or asset files.
 
 At the title, Style offers Modern and Third Person. The per-save modes and Camera need a loaded game.
 Sound includes Mono / Stereo, Gameplay includes Subtitles and, with PAL data, Corrected Texts. Text language
@@ -313,7 +320,9 @@ Q and Left Shift for L1 and R1, Enter for Start). Check each prompt against the 
    The cursor must skip all blank cells. Switch devices with Left and Right. On a binding Cross starts assignment.
    Left and Right on Defaults do nothing. Cross then Triangle cancels. In a disposable profile only, press Cross
    twice and verify that just the chosen device resets.
-6. On Display go to the last row, then back. On Graphics switch from Original to Enhanced and back.
+6. On Display toggle HD Menus off and back on from the title and from pause. Keep the same selection.
+   Reopen with the option off, including after a restart. Check the original picture stays hidden.
+   Go to the last row, then back. On Graphics switch from Original to Enhanced and back.
    Down must not reach hidden settings. Start resumes play. At the title check that no Resume help is offered.
 7. Compare all 4,000 lines of a fixed headless pad run without opening Options, using `RAC3_RAMHASH=1` and
    separate `RAC3_RAMHASH_FILE` paths for the base, `RAC3_GUI_PAGES=0` and `RAC3_GUI_PAGES=1`.

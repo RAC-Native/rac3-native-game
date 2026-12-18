@@ -2,8 +2,9 @@
 
 // orig: (none) Full-screen Options. Emit ordinary GS triangles and sprites
 // after the game's HUD. Only the game thread touches the list or font table.
+#include <enhance/graphics.h>
 #include <enhance/page_text.h>
-#include <game/ovl/menu_frame.h>
+#include <game/ovl/menu_snapshot.h>
 #include <runtime/gs/gs_emu.h>
 
 #include <runtime/kernel/ee_memory.h>
@@ -81,6 +82,7 @@ namespace host::options {
 inline std::unique_ptr<MenuFrame> take() {
     auto m = menu_take();
     if (m) {
+        if (!enhance::graphics().hd_menus) return {};
         static const MenuFont font;
         m->font = &font;
     }
@@ -120,14 +122,16 @@ class Screen {
     const MenuFrame& menu;
     std::vector<gs::Primitive>& out;
     gs::DrawState flat;
-    // 540 design units high, irrespective of the aspect selected for play.
-    float width, sx, sy, left, right;
+    // 1280 x 720 logical pixels. The drawing grid uses typographic points
+    // (three points to four pixels). The layout never reflows below HD.
+    static constexpr float canvasW = 1280, canvasH = 720, point = 4.f / 3.f;
+    float width, sx, sy, left, right, padding;
     std::string tr(const std::string& s) const { return enhance::page_text_in(s, menu.language); }
 
     gs::Vertex vertex(Point p, Colour c) const {
         gs::Vertex v;
         v.x = p.x * sx;
-        v.y = p.y * sy;
+        v.y = (p.y + padding) * sy;
         v.r = c >> 16;
         v.g = c >> 8;
         v.b = c;
@@ -213,7 +217,7 @@ class Screen {
         v.v = g.v;
         p.v.push_back(v);
         v.x = (x + w) * sx;
-        v.y = (y + h) * sy;
+        v.y = (y + h + padding) * sy;
         v.u += g.w;
         v.v += g.h;
         p.v.push_back(v);
@@ -257,8 +261,17 @@ class Screen {
     void footer();
 
   public:
-    Screen(const MenuFrame& m, std::vector<gs::Primitive>& p, float w, float fbw, float fbh, uint64_t frame)
-        : menu(m), out(p), width(w), sx(fbw / w), sy(fbh / 540), left(std::max(w * .054f, (w - 1000) * .5f)), right(w - left) {
+    Screen(const MenuFrame& m, std::vector<gs::Primitive>& p, float winW, float winH, float fbw, float fbh, uint64_t frame)
+        : menu(m), out(p) {
+        // Hor+ adds space at both edges. Narrow outputs centre a uniformly
+        // scaled copy with plain gutters above and below it.
+        const float scale = std::min(winW / canvasW, winH / canvasH);
+        width = winW / (scale * point);
+        padding = (winH / scale - canvasH) / (2 * point);
+        sx = scale * point * fbw / winW;
+        sy = scale * point * fbh / winH;
+        left = std::max(width * .054f, (width - 1000) * .5f);
+        right = width - left;
         flat.prim = 0xb; // Gouraud triangles
         flat.frame = frame;
         flat.zbuf = 1ull << 32;
@@ -438,6 +451,7 @@ inline void Screen::icon(Icon kind, float x, float y, float r, Colour c) {
 }
 
 inline void Screen::background() {
+    if (padding > 0) rect(0, -padding, width, 540 + 2 * padding, 0x080f19);
     box(0, 0, width, 540, 0, 0x0d1b25, 0x173741, 0x080f19);
     for (int i = 0; i < 180; ++i) rect(0, i * 3, width, .6f, 0x0e1e27);
     for (int side : {-1, 1}) {
@@ -602,9 +616,9 @@ inline Icon row_icon(const MenuFrame& m, int i) {
     case Section::Graphics:
         return Icon::Cube;
     case Section::Display: {
-        // graphics_page.cpp's display rows.
-        constexpr Icon display[] = {Icon::Cube,   Icon::Av,     Icon::Display, Icon::Expand, Icon::Pulse,   Icon::Pulse, Icon::Cube,
-                                    Icon::Expand, Icon::Expand, Icon::Aim,     Icon::Eye,    Icon::Sliders, Icon::Cube};
+        // HD menus followed by graphics_page.cpp's display rows.
+        constexpr Icon display[] = {Icon::Buttons, Icon::Cube,   Icon::Av,     Icon::Display, Icon::Expand, Icon::Pulse,   Icon::Pulse,
+                                    Icon::Cube,    Icon::Expand, Icon::Expand, Icon::Aim,     Icon::Eye,    Icon::Sliders, Icon::Cube};
         return i < int(std::size(display)) ? display[i] : Icon::Display;
     }
     case Section::Gameplay:

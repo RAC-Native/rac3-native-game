@@ -4,7 +4,7 @@
 #pragma once
 
 #include <runtime/gs/gs_emu.h>
-#include <game/ovl/menu_frame.h>
+#include <game/ovl/menu_snapshot.h>
 
 #include <cstdint>
 #include <memory>

@@ -17,6 +17,9 @@ struct Text {
 };
 constexpr Text kTexts[] = {
     // Options links, descriptions and button bar
+    {{"HD Menus", "Menus HD", "HD-Menüs", "Menús HD", "Menu HD"}},
+    {{"Switch between full-screen and classic menus.", "Menus plein écran ou classiques.", "Vollbild oder klassische Menüs.",
+      "Menús a pantalla completa o clásicos.", "Menu a schermo intero o classici."}},
     {{"Save", "Sauvegarder", "Speichern", "Guardar", "Salva"}},
     {{"Load", "Charger", "Laden", "Cargar", "Carica"}},
     {{"Audio / Visual", "Audio / Vidéo", "Audio / Video", "Audio / Vídeo", "Audio / Video"}},
