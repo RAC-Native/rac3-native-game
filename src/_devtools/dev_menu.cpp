@@ -1088,6 +1088,7 @@ void testing_actions() {
         else if (a.what == "freeze") g_freeze.classes.insert(dec);
         else if (a.what == "unfreeze") g_freeze = {};
         else if (a.what == "kill") w32(HEALTH, 0);
+        else if (a.what == "sounds") std::fprintf(stderr, "[devmenu] sounds playing %d\n", snd989_iop_active_sounds());  // (sounds:0)
         else if (a.what == "health") { w32(HEALTH_MAX, static_cast<uint32_t>(dec)); w32(HEALTH, static_cast<uint32_t>(dec)); }  // (health:<n>: max and now)
         else if (a.what == "level") g_req.level = dec;
         else if (a.what == "save") g_req.snapshot = 1;
