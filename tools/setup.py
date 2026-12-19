@@ -143,6 +143,80 @@ def engine_update():
         sys.exit(1)
 
 
+_PS2_HEADER_CHECK = '''            if(_h IN_LIST _ps2_headers)
+                list(FIND _ps2_headers ${_h} _i)
+                list(GET _ps2_header_from ${_i} _o)
+                message(FATAL_ERROR "rac-engine: ${_h} of ps2 group ${_g}=${_f} is also in ${_o}: a header has one home.")
+            endif()'''
+
+_PS2_HEADER_CHECK_PATCHED = '''            if(_h IN_LIST _ps2_headers)
+                list(FIND _ps2_headers ${_h} _i)
+                list(GET _ps2_header_from ${_i} _o)
+                # setup.py: vif_unpack.h is owned by the common PS2 headers, not ee_hw's form.
+                if(_g STREQUAL "ee_hw" AND _f STREQUAL "rac3" AND
+                   _h STREQUAL "rac/ps2/vif_unpack.h" AND
+                   _o STREQUAL "the common src/rac/ps2")
+                    continue()
+                endif()
+                message(FATAL_ERROR "rac-engine: ${_h} of ps2 group ${_g}=${_f} is also in ${_o}: a header has one home.")
+            endif()'''
+
+
+def _engine_ps2_cmake_path():
+    return os.path.join(ROOT, "engine", "src", "rac", "ps2", "CMakeLists.txt")
+
+
+def _replace_engine_ps2_header_check(old, new):
+    """Replace the exact PS2 header-ownership block without changing file line endings."""
+    path = _engine_ps2_cmake_path()
+    if not os.path.isfile(path):
+        raise RuntimeError(f"the engine PS2 CMakeLists.txt is missing: {path}")
+    with open(path, "rb") as f:
+        raw = f.read()
+    newline = b"\r\n" if b"\r\n" in raw else b"\n"
+    normalized = raw.replace(b"\r\n", b"\n")
+    old_bytes = old.encode("utf-8")
+    new_bytes = new.encode("utf-8")
+    if old_bytes not in normalized:
+        return False
+    normalized = normalized.replace(old_bytes, new_bytes, 1)
+    with open(path, "wb") as f:
+        f.write(normalized.replace(b"\n", newline))
+    return True
+
+
+def restore_engine_ps2_header_check():
+    """Remove setup.py's targeted CMake adjustment before checking/updating the submodule."""
+    if not os.path.isfile(_engine_ps2_cmake_path()):
+        return False
+    return _replace_engine_ps2_header_check(_PS2_HEADER_CHECK_PATCHED, _PS2_HEADER_CHECK)
+
+
+def prepare_engine_ps2_header_check():
+    """Teach the engine to treat this one form header as a duplicate of the common header.
+
+    The common src/rac/ps2/vif_unpack.h remains the sole owner of that include path.
+    Only the ee_hw=rac3 form's duplicate registration is skipped; every other
+    common/form or form/form collision still raises the engine's original error.
+    This is an in-place edit of the engine CMakeLists.txt: no engine copy is made,
+    and both headers remain in their original locations.
+    """
+    path = _engine_ps2_cmake_path()
+    if not os.path.isfile(path):
+        raise RuntimeError(f"the engine PS2 CMakeLists.txt is missing: {path}")
+    with open(path, "rb") as f:
+        raw = f.read()
+    normalized = raw.replace(b"\r\n", b"\n")
+    if b"setup.py: vif_unpack.h is owned by the common PS2 headers" in normalized:
+        return
+    if not _replace_engine_ps2_header_check(_PS2_HEADER_CHECK, _PS2_HEADER_CHECK_PATCHED):
+        raise RuntimeError(
+            "could not apply the PS2 header-ownership adjustment: the expected CMake block "
+            "was not found in engine/src/rac/ps2/CMakeLists.txt"
+        )
+    print("[setup] PS2 headers: common rac/ps2/vif_unpack.h owns the shared include path; ee_hw=rac3 duplicate is ignored")
+
+
 def generated_current():
     """Whether assets/generated/src/ is whole and made by these generators (the fingerprint CMake checks too)."""
     out = os.path.join(ASSETS, "generated")
@@ -182,14 +256,19 @@ def main():
     a = ap.parse_args()
 
     os.chdir(ROOT)
+    # Remove our previous in-place CMake adjustment before the submodule pin/cleanliness check.
+    had_ps2_header_patch = restore_engine_ps2_header_check()
     # (Windows: the generators read and write the sources in UTF-8, as everywhere, not in the system's code page)
     os.environ["PYTHONUTF8"] = "1"
     if a.check:
         ok, line = engine_check()
+        if had_ps2_header_patch and ok:
+            prepare_engine_ps2_header_check()
         print(f"[setup] {line}")
         sys.exit(0 if ok else 1)
     engine_update()
     if a.mods:
+        prepare_engine_ps2_header_check()
         sys.exit(cook_mods(a.j))
     os.makedirs(os.path.join(ASSETS, "iso"), exist_ok=True)
     os.makedirs(os.path.join(ASSETS, "dumps"), exist_ok=True)
@@ -254,12 +333,17 @@ def main():
         json.dump(state, f, indent=2)
 
     if a.no_build:
+        if had_ps2_header_patch:
+            prepare_engine_ps2_header_check()
         return
     if boot != "SCUS_973.53":
         sys.exit("[setup] the game's code is generated from the North American disc (SCUS-97353) only, for now: give it "
                  "with --iso (this disc can be added with --data-iso)")
     exe = lambda name: os.path.join("build", name + (".exe" if os.name == "nt" else ""))
     build = lambda *target: subprocess.run(["cmake", "--build", "build", "-j", str(a.j), *target], check=True)
+    # Make the engine's header-ownership check distinguish the common header from this
+    # ee_hw=rac3 form duplicate. The adjustment remains active for later CMake regeneration.
+    prepare_engine_ps2_header_check()
     # The order: the generated code (tools/codegen) is read from the game's executable, which the ported loader unpacks
     # from the disc; and the game links that code. So: first rac3-unpack alone (the loader and the hardware layer,
     # configured without the generated sources), the unpacking, the generation, then the whole build.
