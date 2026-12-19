@@ -181,12 +181,13 @@ add_library(rac3_formats STATIC
     src/formats/level_container.cpp
     src/formats/level_core.cpp
     src/formats/moby_mrp.cpp
+    src/formats/generated_pack.cpp  # (the setup's assets loose or from their pack, assets/generated/mrp.pack)
 )
 target_include_directories(rac3_formats PUBLIC src)
 target_link_libraries(rac3_formats PUBLIC rac3_platform rac::formats)  # (the decoders RAC3 shares with the other games: the engine's)
 # (A1: MappedFile is the engine's, rac/io/mapped_file.h; its include path for the decoders' own .cpp files only: the setup's
 # exporters, which link this and compile generated VU units of their own, keep their flags; src/io/mapped_file.h)
-target_link_libraries(rac3_formats PRIVATE rac::io)
+target_link_libraries(rac3_formats PRIVATE rac::io rac::content)
 
 # ---- src/game/ : the game's code, ported (`// orig: 0xADDR`) ----
 add_subdirectory(src/game)
@@ -307,6 +308,12 @@ add_executable(rac3-modcook src/setup/mod_cook.cpp)
 target_link_libraries(rac3-modcook PRIVATE rac::content)
 if(WIN32)
     target_link_options(rac3-modcook PRIVATE -static)
+endif()
+
+# ---- the setup's asset pack: the engine's rac-pack (target rac_pack) beside the game's tools, assets/generated/mrp made into
+# assets/generated/mrp.pack (tools/setup.py; the game reads it through src/formats/generated_pack.h) ----
+if(TARGET rac_pack)
+    set_target_properties(rac_pack PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 endif()
 
 # ---- the setup's level exporter and the core's inspection (src/setup/level_core_tool.cpp; docs/formats/level-core.md) ----

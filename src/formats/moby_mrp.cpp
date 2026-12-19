@@ -1,6 +1,8 @@
 // The MRP moby asset's file format (<class>.mrpm): see moby_mrp.h. Host code (no original function).
 #include <formats/moby_mrp.h>
 
+#include <formats/generated_pack.h>
+
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -186,9 +188,7 @@ bool write_class(const std::string& path, const MobyClass& c0) {
 
 bool read_class(const std::string& path, MobyClass& c) {
     R a;
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    a.b.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    if (!generated::read(path, a.b)) return false;  // (loose, or the setup's pack: formats/generated_pack.h)
     io(a, c);
     return a.ok;
 }

@@ -1,5 +1,6 @@
 // (testing) The world asset against what the game feeds its VU1 programs: see mrp_asset_check.h. Host code.
 #include <mrp/mrp_asset_check.h>
+#include <formats/generated_pack.h>
 #include <game/level_map.h>
 
 #include <mrp/moby_assets.h>
@@ -190,7 +191,8 @@ Level& level_now() {
     g_lv.level = level;
     g_lv.loaded = true;
     g_lv.w = std::make_unique<mrpw::World>();
-    if (!mrpw::load_world(g_dir, level, *g_lv.w)) {
+    std::vector<uint8_t> bytes;  // (loose, or the setup's pack: formats/generated_pack.h)
+    if (!generated::read(g_dir + "/" + mrpw::level_dir_name(level) + "/world.mrpw", bytes) || !mrpw::load_world(bytes, *g_lv.w)) {
         note("no world asset for level " + std::to_string(level) + " in " + g_dir);
         g_lv.w.reset();
         return g_lv;

@@ -2,6 +2,7 @@
 // walker (the private VU1, the set-up starts on the ported programs, the draws found in the asset), adapted to RAC3's frame (the
 // capture at the DMA's kick, the replica's dry spans), its tie program (src/mrp/tie_trace.h) and its asset (world.mrpw v2).
 #include <render/mrp_world_scene.h>
+#include <formats/generated_pack.h>
 #include <game/level_map.h>
 
 #include <host/gs_display.h>
@@ -575,7 +576,8 @@ const WorldAssets* world_assets_for(int level) {
     WorldAssets& A = *slot;
     A.level = level;
     const auto t0 = std::chrono::steady_clock::now();
-    if (!load_world(world_asset_dir(), level, A.w)) {
+    std::vector<uint8_t> bytes;  // (loose, or the setup's pack: formats/generated_pack.h)
+    if (!generated::read(world_asset_dir() + "/" + level_dir_name(level) + "/world.mrpw", bytes) || !load_world(bytes, A.w)) {
         std::fprintf(stderr, "[mrpw] no MRP world asset for level %d (%s/%s/world.mrpw): run setup.sh\n", level, world_asset_dir().c_str(), level_dir_name(level).c_str());
         return nullptr;
     }
@@ -3529,8 +3531,7 @@ void scene_preload_level() {
     if (static_cast<int>(level) == g_pre_level || level > 63) return;
     g_pre_level = static_cast<int>(level);
     {  // (a level the setup exported: its world asset's directory)
-        std::error_code ec;
-        if (!std::filesystem::is_directory(world_asset_dir() + "/" + level_dir_name(static_cast<int>(level)), ec)) return;
+        if (!generated::is_dir(world_asset_dir() + "/" + level_dir_name(static_cast<int>(level)))) return;
     }
     // (on a thread of its own: the world's asset, the mobys', the textures' files; the GL's part at the first frame drawn)
     std::thread([lv = static_cast<int>(level)] {
@@ -3799,8 +3800,7 @@ bool scene_install() {
             const char* e = std::getenv(n);
             return e != nullptr && std::atoi(e) >= 2;
         };
-        std::error_code ec;
-        const bool assets = std::filesystem::is_directory(world_asset_dir(), ec);
+        const bool assets = generated::is_dir(world_asset_dir());
         const bool batch_checks = std::getenv("RAC3_WORLD_MRP_CHECK") != nullptr || check_var("RAC3_MRP_TIE") || check_var("RAC3_MRP_TFRAG") ||
                                   check_var("RAC3_MRP_SHRUB") || check_var("RAC3_MRP_MOBY");
         g_world_renderer.store(assets && !batch_checks ? 1 : 0);

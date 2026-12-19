@@ -298,6 +298,11 @@ def main():
     # fourth header as rac1's <class>.mrpm, each packet traced on the generated moby program
     print("[setup] exporting the mobys")
     subprocess.run([exe("rac3-mobyexport"), iso, os.path.join(ASSETS, "generated", "mrp")], check=True)
+    # the same assets in one file that holds every repeated model and texture once (the engine's rac/content/asset_pack.h): the game
+    # reads a loose file first, then the pack (src/formats/generated_pack.h)
+    print("[setup] packing the assets")
+    build("--target", "rac_pack")
+    subprocess.run([exe("rac-pack"), os.path.join(ASSETS, "generated", "mrp"), os.path.join(ASSETS, "generated", "mrp.pack")], check=True)
     if cook_mods(a.j) != 0:
         sys.exit(1)
     if os.name == "nt":  # (the DLLs the game needs, beside it: tools/win_dlls.py)

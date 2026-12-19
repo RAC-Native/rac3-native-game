@@ -7,6 +7,7 @@
 #include <enhance/graphics.h>
 
 #include <formats/mrp_textures.h>
+#include <formats/generated_pack.h>
 #include <mrp/frame_hooks.h>
 #include <mrp/mrp_batch.h>
 #include <mrp/world_assets.h>
@@ -110,7 +111,9 @@ std::shared_ptr<PreloadedTextures> read_level_textures(int level) {
     for (const auto& [table, path] : level_texture_files(level)) {
         if (pt->tables.size() <= static_cast<size_t>(table)) pt->tables.resize(static_cast<size_t>(table) + 1);
         std::string err;
-        if (!formats::read_textures(path, pt->tables[static_cast<size_t>(table)], err))
+        std::vector<uint8_t> bytes;  // (loose, or the setup's pack: formats/generated_pack.h)
+        if (!generated::read(path, bytes)) err = "cannot read " + path;
+        else if (formats::read_textures(bytes.data(), bytes.size(), path, pt->tables[static_cast<size_t>(table)], err)) continue;
             std::fprintf(stderr, "[mrpw] no textures %s (table %d: %s)\n", path.c_str(), table, err.c_str());
     }
     pt->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
