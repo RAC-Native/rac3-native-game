@@ -34,7 +34,9 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <chrono>
 #include <cstdio>
+#include <thread>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -1090,6 +1092,8 @@ void testing_actions() {
         else if (a.what == "kill") w32(HEALTH, 0);
         else if (a.what == "sounds") std::fprintf(stderr, "[devmenu] sounds playing %d\n", snd989_iop_active_sounds());  // (sounds:0)
         else if (a.what == "health") { w32(HEALTH_MAX, static_cast<uint32_t>(dec)); w32(HEALTH, static_cast<uint32_t>(dec)); }  // (health:<n>: max and now)
+        else if (a.what == "camera") ee_write<uint8_t>(0x001439f4, static_cast<uint8_t>(dec));  // (camera:<n>: the Camera Mode, 0 third person, 1 lock-strafe, 2 first person)
+        else if (a.what == "stall") std::this_thread::sleep_for(std::chrono::milliseconds(dec));  // (stall:<ms>: the game's thread held, the sound's mirror plays alone)
         else if (a.what == "level") g_req.level = dec;
         else if (a.what == "save") g_req.snapshot = 1;
         else if (a.what == "load") g_req.snapshot = 2;
