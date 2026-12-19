@@ -315,6 +315,7 @@ class Screen {
     void footer();
 
   public:
+    bool backdrop = true;  // (prototype) the full-screen backdrop; off: the game's own frame under the window
     Screen(const MenuFrame& m, std::vector<gs::Primitive>& p, float winW, float winH, float fbw, float fbh, uint64_t frame)
         : menu(m), out(p) {
         // Fit the height on 4:3 and wide screens alike. Only the interactive
@@ -357,7 +358,7 @@ class Screen {
         menu_mouse::publish(std::move(hits));
     }
     void draw_page(const std::vector<gs::Primitive>& source) {
-        background();
+        if (backdrop) background();
         if (dialog(source)) return;
         if (menu.page == MenuPage::Game) {
             content(source);
