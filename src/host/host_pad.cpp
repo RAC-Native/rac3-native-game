@@ -1,4 +1,5 @@
 #include <host/host_pad.h>
+#include <host/menu_mouse.h>
 
 #include <enhance/advanced.h>
 #include <enhance/page_text.h>
@@ -128,7 +129,8 @@ std::string g_pad_guid;                 // the gamepad read (its rumble: rumble.
 std::atomic<bool> g_pad_dualsense{false};  // it is a DualSense (the Adaptive Triggers row)
 
 void scroll_callback(GLFWwindow* win, double x, double y) {
-    if (!g_cursor_free) g_wheel.scroll(y);
+    if (menu_mouse::open()) menu_mouse::wheel(y);  // (a menu's: one row a notch)
+    else if (!g_cursor_free) g_wheel.scroll(y);
     if (g_prev_scroll != nullptr) g_prev_scroll(win, x, y);
 }
 
@@ -140,14 +142,25 @@ void cursor_capture(GLFWwindow* win, bool on) {
     g_mouse_dx = g_mouse_dy = 0.0f;
 }
 
-void mouse_poll(GLFWwindow* win, bool cursor_free) {
+// The full-screen menus' pointer (menu_mouse.h): while one is open the cursor is let go and shown; when it closes, taken
+// back if it was captured before or the mouse was used there.
+bool g_menu_was = false, g_menu_resume = false;
+
+void mouse_poll(GLFWwindow* win, bool cursor_free, uint64_t frame) {
     g_cursor_free = cursor_free;
     bool mouse_bound = false;
     for (const auto& v : g_bindings.map)
         for (const auto& in : v) mouse_bound |= in.kind == hi::InputKind::kMouseAxis;
     const bool focused = glfwGetWindowAttrib(win, GLFW_FOCUSED) != 0;
-    if (g_cursor_captured && (!focused || cursor_free || !g_bindings.mouse_look)) cursor_capture(win, false);
-    if (!g_cursor_captured && focused && !cursor_free && g_bindings.mouse_look && mouse_bound &&
+    const bool menu = menu_mouse::poll(win, cursor_free, frame);
+    if (menu && !g_menu_was) g_menu_resume = g_cursor_captured;
+    if (g_cursor_captured && (!focused || cursor_free || menu || !g_bindings.mouse_look)) cursor_capture(win, false);
+    if (g_menu_was && !menu && !cursor_free && (g_menu_resume || menu_mouse::used()) && focused && g_bindings.mouse_look && mouse_bound) {
+        cursor_capture(win, true);
+        g_capture_click_held = glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+    }
+    g_menu_was = menu;
+    if (!g_cursor_captured && focused && !cursor_free && !menu && g_bindings.mouse_look && mouse_bound &&
         glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
         cursor_capture(win, true);
         g_capture_click_held = true;
@@ -182,6 +195,8 @@ hi::HostState host_state(GLFWwindow* win, bool raw) {
         for (int m = 0; m < static_cast<int>(st.mouse_buttons.size()); ++m) st.mouse_buttons[m] = glfwGetMouseButton(win, m) == GLFW_PRESS;
         // (the click that captured the cursor is not the game's; nor a left click while the cursor is not captured)
         if (!raw && (g_capture_click_held || (g_bindings.mouse_look && !g_cursor_captured))) st.mouse_buttons[GLFW_MOUSE_BUTTON_LEFT] = false;
+        if (!raw && menu_mouse::open())  // (a full-screen menu's clicks are the pointer's)
+            for (auto& b : st.mouse_buttons) b = false;
     }
     st.mouse_dx = g_mouse_dx;
     st.mouse_dy = g_mouse_dy;
@@ -446,9 +461,10 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
     // (M22) the Direct mouse when the game takes it this frame (player 0's follow camera turned in gameplay the frame before; asked
     // once a host frame): the right stick's mouse movement given to the camera as angles (src/enhance/controls.h)
     const bool game_direct = enhance::controls_mouse_direct();
+    if (!g_ready) menu_mouse::poll(nullptr, idle, frame);  // (no window: a test's pointer only, RAC3_MOUSE_SCRIPT)
     if (g_ready || g_sim_on) {
         std::lock_guard<std::mutex> lk(g_m);
-        if (g_ready) mouse_poll(win, idle);
+        if (g_ready) mouse_poll(win, idle, frame);
         const hi::HostState st = g_ready ? host_state(win, g_remap.active()) : sim_state(frame);
         if (g_remap.active()) {  // (the Controls page's rebinding: the game's pad idle until it ends and everything is let go)
             idle |= g_remap.frame(g_bindings, st);
@@ -484,6 +500,7 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
             look_y = o.look_y;
         }
     }
+    if (!idle) s.buttons = menu_mouse::pad(s.buttons);  // (the menus' pointer: its presses added)
     s.buttons = enhance::control_style_pad(s.buttons);  // (Modern: L2 the aim's, R2 the fire button while it is on)
     enhance::controls_host_items(next, prev);
     enhance::controls_host_look(look_x, look_y);

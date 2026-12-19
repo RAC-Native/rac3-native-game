@@ -5,6 +5,7 @@
 #include <enhance/graphics.h>
 #include <enhance/page_text.h>
 #include <game/ovl/menu_snapshot.h>
+#include <host/menu_mouse.h>
 #include <runtime/gs/gs_emu.h>
 
 #include <runtime/kernel/ee_memory.h>
@@ -138,6 +139,36 @@ enum class Icon {
 class Screen {
     const MenuFrame& menu;
     std::vector<gs::Primitive>& out;
+    // What the mouse can point at, as it is drawn (menu_mouse.h): published when the screen is done
+    menu_mouse::Screen hits;
+    uint32_t page_id = 0;
+    void hit_row(float x, float y, float w, float h, int group, int index, uint32_t action = 0) {
+        rac::ui::Item it;
+        it.owner = page_id;
+        it.index = group << menu_mouse::kGroupShift | index;
+        it.box = {x, y, w, h};
+        it.action = action;
+        hits.items.push_back(it);
+    }
+    void hit_button(float x, float y, float w, float h, uint16_t buttons) {
+        if (!buttons) return;
+        rac::ui::Item it;
+        it.kind = rac::ui::Item::Kind::kButton;
+        it.owner = page_id;
+        it.index = 2 << menu_mouse::kGroupShift | int(hits.items.size() & 255);
+        it.box = {x, y, w, h};
+        it.action = buttons;
+        hits.items.push_back(it);
+    }
+    // The pad's glyph a prompt starts with (the font's 0x10..0x17): the buttons it stands for (libpad's bits)
+    static uint16_t glyph_buttons(const std::string& codes) {
+        for (unsigned char c : codes) {
+            if (c == ' ') continue;
+            constexpr uint16_t bits[] = {0x0040, 0x0020, 0x0010, 0x0080, 0x0004, 0x0008, 0x0001, 0x0002};  // X O /\ [] L1 R1 L2 R2
+            return c >= 0x10 && c <= 0x17 ? bits[c - 0x10] : 0;
+        }
+        return 0;
+    }
     gs::DrawState flat;
     // 1280 x 720 logical pixels. The drawing grid uses typographic points
     // (three points to four pixels). Width follows the physical output.
@@ -300,8 +331,32 @@ class Screen {
         flat.zbuf = 1ull << 32;
         flat.scissor = (uint64_t(fbw - 1) << 16) | (uint64_t(fbh - 1) << 48);
         flat.colclamp = 1;
+        // (the page's identity for the mouse: a new page drops what it was doing)
+        uint32_t h = 2166136261u;
+        auto mix = [&h](uint32_t v) { h = (h ^ v) * 16777619u; };
+        mix(uint32_t(menu.page));
+        mix(uint32_t(menu.section));
+        mix(menu.root | menu.front << 1 | menu.confirming << 2);
+        mix(uint32_t(menu.list.rows.size()));
+        for (unsigned char c : menu.title) mix(c);
+        page_id = h | 1;
     }
     void draw(const std::vector<gs::Primitive>& source) {
+        draw_page(source);
+        hits.canvas_w = width;
+        hits.canvas_h = canvasH / point;
+        hits.chosen[0] = menu.selected;
+        hits.chosen[1] = menu.list.tab;
+        if (hits.items.empty() || hits.items.front().owner != page_id) {  // (the page's identity even with nothing to point at)
+            rac::ui::Item none;
+            none.kind = rac::ui::Item::Kind::kButton;
+            none.owner = page_id;
+            none.index = 3 << menu_mouse::kGroupShift;
+            hits.items.insert(hits.items.begin(), none);
+        }
+        menu_mouse::publish(std::move(hits));
+    }
+    void draw_page(const std::vector<gs::Primitive>& source) {
         background();
         if (dialog(source)) return;
         if (menu.page == MenuPage::Game) {
@@ -708,6 +763,7 @@ inline bool Screen::dialog(const std::vector<gs::Primitive>& source) {
         const float x = left + 10 + i * step;
         if (i) rect(x, 472, 1, 26, copper);
         glyphs(x + step * .5f, 485, actions[i], 15, ivory, step - 18, .5f);
+        hit_button(x, 466, step, 38, glyph_buttons(actions[i]));
     }
     return true;
 }
@@ -722,6 +778,7 @@ inline void Screen::slots(const std::vector<gs::Primitive>& source) {
         const bool active = i == menu.selected;
         const Colour fg = active ? dark : ivory;
         box(x, y, w, 80, 8, active ? ivory : copper, active ? gold : dim, active ? gold : dim);
+        hit_row(x, y, w, 80, 0, i);
         box(x + 2, y + 2, w - 4, 76, 7, active ? 0xffef9c : 0x754112, active ? 0xffc549 : 0x432808, active ? 0xea8b11 : ink);
         text(x + 28, cy, "0" + std::to_string(i + 1), 17, fg, 38, .5f);
         const float a = x + 52, b = a + preview + 22;
@@ -762,6 +819,7 @@ inline void Screen::native_bar() {
         const float x = left + 9 + i * step;
         if (i) rect(x, 472, 1, 26, copper);
         text(x + step * .5f, 485, menu.prompts[i], 15, ivory, step - 20, .5f);
+        hit_button(x, 466, step, 38, glyph_buttons(menu_glyphs(menu.prompts[i])));
     }
 }
 
@@ -859,9 +917,12 @@ inline void Screen::tabs() {
     const float w = (right - left - 96) / count;
     button(left + 27, 140, 20, 16);
     button(right - 27, 140, 21, 16);
+    hit_button(left + 13, 104, 28, 72, 0x0004);   // (L1)
+    hit_button(right - 41, 104, 28, 72, 0x0008);  // (R1)
     for (int i = 0; i < count; ++i) {
         const float x = left + 48 + i * w, cx = x + w * .5f;
         const bool active = i == menu.list.tab;
+        hit_row(x + 1, 104, w - 2, 72, 1, i, menu_mouse::kNoConfirm);
         Colour c = active ? ivory : amber;
         box(x + 1, 104, w - 2, 72, 8, active ? ivory : dim, active ? gold : dim, active ? gold : dim);
         float b = active ? 2.5f : 1;
@@ -976,6 +1037,7 @@ inline void Screen::rows() {
         const float y = top + j * pitch + 1, h = pitch - 2, cy = y + h / 2;
         const Colour name = active ? dark : ivory, value = active ? dark : amber;
         box(x, y, w, h, 6, active ? ivory : copper, active ? ivory : dim, active ? gold : dim);
+        hit_row(x, y, w, h, 0, i, row.cross() ? 0 : menu_mouse::kNoConfirm);
         if (active) {
             box(x + 1.6f, y + 1.6f, w - 3.2f, h - 3.2f, 5, 0xffef9c, 0xffc549, 0xea8b11);
             rect(x + 6, y + h - 3, w - 12, 2, 0xffca50);
@@ -1007,6 +1069,9 @@ inline void Screen::rows() {
         } else if (row.type == RowType::Slider) {
             const float length = w * .24f, bar = b - length - 78;
             const float thumb = bar + length * std::clamp(row.fraction, 0.f, 1.f);
+            // (a click left of the thumb is a step down, right of it a step up)
+            hit_row(bar - 6, y, thumb - bar + 6, h, 0, i, 0x8000);
+            hit_row(thumb, y, bar + length - thumb + 6, h, 0, i, 0x2000);
             box(bar, cy - 4, length, 8, 3, amber, ink, ink);
             rect(bar + 1, cy - 2, std::max(0.f, thumb - bar - 1), 4, active ? ivory : copper);
             for (int t = 1; t < 8; ++t) rect(bar + length * t / 8, cy - 3, .9f, 6, dark);
@@ -1027,6 +1092,8 @@ inline void Screen::rows() {
                 float ax = b - std::min(valueWidth, measure(menu_glyphs(v)) * font * .072f + 46);
                 path({{ax + 8, cy - 6}, {ax + 2, cy}, {ax + 8, cy + 6}}, 2.6f, value);
                 path({{b - 7, cy - 6}, {b - 1, cy}, {b - 7, cy + 6}}, 2.6f, value);
+                hit_row(ax - 6, y, 20, h, 0, i, 0x8000);  // (Left)
+                hit_row(b - 14, y, 20, h, 0, i, 0x2000);  // (Right)
             }
         }
     }
@@ -1100,6 +1167,8 @@ inline void Screen::footer() {
         const float len = std::min(measure(menu_glyphs(s)) * 1.13f, w - keyWidth - 18);
         const float cx = x + (w - len - 6) * .5f;
         if (x > left + 10) rect(x, 472, 1, 26, copper);
+        // (Cross the chosen row's, Back Triangle, Resume Start, Adjust screen R1)
+        hit_button(x, 466, w, 38, key == Cross ? 0x0040 : key == Back ? 0x0010 : key == Resume ? 0x0800 : key == Adjust ? 0x0008 : 0);
         if (key == Cross || key == Back) button(cx, 485, key == Cross ? 16 : 18, 22);
         if (key == Style) {
             button(cx - 16, 485, 20, 16);

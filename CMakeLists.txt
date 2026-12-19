@@ -85,7 +85,7 @@ if(RAC3_MOVIES)
     endif()
 endif()
 set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3 iop=rac3 movie=rac3 gs_emu=rac3 disc=rac3 world memcard padlib dispatch boot_loader)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
-set(RAC_GAME_OPT_IN content formats math collision moby anim control input)  # (math: the vector maths, which collision, moby and anim need; anim: the joints' poses, src/perf/pose.h; moby: the mobys' lists, src/perf/mobys.h; control: the Modern control style; input: keyboard, mouse and gamepads to the pad, src/host/game_input.h; collision: the queries, src/perf/collision.h; formats: the levels' decoders; content, the mods: the engine's rac::content, opt-in; runtime/kernel/mods.cpp, M8 of its docs/modding.md)
+set(RAC_GAME_OPT_IN content formats math collision moby anim control input ui)  # (math: the vector maths, which collision, moby and anim need; anim: the joints' poses, src/perf/pose.h; moby: the mobys' lists, src/perf/mobys.h; control: the Modern control style; input: keyboard, mouse and gamepads to the pad, src/host/game_input.h; collision: the queries, src/perf/collision.h; formats: the levels' decoders; content, the mods: the engine's rac::content, opt-in; runtime/kernel/mods.cpp, M8 of its docs/modding.md)
 # ---- online play (docs/online-mp.md step A, testing): src/net/online.h over the engine's opt-in module net. OFF: no module
 # list is named, so the engine gives RAC3 every module but the opt-in ones, as before; ON names that same list and net ----
 option(RAC3_NET "testing: online play, step A (src/net/online.h; needs an engine with the module net)" OFF)
@@ -210,6 +210,7 @@ set(RAC3_HOST_SOURCES
     src/host/gs_display.cpp
     src/host/frame_pipe.cpp
     src/host/host_pad.cpp
+    src/host/menu_mouse.cpp
     src/host/ee_run_state.cpp  # (what a stretch of code changes beside EE memory, saved and put back: port_check, the widened view)
     src/perf/collision.cpp  # (the collision queries from the engine, on every level; its docs/shared-collision.md)
     src/host/port_check.cpp  # (testing: the hand ports checked in place against the originals, RAC3_PORT_CHECK)
@@ -273,6 +274,7 @@ target_link_libraries(rac3-native PRIVATE rac::control)  # (the Modern control s
 target_link_libraries(rac3-native PRIVATE rac::pad)  # (A0: the gamepad's rumble and a DualSense's report, M21's, in the engine; docs/input.md)
 target_link_libraries(rac3-native PRIVATE rac::platform rac::audio rac::vk)  # (A1: the OS, the mix's limiter, the Vulkan safety net; A2: the Vulkan device context)
 target_link_libraries(rac3-native PRIVATE rac::collision rac::input)  # (src/perf/collision.cpp; src/host/host_pad.cpp)
+target_link_libraries(rac3-native PRIVATE rac::ui)  # (the mouse in the full-screen menus: src/host/menu_mouse.cpp)
 target_link_libraries(rac3-native PRIVATE rac::verify)  # (A3, testing: the behaviour trace's file, the bridge guard's core)
 target_link_libraries(rac3-native PRIVATE rac::profiler rac::jobs)  # (A2: the frame profiler, RAC3_PROFILER_*; the job pool, which nothing calls yet)
 target_link_libraries(rac3-native PRIVATE ${RAC3_LEVEL_UNITS})  # (the levels after level 1: src/game/CMakeLists.txt)
