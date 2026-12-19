@@ -16,6 +16,8 @@ struct Text {
     const char* t[5];
 };
 constexpr Text kTexts[] = {
+    {{"Pause", "Pause", "Pause", "Pausa", "Pausa"}},
+    {{"Main menu", "Menu principal", "Hauptmenü", "Menú principal", "Menu principale"}},
     // Options links, descriptions and button bar
     {{"HD Menus", "Menus HD", "HD-Menüs", "Menús HD", "Menu HD"}},
     {{"Switch between full-screen and classic menus.", "Menus plein écran ou classiques.", "Vollbild oder klassische Menüs.",

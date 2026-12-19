@@ -9,6 +9,7 @@
 #include <game/ovl/pause_list.h>
 #include <game/ovl/menu_frame.h>
 #include <game/ovl/menu_snapshot.h>
+#include <game/ovl/menu_native.h>
 #include <algorithm>
 #include <bit>
 #include <cctype>
@@ -584,7 +585,12 @@ PauseModel gui_pause_model() { return model; }
 // Consumed on the game thread at frame handoff. No sticky "open" bit:
 // leaving by Start, a native action or an overlay change stops publication.
 static std::unique_ptr<MenuFrame> pending;
-std::unique_ptr<MenuFrame> menu_take() { return std::move(pending); }
+std::unique_ptr<MenuFrame> menu_take(bool hd) {
+    auto m = std::move(pending);
+    if (!hd || !model) return {};
+    if (m || (!dispatch_front() && !level1())) return m;
+    return NativeMenu(dispatch_front()).snapshot(int(lbu(kLanguage)), ui.mode);
+}
 
 void menu_publish(PauseList list, Section section, int selected, int first, bool front, bool root, bool confirming) {
     if (root) {

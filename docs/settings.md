@@ -149,7 +149,7 @@ section, which writes the preferences as the page does).
   the 2D stays on the 4:3 frame in the middle; with the row wider than 4:3 the HUD's panels anchored to a corner are moved to the
   corners of the HUD's box (its width the row's aspect, never wider than the view; Fit Screen the view's): the ammo panel (the weapon's
   icon, its ammo, its level and the bar below) to the left, the bolts (the counter, the bolts just picked up) to the right; the health
-  in the middle, the quick select ring, the subtitles, the help messages and the menus stay. RAC3's HUD is not rac1's 13 slots (they
+  in the middle, the quick select ring, the subtitles, the help messages and classic menus stay. HD menus use the HUD width independently (see below). RAC3's HUD is not rac1's 13 slots (they
   are there, 0x2e6110, and unused on level 1's routes) nor the GUI object's HUD widgets (`BackAmmo` .. at `*(0x1d67c8)` + 0x21548,
   not drawn): its panels are GUI screens (the screen records 0x221480 bolts, 0x221d18 ammo, 0x221804 health on level 1) drawn by
   the GUI screens' list 0x4752b8 through their draw 0x519d48, called by address. Found with `RAC3_HUD_LOG=1` (testing): each call
@@ -246,7 +246,7 @@ particles); the Display rows above it apply in both.
 Pictures: `scratch/m18/presets_3000.png` (main | Low | Medium | High | Lighting Original), `high_tour.png`, `ao_modes_grid.png`,
 `ao_ratio.png`, `page_grid.png`.
 
-## Pause and title Options, grouped pages (M3, revision C)
+## HD menus and grouped Options (M3, revision C)
 
 In a window, or with `RAC3_GUI_PAGES=1` for a headless test, the pause menu's Options reads Save, Load, Controls, Audio / Visual,
 Display, Graphics, Sound, Language, Gameplay and Quit Game, and the main menu's Controls, Display, Graphics, Sound, Language and
@@ -260,7 +260,7 @@ has. `RAC3_GUI_PAGES=0` keeps the original game tables.
   First Person use the saved mode at 0x1439f4, put in force with 0x510530 as the game's Camera page does when it closes (0x49cb48).
   Modern uses mode zero with the control profile's Modern flag. The page reads both on entry. The engine's `shown` filters aim
   options, including the shoulder offsets and DualSense triggers. Clank keeps the game's mode restriction.
-- Camera opens the game's own pad diagram and axis, speed, vibration and quick select settings. Its mode line is
+- Camera opens the game's axis, speed, vibration and quick select settings. Classic also shows its pad diagram. Its mode line is
   informational when entered through Controls. The vibration switch on Camera enables the effect in the game and
   Feedback adjusts its output strength. Neither changes the other.
 - Display starts with HD Menus, followed by the 13 screen and view settings. Graphics shows the switch first and reveals the picture settings
@@ -272,7 +272,7 @@ has. `RAC3_GUI_PAGES=0` keeps the original game tables.
   links and actions. Triangle restores the parent row, including when leaving Camera. Start closes pause.
   The game handles stick and D-pad repeat and the sounds.
 
-**Display → HD Menus** switches the grouped pages between full-screen (default) and the classic revision B
+**Display → HD Menus** switches the menus between full-screen (default) and the classic revision B
 layout immediately, including at the title. The classic version keeps the 4:3 frame, native list, scrolling
 help and artwork fix from #11. Both versions use the same controls and settings. The only new preference,
 `hd_menus 0` in `graphics_options.txt`, is written only when the classic layout is selected. An absent key means HD.
@@ -289,14 +289,24 @@ so its strings are independent of the native cells’ limits. The original pictu
 from 0xf0200 are for pause. Title strings begin at 0xf0800. Camera uses the existing 0x49c590 and 0x49cc58 hook
 chains. Its native page closes to Options, which immediately routes back to Controls on Back.
 
-The existing Options updates publish a `MenuFrame` for one frame only. At the display handoff the game thread
-reads the resident font table (0x143e40) and indexed font and pad sheets (bank 0x144440) once, on first use.
-The render thread receives immutable glyph data and a copy of the page, including its language. In both display
-paths `host/menu_screen.h` adds GS triangles and sprites after the HUD. The viewport covers the output for that
-draw only, including with gameplay letterboxed. The canvas is 1280 × 720, scaled uniformly. Wider outputs add room on
-both sides (Hor+), with a central text column and instruments reaching the edges. A narrower output fits
-the same canvas vertically centred, for example 640 × 360 inside 640 × 480. Category icons are drawn from
-lines. No new game hooks, graphics API calls or asset files.
+The canvas is 1280 × 720 at 16:9. The frame uses the full height at 4:3 (960 × 720 logical pixels,
+including at 640 × 480) and extends horizontally on wider screens. The HUD setting bounds the container for
+titles, lists, previews and controls to 4:3, 16:9, 64:27, 32:9 or the screen width. It never extends beyond
+the output. The outer rails stay at the screen edges, including when gameplay has black bars.
+
+The Options callbacks publish a single-frame `MenuFrame`. For the other pages, `game/ovl/menu_native.h`
+reads the active player's GUI dictionary at display handoff. Title and pause use the game's cursor and
+labels. Save and Load use the four slots on the active card. The game still owns card I/O, confirmation,
+input, navigation, previews and sound. The game thread captures text, state, language and HUD width.
+The first HD frame reads the resident font table (0x143e40), indexed font and pad sheets (0x144440)
+and the small font's glyph rectangles (0x14a240). The render thread never follows EE pointers.
+
+In both display paths `host/gs_display.cpp` submits a separate GS list for the menu. A modal replaces
+its parent for the frame. The text comes from the game's small-font commands, including the actual
+confirmation buttons. The inventory, missions and other detail screens reuse live content widgets
+inside the HD frame. Their local clips are transformed with them. The original background, outer frame
+and title bar are discarded. The game packet stays intact for redraw and pause restoration. There are
+no new game hooks, graphics API calls or asset files.
 
 At the title, Style offers Modern and Third Person. The per-save modes and Camera need a loaded game.
 Sound includes Mono / Stereo, Gameplay includes Subtitles and, with PAL data, Corrected Texts. Text language
@@ -324,7 +334,14 @@ Q and Left Shift for L1 and R1, Enter for Start). Check each prompt against the 
    Reopen with the option off, including after a restart. Check the original picture stays hidden.
    Go to the last row, then back. On Graphics switch from Original to Enhanced and back.
    Down must not reach hidden settings. Start resumes play. At the title check that no Resume help is offered.
-7. Compare all 4,000 lines of a fixed headless pad run without opening Options, using `RAC3_RAMHASH=1` and
+7. At 640 × 480 check that the top and bottom rails touch the edges. On an ultrawide output try every HUD
+   width and Fit Screen. Verify that only the inner span changes. Repeat with gameplay letterboxed.
+8. Open Missions, Weapons, Gadgets, Quick Select, Items, Help and Special. Check the selection and previews.
+   Cycle pages with L2 / R2, switch quick-select rings with Square and leave each page.
+9. Use an isolated test memory card. Cancel creation, then create a save, change slot, save and decline an
+   overwrite. Load the occupied slot. Cancel Quit, then confirm and return to the title. Check for any
+   parent menu behind each confirmation. Repeat R1 Adjust Screen from the title.
+10. Compare all 4,000 lines of a fixed headless pad run without opening Options, using `RAC3_RAMHASH=1` and
    separate `RAC3_RAMHASH_FILE` paths for the base, `RAC3_GUI_PAGES=0` and `RAC3_GUI_PAGES=1`.
 
 ## The in-game pages (Graphics, Controls, Advanced): what RAC3's menu is, and the plan
