@@ -4792,7 +4792,10 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             // primitive whose part inside the scissor is within [511.5, 512) - the oxygen indicator's frame parked off the frame at x = 512,
             // less the HUD's half-pixel offset (issue #5) - lit the window's last column on every frame. Such a primitive is not drawn, as on
             // the GS.
-            if (!p.vu && !p.wide && !crop_3d && (p.type == 6 || p.type == 3)) {
+            // (a count's triangle kept: the volume is closed, each face's count undone by another's; one left out because it covers no
+            // pixel centre of the GS's frame still covers some of the larger window's, and its neighbour's count stays there alone: the
+            // drop shadows' thin vertical lines, at every size of the window but the GS's own)
+            if (!p.vu && !p.wide && !crop_3d && count == 0 && (p.type == 6 || p.type == 3)) {
                 float bx0 = p.v[0].x, bx1 = bx0, by0 = p.v[0].y, by1 = by0;
                 for (size_t i = 1; i < (p.type == 6 ? 2u : 3u); ++i) {
                     bx0 = std::min(bx0, p.v[i].x);
