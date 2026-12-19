@@ -34,7 +34,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 W = os.path.abspath(os.path.join(HERE, '..', '..'))
-sys.path[:0] = [HERE, os.path.join(HERE, '..', '..', 'engine', 'tools', 'codegen')]  # (the translators the games share: engine docs/codegen.md)
+sys.path[:0] = [os.path.join(HERE, '..', '..', 'engine', 'tools', 'codegen'), HERE]  # (prefer the engine's shared translators, including regflow.wide)
 import image  # noqa: E402
 import mips2cpp  # noqa: E402
 import regflow  # noqa: E402
