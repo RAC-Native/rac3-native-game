@@ -61,6 +61,9 @@ bool wanted() {
 // them) and the draw of a screen's 3D model element (0x51d658, its record's +8 -> +0x1c; level 1's addresses, the level in memory's by LV)
 constexpr uint32_t kScreenDraw = 0x00519d48;
 constexpr uint32_t kModelDraw = 0x0051d658;
+// The GUI screens' list (0x4752b8, the HUD block's part 4): on level 1 the hand port calls it directly, so a screen's draw is the
+// part's first call; on another level the port runs the level's copy by address, one call deeper (the list's call open)
+constexpr uint32_t kScreenList = 0x004752b8;
 float lwf(uint32_t a) { return std::bit_cast<float>(lw(a)); }
 
 // orig: (none) the side a GUI screen is anchored to, from its elements' places (+0x10 x, +0x14 y: fractions of the 4:3 frame; the
@@ -91,7 +94,8 @@ uint8_t screen_side(uint32_t screen) {
 uint8_t element_side(int part, uint32_t addr, uint32_t a0) {
     if (part == 10 && addr == 0) return 5;  // (the frame's 3D section, the sky and the passes to the HUD block: never the 2D, gs_draw.cpp)
     if (!g_on.load(std::memory_order_relaxed)) return 0;
-    if (part == 4 && addr == LV(kScreenDraw) && g_open.size() == 1 && a0 != 0 && a0 < 0x02000000u) return screen_side(a0);
+    const bool top = g_open.size() == 1 || (g_open.size() == 2 && g_open[1].addr == LV(kScreenList));
+    if (part == 4 && addr == LV(kScreenDraw) && top && a0 != 0 && a0 < 0x02000000u) return screen_side(a0);
     return 0;
 }
 
