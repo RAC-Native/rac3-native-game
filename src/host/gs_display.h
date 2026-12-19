@@ -4,6 +4,7 @@
 #pragma once
 
 #include <runtime/gs/gs_emu.h>
+#include <game/ovl/menu_snapshot.h>
 
 #include <cstdint>
 #include <memory>
@@ -41,6 +42,7 @@ double gs_display_drain_ms(int* waits);
 // gs_display_take then gs_display_draw draw what gs_display_frame draws (not the testing modes: RAC3_GS_DISPLAY, the MRP's dual
 // check, which keep gs_display_frame).
 struct DisplayFrame {
+    std::unique_ptr<MenuFrame> menu;
     std::vector<gs::Primitive> prims;
     bool fx_external = false;
     gs::Gs::TexStats tex;  // (RAC3_FRAME_PROF)

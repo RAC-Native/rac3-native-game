@@ -9,6 +9,8 @@
 #include <game/lib/orig_regs.h>
 #include <game/ovl/gui_pages.h>
 #include <game/ovl/pause_list.h>
+#include <game/ovl/menu_frame.h>
+#include <game/ovl/menu_snapshot.h>
 
 #include <algorithm>
 #include <cctype>
@@ -101,7 +103,7 @@ uint32_t list() { return static_cast<uint32_t>(game(0x003b9eb0, 0).v0); }
 
 // orig: 0x003b5f78 — the Options screen's list made, its rows' count `count` (the original counts the table's entries), the
 // rows' first column empty (the refresh writes it)
-void list_make(int32_t count) {
+void list_make(int32_t count, bool full = false) {
     const EeFrame frame(0xa0);
     const uint32_t sp = frame.sp;
     const uint32_t gp = GP;
@@ -114,14 +116,14 @@ void list_make(int32_t count) {
     const float f21 = bits(0x3f00182f), f6 = lwf(gp - 0x3ea8), f4 = lwf(gp - 0x3ea4), f5 = lwf(gp - 0x3ea0);
     // (the original shows up to 6 rows for its own 5; the frame has 5 bars and a sixth row is drawn under its edge, as on the pause
     // menu's page (gui_pages.cpp): a page of ours with 6 rows or more shows 5, the list scrolling over the others)
-    const int32_t shown = count < 6 ? count : 5;
+    const int32_t shown = full ? 8 : count < 6 ? count : 5;
     const float f2 = (f4 - f6) - f5;
     sw(sp + 0x08, 0x14);
     sw(sp + 0x14, 2);
     sw(sp + 0x04, buf);
     sw(sp + 0x10, static_cast<uint32_t>(shown));
-    swf(sp + 0x1c, bits(0x3f126e98));
-    swf(sp + 0x20, bits(0x3d822bbf));
+    swf(sp + 0x1c, full ? 0.19f : bits(0x3f126e98));
+    swf(sp + 0x20, full ? 0.09f : bits(0x3d822bbf));
     swf(sp + 0x30, 1.0f);
     swf(sp + 0x38, f2);
     sw(sp + 0x0c, static_cast<uint32_t>(count));
@@ -134,7 +136,7 @@ void list_make(int32_t count) {
     game(0x003b9f48, list(), sp);
     const float f20 = bits(0x3f510881);
     game(0x003bae90, list(), 0, 0, 0, f21, f20, bits(0x3d3851ec), bits(0x3d2e147b), bits(0x3eb33333));
-    game(0x003baeb0, list(), 0, 0, 0, f21, bits(0x3f32de33), f20, bits(0x3ea12125));
+    game(0x003baeb0, list(), 0, 0, 0, f21, full ? 0.505f : bits(0x3f32de33), f20, full ? 0.72f : bits(0x3ea12125));
     game(0x003ba7c0, list(), 1, 0, 0, bits(0x3d072b02), bits(0x3bda3c21), bits(0x3cf5c28f));
     game(0x003ba638, list(), 0, 1, 3);
     game(0x003ba638, list(), 1, 2, 3);
@@ -173,20 +175,20 @@ constexpr uint32_t kPicture = 0x001c0003;       // the picture at the list's sid
 constexpr uint32_t kOptionsId = 0x107, kAdjustId = 0x1ebd;  // OPTIONS; R1 ADJUST SCREEN
 constexpr uint32_t kLanguage = 0x00143a07;
 constexpr uint32_t kL1 = 0x4, kR1 = 0x8;
-constexpr int kCells = 24, kShown = 5;
+constexpr int kCells = 24, kShown = 8;
 struct Grouped {
     bool top = true;
+    bool resetPending = false;
     Section section = Section::Controls;
     int topRow = 0, hubRow = 0;  // where Triangle goes back to
     int title = -1;              // the title shown (the section and the language)
-    int picture = -1, delay = 0;
     int last = 0, lastFirst = 0;  // the row and the first one shown, the frame before
     bool wide = false;            // the help's bar (its label over both columns)
     uint32_t width = 0;           // its width before
     HintLine hint;
     bool child() const { return !top && section >= Section::Controller; }
-    // the lists of entries take the five bars; the settings' pages four, the fifth is the selected row's help
-    bool help() const { return !top && section != Section::Controls; }
+    // Reserve the bottom label for help on settings pages.
+    bool help() const { return !top; }
     int shown() const { return help() ? kShown - 1 : kShown; }
 };
 Grouped fe;
@@ -201,7 +203,7 @@ void select(int row) {
     fe.lastFirst = first;
 }
 
-// orig: (none) the fifth bar's label over both columns, or its own width again: the width is the element's +0x48 (level 1's
+// orig: (none) the last bar's label over both columns, or its own width again: the width is the element's +0x48 (level 1's
 // 0x51b900; the boot module has no setter of it), the element found as the boot module's setters find it (0x3e80a0)
 void help_bar(bool wide) {
     if (fe.wide == wide) return;
@@ -222,13 +224,13 @@ void help_bar(bool wide) {
 PauseList fe_rows() {
     if (!fe.top) return gui_pause_model()(fe.section, -1, 0);
     PauseList l;
-    for (int i = 0; i < kSections; ++i) l.rows.push_back({gui_text(section_title(static_cast<Section>(i))), "", "", false, i});
+    for (int i = 0; i < kSections; ++i) l.rows.push_back({gui_text(section_title(static_cast<Section>(i))), "", "", RowType::Choice, i});
     return l;
 }
 
 void fe_open() {
     fe = {};
-    list_make(kCells);
+    list_make(kCells, true);
     for (int i = 0; i < kCells; ++i) {
         sw(cell(0, i) + 0x40, 0);
         put(cell(1, i), "", 2);
@@ -237,7 +239,7 @@ void fe_open() {
 }
 
 void fe_values() {
-    const PauseList page = fe_rows();
+    PauseList page = fe_rows();
     const int n = std::min(static_cast<int>(page.rows.size()), kCells - 2);
     if (n == 0) return;
     const int shown = fe.shown();
@@ -248,13 +250,14 @@ void fe_values() {
         sw(list() + 0x1c, 0);
         sw(list() + 0x58, 0);
     }
-    sel = std::clamp(sel, 0, n - 1);
+    sel = std::clamp(sel, page.tab >= 0 && n > 1 ? 1 : 0, n - 1);
     const int first = std::clamp(static_cast<int>(lw(list() + 4)), std::max(0, sel - shown + 1), std::min(sel, std::max(0, n - shown)));
     // (written only when they are not the widget's: it slides its rows by itself)
     if (static_cast<int>(lw(list() + 4)) != first || selected() != sel) {
         sw(list() + 4, static_cast<uint32_t>(first));
         sw(list() + 8, static_cast<uint32_t>(sel - first));
     }
+    if (page.rows[sel].type != RowType::Reset) fe.resetPending = false;
     fe.last = sel;
     fe.lastFirst = first;
     const int foot = fe.help() ? first + shown : -1;
@@ -267,19 +270,27 @@ void fe_values() {
         sw(cell(0, i) + 0x40, (i < n || (more && i == cells - 1)) && i != foot ? 0 : 4);
         std::string name, value;
         if (i == foot) {
-            name = fe.hint.line(page.rows[static_cast<size_t>(sel)].help, 38);
+            name = fe.resetPending ? gui_text("Confirm reset") : fe.hint.line(page.rows[static_cast<size_t>(sel)].help, 38);
         } else if (i < n) {
             const PauseRow& r = page.rows[static_cast<size_t>(i)];
             name = r.name;
-            value = i == sel && r.adjustable ? "< " + r.value + " >" : r.value;
+            value = r.label(i == sel);
+            if (r.type == RowType::Tab) {
+                name = "\x14  " + gui_text("MODERN");
+                value = gui_text("3rd") + "  \x15";
+                if (page.tab == 0) name += " <";
+                else value = "> " + value;
+            }
         }
         put(cell(0, i), name, kSlot);
         put(cell(1, i), value, kSlot);
     }
+    game(0x003e7ee8, 0x000d0006, put(kBlock + 2 * kSlot, row_prompt(page.rows[sel]), kSlot));
+    menu_publish(std::move(page), fe.section, sel, first, true, fe.top, fe.resetPending);
     const int title = (fe.top ? 0x1000 : static_cast<int>(fe.section) << 8) | static_cast<int>(lbu(kLanguage));
     if (fe.title != title) {
         fe.title = title;
-        const uint32_t text = fe.top ? static_cast<uint32_t>(game(0x003823f0, kOptionsId).v0) : put(kBlock, gui_text(section_title(fe.section)), kSlot);
+        const uint32_t text = fe.top ? static_cast<uint32_t>(game(0x003823f0, kOptionsId).v0) : put(kBlock, menu_title(fe.section), kSlot);
         game(0x003e7ee8, kTitleElement, text);
     }
     if (fe.top) {
@@ -295,15 +306,14 @@ void fe_values() {
 void fe_picture() {
     const int sel = selected();
     if (sel >= 0) sw(GP - 0x3ec8, static_cast<uint32_t>(fe.top ? std::min(sel, kLangEntry) : 0));
-    const Section s = fe.top ? static_cast<Section>(std::clamp(sel, 0, kSections - 1)) : fe.section;
-    const int want = section_picture(s);
-    if (fe.picture != want) {  // (as the original: at once as the screen opens, else 30 frames after the cursor stops)
-        fe.delay = fe.picture < 0 ? 1 : 0x1e;
-        fe.picture = want;
-    }
-    if (fe.delay > 0 && --fe.delay == 0) {
-        game(0x003e80a0, kPicture, static_cast<uint64_t>(want));
-        game(0x003e7c70, kPicture, 1);
+    const auto page = fe_rows();
+    game(0x003e7c70, kPicture, 0);  // the illustration hidden, as on the pause pages (menu_frame.h)
+    game(0x003e7c70, kPicture - 1, 1);
+    constexpr uint32_t elements = 0x001da9b8;
+    if (lw(elements + 4)) {
+        const auto bank = game(0x003e7058, elements).v0;
+        if (bank) menu_frame([&](uint32_t id) { return static_cast<uint32_t>(game(0x003e65e8, bank, id).v0); },
+                             list(), kPicture, kShown, static_cast<int>(lw(list() + 8)), 0.09f, &page, true);
     }
 }
 
@@ -311,6 +321,7 @@ void fe_picture() {
 bool fe_input(uint32_t keys) {
     const int sel = selected();
     if (fe.top) {
+        if (keys & (kLeft | kRight)) return true;
         if ((keys & kCross) == 0) return false;
         if (sel < 0 || sel >= kSections) return true;
         fe.topRow = sel;
@@ -318,7 +329,9 @@ bool fe_input(uint32_t keys) {
         fe.section = static_cast<Section>(sel);
         select(0);
     } else if ((keys & kTriangle) != 0) {
-        if (fe.child()) {
+        if (fe.resetPending) {
+            fe.resetPending = false;
+        } else if (fe.child()) {
             fe.section = Section::Controls;
             select(fe.hubRow);
         } else {
@@ -327,15 +340,20 @@ bool fe_input(uint32_t keys) {
         }
     } else if (fe.section == Section::Style && (keys & (kL1 | kR1)) != 0) {
         gui_pause_model()(fe.section, 0, (keys & kL1) != 0 ? -1 : 1);
-        select(0);
+        const int n = static_cast<int>(fe_rows().rows.size());
+        select(std::clamp(sel, n > 1 ? 1 : 0, std::max(0, n - 1)));
     } else if ((keys & (kCross | kLeft | kRight)) != 0) {
         const PauseList page = fe_rows();
         if (sel < 0 || sel >= static_cast<int>(page.rows.size())) return true;
-        const int link = page.rows[static_cast<size_t>(sel)].link;
-        if (link < 0) {
-            gui_pause_model()(fe.section, sel, (keys & kLeft) != 0 ? -1 : (keys & kRight) != 0 ? 1 : 0);
+        const int dir = (keys & kLeft) ? -1 : (keys & kRight) ? 1 : 0;
+        if (!page.rows[sel].accepts(dir)) return true;
+        const int link = page.rows[sel].link;
+        if (page.rows[sel].type == RowType::Reset && !fe.resetPending) {
+            fe.resetPending = true;
+        } else if (link < 0) {
+            fe.resetPending = false;
+            gui_pause_model()(fe.section, sel, dir);
         } else {
-            if ((keys & kLeft) != 0) return true;
             fe.hubRow = sel;
             fe.section = static_cast<Section>(link);
             select(0);

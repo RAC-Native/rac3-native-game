@@ -20,7 +20,9 @@ inline PauseList pause_menu(Section section, int action, int direction) {
         page.row(i, name, value);
         if (name.empty()) return;
         if (action == static_cast<int>(list.rows.size())) page.step(i, direction);
-        list.rows.push_back({page_text(name), page_text(value), page_text(help)});
+        list.rows.push_back({page_text(name), page_text(value), page_text(help),
+                             name == "V-Sync" || name == "Dynamic Shadows" || section == Section::Gameplay
+                                 ? RowType::Toggle : RowType::Choice});
     };
     switch (section) {
     case Section::Display:
@@ -36,6 +38,17 @@ inline PauseList pause_menu(Section section, int action, int direction) {
                                          "Moving shadows",           "Extra light sources",    "Shading in corners",
                                          "Depth of contact shadows", "Sunbeam quality",        "Airborne particles"};
         const bool display = section == Section::Display;
+        if (display) {
+            // Presentation is local to these pages. Preserve the graphics
+            // page's indices for the existing settings and their shortcuts.
+            if (action == 0) {
+                auto g = graphics();
+                g.hd_menus = !g.hd_menus;
+                graphics_set(g);
+            }
+            list.rows.push_back({page_text("HD Menus"), page_text(graphics().hd_menus ? "On" : "Off"),
+                                 page_text("Switch between full-screen and classic menus."), RowType::Toggle});
+        }
         for (int i = display ? 0 : split; i < (display ? split : page.rows); ++i) {
             if (i > split && !graphics().enhanced) break;
             add(page, i, i < static_cast<int>(std::size(hints)) ? hints[i] : page.name);

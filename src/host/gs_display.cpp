@@ -1,4 +1,5 @@
 #include <host/gs_display.h>
+#include <host/menu_screen.h>
 #include <game/level_map.h>
 
 #include <enhance/graphics.h>
@@ -819,7 +820,27 @@ void gs_display_stop() {
     g_async = nullptr;
 }
 
+// orig: (none) Submit a separate display list. The game packet stays
+// immutable for the pause picture restore, GS accounting and redraws.
+static void draw_menu(const MenuFrame& menu, const std::vector<gs::Primitive>& source, int win_w, int win_h, const Display& d) {
+    if (win_w <= 0 || win_h <= 0) return;
+    const uint64_t frame = d.fbp | (uint64_t(d.fbw) << 16) | (uint64_t(d.psm) << 24);
+    std::vector<gs::Primitive> packet;
+    packet.reserve(4608);
+    options::Screen screen(menu, packet, win_w, win_h, d.w, d.h, frame);
+    screen.draw(source);
+    gs::Viewport vp{};
+    vp.w = win_w;
+    vp.h = win_h;
+    vp.screen_fbp = d.fbp;
+    vp.screen_fbw = d.fbw;
+    vp.screen_psm = d.psm;
+    if (menu.independent) vp.xscale_3d = (4.f / 3.f) * win_h / win_w;
+    gs::draw(gs::gs_global(), packet, false, {}, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
+}
+
 void gs_display_frame(int win_w, int win_h) {
+    auto menu = options::take();
     sink_drain();
     ++g_shown;
     mrp::frame_end();  // (the MRP's templates' clock; take_rest's frame_words_cut the same)
@@ -874,6 +895,8 @@ void gs_display_frame(int win_w, int win_h) {
         img.px.resize(static_cast<size_t>(mw) * static_cast<size_t>(mh));
         std::memcpy(img.px.data(), movie->data(), img.px.size() * 4);
         picture_scaled(img, picture_box(vp, win_w, win_h), 1.0f, 1.0f);  // (a movie keeps its 4:3 box in a wider view)
+    } else if (menu) {
+        draw_menu(*menu, gs.primitives(), win_w, win_h, d);
     } else if (gs::g_mrp_dual) {
         dual_draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), vp);
     } else {
@@ -1023,6 +1046,7 @@ void take_rest(DisplayFrame& f) {
 // orig: (none) gs_display_frame's work on the game's state, in its order (the drawing reads none of what follows it): the display's
 // registers and a movie's picture now, the replica's part where the sink runs
 void gs_display_take(DisplayFrame& f) {
+    f.menu = options::take();
     const Display d = display();
     static const bool pcrtc = std::getenv("RAC3_GS_PCRTC") != nullptr;  // testing (M33c): the read circuits' registers, when they change
     if (pcrtc) {
@@ -1205,6 +1229,8 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     }
     if (f.movie) {
         picture_scaled(f.movie_img, picture_box(vp, win_w, win_h), 1.0f, 1.0f);  // (a movie keeps its 4:3 box in a wider view)
+    } else if (f.menu) {
+        draw_menu(*f.menu, f.prims, win_w, win_h, d);
     } else {
         if (zread_early_mode() != 0) gs::set_zread_early(&g_zre_hooks);  // (M42: the game's Z read of this frame served inside its drawing)
         gs::set_zread_copy(&g_zcp_hooks);  // (M52: its area copied where the frame's Z writes end)
