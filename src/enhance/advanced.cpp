@@ -344,7 +344,11 @@ void advanced_frame() {
 
 bool advanced_focus_paused(bool focused, uint64_t frame) {
     if (test_unfocused(frame)) focused = false;  // (testing: the turns a run sees as unfocused)
-    const bool paused = g_a.focus_pause && !focused;
+    // Held only once the window has had the focus: on Wayland a window is shown with its first picture, and GNOME does not
+    // always give the focus to one started from a script, so a game held before it ever had it never showed (20/12)
+    static bool seen = false;
+    if (focused) seen = true;
+    const bool paused = g_a.focus_pause && seen && !focused;
     static bool was = false;
     static uint64_t turns = 0;
     if (paused) ++turns;
