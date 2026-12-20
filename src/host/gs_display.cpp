@@ -829,7 +829,12 @@ static void draw_menu(const MenuFrame& menu, const std::vector<gs::Primitive>& s
     static const bool scene = [] { const char* e = std::getenv("RAC3_MENU_SCENE"); return e == nullptr || std::atoi(e) != 0; }();
     if (scene) {
         const gs::Viewport gvp = frame_viewport(d, win_w, win_h);
-        gs::draw(gs::gs_global(), source, false, {}, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &gvp);
+        // Only the frame's own copy of the paused picture: the game's menu art goes into the picture's buffer (another page) and,
+        // drawn there, would be copied out again next frame. Left undrawn, that buffer keeps the scene as the pause found it.
+        std::vector<gs::Primitive> shown;
+        for (const gs::Primitive& p : source)
+            if ((p.st.frame & 0x1ff) == d.fbp) shown.push_back(p);
+        gs::draw(gs::gs_global(), shown, false, {}, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &gvp);
     }
     std::vector<gs::Primitive> packet;
     packet.reserve(4608);

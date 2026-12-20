@@ -203,6 +203,17 @@ class Screen {
         triangle(C, B, D);
     }
 
+    // The paused game dimmed under the window (no backdrop): black at `a` / 128 over the whole screen, blended
+    void shade(uint8_t a) {
+        const size_t at = out.size();
+        rect(0, 0, width, canvasH / point, 0);
+        for (size_t i = at; i < out.size(); ++i) {
+            out[i].st.prim |= 0x40;  // ABE
+            out[i].st.alpha = 0x44;  // (Cs - Cd) * As + Cd
+            for (auto& v : out[i].v) v.a = a;
+        }
+    }
+
     void rect(float x, float y, float w, float h, Colour c) { quad({x, y}, {x + w, y}, {x, y + h}, {x + w, y + h}, c, c); }
 
     void line(Point a, Point b, float weight, Colour c) {
@@ -359,6 +370,7 @@ class Screen {
     }
     void draw_page(const std::vector<gs::Primitive>& source) {
         if (backdrop) background();
+        else shade(56);
         if (dialog(source)) return;
         if (menu.page == MenuPage::Game) {
             content(source);
