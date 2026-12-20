@@ -1,5 +1,6 @@
 #include <host/host_pad.h>
 #include <host/menu_mouse.h>
+#include <host/menu_exit.h>
 
 #include <enhance/advanced.h>
 #include <enhance/page_text.h>
@@ -501,6 +502,10 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
         }
     }
     if (!idle) s.buttons = menu_mouse::pad(s.buttons);  // (the menus' pointer: its presses added)
+    if (menu_exit.filter(s.buttons)) {
+        std::fprintf(stderr, "[menu] Exit to Desktop chosen\n");
+        glfwSetWindowShouldClose(win, GLFW_TRUE);
+    }
     s.buttons = enhance::control_style_pad(s.buttons);  // (Modern: L2 the aim's, R2 the fire button while it is on)
     enhance::controls_host_items(next, prev);
     enhance::controls_host_look(look_x, look_y);

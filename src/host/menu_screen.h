@@ -6,6 +6,7 @@
 #include <enhance/page_text.h>
 #include <game/ovl/menu_snapshot.h>
 #include <host/menu_mouse.h>
+#include <host/menu_exit.h>
 #include <runtime/gs/gs_emu.h>
 
 #include <runtime/kernel/ee_memory.h>
@@ -93,6 +94,7 @@ struct MenuFont {
 namespace host::options {
 inline std::unique_ptr<MenuFrame> take() {
     auto m = menu_take(enhance::graphics().hd_menus);
+    menu_exit.append(m.get());
     if (m) {
         m->hud = enhance::graphics().hud;
         static const MenuFont font;
@@ -843,29 +845,33 @@ inline void Screen::content(const std::vector<gs::Primitive>& source) {
     header(menu.title.empty() ? tr(menu.front ? "Main menu" : "Pause") : menu.title, false);
     frame(92, 360, 0x6a390d, 0x2b190e);
     native_bar();
-    // Grid cells, quick-select rings and previews share one coordinate
-    // system. Respect the 512 x 416 framebuffer's original pixel aspect
-    // regardless of the HUD span. Extend the side panels instead.
-    constexpr float ky = 336.f / 310, kx = ky * (416.f * 4 / 3) / 512;
-    const float span = 440 * kx, gutter = (right - left - span) * .5f;
-    box((width - span) * .5f, 102, span, 340, 8, dim, dark, ink);
-    box((width - span) * .5f + 1, 103, span - 2, 338, 7, 0x60350f, 0x351e0c, 0x20150c);
-    for (int d : {-1, 1}) {
-        const float cx = width * .5f + d * (span + gutter) * .5f;
-        const float edge = cx - d * (gutter * .5f - 6);
-        for (int i = 0; i < 3; ++i) {
-            const float length = std::max(0.f, gutter - 24 - i * 9);
-            if (length < 6) break;
-            path({{edge, 119 + i * 10.f}, {edge + d * length, 119 + i * 10.f}, {edge + d * length, 146 + i * 10.f}}, 1, dim);
-            path({{edge, 425 - i * 10.f}, {edge + d * length, 425 - i * 10.f}, {edge + d * length, 398 - i * 10.f}}, 1, dim);
-        }
-        for (int i = -5; i <= 5; ++i) {
-            const auto bar = std::min(gutter * .33f, i % 5 ? 7.f : 15.f);
-            rect(cx - bar * .5f, 271 + i * 11, bar, 2, i % 5 ? dim : copper);
+    // Rebuild the live GUI's panels and text directly on the HUD canvas.
+    // Preserve the game's own item icons, illustrations and ring animation.
+    const bool cards = !menu.parts.empty();
+    constexpr float ky = 336.f / 310, aspect = 416.f * 4 / 3 / 512;
+    const float kx = cards ? (right - left - 26) / 428 : ky * aspect;
+    auto xAt = [&](float x) { return width * .5f + (x - 256) * kx; };
+    auto yAt = [&](float y) { return 272 + (y - 207) * ky; };
+    auto X = [&](float x) { return xAt(x) * sx; };
+    auto Y = [&](float y) { return yAt(y) * sy; };
+    using Part = MenuPart;
+    const Part* ring = nullptr;
+    if (cards) {
+        for (const auto& p : menu.parts) {
+            if (p.kind == Part::Ring) ring = &p;
+            else if (p.kind != Part::Panel && p.kind != Part::Cell) continue;
+            const auto x = xAt(p.x - p.w / 2) + 1, y = yAt(p.y - p.h / 2) + 1;
+            const auto w = p.w * kx - 2, h = p.h * ky - 2;
+            if (p.selected) {
+                box(x, y, w, h, 6, ivory, gold, copper);
+                box(x + 2, y + 2, w - 4, h - 4, 5, 0x9e5e1b, 0x69380a, 0x47200a);
+                rect(x + 6, y + h - 5, w - 12, 3, gold);
+            } else {
+                box(x, y, w, h, 6, copper, dim, dim);
+                box(x + 1, y + 1, w - 2, h - 2, 5, 0x3c230f, 0x28180e, 0x17100b);
+            }
         }
     }
-    auto X = [&](float x) { return (width * .5f + (x - 256) * kx) * sx; };
-    auto Y = [&](float y) { return (272 + (y - 207) * ky) * sy; };
     // Keep the content's own scroll clips, inside the new panel. The
     // left and right shoulder captions have moved to the command bar.
     bool widgets = false;
@@ -889,6 +895,13 @@ inline void Screen::content(const std::vector<gs::Primitive>& source) {
         }
         if (p.st.prim == 0x15c && (p.v[0].y < 48 || p.v[0].y > 368)) continue;
         if (p.st.prim != 0x154 && p.st.prim != 0x4c && p.st.prim != 0x5c && p.st.prim != 0x15c) continue;
+        if (cards) {
+            if (p.st.prim == 0x4c || p.st.prim == 0x5c) continue;
+            // The large and small native fonts have separate atlases. Their
+            // glyph quads (including shadows) have already become labels.
+            if (p.st.prim == 0x154 && p.v.size() == 3 &&
+                std::abs(p.v[0].x - p.v[1].x) <= 23 && std::abs(p.v[0].y - p.v[2].y) <= 23) continue;
+        }
         auto edge = [&](int bit, float lo, float hi) { return std::clamp(float((p.st.scissor >> bit) & 2047), lo, hi); };
         const auto l = uint64_t(X(edge(0, 39, 472))), r = uint64_t(X(edge(16, 39, 472)));
         const auto t = uint64_t(Y(edge(32, 51, 363))), b = uint64_t(Y(edge(48, 51, 363)));
@@ -916,9 +929,86 @@ inline void Screen::content(const std::vector<gs::Primitive>& source) {
         q.wide = true;
         q.st.frame = flat.frame;
         q.st.scissor = l | (r << 16) | (t << 32) | (b << 48);
+        float centre = 0, scale = kx;
+        if (cards && p.v.size() >= 3) {
+            // Moving a cell changes its centre. Icons retain their aspect
+            // ratio even with the HUD stretched to an ultrawide display.
+            const float lo = std::min({p.v[0].x, p.v[1].x, p.v[2].x});
+            const float hi = std::max({p.v[0].x, p.v[1].x, p.v[2].x});
+            centre = (lo + hi) / 2;
+            scale = std::min(kx, ky * aspect);
+            if (ring && centre > ring->x - ring->w / 2 && p.v[0].y < ring->y + ring->h / 2) {
+                // All eight slots and the centre icon share one projection.
+                centre = ring->x;
+            }
+        }
         for (auto& v : q.v) {
-            v.x = X(v.x);
+            v.x = X(centre) + (v.x - centre) * scale * sx;
             v.y = Y(v.y);
+        }
+    }
+    if (!cards) return;
+    for (const auto& p : menu.parts) {
+        const auto x = xAt(p.x), y = yAt(p.y);
+        if (p.kind == Part::Row) {
+            const float span = std::min(p.w * kx - 12, right - left - 38);
+            const float h = std::clamp(p.h * ky + 2, 19.f, 34.f);
+            const float l = x - span / 2, t = y - h / 2;
+            if (t < 96 || t + h > 449) continue;
+            box(l, t, span, h, 5, p.selected ? ivory : copper, p.selected ? gold : dim, dim);
+            if (p.selected) {
+                box(l + 1, t + 1, span - 2, h - 2, 4, 0xffef9c, 0xffc549, 0xea8b11);
+                rect(l + 8, t + 4, 3, h - 8, dark);
+            } else
+                box(l + 1, t + 1, span - 2, h - 2, 4, 0x63370e, 0x44260f, 0x211409);
+            text(x, y, p.text, std::min(16.f, h * .53f), p.selected ? dark : ivory, span - 40, .5f);
+        } else if (p.kind == Part::Heading) {
+            text(x, y, p.text, 16, gold, p.w * kx - 10, .5f);
+            rect(x - p.w * kx * .46f, y + 18, p.w * kx * .92f, 1, copper);
+        } else if (p.kind == Part::Banner) {
+            const float span = p.w * kx;
+            rect(x - span, y - 11, span + 4, 22, dark);
+            text(x - 5, y, p.text, 14, ivory, span - 10, 1);
+        } else if (p.kind == Part::Label) {
+            // The counters in the item panel are paired left/right labels.
+            const bool counter = p.x > 298 && p.y > 210 && p.w < 480;
+            const float align = counter ? (p.x > 400 ? 1.f : 0.f) : .5f;
+            float span = (counter ? 105.f : 154.f) * kx;
+            if (p.y < 85 && p.x < 240) span = 195 * kx;
+            if (p.y < 126 && p.y > 90) span = (p.x > 210 ? 65 : 147) * kx;
+            const float size = counter ? 10.5f : p.y < 85 ? 16.f : 13.f;
+            text(x, y, p.text, size, p.y < 85 ? gold : ivory, span, align);
+        } else if (p.kind == Part::Paragraph) {
+            // Wrap with atlas advances. Shrink long translated descriptions
+            // until the final line fits the game's own text area.
+            const float span = p.w * kx - 10;
+            const auto codes = menu_glyphs(p.text);
+            float size = 15;
+            std::vector<std::string> lines;
+            do {
+                lines.clear();
+                std::string line;
+                for (size_t i = 0, j; i < codes.size(); i = j + 1) {
+                    j = codes.find(' ', i);
+                    if (j == std::string::npos) j = codes.size();
+                    if (i == j) continue;
+                    auto word = codes.substr(i, j - i);
+                    auto next = line.empty() ? word : line + " " + word;
+                    if (!line.empty() && measure(next) * size * .9f > span * 11) {
+                        lines.push_back(std::move(line));
+                        line = std::move(word);
+                    } else line = std::move(next);
+                }
+                if (!line.empty()) lines.push_back(std::move(line));
+                if (size <= 9 || lines.size() * size * 1.24f <= p.h * ky) break;
+                size -= .5f;
+            } while (true);
+            const float dy = std::min(size * 1.24f, p.h * ky / std::max<size_t>(1, lines.size()));
+            float top = y - p.h * ky * .5f + dy * .5f;
+            for (const auto& line : lines) {
+                glyphs(x - span / 2, top, line, std::min(size, dy * .85f), ivory, span, 0);
+                top += dy;
+            }
         }
     }
 }
@@ -951,6 +1041,7 @@ inline void Screen::tabs() {
 
 inline Icon row_icon(const MenuFrame& m, int i) {
     const auto& row = m.list.rows[i];
+    if (row.link == MenuExit::link || ((m.root || m.page == MenuPage::Hub) && row.type == RowType::Controller)) return Icon::Exit;
     if (m.page == MenuPage::Hub) {
         constexpr Icon pause[] = {Icon::Missions, Icon::Weapon,  Icon::Tools, Icon::Dpad,
                                   Icon::Bag,      Icon::Sliders, Icon::Help,  Icon::Star};
@@ -1027,7 +1118,7 @@ inline Icon row_icon(const MenuFrame& m, int i) {
 }
 
 inline void Screen::rows() {
-    const bool tall = menu.page != MenuPage::Options;
+    const bool tall = menu.page != MenuPage::Options && menu.list.rows[menu.selected].help.empty();
     frame(92, tall ? 360 : 296, 0x6a390d, 0x2b190e);
     const auto& page = menu.list;
     const bool style = page.tab >= 0;
@@ -1123,6 +1214,7 @@ inline void Screen::rows() {
 
 inline void Screen::footer() {
     const auto& row = menu.list.rows[menu.selected];
+    const bool closing = (menu.root || menu.page == MenuPage::Hub) && row.type == RowType::Controller;
     if (!row.help.empty()) {
         frame(402, 50, 0x332111, 0x201610);
         ring(left + 28, 427, 12, 2, amber);
@@ -1161,7 +1253,7 @@ inline void Screen::footer() {
     if (row.horizontal()) prompts.push_back({Change, "Change"});
     if (row.cross()) {
         const char* toggle = row.value == tr("On") ? "Disable" : row.value == tr("Off") ? "Enable" : "Toggle";
-        const char* action = menu.page == MenuPage::Camera || menu.page == MenuPage::AudioVideo ? "Toggle"
+        const char* action = closing ? "Confirm" : menu.page == MenuPage::Camera || menu.page == MenuPage::AudioVideo ? "Toggle"
                              : row.link != -1                                                   ? "Open"
                              : row.type == RowType::Action                                      ? "Assign"
                              : row.type == RowType::Reset  ? (menu.confirming ? "Confirm" : "Reset")
@@ -1171,7 +1263,7 @@ inline void Screen::footer() {
     }
     if (menu.list.tab >= 0) prompts.push_back({Style, "Style"});
     if (menu.front && menu.root) prompts.push_back({Adjust, "Adjust screen"});
-    if (menu.page != MenuPage::Hub || !menu.front) prompts.push_back({Back, menu.confirming ? "Cancel" : "Back"});
+    if (closing || menu.page != MenuPage::Hub || !menu.front) prompts.push_back({Back, closing || menu.confirming ? "Cancel" : "Back"});
     if (!menu.front) prompts.push_back({Resume, "Resume"});
     const float w = (right - left - 18) / prompts.size();
     float x = left + 9;
