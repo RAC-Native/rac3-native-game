@@ -491,6 +491,19 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
             const hi::PadOutput o = hi::compute(g_bindings, st, direct);
             hi::to_packet(o, p);
             s.buttons = static_cast<uint16_t>(~((p[0] << 8) | p[1]));
+            // Enter and Escape normally share Start. Split them only
+            // while answering, and swallow a held key on the way out.
+            static bool captured = false;
+            const bool ask = menu_mouse::question() || menu_exit.confirming();
+            const bool cancel = st.keys[GLFW_KEY_ESCAPE];
+            const bool accept = st.keys[GLFW_KEY_ENTER] || st.keys[GLFW_KEY_KP_ENTER];
+            captured = (captured || ask) && (cancel || accept);
+            if (captured) s.buttons &= ~0x800;
+            if (ask) {
+                if (cancel || accept) s.buttons |= cancel ? 0x10 : 0x40;
+                if (st.keys[GLFW_KEY_LEFT] || st.keys[GLFW_KEY_UP]) s.buttons |= 0x8000;
+                if (st.keys[GLFW_KEY_RIGHT] || st.keys[GLFW_KEY_DOWN]) s.buttons |= 0x2000;
+            }
             s.rx = p[2];
             s.ry = p[3];
             s.lx = p[4];

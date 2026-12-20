@@ -359,7 +359,7 @@ class Screen {
         draw_page(source);
         hits.canvas_w = width;
         hits.canvas_h = canvasH / point;
-        hits.chosen[0] = menu.selected;
+        hits.chosen[0] = hits.affirmative ? (menu_mouse::yes_selected(page_id) ? 0 : 1) : menu.selected;
         hits.chosen[1] = menu.list.tab;
         if (hits.items.empty() || hits.items.front().owner != page_id) {  // (the page's identity even with nothing to point at)
             rac::ui::Item none;
@@ -773,6 +773,27 @@ inline bool Screen::dialog(const std::vector<gs::Primitive>& source) {
         y += pitch;
     }
     frame(463, 44, 0x653810, 0x341e0d);
+    // The title and level overlays use different buttons for Yes.
+    // Leave one-button notices and prompts with other actions alone.
+    if (actions.size() == 2 && glyph_buttons(actions[1]) == 0x10) {
+        const auto yes = glyph_buttons(actions[0]);
+        if (yes == 0x20 || yes == 0x80 || yes == 0x40) {
+            for (unsigned char c : body) page_id = (page_id ^ c) * 16777619u;
+            page_id |= 1;
+            hits.affirmative = yes;
+            const float step = (right - left - 16) * .5f;
+            for (int i = 0; i < 2; ++i) {
+                const float x = left + 8 + i * step;
+                const bool active = menu_mouse::yes_selected(page_id) == (i == 0);
+                box(x + 2, 468, step - 4, 34, 5, active ? ivory : copper, active ? gold : dim, copper);
+                box(x + 4, 470, step - 8, 30, 4, active ? 0xffef9c : 0x62380e,
+                    active ? 0xffc549 : 0x42240e, active ? 0xea8b11 : ink);
+                text(x + step * .5f, 485, tr(i ? "No" : "Yes"), 16, active ? dark : ivory, step - 20, .5f);
+                hit_row(x + 2, 468, step - 4, 34, 0, i);
+            }
+            return true;
+        }
+    }
     const float step = (right - left - 20) / std::max(1, int(actions.size()));
     for (size_t i = 0; i < actions.size(); ++i) {
         const float x = left + 10 + i * step;

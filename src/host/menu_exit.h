@@ -45,6 +45,11 @@ class MenuExit {
         m->list.rows.push_back(std::move(row));
     }
 
+    bool confirming() {
+        std::lock_guard lock(mutex);
+        return asking;
+    }
+
     bool filter(uint16_t& buttons) {
         constexpr uint16_t up = 0x1000, down = 0x4000, left = 0x8000, right = 0x2000, cross = 0x40, back = 0x10;
         std::lock_guard lock(mutex);

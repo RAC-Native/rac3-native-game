@@ -26,3 +26,9 @@ and what is pressed. A headless run needs `RAC3_GUI_PAGES=1` for the HD menus. E
     RAC3_HEADLESS=1 RAC3_GUI_PAGES=1 RAC3_FRAMES=1900 RAC3_PAD_SCRIPT="1350:start,1356:-" \
     RAC3_MOUSE_SCRIPT="1500:500,759,l;1504:500,759;1610:500,404,l;1614:500,404;1720:500,404,r;1724:500,404" \
     RAC3_MENU_MOUSE_LOG=1 RAC3_SHOTS=1600,1700,1790 ./build/shared/rac3-native
+
+## HD confirmations
+
+The title and Pause > Options offer Exit to Desktop. Quit Game in Pause returns to the title. Left or Right changes the answer, which starts on No. Enter or Cross confirms the choice. Escape, Triangle and right click cancel.
+
+Save and quit dialogs with a pair of action glyphs use two targets in the footer. The pointer and pad share one selection for the current question. Enter and Escape have separate actions while the dialog is open. The game receives its own affirmative or cancel button and remains in charge of the save.
