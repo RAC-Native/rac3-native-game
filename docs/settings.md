@@ -248,10 +248,10 @@ Pictures: `scratch/m18/presets_3000.png` (main | Low | Medium | High | Lighting 
 
 ## HD menus and grouped Options (M3, revision C)
 
-In a window, or with `RAC3_GUI_PAGES=1` for a headless test, the pause menu's Options reads Save, Load, Controls, Audio / Visual,
-Display, Graphics, Sound, Language, Gameplay and Quit Game, and the main menu's Controls, Display, Graphics, Sound, Language and
-Gameplay. The descriptions of M7, M10, M17 and M20 below record the earlier layout, which a headless run without that variable still
-has. `RAC3_GUI_PAGES=0` keeps the original game tables.
+In a window, or with `RAC3_GUI_PAGES=1` in headless tests, the title and pause menus share five sections.
+They are **Controls, Display, Graphics, Audio & Language, Gameplay**. Pause adds Save and Load at the beginning
+and Quit Game at the end. `RAC3_GUI_PAGES=0` keeps the original game tables. The M7, M10, M17 and M20
+notes below describe earlier revisions.
 
 - Controls opens Controller, Style, Camera, Buttons, Mouse and Feedback. Controller chooses the gamepad that plays (input.md:
   Auto, one pad, Cross and a press). Buttons starts with the device whose assignments it edits, gamepad or keyboard and mouse,
@@ -260,13 +260,15 @@ has. `RAC3_GUI_PAGES=0` keeps the original game tables.
   First Person use the saved mode at 0x1439f4, put in force with 0x510530 as the game's Camera page does when it closes (0x49cb48).
   Modern uses mode zero with the control profile's Modern flag. The page reads both on entry. The engine's `shown` filters aim
   options, including the shoulder offsets and DualSense triggers. Clank keeps the game's mode restriction.
-- Camera opens the game's axis, speed, vibration and quick select settings. Classic also shows its pad diagram. Its mode line is
-  informational when entered through Controls. The vibration switch on Camera enables the effect in the game and
-  Feedback adjusts its output strength. Neither changes the other.
-- Display starts with HD Menus, followed by the 13 screen and view settings. Graphics shows the switch first and reveals the picture settings
-  when Enhanced is active. Sound has Mix and Speakers. Language has text and voice. A text language chosen in a level is kept in
-  console.txt at once and shown from the next return to the title screen, when the front end can reload the bank. Gameplay keeps
-  focus, movies and fades.
+- Camera contains the axes and rotation speed for the current mode. It is available in a level. The grouped
+  page updates the saved settings and their live copies together. Feedback exposes one vibration strength
+  control including Off, keeping the native motor gate in sync when the player changes the value.
+- Display starts with HD Menus, then the 13 screen and view settings. Graphics shows the switch first
+  and reveals the picture settings when Enhanced is active.
+- Audio & Language combines music volume, effects volume, Mono/Stereo, mix, channels, text, voice and
+  subtitles. Corrected Texts is available at the title with PAL data. Text changes in a level are kept
+  in console.txt and take effect on return to the title. Gameplay includes focus, movies, fades,
+  Quick Select pause, help text and spoken help.
 - Cross opens a section, toggles a switch, listens for a controller or assigns a button. Defaults asks for a second
   Cross. Triangle cancels the confirmation. Left and Right adjust values, including sliders, and do nothing on
   links and actions. Triangle restores the parent row, including when leaving Camera. Start closes pause.
@@ -278,21 +280,21 @@ help and artwork fix from #11. Both versions use the same controls and settings.
 `hd_menus 0` in `graphics_options.txt`, is written only when the classic layout is selected. An absent key means HD.
 The choice is independent of Graphics Original / Enhanced and does not change gameplay resolution.
 
-In HD the header shows the parent path, current page and position. The pause root fits all ten entries.
+In HD the header shows the parent path, current page and position. The pause root fits all eight entries.
 Long settings pages show six rows in pause or seven at the title, with a scroll indicator on the right.
 Style uses a separate tab strip. Help stays in a fixed panel and wraps to two lines at word boundaries.
 The bar underneath lists the current actions. R1 on the title root still opens Adjust Screen.
 
 The model is in `enhance/pause_menu.h` and `host/host_pad.cpp`. The two native widgets still drive input, including
 the disabled spacer cells that keep the same repeat and scrolling behaviour as revision B. HD reads the model directly,
-so its strings are independent of the native cells’ limits. The original picture stays hidden every frame. Temporary ids 0x7e20..0x7e25 and strings
-from 0xf0200 are for pause. Title strings begin at 0xf0800. Camera uses the existing 0x49c590 and 0x49cc58 hook
-chains. Its native page closes to Options, which immediately routes back to Controls on Back.
+so its strings are independent of the native cells’ limits. The original picture stays hidden every frame. Temporary ids 0x7e20..0x7e24 and strings
+from 0xf0200 are for pause. Title strings begin at 0xf0800. Camera follows the same selection and return path as the other children of Controls.
+The grouped pages no longer install the two Camera redirect hooks at 0x49c590 and 0x49cc58.
 
 The canvas is 1280 × 720 at 16:9. The frame uses the full height at 4:3 (960 × 720 logical pixels,
 including at 640 × 480) and extends horizontally on wider screens. The HUD setting bounds the container for
 titles, lists, previews and controls to 4:3, 16:9, 64:27, 32:9 or the screen width. It never extends beyond
-the output. The outer rails stay at the screen edges, including when gameplay has black bars.
+the output. The window leaves the paused scene visible around the controls.
 
 The Options callbacks publish a single-frame `MenuFrame`. For the other pages, `game/ovl/menu_native.h`
 reads the active player's GUI dictionary at display handoff. Title and pause use the game's cursor and
@@ -309,7 +311,7 @@ and title bar are discarded. The game packet stays intact for redraw and pause r
 no new game hooks, graphics API calls or asset files.
 
 At the title, Style offers Modern and Third Person. The per-save modes and Camera need a loaded game.
-Sound includes Mono / Stereo, Gameplay includes Subtitles and, with PAL data, Corrected Texts. Text language
+Text language
 changes immediately at the title.
 
 ### Input regression checks
@@ -317,14 +319,14 @@ changes immediately at the title.
 Use a fresh profile in a window. Repeat with mapped keys (arrows, Space for Cross, E for Triangle,
 Q and Left Shift for L1 and R1, Enter for Start). Check each prompt against the selected row.
 
-1. At the title, open Options. Check all six links and R1 Adjust Screen. Back out and enter Options again.
+1. At the title, open Options. Check all five links and R1 Adjust Screen. Back out and enter Options again.
    In pause select Controls. Wait for the old artwork delay. No illustration should appear.
 2. On Controls, Style and Buttons links press Left, Right and Right with Cross. The selection must stay on the
    link. Cross alone opens it. Triangle goes back to that link.
 3. On Style switch tabs from a page with no aim rows, then from a lower row. Check that Modern reveals aim
    settings and the selected tab stays framed. Cross on a choice or slider leaves it alone. Left and Right
    adjust the value. Cross toggles a switch. Check two modes at the title and four in a Ratchet level.
-4. In pause open Camera, check that Up skips its read-only mode line, then press Triangle. Controls must
+4. In pause open Camera, change an axis and the speed, then press Triangle. Controls must
    reopen on Camera. Start on Camera should resume without reopening Controls on the next visit.
 5. Scroll Buttons to Defaults and back. Try single D-pad taps and a held stick across the scroll boundary.
    The cursor must skip all blank cells. Switch devices with Left and Right. On a binding Cross starts assignment.
@@ -334,17 +336,42 @@ Q and Left Shift for L1 and R1, Enter for Start). Check each prompt against the 
    Reopen with the option off, including after a restart. Check the original picture stays hidden.
    Go to the last row, then back. On Graphics switch from Original to Enhanced and back.
    Down must not reach hidden settings. Start resumes play. At the title check that no Resume help is offered.
-7. At 640 × 480 check that the top and bottom rails touch the edges. On an ultrawide output try every HUD
+7. At 640 × 480 check that the window fits without letterboxing. On an ultrawide output try every HUD
    width and Fit Screen. Verify that only the inner span changes. Repeat with gameplay letterboxed.
 8. Open Missions, Weapons, Gadgets, Quick Select, Items, Help and Special. Check the selection and previews.
    Cycle pages with L2 / R2, switch quick-select rings with Square and leave each page.
-9. Use an isolated test memory card. Cancel creation, then create a save, change slot, save and decline an
+9. Change the two volumes and sound mode at the title and in pause. Check subtitles beside text and
+   voice. Change the two help settings and Quick Select pause under Gameplay. In Feedback start with
+   a save with vibration disabled. Raise the strength once and check that the native motor gate opens.
+10. Use an isolated test memory card. Cancel creation, then create a save, change slot, save and decline an
    overwrite. Load the occupied slot. Cancel Quit, then confirm and return to the title. Check for any
    parent menu behind each confirmation. Repeat R1 Adjust Screen from the title.
-10. Compare all 4,000 lines of a fixed headless pad run without opening Options, using `RAC3_RAMHASH=1` and
+11. Compare all 4,000 lines of a fixed headless pad run without opening Options, using `RAC3_RAMHASH=1` and
    separate `RAC3_RAMHASH_FILE` paths for the base, `RAC3_GUI_PAGES=0` and `RAC3_GUI_PAGES=1`.
 
-## The in-game pages (Graphics, Controls, Advanced): what RAC3's menu is, and the plan
+12. On an eligible upgraded weapon, check the original lock-on combination in the original controls.
+    Repeat with Modern. While aiming L2 is consumed by the port and R2 fires if Trigger Fire is enabled.
+    Changing the control style must never grant a weapon upgrade.
+
+### Automated settings checks
+
+Use a fresh profile and an isolated memory card for each run. Set `RAC3_GUI_PAGES=1`, `RAC3_HEADLESS=1`,
+`RAC3_CLOCK=1762400000` and `RAC3_PAD_SCRIPT` to the contents of the indicated file in `tools/checks`.
+Save the dumps in separate working directories with access to the game assets.
+
+| Script | Language | Frames | RAC3_RAMDUMPS |
+| --- | --- | --- | --- |
+| [menu_pause.txt](../tools/checks/menu_pause.txt) | it | 7550 | `3260,3840,4410,6010,6580,7390:ram` |
+| [menu_title.txt](../tools/checks/menu_title.txt) | de | 5010 | `2180,2470,3030:ram` |
+
+Run `python3 tools/checks/menu_settings.py PAUSE_DIR TITLE_DIR` to verify the changes to the game settings,
+including the camera's live copy. The script assumes the NTSC-U game's initial settings and an empty card.
+
+## Original menus and implementation history
+
+The following M7–M20 notes describe the original widgets, earlier navigation and the underlying settings providers.
+For current paths at the title and in pause, see [HD menus and grouped Options](#hd-menus-and-grouped-options-m3-revision-c).
+Both presentations use that structure.
 
 rac1 and rac2 add their pages to the game's Options built from the game's own widgets (rac1: copies of the Camera page and its
 settings widget; rac2: the Options display list, its icon table and count). RAC3's menu is another system, not rac1's: the

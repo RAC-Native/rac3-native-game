@@ -8,14 +8,13 @@ namespace rac3 {
 // orig: (none) The host model of the grouped Options pages: the pause menu's
 // (gui_pages.cpp) and the main menu's (front/fe_pages.cpp). Only the list
 // widget and its cells live in EE memory.
-enum class Section { Controls, Display, Graphics, Sound, Language, Gameplay, Controller, Style, Buttons, Mouse, Feedback };
-constexpr int kSections = 6; // those the Options list itself shows
-constexpr int kLinkCamera = -2; // PauseRow::link: the game's own Camera page
+enum class Section { Controls, Display, Graphics, Sound, Gameplay, Controller, Style, Camera, Buttons, Mouse, Feedback };
+constexpr int kSections = static_cast<int>(Section::Controller); // those the Options list itself shows
 enum class RowType { Choice, Toggle, Slider, Action, Reset, Controller, Tab };
 struct PauseRow {
     std::string name, value, help;
     RowType type = RowType::Choice;
-    int link = -1; // the Section that Cross opens, kLinkCamera, or -1
+    int link = -1; // the Section that Cross opens, or -1
 
     float fraction = -1.0f; // slider fill, normalized by the settings provider
 

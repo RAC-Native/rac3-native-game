@@ -964,7 +964,7 @@ inline Icon row_icon(const MenuFrame& m, int i) {
     switch (m.section) {
     case Section::Controls:
         switch (row.link) {
-        case kLinkCamera:
+        case int(Section::Camera):
             return Icon::Camera;
         case int(Section::Style):
             return Icon::Aim;
@@ -1005,10 +1005,11 @@ inline Icon row_icon(const MenuFrame& m, int i) {
         return Icon::Mouse;
     case Section::Feedback:
         return Icon::Pulse;
-    case Section::Language:
-        return i ? Icon::Speaker : Icon::Globe;
+    case Section::Camera:
+        return i == 2 ? Icon::Sliders : Icon::Camera;
     case Section::Sound:
-        return Icon::Speaker;
+        // Text, subtitles and corrected texts share the language icon.
+        return i == 5 || i >= 7 ? Icon::Globe : Icon::Speaker;
     case Section::Style:
         return i == 1 ? Icon::Eye : row.type == RowType::Slider ? Icon::Sliders : Icon::Aim;
     case Section::Graphics:
@@ -1020,7 +1021,7 @@ inline Icon row_icon(const MenuFrame& m, int i) {
         return i < int(std::size(display)) ? display[i] : Icon::Display;
     }
     case Section::Gameplay:
-        return Icon::Sliders;
+        return i == 3 ? Icon::Dpad : i == 4 ? Icon::Help : i == 5 ? Icon::Speaker : Icon::Sliders;
     }
     return Icon::Sliders;
 }

@@ -238,7 +238,10 @@ void sound_step(int r, int dir) {
         if ((dir > 0 && stereo) || (dir < 0 && !stereo)) return;
         eer::Q128 keep[32];  // (the game's handler called by address, the exchange's registers kept)
         std::memcpy(keep, eer::g_xr, sizeof keep);
-        dispatch_tr(front_addr(kSoundToggle), 0, 0, 0, 0, 0, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        // Only the title has 0x3b6548. In a level, use the same
+        // word and audio call as the original 0x48d9e8 action.
+        if (!dispatch_front()) ee_write<uint32_t>(kSoundWord, !stereo);
+        dispatch_tr(dispatch_front() ? front_addr(kSoundToggle) : 0x0013bfe0, dispatch_front() ? 0 : stereo, 0, 0, 0, 0, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
         std::memcpy(eer::g_xr, keep, sizeof keep);
         return;
     }

@@ -46,8 +46,8 @@ const GuiPage* g_pages[kMaxPages] = {};
 int g_n = 0;
 constexpr uint32_t kL1 = 0x4, kR1 = 0x8, kBack = 0x10;
 constexpr int kWindow = 6, kCapacity = 24;
-constexpr const char* titles[] = {"CONTROLS",   "DISPLAY", "GRAPHICS", "SOUND", "LANGUAGE", "GAMEPLAY",
-                                  "Controller", "Style",   "Buttons",  "Mouse", "Feedback"};
+constexpr const char* titles[] = {"CONTROLS", "DISPLAY", "GRAPHICS", "Audio & Language", "GAMEPLAY",
+                                  "Controller", "Style", "CAMERA", "Buttons", "Mouse", "Feedback"};
 constexpr uint32_t kPauseText = 0x7e20;
 constexpr uint32_t kPauseBlock = 0xf0200; // 0xf0800 starts the front end
 constexpr uint32_t kTitleSlot = kPauseBlock + 7 * kSlot;
@@ -57,8 +57,6 @@ PauseModel model = nullptr;
 struct PauseState {
     Section section = Section::Controls;
     int returnRow = 0;
-    int cameraRow = -1;
-    bool resumeAfterCamera = false;
     int last = 0, lastFirst = 0; // the frame before's
     int title = -1;
 
@@ -70,7 +68,9 @@ struct PauseState {
     bool child() const { return section >= Section::Controller; }
 };
 PauseState ui;
-int entries() { return model ? kSections - 1 : g_n; }
+// Grouped lists keep Save and Load, then replace both Camera and A/V.
+int first_page() { return model ? 2 : kQuit; }
+int entries() { return model ? kSections : g_n; }
 
 int g_swaps = 0;   // (the table swapped in: nested calls leave it)
 uint8_t g_saved[(5 + kSections + 1) * kEntry];
@@ -111,9 +111,9 @@ uint32_t font_accent(uint32_t cp) {
 // a string into EE RAM (gui_put, gui_pages.h)
 uint32_t put(uint32_t at, const std::string& s, uint32_t n) { return gui_put(at, s, n); }
 
-uint32_t table_bytes() { return (5 + static_cast<uint32_t>(entries()) + 1) * kEntry; }
+uint32_t table_bytes() { return (first_page() + entries() + 2) * kEntry; }
 
-// orig: (none) (M7) the Options list's table with our entries put in place (after Audio / Visual, before Quit Game); false when the
+// orig: (none) (M7) the Options list's table with our entries put in place; false when the
 // table is not level 1's
 bool swap_in() {
     if (g_swaps > 0) {
@@ -128,20 +128,15 @@ bool swap_in() {
     const uint32_t av = kTable() + kAudioVisual * kEntry;
     uint32_t quit[4];
     for (uint32_t o = 0; o < 4; ++o) quit[o] = lw(kTable() + kQuit * kEntry + o * 4);
-    if (model) {
-        // Controls takes the camera entry's place and pad illustration.
-        // Leave the original camera action in the restored table for the hub.
-        sw(kTable() + 2 * kEntry, kPauseText);
-        sw(kTable() + 2 * kEntry + 8, lw(av + 8));
-    }
-    for (int k = 0; k < entries(); ++k) { // ours: the Audio / Visual entry's action (it opens that page's screen) and picture
-        const uint32_t e = kTable() + (kQuit + k) * kEntry;
-        sw(e, (model ? kPauseText + 1 : kTextBase) + k);
+    const auto action = lw(av + 8), picture = lw(av + 0xc);
+    for (int k = 0; k < entries(); ++k) {
+        const uint32_t e = kTable() + (first_page() + k) * kEntry;
+        sw(e, (model ? kPauseText : kTextBase) + k);
         sw(e + 4, 1);
-        sw(e + 8, lw(av + 8));
-        sw(e + 0xc, lw(av + 0xc));
+        sw(e + 8, action);
+        sw(e + 0xc, picture);
     }
-    const uint32_t q = kTable() + (kQuit + entries()) * kEntry;
+    const uint32_t q = kTable() + (first_page() + entries()) * kEntry;
     for (uint32_t o = 0; o < 4; ++o) {
         sw(q + o * 4, quit[o]);
         sw(q + kEntry + o * 4, 0);
@@ -149,13 +144,11 @@ bool swap_in() {
     g_swaps = 1;
     return true;
 }
-// orig: (none) (M7) the bytes after the game's first four entries put back (what the game wrote in those four kept)
+// orig: (none) (M7) Restore only the replaced entries. Keep changes to Save and Load.
 void swap_out() {
     if (--g_swaps > 0) return;
     const uint32_t n = table_bytes();
-    if (model)
-        for (uint32_t i = 2 * kEntry; i < 3 * kEntry; ++i) sb(kTable() + i, g_saved[i]);
-    for (uint32_t i = kQuit * kEntry; i < n; ++i) sb(kTable() + i, g_saved[i]);
+    for (uint32_t i = first_page() * kEntry; i < n; ++i) sb(kTable() + i, g_saved[i]);
 }
 
 eer::TrRet call_orig(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3, float f0,
@@ -277,33 +270,15 @@ eer::TrRet options_picture_hook(HOOK_PARAMS) {
 }
 
 // orig: (none) (M7) the Options page's input (0x48e670, hook; a1 the presses): with our entries; Cross on one of ours shows its
-// page on the Audio / Visual screen (the entry's action, that page's), on Audio / Visual the game's own
+// page on the Audio / Visual screen (the entry's action, that page's)
 eer::TrRet options_input_hook(HOOK_PARAMS) {
     if (!level1() || !swap_in()) return call_orig(orig, ORIG_ARGS);
-    // Camera's native Back opens Options. Once that screen owns the
-    // widget again, use the normal Controls action to restore its parent.
-    const int resume = ui.cameraRow;
-    if (model && ui.resumeAfterCamera) {
-        // The native Camera action always goes through Options. Forward
-        // Start once so the parent performs its own resume action.
-        ui.resumeAfterCamera = false;
-        a1 = 0x800;
-    } else if (model && resume >= 0) {
-        ui.cameraRow = -1;
-        sw(kList() + 4, 0);
-        sw(kList() + 8, 2);
-        a1 = kCross;
-    }
     if (model && (a1 & (kLeft | kRight))) a1 &= ~(kLeft | kRight | kCross);
     const bool root = ui.mode < 0;
     if ((a1 & kCross) != 0) {
         const int sel = static_cast<int>(lw(kList() + 4) + lw(kList() + 8));
         ui = {};
-        if (resume >= 0) ui.returnRow = resume;
-        if (model && sel == 2)
-            ui.mode = 0;
-        else if (sel >= kQuit && sel < kQuit + entries())
-            ui.mode = sel - kQuit + (model ? 1 : 0);
+        if (sel >= first_page() && sel < first_page() + entries()) ui.mode = sel - first_page();
         if (model && ui.mode >= 0) ui.section = static_cast<Section>(ui.mode);
     }
     const eer::TrRet r = call_orig(orig, ORIG_ARGS);
@@ -434,7 +409,7 @@ void step(int row, int direction) {
 
 // orig: (none) The game moves its cursor before the input hook. Leave
 // Start, Select and returning from a top-level page to the native menu.
-bool pause_input(uint32_t keys, uint32_t screen) {
+bool pause_input(uint32_t keys) {
     const int sel = static_cast<int>(lw(kAvSel()));
     if (keys & 0x900) return false;
     if ((keys & kBack) && ui.resetPending) {
@@ -457,15 +432,6 @@ bool pause_input(uint32_t keys, uint32_t screen) {
         } else if (link == -1) {
             ui.resetPending = false;
             step(sel, dir);
-        } else if (link == kLinkCamera) {
-            // As in the original Camera action (0x48ef40), but close
-            // the active Controls screen, not its Options parent.
-            game(0x004a7368, 4);
-            ui.cameraRow = sel;
-            const auto camera = dispatch_hook_call(0x0049b908, 0);
-            game(0x00513758, camera.v0);
-            game(0x005120b8, screen);
-            return true;
         } else {
             ui.returnRow = sel;
             ui.section = static_cast<Section>(link);
@@ -475,35 +441,6 @@ bool pause_input(uint32_t keys, uint32_t screen) {
         return false;
     game(0x004a7368, 4);
     return true;
-}
-
-// orig: (none) Camera keeps the game's diagram, explanations and values.
-// Its first line reflects Style. Start at the first editable row, as for
-// the game's own restricted camera list. No second mode selector.
-HookFn prior_camera = nullptr;
-HookFn prior_values = nullptr;
-eer::TrRet camera_values_hook(HOOK_PARAMS) {
-    // 0x49bf38 refreshes the values immediately after 0x49cbd0. That
-    // handler gives changes priority, then opens Options for all three
-    // exit keys. Only Triangle should restore the Controls row.
-    if (level1() && ui.cameraRow >= 0) {
-        const auto pad = lw(0x001d52fc);
-        const uint32_t keys = pad ? lw(pad + 0x1c4) : 0;
-        if (!(keys & 0xa040) && (keys & 0x900)) {
-            ui.resumeAfterCamera = (keys & 0x800) != 0;
-            ui.cameraRow = -1;
-        }
-    }
-    return prior_values ? prior_values(orig, ORIG_ARGS) : call_orig(orig, ORIG_ARGS);
-}
-eer::TrRet camera_list_hook(HOOK_PARAMS) {
-    const auto ret = prior_camera ? prior_camera(orig, ORIG_ARGS) : call_orig(orig, ORIG_ARGS);
-    if (level1() && ui.mode == 0 && ui.section == Section::Controls && lw(kList() + 0xc) == 6) {
-        const XrKeep keep;
-        game(0x00495108, kList(), 0, 4);
-        sw(kList() + 8, 1);
-    }
-    return ret;
 }
 
 // orig: (none) (M7) the Audio / Visual page's rows' texts and values (0x48d1a8, hook): ours while our page is shown; its picture
@@ -546,7 +483,7 @@ eer::TrRet av_input_hook(HOOK_PARAMS) {
     if (model && level1() && ui.mode >= 0) {
         {
             const XrKeep keep;
-            if (pause_input(static_cast<uint32_t>(a1), static_cast<uint32_t>(a0))) return {0, f0};
+            if (pause_input(static_cast<uint32_t>(a1))) return {0, f0};
         }
         return call_orig(orig, ORIG_ARGS);
     }
@@ -597,20 +534,23 @@ void menu_publish(PauseList list, Section section, int selected, int first, bool
         // Several native callbacks may refresh the same root in one frame.
         if (pending && pending->root && pending->front == front && pending->selected == selected &&
             pending->language == static_cast<int>(lbu(kLanguage))) return;
-        constexpr const char* names[] = {"Save", "Load", "CONTROLS", "Audio / Visual", "DISPLAY", "GRAPHICS",
-                                         "SOUND", "LANGUAGE", "GAMEPLAY", "Quit Game"};
-        constexpr const char* notes[] = {"Save progress", "Open a save", "Pad, aim and buttons", "Original options",
-                                         "Window and resolution", "Quality and detail", "Mix and speakers",
-                                         "Text and voices", "Game options", "Return to title"};
-        constexpr const char* hints[] = {"Save your progress.", "Continue from a saved game.", "Set up your controller, aim and buttons.",
-                                         "Open the game's audio and video settings.", "Choose the window size, resolution and field of view.",
-                                         "Adjust lighting, shadows and effects.", "Choose the audio mix and output channels.",
-                                         "Choose the languages for text and speech.", "Set up movies, fades and focus behaviour.",
-                                         "Leave the game and return to the title screen."};
+        // Icon numbers are independent of the order of the sections.
+        struct Entry { const char *name, *note, *help; int icon; };
+        constexpr Entry links[] = {
+            {"Save", "Save progress", "Save your progress.", 0},
+            {"Load", "Open a save", "Continue from a saved game.", 1},
+            {titles[0], "Pad, aim and buttons", "Set up your controller, aim and buttons.", 2},
+            {titles[1], "Window and resolution", "Choose the window size, resolution and field of view.", 4},
+            {titles[2], "Quality and detail", "Adjust lighting, shadows and effects.", 5},
+            {titles[3], "Sound and subtitles", "Adjust sound, languages and subtitles.", 6},
+            {titles[4], "Game options", "Set up movies, fades and focus behaviour.", 8},
+            {"Quit Game", "Return to title", "Leave the game and return to the title screen.", 9},
+        };
+        static_assert(std::size(links) == kSections + 3);
         list = {};
-        for (int i = 0; i < 10; ++i) {
-            if (front && (i < 2 || i == 3 || i == 9)) continue;
-            list.rows.push_back({gui_text(names[i]), gui_text(notes[i]), gui_text(hints[i]), RowType::Choice, i});
+        for (int i = front ? 2 : 0; i < (front ? 2 + kSections : 3 + kSections); ++i) {
+            const auto& e = links[i];
+            list.rows.push_back({gui_text(e.name), gui_text(e.note), gui_text(e.help), RowType::Choice, e.icon});
         }
         first = 0;
     }
@@ -702,12 +642,6 @@ uint32_t gui_put(uint32_t at, const std::string& s, uint32_t n) {
 }
 
 void gui_pages_install() {
-    if (model) {
-        prior_values = dispatch_hook_of(0x0049cc58);
-        dispatch_set_hook(0x0049cc58, &camera_values_hook);
-        prior_camera = dispatch_hook_of(0x0049c590);
-        dispatch_set_hook(0x0049c590, &camera_list_hook);
-    }
     dispatch_set_hook(0x004181a0, &text_hook);
     dispatch_set_hook(0x0048e948, &options_list_hook);
     dispatch_set_hook(0x0048e830, &options_picture_hook);

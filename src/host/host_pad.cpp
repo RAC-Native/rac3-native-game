@@ -648,9 +648,10 @@ void controls_step(int i, int dir) {
         g_bindings.mouse_sensitivity = static_cast<float>(n) / 4.0f;
         g_dirty = true;
     } else if (i == kRowVibration) {  // (Off, 25 %, 50 %, 75 %, 100 %)
-        const int v = static_cast<int>(std::lround(g_bindings.vibration * 4.0f));
+        const int v = ee_read<uint8_t>(0x1439fe) ? static_cast<int>(std::lround(g_bindings.vibration * 4.0f)) : 0;
         const int n = dir == 0 ? (v >= 4 ? 0 : v + 1) : std::clamp(v + dir, 0, 4);
         g_bindings.vibration = static_cast<float>(n) / 4.0f;
+        ee_write<uint8_t>(0x1439fe, n != 0);
         g_dirty = true;
     } else if (i == kRowReset && dir == 0) {
         hi::reset_device(g_bindings, g_device);
@@ -688,7 +689,11 @@ PauseList pause_controls(Section section, int action, int direction) {
     read_style();
     PauseList list;
     auto tr = enhance::page_text;
-    auto style_name = [&] { return style.style == Style::kModern ? tr("MODERN") : row_value(Row::kStyle, style, lang); };
+    auto style_name = [&] {
+        if (style.style == Style::kModern) return tr("MODERN");
+        if (style.style == Style::kLockStrafe) return tr("Lock-Strafe");
+        return row_value(Row::kStyle, style, lang);
+    };
     auto add = [&](int i, const char* hint, RowType type = RowType::Choice) {
         if (action == static_cast<int>(list.rows.size())) controls_step(i, direction);
         std::string name, value;
@@ -726,10 +731,10 @@ PauseList pause_controls(Section section, int action, int direction) {
         };
         link(Section::Controller, "Controller", value_of(kRowController), "Choose the controller");
         link(Section::Style, "Style", style_name(), "Style and aim");
-        if (!front) list.rows.push_back({tr("CAMERA"), "", tr("Axes and rotation speed"), RowType::Choice, kLinkCamera});
+        if (!front) link(Section::Camera, "CAMERA", "", "Axes and rotation speed");
         link(Section::Buttons, "Buttons", value_of(kRowDevice), "Change the buttons");
         link(Section::Mouse, "Mouse", "", "Mouse settings");
-        link(Section::Feedback, "Feedback", value_of(kRowVibration), "Pad effects");
+        link(Section::Feedback, "Feedback", ee_read<uint8_t>(0x1439fe) ? value_of(kRowVibration) : tr("Off"), "Pad effects");
         break;
     }
     case Section::Controller:
@@ -763,8 +768,38 @@ PauseList pause_controls(Section section, int action, int direction) {
         add(kRowMouseSens, "Mouse speed", RowType::Slider);
         add(kRowInvert, "Vertical axis", RowType::Toggle);
         break;
+    case Section::Camera: {
+        if (front) break;
+        // The game's 0x49c368 and 0x49d6c8 update both the saved setting
+        // and the live player-one copy. Each camera mode has its own axes.
+        const unsigned m = std::min<unsigned>(ee_read<uint8_t>(mode), 2);
+        for (int i = 0; i < 3; ++i) {
+            const auto saved = 0x143964 + 0x10 * m + i * 0x30;
+            const auto active = 0x143a10 + 0x20 * m + i * 0x60;
+            int value = ee_read<uint32_t>(saved);
+            if (action == i) {
+                value = i == 2 ? std::clamp(value + 2 * direction, 0, 100) : int(!value);
+                ee_write<uint32_t>(saved, value);
+                ee_write<uint32_t>(active, value);
+            }
+            if (i == 2) {
+                list.rows.push_back({tr("Rotation speed"), std::to_string(value) + "%", tr("Axes and rotation speed"), RowType::Slider});
+                list.rows.back().fraction = value / 100.f;
+            } else {
+                list.rows.push_back({tr(i ? "Horizontal axis" : "Vertical axis"), tr(value ? "Inverted" : "Normal"),
+                                     tr("Axes and rotation speed"), RowType::Choice});
+            }
+        }
+        break;
+    }
     case Section::Feedback:
         add(kRowVibration, "Pad effects", RowType::Slider);
+        // Old saves may have the native motor gate off. One strength
+        // control drives both settings, without changing a save on read.
+        if (!ee_read<uint8_t>(0x1439fe)) {
+            list.rows.front().fraction = 0;
+            list.rows.front().value = tr("Off");
+        }
         option(kRowAdaptive);
         if (list.rows.size() == 1) list.guide = {tr("Triggers") + ":", tr("Modern + DualSense")};
         break;
