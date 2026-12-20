@@ -34,10 +34,29 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 W = os.path.abspath(os.path.join(HERE, '..', '..'))
-sys.path[:0] = [os.path.join(HERE, '..', '..', 'engine', 'tools', 'codegen'), HERE]  # (prefer the engine's shared translators, including regflow.wide)
+ENGINE_CODEGEN = os.path.abspath(os.path.join(W, 'engine', 'tools', 'codegen'))
+sys.path[:0] = [ENGINE_CODEGEN, HERE]  # prefer the engine's shared code generators
 import image  # noqa: E402
 import mips2cpp  # noqa: E402
-import regflow  # noqa: E402
+
+# Load regflow from the engine codegen directory by filename. A plain
+# `import regflow` can resolve to another same-named module (for example, a
+# tools/codegen copy) that does not implement the wide-register analysis used
+# below. Loading this exact file also makes the dependency independent of
+# the caller's working directory and the rest of sys.path ordering.
+import importlib.util  # noqa: E402
+
+_REGFLOW_PATH = os.path.join(ENGINE_CODEGEN, 'regflow.py')
+if not os.path.isfile(_REGFLOW_PATH):
+    raise ImportError('mkall: engine codegen regflow.py not found: %s' % _REGFLOW_PATH)
+_regflow_spec = importlib.util.spec_from_file_location('regflow', _REGFLOW_PATH)
+if _regflow_spec is None or _regflow_spec.loader is None:
+    raise ImportError('mkall: cannot load engine codegen regflow.py: %s' % _REGFLOW_PATH)
+regflow = importlib.util.module_from_spec(_regflow_spec)
+sys.modules['regflow'] = regflow
+_regflow_spec.loader.exec_module(regflow)
+if not callable(getattr(regflow, 'wide', None)):
+    raise ImportError('mkall: engine codegen regflow.py does not provide wide(): %s' % _REGFLOW_PATH)
 
 DECL_LINE = re.compile(r'^\s*([\w:<>&\* ]+?)\s+(\w+)\s*\(([^;{]*)\)\s*;(.*)$')
 ORIG = re.compile(r'orig(?:\((\w+)\))?:\s*0x0*([0-9a-fA-F]+)\b')
