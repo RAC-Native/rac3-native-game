@@ -13,7 +13,8 @@ Usage (from the repository's root, through ./setup.sh; on Windows setup.cmd, the
                                                  and whether it is there, at the commit this checkout pins, unmodified
 
 Each run (the first and the ones after a git pull) first brings engine/ to the commit this checkout pins (git submodule
-update --init --recursive); a checkout without git (a release package) must have engine/ already.
+update --init --recursive). A folder without git (GitHub's "Download ZIP", which never carries the submodule) gets the
+release of rac-engine the game pins (CMakeLists.txt's RAC_GAME_ENGINE_VERSION) from GitHub instead (engine_fetch_zip).
 
 Everything it writes goes to assets/ (never committed) and build/: the disc's link and its boot ELF, the game's
 executable unpacked by the ported loader (build/rac3-unpack), the code generated from it (tools/codegen/generate_all.py:
@@ -22,6 +23,8 @@ assets/generated/src/), then the build.
 import argparse
 import json
 import os
+import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -102,6 +105,9 @@ def engine_check():
     if not os.path.isfile(os.path.join(ROOT, "engine", "CMakeLists.txt")):
         return False, "engine/ is missing or empty: run ./setup.sh (git submodule update --init)"
     if not os.path.exists(os.path.join(ROOT, ".git")):
+        stamp = engine_stamp()
+        if stamp:
+            return True, f"engine/ is rac-engine {stamp} (fetched by the setup: this folder is not a git clone)"
         return True, "engine/ present (not a git checkout: as packaged)"
     try:
         st = subprocess.run(["git", "submodule", "status", "engine"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
@@ -128,9 +134,86 @@ def engine_check():
     return True, f"engine/ at {commit[:12]}, the commit this checkout pins, unmodified"
 
 
+# A folder without git (GitHub's "Download ZIP", issue #12): the zip has an empty engine/, and an engine copied there by
+# hand may be another version's (the configure then stops at "RAC_GAME_OPT_IN names 'formats'", or "a header has one home",
+# and mkall at regflow.wide). The game pins a release of rac-engine (docs/branches.md: CMakeLists.txt's
+# RAC_GAME_ENGINE_VERSION, the submodule at its tag): the setup downloads that release (public: no login needed).
+ENGINE_ARCHIVE = "https://github.com/RAC-Native/rac-engine/archive/refs/tags/v{}.zip"
+ENGINE_STAMP = os.path.join(ROOT, "engine", ".setup-engine-commit")  # (the release the setup unpacked into engine/)
+BUILD_DIR = os.path.join(ROOT, "build")
+
+
+def engine_stamp():
+    try:
+        with open(ENGINE_STAMP, encoding="ascii", errors="replace") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def engine_pinned_version():
+    """The release of rac-engine this version of the game pins (CMakeLists.txt's RAC_GAME_ENGINE_VERSION), or None."""
+    try:
+        with open(os.path.join(ROOT, "CMakeLists.txt"), encoding="utf-8") as f:
+            m = re.search(r"^\s*set\(RAC_GAME_ENGINE_VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)\s*\)", f.read(), re.M)
+    except OSError:
+        return None
+    return m.group(1) if m else None
+
+
+def engine_fetch_zip():
+    """In a folder without git: engine/ brought to the release of rac-engine the game pins, from GitHub. Does nothing when
+    engine/ is that release already (the setup's own download)."""
+    version = engine_pinned_version()
+    if version is None:
+        return
+    tag = f"v{version}"
+    if engine_stamp() == tag:
+        return
+    import urllib.request
+    import zipfile
+    print(f"[setup] engine/: this version of the game pins rac-engine {tag}; downloading it (this folder is not a git "
+          "clone)...", flush=True)
+    engine = os.path.join(ROOT, "engine")
+    os.makedirs(BUILD_DIR, exist_ok=True)
+    archive = os.path.join(BUILD_DIR, "engine-download.zip")
+    unpack = os.path.join(BUILD_DIR, "engine-unpack.tmp")
+    shutil.rmtree(unpack, ignore_errors=True)
+    try:
+        req = urllib.request.Request(ENGINE_ARCHIVE.format(version), headers={"User-Agent": "rac3-native-setup"})
+        with urllib.request.urlopen(req, timeout=120) as r, open(archive, "wb") as f:
+            shutil.copyfileobj(r, f)
+        with zipfile.ZipFile(archive) as zf:
+            zf.extractall(unpack)
+    except Exception as e:
+        shutil.rmtree(unpack, ignore_errors=True)
+        sys.exit(f"[setup] could not download rac-engine {tag} into engine/ ({e}): check your internet connection, then "
+                 "run the setup again.")
+    finally:
+        if os.path.exists(archive):
+            os.remove(archive)
+    tops = [os.path.join(unpack, d) for d in os.listdir(unpack) if os.path.isdir(os.path.join(unpack, d))]
+    if len(tops) != 1 or not os.path.isfile(os.path.join(tops[0], "CMakeLists.txt")):
+        shutil.rmtree(unpack, ignore_errors=True)
+        sys.exit(f"[setup] the rac-engine {tag} download does not look like the engine; engine/ was not changed.")
+    if os.path.isdir(engine) and os.listdir(engine):
+        old = os.path.join(BUILD_DIR, "engine-previous")
+        shutil.rmtree(old, ignore_errors=True)
+        shutil.move(engine, old)  # (kept once, in case it was someone's own engine work)
+        print("[setup] the previous engine/ was moved to build/engine-previous")
+    shutil.rmtree(engine, ignore_errors=True)
+    shutil.move(tops[0], engine)
+    shutil.rmtree(unpack, ignore_errors=True)
+    with open(ENGINE_STAMP, "w", encoding="ascii") as f:
+        f.write(tag + "\n")
+    print(f"[setup] engine/ is rac-engine {tag}, the release this version of the game pins")
+
+
 def engine_update():
-    """engine/ brought to the commit this checkout pins (in a git checkout; a release package has it already)."""
-    if os.path.exists(os.path.join(ROOT, ".git")):
+    """engine/ brought to the commit this checkout pins: with git in a clone, from GitHub's zip in a folder without git."""
+    if not os.path.exists(os.path.join(ROOT, ".git")):
+        engine_fetch_zip()
+    else:
         try:
             subprocess.run(["git", "submodule", "update", "--init", "--recursive"], cwd=ROOT, check=True)
         except OSError:
