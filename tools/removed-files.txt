@@ -1,0 +1,65 @@
+# Files older versions of the game had and this one does not (deleted, most moved into rac-engine). A source zip
+# unpacked over an older one leaves them behind, and they win over the engine's (tools/codegen's modules come first in
+# sys.path: "regflow has no attribute 'wide'"): tools/setup.py moves them to build/removed-files/ in a folder without git.
+# Made with: git log --diff-filter=D --name-only --format= -- tools/ src/ runtime/, less the files the tree has; a
+# path added back must leave this list.
+runtime/ee/ee_interpreter.cpp
+runtime/ee/ee_thread.cpp
+runtime/ee/ee_timer.cpp
+runtime/gs/gs_emu.cpp
+runtime/gs/gs_state.cpp
+runtime/gs/gs_store.cpp
+runtime/iop/iop_modules.cpp
+runtime/iop/iop_ram.cpp
+runtime/iop/snd989_iop.cpp
+runtime/iop/snd989_stream.cpp
+runtime/ipu/movie_hw.cpp
+runtime/kernel/disc.cpp
+runtime/kernel/ee_callback.cpp
+runtime/kernel/ee_hw.cpp
+runtime/kernel/ee_kernel.cpp
+runtime/kernel/ee_memory.cpp
+runtime/sif/sif_rpc.cpp
+runtime/vk/vk_context.cpp
+runtime/vu/vif_unpack.cpp
+runtime/vu/vu0.cpp
+runtime/vu/vu1.cpp
+runtime/vu/vu_interpreter.cpp
+runtime/vu/vu_xgkick.cpp
+src/formats/mrp_textures.cpp
+src/formats/wad_lz.cpp
+src/formats/world_mrp.cpp
+src/game/dispatch.cpp
+src/game/dispatch_observe.h
+src/game/lib/libmc.cpp
+src/game/lib/libpad.cpp
+src/game/lib/libpad_host.h
+src/game/loader/loader.cpp
+src/host/audio_limiter.h
+src/host/dualsense.cpp
+src/host/dualsense.h
+src/host/host_input.cpp
+src/host/host_input.h
+src/host/rumble.cpp
+src/host/rumble.h
+src/host/vk_safety.cpp
+src/host/vk_safety.h
+src/io/byte_reader.h
+src/jobs/job_pool.cpp
+src/jobs/job_pool.h
+src/mrp/mrp_world_check.cpp
+src/mrp/mrp_world_check.h
+src/mrp/world_assets.cpp
+src/mrp/world_mrp.cpp
+src/perf/pose_hand.cpp
+src/platform/platform_posix.cpp
+src/platform/platform_win32.cpp
+src/profiler/host_profiler.cpp
+tools/codegen/gen_common.py
+tools/codegen/mips2cpp.py
+tools/codegen/r5900dis.py
+tools/codegen/regflow.py
+tools/codegen/vu2cpp.py
+tools/codegen/vu2cpp_fast.py
+tools/codegen/vu_micro.py
+tools/codegen/vu_timing.py

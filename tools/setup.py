@@ -209,9 +209,32 @@ def engine_fetch_zip():
     print(f"[setup] engine/ is rac-engine {tag}, the release this version of the game pins")
 
 
+def move_removed_files():
+    """In a folder without git: the files of an older version (tools/removed-files.txt) moved to build/removed-files/."""
+    try:
+        with open(os.path.join(ROOT, "tools", "removed-files.txt"), encoding="utf-8") as f:
+            paths = [l.strip() for l in f if l.strip() and not l.startswith("#")]
+    except OSError:
+        return
+    moved = 0
+    for rel in paths:
+        src = os.path.join(ROOT, *rel.split("/"))
+        if not os.path.isfile(src):
+            continue
+        dst = os.path.join(BUILD_DIR, "removed-files", *rel.split("/"))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if os.path.exists(dst):
+            os.remove(dst)
+        shutil.move(src, dst)
+        moved += 1
+    if moved:
+        print(f"[setup] {moved} files of an older version (unpacked over it, not in this one) moved to build/removed-files/")
+
+
 def engine_update():
     """engine/ brought to the commit this checkout pins: with git in a clone, from GitHub's zip in a folder without git."""
     if not os.path.exists(os.path.join(ROOT, ".git")):
+        move_removed_files()
         engine_fetch_zip()
     else:
         try:
