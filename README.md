@@ -71,5 +71,5 @@ git config core.hooksPath tools/git-hooks
 
 ## Licence
 
-The project's own code is under the [MIT licence](LICENSE). The third-party components are listed in
+The project's own code is under the [MIT licence](LICENSE) (RAC-Native contributors, see [CREDITS.md](CREDITS.md)). The third-party components are listed in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
