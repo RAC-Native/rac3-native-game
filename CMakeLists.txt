@@ -48,8 +48,8 @@ set(RAC_GAME_APP_NAME rac3-native)
 set(RAC_GAME_ENV_PREFIX RAC3_)  # (every variable the engine reads keeps its RAC3_ name: RAC_ENV("DUALSENSE_OUT"))
 set(RAC_GAME_NAMESPACE rac3)
 set(RAC_GAME_ENGINE_API 0)
-# the engine release engine/ is pinned to (the tag v0.1.0, engine/CHANGELOG.md): the configure stops when they differ
-set(RAC_GAME_ENGINE_VERSION 0.1.8)
+# the engine release engine/ is pinned to (the tag v0.1.9, engine/CHANGELOG.md): the configure stops when they differ
+set(RAC_GAME_ENGINE_VERSION 0.1.9)
 set(RAC_GAME_TRACE_ID 3)  # (A3: the behaviour trace's header word)
 set(RAC_GAME_REQUIRED_OPTIONS -frounding-math -ffp-contract=off -fno-strict-aliasing)  # (checked by the engine)
 set(RAC_GAME_RENDERER_ROW "Options > Graphics > Renderer")  # (A2: the log's words when the GPU is lost)
