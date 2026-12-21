@@ -105,9 +105,16 @@ def callbacks(img):
                         seen.add(t)
                         out.append(t)
                     break
+        # (a lui's half copied to another register before its addiu: daddu / addu / or rd,rs,zero; level 5's 0x457100, the particles'
+        # table: lui s6,0x45 .. daddu a2,s6,zero .. addiu a2,a2,0x7100)
+        half = None
+        if op == 0 and (w & 0x7ff) in (0x2d, 0x21, 0x25) and (rs == 0 or rt == 0):
+            half = hi_of.get(rs or rt)
         r = level_map.writes(w)
         if r is not None:
             hi_of.pop(r, None)
+            if half is not None:
+                hi_of[r] = half
     # what opens a stack frame right after a function's end and nothing names: a function all the same, its address made in a way not
     # read above. Called without a port it stops the game (the dispatcher's TODO_PORT)
     for t in range(lo, hi, 4):
