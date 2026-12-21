@@ -14,6 +14,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <initializer_list>
 #include <unordered_map>
 
@@ -174,6 +175,7 @@ class Screen {
     // (three points to four pixels). Width follows the physical output.
     static constexpr float canvasH = 720, point = 4.f / 3.f;
     float width, sx, sy, left, right;
+    float height = canvasH / point;
     std::string tr(const std::string& s) const { return enhance::page_text_in(s, menu.language); }
 
     gs::Vertex vertex(Point p, Colour c) const {
@@ -325,13 +327,27 @@ class Screen {
     void tabs();
     void footer();
 
+    // The test pair shares both the live frame and the input model.
+    void pause_list(const std::vector<gs::Primitive>& source);
+    void metal(const std::vector<gs::Primitive>& source, bool plain);
+    void list_bar();
+    void list_hint();
+    void list_tabs(bool plain);
+    void list_rows(bool plain);
+
+    enum Key { Choose, Change, Cross, Style, Adjust, Back, Resume };
+    struct Prompt {
+        Key key;
+        const char* label;
+    };
+    std::vector<Prompt> prompts() const;
+
   public:
     bool backdrop = true;  // (prototype) the full-screen backdrop; off: the game's own frame under the window
     Screen(const MenuFrame& m, std::vector<gs::Primitive>& p, float winW, float winH, float fbw, float fbh, uint64_t frame)
         : menu(m), out(p) {
         // Fit the height on 4:3 and wide screens alike. Only the interactive
         // area obeys the HUD span. Rails and instruments reach the edges.
-        constexpr float height = canvasH / point;
         width = std::max(640.f, height * winW / winH);
         sx = fbw / width;
         sy = fbh / height;
@@ -356,7 +372,7 @@ class Screen {
     void draw(const std::vector<gs::Primitive>& source) {
         draw_page(source);
         hits.canvas_w = width;
-        hits.canvas_h = canvasH / point;
+        hits.canvas_h = height;
         hits.chosen[0] = menu.selected;
         hits.chosen[1] = menu.list.tab;
         if (hits.items.empty() || hits.items.front().owner != page_id) {  // (the page's identity even with nothing to point at)
@@ -372,6 +388,11 @@ class Screen {
         if (backdrop) background();
         else shade(56);
         if (dialog(source)) return;
+        if (!menu.front && !menu.list.rows.empty() && (menu.page == MenuPage::Hub || (menu.page == MenuPage::Options &&
+            (menu.root || menu.section == Section::Controls || menu.section == Section::Style || menu.section == Section::Buttons)))) {
+            pause_list(source);
+            return;
+        }
         if (menu.page == MenuPage::Game) {
             content(source);
             return;
@@ -1121,6 +1142,28 @@ inline void Screen::rows() {
     }
 }
 
+inline std::vector<Screen::Prompt> Screen::prompts() const {
+    const auto& row = menu.list.rows[menu.selected];
+    std::vector<Prompt> prompts;
+    if (menu.list.rows.size() > (menu.list.tab >= 0 ? 2u : 1u)) prompts.push_back({Choose, "Select"});
+    if (row.horizontal()) prompts.push_back({Change, "Change"});
+    if (row.cross()) {
+        const char* toggle = row.value == tr("On") ? "Disable" : row.value == tr("Off") ? "Enable" : "Toggle";
+        const char* action = menu.page == MenuPage::Camera || menu.page == MenuPage::AudioVideo ? "Toggle"
+                             : row.link != -1                                                   ? "Open"
+                             : row.type == RowType::Action                                      ? "Assign"
+                             : row.type == RowType::Reset  ? (menu.confirming ? "Confirm" : "Reset")
+                             : row.type == RowType::Toggle ? toggle
+                                                           : "Select";
+        prompts.push_back({Cross, action});
+    }
+    if (menu.list.tab >= 0) prompts.push_back({Style, "Style"});
+    if (menu.front && menu.root) prompts.push_back({Adjust, "Adjust screen"});
+    if (menu.page != MenuPage::Hub || !menu.front) prompts.push_back({Back, menu.confirming ? "Cancel" : "Back"});
+    if (!menu.front) prompts.push_back({Resume, "Resume"});
+    return prompts;
+}
+
 inline void Screen::footer() {
     const auto& row = menu.list.rows[menu.selected];
     if (!row.help.empty()) {
@@ -1151,28 +1194,7 @@ inline void Screen::footer() {
         }
     }
     frame(463, 44, 0x653810, 0x341e0d);
-    enum Key { Choose, Change, Cross, Style, Adjust, Back, Resume };
-    struct Prompt {
-        Key key;
-        const char* label;
-    };
-    std::vector<Prompt> prompts;
-    if (menu.list.rows.size() > (menu.list.tab >= 0 ? 2u : 1u)) prompts.push_back({Choose, "Select"});
-    if (row.horizontal()) prompts.push_back({Change, "Change"});
-    if (row.cross()) {
-        const char* toggle = row.value == tr("On") ? "Disable" : row.value == tr("Off") ? "Enable" : "Toggle";
-        const char* action = menu.page == MenuPage::Camera || menu.page == MenuPage::AudioVideo ? "Toggle"
-                             : row.link != -1                                                   ? "Open"
-                             : row.type == RowType::Action                                      ? "Assign"
-                             : row.type == RowType::Reset  ? (menu.confirming ? "Confirm" : "Reset")
-                             : row.type == RowType::Toggle ? toggle
-                                                           : "Select";
-        prompts.push_back({Cross, action});
-    }
-    if (menu.list.tab >= 0) prompts.push_back({Style, "Style"});
-    if (menu.front && menu.root) prompts.push_back({Adjust, "Adjust screen"});
-    if (menu.page != MenuPage::Hub || !menu.front) prompts.push_back({Back, menu.confirming ? "Cancel" : "Back"});
-    if (!menu.front) prompts.push_back({Resume, "Resume"});
+    const auto prompts = this->prompts();
     const float w = (right - left - 18) / prompts.size();
     float x = left + 9;
     for (auto [key, label] : prompts) {
@@ -1203,3 +1225,5 @@ inline void Screen::footer() {
 }
 } // namespace host::options
 } // namespace rac3
+
+#include <host/menu_list.h>
