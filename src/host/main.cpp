@@ -89,6 +89,7 @@
 #include <enhance/controls.h>
 #include <enhance/corrected_texts.h>
 #include <game/lib/movie_skip.h>
+#include <host/earlier_saves.h>
 #include <host/audio_out.h>
 #include <host/frame_pipe.h>
 #include <host/gs_display.h>
@@ -879,6 +880,7 @@ int main(int /*argc*/, char** /*argv*/) {
     // a headless run's in memory only, empty (deterministic), unless RAC3_MEMCARD_DIR names one
     if (const char* md = std::getenv("RAC3_MEMCARD_DIR"); md != nullptr || !headless) mc_card_insert(mc_default_card_dir());
     else mc_card_insert("");
+    host::earlier_saves_show(headless);  // (Ratchet & Clank 1's and 2's saves, which the game looks for on the card)
     // the sound: the device (not headless) and the WAV dump (RAC3_AUDIO_WAV), before the game's first sound command; (M20) in the form the
     // Sound page's Speakers and Mix keep (advanced_options.txt, read first)
     enhance::advanced_load(!headless);  // (M17: the Advanced page's global rows, advanced_options.txt)

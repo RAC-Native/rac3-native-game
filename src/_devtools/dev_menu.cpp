@@ -1049,7 +1049,7 @@ int dev_menu_game_frames() {
 namespace {
 // Testing (RAC3_DEVMENU_DO=<frame>:<action>[,..]): the menu's buttons pressed at those game frames (this function's calls),
 // for headless checks: give:<hex item>, equip:<hex item>, retire:<class>, freeze:<class>, unfreeze, kill, level:<n>,
-// save, load (the snapshot), move:<x>/<y>/<z> (a teleport), near:<class>, bolts:<n>, chunk:<n>, mobys:0 and items:0 (their lists), select:<class> (the Mobys tab's inspected moby), mrpoff:<layer>, renderer:mrp1|batch (the world renderer)
+// save, load (the snapshot), move:<x>/<y>/<z> (a teleport), near:<class>, bolts:<n>, chunk:<n>, scene:<hex flag>, mobys:0 and items:0 (their lists), select:<class> (the Mobys tab's inspected moby), mrpoff:<layer>, renderer:mrp1|batch (the world renderer)
 // and hide:<layer> (mrp_switches.h's Layer: 0 tfrag, 1 tie, 2 shrub, 3 moby), filter:vu|batches|2d (the GS replica's), gfx:<key>=<value> (a
 // Graphics setting: graphics_options.txt's keys, e.g. gfx:aspect=2)
 void testing_actions() {
@@ -1124,6 +1124,11 @@ void testing_actions() {
         else if (a.what == "chunk") {  // (chunk:<n>: the level's world piece n, as the missions load it; its place then with move:)
             game_call(FN_CHUNK_LOAD(), static_cast<uint64_t>(dec), 0);
             std::fprintf(stderr, "[devmenu] chunk %d in memory\n", r32(CHUNK()));
+        }
+        else if (a.what == "scene") {  // (scene:<hex flag>: queued and started as the level's triggers do it, main_loop.md)
+            game_call(LV(0x00417ad0), LV(0x001ea840), static_cast<uint64_t>(hex));
+            const uint64_t started = game_call(LV(0x00417c28), LV(0x001ea840), 0);
+            std::fprintf(stderr, "[devmenu] scene %x: %s\n", static_cast<unsigned>(hex), static_cast<uint32_t>(started) == 1 ? "started" : "refused");
         }
         else if (a.what == "bolts") w32(0x00142660, static_cast<uint32_t>(dec));  // (docs/reversing/main_loop.md)
         else if (a.what == "items") {  // (items:0: the items on stderr, the weapons' later versions left out)
