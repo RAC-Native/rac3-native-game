@@ -59,6 +59,11 @@ The settings are described in [Settings](docs/settings.md).
 - [Overview](docs/overview.md): the approach, and how a port is proved.
 - [Status](docs/status.md): where the port stands.
 - [Architecture](docs/architecture.md): the source tree and the rules the code follows.
+- [Rendering](docs/rendering.md), [Vulkan](docs/vulkan.md), [Performance](docs/performance.md): how the picture is
+  drawn and how fast.
+- [Audio](docs/audio.md), [Settings](docs/settings.md), [Input](docs/input.md), [Mods](docs/mods.md),
+  [online play](docs/online-mp.md) (a design): the other systems.
+- [RAC3 Native](docs/native.md): the way to a game with no translated code left.
 - [Decisions](docs/decisions.md): the architectural decisions.
 - [Branches](docs/branches.md): the branches and the engine's pin.
 - `docs/reversing/`: notes on how the game works.
