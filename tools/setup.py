@@ -5,7 +5,7 @@ Usage (from the repository's root, through ./setup.sh; on Windows setup.cmd, the
     ./setup.sh --iso <path-to-your-iso>          the first time (the disc is remembered in assets/setup-state.json)
     ./setup.sh                                   again after a git pull
     ./setup.sh --data-iso <path> [--data-iso ..] other discs, as sources of data only (another region's languages:
-                                                 not used by the game yet, see docs/setup.md)
+                                                 not used by the game yet, docs/decisions.md 14)
     ./setup.sh -j N                              build (and generate the code) with N jobs (default 4)
     ./setup.sh --force                           generate the game's code again even when it is up to date (hours on some PCs)
     ./setup.sh --update                          the same as a plain run, by the name the launcher uses (after its git pull)
