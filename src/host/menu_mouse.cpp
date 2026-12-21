@@ -5,6 +5,7 @@
 #include <rac/ui/pointer.h>
 
 #include <GLFW/glfw3.h>
+#include <atomic>
 
 #include <cstdio>
 #include <cstdlib>
@@ -24,6 +25,9 @@ constexpr uint16_t kUp = 0x1000, kDown = 0x4000;
 std::mutex g_lock;
 Screen g_screen;
 uint64_t g_serial = 0;
+// Only publish the selected page to the drawing thread. A different
+// question, even above the same save slots, always starts on No.
+std::atomic<uint32_t> g_yes{0};
 
 // --- testing: RAC3_MOUSE_SCRIPT="<frame>:<x>,<y>[,<buttons>];..." the mouse from a host frame on, in thousandths of the
 // window (0..1000 both ways), buttons any of l (left held), r (right held), u / d (one wheel notch); RAC3_MENU_MOUSE_LOG=1
@@ -133,6 +137,8 @@ void publish(Screen s) {
     ++g_serial;
 }
 
+bool question() { return st().open && st().screen.affirmative; }
+bool yes_selected(uint32_t page) { return page != 0 && g_yes.load() == page; }
 bool open() { return st().open; }
 bool used() { return st().pointer.used(); }
 void wheel(double dy) { st().pointer.wheel(dy); }
@@ -153,6 +159,7 @@ bool poll(GLFWwindow* win, bool cursor_free, uint64_t frame) {
         if (m.log)
             std::fprintf(stderr, "[menu-mouse] frame %llu: page %08x -> %08x\n", static_cast<unsigned long long>(frame), m.page,
                          m.screen.items.front().owner);
+        g_yes.store(0);
         m.page = m.screen.items.front().owner;
         m.menu.cancel();
         m.drop();
@@ -198,6 +205,7 @@ bool poll(GLFWwindow* win, bool cursor_free, uint64_t frame) {
     // the menu's side: what the pointer did, the pad's answer
     const rac::ui::PointerFrame p = m.pointer.take();
     if (!open) {
+        g_yes.store(0);
         m.menu.cancel();
         m.drop();
         m.press = 0;
@@ -213,6 +221,11 @@ bool poll(GLFWwindow* win, bool cursor_free, uint64_t frame) {
     const int group = m.group, chosen = s.chosen[group];
     // (the target counts as chosen while the presses bring the choice there: the confirm waits for it, not for the game)
     const rac::ui::Step step = m.menu.step(p, {m.page, group << kGroupShift | (m.target >= 0 ? m.target : chosen)});
+    if (s.affirmative) {
+        if (step.choose || step.confirm) g_yes.store(step.item.index == 0 ? m.page : 0);
+        m.press = step.back ? kTriangle : step.confirm ? kCross : 0;
+        return true;
+    }
     if (step.choose && step.item.kind == rac::ui::Item::Kind::kChoice) {
         const int g = step.item.index >> kGroupShift, i = step.item.index & ((1 << kGroupShift) - 1);
         if (g < 2 && i != s.chosen[g]) m.target = i, m.group = g, m.last_dir = 0, m.stuck = 0, m.pressed_from = -1;
@@ -246,6 +259,18 @@ uint16_t pad(uint16_t buttons) {
         m.pointer.other_input();
         m.drop();
         m.press = 0;
+    }
+    if (m.screen.affirmative) {
+        const auto press = fresh | m.press;
+        m.press = 0;
+        if (press & kTriangle) return kTriangle;
+        if (press & kCross) {
+            const bool yes = yes_selected(m.page);
+            g_yes.store(0);
+            return yes ? m.screen.affirmative : kTriangle;
+        }
+        if (press & 0xf000) g_yes.store(yes_selected(m.page) ? 0 : m.page);
+        return 0;
     }
     uint16_t out = 0;
     if (m.press != 0) {
