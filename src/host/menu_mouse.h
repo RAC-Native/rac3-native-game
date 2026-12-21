@@ -29,6 +29,7 @@ struct Screen {
     float canvas_w = 0.0f, canvas_h = 0.0f;  // the menu's logical units (menu_screen.h: width x 540)
     int chosen[2] = {-1, -1};                 // the chosen row, the chosen tab
     std::vector<rac::ui::Item> items;
+    uint16_t affirmative = 0; // original action, only for binary questions
 };
 
 // --- the drawing's thread: a menu drawn this frame
@@ -42,6 +43,8 @@ void wheel(double dy);  // the window's wheel while a menu is open (positive awa
 // The pad's buttons from the devices this frame (1 = pressed): the pointer's presses added
 uint16_t pad(uint16_t buttons);
 bool open();
+bool question();
+bool yes_selected(uint32_t page);
 bool used();  // clicked in the menu open now or the last one (the capture taken back when it closes)
 
 }  // namespace rac3::host::menu_mouse

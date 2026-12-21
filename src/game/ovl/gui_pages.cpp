@@ -525,8 +525,15 @@ static std::unique_ptr<MenuFrame> pending;
 std::unique_ptr<MenuFrame> menu_take(bool hd) {
     auto m = std::move(pending);
     if (!hd || !model) return {};
-    if (m || (!dispatch_front() && !level1())) return m;
-    return NativeMenu(dispatch_front()).snapshot(int(lbu(kLanguage)), ui.mode);
+    const bool front = dispatch_front();
+    if (!front && !level1()) return {};
+    // The slot widgets survive the switch to flight mode, but their strings
+    // are already being reused. Leave the picture to the ship renderer from
+    // the first frame of mode 6, before even looking up the old GUI bank.
+    // See travel_shown in gs_display.cpp for the two copies of the game mode.
+    if (lw(front ? 0x001d5b94 : LV(0x001d6694)) == 6) return {};
+    if (m) return m;
+    return NativeMenu(front).snapshot(int(lbu(kLanguage)), ui.mode);
 }
 
 void menu_publish(PauseList list, Section section, int selected, int first, bool front, bool root, bool confirming) {
