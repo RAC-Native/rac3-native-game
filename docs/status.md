@@ -1,5 +1,13 @@
 # Status
 
+**In testing.** The game runs from the boot to its levels, story and saves, with its sound and movies, on Linux and
+Windows. A complete playthrough from the start to the end has not been confirmed yet. The known bugs are in the
+[issues](https://github.com/RAC-Native/rac3-native-game/issues).
+
+## The work so far, step by step
+
+The notes below were written as each step was done: an early one may describe a limit that a later one removed.
+
 **Phases 0 to 2 under way.** The skeleton is in place, and the first code of the disc is ported and proved:
 the boot ELF's loader, which unpacks the game.
 

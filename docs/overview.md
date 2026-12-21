@@ -1,10 +1,17 @@
 # The approach
 
 rac3-native runs Ratchet & Clank: Up Your Arsenal (Ratchet & Clank 3, PS2, NTSC-U, `SCUS-97353`) as a
-native Linux program. It does
-this by porting the game's own code to C++, one function at a time, and proving each port against
-the original. This page explains what that means, how it differs from emulation and from
-decompilation projects, and how a port is checked.
+native program for Linux and Windows. It does this by turning the game's own code into C++ and proving the ports
+against the original. This page explains what that means, how it differs from emulation and from decompilation
+projects, and how a port is checked.
+
+**Today (2026-12-21).** Most of the game's code is not in this repository: the setup translates it from your own disc
+into C++ (`tools/codegen`, with the generators the ports share in rac-engine), the boot program, the front end and every
+level. Hand ports of single functions, checked against the original as described below, replace translated ones over
+time. The hardware layer is mostly the shared engine's now (`engine/`, [rac-engine](https://github.com/RAC-Native/rac-engine),
+release v0.1.8: its PS2 runtime `rac::ps2`, and the Vulkan device); `runtime/` keeps forwarding headers and RAC3's own
+parts. The picture is drawn with Vulkan (the default) or OpenGL. The numbered steps below describe the approach as it was
+first written (2026-10).
 
 ## Three ways to bring a PS2 game to a PC
 
@@ -50,7 +57,8 @@ and Daxter:
    hardware layer, `runtime/`.
 4. The 3D is not drawn through an emulated GS. A native OpenGL renderer, the MRP, draws what the
    game's own render code decided to draw, as in rac1-native-game
-   ([its Rendering page](https://github.com/RAC-Native/rac1-native-game/blob/main/docs/rendering.md)).
+   ([its Rendering page](https://github.com/RAC-Native/rac1-native-game/blob/main/docs/rendering.md)). Vulkan was added
+   later ([Vulkan](vulkan.md)).
 
 It is not an emulator: no MIPS code runs while you play. Everything that runs is C++ compiled for
 your machine. (The repository does contain an R5900 interpreter, `runtime/ee/ee_interpreter.cpp`,
