@@ -1127,7 +1127,7 @@ void testing_actions() {
         }
         else if (a.what == "scene") {  // (scene:<hex flag>: queued and started as the level's triggers do it, main_loop.md)
             game_call(LV(0x00417ad0), LV(0x001ea840), static_cast<uint64_t>(hex));
-            const uint64_t started = game_call(LV(0x00417c28), LV(0x001ea840), 0);
+            const uint64_t started = game_call(LV(0x00417c28), LV(0x001ea840)).v0;
             std::fprintf(stderr, "[devmenu] scene %x: %s\n", static_cast<unsigned>(hex), static_cast<uint32_t>(started) == 1 ? "started" : "refused");
         }
         else if (a.what == "bolts") w32(0x00142660, static_cast<uint32_t>(dec));  // (docs/reversing/main_loop.md)
