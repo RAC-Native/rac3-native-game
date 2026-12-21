@@ -28,7 +28,10 @@ std::vector<fs::path> places(const Earlier& g) {
     if (const char* e = std::getenv(g.given); e != nullptr) return *e != 0 ? std::vector<fs::path>{e} : out;  // (empty: none shown)
     if (const char* e = std::getenv(g.own); e != nullptr && *e != 0) out.emplace_back(e);
     if (const char* e = std::getenv("XDG_DATA_HOME"); e != nullptr && *e != 0) out.push_back(fs::path(e) / g.app);
-    if (const char* e = std::getenv("HOME"); e != nullptr && *e != 0) out.push_back(fs::path(e) / ".local" / "share" / g.app);
+    if (const char* e = std::getenv("HOME"); e != nullptr && *e != 0) {
+        out.push_back(fs::path(e) / ".local" / "share" / g.app);
+        out.push_back(fs::path(e) / "Library" / "Application Support" / g.app);  // (macOS)
+    }
     if (const char* e = std::getenv("APPDATA"); e != nullptr && *e != 0) out.push_back(fs::path(e) / g.app);
     // (the port's sources beside this game's: rac2-native keeps its card in the folder it is played from)
     std::error_code ec;
