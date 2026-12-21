@@ -153,7 +153,7 @@ void mouse_poll(GLFWwindow* win, bool cursor_free, uint64_t frame) {
     for (const auto& v : g_bindings.map)
         for (const auto& in : v) mouse_bound |= in.kind == hi::InputKind::kMouseAxis;
     const bool focused = glfwGetWindowAttrib(win, GLFW_FOCUSED) != 0;
-    const bool menu = menu_mouse::poll(win, cursor_free, frame);
+    const bool menu = menu_mouse::poll(win, g_bindings.menu_mouse, cursor_free, frame);
     if (menu && !g_menu_was) g_menu_resume = g_cursor_captured;
     if (g_cursor_captured && (!focused || cursor_free || menu || !g_bindings.mouse_look)) cursor_capture(win, false);
     if (g_menu_was && !menu && !cursor_free && (g_menu_resume || menu_mouse::used()) && focused && g_bindings.mouse_look && mouse_bound) {
@@ -462,7 +462,7 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
     // (M22) the Direct mouse when the game takes it this frame (player 0's follow camera turned in gameplay the frame before; asked
     // once a host frame): the right stick's mouse movement given to the camera as angles (src/enhance/controls.h)
     const bool game_direct = enhance::controls_mouse_direct();
-    if (!g_ready) menu_mouse::poll(nullptr, idle, frame);  // (no window: a test's pointer only, RAC3_MOUSE_SCRIPT)
+    if (!g_ready) menu_mouse::poll(nullptr, g_bindings.menu_mouse, idle, frame);  // (no window: a test's pointer only, RAC3_MOUSE_SCRIPT)
     if (g_ready || g_sim_on) {
         std::lock_guard<std::mutex> lk(g_m);
         if (g_ready) mouse_poll(win, idle, frame);
@@ -535,10 +535,11 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
 namespace {
 // the Controls page's rows: the device, (2026-12-15) the controller, the control style's (kept in control_styles.txt), the remapping rows
 // (host_input.h's 17: M21 adds the next / previous weapon), the look's inversion, (M21) the mouse's look and sensitivity, the gamepad's
-// vibration, the device's defaults; (M22) the mouse's mode
+// vibration, the device's defaults; (M22) the mouse's mode;
+// (2026-12-21) the mouse in the menus
 constexpr int kRowDevice = 0, kRowController = 1, kRowStyle = 2, kRowAimView = 3, kRowAimDistance = 4, kRowAimSide = 5, kRowAimHeight = 6,
               kRowTriggerFire = 7, kRowFixedCameras = 8, kRowAdaptive = 9, kRowFirstRemap = 10, kRowInvert = kRowFirstRemap + hi::kRemapRowCount, kRowMouseLook = kRowInvert + 1,
-              kRowMouseMode = kRowMouseLook + 1, kRowMouseSens = kRowMouseMode + 1, kRowVibration = kRowMouseSens + 1, kRowReset = kRowVibration + 1;
+              kRowMouseMode = kRowMouseLook + 1, kRowMouseSens = kRowMouseMode + 1, kRowMenuMouse = kRowMouseSens + 1, kRowVibration = kRowMenuMouse + 1, kRowReset = kRowVibration + 1;
 constexpr int kControlsRows = kRowReset + 1;
 constexpr const char* kDirs[4] = {"Up", "Down", "Left", "Right"};
 
@@ -622,6 +623,9 @@ void controls_row(int i, std::string& name, std::string& value) {
         char b[16];
         std::snprintf(b, sizeof b, "%.2f", g_bindings.mouse_sensitivity);
         value = b;
+    } else if (i == kRowMenuMouse) {
+        name = "Mouse in Menus";
+        value = g_bindings.menu_mouse ? "On" : "Off";
     } else if (i == kRowVibration) {
         name = "Vibration Strength";
         const int pct = static_cast<int>(std::lround(g_bindings.vibration * 100.0f));
@@ -664,6 +668,9 @@ void controls_step(int i, int dir) {
         const int v = static_cast<int>(std::lround(g_bindings.mouse_sensitivity * 4.0f));
         const int n = dir == 0 ? (v >= 16 ? 1 : v + 1) : std::clamp(v + dir, 1, 16);
         g_bindings.mouse_sensitivity = static_cast<float>(n) / 4.0f;
+        g_dirty = true;
+    } else if (i == kRowMenuMouse) {
+        g_bindings.menu_mouse = !g_bindings.menu_mouse;
         g_dirty = true;
     } else if (i == kRowVibration) {  // (Off, 25 %, 50 %, 75 %, 100 %)
         const int v = ee_read<uint8_t>(0x1439fe) ? static_cast<int>(std::lround(g_bindings.vibration * 4.0f)) : 0;
@@ -785,6 +792,7 @@ PauseList pause_controls(Section section, int action, int direction) {
         add(kRowMouseMode, "Mouse input");
         add(kRowMouseSens, "Mouse speed", RowType::Slider);
         add(kRowInvert, "Vertical axis", RowType::Toggle);
+        add(kRowMenuMouse, "Use the mouse in the menus", RowType::Toggle);
         break;
     case Section::Camera: {
         if (front) break;

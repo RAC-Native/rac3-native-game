@@ -103,6 +103,7 @@ constexpr Text kTexts[] = {
     {{"Press X to assign", "Appuie sur X pour attribuer", "Mit X neu belegen", "Pulsa X para asignar", "Premi X per assegnare"}},
     {{"Reset device", "Rétablir les touches", "Standardbelegung laden", "Restaurar botones", "Ripristina i comandi"}},
     {{"Mouse settings", "Régler la vue à la souris", "Kamera mit der Maus steuern", "Ajustar vista con ratón", "Regola la visuale col mouse"}},
+    {{"Use the mouse in the menus", "Utiliser la souris dans les menus", "Menüs mit der Maus bedienen", "Usar el ratón en los menús", "Usa il mouse nei menu"}},
     {{"Mouse input", "Direct ou via le joystick", "Direkt oder Stick simulieren", "Directo o con joystick", "Diretto o tramite levetta"}},
     {{"Mouse speed", "Vitesse de la souris", "Mausgeschwindigkeit", "Velocidad del ratón", "Velocità del mouse"}},
     {{"Vertical axis", "Axe vertical", "Vertikale Achse", "Eje vertical", "Asse verticale"}},
@@ -239,6 +240,7 @@ constexpr Text kTexts[] = {
     {{"Wheel Up", "Molette haut", "Mausrad hoch", "Rueda arriba", "Rotella su"}},
     {{"Wheel Down", "Molette bas", "Mausrad runter", "Rueda abajo", "Rotella giù"}},
     {{"Mouse Look", "Vue à la souris", "Maussteuerung", "Vista con ratón", "Visuale col mouse"}},
+    {{"Mouse in Menus", "Souris dans les menus", "Maus in Menüs", "Ratón en menús", "Mouse nei menu"}},
     {{"Mouse Mode", "Mode souris", "Mausmodus", "Modo del ratón", "Modo mouse"}},  // (M22; rac1)
     {{"Direct", "Direct", "Direkt", "Directo", "Diretto"}},  // (rac1)
     {{"Stick", "Joystick", "Stick", "Stick", "Levetta"}},  // (rac1; French as the Right Stick row's)
