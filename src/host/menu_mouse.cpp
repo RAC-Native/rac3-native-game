@@ -1,4 +1,4 @@
-// orig: (none) The mouse in the full-screen menus: menu_mouse.h, docs/menu-mouse.md.
+// orig: (none) The mouse in the extended menus: menu_mouse.h, docs/menu-mouse.md.
 #include <host/menu_mouse.h>
 
 #include <rac/ui/cursor.h>
@@ -222,6 +222,12 @@ bool poll(GLFWwindow* win, bool cursor_free, uint64_t frame) {
     // (the target counts as chosen while the presses bring the choice there: the confirm waits for it, not for the game)
     const rac::ui::Step step = m.menu.step(p, {m.page, group << kGroupShift | (m.target >= 0 ? m.target : chosen)});
     if (s.affirmative) {
+        // The footer's confirm/cancel buttons act on the current answer.
+        // Only a click on one of the two answers changes that selection.
+        if (step.item.kind == rac::ui::Item::Kind::kButton && step.confirm) {
+            m.press = static_cast<uint16_t>(step.item.action);
+            return true;
+        }
         if (step.choose || step.confirm) g_yes.store(step.item.index == 0 ? m.page : 0);
         m.press = step.back ? kTriangle : step.confirm ? kCross : 0;
         return true;

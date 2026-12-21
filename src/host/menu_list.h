@@ -15,6 +15,40 @@ inline void Screen::list(const std::vector<gs::Primitive>& source) {
     }
     metal(source, false);
     const auto& page = menu.list;
+    if (menu.page == MenuPage::Hub) {
+        // The title bank has its own compact three-piece plate, centred
+        // on (256,208). Keep the six choices between its two crossbars.
+        const float mid = width / 2;
+        text(mid - 36, 94, menu.title, 14, gold, 236, .5f);
+        char pos[32];
+        const int count = int(page.rows.size());
+        std::snprintf(pos, sizeof pos, "%02d / %02d", menu.selected + 1, count);
+        text(mid + 119, 94, pos, 11, ivory, 76, .5f);
+        const float pitch = 216.f / count;
+        for (int i = 0; i < count; ++i) {
+            const auto& row = page.rows[i];
+            const float y = 131 + pitch * i, cy = y + pitch / 2;
+            const bool active = i == menu.selected;
+            hit_row(mid - 178, y, 356, pitch, 0, i);
+            if (active) {
+                rect(mid - 178, y + 1, 356, pitch - 2, gold);
+                rect(mid - 173, y + 2, 351, pitch - 4, 0x9b500a);
+            }
+            if (row.horizontal()) {
+                text(mid - 160, cy, row.name, 13, ivory, 217);
+                text(mid + 109, cy, row.value, 13, ivory, 66, .5f);
+                for (int d : {-1, 1}) {
+                    const float x = mid + 109 + d * 49;
+                    text(x, cy, d < 0 ? "<" : ">", 13, ivory, 14, .5f);
+                    hit_row(x - 13, y, 26, pitch, 0, i, d < 0 ? 0x8000 : 0x2000);
+                }
+            } else {
+                text(mid, cy, row.name, 13, active ? ivory : gold, 325, .5f);
+            }
+        }
+        list_bar();
+        return;
+    }
     const bool tabs = page.tab >= 0;
     const int count = int(page.rows.size()) - int(tabs);
     const float mid = width / 2;
@@ -42,8 +76,10 @@ inline void Screen::metal(const std::vector<gs::Primitive>& source, bool native)
     // Before the first caption RAC3 emits untextured bevels and the metal
     // inlays. The four corner stamps follow the captions. Never submit the
     // widget's text, illustration, highlight or dividers from the old list.
+    const bool title = menu.front && menu.page == MenuPage::Hub;
     bool labels = false;
-    bool found = false;
+    const auto start = out.size();
+    bool has_header = false;
     for (const auto& p : source) {
         if (native && menu.independent && p.vu && (p.type == 3 || p.type == 9)) {
             out.push_back(p);
@@ -58,7 +94,7 @@ inline void Screen::metal(const std::vector<gs::Primitive>& source, bool native)
         if (native) {
             if (prim != 0x4c && prim != 0x5c && prim != 0x154 && prim != 0x15c) continue;
         } else if (!metal && !stamp) continue;
-        found = true;
+        if (p.v.front().y < 42) has_header = true;
         auto& copy = out.emplace_back(p);
         copy.wide = true;
         copy.st.frame = flat.frame;
@@ -80,6 +116,11 @@ inline void Screen::metal(const std::vector<gs::Primitive>& source, bool native)
         for (auto& v : copy.v) {
             v.x = (left + (v.x + .5f) * 640 / 512) * sx;
             v.y = (v.y + .5f) * 480 / 416 * sy;
+            if (title) {
+                // Grow the entire title plate uniformly by 22 percent.
+                v.x += (v.x - width * .5f * sx) * .22f;
+                v.y += (v.y - 240 * sy) * .22f;
+            }
             if (native || prim != 0x4c) continue;
             if (v.r == 0xb7 && v.g == 0x65) {
                 // Darken the translucent amber fill so the long help and
@@ -94,11 +135,27 @@ inline void Screen::metal(const std::vector<gs::Primitive>& source, bool native)
         }
     }
     if (native) return;
-    if (!found) {
-        // A transition may already have the text but no frame packet yet.
-        rect(left + 19, 17, 602, 34, dark);
-        rect(left + 48, 58, 544, 360, dark);
-        rect(left + 19, 428, 602, 34, dark);
+    if (title) {
+        if (out.size() == start) rect(left + 128, 69, 384, 342, dark);
+        return;
+    }
+    if (!has_header) {
+        // A standalone card notice supplies only a narrow message box.
+        // Match the three bevels of the options bank at the list size.
+        out.resize(start);
+        auto plate = [&](float inset, float y, float h) {
+            for (int i = 0; i < 2; ++i) {
+                float l = left + inset + 2 * i, r = right - inset - 2 * i;
+                float t = y + 2 * i, b = y + h - 2 * i;
+                const Colour a = i ? 0x613209 : copper, z = i ? 0x381c06 : dim;
+                quad({l + 10, t}, {r, t}, {l, t + 10}, {r, t + 10}, a, a);
+                quad({l, t + 10}, {r, t + 10}, {l, b - 10}, {r, b - 10}, a, z);
+                quad({l, b - 10}, {r, b - 10}, {l, b}, {r - 10, b}, z, z);
+            }
+        };
+        plate(19, 17, 34);
+        plate(48, 58, 360);
+        plate(19, 428, 34);
     }
     rect(left + 54, 64, 2, 348, dim);
     rect(right - 58, 64, 2, 348, dim);
@@ -190,7 +247,7 @@ inline void Screen::list_rows() {
         }
         if (r.link != -1) {
             const auto& note = r.value.empty() ? r.help : r.value;
-            if (note.empty() || menu.page == MenuPage::Hub || r.link == MenuExit::link) {
+            if (note.empty() || r.link == MenuExit::link) {
                 text(mid, cy, r.name, cap, name, b - a - 54, .5f);
             } else {
                 text(label, cy, r.name, cap, name, 224);
@@ -247,7 +304,9 @@ inline void Screen::list_rows() {
 
 inline void Screen::list_hint() {
     const auto& row = menu.list.rows[menu.selected];
-    const auto& help = menu.confirming ? tr("Confirm reset") : row.help;
+    const auto help = menu.confirming ? tr("Confirm reset")
+                    : menu.section == Section::Display && menu.selected == 0 ? tr("Use longer lists in the game menus.")
+                    : row.help;
     const float mid = width / 2;
     rect(left + 61, 366, 514, 1.5f, copper);
     const float space = 488;
@@ -269,7 +328,9 @@ inline void Screen::list_bar() {
     // RAC3's footer has three existing pockets. Keep each action in its
     // pocket even when translated, and give clicks the same pad action.
     std::array<std::vector<Prompt>, 3> groups;
-    for (auto p : prompts()) {
+    const auto commands = prompts();
+    int command = 0;
+    for (auto p : commands) {
         const int group = p.key == Choose || p.key == Change ? 0 : p.key == Back || p.key == Resume ? 2 : 1;
         groups[group].push_back(p);
     }
@@ -283,18 +344,22 @@ inline void Screen::list_bar() {
         groups[2].erase(groups[2].begin());
     }
     constexpr float edges[] = {29, 201, 450}, sizes[] = {158, 238, 162};
+    const bool title = menu.page == MenuPage::Hub;
+    const float y = title ? 385 : 445;
     for (int g = 0; g < 3; ++g) {
         const auto& group = groups[g];
         if (group.empty()) continue;
-        const float step = sizes[g] / group.size();
+        // The title has a single footer strip. Keep the two actions centred.
+        const int n = int(commands.size());
+        const float step = title ? 346.f / n : sizes[g] / group.size();
         for (size_t i = 0; i < group.size(); ++i) {
             const auto [key, label] = group[i];
-            const float x = left + edges[g] + step * i;
+            const float x = title ? width / 2 - 173 + step * command++ : left + edges[g] + step * i;
             const auto word = tr(label);
             const float icon = key == Style ? 48 : key == Resume ? 39 : key == Adjust ? 26 : 19;
             const float w = std::min(measure(menu_glyphs(word)), step - icon - 7);
             const float cx = x + (step - w - 4) * .5f;
-            const float y = 445;
+
             if (key == Cross || key == Back) button(cx, y, key == Cross ? 16 : 18, 17);
             if (key == Style) {
                 button(cx - 12, y, 20, 13);
@@ -309,7 +374,7 @@ inline void Screen::list_bar() {
                 }
             }
             text(cx + icon / 2 + 4, y, word, 11, gold, w);
-            hit_button(x, 432, step, 26, key == Cross ? 0x40 : key == Back ? 0x10 : key == Resume ? 0x800 : key == Adjust ? 8 : 0);
+            hit_button(x, y - 13, step, 26, key == Cross ? 0x40 : key == Back ? 0x10 : key == Resume ? 0x800 : key == Adjust ? 8 : 0);
         }
     }
 }

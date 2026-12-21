@@ -143,7 +143,7 @@ void cursor_capture(GLFWwindow* win, bool on) {
     g_mouse_dx = g_mouse_dy = 0.0f;
 }
 
-// The full-screen menus' pointer (menu_mouse.h): while one is open the cursor is let go and shown; when it closes, taken
+// The extended menus' pointer (menu_mouse.h): while one is open the cursor is let go and shown; when it closes, taken
 // back if it was captured before or the mouse was used there.
 bool g_menu_was = false, g_menu_resume = false;
 

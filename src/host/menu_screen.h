@@ -357,7 +357,6 @@ inline bool Screen::dialog(const std::vector<gs::Primitive>& source) {
     }
     if (body.empty() && actions.empty()) return false;
 
-
     auto title = menu.title;
     if (menu.page == MenuPage::Options && menu.root)
         title = menu.front ? tr("Adjust screen") : menu.list.rows[menu.selected].name;
