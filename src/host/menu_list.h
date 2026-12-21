@@ -1,25 +1,11 @@
 #pragma once
 
-// orig: (none) A study of the pause list, using the current level's GS
-// frame and the settings model already consumed by Screen.
+// orig: (none) The active GUI bank supplies the backing plate, the corner
+// stamps and, on game-owned screens, the complete contents of the frame.
 namespace rac3::host::options {
 
-inline void Screen::pause_list(const std::vector<gs::Primitive>& source) {
-    // The test runner can capture the simpler alternative. No new preference.
-    static const bool plain = [] {
-        const auto* test = std::getenv("RAC3_LIST_STUDY");
-        return test && test[0] == 'A' && std::getenv("RAC3_HEADLESS");
-    }();
-    // Work in 640x480 display coordinates within the window. Keep the
-    // picture's aspect and mouse mapping independent of the GS pixel shape.
-    const float k = height / 480;
-    width /= k;
-    sx *= k;
-    sy *= k;
-    height = 480;
-    left = width * .5f - 320;
-    right = left + 640;
-    if (menu.page == MenuPage::Hub) {
+inline void Screen::list(const std::vector<gs::Primitive>& source) {
+    if (menu.page == MenuPage::Hub && !menu.front) {
         // Keep the game's complete opening and index, but send them to
         // the display, never to the saved scene reused by the next page.
         metal(source, true);
@@ -27,14 +13,16 @@ inline void Screen::pause_list(const std::vector<gs::Primitive>& source) {
             hit_row(left + 180, 124 + 28.5f * menu.list.rows[i].link, 280, 28.5f, 0, i);
         return;
     }
-    metal(source, plain);
+    metal(source, false);
     const auto& page = menu.list;
     const bool tabs = page.tab >= 0;
     const int count = int(page.rows.size()) - int(tabs);
     const float mid = width / 2;
-    const auto title = tr(menu.root ? "OPTIONS" : section_title(menu.section));
+    const auto title = menu.title.empty() ? tr(menu.root ? "OPTIONS" : section_title(menu.section)) : menu.title;
     text(mid, 34, title, 14, gold, 304, .5f);
-    if (!menu.root) {
+    if (!menu.path.empty()) {
+        text(left + 93, 34, menu.path, 10, ivory, 116, .5f);
+    } else if (menu.page == MenuPage::Options && !menu.root) {
         const bool sub = menu.section >= Section::Controller;
         text(left + 93, sub ? 27 : 34, tr("OPTIONS"), 10, ivory, 115, .5f);
         if (sub) text(left + 93, 40, "> " + tr("CONTROLS"), 10, ivory, 118, .5f);
@@ -44,27 +32,30 @@ inline void Screen::pause_list(const std::vector<gs::Primitive>& source) {
         std::snprintf(position, sizeof position, "%02d / %02d", menu.selected + 1 - int(tabs), count);
         text(right - 93, 34, position, 12, ivory, 104, .5f);
     }
-    if (tabs) list_tabs(plain);
-    list_rows(plain);
+    if (tabs) list_tabs();
+    list_rows();
     list_hint();
     list_bar();
 }
 
-inline void Screen::metal(const std::vector<gs::Primitive>& source, bool plain) {
+inline void Screen::metal(const std::vector<gs::Primitive>& source, bool native) {
     // Before the first caption RAC3 emits untextured bevels and the metal
     // inlays. The four corner stamps follow the captions. Never submit the
     // widget's text, illustration, highlight or dividers from the old list.
-    const bool index = menu.page == MenuPage::Hub;
     bool labels = false;
     bool found = false;
     for (const auto& p : source) {
+        if (native && menu.independent && p.vu && (p.type == 3 || p.type == 9)) {
+            out.push_back(p);
+            continue;
+        }
         if (p.vu || p.type != 3 || p.v.empty()) continue;
         const auto prim = p.st.prim;
         if (prim == 0x154) labels = true;
         const bool stamp = prim == 0x15c && p.tex && p.tex->w == 32 && p.tex->h == 32 &&
                            (p.v.front().y < 42 || p.v.front().y > 372);
         const bool metal = !labels && (prim == 0x4c || (prim == 0x5c && p.tex && p.tex->w == 128 && p.tex->h == 128));
-        if (index) {
+        if (native) {
             if (prim != 0x4c && prim != 0x5c && prim != 0x154 && prim != 0x15c) continue;
         } else if (!metal && !stamp) continue;
         found = true;
@@ -78,23 +69,31 @@ inline void Screen::metal(const std::vector<gs::Primitive>& source, bool plain) 
         const auto x0 = uint64_t(std::max(0.f, std::round(left * sx)));
         const auto x1 = uint64_t(std::round(right * sx)) - 1;
         copy.st.scissor = (flat.scissor & 0xffffffff00000000ull) | x0 | (x1 << 16);
+        if (native) {
+            // Keep the native list's scrolling clip in the new viewport.
+            auto edge = [&](int bit) { return float((p.st.scissor >> bit) & 2047); };
+            auto x = [&](float a) { return uint64_t(std::round((left + std::min(a, 512.f) * 640 / 512) * sx)); };
+            auto y = [&](float a) { return uint64_t(std::round(std::min(a, 416.f) * 480 / 416 * sy)); };
+            copy.st.scissor = x(edge(0)) | ((x(edge(16) + 1) - 1) << 16) |
+                              (y(edge(32)) << 32) | ((y(edge(48) + 1) - 1) << 48);
+        }
         for (auto& v : copy.v) {
             v.x = (left + (v.x + .5f) * 640 / 512) * sx;
             v.y = (v.y + .5f) * 480 / 416 * sy;
-            if (index || prim != 0x4c) continue;
+            if (native || prim != 0x4c) continue;
             if (v.r == 0xb7 && v.g == 0x65) {
                 // Darken the translucent amber fill so the long help and
                 // bindings remain distinct against bright scenery.
-                v.r = plain ? 128 : 92;
-                v.g = plain ? 67 : 46;
+                v.r = 92;
+                v.g = 46;
                 v.b = 12;
-                v.a = plain ? 70 : 88;
+                v.a = 88;
             } else if (v.r == 0xde && v.g == 0x99) {
-                v.a = plain ? 57 : 77;
+                v.a = 77;
             }
         }
     }
-    if (index) return;
+    if (native) return;
     if (!found) {
         // A transition may already have the text but no frame packet yet.
         rect(left + 19, 17, 602, 34, dark);
@@ -105,27 +104,24 @@ inline void Screen::metal(const std::vector<gs::Primitive>& source, bool plain) 
     rect(right - 58, 64, 2, 348, dim);
     rect(left + 54, 63, 530, 2, dim);
     rect(left + 54, 411, 530, 2, dim);
-    if (menu.root) {
+    if (menu.root && !menu.front) {
         text(left + 19, 239, "L2", 12, gold, 25, .5f);
         text(right - 19, 239, "R2", 12, gold, 25, .5f);
     }
 }
 
-inline void Screen::list_tabs(bool plain) {
+inline void Screen::list_tabs() {
     constexpr const char* names[] = {"MODERN", "3rd", "Strafe", "1st"};
     const float x = left + 99;
-    const float span = (right - left - 198) / 4;
-    for (int i = 0; i < 4; ++i) {
+    const int count = menu.front ? 2 : 4;
+    const float span = (right - left - 198) / count;
+    for (int i = 0; i < count; ++i) {
         const bool chosen = menu.list.tab == i;
         const float a = x + span * i;
         auto label = tr(names[i]);
-        if (plain) {
-            if (chosen) label = ">" + label + "<";
-        } else {
-            rect(a + 1, 73, span - 3, 32, chosen ? gold : dim);
-            rect(a + 3, 75, span - 7, 28, chosen ? 0x8c4a0f : 0x412209);
-            if (chosen) rect(a + 4, 101, span - 9, 3, ivory);
-        }
+        rect(a + 1, 73, span - 3, 32, chosen ? gold : dim);
+        rect(a + 3, 75, span - 7, 28, chosen ? 0x8c4a0f : 0x412209);
+        if (chosen) rect(a + 4, 101, span - 9, 3, ivory);
         hit_row(a, 71, span, 36, 1, i, menu_mouse::kNoConfirm);
         text(a + span / 2, 89, label, 12, chosen ? ivory : gold, span - 11, .5f);
     }
@@ -136,13 +132,13 @@ inline void Screen::list_tabs(bool plain) {
     rect(left + 66, 111, 506, 1.5f, copper);
 }
 
-inline void Screen::list_rows(bool plain) {
+inline void Screen::list_rows() {
     const auto& page = menu.list;
     const int n = int(page.rows.size());
     const int sel = menu.selected;
     const bool tabs = page.tab >= 0;
     const bool buttons = !menu.root && menu.section == Section::Buttons;
-    const bool pin = buttons && !plain && n > 2;
+    const bool pin = buttons && n > 2;
     const int start = int(tabs || pin);
     const int items = n - start - int(pin);
     const int count = std::min(pin ? 10 : 12, items);
@@ -168,40 +164,39 @@ inline void Screen::list_rows(bool plain) {
         const float a = left + 61, b = right - (scroll && !fixed ? 81 : 65);
         const float cy = y + h * .5f;
         const float label = a + 13;
-        const float cap = std::min(h * .49f, fixed ? 12.5f : plain ? 13.f : 14.f);
+        const float cap = std::min(h * .49f, fixed ? 12.5f : 14.f);
         const Colour name = active ? ivory : gold;
         const Colour value = active ? ivory : 0xffdb94;
         hit_row(a, y, b - a, h, 0, i, r.cross() ? 0 : menu_mouse::kNoConfirm);
         if (active) {
             const size_t from = out.size();
-            rect(a, y + 1, b - a, h - 2, plain ? 0xbb781a : 0x9b500a);
+            rect(a, y + 1, b - a, h - 2, 0x9b500a);
             for (size_t j = from; j < out.size(); ++j) {
                 out[j].st.prim |= 0x40;
                 out[j].st.alpha = 0x44;
-                for (auto& v : out[j].v) v.a = plain ? 65 : 106;
+                for (auto& v : out[j].v) v.a = 106;
             }
-            if (!plain) {
-                rect(a, y, b - a, 1.25f, gold);
-                rect(a, y + h - 1.25f, b - a, 1.25f, amber);
-            }
+            rect(a, y, b - a, 1.25f, gold);
+            rect(a, y + h - 1.25f, b - a, 1.25f, amber);
             rect(a, y + 1, 5, h - 2, ivory);
         } else if (fixed) {
             rect(a, y + 1, b - a, h - 2, 0x46240a);
         }
-        if (!active && (plain || !buttons || fixed)) rect(a + 5, y + h - 1, b - a - 10, 1, dim);
+        if (!active && (!buttons || fixed)) rect(a + 5, y + h - 1, b - a - 10, 1, dim);
 
         if (r.type == RowType::Reset) {
             text(mid, cy, menu.confirming ? tr("Confirm reset") : r.name, cap, name, 460, .5f);
             return;
         }
         if (r.link != -1) {
-            if (plain) {
-                text(mid, cy, r.name + "  >", cap, name, b - a - 25, .5f);
+            const auto& note = r.value.empty() ? r.help : r.value;
+            if (note.empty() || menu.page == MenuPage::Hub || r.link == MenuExit::link) {
+                text(mid, cy, r.name, cap, name, b - a - 54, .5f);
             } else {
                 text(label, cy, r.name, cap, name, 224);
-                text(b - 31, cy, r.value.empty() ? r.help : r.value, 11.5f, value, 223, 1);
-                text(b - 15, cy, ">", cap, name, 13, .5f);
+                text(b - 31, cy, note, 11.5f, value, 223, 1);
             }
+            text(b - 15, cy, ">", cap, name, 13, .5f);
             return;
         }
 
@@ -209,7 +204,7 @@ inline void Screen::list_rows(bool plain) {
         const float vx = b - 190, end = b - 9;
         text(label, cy, r.name, cap, name, vx - label - 12);
         if (change) {
-            if (!plain || active) {
+            if (!active) {
                 text(vx, cy, "<", 13, name, 12, .5f);
                 text(end, cy, ">", 13, name, 12, 1);
             }
@@ -231,9 +226,9 @@ inline void Screen::list_rows(bool plain) {
             const auto v = r.type == RowType::Toggle ? "[ " + r.value + " ]" : r.value;
             text((vx + end) / 2 - 3, cy, v, cap, value, end - vx - 46, .5f);
         } else if (r.value.size() == 1 && uint8_t(r.value[0]) >= 16 && uint8_t(r.value[0]) <= 25) {
-            button(plain ? end - 16 : b - 93, cy, r.value[0], r.value[0] < 20 ? 17 : 14);
+            button(b - 93, cy, r.value[0], r.value[0] < 20 ? 17 : 14);
         } else {
-            text(plain ? end : b - 93, cy, r.value, cap, value, 165, plain ? 1 : .5f);
+            text(b - 93, cy, r.value, cap, value, 165, .5f);
         }
     };
     if (pin) row(0, 68, 29, true);
@@ -252,7 +247,7 @@ inline void Screen::list_rows(bool plain) {
 
 inline void Screen::list_hint() {
     const auto& row = menu.list.rows[menu.selected];
-    const auto& help = row.help;
+    const auto& help = menu.confirming ? tr("Confirm reset") : row.help;
     const float mid = width / 2;
     rect(left + 61, 366, 514, 1.5f, copper);
     const float space = 488;
@@ -296,7 +291,7 @@ inline void Screen::list_bar() {
             const auto [key, label] = group[i];
             const float x = left + edges[g] + step * i;
             const auto word = tr(label);
-            const float icon = key == Style ? 48 : key == Resume ? 39 : 19;
+            const float icon = key == Style ? 48 : key == Resume ? 39 : key == Adjust ? 26 : 19;
             const float w = std::min(measure(menu_glyphs(word)), step - icon - 7);
             const float cx = x + (step - w - 4) * .5f;
             const float y = 445;
@@ -305,6 +300,7 @@ inline void Screen::list_bar() {
                 button(cx - 12, y, 20, 13);
                 button(cx + 12, y, 21, 13);
             }
+            if (key == Adjust) button(cx, y, 21, 14);
             if (key == Resume) text(cx, y, "START", 9, ivory, 37, .5f);
             if (key == Choose || key == Change) {
                 for (int d : {-1, 1}) {
@@ -313,7 +309,7 @@ inline void Screen::list_bar() {
                 }
             }
             text(cx + icon / 2 + 4, y, word, 11, gold, w);
-            hit_button(x, 432, step, 26, key == Cross ? 0x40 : key == Back ? 0x10 : key == Resume ? 0x800 : 0);
+            hit_button(x, 432, step, 26, key == Cross ? 0x40 : key == Back ? 0x10 : key == Resume ? 0x800 : key == Adjust ? 8 : 0);
         }
     }
 }

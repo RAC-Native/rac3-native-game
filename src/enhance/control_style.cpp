@@ -91,7 +91,6 @@ void set_mode(int mode) { call(0x00510530, static_cast<uint64_t>(mode)); }
 const char* why_not() {
     if (!lv_here()) return "the level has no map";
     if (r32(LV(0x001d6694)) != 0) return "not in gameplay";
-    if (r32(LV(0x001d673c)) != 0) return "split screen";
     if (ru(HERO_MOBY) == 0 || r32(HEALTH) < 1) return "no hero";
     if (r8(HERO_KIND) != 0) return "not Ratchet";
     if (r32(CAMERA_ZONE) != 0 && !(g_zone && advanced_aim_fixed_cameras())) return "a camera zone of the level";
@@ -154,23 +153,36 @@ void triggers_frame(bool ready, bool on) {
 // The pivot put at our height: the style's, and the player's Aim Height over it. Over the game's own 2 nothing of the game's has looked
 // for a ceiling: the last free height under one, taken at once and left by a step a frame
 float g_raise = 0.0f;  // (the game's thread) the Aim Height in force
+// The hero's up: (0, 0, 1), but on the moons, where he stands on every side of the ground (the game puts its pivot along it, 0x510000)
+constexpr uint32_t HERO_UP = 0x001a6080;
+std::array<float, 3> hero_up() {
+    const std::array<float, 3> u = {ee_read<float>(HERO_UP), ee_read<float>(HERO_UP + 4), ee_read<float>(HERO_UP + 8)};
+    const float n = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+    return n > 0.9f && n < 1.1f ? u : std::array<float, 3>{0.0f, 0.0f, 1.0f};
+}
+void pivot_raise(const std::array<float, 3>& up, float by) {
+    for (uint32_t i = 0; i < 3; ++i) ee_write<float>(PIVOT + i * 4, ee_read<float>(PIVOT + i * 4) + up[i] * by);
+}
 void lower_pivot(bool start = false) {
     const float height = advanced_aim_centred() ? CENTRED_HEIGHT : SHOULDER_HEIGHT, wanted = advanced_aim_height();
-    const float base = ee_read<float>(PIVOT + 8) - (GAME_HEIGHT - height);
+    const std::array<float, 3> up = hero_up();
+    pivot_raise(up, height - GAME_HEIGHT);
     float raise = wanted;
     if (height + wanted > GAME_HEIGHT) {
         std::array<uint32_t, 4> kept;
         for (uint32_t i = 0; i < 4; ++i) kept[i] = ru(RAY_TO + i * 4);
-        ee_write<float>(PIVOT + 8, base);
         for (uint32_t i = 0; i < 4; ++i) ee_write<uint32_t>(RAY_TO + i * 4, ru(PIVOT + i * 4));
-        ee_write<float>(RAY_TO + 8, base + wanted + CEILING_ROOM);
-        if (call(0x003f8448, PIVOT, RAY_TO, 0, ru(HERO_MOBY), 0).v0 != 0)
-            raise = std::clamp(ee_read<float>(LV(RAY_HIT) + 8) - CEILING_ROOM - base, 0.0f, wanted);
+        for (uint32_t i = 0; i < 3; ++i) ee_write<float>(RAY_TO + i * 4, ee_read<float>(PIVOT + i * 4) + up[i] * (wanted + CEILING_ROOM));
+        if (call(0x003f8448, PIVOT, RAY_TO, 0, ru(HERO_MOBY), 0).v0 != 0) {
+            float over = 0.0f;
+            for (uint32_t i = 0; i < 3; ++i) over += (ee_read<float>(LV(RAY_HIT) + i * 4) - ee_read<float>(PIVOT + i * 4)) * up[i];
+            raise = std::clamp(over - CEILING_ROOM, 0.0f, wanted);
+        }
         for (uint32_t i = 0; i < 4; ++i) ee_write<uint32_t>(RAY_TO + i * 4, kept[i]);
         if (!start && raise > g_raise) raise = std::min(raise, g_raise + RAISE_STEP);
     }
     g_raise = raise;
-    ee_write<float>(PIVOT + 8, base + raise);
+    pivot_raise(up, raise);
 }
 
 void aim_start() {
@@ -181,7 +193,7 @@ void aim_start() {
     set_view();
     // (the first frame's pivot, made in third person's, at the height the spring would reach: lower, what stands behind the hero would
     // push the view near him at each start)
-    ee_write<float>(PIVOT + 8, ee_read<float>(PIVOT + 8) + (GAME_HEIGHT - ee_read<float>(PIVOT_HEIGHT)));
+    pivot_raise(hero_up(), GAME_HEIGHT - ee_read<float>(PIVOT_HEIGHT));
     ee_write<float>(PIVOT_HEIGHT, GAME_HEIGHT);
     ee_write<float>(PIVOT_HEIGHT + 4, 0.0f);
     lower_pivot(true);

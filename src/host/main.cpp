@@ -1360,6 +1360,9 @@ int main(int /*argc*/, char** /*argv*/) {
             glfwPollEvents();
         }
         host::game_thread_stop();
+        // Window close skips present() for the last submitted job. The
+        // async sink still owns a pointer into jobs until the take finishes.
+        if (pending) host::gs_display_wait(jobs[cur ^ 1].df);
         host::gs_display_release_sync();
     }
     while (!pipeline && !glfwWindowShouldClose(window)) {
