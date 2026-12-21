@@ -80,7 +80,7 @@ struct State {
     bool confirm = false;
     uint16_t confirm_with = 0;  // (Cross, or a row's arrow's button)
     uint16_t press = 0;       // a button to press (back, a prompt, a wheel's step)
-    uint16_t added = 0, held = 0;
+    uint16_t added = 0, held = 0, answered = 0;
     bool released = true;
 
     // the cursor
@@ -252,6 +252,8 @@ uint16_t pad(uint16_t buttons) {
     // a pad's or a key's new press puts the pointer to rest and drops what it was doing
     const uint16_t fresh = static_cast<uint16_t>(buttons & ~m.held);
     m.held = buttons;
+    if (m.open && m.screen.affirmative) m.answered = buttons;
+    else m.answered &= buttons, buttons &= static_cast<uint16_t>(~m.answered);  // (the answer's button, still down: not the next menu's)
     if (!m.open) {
         m.added = 0, m.released = true;
         return buttons;
