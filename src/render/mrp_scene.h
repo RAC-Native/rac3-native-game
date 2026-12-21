@@ -29,7 +29,7 @@ namespace rac3::mrpm {
 struct MrpMoby {
     uint32_t moby = 0;        // the moby (the draw loop's s8)
     uint32_t class_ptr = 0;   // moby +0x24 (the class header)
-    int16_t class_id = 0;     // moby +0xaa (rac1's +0xa6)
+    int16_t class_id = 0;     // the class of its model: moby +0xaa (rac1's +0xa6), or the one +0x24 is (model_class)
     uint16_t flags = 0;       // moby +0x34
     uint8_t state = 0;        // moby +0x20
     bool far_lod = false;     // the draw loop's detail (0 near / 1 far mesh)
