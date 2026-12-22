@@ -149,7 +149,7 @@ section, which writes the preferences as the page does).
   the 2D stays on the 4:3 frame in the middle; with the row wider than 4:3 the HUD's panels anchored to a corner are moved to the
   corners of the HUD's box (its width the row's aspect, never wider than the view; Fit Screen the view's): the ammo panel (the weapon's
   icon, its ammo, its level and the bar below) to the left, the bolts (the counter, the bolts just picked up) to the right; the health
-  in the middle, the quick select ring, the subtitles, the help messages and classic menus stay. HD menus use the HUD width independently (see below). RAC3's HUD is not rac1's 13 slots (they
+  in the middle, the quick select ring, the subtitles, the help messages and menus stay in the central 4:3 area. RAC3's HUD is not rac1's 13 slots (they
   are there, 0x2e6110, and unused on level 1's routes) nor the GUI object's HUD widgets (`BackAmmo` .. at `*(0x1d67c8)` + 0x21548,
   not drawn): its panels are GUI screens (the screen records 0x221480 bolts, 0x221d18 ammo, 0x221804 health on level 1) drawn by
   the GUI screens' list 0x4752b8 through their draw 0x519d48, called by address. Found with `RAC3_HUD_LOG=1` (testing): each call
@@ -274,16 +274,19 @@ notes below describe earlier revisions.
   links and actions. Triangle restores the parent row, including when leaving Camera. Start closes pause.
   The game handles stick and D-pad repeat and the sounds.
 
-**Display → HD Menus** switches the menus between full-screen (default) and the classic revision B
-layout immediately, including at the title. The classic version keeps the 4:3 frame, native list, scrolling
-help and artwork fix from #11. Both versions use the same controls and settings. The only new preference,
-`hd_menus 0` in `graphics_options.txt`, is written only when the classic layout is selected. An absent key means HD.
-The choice is independent of Graphics Original / Enhanced and does not change gameplay resolution.
+**Display → HD Menus** switches immediately between the extended lists (default) and the classic revision B
+layout at the title and in pause. The classic version keeps the native list, scrolling help and artwork fix from #11.
+Both versions use the same controls and settings. The game writes `hd_menus 0` to `graphics_options.txt` only
+when Classic is selected. This choice is independent of Graphics Original / Enhanced and gameplay resolution.
 
-In HD the header shows the parent path, current page and position. The pause root fits all eight entries.
-Long settings pages show six rows in pause or seven at the title, with a scroll indicator on the right.
-Style uses a separate tab strip. Help stays in a fixed panel and wraps to two lines at word boundaries.
-The bar underneath lists the current actions. R1 on the title root still opens Adjust Screen.
+The title grows the compact game plate uniformly by 22 percent, with six rows between its crossbars.
+On standalone card questions without the usual header, three matching bevels replace the narrow message box.
+The extended list uses RAC3's three metal plates. The upper plate carries the path, title and position.
+The middle plate shows up to twelve settings. Buttons pins the device and reset around ten assignments.
+Style offers two tabs at the title and four in a Ratchet level. Help has its own two lines below the list.
+The three pockets at the bottom carry the available commands. R1 on the title Options root opens Adjust Screen.
+Exit to Desktop follows the title links and the eight Pause > Options links. Its confirmation starts on No.
+Quit Game returns to the title.
 
 The model is in `enhance/pause_menu.h` and `host/host_pad.cpp`. The two native widgets still drive input, including
 the disabled spacer cells that keep the same repeat and scrolling behaviour as revision B. HD reads the model directly,
@@ -291,28 +294,25 @@ so its strings are independent of the native cells’ limits. The original pictu
 from 0xf0200 are for pause. Title strings begin at 0xf0800. Camera follows the same selection and return path as the other children of Controls.
 The grouped pages no longer install the two Camera redirect hooks at 0x49c590 and 0x49cc58.
 
-The canvas is 1280 × 720 at 16:9. The frame uses the full height at 4:3 (960 × 720 logical pixels,
-including at 640 × 480) and extends horizontally on wider screens. The HUD setting bounds the container for
-titles, lists, previews and controls to 4:3, 16:9, 64:27, 32:9 or the screen width. It never extends beyond
-the output. The window leaves the paused scene visible around the controls.
+The menu maps the game's 512 × 416 GUI to a centred 640 × 480 display area. The scale follows the
+window height. Wider windows show more of the game at the sides. HUD width still controls the gameplay
+counters. Pointer targets and menu drawing share the same transform.
 
-The Options callbacks publish a single-frame `MenuFrame`. For the other pages, `game/ovl/menu_native.h`
-reads the active player's GUI dictionary at display handoff. Title and pause use the game's cursor and
-labels. Save and Load use the four slots on the active card. The game still owns card I/O, confirmation,
-input, navigation, previews and sound. The game thread captures text, state, language and HUD width.
-The first HD frame reads the resident font table (0x143e40), indexed font and pad sheets (0x144440)
-and the small font's glyph rectangles (0x14a240). The render thread never follows EE pointers.
+Options publishes a single-frame `MenuFrame`. For the other pages, `game/ovl/menu_native.h` reads the
+active player's GUI dictionary at display handoff. Title and pause keep the game's cursor and labels.
+Save and Load keep the four slots on the active card, including the live thumbnails. The game owns card
+I/O, navigation, previews and sound. The first extended frame reads the resident font table (0x143e40),
+indexed font and pad sheets (0x144440) and small glyph rectangles (0x14a240) on the game thread.
 
-In both display paths `host/gs_display.cpp` submits a separate GS list for the menu. A modal replaces
-its parent for the frame. The text comes from the game's small-font commands, including the actual
-confirmation buttons. The inventory, missions and other detail screens reuse live content widgets
-inside the HD frame. Their local clips are transformed with them. The original background, outer frame
-and title bar are discarded. The game packet stays intact for redraw and pause restoration. There are
-no new game hooks, graphics API calls or asset files.
+Both display paths in `host/gs_display.cpp` present the scene and submit a separate GS list for the menu.
+The menu never draws back into the saved scene. `host/menu_list.h` reuses the 0x4c bevels, 128 × 128
+metal inlays and 32 × 32 corner stamps, darkening the centre for contrast. The shared eight bars at
+0x1d8dac..0x1d8dc4 keep their original geometry. A modal replaces its parent for the frame. The text
+and actions come from the game's small-font commands. Pause, inventory, missions, help, Quick Select,
+special pages and preview screens keep their own GUI geometry, including the scrolling clips and artwork.
+No new hooks, shared engine changes, graphics API calls or asset files are required.
 
-At the title, Style offers Modern and Third Person. The per-save modes and Camera need a loaded game.
-Text language
-changes immediately at the title.
+The per-save modes and Camera need a loaded game. Text language changes immediately at the title.
 
 ### Input regression checks
 
@@ -337,7 +337,7 @@ Q and Left Shift for L1 and R1, Enter for Start). Check each prompt against the 
    Go to the last row, then back. On Graphics switch from Original to Enhanced and back.
    Down must not reach hidden settings. Start resumes play. At the title check that no Resume help is offered.
 7. At 640 × 480 check that the window fits without letterboxing. On an ultrawide output try every HUD
-   width and Fit Screen. Verify that only the inner span changes. Repeat with gameplay letterboxed.
+   width and Fit Screen. Verify the plates and click targets stay centred at 4:3. Repeat with gameplay letterboxed.
 8. Open Missions, Weapons, Gadgets, Quick Select, Items, Help and Special. Check the selection and previews.
    Cycle pages with L2 / R2, switch quick-select rings with Square and leave each page.
 9. Change the two volumes and sound mode at the title and in pause. Check subtitles beside text and
@@ -366,6 +366,21 @@ Save the dumps in separate working directories with access to the game assets.
 
 Run `python3 tools/checks/menu_settings.py PAUSE_DIR TITLE_DIR` to verify the changes to the game settings,
 including the camera's live copy. The script assumes the NTSC-U game's initial settings and an empty card.
+
+### Extended menu captures
+
+Use the same headless setup, an empty profile per run and `RAC3_GRAPHICS="aspect 2,hud 0,hd_menus 1"`.
+Set `RAC3_SHOTS` to the frames to inspect. Use a disposable save directory for the card test.
+
+| Path | Pad script | Last frame | What to inspect |
+| --- | --- | --- | --- |
+| Title | [Title tour](../tools/checks/menu_extended_title.txt) | 5140 | 1520 six entries, 1820 Options, 2190 Style, 2700 Buttons, 3140 Display, 3570 Graphics, 4030 Audio, 4350 Gameplay, 4600 Adjust Screen, 4840 title |
+| Pause | [Inventory tour](../tools/checks/menu_inventory.txt) | 4422 | 3292 Weapons, 3492 Gadgets, 3602 Quick Select, 3712 Items, 3822 Options, 3932 Help, 4042 Special |
+| Save and Load | [Slot tour](../tools/checks/menu_slots.txt) | 5360 | 3410 creation, 3730 empty slots, 4060 saved game, 4140 overwrite, 4230 cancellation, 4600 Load, 4810 loading |
+
+Scripted game input feeds the native buttons directly. On a windowed run also check the host's Exit to Desktop
+selection and the keyboard and pointer shortcuts of each confirmation. In particular, click Confirm with No
+selected and check that the original dialog receives its cancel button.
 
 ## Original menus and implementation history
 

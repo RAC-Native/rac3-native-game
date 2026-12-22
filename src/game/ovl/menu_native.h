@@ -100,67 +100,6 @@ class NativeMenu {
         }
     }
 
-    // Inventory, missions, help and extras use a common GUI bank. Keep
-    // positions, captions and the moving cursor, without copying frame art.
-    void content(MenuFrame& m) const {
-        using Part = MenuPart;
-        const auto labelType = front ? front_addr(0x1d97d8) : LV(0x1dc228);
-        if (!bank || !labelType) return;
-        const bool weapons = widget(0xe0010), gadgets = widget(0xf0004), ring = widget(0x190010);
-        const bool items = widget(0x1d) && widget(0x22);
-        // Missions use a dedicated scrolling list below the planet banner.
-        const bool missions = widget(0x160003) && widget(0x160007);
-        const auto clip = widget(missions ? 0x160000 : 0x4f00a8), cursor = widget(missions ? 0x160008 : 0x4f00af);
-        if (!(weapons || gadgets || ring || items || (clip && cursor))) return;
-
-        const auto focus = weapons ? widget(0xe000b) : gadgets ? widget(0xf0002) : ring ? widget(0x19000e) : 0;
-        const float cx = coord(focus, 16) * 512, cy = coord(focus, 20) * 416;
-        const float top = (coord(clip, 20) - coord(clip, 28) * .5f) * 416, bottom = top + coord(clip, 28) * 416;
-        const float selected = coord(cursor, 20) * 416;
-        const auto active = [&](float x, float y) {
-            return focus && (lw(focus + 12) & 1) && std::abs(x - cx) < 3 && std::abs(y - cy) < 3;
-        };
-        bool visible = false;
-        for (int i = 0; i < 1024; ++i) {
-            const auto id = lw(bank + 0x1cc + i * 8), a = lw(bank + 0x1d0 + i * 8);
-            // Ammo, health and bolts are also in the bank. 0x0000 is the
-            // Items dictionary. 0x000d belongs to the outer menu shell.
-            if ((id < 0xe0000 && !(items && id && id <= 0x3f)) || !valid(a, 0x64) || !(lw(a + 12) & 1)) continue;
-            const float x = coord(a, 16) * 512, y = coord(a, 20) * 416;
-            if (!(x > 34 && x < 478 && y > 48 && y < 368)) continue;
-            const float w = coord(a, 24) * 512, h = coord(a, 28) * 416;
-            const auto type = lw(a + 8);
-            if (missions && id == 0x160007 && type == labelType) {
-                m.parts.push_back({Part::Banner, x, y, 400, 22, label(lw(a + 0x3c))});
-            } else if (missions && id == 0x160006 && type == labelType + 0x30) {
-                m.parts.push_back({Part::Heading, x, y, w, h, textBox(a)});
-            } else if ((id >= 0x4f0000 && id < 0x500000) || (missions && id >= 0x160011 && id < 0x170000)) {
-                if (type != labelType || !clip || y < top - 4 || y > bottom + 4 || !cursor) continue;
-                auto line = label(lw(a + 0x3c));
-                if (!line.empty()) {
-                    m.parts.push_back({Part::Row, x, y, coord(clip, 24) * 512, coord(cursor, 28) * 416,
-                                       std::move(line), std::abs(y - selected) < 10});
-                    visible = true;
-                }
-            } else if (type == labelType - 0x60 && w >= 18 && h >= 15 && w <= 444 && h <= 310) {
-                if (a == focus || (ring && id == 0x19000d)) continue;
-                const bool cell = w < 60 && h < 60;
-                const bool lit = items && cell ? (lw(a + 0x30) >> 24) > 0x50 : cell && active(x, y);
-                const auto kind = cell ? Part::Cell : id == 0x190003 ? Part::Ring : Part::Panel;
-                m.parts.push_back({kind, x, y, w, h, {}, lit});
-            } else if (type == labelType + 0x60 && ((weapons && id >= 0xe0017 && id <= 0xe002b) ||
-                                                     (ring && id >= 0x190025 && id <= 0x190038))) {
-                m.parts.push_back({Part::Cell, x, y, 41, 49, {}, active(x, y)});
-            } else if (type == labelType || type == labelType + 0x30) {
-                auto value = type == labelType ? label(lw(a + 0x3c)) : textBox(a);
-                if (value.empty()) continue;
-                if (type != labelType && !(w > 12 && h > 10 && w <= 440 && h < 340)) continue;
-                m.parts.push_back({type == labelType ? Part::Label : Part::Paragraph, x, y, w, h, std::move(value)});
-            }
-        }
-        if (!visible && !(weapons || gadgets || ring || items)) m.parts.clear();
-    }
-
     void settings(MenuFrame& m, uint32_t list, bool camera) const {
         if (!list) return;
         const int n = int(lw(list + 12));
@@ -251,7 +190,6 @@ class NativeMenu {
             m->page = MenuPage::Game;
             m->path = gui_text(front ? "Main menu" : "Pause") + " >";
         }
-        if (m->page == MenuPage::Game) content(*m);
         if (m->page == MenuPage::Game || m->page == MenuPage::Slots) {
             for (auto id : {0xd0006, 0x190008, 0xd0007, 0xd0009, 0xd000a}) {
                 auto p = widget(id);

@@ -1,8 +1,8 @@
 #pragma once
-// orig: (none) The mouse in the full-screen menus (docs/menu-mouse.md; the engine's rac::ui, its docs/menu-pointer.md).
+// orig: (none) The mouse in the extended menus (docs/menu-mouse.md; the engine's rac::ui, its docs/menu-pointer.md).
 // Enhancement: not a port, the PS2 had no mouse.
 //
-// The full-screen menus are drawn by src/host/menu_screen.h: as it places each row, tab, slot, dialog answer and prompt it
+// The extended menus are drawn by src/host/menu_screen.h: as it places each row, tab, slot, dialog answer and prompt it
 // gives its box here (publish, on the drawing's thread). Once a host frame, before the game's (the host's thread), the
 // pointer is read against the boxes last drawn and answered with the pad: Up / Down (L1 / R1 for the tabs) until the row
 // pointed at is the chosen one, then Cross; a prompt or an answer is its own button; the right button is Triangle (Back).
