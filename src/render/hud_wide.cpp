@@ -6,6 +6,7 @@
 #include <game/dispatch.h>
 #include <game/render/render_frame_window.h>
 #include <host/gs_display.h>
+#include <mrp/frame_hooks.h>
 #include <render/view_widen.h>
 #include <runtime/gs/gs_emu.h>
 #include <runtime/kernel/ee_hw.h>
@@ -29,6 +30,7 @@ struct Note {
     uint32_t first = 0, end = 0, id = 0;
     uint8_t side = 0;
     uint64_t gen = 0;
+    bool pass = false;  // (testing, RAC3_HUD_PASSES: a pass of the 3D section, preferred to the section's own note)
 };
 std::vector<Note> g_notes;
 uint64_t g_ver = 1;  // (M38: the notes' version, for their index - on_stream: note(), the frame start's pruning, hud_wide_packet_unnoted)
@@ -191,7 +193,8 @@ void on_part(int part, bool after) {
 const Note* note_scan(uint32_t tag) {
     const Note* hit = nullptr;
     for (const Note& nt : g_notes)
-        if (tag >= nt.first && tag < nt.end && (hit == nullptr || nt.gen > hit->gen || (nt.gen == hit->gen && hit->side == 0 && nt.side != 0)))
+        if (tag >= nt.first && tag < nt.end &&
+            (hit == nullptr || nt.gen > hit->gen || (nt.gen == hit->gen && hit->side == 0 && nt.side != 0) || (nt.gen == hit->gen && nt.pass && !hit->pass)))
             hit = &nt;
     return hit;
 }
@@ -227,6 +230,7 @@ void index_build() {
     auto better = [](const Note& a, int32_t ia, const Note& b, int32_t ib) {  // (a over b)
         if (a.gen != b.gen) return a.gen > b.gen;
         if ((a.side != 0) != (b.side != 0)) return a.side != 0;
+        if (a.pass != b.pass) return a.pass;
         return ia < ib;
     };
     for (size_t i = 0; i < g_notes.size(); ++i) {
@@ -300,6 +304,23 @@ void on_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, size_t n
 }
 }  // namespace
 
+// orig: (none) mrp/frame_hooks.h: a pass of the 3D section noted. The screen effects' pass (0x3f4fe0) draws the first person's reticle at
+// the 4:3 frame's middle as EE quads, without a depth test: a note of its own with the HUD's middle side, so that it is narrowed as the 2D
+// (in a widened view it was stretched to an oval with the 3D; what it draws over the frame's whole height, its tints, still goes with the
+// 3D, gs_draw.cpp). Testing (RAC3_HUD_PASSES=1, with RAC3_HUD_LOG): every pass a note of its own, id 0xf0000000 + the pass, so that the
+// replica's [hud-gs] lines and RAC3_GS_PROBE name the pass a primitive of the section came from
+mrp::PassObserver g_prev_pass = nullptr;
+bool g_all_passes = false;
+void on_pass(int pass, uint32_t first, uint32_t end) {
+    if (g_prev_pass != nullptr) g_prev_pass(pass, first, end);
+    if (pass != mrp::kPassScreenFx && !g_all_passes) return;
+    if (!wanted() || g_open.empty() || g_open.front().part != 10 || end <= first || end - first >= 0x100000u) return;
+    ++g_ver;
+    g_notes.push_back({first, end, 0xf0000000u + static_cast<uint32_t>(pass), static_cast<uint8_t>(pass == mrp::kPassScreenFx ? 3 : 5), g_gen, true});
+    if (g_log && g_log_frame)
+        std::fprintf(stderr, "[hud] frame %llu: pass %d (%s) %06x..%06x\n", static_cast<unsigned long long>(g_frames), pass, mrp::pass_name(pass), first, end);
+}
+
 void hud_wide_install() {
     const char* lg = std::getenv("RAC3_HUD_LOG");
     g_log = lg != nullptr && std::atoi(lg) != 0;
@@ -307,6 +328,9 @@ void hud_wide_install() {
     g_hud_part_observer = &on_part;
     g_prev_stream = g_vif1_stream_observer;
     g_vif1_stream_observer = &on_stream;
+    g_all_passes = std::getenv("RAC3_HUD_PASSES") != nullptr;
+    g_prev_pass = mrp::g_pass_observer;
+    mrp::g_pass_observer = &on_pass;
 }
 
 void hud_wide_set(bool on, bool wide) {
