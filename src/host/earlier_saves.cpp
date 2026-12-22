@@ -33,9 +33,26 @@ std::vector<fs::path> places(const Earlier& g) {
         out.push_back(fs::path(e) / "Library" / "Application Support" / g.app);  // (macOS)
     }
     if (const char* e = std::getenv("APPDATA"); e != nullptr && *e != 0) out.push_back(fs::path(e) / g.app);
-    // (the port's sources beside this game's: rac2-native keeps its card in the folder it is played from)
+    // (the port's sources near this game's: rac2-native keeps its card in `saves` under the folder it is played from, its clone's or a
+    // build folder in it. From the folder this game is played from and up to four folders above it, every folder whose name starts with
+    // the port's (rac2-native-game, rac2-native-game-main ..), and those of its folders, two deep, that hold a `saves`)
     std::error_code ec;
-    if (const fs::path here = fs::current_path(ec); !ec) out.push_back(here.parent_path() / (std::string(g.app) + "-game"));
+    fs::path at = fs::current_path(ec);
+    for (int up = 0; !ec && up < 5 && !at.empty(); ++up, at = at.parent_path()) {
+        std::error_code e2;
+        for (const fs::directory_entry& c : fs::directory_iterator(at, e2)) {
+            const std::string name = c.path().filename().string();
+            if (name.rfind(g.app, 0) != 0 || !c.is_directory(e2)) continue;
+            out.push_back(c.path());
+            for (const fs::directory_entry& s : fs::directory_iterator(c.path(), e2)) {
+                if (!s.is_directory(e2)) continue;
+                if (fs::is_directory(s.path() / "saves", e2)) out.push_back(s.path());
+                for (const fs::directory_entry& s2 : fs::directory_iterator(s.path(), e2))
+                    if (s2.is_directory(e2) && fs::is_directory(s2.path() / "saves", e2)) out.push_back(s2.path());
+            }
+        }
+        if (at == at.parent_path()) break;
+    }
     return out;
 }
 }  // namespace
@@ -59,6 +76,11 @@ void earlier_saves_show(bool headless) {
                     }
                 }
             if (shown) break;
+        }
+        if (!shown) {  // (where it looked, for a player whose saves are not found)
+            std::string tried;
+            for (const fs::path& b : places(g)) tried += (tried.empty() ? "" : ", ") + b.string();
+            std::fprintf(stderr, "[memcard] %s's saves not found (looked in %s; %s=<folder> names it)\n", g.title, tried.empty() ? "nothing" : tried.c_str(), g.given);
         }
     }
 }
