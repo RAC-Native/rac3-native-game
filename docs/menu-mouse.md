@@ -17,6 +17,12 @@ game had it before or the mouse was used there. The classic layout publishes not
   to show the new choice, then confirms. A row that a press skips (the game wraps past it) is marked dead and not tried
   again on that page. Right click: Back (Triangle). The wheel: Up / Down.
 
+## Turned off
+
+Options > Controls > Mouse > **Mouse in Menus** (On; `menu_mouse` in `controls.txt`, the engine's `Bindings::menu_mouse`): off, no
+pointer shows and the mouse keeps its capture and its bindings in the menus, as before. The pad's and the keyboard's Yes / No
+goes on working: `question()` does not ask for the pointer, `open()` does.
+
 ## Testing
 
 `RAC3_MOUSE_SCRIPT="frame:x,y[,l|r];..."` moves a test pointer (thousandths of the window; `l` left button down,

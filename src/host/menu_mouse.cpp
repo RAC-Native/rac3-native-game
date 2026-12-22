@@ -80,7 +80,7 @@ struct State {
     bool confirm = false;
     uint16_t confirm_with = 0;  // (Cross, or a row's arrow's button)
     uint16_t press = 0;       // a button to press (back, a prompt, a wheel's step)
-    uint16_t added = 0, held = 0;
+    uint16_t added = 0, held = 0, answered = 0;
     bool released = true;
 
     // the cursor
@@ -139,11 +139,11 @@ void publish(Screen s) {
 
 bool question() { return st().open && st().screen.affirmative; }
 bool yes_selected(uint32_t page) { return page != 0 && g_yes.load() == page; }
-bool open() { return st().open; }
+bool open() { return st().open && st().pointer.active(); }
 bool used() { return st().pointer.used(); }
 void wheel(double dy) { st().pointer.wheel(dy); }
 
-bool poll(GLFWwindow* win, bool cursor_free, uint64_t frame) {
+bool poll(GLFWwindow* win, bool on, bool cursor_free, uint64_t frame) {
     State& m = st();
     uint64_t serial = 0;
     {
@@ -168,7 +168,9 @@ bool poll(GLFWwindow* win, bool cursor_free, uint64_t frame) {
     if (open != m.open && m.log)
         std::fprintf(stderr, "[menu-mouse] frame %llu: %s\n", static_cast<unsigned long long>(frame), open ? "a menu" : "no menu");
     m.open = open;
+    m.pointer.set_enabled(on);
     m.pointer.set_active(open);
+    const bool takes = m.pointer.active();  // (a menu with Mouse in Menus off: the mouse is the game's)
 
     // the mouse: the window's, or the test's
     while (m.script_at < m.script.size() && m.script[m.script_at].frame <= frame) {
@@ -188,7 +190,7 @@ bool poll(GLFWwindow* win, bool cursor_free, uint64_t frame) {
         glfwGetWindowSize(win, &ww, &wh);
         const bool focused = glfwGetWindowAttrib(win, GLFW_FOCUSED) != 0;
         const bool captured = glfwGetInputMode(win, GLFW_CURSOR) == GLFW_CURSOR_DISABLED;
-        if (open && ww > 0 && wh > 0) {
+        if (takes && ww > 0 && wh > 0) {
             // (the menu's canvas fills the window: menu_screen.h's width follows the window's shape)
             map.view = {0.0f, 0.0f, static_cast<float>(ww), static_cast<float>(wh)};
             m.pointer.set_mapping(map);
@@ -224,7 +226,7 @@ bool poll(GLFWwindow* win, bool cursor_free, uint64_t frame) {
     if (s.affirmative) {
         if (step.choose || step.confirm) g_yes.store(step.item.index == 0 ? m.page : 0);
         m.press = step.back ? kTriangle : step.confirm ? kCross : 0;
-        return true;
+        return takes;
     }
     if (step.choose && step.item.kind == rac::ui::Item::Kind::kChoice) {
         const int g = step.item.index >> kGroupShift, i = step.item.index & ((1 << kGroupShift) - 1);
@@ -242,7 +244,7 @@ bool poll(GLFWwindow* win, bool cursor_free, uint64_t frame) {
                      static_cast<unsigned long long>(frame), m.page, p.x, p.y, p.left_pressed ? " pressed" : "", s.chosen[0], s.chosen[1],
                      m.group, m.target, m.confirm ? ", confirm" : "", step.back ? ", back" : "",
                      m.press != 0 ? ", a button" : "");
-    return true;
+    return takes;
 }
 
 uint16_t pad(uint16_t buttons) {
@@ -250,6 +252,8 @@ uint16_t pad(uint16_t buttons) {
     // a pad's or a key's new press puts the pointer to rest and drops what it was doing
     const uint16_t fresh = static_cast<uint16_t>(buttons & ~m.held);
     m.held = buttons;
+    if (m.open && m.screen.affirmative) m.answered = buttons;
+    else m.answered &= buttons, buttons &= static_cast<uint16_t>(~m.answered);  // (the answer's button, still down: not the next menu's)
     if (!m.open) {
         m.added = 0, m.released = true;
         return buttons;

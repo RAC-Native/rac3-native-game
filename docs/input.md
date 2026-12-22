@@ -33,6 +33,7 @@ A file written before M21 keeps its bindings; the new actions get their defaults
 | Setting | Values | Default | rac1 |
 |---|---|---|---|
 | `mouse_look` | 0, 1: a click in the window captures the cursor for the mouse's stick bindings | **0** (rac1: 1) | same key |
+| `menu_mouse` | 0, 1: the mouse's pointer in the HD menus ([menu-mouse.md](menu-mouse.md)) | 1 | same key |
 | `mouse_sensitivity` | 0.25 .. 4 on the page (the file: up to 100): 1.0 is 20 pixels in a game frame for a full tilt | 1 | same |
 | `invert_look_y` | 0, 1 | 0 | same |
 | `mouse_mode` | `stick`, `direct` (M22: the follow camera turned by the movement, below) | stick (rac1: direct) | same key |

@@ -1,7 +1,8 @@
 # Third-party software
 
 rac3-native's own code is under the MIT licence (`LICENSE`). It uses the libraries below, each
-under its own licence. None of them is copyleft.
+under its own licence. What this repository holds or downloads is under permissive licences; FFmpeg, which the
+player's system provides, is under the LGPL (below). The engine's own list is `engine/THIRD_PARTY_NOTICES.md`.
 
 ## Downloaded at build time
 
@@ -14,6 +15,8 @@ to a release and checked against its SHA-256. They are not stored in this reposi
 | [GLM](https://github.com/g-truc/glm) | 1.0.1 | MIT | vector and matrix math |
 | [Dear ImGui](https://github.com/ocornut/imgui) | 1.91.4 (docking) | MIT | the menus' and the debug tools' widgets |
 | [miniaudio](https://github.com/mackron/miniaudio) | 0.11.25 | public domain / MIT-0 | audio output |
+| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | 1.3.296 | Apache-2.0 or MIT | the Vulkan API's declarations |
+| [volk](https://github.com/zeux/volk) | 1.3.296 | MIT | the Vulkan functions, loaded when the game starts |
 
 ## Included in `third_party/`
 
@@ -27,7 +30,7 @@ These are stored in the repository, each with its licence next to it.
 
 ## Code derived from other projects
 
-- `runtime/gs/gs_emu.cpp`: the GS local-memory layout tables, as OpenGOAL's
+- the engine's `gs_emu` (it was `runtime/gs/gs_emu.cpp` here): the GS local-memory layout tables, as OpenGOAL's
   `common/texture/texture_conversion.h` has them (ISC, © OpenGOAL Team).
 - `src/formats/wad_lz.cpp`: the WAD LZ algorithm of [ReRAC](https://github.com/re-rac/rerac)'s `wad.rs`
   (ISC, © 2026 ReRAC contributors), by way of rac2-native-game.
@@ -38,6 +41,10 @@ The project links these from the player's system and does not include them.
 
 - **OpenGL**, **X11** (with Xrandr, Xinerama, Xcursor, XInput, Xext) and **Wayland** (with
   xkbcommon): required. GLFW is built for both X11 and Wayland and picks one when the game starts.
+- **Vulkan**'s loader and driver: used when they are there.
+- **FFmpeg** (libavcodec, libavutil), LGPL 2.1 or later: optional, for the movies. Linked dynamically and not
+  included. Some builds of FFmpeg are under the GPL instead: whoever distributes a built game with FFmpeg's libraries
+  beside it must follow the licence of the build they include.
 
 ## Not included
 

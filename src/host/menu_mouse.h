@@ -36,14 +36,15 @@ struct Screen {
 void publish(Screen s);
 
 // --- the host's thread, once a host frame
-// The window's pointer (null: none, a test's script only). `cursor_free`: the debug menu has the mouse. Returns whether a menu
+// The window's pointer (null: none, a test's script only). `on`: Mouse in Menus (the Controls page, menu_mouse in controls.txt):
+// off, the mouse stays the game's and the menus the pad's and the keyboard's, their Yes / No too. `cursor_free`: the debug menu has the mouse. Returns whether a menu
 // the pointer works in is open (the capture is then let go).
-bool poll(GLFWwindow* win, bool cursor_free, uint64_t frame);
+bool poll(GLFWwindow* win, bool on, bool cursor_free, uint64_t frame);
 void wheel(double dy);  // the window's wheel while a menu is open (positive away from the player)
 // The pad's buttons from the devices this frame (1 = pressed): the pointer's presses added
 uint16_t pad(uint16_t buttons);
-bool open();
-bool question();
+bool open();      // (the pointer's menu: never with `on` false)
+bool question();  // a Yes / No is asked, the pointer on or off
 bool yes_selected(uint32_t page);
 bool used();  // clicked in the menu open now or the last one (the capture taken back when it closes)
 
