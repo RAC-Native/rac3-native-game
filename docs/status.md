@@ -550,6 +550,11 @@ the boot ELF's loader, which unpacks the game.
 - Reverse engineering notes: [`docs/reversing/`](reversing/) (the loader, the memory map, the boot to the
   main loop, the level table, the languages).
 
+**2026-12-22: regenerate the code.** `tools/codegen/level_unit.py` now finds a callback whose address passes through
+another register before its `addiu` (a0240d8). Every level unit gains one function, and on level 5 the taxi's smoke ages
+and clears again. The generated code changed: run `./setup.sh` (it generates the code again, as its fingerprint differs),
+or build against a tree made by the current generators.
+
 ## The plan
 
 | Phase | What | Done when |
