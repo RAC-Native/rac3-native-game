@@ -825,9 +825,7 @@ void gs_display_stop() {
 static void draw_menu(const MenuFrame& menu, const std::vector<gs::Primitive>& source, int win_w, int win_h, const Display& d) {
     if (win_w <= 0 || win_h <= 0) return;
     const uint64_t frame = d.fbp | (uint64_t(d.fbw) << 16) | (uint64_t(d.psm) << 24);
-    // (prototype, feat/rac3-menu-scene) the paused game under the menu's window: its own frame first, the menu without its backdrop
-    static const bool scene = [] { const char* e = std::getenv("RAC3_MENU_SCENE"); return e == nullptr || std::atoi(e) != 0; }();
-    if (scene) {
+    {
         const gs::Viewport gvp = frame_viewport(d, win_w, win_h);
         // Only the frame's own copy of the paused picture: the game's menu art goes into the picture's buffer (another page) and,
         // drawn there, would be copied out again next frame. Left undrawn, that buffer keeps the scene as the pause found it.
@@ -839,7 +837,6 @@ static void draw_menu(const MenuFrame& menu, const std::vector<gs::Primitive>& s
     std::vector<gs::Primitive> packet;
     packet.reserve(4608);
     options::Screen screen(menu, packet, win_w, win_h, d.w, d.h, frame);
-    screen.backdrop = !scene;
     screen.draw(source);
     gs::Viewport vp{};
     vp.w = win_w;
