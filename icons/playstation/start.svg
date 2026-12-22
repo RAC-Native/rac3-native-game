@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="330" height="120" viewBox="0 0 330 120">
+  <title>Start</title>
+  <defs>
+    <linearGradient id="rim" x2="0" y2="1"><stop offset="0%" stop-color="#f1fcff"/><stop offset="26%" stop-color="#acbfd3"/><stop offset="57%" stop-color="#516780"/><stop offset="83%" stop-color="#788ba0"/><stop offset="100%" stop-color="#c8e1ef"/></linearGradient>
+    <linearGradient id="cap" x2="0" y2="1"><stop offset="0%" stop-color="#536275"/><stop offset="32%" stop-color="#2e3b4e"/><stop offset="60%" stop-color="#192232"/><stop offset="100%" stop-color="#0a101d"/></linearGradient>
+    <linearGradient id="glass" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#a3c4eb"/></linearGradient>
+  </defs>
+  <rect x="10" y="15" rx="42" width="310" height="90" fill="none" stroke="#030812" stroke-width="15" stroke-linejoin="round"/>
+  <rect x="10" y="15" rx="42" width="310" height="90" fill="none" stroke="url(#rim)" stroke-width="11" stroke-linejoin="round"/>
+  <rect x="10" y="15" rx="42" width="310" height="90" fill="url(#cap)" stroke="#0b1422" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M29 44Q37 23 57 23H273Q293 23 301 44Q190 35 29 44" fill="url(#glass)" opacity=".18"/>
+  <g transform="translate(165 60) scale(1.0400 1.04) translate(-117.0 -23)" fill="none" stroke-linejoin="round" stroke-linecap="square" stroke-width="10" stroke="#f4fbff"><path transform="translate(0)" d="M32 0H9Q1 0 1 8V15Q1 23 9 23H25Q33 23 33 31V38Q33 46 25 46H1"/><path transform="translate(50)" d="M0 0H34M17 0V46"/><path transform="translate(100)" d="M0 46L13 0H21L34 46M6 29H28"/><path transform="translate(150)" d="M2 46V0H25Q33 0 33 8V15Q33 23 25 23H3M18 23L34 46"/><path transform="translate(200)" d="M0 0H34M17 0V46"/></g>
+</svg>

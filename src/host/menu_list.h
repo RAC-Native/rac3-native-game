@@ -121,16 +121,34 @@ inline void Screen::metal(const std::vector<gs::Primitive>& source, bool native)
                 v.x += (v.x - width * .5f * sx) * .22f;
                 v.y += (v.y - 240 * sy) * .22f;
             }
-            if (native || prim != 0x4c) continue;
-            if (v.r == 0xb7 && v.g == 0x65) {
-                // Darken the translucent amber fill so the long help and
-                // bindings remain distinct against bright scenery.
-                v.r = 92;
-                v.g = 46;
-                v.b = 12;
-                v.a = 88;
-            } else if (v.r == 0xde && v.g == 0x99) {
-                v.a = 77;
+        }
+        // The native row cursor is a pair of broad triangles. Its amber
+        // pulse varies from black at alpha 32 to full colour at alpha 64.
+        // Match the focus rail of the host rows without moving the label.
+        if (native && prim == 0x4c && p.v.size() == 3) {
+            const auto& a = p.v[0];
+            const auto& b = p.v[1];
+            const auto& c = p.v[2];
+            const float dy = std::abs(a.y - b.y);
+            const int pulse = a.a - 32;
+            if (pulse >= 0 && pulse <= 32 && std::abs(a.r * 32 / 222 - pulse) <= 1 &&
+                std::abs(a.g - a.r * 153 / 222) <= 1 && std::abs(a.b - a.r * 34 / 222) <= 1 &&
+                std::abs(a.x - c.x) > 120 && a.y == c.y && dy > 10 && dy < 42) {
+                for (auto& v : copy.v) {
+                    v.r = 0x9b;
+                    v.g = 0x50;
+                    v.b = 0x0a;
+                    v.a = 91 + pulse / 2;
+                }
+                if (a.y > b.y) {
+                    const float x = copy.v[0].x / sx, y = copy.v[1].y / sy;
+                    const float w = (copy.v[2].x - copy.v[0].x) / sx, h = dy * 480 / 416;
+                    if (w > 0) {
+                        rect(x, y, w, 1, gold);
+                        rect(x, y + h - 1, w, 1, amber);
+                        rect(x, y, 4, h, ivory);
+                    }
+                }
             }
         }
     }
@@ -366,13 +384,8 @@ inline void Screen::list_bar() {
                 button(cx + 12, y, 21, 13);
             }
             if (key == Adjust) button(cx, y, 21, 14);
-            if (key == Resume) text(cx, y, "START", 9, ivory, 37, .5f);
-            if (key == Choose || key == Change) {
-                for (int d : {-1, 1}) {
-                    auto p = [&](float a, float b) { return key == Choose ? Point{cx + b, y + d * a} : Point{cx + d * a, y + b}; };
-                    triangle(vertex(p(8, 0), ivory), vertex(p(2, -4), ivory), vertex(p(2, 4), ivory));
-                }
-            }
+            if (key == Resume) button(cx, y, 1, 13);
+            if (key == Choose || key == Change) button(cx, y, key == Choose ? 2 : 3, 17);
             text(cx + icon / 2 + 4, y, word, 11, gold, w);
             hit_button(x, y - 13, step, 26, key == Cross ? 0x40 : key == Back ? 0x10 : key == Resume ? 0x800 : key == Adjust ? 8 : 0);
         }

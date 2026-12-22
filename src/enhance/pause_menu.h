@@ -59,7 +59,7 @@ inline PauseList pause_menu(Section section, int action, int direction) {
                                          "Depth of contact shadows", "Sunbeam quality",        "Airborne particles"};
         const bool display = section == Section::Display;
         if (display) {
-            // Presentation is local to these pages. Preserve the graphics
+            // Keep presentation local to the player. Preserve the graphics
             // page's indices for the existing settings and their shortcuts.
             if (action == 0) {
                 auto g = graphics();
@@ -67,7 +67,7 @@ inline PauseList pause_menu(Section section, int action, int direction) {
                 graphics_set(g);
             }
             list.rows.push_back({page_text("HD Menus"), page_text(graphics().hd_menus ? "On" : "Off"),
-                                 page_text("Switch between full-screen and classic menus."), RowType::Toggle});
+                                 page_text("Use HD menus, HUD text and button icons."), RowType::Toggle});
         }
         for (int i = display ? 0 : split; i < (display ? split : page.rows); ++i) {
             if (i > split && !graphics().enhanced) break;

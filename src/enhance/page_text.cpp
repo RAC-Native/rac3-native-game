@@ -35,8 +35,8 @@ constexpr Text kTexts[] = {
     {{"Main menu", "Menu principal", "Hauptmenü", "Menú principal", "Menu principale"}},
     // Options links, descriptions and button bar
     {{"HD Menus", "Menus HD", "HD-Menüs", "Menús HD", "Menu HD"}},
-    {{"Switch between full-screen and classic menus.", "Menus plein écran ou classiques.", "Vollbild oder klassische Menüs.",
-      "Menús a pantalla completa o clásicos.", "Menu a schermo intero o classici."}},
+    {{"Use HD menus, HUD text and button icons.", "Menus, textes du HUD et touches en HD.", "Menüs, HUD-Text und Tasten in HD.",
+      "Menús, texto del HUD y botones en HD.", "Menu, testi HUD e icone dei tasti in HD."}},
     {{"Use longer lists in the game menus.", "Utiliser des listes plus longues.", "Längere Menülisten verwenden.",
       "Usar listas más largas en los menús.", "Usa elenchi più lunghi nei menu."}},
     {{"Save", "Sauvegarder", "Speichern", "Guardar", "Salva"}},
