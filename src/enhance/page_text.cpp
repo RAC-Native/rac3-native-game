@@ -16,7 +16,7 @@ struct Text {
     const char* t[5];
 };
 constexpr Text kTexts[] = {
-    {{"Audio & Language", "Audio et langue", "Audio und Sprache", "Audio e idioma", "Audio e lingua"}},
+    {{"Audio and Language", "Audio et langue", "Audio und Sprache", "Audio e idioma", "Audio e lingua"}},
     {{"Sound and subtitles", "Son et sous-titres", "Ton und Untertitel", "Sonido y subtítulos", "Suono e sottotitoli"}},
     {{"Adjust sound, languages and subtitles.", "Règle le son, les langues et les sous-titres.", "Ton, Sprache und Untertitel einstellen.", "Ajusta sonido, idiomas y subtítulos.", "Regola audio, lingue e sottotitoli."}},
     {{"Music volume", "Volume musique", "Musiklautstärke", "Volumen de música", "Volume musica"}},

@@ -46,7 +46,7 @@ const GuiPage* g_pages[kMaxPages] = {};
 int g_n = 0;
 constexpr uint32_t kL1 = 0x4, kR1 = 0x8, kBack = 0x10;
 constexpr int kWindow = 6, kCapacity = 24;
-constexpr const char* titles[] = {"CONTROLS", "DISPLAY", "GRAPHICS", "Audio & Language", "GAMEPLAY",
+constexpr const char* titles[] = {"CONTROLS", "DISPLAY", "GRAPHICS", "Audio and Language", "GAMEPLAY",
                                   "Controller", "Style", "CAMERA", "Buttons", "Mouse", "Feedback"};
 constexpr uint32_t kPauseText = 0x7e20;
 constexpr uint32_t kPauseBlock = 0xf0200; // 0xf0800 starts the front end
