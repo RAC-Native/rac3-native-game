@@ -39,7 +39,7 @@ cd rac3-native-game
 **Windows**: double-click `setup.cmd` and give it your disc image. It prepares its own tools in `.toolchain\` (a private
 MSYS2). Then `play.cmd` starts the game.
 
-After a `git pull`, run the setup again. `./setup.sh --help` lists its options. The movies need FFmpeg's libavcodec;
+After a `git pull`, run the setup again, or let it update the game itself: `./setup.sh --update` (the newest release; `--channel development` for the dev branch). It never overwrites your own changes, and keeps the previous program if anything fails. `./setup.sh --help` lists its options. The movies need FFmpeg's libavcodec;
 without it the game is built without them.
 
 ## What it adds

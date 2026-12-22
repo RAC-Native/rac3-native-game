@@ -51,7 +51,8 @@ engine/            rac-engine, the engine the native ports share: a git submodul
                    never given to the game's units: the exporters (they compile generated
                    VU units) reach the first two headers by their path into engine/, so their flags stay as they
                    were, and rac3_vk is the built shaders alone. ./setup.sh fetches it (git submodule update --init;
-                   --update is the launcher's name for a plain run), setup.py --check reports it, the gate's engine
+                   setup.py --update fetches the new sources first, tools/setup_update.py), setup.py --check reports
+                   it among what a setup would redo (exit 10), the gate's engine
                    row refuses a moved, dirty or overridden one (-DRAC_ENGINE_DIR: local engine work) and one with
                    game names in its code (engine/tools/checks/game_names.py).
                    What RAC3 had as copies of its own and takes from it since 2026-12-16 (engine/docs/shared-code.md): the

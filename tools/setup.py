@@ -8,9 +8,14 @@ Usage (from the repository's root, through ./setup.sh; on Windows setup.cmd, the
                                                  not used by the game yet, docs/decisions.md 14)
     ./setup.sh -j N                              build (and generate the code) with N jobs (default 4)
     ./setup.sh --force                           generate the game's code again even when it is up to date (hours on some PCs)
-    ./setup.sh --update                          the same as a plain run, by the name the launcher uses (after its git pull)
-    ./setup.sh --check                           only report the engine (engine/, the submodule rac-engine): its commit,
-                                                 and whether it is there, at the commit this checkout pins, unmodified
+    ./setup.sh --update [--channel stable|development]
+                                                 update the sources (git, or GitHub's source zip without git) to the newest
+                                                 release (stable) or the dev branch (development; also stable while there
+                                                 is no release), then set the new version up; the channel is remembered.
+                                                 Local changes are never overwritten; the previous program is kept on failure
+    ./setup.sh --check                           what a setup would redo now, one line each (engine/, the disc, the code,
+                                                 the program, the assets): exit 10 when something is due, 0 when up to date
+    ./setup.sh --play / --no-play                start the game at the end without asking / never ask (the launcher's)
 
 Each run (the first and the ones after a git pull) first brings engine/ to the commit this checkout pins (git submodule
 update --init --recursive). A folder without git (GitHub's "Download ZIP", which never carries the submodule) gets the
@@ -28,6 +33,10 @@ import shutil
 import struct
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import setup_update  # noqa: E402
+from setup_update import step  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(ROOT, "assets")
@@ -273,7 +282,59 @@ def cook_mods(jobs):
                            os.path.join(ROOT, "engine", "tools")]).returncode
 
 
+def newest_mtime(paths):
+    newest = 0.0
+    for top in paths:
+        top = os.path.join(ROOT, top)
+        if os.path.isfile(top):
+            newest = max(newest, os.path.getmtime(top))
+            continue
+        for d, dirs, files in os.walk(top):
+            dirs[:] = [x for x in dirs if x not in (".git", "__pycache__")]
+            for f in files:
+                try:
+                    newest = max(newest, os.path.getmtime(os.path.join(d, f)))
+                except OSError:
+                    pass
+    return newest
+
+
+# What the build compiles (a file newer than the program: a new version not built yet)
+BUILD_INPUTS = ["CMakeLists.txt", "cmake", "src", "runtime", "third_party", os.path.join("engine", "src"),
+                os.path.join("engine", "CMakeLists.txt")]
+
+
+def setup_due():
+    """What a setup would redo now, without doing it ([] when the game is up to date): ./setup.sh --check, the launcher's."""
+    due = []
+    ok, line = engine_check()
+    if not ok:
+        due.append(line)
+    exe = os.path.join(ROOT, "build", "rac3-native" + (".exe" if os.name == "nt" else ""))
+    if not os.path.isfile(exe):
+        due.append("the game is not built yet")
+    state = json.load(open(STATE)) if os.path.exists(STATE) else {}
+    if not state.get("iso") or not os.path.isfile(state["iso"]):
+        due.append("the disc image is not set up")
+    if ok:
+        try:
+            if not generated_current():
+                due.append("the game's code, generated from the disc")
+        except (OSError, subprocess.CalledProcessError):
+            due.append("the game's code, generated from the disc")
+    if os.path.isfile(exe) and newest_mtime(BUILD_INPUTS) > os.path.getmtime(exe):
+        due.append("the game's program (its sources are newer)")
+    if not os.path.isfile(os.path.join(ASSETS, "generated", "mrp.pack")):
+        due.append("the game's assets, exported from the disc")
+    return due
+
+
 def main():
+    if "--check" in sys.argv[1:]:  # (exit 10 when a setup is due: what it would redo, one per line)
+        os.chdir(ROOT)
+        due = setup_due()
+        print("\n".join(due) if due else "up to date")
+        sys.exit(10 if due else 0)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--iso", help="your disc image (the code disc)")
     ap.add_argument("--data-iso", action="append", default=[], help="another disc, as a source of data only")
@@ -281,8 +342,12 @@ def main():
     ap.add_argument("--force", action="store_true", help="generate the game's code again even when it is up to date")
     ap.add_argument("--no-build", action="store_true", help="only the disc's steps")
     ap.add_argument("--update", action="store_true",
-                    help="after a git pull (the launcher's name for it): the same as a plain run, engine/ brought to its pin first")
-    ap.add_argument("--check", action="store_true", help="only report the engine (engine/): exit 1 when it is not as pinned")
+                    help="update the sources to the newest release (or dev on the development channel), then set it up")
+    ap.add_argument("--channel", choices=("stable", "development"), default=None,
+                    help="with --update: the channel, kept for the next updates (default: stable; dev while there is no release)")
+    ap.add_argument("--check", action="store_true", help="what a setup would redo: exit 10 when something is due, 0 when up to date")
+    ap.add_argument("--play", action="store_true", help="start the game when the setup finishes, without asking")
+    ap.add_argument("--no-play", action="store_true", help="never ask to start the game (the launcher's)")
     ap.add_argument("--mods", action="store_true",
                     help="only cook the mods (mods/<mod>/ into assets/generated/mods/<mod>/: docs/mods.md), the game built")
     a = ap.parse_args()
@@ -290,13 +355,15 @@ def main():
     os.chdir(ROOT)
     # (Windows: the generators read and write the sources in UTF-8, as everywhere, not in the system's code page)
     os.environ["PYTHONUTF8"] = "1"
-    if a.check:
-        ok, line = engine_check()
-        print(f"[setup] {line}")
-        sys.exit(0 if ok else 1)
+    if a.update:
+        setup_update.run_update(a)
+        return
+    total = 3 if a.no_build else 8
+    step(1, total, "The engine (engine/)")
     engine_update()
     if a.mods:
         sys.exit(cook_mods(a.j))
+    step(2, total, "Your disc image")
     os.makedirs(os.path.join(ASSETS, "iso"), exist_ok=True)
     os.makedirs(os.path.join(ASSETS, "dumps"), exist_ok=True)
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
@@ -340,6 +407,7 @@ def main():
         with open(os.path.join(ASSETS, "dumps", "I5BOOTN.ELF"), "wb") as f:
             f.write(read_file(iso, *files[mp]))
 
+    step(3, total, "The other discs")
     # the data discs (none read by the game yet): their builds checked, listed for runtime/kernel/disc.cpp
     data = list(dict.fromkeys(state.get("data_isos", []) + a.data_iso))
     lines = []
@@ -369,6 +437,7 @@ def main():
     # The order: the generated code (tools/codegen) is read from the game's executable, which the ported loader unpacks
     # from the disc; and the game links that code. So: first rac3-unpack alone (the loader and the hardware layer,
     # configured without the generated sources), the unpacking, the generation, then the whole build.
+    step(4, total, "Unpacking the game's code from the disc")
     subprocess.run(["cmake", "-B", "build", "-DRAC3_NO_GENERATED=ON"], check=True)
     build("--target", "rac3-unpack")
     # the game's executable, unpacked by the ported loader (for the tools that read the game's code)
@@ -389,18 +458,22 @@ def main():
     subprocess.run([sys.executable, os.path.join(ROOT, "tools", "codegen", "level_image.py"), iso, "front2",
                     "--out", os.path.join(ASSETS, "dumps")], check=True)
     # the MRP's assets from the levels' cores (docs/formats/level-core.md): the textures as rac1's MRPT, assets/generated/mrp/
+    step(5, total, "Exporting the levels' textures")
     build("--target", "rac3-levelcore")
     print("[setup] exporting the levels' textures")
     subprocess.run([exe("rac3-levelcore"), "export", iso, os.path.join(ASSETS, "generated", "mrp")], check=True)
     # the code generated from it (docs/architecture.md, "The generated code"): assets/generated/src/
+    step(6, total, "Generating the game's code")
     if not a.force and generated_current():
         print("[setup] the game's code: already generated, up to date (--force makes it again)")
     else:
         print("[setup] generating the code from the game's own (once for each version: from half an hour to a few hours)")
         subprocess.run([sys.executable, os.path.join(ROOT, "tools", "codegen", "generate_all.py"),
                         "--out", os.path.join(ASSETS, "generated"), "--no-insn-comments", "--jobs", str(a.j)], check=True)
+    step(7, total, "Building the game")
     subprocess.run(["cmake", "-B", "build", "-DRAC3_NO_GENERATED=OFF"], check=True)
     build()
+    step(8, total, "Exporting the worlds, the mobys and the mods")
     # the MRP's world assets (docs/formats/level-core.md "The world asset"): the tfrags, shrub and tie classes as rac1's
     # world.mrpw, the shrub and tie packets traced on the generated shrub A and tie A programs (so after the generation)
     print("[setup] exporting the levels' worlds")
@@ -423,6 +496,8 @@ def main():
             sys.exit("[setup] the game is built, but the DLLs named above were not found: install them in the toolchain "
                      "(FFmpeg's avcodec, avutil: the package ffmpeg) and run the setup again")
     print("[setup] done: play with ./build/rac3-native (from the repository's root)")
+    if a.play or (not a.no_play and setup_update.ask("Start the game now?", False)):
+        sys.exit(setup_update.play())
 
 
 if __name__ == "__main__":
