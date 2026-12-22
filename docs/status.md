@@ -550,6 +550,12 @@ the boot ELF's loader, which unpacks the game.
 - Reverse engineering notes: [`docs/reversing/`](reversing/) (the loader, the memory map, the boot to the
   main loop, the level table, the languages).
 
+**2026-12-22 (later): regenerate the code again, rac-engine 0.1.13.** The engine's translator now keeps the EE stack's top with
+sp when a function writes sp from a register (an alloca, `subu sp,sp,v0` .. `move sp,s8`): a callee's frame was taken from the
+block such a function made for itself and cleared at the callee's end. About 600 such writes, in every level and the front end;
+seen on level 33 (Qwark's Vid-Comic 2), whose laser beams ran from each emitter to the world's origin and are electric arcs
+between the emitters again. Run `./setup.sh` (the code's fingerprint differs, so it generates it again).
+
 **2026-12-22: regenerate the code.** `tools/codegen/level_unit.py` now finds a callback whose address passes through
 another register before its `addiu` (a0240d8). Every level unit gains one function, and on level 5 the taxi's smoke ages
 and clears again. The generated code changed: run `./setup.sh` (it generates the code again, as its fingerprint differs),
