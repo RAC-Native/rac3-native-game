@@ -36,6 +36,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import setup_update  # noqa: E402
+import setup_system  # noqa: E402
 from setup_update import step  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -358,6 +359,8 @@ def main():
     if a.update:
         setup_update.run_update(a)
         return
+    if not a.no_build:  # (the tools and libraries the build needs: tools/setup_system.py, the install line when one is missing)
+        setup_system.check_system()
     total = 3 if a.no_build else 8
     step(1, total, "The engine (engine/)")
     engine_update()
