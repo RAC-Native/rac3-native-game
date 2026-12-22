@@ -838,6 +838,7 @@ static void draw_menu(const MenuFrame& menu, const std::vector<gs::Primitive>& s
     packet.reserve(4608);
     options::Screen screen(menu, packet, win_w, win_h, d.w, d.h, frame);
     screen.draw(source);
+    options::remaster(packet, *menu.font, win_h, true);
     gs::Viewport vp{};
     vp.w = win_w;
     vp.h = win_h;
@@ -910,6 +911,12 @@ void gs_display_frame(int win_w, int win_h) {
         dual_draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), vp);
     } else {
         mrp::prof_prims();
+        if (auto font = options::boot_font()) {
+            std::vector<gs::Primitive> packet;
+            gs.take_primitives(packet);
+            options::remaster(packet, *font, vp.h, false);
+            gs.take_primitives(packet);
+        }
         gs::draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
     }
     if (g_pic_page >= 0) {  // the picture area while the game puts the picture back there (the pause menu), then none: the
@@ -1056,6 +1063,7 @@ void take_rest(DisplayFrame& f) {
 // registers and a movie's picture now, the replica's part where the sink runs
 void gs_display_take(DisplayFrame& f) {
     f.menu = options::take();
+    f.ui_font = options::boot_font();
     const Display d = display();
     static const bool pcrtc = std::getenv("RAC3_GS_PCRTC") != nullptr;  // testing (M33c): the read circuits' registers, when they change
     if (pcrtc) {
@@ -1243,6 +1251,7 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     } else {
         if (zread_early_mode() != 0) gs::set_zread_early(&g_zre_hooks);  // (M42: the game's Z read of this frame served inside its drawing)
         gs::set_zread_copy(&g_zcp_hooks);  // (M52: its area copied where the frame's Z writes end)
+        if (f.ui_font) options::remaster(f.prims, *f.ui_font, vp.h, false);
         gs::draw(gs::gs_global(), f.prims, f.fx_external, f.tex, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
         gs::set_zread_early(nullptr);
         gs::set_zread_copy(nullptr);

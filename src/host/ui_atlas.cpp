@@ -1,0 +1,114 @@
+#include <host/menu_font.h>
+#include "ui_assets.h"
+#include <string_view>
+
+namespace rac3::host::options {
+namespace {
+using namespace ui_assets;
+char32_t character(unsigned i) {
+    constexpr std::u32string_view extra = U"¡©ª«®°º»¿ÀÁÂÄÇÈÉÊÌÍÎÏÑÓÔÖÙÚÛÜßàáâäç èéêëìíîïñòóôöùúûüŒœ–‘’“”…";
+    if (i >= 0x81 && i - 0x81 < extra.size()) return extra[i - 0x81];
+    return i > 32 && i < 127 ? i : 0;
+}
+
+struct Atlas {
+    int scale = 0;
+    std::shared_ptr<const gs::TexImage> image;
+    std::array<bool, 0xbe> ready{};
+    void build(const MenuFont& font, int factor) {
+        scale = factor;
+        const int stride = 256 * factor;
+        auto tex = std::make_shared<gs::TexImage>();
+        tex->id = (1ull << 63) | factor;
+        tex->w = tex->h = stride;
+        tex->px.resize(stride * stride, 0x00808080);
+        Face face;
+        for (unsigned i = 0; i < ready.size(); ++i) {
+            const Glyph g(font.metrics[i]);
+            if (!g.w || !g.h) continue;
+            auto dest = tex->px.data() + (g.v * stride + g.u) * factor;
+            if ((i >= 1 && i <= 3) || (i >= 16 && i <= 25)) {
+                const auto& icon = icons[i == 1 ? Start : i == 2 ? Vertical : i == 3 ? Horizontal : Button(Cross + i - 16)];
+                if (icon.width > int(g.w) || g.h != 16) continue;
+                draw_icon(icon, dest + (g.w - icon.width) * factor / 2, stride, factor);
+                ready[i] = true;
+            } else if (auto cp = character(i)) {
+                ready[i] = face.glyph(cp, dest, stride, g.w * factor, g.h * factor, .55f * factor, (i == '1' ? 2.4f : .76f) * factor);
+            }
+        }
+        image = std::move(tex);
+    }
+};
+
+// Only the UI's flat amber material. Leave sampled illustrations, the scene,
+// health warnings, and the original pulse and fade timings intact.
+void panel(gs::Primitive& p, bool menu) {
+    if (p.type != 3 || p.hud == 5) return;
+    if (p.st.prim == 0x144) {
+        for (auto& v : p.v) {
+            if (v.r != 0x92 || v.g != 0x50 || v.b != 0x0e) continue;
+            v.r = 0x40;
+            v.g = 0x21;
+            v.b = 0x09;
+        }
+        return;
+    }
+    if (p.st.prim != 0x4c) return;
+    for (auto& v : p.v) {
+        const unsigned rgb = (v.r << 16) | (v.g << 8) | v.b;
+        auto tint = [&](Colour c, int opacity) {
+            v.r = c >> 16;
+            v.g = c >> 8;
+            v.b = c;
+            v.a = std::min(128, (v.a * opacity + 25) / 51);
+        };
+        if (rgb == 0xb76514) tint(menu ? 0x5c2e0c : 0x492409, 94);
+        else if (rgb == 0xde9922) tint(copper, 77);
+        else if (rgb == 0x713408) tint(dark, 74);
+        else if (rgb == 0xffcc66) tint(amber, 51);
+    }
+}
+} // namespace
+
+void remaster(std::vector<gs::Primitive>& packet, const MenuFont& font, int height, bool menu) {
+    static Atlas atlas; // render thread, one density retained across window changes
+    const int scale = std::clamp((height + 359) / 360, 2, 8);
+    for (auto& p : packet) {
+        if (p.vu || p.v.empty()) continue;
+        panel(p, menu);
+        const bool host = p.tex == font.image;
+        if (!host && (p.st.prim != 0x154 || !p.tex || p.type != 3 || p.mip_n || p.hud == 5)) continue;
+        const bool pad = p.tex->w == 64 && p.tex->h == 64;
+        if (!host && !pad && (p.tex->w != 256 || p.tex->h != 128)) continue;
+        const auto& map = host ? font.combined : font.native;
+        const auto it = map.find(p.st.clamp | (uint64_t(pad) << 63));
+        if (it == map.end()) continue;
+        if (atlas.scale != scale) atlas.build(font, scale);
+        const auto code = it->second;
+        if (!atlas.ready[code]) continue;
+        const Glyph g(font.metrics[code]);
+        const float u = (p.st.clamp >> 4) & 1023, v = (p.st.clamp >> 24) & 1023;
+        const float w = ((p.st.clamp >> 14) & 1023) + 1 - u;
+        const float h = ((p.st.clamp >> 34) & 1023) + 1 - v;
+        for (auto& q : p.v) {
+            q.u = g.u + (q.u - u) * g.w / w;
+            q.v = g.v + (q.v - v) * g.h / h;
+            if (!host && !(q.r | q.g | q.b)) {
+                // Both native font banks offset the shadow by two GS units.
+                q.x -= 1.f;
+                q.y -= .8f;
+            }
+            if (code < 32 && q.r == 192 && q.g == 192 && q.b == 192) q.r = q.g = q.b = 128;
+            if (!host && q.r == 255 && q.g == 204 && q.b == 102) {
+                q.g = gold >> 8 & 255;
+                q.b = gold & 255;
+            }
+        }
+        p.tex = atlas.image;
+        p.st.tex0 = 2ull | (4ull << 14) | (8ull << 26) | (8ull << 30) | (1ull << 34);
+        p.st.tex1 = 0x60;
+        p.st.texa = 0;
+        p.st.clamp = 5; // atlas has gutters, never clamp half a logical texel inside a letter
+    }
+}
+} // namespace rac3::host::options

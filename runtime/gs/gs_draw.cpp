@@ -1139,7 +1139,11 @@ uint32_t texture_for(const Gs& gs, uint64_t tex0, uint64_t texa, const TexImage*
     // the image the primitive sampled (its id), or the memory as it is now (its generation)
     const uint64_t ver = img != nullptr ? img->id : gs.generation() | (1ull << 63);
     if (e.made() && e.gen == ver) return e.id;
-    const int tw = 1 << std::min(10u, field(tex0, 26, 4)), th = 1 << std::min(10u, field(tex0, 30, 4));
+    // Host UI atlases keep logical GS coordinates at any pixel density.
+    // Upload the immutable snapshot at its physical dimensions on both APIs.
+    const bool host_ui = img && (img->id >> 63) != 0;
+    const int tw = host_ui ? img->w : 1 << std::min(10u, field(tex0, 26, 4));
+    const int th = host_ui ? img->h : 1 << std::min(10u, field(tex0, 30, 4));
     std::vector<uint32_t> px;
     if (img == nullptr) {
         px.resize(static_cast<size_t>(tw) * th);
