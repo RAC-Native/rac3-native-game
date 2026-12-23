@@ -28,7 +28,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 W = os.path.abspath(os.path.join(HERE, '..', '..'))
-sys.path.insert(0, HERE)
+sys.path[:0] = [HERE, os.path.join(HERE, '..', '..', 'engine', 'tools', 'codegen')]  # (the translators the games share: engine docs/codegen.md)
 import image  # noqa: E402
 
 CORE_END = 0x001d5680
@@ -215,11 +215,12 @@ def segments(pairs):
 
 
 def build(level, src=1):
-    """level: a level's number, or 'main' (the boot module: no entry pair, the scan's seeds only)."""
-    A, B = 'level%d' % src, (level if isinstance(level, str) else 'level%d' % level)
+    """level, src: a level's number, or 'main' / 'front2' (the boot module, the front end read back: no entry pair, the scan's seeds
+    only)."""
+    A, B = (x if isinstance(x, str) else 'level%d' % x for x in (src, level))
     ia, ib = image.image(A), image.image(B)
     w = Walk(A, B)
-    if ib.entry is None:
+    if ia.entry is None or ib.entry is None:
         w.scan()
         while w.queue:
             a = w.queue.pop()

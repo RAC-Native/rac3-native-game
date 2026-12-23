@@ -24,7 +24,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 W = os.path.abspath(os.path.join(HERE, '..', '..'))
-sys.path.insert(0, HERE)
+sys.path[:0] = [HERE, os.path.join(HERE, '..', '..', 'engine', 'tools', 'codegen')]  # (the translators the games share: engine docs/codegen.md)
 import image  # noqa: E402
 import level_map  # noqa: E402
 
@@ -32,6 +32,8 @@ import level_map  # noqa: E402
 # levels: the level table's slots are empty). A level
 # outside the list stops at its entry (TODO_PORT), as before.
 LEVELS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]
+
+LUI_REACH = 512  # (words back from an addiu for its lui on another path: level 9's 0x350188, 53 words)
 
 
 def callbacks(img):
@@ -51,6 +53,17 @@ def callbacks(img):
         # (level 4's 0x35fd08: jr ra, its delay slot, then the epilogue's addiu sp and a nop: a jr ra in the last four words)
         return any(img.word(t - 4 * k) == 0x03e00008 for k in (2, 3, 4))
 
+    to = img.branch_targets(lo, hi)
+
+    def follows(t):
+        """A function right after another's end (its jr ra, the delay slot, maybe nops) that no branch or call names."""
+        if not (lo <= t < hi) or t & 3 or t in jal or t in to:
+            return False
+        k = 1
+        while img.word(t - 4 * k) == 0 and img.word(t - 4 * k - 4) != 0x03e00008:
+            k += 1
+        return img.word(t - 4 * k - 4) == 0x03e00008
+
     out = []
     seen = set()
     # the data: every word of the image above the core that is such a start
@@ -69,6 +82,7 @@ def callbacks(img):
             seen.add(w)
             out.append(w)
     # the code: lui r,hi then addiu / ori r',r,lo
+    all_words = img.words()
     hi_of = {}
     for a in range(lo, hi, 4):
         w = img.word(a)
@@ -82,19 +96,34 @@ def callbacks(img):
             if start(t) and t not in seen:
                 seen.add(t)
                 out.append(t)
-        elif op in (9, 0xd) and rs == rt:  # (the lui on another path: the last lui of the register in the 32 words before)
-            for k in range(1, 33):
-                x = img.word(a - 4 * k)
-                if x is not None and (x >> 26) == 0xf and ((x >> 16) & 31) == rs:
+        elif op in (9, 0xd):  # (the lui on another path: the last lui of the register in the words before, at most LUI_REACH)
+            lui = 0x3c000000 | (rs << 16)  # (a lui of rs: its opcode and rt; of the words before a, those in the image)
+            i = (a - img.base) >> 2
+            for k in range(1, min(LUI_REACH, i) + 1):
+                x = all_words[i - k]
+                if (x & 0xfc1f0000) == lui:
                     imm = w & 0xffff
                     t = (((x & 0xffff) << 16) + (imm - ((imm & 0x8000) << 1) if op == 9 else imm)) & 0xffffffff
-                    if start(t) and t not in seen:
+                    if t not in seen and (start(t) if k <= 32 and rs == rt else follows(t)):
                         seen.add(t)
                         out.append(t)
                     break
+        # (a lui's half copied to another register before its addiu: daddu / addu / or rd,rs,zero; level 5's 0x457100, the particles'
+        # table: lui s6,0x45 .. daddu a2,s6,zero .. addiu a2,a2,0x7100)
+        half = None
+        if op == 0 and (w & 0x7ff) in (0x2d, 0x21, 0x25) and (rs == 0 or rt == 0):
+            half = hi_of.get(rs or rt)
         r = level_map.writes(w)
         if r is not None:
             hi_of.pop(r, None)
+            if half is not None:
+                hi_of[r] = half
+    # what opens a stack frame right after a function's end and nothing names: a function all the same, its address made in a way not
+    # read above. Called without a port it stops the game (the dispatcher's TODO_PORT)
+    for t in range(lo, hi, 4):
+        if (img.word(t) >> 16) == 0x27bd and (img.word(t) & 0x8000) and t not in seen and follows(t):
+            seen.add(t)
+            out.append(t)
     return out
 
 
@@ -134,6 +163,58 @@ def spec(level):
         '_auto': True,
     }
 
+
+def spec_front2():
+    """The front end read back (tools/codegen/image.py `front2`), made from the boot module's unit front_main the same way."""
+    img = image.image('front2')
+    if img.entry is None:
+        sys.exit('level_unit: the front end read back has no layout (assets/dumps/rac3_front2.txt: run the setup)')
+    w = level_map.build('front2', 'main')[0]
+    main = json.load(open(os.path.join(HERE, 'gen', 'mkall', 'front_main.json')))
+
+    def at(x):
+        a = int(x, 16)
+        if a < level_map.CORE_END:
+            return a
+        return next((fn + (a - f) for f, fn in w.copy.items() if f <= a < f + w.size[f]), None)
+
+    cbs = [img.entry] + [c for c in callbacks(img) if c != img.entry]
+    cbs += [c for c in map(at, main['callbacks']) if c is not None and c not in cbs]
+    return {
+        'image': 'front2',
+        'entries': [],
+        'helper_prefix': 'front2_',
+        'files': [FRONT2],
+        'callbacks': ['%x' % c for c in cbs],
+        'stubs': ['%x' % c for c in map(at, main['stubs']) if c is not None],
+        'from_level': 'main',
+        '_glue': os.path.join(HERE, 'gen', 'mkall', 'front_main.glue'),
+        '_auto': True,
+    }
+
+
+FRONT2 = 'src/game/front/front2.cpp'
+
+SKELETON_FRONT2 = '''// The front end as the game reads it back when a level is left for the title: its entry 0x%(entry)x and the closure of every function
+// its code reaches, generated from its own code by tools/codegen (tools/codegen/level_unit.py: the boot module's unit made again for
+// this image), registered with the dispatcher under the overlay kFrontAgain. Do not edit: fix the generator, then run ./setup.sh (or
+// tools/codegen/generate_all.py --out assets/generated).
+#include <game/lib/ee_regs.h>
+#include <game/port_stubs.h>
+
+#include <rac/math/mem.h>
+#include <rac/math/motion.h>
+#include <rac/math/trig.h>
+
+namespace rac3 {
+
+using namespace eer;
+
+//@decls
+
+%(gen)s
+}  // namespace rac3
+'''
 
 SKELETON = '''// Level %(n)d's code: its entry 0x%(entry)x (the level's main loop) and the closure of every function its code reaches,
 // generated from the level's own code by tools/codegen (tools/codegen/level_unit.py: level 1's unit made again for this

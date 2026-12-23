@@ -1,16 +1,12 @@
 # src/game/ — the port: every function ports one function of the original (`// orig: 0xADDR`, docs/overview.md).
 # Nothing here may include src/_devtools/.
 add_library(rac3_game STATIC
-    loader/loader.cpp
     loader/loader_entry.cpp
     core/crt0.cpp
-    dispatch.cpp
     level_map.cpp
     lib/libkernel.cpp
     lib/libhw.cpp
     lib/libsif.cpp
-    lib/libmc.cpp
-    lib/libpad.cpp
     lib/libmovie.cpp
     lib/wad.cpp
     vu/vu_programs.cpp
@@ -51,25 +47,52 @@ else()
         endif()
         list(APPEND _rac3_gen_files "${RAC3_GENERATED_SRC}/${_f}")
     endforeach()
-    # The levels after level 1 (tools/codegen/level_unit.py: ~40 MB of C++ each, nothing references them but the
-    # dispatcher's registration): an object library each, linked into the game's executable whole (in a static library
-    # the linker would leave them out), without debug information (level 1's object is ~300 MB with it, ~25 MB of code),
-    # each its own flags (a level added builds that level alone). Built one at a time (-j1, ~10 GB each).
+    # The levels: each is the whole engine linked again at its own addresses, so what is compiled is their fold (game/level/fold/:
+    # one body of the functions the levels repeat and a table a level, engine docs/codegen.md; dispatch_set_overlay selects the
+    # table). An object library, linked into the game's executable whole (nothing references the functions but the dispatcher's
+    # registrations: from a static library the linker would leave them out), without debug information.
+    # RAC3_LEVELS_FOLDED=OFF (testing: the fold compared with what it is made from): the units tools/codegen/level_unit.py writes,
+    # ~40 MB of C++ a level, an object library each. Built one at a time (-j1, ~10 GB each).
+    option(RAC3_LEVELS_FOLDED "Compile the levels' shared functions once (OFF, testing: every level's own unit)" ON)
     set(RAC3_LEVEL_UNITS "" CACHE INTERNAL "")
     set(_rac3_core_gen "")
+    set(_rac3_fold "")
     foreach(_f IN LISTS _rac3_gen_files)
-        if(_f MATCHES "/game/level/level([0-9]+)\\.cpp$" AND NOT CMAKE_MATCH_1 STREQUAL "1")
+        if(_f MATCHES "/game/level/fold/fold_(shared|level)")
+            list(APPEND _rac3_fold "${_f}")
+        elseif(_f MATCHES "/game/level/fold/")
+            if(RAC3_LEVELS_FOLDED)  # (fold_select.cpp: the level's table in use, which the dispatcher sets)
+                list(APPEND _rac3_core_gen "${_f}")
+            endif()
+        elseif(_f MATCHES "/game/level/level[0-9]+\\.cpp$" AND RAC3_LEVELS_FOLDED)
+            # (not compiled: the fold is made from it, and the VU0 copies below)
+        elseif(_f MATCHES "/game/level/level([0-9]+)\\.cpp$" AND NOT CMAKE_MATCH_1 STREQUAL "1")
             set(_lv "rac3_level${CMAKE_MATCH_1}")
             add_library(${_lv} OBJECT "${_f}")
             target_link_libraries(${_lv} PRIVATE rac3_game)
             target_compile_options(${_lv} PRIVATE -g0)
             list(APPEND RAC3_LEVEL_UNITS ${_lv})
+        elseif(_f MATCHES "/front2\\.cpp$")  # (the front end read back: as a level, reached by the dispatcher alone)
+            add_library(rac3_front2 OBJECT "${_f}")
+            target_link_libraries(rac3_front2 PRIVATE rac3_game)
+            target_compile_options(rac3_front2 PRIVATE -g0)
+            list(APPEND RAC3_LEVEL_UNITS rac3_front2)
         else()
             list(APPEND _rac3_core_gen "${_f}")
         endif()
     endforeach()
+    if(RAC3_LEVELS_FOLDED)
+        add_library(rac3_levels OBJECT ${_rac3_fold})
+        target_link_libraries(rac3_levels PRIVATE rac3_game)
+        target_compile_options(rac3_levels PRIVATE -g0)
+        list(APPEND RAC3_LEVEL_UNITS rac3_levels)
+        target_compile_definitions(rac3_game PRIVATE RAC3_LEVELS_FOLDED=1)
+    endif()
     set(RAC3_LEVEL_UNITS "${RAC3_LEVEL_UNITS}" CACHE INTERNAL "the levels' object libraries (src/game/CMakeLists.txt)")
     target_sources(rac3_game PRIVATE ${_rac3_core_gen})
+    # the generated units are the original game's code as it was: their warnings (unused labels and parameters, the register
+    # copies' memcpy) are the translation's, not ours, and only bury the port's own in a setup's log (rac3 issue 22)
+    set_source_files_properties(${_rac3_gen_files} PROPERTIES COMPILE_OPTIONS -w)
     # (M25, every level since M30b) each level's hottest VU0 routines copied from its own unit, their macro ops on a copy of VU0's
     # registers (tools/vu0local/gen_vu0l.py, made here at build time from the generated units, never kept: src/perf/vu0l.h; the
     # level's roots found through its map), and the host's side of them. Level 1's copy is a source of rac3_game (as since M25); the
@@ -112,10 +135,14 @@ else()
         COMMENT "The index of the levels' VU0 copies (tools/vu0local/gen_vu0l.py)" VERBATIM)
     target_sources(rac3_game PRIVATE "${_rac3_vu0l_dir}/vu0l_lv1.cpp" "${CMAKE_SOURCE_DIR}/src/perf/vu0l.cpp")
     add_library(rac3_vu0l OBJECT ${_rac3_vu0l_srcs} "${_rac3_vu0l_index}")
+    set_source_files_properties(${_rac3_vu0l_srcs} "${_rac3_vu0l_index}" "${_rac3_vu0l_dir}/vu0l_lv1.cpp" PROPERTIES COMPILE_OPTIONS -w)
     target_link_libraries(rac3_vu0l PRIVATE rac3_game)
     target_compile_options(rac3_vu0l PRIVATE -g0)
-    # (M30a) the pose 0x439e00 by hand on every level (src/perf/pose.h)
-    target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/pose.cpp" "${CMAKE_SOURCE_DIR}/src/perf/pose_hand.cpp")
+    # the pose 0x439e00 from the engine on every level (src/perf/pose.h)
+    target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/pose.cpp")
+    # the mobys' lists and places, which the folded levels call (src/perf/mobys.h)
+    target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/mobys.cpp")
+    target_link_libraries(rac3_game PUBLIC rac::math rac::moby rac::anim)
     # (M29a) the world passes' culls by hand on every level (src/perf/world_cull.h)
     target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/world_cull.cpp" "${CMAKE_SOURCE_DIR}/src/perf/world_shrub_hand.cpp"
                                      "${CMAKE_SOURCE_DIR}/src/perf/world_tfrag_hand.cpp"
@@ -124,7 +151,7 @@ else()
     target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/tfrag_light.cpp" "${CMAKE_SOURCE_DIR}/src/perf/tfrag_light_hand.cpp")
     # (M55) the ties' lighting 0x4b3368 by hand on every level, at the draw frame's step 2 (src/perf/tie_light.h)
     target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/tie_light.cpp" "${CMAKE_SOURCE_DIR}/src/perf/tie_light_hand.cpp")
-    # (M28a) the VU1 programs that had no port, ported at build time from the game image by tools/codegen's own translators
+    # (M28a) the VU1 programs that had no port, ported at build time from the game image by the generators' translators
     # (tools/vu1local/gen_vu1l.py; outside tools/codegen/, so the generated code's fingerprint stays; never kept), registered
     # by vu/vu_programs.cpp
     set(_rac3_vu1l_dir "${CMAKE_BINARY_DIR}/generated_vu1l")
@@ -132,8 +159,8 @@ else()
     add_custom_command(OUTPUT ${_rac3_vu1l_out}
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/vu1local/gen_vu1l.py" "${_rac3_vu1l_dir}"
         DEPENDS "${CMAKE_SOURCE_DIR}/tools/vu1local/gen_vu1l.py" "${CMAKE_SOURCE_DIR}/assets/dumps/rac3_main.bin"
-                "${CMAKE_SOURCE_DIR}/tools/codegen/vu2cpp.py" "${CMAKE_SOURCE_DIR}/tools/codegen/vu2cpp_fast.py"
-                "${CMAKE_SOURCE_DIR}/tools/codegen/vu_micro.py" "${CMAKE_SOURCE_DIR}/tools/codegen/image.py"
+                "${CMAKE_SOURCE_DIR}/engine/tools/codegen/vu2cpp.py" "${CMAKE_SOURCE_DIR}/engine/tools/codegen/vu2cpp_fast.py"
+                "${CMAKE_SOURCE_DIR}/engine/tools/codegen/vu_micro.py" "${CMAKE_SOURCE_DIR}/tools/codegen/image.py"
         COMMENT "The VU1 programs with no port, ported at build time (tools/vu1local/gen_vu1l.py)" VERBATIM)
     target_sources(rac3_game PRIVATE ${_rac3_vu1l_out})
     # (M39) VU0's sets of FMAC operations (the tie pass's 0xd4, the 0xc9 beside it) as clean runs, ported at build time from the
@@ -143,8 +170,8 @@ else()
     add_custom_command(OUTPUT ${_rac3_vu0d_out}
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/vu0local/gen_vu0d.py" "${CMAKE_BINARY_DIR}/generated_vu0d"
         DEPENDS "${CMAKE_SOURCE_DIR}/tools/vu0local/gen_vu0d.py" "${CMAKE_SOURCE_DIR}/assets/dumps/rac3_main.bin"
-                "${CMAKE_SOURCE_DIR}/tools/codegen/vu2cpp.py" "${CMAKE_SOURCE_DIR}/tools/codegen/vu2cpp_fast.py"
-                "${CMAKE_SOURCE_DIR}/tools/codegen/vu_micro.py" "${CMAKE_SOURCE_DIR}/tools/codegen/image.py"
+                "${CMAKE_SOURCE_DIR}/engine/tools/codegen/vu2cpp.py" "${CMAKE_SOURCE_DIR}/engine/tools/codegen/vu2cpp_fast.py"
+                "${CMAKE_SOURCE_DIR}/engine/tools/codegen/vu_micro.py" "${CMAKE_SOURCE_DIR}/tools/codegen/image.py"
         COMMENT "VU0's sets of FMAC operations as clean runs, ported at build time (tools/vu0local/gen_vu0d.py)" VERBATIM)
     target_sources(rac3_game PRIVATE ${_rac3_vu0d_out})
     # The generated code must match the generators and the headers it is built against: a `git pull` that changes them

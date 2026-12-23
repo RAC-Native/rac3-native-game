@@ -1,6 +1,8 @@
 // See moby_assets.h. Host code.
 #include <mrp/moby_assets.h>
 
+#include <formats/generated_pack.h>
+
 #include <runtime/vu/vu1.h>
 
 #include <algorithm>
@@ -87,13 +89,9 @@ std::string moby_level_dir(int level) { return level == kArmorDir ? std::string(
 bool load_mobys(const std::string& dir, int level, std::vector<MobyClass>& out) {
     namespace fs = std::filesystem;
     out.clear();
-    std::error_code ec;
     const fs::path d = fs::path(dir) / moby_level_dir(level);
-    if (!fs::is_directory(d, ec)) return false;
-    std::vector<fs::path> files;
-    for (const auto& e : fs::directory_iterator(d, ec))
-        if (e.path().extension() == ".mrpm") files.push_back(e.path());
-    std::sort(files.begin(), files.end());
+    const std::vector<fs::path> files = generated::files(d, ".mrpm");  // (loose, or the setup's pack)
+    if (files.empty()) return false;
     for (const auto& f : files) {
         MobyClass c;
         if (!read_class(f.string(), c)) continue;

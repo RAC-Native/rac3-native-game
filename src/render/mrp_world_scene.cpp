@@ -2,6 +2,7 @@
 // walker (the private VU1, the set-up starts on the ported programs, the draws found in the asset), adapted to RAC3's frame (the
 // capture at the DMA's kick, the replica's dry spans), its tie program (src/mrp/tie_trace.h) and its asset (world.mrpw v2).
 #include <render/mrp_world_scene.h>
+#include <formats/generated_pack.h>
 #include <game/level_map.h>
 
 #include <host/gs_display.h>
@@ -575,7 +576,8 @@ const WorldAssets* world_assets_for(int level) {
     WorldAssets& A = *slot;
     A.level = level;
     const auto t0 = std::chrono::steady_clock::now();
-    if (!load_world(world_asset_dir(), level, A.w)) {
+    std::vector<uint8_t> bytes;  // (loose, or the setup's pack: formats/generated_pack.h)
+    if (!generated::read(world_asset_dir() + "/" + level_dir_name(level) + "/world.mrpw", bytes) || !load_world(bytes, A.w)) {
         std::fprintf(stderr, "[mrpw] no MRP world asset for level %d (%s/%s/world.mrpw): run setup.sh\n", level, world_asset_dir().c_str(), level_dir_name(level).c_str());
         return nullptr;
     }
@@ -1816,7 +1818,20 @@ struct Build {
         const TieDraw* hit = nullptr;
         bool dyn = false;
         // (the same draw in two classes, their textures apart: the class whose data the list's UNPACK read)
-        const int want = class_at_use(true, W.unpack_src[L.l0 & 0x3ff]);
+        const uint32_t src = W.unpack_src[L.l0 & 0x3ff];
+        const int want = class_at_use(true, src);
+        // (and two packets of one class, the same but for the positions (`dyn`) and the textures: level 2's has 84 such pairs, the big
+        // tree's bark and the domes' round windows among them. The packet is the one whose data the UNPACK read; RAC3_MRPW_TIE_PACKET=0
+        // the class alone, as before)
+        static const bool by_packet = std::getenv("RAC3_MRPW_TIE_PACKET") == nullptr || std::atoi(std::getenv("RAC3_MRPW_TIE_PACKET")) != 0;
+        const uint32_t src_off = want >= 0 ? src - cap->tie_class_ee[static_cast<size_t>(want)] : 0;
+        auto own_packet = [&](const TieClass& c, const TiePacket& p) {
+            if (want < 0) return true;
+            if (static_cast<int>(c.index) != want) return false;
+            if (!by_packet || c.header.size() < 12) return true;
+            const uint32_t at = r32(c.header.data() + 4 * (p.lod % 3)) + r32(p.entry.data());
+            return src_off >= at && src_off - at < p.data.size();
+        };
         const int fast = tie_fast_mode();
         const TieClass* cls = nullptr;
         const TiePacket* pk = nullptr;
@@ -1838,7 +1853,7 @@ struct Build {
             if (tce->assets == A && tce->key == tkey && tce->want == want && tce->tv != nullptr) {
                 const WorldAssets::TieView& tv = *static_cast<const WorldAssets::TieView*>(tce->tv);
                 bool dy = false;
-                if (tv.d.regs == regs && tv.d.list.size() >= 64 && (want < 0 || static_cast<int>(tv.cls->index) == want) && match_tv(tv, dy)) {
+                if (tv.d.regs == regs && tv.d.list.size() >= 64 && own_packet(*tv.cls, *tv.pk) && match_tv(tv, dy)) {
                     hit = &tv.d;
                     dyn = dy;
                     cls = tv.cls;
@@ -1865,8 +1880,8 @@ struct Build {
                 }
                 const TieClass* tcls = (use_legacy && fast == 0) ? A->tie_of.at(&d).first : tv.cls;
                 const TiePacket* tpk = (use_legacy && fast == 0) ? A->tie_of.at(&d).second : tv.pk;
-                const bool right = want < 0 || static_cast<int>(tcls->index) == want;
-                if (out_hit == nullptr || right) {
+                const bool right = own_packet(*tcls, *tpk);
+                if (out_hit == nullptr || right || (static_cast<int>(tcls->index) == want && static_cast<int>(out_cls->index) != want)) {
                     out_hit = &d;
                     out_dyn = dy;
                     out_cls = tcls;
@@ -2255,6 +2270,20 @@ struct Build {
         }
         f.writes.push_back(o);
     }
+    // the level texture of the tie class's prim (its ad-gif table, +0x1c) that the EE address `src` is in: -1 none, -2 not such an address
+    int32_t tie_prim_texture(uint32_t src) {
+        static const bool on = std::getenv("RAC3_MRPW_TIE_PACKET") == nullptr || std::atoi(std::getenv("RAC3_MRPW_TIE_PACKET")) != 0;
+        const int ci = on && src != 0 ? class_at_use(true, src) : -1;
+        if (ci < 0) return -2;
+        for (const TieClass& c : A->w.ties) {
+            if (static_cast<int>(c.index) != ci || c.header.size() < 0x20) continue;
+            const uint32_t off = src - cap->tie_class_ee[static_cast<size_t>(ci)], at = r32(c.header.data() + 0x1c);
+            if (off < at || (off - at) / 0x50 >= c.textures.size()) return -2;
+            const int32_t tex = c.textures[(off - at) / 0x50].texture;
+            return tex == 0xff ? -1 : tex;
+        }
+        return -2;
+    }
     // the TEX0 values of the packet the draw start finds (its prims as VU1 memory holds them) -> the level texture, for its kicks
     void stream_textures(uint32_t start) {
         gs.tex_of.clear();
@@ -2326,6 +2355,13 @@ struct Build {
                 for (uint32_t j = 0; j < 5; ++j) {
                     const Q4 q = q4(m, 1 + 5 * k + j);
                     if ((q[2] & 0xff) != 0x06) continue;
+                    // (the class's prim the chain's UNPACK read: a shiny tie's reflection pass, 0x012, sends the class's last one, the
+                    // reflection's, over the packet's, whose own list does not name it)
+                    const int32_t own = tie_prim_texture(W.unpack_src[(1 + 5 * k + j) & 0x3ff]);
+                    if (own != -2) {
+                        gs.tex_of.emplace_back(ad_data(q), own);
+                        continue;
+                    }
                     if (pk != nullptr && k < pk->prims.size()) {
                         const int32_t pi2 = pk->prims[k];
                         int32_t tex = -1;
@@ -3495,8 +3531,7 @@ void scene_preload_level() {
     if (static_cast<int>(level) == g_pre_level || level > 63) return;
     g_pre_level = static_cast<int>(level);
     {  // (a level the setup exported: its world asset's directory)
-        std::error_code ec;
-        if (!std::filesystem::is_directory(world_asset_dir() + "/" + level_dir_name(static_cast<int>(level)), ec)) return;
+        if (!generated::is_dir(world_asset_dir() + "/" + level_dir_name(static_cast<int>(level)))) return;
     }
     // (on a thread of its own: the world's asset, the mobys', the textures' files; the GL's part at the first frame drawn)
     std::thread([lv = static_cast<int>(level)] {
@@ -3765,8 +3800,7 @@ bool scene_install() {
             const char* e = std::getenv(n);
             return e != nullptr && std::atoi(e) >= 2;
         };
-        std::error_code ec;
-        const bool assets = std::filesystem::is_directory(world_asset_dir(), ec);
+        const bool assets = generated::is_dir(world_asset_dir());
         const bool batch_checks = std::getenv("RAC3_WORLD_MRP_CHECK") != nullptr || check_var("RAC3_MRP_TIE") || check_var("RAC3_MRP_TFRAG") ||
                                   check_var("RAC3_MRP_SHRUB") || check_var("RAC3_MRP_MOBY");
         g_world_renderer.store(assets && !batch_checks ? 1 : 0);

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <runtime/gs/gs_emu.h>
+#include <game/ovl/menu_snapshot.h>
 
 #include <cstdint>
 #include <memory>
@@ -41,6 +42,8 @@ double gs_display_drain_ms(int* waits);
 // gs_display_take then gs_display_draw draw what gs_display_frame draws (not the testing modes: RAC3_GS_DISPLAY, the MRP's dual
 // check, which keep gs_display_frame).
 struct DisplayFrame {
+    std::unique_ptr<MenuFrame> menu;
+    const MenuFont* ui_font = nullptr;
     std::vector<gs::Primitive> prims;
     bool fx_external = false;
     gs::Gs::TexStats tex;  // (RAC3_FRAME_PROF)
@@ -50,6 +53,7 @@ struct DisplayFrame {
     bool ready = false;    // taken (gs_display_wait)
     bool movie = false;    // a movie's picture instead (movie_img)
     bool travel = false;   // the flight between two planets in a widened view (travel_clear)
+    bool travel_wide = false;  // that flight drawn in the widened view (view_widen.h view_widen_flight)
     gs::TexImage movie_img;
     std::shared_ptr<mrpw::WorldFrame> world;  // the world renderer's scene of the frame (src/render/mrp_world_scene.h; null: none)
 };

@@ -1,3 +1,7 @@
+// Grouped pause pages (M3): pause_list.h, enhance/pause_menu.h and docs/settings.md.
+// In this layout Controls takes the camera entry and links to the original screen.
+// The front end and the legacy headless layout retain the M7 descriptors below.
+//
 // The Options pages of ours (M7; docs/settings.md "The in-game pages"): entries added to level 1's pause menu Options list
 // (Save, Load, Controls / Camera, Audio / Visual, then ours, then Quit Game), each opening the Audio / Visual page's screen with
 // our rows instead of the game's. Everything on screen is the game's own GUI code drawing it: the Options page's start, update
@@ -47,6 +51,7 @@ int gui_pages_count();
 const GuiPage* gui_page(int k);
 // Our page shown on the Audio / Visual screen now: its rows' count, else -1 (the game's own page; options_page.cpp).
 int gui_page_rows();
+bool gui_grouped_page();
 
 // (M20) The pages' texts in the game's language: the host's translator (English in, UTF-8 out; src/enhance/page_text.h), given to
 // every name, row and value the pages show; none: as they are.

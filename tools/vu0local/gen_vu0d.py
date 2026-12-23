@@ -32,7 +32,7 @@ import sys
 
 sys.dont_write_bytecode = True  # (nothing written into tools/codegen/)
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'codegen'))
+sys.path[:0] = [os.path.join(HERE, '..', 'codegen'), os.path.join(HERE, '..', '..', 'engine', 'tools', 'codegen')]
 
 # name, the MPG codes in the core that load it, the range, its fnv1a64 (gen_world_vu.py VU0_SETS), the fast form's entries
 # (gen_world_vu.py's; level 20's starts, RAC3_VU0_CAPTURE, are 0x000 and 0x02a of the 0xd4 set, 0x000 0x02c 0x058 0x084 of 0xc9)
@@ -48,6 +48,7 @@ HEAD = '''// Generated at build time by tools/vu0local/gen_vu0d.py from your gam
 #include <game/vu/vu_programs.h>
 
 #include <perf/vu0d.h>
+#include <runtime/vu/vu_bubble.h>
 #include <runtime/vu/vu_native.h>
 #include <runtime/vu/vu_native_fast.h>
 

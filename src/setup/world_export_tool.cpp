@@ -59,6 +59,16 @@ int main(int argc, char** argv) {
             ++failed;
             continue;
         }
+        for (int k = 0; k < 3; ++k) {
+            std::vector<uint8_t> chunk;
+            const size_t before = w.tfrags.size();
+            if (!formats::read_chunk_tfrags(disc, f, k, chunk, err) || (!chunk.empty() && !mrpw::export_chunk(chunk, w, err))) {
+                std::fprintf(stderr, "level %d: %s\n", level, err.c_str());
+                ++failed;
+            } else if (!chunk.empty()) {
+                std::printf("level %d: chunk %d, %zu tfrags more (%zu)\n", level, k, w.tfrags.size() - before, w.tfrags.size());
+            }
+        }
         const fs::path dir = fs::path(argv[2]) / "world" / mrpw::level_dir_name(level);
         std::error_code ec;
         fs::create_directories(dir, ec);

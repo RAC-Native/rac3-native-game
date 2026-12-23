@@ -5,7 +5,7 @@
 // than 4:3 the HUD's elements anchored to a side of the frame are moved toward the picture's edges (Viewport::hud_widen), the rest
 // (the HUD's middle, the menus, the text) stays. Which primitives are a side element's is noted where the game draws them: the draw
 // frame's HUD block (render_frame.cpp: the GUI's draw, the HUD slots, the GUI screens, the help messages; render_frame_window.h
-// g_hud_part_observer) and the calls by address inside it (src/game/dispatch_observe.h g_tr_call_observer) each note the frame
+// g_hud_part_observer) and the calls by address inside it (rac/ps2/dispatch.h g_tr_call_observer) each note the frame
 // packet's cursor 0x1e10e8 before and after, so the bytes each element appended to the packet, [first, end); when the packet is sent
 // (the VIF1 stream's pieces and the tags they came from, ee_hw_observe.h g_vif1_stream_observer) the pieces whose tag is in a side
 // element's bytes are handed to the GS replica with that side (gs_display_vif1_hud, gs_emu.h Gs::set_stream_hud, Primitive::hud).
@@ -16,6 +16,8 @@
 // and the GS replica's box of each element's primitives, taken at 4:3 too.
 #ifndef RAC3_RENDER_HUD_WIDE_H
 #define RAC3_RENDER_HUD_WIDE_H
+
+#include <cstdint>
 
 namespace rac3::mrpw {
 
@@ -28,6 +30,9 @@ void hud_wide_set(bool on, bool wide);
 // orig: (none) the frame start sends a packet no draw frame built (the pause menu's: mode 3's 0x401918 draws without 0x4010d0;
 // view_widen.cpp on_kick): the notes dropped, the draw frames' packets they were taken for all sent (their buffers now hold others)
 void hud_wide_packet_unnoted();
+// orig: (none) a widened draw frame drawn: what the game's mode adds to its packet after it (up to `limit`, the packet buffer's end) is
+// 2D, as the HUD block's middle: message boxes such as the first save's "Progress is saving"
+void hud_wide_frame_end(uint32_t limit);
 
 }  // namespace rac3::mrpw
 

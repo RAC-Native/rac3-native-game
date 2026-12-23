@@ -4,6 +4,7 @@
 
 #include <game/common.h>
 #include <game/dispatch.h>
+#include <game/level_map.h>
 #include <game/front/front.h>
 #include <game/level/level.h>
 #include <game/lib/libkernel.h>
@@ -139,8 +140,9 @@ int32_t game_main(int32_t argc, uint32_t argv) {
     }
     // forever: the front end (0x381280) or a level's code, then the next one loaded by load_overlay 0x13aff8
     for (uint32_t s0 = 0x00381280u;;) {
-        // (the host: the code now in EE memory, for the indirect calls: the boot module's entry, else the level 0x1d545c's)
-        dispatch_set_overlay(s0 == 0x00381280u ? 0 : static_cast<int>(lw(0x001d545cu)));
+        // (the host: the code now in EE memory, for the indirect calls: the boot module's entry, the front end's
+        // read back for the title, else the level 0x1d545c's)
+        dispatch_set_overlay(s0 == 0x00381280u ? 0 : s0 == 0x0037d200u ? kFrontAgain : static_cast<int>(lw(0x001d545cu)));
         dispatch_call_ported(s0);
         s0 = load_overlay();
         sys_flush_cache(0, 0, 0, 0, 0);

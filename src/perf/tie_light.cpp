@@ -2,7 +2,6 @@
 #include <perf/tie_light.h>
 
 #include <game/dispatch.h>
-#include <game/dispatch_observe.h>
 #include <game/level_map.h>
 #include <perf/port_cmp.h>
 #include <runtime/kernel/ee_memory.h>

@@ -23,6 +23,11 @@
 //    never the game's state (docs/audio.md "The high-precision mix", "Surround: 5.1 and 7.1"). The main menu's page has the game's
 //    own Sound row first (0x146, Mono / Stereo: its word 0x143958, its handler 0x3b6548), whose place in the Options list it takes.
 //    Testing: RAC3_AUDIO_MIX=hp|original, RAC3_AUDIO_CHANNELS=2|6|8 (rac1's), over the file.
+//  - Control Style and its settings: rac-engine's `rac::control::Settings`, per player in control_styles.txt beside this file
+//    (`rac::control::Profiles`; RAC3 has one player here). Their rows are on our Controls page (src/host/host_pad.cpp), and the
+//    style is the game's own Camera Mode row's too (src/enhance/control_style.h). With no such file yet, the keys the first builds
+//    wrote here are read (`control_style` 0 / 1, `aim_view` 0 / 1, `aim_distance`, `aim_side`, `trigger_fire`, `aim_fixed_cameras`,
+//    `adaptive_triggers`); RAC3_ADVANCED takes them too, and `aim_height`.
 //  - The main menu's version of the page adds the game's own Subtitles row (0x148, its byte 0x143956, its handler 0x3b6530), whose
 //    place in the main menu's Options list the page takes (src/game/front/fe_pages.h).
 #ifndef RAC3_ENHANCE_ADVANCED_H
@@ -30,10 +35,21 @@
 
 #include <game/ovl/gui_pages.h>
 
+#include <rac/control/style.h>
+
 #include <cstdint>
 #include <string>
 
 namespace rac3::enhance {
+
+// The control style's settings before the player's own: Third Person, the original; Modern's as its first builds had them
+inline rac::control::Settings control_defaults() {
+    rac::control::Settings s;
+    s.aim_distance = 3.5f;
+    s.aim_side = 0.9f;
+    s.adaptive_triggers = true;
+    return s;
+}
 
 struct Advanced {
     bool focus_pause = false;
@@ -43,6 +59,7 @@ struct Advanced {
     bool audio_hp = false;    // (M20) the Sound page's Mix: High Precision (`audio_mix 1`)
     int audio_channels = 2;   // (M20) the Sound page's Speakers: 2 Stereo, 6 (5.1), 8 (7.1) (`audio_channels`)
     bool corrected_texts = false;  // Corrected Texts (`corrected_texts`, rac1's key; src/enhance/corrected_texts.h)
+    rac::control::Settings control = control_defaults();  // (control_styles.txt) the control style: src/enhance/control_style.h
     bool operator==(const Advanced&) const = default;
 };
 
@@ -73,6 +90,16 @@ bool advanced_fast_fades();
 int advanced_voice();
 // Corrected Texts: the row (read by src/enhance/corrected_texts.cpp, which applies RAC3_CORRECTED_TEXTS and the data disc)
 bool advanced_corrected_texts();
+
+// The control style (read by src/enhance/control_style.cpp, on the host's thread and the game's)
+bool advanced_modern();
+bool advanced_aim_centred();
+float advanced_aim_distance();
+float advanced_aim_side();
+float advanced_aim_height();
+bool advanced_trigger_fire();
+bool advanced_aim_fixed_cameras();
+bool advanced_adaptive_triggers();
 
 // The pages: the pause menu's (the global rows) and the main menu's (the game's Subtitles row first)
 const GuiPage& advanced_page();

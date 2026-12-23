@@ -179,7 +179,7 @@ bool in_ctx(uint32_t a) { return a >= CTX && a < CTX_END; }
 // orig: (none) — enhancement: the table in use now: the front end's (the boot module) or the level's (the global bank's while a
 // pause screen has swapped it in); false when the level has no map
 bool current(uint32_t& table, int32_t& count) {
-    if (dispatch_overlay() == 0) {
+    if (dispatch_front()) {
         table = ee_read<uint32_t>(kFrontTable);
         count = ee_read<int32_t>(kFrontCount);
         return true;
@@ -408,7 +408,7 @@ void corrected_texts_game_frame() {
     test_show();
     // (testing, RAC3_CT_LOG) the help message shown (0x2e5f70: +0 on, +0x20 its record; drawn by 0x4182c8 from the record's string,
     // not through the lookup) when it is a corrected one
-    if (log_ids() && corrected_texts_on() && dispatch_overlay() != 0 && LV(0x002e5f70) != 0 && LV(kLevelTable) != 0) {
+    if (log_ids() && corrected_texts_on() && !dispatch_front() && LV(0x002e5f70) != 0 && LV(kLevelTable) != 0) {
         static uint32_t last = 0;
         const uint32_t h = LV(0x002e5f70);
         const int32_t idx = ee_read<int32_t>(h + 0x20);

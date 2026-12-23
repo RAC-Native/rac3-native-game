@@ -1,4 +1,5 @@
 #include <host/gs_display.h>
+#include <host/menu_screen.h>
 #include <game/level_map.h>
 
 #include <enhance/graphics.h>
@@ -42,6 +43,8 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
+#include <type_traits>
 #include <vector>
 
 namespace rac3::host {
@@ -498,7 +501,7 @@ void gs_display_vif1_hud(const std::vector<gs::Gs::HudSpan>& spans) {
 
 // orig: (none) (the world renderer, on the game's thread) the next VIF1 stream's dry spans, in the sink's order
 void gs_display_vif1_dry(const std::vector<gs::Gs::DrySpan>& spans) {
-    static_assert(sizeof(gs::Gs::DrySpan) == 16);
+    static_assert(std::is_trivially_copyable_v<gs::Gs::DrySpan>);  // (copied as bytes into the sink's queue, its own size)
     if (g_async == nullptr) {
         gs::gs_global().set_stream_dry(spans);
         return;
@@ -817,7 +820,37 @@ void gs_display_stop() {
     g_async = nullptr;
 }
 
+// orig: (none) Submit a separate display list. The game packet stays
+// immutable for the pause picture restore, GS accounting and redraws.
+static void draw_menu(const MenuFrame& menu, const std::vector<gs::Primitive>& source, int win_w, int win_h, const Display& d) {
+    if (win_w <= 0 || win_h <= 0) return;
+    const uint64_t frame = d.fbp | (uint64_t(d.fbw) << 16) | (uint64_t(d.psm) << 24);
+    {
+        const gs::Viewport gvp = frame_viewport(d, win_w, win_h);
+        // Only the frame's own copy of the paused picture: the game's menu art goes into the picture's buffer (another page) and,
+        // drawn there, would be copied out again next frame. Left undrawn, that buffer keeps the scene as the pause found it.
+        std::vector<gs::Primitive> shown;
+        for (const gs::Primitive& p : source)
+            if ((p.st.frame & 0x1ff) == d.fbp) shown.push_back(p);
+        gs::draw(gs::gs_global(), shown, false, {}, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &gvp);
+    }
+    std::vector<gs::Primitive> packet;
+    packet.reserve(4608);
+    options::Screen screen(menu, packet, win_w, win_h, d.w, d.h, frame);
+    screen.draw(source);
+    options::remaster(packet, *menu.font, win_h, true);
+    gs::Viewport vp{};
+    vp.w = win_w;
+    vp.h = win_h;
+    vp.screen_fbp = d.fbp;
+    vp.screen_fbw = d.fbw;
+    vp.screen_psm = d.psm;
+    if (menu.independent) vp.xscale_3d = (4.f / 3.f) * win_h / win_w;
+    gs::draw(gs::gs_global(), packet, false, {}, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
+}
+
 void gs_display_frame(int win_w, int win_h) {
+    auto menu = options::take();
     sink_drain();
     ++g_shown;
     mrp::frame_end();  // (the MRP's templates' clock; take_rest's frame_words_cut the same)
@@ -872,10 +905,18 @@ void gs_display_frame(int win_w, int win_h) {
         img.px.resize(static_cast<size_t>(mw) * static_cast<size_t>(mh));
         std::memcpy(img.px.data(), movie->data(), img.px.size() * 4);
         picture_scaled(img, picture_box(vp, win_w, win_h), 1.0f, 1.0f);  // (a movie keeps its 4:3 box in a wider view)
+    } else if (menu) {
+        draw_menu(*menu, gs.primitives(), win_w, win_h, d);
     } else if (gs::g_mrp_dual) {
         dual_draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), vp);
     } else {
         mrp::prof_prims();
+        if (auto font = options::boot_font()) {
+            std::vector<gs::Primitive> packet;
+            gs.take_primitives(packet);
+            options::remaster(packet, *font, vp.h, false);
+            gs.take_primitives(packet);
+        }
         gs::draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
     }
     if (g_pic_page >= 0) {  // the picture area while the game puts the picture back there (the pause menu), then none: the
@@ -951,13 +992,24 @@ gs::Viewport picture_box(const gs::Viewport& vp, int win_w, int win_h) {
 }  // namespace
 
 namespace {
-// orig: (none) whether the frame taken is the flight between two planets (mode 6, 0x16c5a0 == 2), drawn without the draw frame
-// 0x4010d0, so in the game's own 4:3 projection whatever the view (view_widen.cpp). Its packet was built in the frame before
-bool travel_shown() {
-    static bool before = false;
-    float sx = 1.0f, sy = 1.0f;
-    const bool now = mrpw::view_picture_scale(sx, sy) && lv_here() && ee_read<uint32_t>(LV(0x001d6694)) == 6 && ee_read<uint16_t>(0x0016c5a0) == 2;
-    const bool r = before;
+// orig: (none) whether the frame taken is the flight to a planet (mode 6) in the game's own 4:3 projection: 0x16c5a0 is 2 from one
+// planet to another, 3 (0 in its first frame) to the level in memory, as when a save of it is loaded (level_change 0x4a91d8), 1 while
+// the level left is still shown; and no draw frame 0x4010d0 was widened for it (view_widen.cpp: view_picture_scale may be a frame's
+// long past, or say nothing yet). The front end (a save loaded from the title, the level read meanwhile) flies with its own copy of
+// the code, its mode word at 0x1d5b94. Its packet was built in the frame before. 2: that flight drawn in the widened view
+// (view_widen_flight), 1 in the game's own, 0 no flight
+int travel_shown() {
+    static int before = 0;
+    static uint64_t drawn = 0, flights = 0;
+    const uint64_t nf = mrpw::view_flight_frames();
+    const uint64_t n = mrpw::view_widened_frames();
+    const uint16_t state = ee_read<uint16_t>(0x0016c5a0);
+    const bool level = lv_here() && ee_read<uint32_t>(LV(0x001d6694)) == 6 && state != 1;
+    const bool title = dispatch_front() && ee_read<uint32_t>(0x001d5b94) == 6 && state == 2;  // (0x3bd310, its frames 0x3bcd28)
+    const int now = nf != flights ? 2 : n == drawn && (level || title) ? 1 : 0;
+    drawn = n;
+    flights = nf;
+    const int r = before;
     before = now;
     return r;
 }
@@ -1010,6 +1062,8 @@ void take_rest(DisplayFrame& f) {
 // orig: (none) gs_display_frame's work on the game's state, in its order (the drawing reads none of what follows it): the display's
 // registers and a movie's picture now, the replica's part where the sink runs
 void gs_display_take(DisplayFrame& f) {
+    f.menu = options::take();
+    f.ui_font = options::boot_font();
     const Display d = display();
     static const bool pcrtc = std::getenv("RAC3_GS_PCRTC") != nullptr;  // testing (M33c): the read circuits' registers, when they change
     if (pcrtc) {
@@ -1045,7 +1099,9 @@ void gs_display_take(DisplayFrame& f) {
         f.movie_img.px.resize(static_cast<size_t>(mw) * static_cast<size_t>(mh));
         std::memcpy(f.movie_img.px.data(), movie->data(), f.movie_img.px.size() * 4);
     }
-    f.travel = travel_shown();
+    const int travel = travel_shown();
+    f.travel = travel != 0;
+    f.travel_wide = travel == 2;
     f.world = mrpw::scene_installed() ? mrpw::scene_take() : nullptr;  // (the world renderer's scene of the frame: its build under way)
     if (g_async == nullptr) {
         take_rest(f);
@@ -1084,17 +1140,21 @@ void gs_display_wait(DisplayFrame& f) {
 namespace {
 DisplayFilter g_filter;
 DisplayStats g_stats;
+bool g_stats_asked = false;  // (gs_display_stats called since the last frame drawn)
 }  // namespace
 
 // orig: (none)
 DisplayFilter& gs_display_filter() { return g_filter; }
 // orig: (none)
-DisplayStats gs_display_stats() { return g_stats; }
+DisplayStats gs_display_stats() {
+    g_stats_asked = true;
+    return g_stats;
+}
 
 // orig: (none) gs_display_frame's drawing
 void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
-    if (f.travel) travel_clear(f.prims);
-    {  // (the debug menu's numbers and its filter: a debug view)
+    gs::gpulog_frame();
+    if (std::exchange(g_stats_asked, false)) {  // (the debug menu's numbers, for the frame after one that showed them: a walk over the whole list)
         DisplayStats st;
         st.prims = f.prims.size();
         for (const gs::Primitive& p : f.prims) {
@@ -1109,6 +1169,8 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
         st.psm = f.psm;
         st.movie = f.movie;
         g_stats = st;
+    }
+    {  // (its filter: a debug view)
         if (g_filter.hide_vu || g_filter.hide_batches || g_filter.hide_2d)
             std::erase_if(f.prims, [](const gs::Primitive& p) {
                 if (p.type == 9) return g_filter.hide_batches;
@@ -1175,7 +1237,8 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     d.h = f.h;
     g_drawn = d;
     gs::Viewport vp = frame_viewport(d, win_w, win_h);
-    vp.vu_flat = f.travel;
+    vp.vu_flat = f.travel && !f.travel_wide && vp.xscale < 1.0f;  // (a picture wider than 4:3)
+    if (f.travel && vp.xscale < 1.0f) travel_clear(f.prims);
     gs::vk_targets_original(!enhance::graphics().enhanced);  // (M58)
     if (mrpw::scene_installed()) {
         mrpw::mrp_world_set_frame(f.world);
@@ -1183,9 +1246,12 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     }
     if (f.movie) {
         picture_scaled(f.movie_img, picture_box(vp, win_w, win_h), 1.0f, 1.0f);  // (a movie keeps its 4:3 box in a wider view)
+    } else if (f.menu) {
+        draw_menu(*f.menu, f.prims, win_w, win_h, d);
     } else {
         if (zread_early_mode() != 0) gs::set_zread_early(&g_zre_hooks);  // (M42: the game's Z read of this frame served inside its drawing)
         gs::set_zread_copy(&g_zcp_hooks);  // (M52: its area copied where the frame's Z writes end)
+        if (f.ui_font) options::remaster(f.prims, *f.ui_font, vp.h, false);
         gs::draw(gs::gs_global(), f.prims, f.fx_external, f.tex, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
         gs::set_zread_early(nullptr);
         gs::set_zread_copy(nullptr);

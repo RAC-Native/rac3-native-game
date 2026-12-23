@@ -528,8 +528,8 @@ namespace {
 // over the workgroup unless the plan says they depend on each other), the emission in two phases (the positions and the guard band's
 // flags; then each vertex with its ADC, its triangle). Every float operation is the CPU reference's (world_mrp.cpp tf_transform /
 // tf_morph / tf_fix / tf_emit), in its order, with the float rules the game's thread runs it with (ADR 0011: add / sub / mul / the
-// division toward zero, denormals flushed: the GPU's nearest results corrected by error-free transforms), the world point in double
-// toward zero as the renderer's GsFront::vertex makes it on that thread.
+// division toward zero, denormals flushed: the GPU's nearest results corrected by error-free transforms). No doubles: the
+// integrated GPUs without shaderFloat64 (Intel's) run it.
 const char* kCs = R"(#version 460 core
 layout(local_size_x = 64) in;
 struct Draw { uint image, nq, plan, colour, col_addr, col_count, view, consts, vbase, ibase, rbase, flags, wview, p1, p2, p3; };
@@ -537,7 +537,7 @@ layout(std430, binding = 0) readonly buffer Draws { Draw draws[]; };
 layout(std430, binding = 1) readonly buffer Images { uvec4 images[]; };
 layout(std430, binding = 2) readonly buffer Plans { uint plans[]; };
 layout(std430, binding = 3) readonly buffer Cols { uint cols[]; };
-layout(std430, binding = 4) readonly buffer Views { double views[]; };
+layout(std430, binding = 4) readonly buffer Views { uint views[]; };  // (not read: the place kept)
 layout(std430, binding = 5) readonly buffer VuViews { float vuviews[]; };
 layout(std430, binding = 6) readonly buffer Consts { uvec4 consts[]; };
 layout(std430, binding = 7) readonly buffer Runs { uvec4 runs[]; };
@@ -622,57 +622,6 @@ float divz(float a, float b) {
     }
     return ftz(uintBitsToFloat(floatBitsToUint(q) | sg));
 }
-// the doubles of the renderer's world point (host code on the same thread: toward zero too)
-double dstep(double s) {
-    uvec2 u = unpackDouble2x32(s);
-    if (u.x == 0u) { u.x = 0xffffffffu; u.y -= 1u; } else u.x -= 1u;
-    return packDouble2x32(u);
-}
-double dchop(double s, double e) {
-    if (e == 0.0LF || s == 0.0LF) return s;
-    if ((e < 0.0LF) != (s < 0.0LF)) s = dstep(s);
-    return s;
-}
-double daddz(double a, double b) {
-    precise double s = a + b;
-    precise double bb = s - a;
-    precise double e = (a - (s - bb)) + (b - bb);
-    return dchop(s, e);
-}
-// (the mantissas' exact 106 bits: as mulz)
-double dmulz(double a, double b) {
-    uvec2 x = unpackDouble2x32(a), y = unpackDouble2x32(b);
-    uint sg = (x.y ^ y.y) & 0x80000000u;
-    int ea = int((x.y >> 20) & 0x7ffu), eb = int((y.y >> 20) & 0x7ffu);
-    if (ea == 0x7ff || eb == 0x7ff) return a * b;
-    if (ea == 0 || eb == 0) return packDouble2x32(uvec2(0u, sg));
-    uint xh = (x.y & 0xfffffu) | 0x100000u, yh = (y.y & 0xfffffu) | 0x100000u;
-    uint h0, l0, h1, l1, h2, l2, h3, l3, c;
-    umulExtended(x.x, y.x, h0, l0);
-    umulExtended(xh, y.x, h1, l1);
-    umulExtended(x.x, yh, h2, l2);
-    umulExtended(xh, yh, h3, l3);
-    uint m = uaddCarry(h0, l1, c); h1 += c;
-    m = uaddCarry(m, l2, c); h2 += c;
-    uint r = uaddCarry(l3, h1, c); h3 += c;
-    r = uaddCarry(r, h2, c); h3 += c;   // (the product: h3 r m l0, 106 bits, the first 104 or 105)
-    int e = ea + eb - 1023;
-    if ((h3 & 0x200u) != 0u) ++e; else { h3 = (h3 << 1) | (r >> 31); r = (r << 1) | (m >> 31); m <<= 1; }
-    if (e >= 0x7ff) return packDouble2x32(uvec2(0xffffffffu, sg | 0x7fefffffu));
-    if (e <= 0) return packDouble2x32(uvec2(0u, sg));
-    uint hi = (h3 << 11) | (r >> 21), lo = (r << 11) | (m >> 21);
-    return packDouble2x32(uvec2(lo, sg | (uint(e) << 20) | (hi & 0xfffffu)));
-}
-// a double narrowed to a float toward zero (then flushed)
-float d2fz(double d) {  // (by the bits: the mantissa's top 23 bits kept)
-    uvec2 u = unpackDouble2x32(d);
-    uint sign = u.y & 0x80000000u;
-    int e = int((u.y >> 20) & 0x7ffu) - 1023 + 127;
-    if (e <= 0) return uintBitsToFloat(sign);
-    if (e >= 255) return uintBitsToFloat(sign | 0x7f7fffffu);
-    return uintBitsToFloat(sign | uint(e) << 23 | (u.y & 0xfffffu) << 3 | u.x >> 29);
-}
-
 uvec4 at(uint a) { return a < 0x148u ? vu[a] : uvec4(0u); }
 float fa(uint a, uint l) { return uintBitsToFloat(at(a)[l]); }
 float kf(uint c, uint l) { return uintBitsToFloat(kc[c - 0x290u][l]); }
@@ -900,10 +849,6 @@ void vk_tfrag_shutdown() {
     g_gpu = Gpu{};
 }
 bool vk_tfrag_init() {
-    if (!vk::has_float64()) {
-        std::fprintf(stderr, "[mrpw tfrag] the device has no shaderFloat64: no compute program (Vulkan)\n");
-        return false;
-    }
     const VkDevice d = vk::device();
     g_vk.cs = vk::create_shader_module(vk::shaders::kMrpwTfragCs, sizeof(vk::shaders::kMrpwTfragCs));
     VkDescriptorSetLayoutBinding b[10]{};
@@ -1055,6 +1000,8 @@ uint32_t tfrag_gpu_ibo() { return g_gpu.buf[9]; }
 uint64_t tfrag_gpu_vk_vbo() { return reinterpret_cast<uint64_t>(g_vk.verts.buffer); }
 // orig: (none) see mrp_tfrag_gpu.h
 uint64_t tfrag_gpu_vk_ibo() { return reinterpret_cast<uint64_t>(g_vk.idx.buffer); }
+// orig: (none) see mrp_tfrag_gpu.h
+uint64_t tfrag_gpu_vk_indices() { return g_vk.idx.buffer != VK_NULL_HANDLE ? static_cast<uint64_t>(g_vk.idx.size) / 4 : 0; }
 
 // orig: (none) see mrp_tfrag_gpu.h
 void tfrag_gpu_dispatch(const TfragGpuFrame& f, uint32_t vertex_bytes) {

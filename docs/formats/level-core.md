@@ -218,7 +218,7 @@ is one it derives).
 
 `rac3-worldexport <iso> <out_dir> [level ...] [--dump]` (`src/setup/world_export_tool.cpp`, `world_trace.cpp`; run by
 the setup after the code generation, into `assets/generated/mrp/world/level<n>/world.mrpw`, never committed) writes
-each level's world as **rac1-native-game's world asset, byte for byte** (`src/formats/world_mrp.h`: rac1's reader reads
+each level's world as **rac1-native-game's world asset, byte for byte** (`engine/src/rac/formats/world_asset.h`: rac1's reader reads
 RAC3's files), rac1's exporter's method (milestone M3b):
 
 - **Shrub classes:** the header (0x40 bytes), the texture remap, per packet its VIF list (the class's bytes the chain
@@ -226,16 +226,16 @@ RAC3's files), rac1's exporter's method (milestone M3b):
   shrub A program (the generated `vu1_shrub_a_fast`, RAC3's: one instruction more than RC1's, `src/mrp/world_mrp.h`)
   run from the pass's set-up (micro 0x000; its A+D tag and biases are RC1's, RAC3's static copies of them in the core
   and level 1's code) through the set-up start 0x011 and a draw 0x063 of one instance, on inputs that name their source
-  (`src/mrp/world_mrp.cpp` `shrub_trace`, the same trace the batch MRP makes at run time): per kicked vertex which
+  (`engine/src/rac/ps2/world_kick.cpp` `shrub_trace`, the same trace the batch MRP makes at run time): per kicked vertex which
   packet vertex its position, Q and UV come from and which lit colour its RGBA is. The normals (+0x2c) are not in it
   (rac1's format has no place for them; the instance's lit colours come from the frame).
 - **Tfrags:** the 0x40-byte entry, its data, per LOD the chain's REFs (far: lod 2's list; mid: the shared list to lod 1's
   end; near: the shared list's common part, then lod 0's) and the colours' UNPACK; the images are derived where they are
-  used (`src/mrp/world_assets.h`: the lists run on a VU1 memory, as rac1's `mrp_world_assets`).
+  used (`engine/src/rac/ps2/world_images.h`: the lists run on a VU1 memory, as rac1's `mrp_world_assets`).
 - **Tie classes** (M3c), in a record of RAC3's own (the file's version 2; rac1's dinky / fat vertices and colour index lists
   are RC1's tie program's): the header (0x80 bytes), the remap, the class's texture prims (the ad-gif table as stored), per
   packet its entry, its data (head to the vertices' end), its textures' prims, and its **draws**: the packet's chain (above;
-  `src/mrp/world_assets.h` `tie_vif`, derived, not in the file) run on a VU1 state the pass's set-up left (its constants from
+  `engine/src/rac/ps2/world_images.h` `tie_vif`, derived, not in the file) run on a VU1 state the pass's set-up left (its constants from
   the level's code, MSCALF 0x016 on the generated tie A), then MSCAL 0x006 and each set-up start on the generated tie A, and the
   instance draws 0x000 and 0x002 traced on it (`src/mrp/tie_trace.h`, **the same code** the batch MRP traces its templates with
   at run time): the list as the set-up start converted it (from vi2, the qwords the kicks depend on), what of it the kicks read,

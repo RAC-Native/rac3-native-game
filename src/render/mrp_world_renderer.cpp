@@ -7,6 +7,7 @@
 #include <enhance/graphics.h>
 
 #include <formats/mrp_textures.h>
+#include <formats/generated_pack.h>
 #include <mrp/frame_hooks.h>
 #include <mrp/mrp_batch.h>
 #include <mrp/world_assets.h>
@@ -23,6 +24,8 @@
 #include <runtime/gs/gs_emu.h>
 #include <runtime/vu/vu_native.h>
 #include <runtime/kernel/mods.h>
+
+#include <rac/facade/index_range.h>
 
 #include <glad/glad.h>
 #define GLFW_INCLUDE_NONE
@@ -108,7 +111,9 @@ std::shared_ptr<PreloadedTextures> read_level_textures(int level) {
     for (const auto& [table, path] : level_texture_files(level)) {
         if (pt->tables.size() <= static_cast<size_t>(table)) pt->tables.resize(static_cast<size_t>(table) + 1);
         std::string err;
-        if (!formats::read_textures(path, pt->tables[static_cast<size_t>(table)], err))
+        std::vector<uint8_t> bytes;  // (loose, or the setup's pack: formats/generated_pack.h)
+        if (!generated::read(path, bytes)) err = "cannot read " + path;
+        else if (formats::read_textures(bytes.data(), bytes.size(), path, pt->tables[static_cast<size_t>(table)], err)) continue;
             std::fprintf(stderr, "[mrpw] no textures %s (table %d: %s)\n", path.c_str(), table, err.c_str());
     }
     pt->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -313,17 +318,8 @@ void emit(uint X, uint Y, uint z, uint fog, uint c, float s, float t, float q) {
     vFog = float(fog);
     vClamp = vec4(1.0, 1.0, float(uLaunder), float(uLaunder));
     float d = 0.5;
-    if (uDepthMode != 0) {
-        double dd;
-        if (uDepthMode == 2) {
-            dd = clamp(1.0lf - double(uDepthAB.x) * double(z), 0.0lf, 1.0lf);
-        } else {
-            double da = double(uDepthAB.x) + double(uDepthAB.y), db = double(uDepthAB.z) + double(uDepthAB.w);
-            dd = clamp(da + db * double(z), 0.0lf, 1.0lf);
-        }
-        d = float(dd);
-        if (double(d) > dd) d = uintBitsToFloat(floatBitsToUint(d) - 1u);
-    }
+    if (uDepthMode == 2) d = vu_rt_depth(uDepthAB.x, z);
+    else if (uDepthMode != 0) d = clamp((uDepthAB.x + uDepthAB.y) + (uDepthAB.z + uDepthAB.w) * float(z), 0.0, 1.0);  // (a DepthMap: no caller gives one)
     vec2 aPos = vec2(uintBitsToFloat(floatBitsToUint(x) ^ uLaunder), uintBitsToFloat(floatBitsToUint(y) ^ uLaunder));
     float aDepth = uintBitsToFloat(floatBitsToUint(d) ^ uLaunder);
     float yy = uRt != 0 ? aPos.y / uFb.y * 2.0 - 1.0 : 1.0 - aPos.y / uFb.y * 2.0;
@@ -937,6 +933,7 @@ struct VkWorld {
     std::vector<uint32_t> cmda, cmde, desc;
     VkDescriptorBufferInfo rec{}, sv{}, dsc{};
     VkBuffer cmda_buf = VK_NULL_HANDLE, cmde_buf = VK_NULL_HANDLE;
+    bool tri_bound = false;  // (the tfrag triangles' index buffer: none, no draw of theirs)
     VkDeviceSize cmda_off = 0, cmde_off = 0;
     // bind_run_texture's choice
     VkImageView tex = VK_NULL_HANDLE;
@@ -1229,7 +1226,13 @@ void vk_bind_words() {
     vkUpdateDescriptorSets(vk::device(), 7, w, 0, nullptr);
     const VkCommandBuffer cb = vk::cmd();
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vkw.layout, 0, 1, &set, 0, nullptr);
-    if (ti != VK_NULL_HANDLE) vkCmdBindIndexBuffer(cb, ti, 0, VK_INDEX_TYPE_UINT32);
+    g_vkw.tri_bound = ti != VK_NULL_HANDLE;
+    if (g_vkw.tri_bound) vkCmdBindIndexBuffer(cb, ti, 0, VK_INDEX_TYPE_UINT32);
+}
+
+// orig: (none) the tfrag runs [first, first + n)'s draws (none without their index buffer)
+void vk_draw_tfrag_runs(VkCommandBuffer cb, uint32_t first, uint32_t n) {
+    if (g_vkw.tri_bound) vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(first) * 20, n, 20);
 }
 
 // orig: (none) (M23) a batch's set 1: its uniforms' block (filled by `fill`, ubo::kWorld_* offsets) and its texture (bind_run_texture's;
@@ -1606,6 +1609,7 @@ Stats g_st;
 std::shared_ptr<WorldFrame> g_wf;  // the frame being drawn's
 float g_ndc[2] = {1.0f, 1.0f};     // (projection 0) the host's NDC over the VU's, the frame's view (render_view_ndc_scale)
 uint64_t g_prepared = 0;           // its serial once its GPU data is up
+bool g_prepared_ok = false;        // ... and whether it is: the frame's later marks draw nothing either when it could not be made
 TfragGpuFrame g_tf;
 std::vector<uint32_t> g_tf_ntri;  // per tfrag draw its triangles
 std::vector<uint8_t> g_tfrag_alpha1;  // (M48) per tfrag draw: form >= 2 (no morph/scale drop below 0x80)
@@ -2143,6 +2147,14 @@ void make_tfrag_frame(const SceneFrame& S, const TfragLevel& tl, TfragGpuFrame& 
     for (const auto& c : T.consts) tf.consts.insert(tf.consts.end(), c.begin(), c.end());
     tf.colours = T.colours;
 }
+// orig: (none) the tfrag draws reading past the frame's triangles emptied (rac/facade/index_range.h: a Radeon RX 5000 can hang on one)
+void refuse_tfrag_commands(std::vector<uint32_t>& cmde, const TfragGpuFrame& tf) {
+    const uint64_t have = vk::is_active() ? std::min<uint64_t>(tf.nidx, tfrag_gpu_vk_indices()) : tf.nidx;
+    const size_t bad = rac::gpu::refuse_indexed_commands(cmde.data(), cmde.size() / 5, 20, have);
+    static int said = 0;
+    if (bad != 0 && said++ < 8) std::fprintf(stderr, "[mrpw tfrag] %zu draws past the %llu indices of the frame refused\n", bad, static_cast<unsigned long long>(have));
+}
+
 // orig: (none) (M56) make_commands' loop alone: the runs [from, to)'s words (the vectors already at their sizes, the range's words zero)
 void make_commands_runs(const SceneFrame& S, const TfragGpuFrame& tf, size_t from, size_t to, std::vector<uint32_t>& cmda, std::vector<uint32_t>& cmde,
                         std::vector<uint32_t>& desc) {
@@ -2325,10 +2337,16 @@ bool mrp_world_plan_cmds_same(const WorldPlan& a, const WorldPlan& b) {
 namespace {
 
 // orig: (none) the frame's GPU data (once a scene): the tfrag frame dispatched, the commands and words uploaded (M28c: the workers' when planned)
+bool prepare_new(WorldFrame& wf);
 bool prepare(WorldFrame& wf) {
     // (M32: by the capture's serial - the scene's is the worker's to write until ready() below, ThreadSanitizer's data race; the scene
     // takes the capture's at its build's start, so the same frames are skipped)
-    if (g_prepared == wf.cap->serial && g_prepared != 0) return wf.scene.ok;
+    if (g_prepared == wf.cap->serial && g_prepared != 0) return g_prepared_ok && wf.scene.ok;
+    g_prepared_ok = false;
+    g_prepared_ok = prepare_new(wf);
+    return g_prepared_ok;
+}
+bool prepare_new(WorldFrame& wf) {
     const auto t0 = std::chrono::steady_clock::now();
     {
         const prof::Zone wait_zone(prof::kSceneWait);  // (M28b: the wait for the scene's workers, apart from the drawing's own work)
@@ -2370,6 +2388,7 @@ bool prepare(WorldFrame& wf) {
         cmda = std::move(P->cmda);
         cmde = std::move(P->cmde);
         make_commands(S, g_tf, P->cmd_runs, S.runs.size(), cmda, cmde, desc);
+        refuse_tfrag_commands(cmde, g_tf);
         // (M34) the slots; (M56, RAC3_PERF_SCENE_TAIL) the workers' for the runs they made the commands of, when the effects' runs after
         // them take none (assign_slots skips their kinds: the same words and count)
         bool slots = P->slots;
@@ -2494,6 +2513,7 @@ bool prepare(WorldFrame& wf) {
         }
         if (P != nullptr && plan_mode() == 2) assign_slots(S, P->cmda, P->desc);  // (M34; the check below: the workers' commands with the same slots)
         assign_slots(S, cmda, desc);  // (M34)
+        refuse_tfrag_commands(cmde, g_tf);
         if (vk::is_active()) {  // (M23: kept for the frame's ring, vk_frame_words)
             g_vkw.cmda.swap(cmda);
             g_vkw.cmde.swap(cmde);
@@ -2833,7 +2853,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
                 }
                 if (sb.pi >= kDropProgs) ++gs::fx_counts().drop;  // (M59)
                 if (sb.mv != 0) vkCmdDraw(cb, sb.mv, 1, sb.ms, first);  // (M41)
-                else if (sb.tfrag) vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(first) * 20, n, 20);
+                else if (sb.tfrag) vk_draw_tfrag_runs(cb, static_cast<uint32_t>(first), static_cast<uint32_t>(n));
                 else vkCmdDrawIndirect(cb, g_vkw.cmda_buf, g_vkw.cmda_off + static_cast<VkDeviceSize>(first) * 16, n, 16);
             }
         };
@@ -3135,7 +3155,7 @@ void caster_batch(const RunKey& k, bool solid, const std::vector<uint32_t>& runs
             vk_bind_pipe(cb, pipe, false, ds);
             vk_push_pass(cb, 0, ds);
             if (mv != 0) vkCmdDraw(cb, mv, 1, ms, first);  // (M41)
-            else if (kind == RunKind::Tfrag) vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(first) * 20, n, 20);
+            else if (kind == RunKind::Tfrag) vk_draw_tfrag_runs(cb, static_cast<uint32_t>(first), static_cast<uint32_t>(n));
             else vkCmdDrawIndirect(cb, g_vkw.cmda_buf, g_vkw.cmda_off + static_cast<VkDeviceSize>(first) * 16, n, 16);
             ++g_cst.draws;
             i = j;
@@ -3549,7 +3569,7 @@ void draw_casters_opt(const SceneFrame& S, const uint64_t* regs0, const gs::Host
         cu.depth_clamp = is_cube ? 0u : 1u;
         cu.solid_count = plan.solid_count;
         cu.diag = do_diag ? 1u : 0u;
-        const vk::RingAlloc cura = vk::alloc_ring(sizeof cu, 16);
+        const vk::RingAlloc cura = vk::alloc_ring(sizeof cu, 256);
         std::memcpy(cura.ptr, &cu, sizeof cu);
 
         VkDescriptorBufferInfo cbi[7] = {
@@ -3641,7 +3661,7 @@ void draw_casters_opt(const SceneFrame& S, const uint64_t* regs0, const gs::Host
             const VkPipeline tfpipe = vk_world_pipe(kDepthProgs + kProgTfrag, d);
             vk_bind_pipe(cb, tfpipe, false, &ds);
             for (const CasterOptPlan::Range& r : plan.solid_tfrag_ranges) {
-                vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(r.first) * 20, r.count, 20);
+                vk_draw_tfrag_runs(cb, static_cast<uint32_t>(r.first), static_cast<uint32_t>(r.count));
                 ++g_cst.draws;
                 ++g_cst.depth_draws;
             }
@@ -3704,7 +3724,7 @@ void draw_casters_opt(const SceneFrame& S, const uint64_t* regs0, const gs::Host
         } else if (grp.key.kind_bucket == 1) {
             vk_bind_pipe(cb, vk_world_pipe(kProgTfrag + 2 * kProgs, d), false, &ds);
             for (const CasterOptPlan::Range& r : grp.ranges) {
-                vkCmdDrawIndexedIndirect(cb, g_vkw.cmde_buf, g_vkw.cmde_off + static_cast<VkDeviceSize>(r.first) * 20, r.count, 20);
+                vk_draw_tfrag_runs(cb, static_cast<uint32_t>(r.first), static_cast<uint32_t>(r.count));
                 ++g_cst.draws;
                 ++g_cst.fs_draws;
             }

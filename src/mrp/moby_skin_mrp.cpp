@@ -4,6 +4,7 @@
 #include <mrp/mrp_asset_check.h>
 
 #include <mrp/moby_mrp.h>
+#include <perf/pose.h>
 #include <perf/skin_batch.h>
 #include <game/dispatch.h>
 #include <game/ovl/moby_skin_shadow.h>
@@ -1752,7 +1753,7 @@ eer::TrRet skin_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t 
     // written first)
     static const bool poison_ = std::getenv("RAC3_MRP_SKIN_POISON") != nullptr, timing_ = std::getenv("RAC3_MRP_SKIN_TIME") != nullptr;
     const bool batch = g_batch && !poison_ && !timing_;
-    if (batch) jobs_pose(static_cast<uint32_t>(a0));
+    if (batch && !perf::pose::no_transfer()) jobs_pose(static_cast<uint32_t>(a0));
     struct Snap2 {
         bool on;
         ~Snap2() {

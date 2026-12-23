@@ -3,6 +3,7 @@
 // VU1 path are the world scene's here (mrp_world_scene.cpp: the walker reads the stream the DMA sent; RAC3_MRPW_SCENE_CHECK).
 #include <render/mrp_scene.h>
 
+#include <game/level_map.h>
 #include <game/ovl/moby_draw.h>
 #include <mrp/frame_hooks.h>
 #include <runtime/kernel/ee_memory.h>
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <unordered_map>
 
 namespace rac3::mrpm {
 
@@ -26,13 +28,38 @@ MrpFrame& cur() {
     return *g_cur;
 }
 
+// orig: (none) the class whose model the moby wears. The game gives a moby another class's model and puts its own class back (0x44e140,
+// then +0xaa written again: the Tyhrranoids of Tyhrranosis' and the last levels' versions, 6306 wearing 7897's or 7939's): the class
+// pointer (+0x24) tells it, looked for in the level's class table (0x1fd200, by the index a class has at 0x1fdc50).
+constexpr uint32_t kClassIds = 0x2000;
+int16_t model_class(uint32_t class_ptr, int16_t own) {
+    if (class_ptr == 0 || own <= 0) return own;  // (0: the hero, his model the armor's)
+    const uint32_t index = LV(0x001fdc50), table = LV(0x001fd200);
+    const auto model = [&](uint32_t id) { return ee_read<uint32_t>(table + 4u * ee_read<uint8_t>(index + id)); };
+    if (model(static_cast<uint32_t>(own)) == class_ptr) return own;
+    static std::unordered_map<uint32_t, int16_t> found;  // (the game's thread; the level's; -1: no class has the pointer)
+    static uint32_t of_table = 0;
+    if (of_table != table || found.size() > 1024) {
+        found.clear();
+        of_table = table;
+    }
+    const auto it = found.find(class_ptr);
+    if (it != found.end() && it->second < 0) return own;
+    if (it != found.end() && model(static_cast<uint32_t>(it->second)) == class_ptr) return it->second;
+    int16_t id = -1;
+    for (uint32_t i = 1; i < kClassIds && id < 0; ++i)
+        if (model(i) == class_ptr) id = static_cast<int16_t>(i);
+    found[class_ptr] = id;
+    return id < 0 ? own : id;
+}
+
 // orig: (none) the draw loop's observer (0x43ea78, at the skinning record's send)
 void on_draw(uint32_t moby, uint32_t chain_begin, uint32_t chain_end, uint32_t ring, uint32_t spr_rec, uint32_t qwords, uint32_t far_lod, uint32_t deferred) {
     MrpFrame& f = cur();
     MrpMoby m;
     m.moby = moby;
     m.class_ptr = ee_read<uint32_t>(moby + 0x24);
-    m.class_id = static_cast<int16_t>(ee_read<uint16_t>(moby + 0xaa));
+    m.class_id = model_class(m.class_ptr, static_cast<int16_t>(ee_read<uint16_t>(moby + 0xaa)));
     m.flags = ee_read<uint16_t>(moby + 0x34);
     m.state = ee_read<uint8_t>(moby + 0x20);
     m.far_lod = far_lod != 0;

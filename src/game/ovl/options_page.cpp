@@ -80,8 +80,10 @@ void options_page_start(OrigRegs& r) {
     sw(sp + 0x14, r.w(R_A2));
     sw(sp + 0xc, r.w(R_A1));
     sw(sp + 0x4, r.w(R_V0));
-    swf(sp + 0x1c, f3);
-    swf(sp + 0x20, f2);
+    // Eight visible centres, 0.19 .. 0.82, in place of the AV illustration.
+    const bool full = gui_grouped_page();
+    swf(sp + 0x1c, full ? 0.19f : f3);
+    swf(sp + 0x20, full ? 0.09f : f2);
     swf(sp + 0x30, f1);
     swf(sp + 0x38, f0);
     swf(sp + 0x18, f1);
@@ -123,10 +125,10 @@ void options_page_start(OrigRegs& r) {
     r.set(R_A0, 0);
     r.tr(0x00494dd0, LV(0x0048cf7c), 0x00000028u);
     r.set(R_AT, 0x3ee0d563);
-    r.fa[3] = k(0x3ee0d563u);
+    r.fa[3] = full ? 0.72f : k(0x3ee0d563u);
     r.fa[0] = f21;
     r.set(R_AT, 0x3f21d81f);
-    r.fa[1] = k(0x3f21d81fu);
+    r.fa[1] = full ? 0.505f : k(0x3f21d81fu);
     r.fa[2] = f20;
     r.move(R_A0, R_V0);
     r.tr(0x00495f60, LV(0x0048cfa4), 0);

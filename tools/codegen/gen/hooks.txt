@@ -56,3 +56,24 @@
 # M54 (docs/performance.md "M54"): the generated work of a level's load that the host could not reach (the user's one regeneration)
 0x004aec50  # tfrag's lighting (rac1 world_tfrag_lighting; a0 the instances' list, 0xffff-ended): a load's vertex light bake (from 0x4252f0 / 0x4282c0 / 0x4d3460; level 23's 0x4905a8) and the draw frame's step 1; a helper (its caller's s-registers kept in the scratchpad)
 0x0045b1a8  # the new mobys' first update (from 0x3eff28 on a load; level 23's 0x43c910): their list made, then each one's 0x4389d8, its update by address (+0x64) and 0x439610
+# the flight between two planets (docs/rendering.md "The flight between planets"; src/render/view_flight.cpp): its own small draw frame, from
+# the level's end 0x4d3e20 and, in the menu's copy 0x3bcdd8, from 0x3bd798 (a save loaded at the title)
+0x004d3460 +main  # the flight's draw frame: in the widened view
+# the Modern control style (asked by the control style work, 2026-12-15; pass-through until the host sets its functions)
+0x0050ee90  # the Modern control style
+0x0050ff18  # the Modern control style
+0x00510000  # the Modern control style
+0x0045e3b8  # the Modern control style
+0x0050ee20  # the Modern control style
+0x0049c590  # the Controls / Camera pages
+0x0049cf28  # the Controls / Camera pages
+0x0049c368  # the Controls / Camera pages
+0x0049cc58  # the Controls / Camera pages
+0x0049cda8  # the Controls / Camera pages
+0x0049cb48  # the Controls / Camera pages
+# the collision queries (the engine's module `collision`, engine/docs/shared-collision.md; src/perf/collision.h)
+0x003f8448  # the segment
+0x003f9498  # the sphere
+0x003fa2d8  # the upright capsule
+0x003fb1d0  # the mobys a sphere touches
+0x003fbaf8  # the hero's mesh

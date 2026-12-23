@@ -22,7 +22,7 @@ MovieTrackFn g_track = nullptr;  // (M19: Voice, movie_set_track)
 int32_t movie_loop(uint32_t pads_fn) {
     std::vector<uint8_t> rgba;
     const uint32_t mode0 = ee_read<uint32_t>(0x001d4d40u);
-    const bool front = pads_fn == 0x003a3e30u;
+    const bool front = dispatch_front();
     const bool host_skip = g_open && g_skip != nullptr && g_skip(g_lsn, mode0, front);
     std::fprintf(stderr, "[movie] sector 0x%x: the %s player, mode 0x%x%s\n", g_lsn, front ? "front end's" : "level's", mode0,
                  host_skip ? ", skipped (Intro Movies: Skip)" : "");
@@ -76,7 +76,7 @@ void movie_open_hyp(uint32_t lsn, uint32_t size, uint32_t track) {
 }
 
 // orig: 0x003afc70
-int32_t movie_loop_hyp(uint32_t, uint32_t, uint32_t) { return movie_loop(0x003a3e30u); }
+int32_t movie_loop_hyp(uint32_t, uint32_t, uint32_t) { return movie_loop(front_addr(0x003a3e30u)); }
 
 // orig: 0x004cedb8 (level 1)
 int32_t movie_loop_lv1_hyp(uint32_t, uint32_t, uint32_t) { return movie_loop(lv_addr_routine(0x0045e370u)); }  // (and its copies in the other levels, with or without RAC3_LEVEL_MAPS: src/game/level_map.h)

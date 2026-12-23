@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rac3-native VERSION 0.0.1 LANGUAGES C CXX)
+project(rac3-native VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -48,6 +48,8 @@ set(RAC_GAME_APP_NAME rac3-native)
 set(RAC_GAME_ENV_PREFIX RAC3_)  # (every variable the engine reads keeps its RAC3_ name: RAC_ENV("DUALSENSE_OUT"))
 set(RAC_GAME_NAMESPACE rac3)
 set(RAC_GAME_ENGINE_API 0)
+# the engine release engine/ is pinned to (the tag v0.1.25, engine/CHANGELOG.md): the configure stops when they differ
+set(RAC_GAME_ENGINE_VERSION 0.1.25)
 set(RAC_GAME_TRACE_ID 3)  # (A3: the behaviour trace's header word)
 set(RAC_GAME_REQUIRED_OPTIONS -frounding-math -ffp-contract=off -fno-strict-aliasing)  # (checked by the engine)
 set(RAC_GAME_RENDERER_ROW "Options > Graphics > Renderer")  # (A2: the log's words when the GPU is lost)
@@ -57,6 +59,8 @@ set(RAC_GAME_PROFILER_ZONES ${CMAKE_CURRENT_SOURCE_DIR}/src/rac_game/profiler_zo
 set(RAC_KNOB_COROUTINE 0)          # (the game's coroutine: ucontext; Windows: the fiber resumed from the thread that started it)
 set(RAC_KNOB_WIN32_THREAD_LIST 0)  # (Windows: the profiler's thread list a system snapshot at each sample)
 set(RAC_KNOB_JOBS_ONE_CALLER 0)    # (the job pool: no mutex for two callers at once)
+set(RAC_KNOB_VU_OPERAND_STALLS 1)  # (the VU's operand stalls count for Q, P and the flags, as in the generated ports: tools/codegen/vu_timing.py)
+set(RAC_KNOB_VK_GPU_CHOICE 1)      # (RAC3_GPU=<a number, a part of the name>: the GPU that draws; no Options row yet)
 set(RAC_KNOB_VK_RAY_TRACING 0)     # (the device's ray queries left off: RAC3 has no Water Reflections)
 # The movies' MPEG-2 pictures (the engine's ps2 group movie, its form rac3: engine docs/a5-gs-movie.md): FFmpeg's libavcodec
 # when pkg-config finds it (optional), the target ffmpeg_avcodec the engine links (RAC_KNOB_MOVIE_DECODER: 1 when it exists).
@@ -80,13 +84,13 @@ if(RAC3_MOVIES)
         message(STATUS "Movies: libavcodec not found (pkg-config): the game's movies cannot be opened")
     endif()
 endif()
-set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3 iop=rac3 movie=rac3 gs_emu=rac3 disc=rac3)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
-set(RAC_GAME_OPT_IN content)       # (the mods: the engine's rac::content, opt-in; runtime/kernel/mods.cpp, M8 of its docs/modding.md)
+set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3 iop=rac3 movie=rac3 gs_emu=rac3 disc=rac3 world memcard padlib dispatch boot_loader)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
+set(RAC_GAME_OPT_IN content formats math collision moby anim control input ui)  # (math: the vector maths, which collision, moby and anim need; anim: the joints' poses, src/perf/pose.h; moby: the mobys' lists, src/perf/mobys.h; control: the Modern control style; input: keyboard, mouse and gamepads to the pad, src/host/game_input.h; collision: the queries, src/perf/collision.h; formats: the levels' decoders; content, the mods: the engine's rac::content, opt-in; runtime/kernel/mods.cpp, M8 of its docs/modding.md)
 # ---- online play (docs/online-mp.md step A, testing): src/net/online.h over the engine's opt-in module net. OFF: no module
 # list is named, so the engine gives RAC3 every module but the opt-in ones, as before; ON names that same list and net ----
 option(RAC3_NET "testing: online play, step A (src/net/online.h; needs an engine with the module net)" OFF)
 if(RAC3_NET)
-    set(RAC_GAME_MODULES platform io audio pad profiler jobs vk_safety vk verify ps2 facade engine content net)
+    set(RAC_GAME_MODULES platform io audio pad profiler jobs vk_safety vk verify ps2 facade engine content formats math collision moby anim net control input)
 endif()
 # (local engine work: -DRAC_ENGINE_DIR=<a rac-engine checkout> instead of the submodule; tools/native/gate.sh refuses it)
 set(RAC_ENGINE_DIR "" CACHE PATH "a rac-engine checkout to build instead of the submodule engine/ (local engine work only)")
@@ -176,18 +180,16 @@ target_link_libraries(rac3_runtime PRIVATE rac3_vk rac::vk rac::profiler)
 # ---- src/formats/ : decoders for the game's file formats (the level container and core; docs/formats/level-core.md).
 # Host code for the setup's export and the dev tools; not linked by the game ----
 add_library(rac3_formats STATIC
-    src/formats/wad_lz.cpp
     src/formats/level_container.cpp
     src/formats/level_core.cpp
-    src/formats/mrp_textures.cpp
-    src/formats/world_mrp.cpp
     src/formats/moby_mrp.cpp
+    src/formats/generated_pack.cpp  # (the setup's assets loose or from their pack, assets/generated/mrp.pack)
 )
 target_include_directories(rac3_formats PUBLIC src)
-target_link_libraries(rac3_formats PUBLIC rac3_platform)
+target_link_libraries(rac3_formats PUBLIC rac3_platform rac::formats)  # (the decoders RAC3 shares with the other games: the engine's)
 # (A1: MappedFile is the engine's, rac/io/mapped_file.h; its include path for the decoders' own .cpp files only: the setup's
 # exporters, which link this and compile generated VU units of their own, keep their flags; src/io/mapped_file.h)
-target_link_libraries(rac3_formats PRIVATE rac::io)
+target_link_libraries(rac3_formats PRIVATE rac::io rac::content)
 
 # ---- src/game/ : the game's code, ported (`// orig: 0xADDR`) ----
 add_subdirectory(src/game)
@@ -207,9 +209,10 @@ set(RAC3_HOST_SOURCES
     src/host/main.cpp
     src/host/gs_display.cpp
     src/host/frame_pipe.cpp
-    src/host/host_input.cpp
-    src/host/host_pad.cpp
+    src/host/earlier_saves.cpp src/host/host_pad.cpp
+    src/host/menu_mouse.cpp
     src/host/ee_run_state.cpp  # (what a stretch of code changes beside EE memory, saved and put back: port_check, the widened view)
+    src/perf/collision.cpp  # (the collision queries from the engine, on every level; its docs/shared-collision.md)
     src/host/port_check.cpp  # (testing: the hand ports checked in place against the originals, RAC3_PORT_CHECK)
     src/host/crash_report.cpp  # (M32, testing: the crash reporter, RAC3_CRASH_REPORT; docs/native.md)
     src/host/behav_trace.cpp  # (M26, testing: the behaviour trace's fields, RAC3_BEHAV_TRACE; docs/native.md)
@@ -218,10 +221,7 @@ set(RAC3_HOST_SOURCES
     # CPU references and their in-game checks, RAC3_WORLD_MRP_CHECK=1, RAC3_MRP_MOBY=2; the batches the GPU draws inside the GS
     # replica's order, mrp_batch.h: the shrubs, the mobys, the ties, the terrain; mrp_prof.h the VU1 starts timed). Outside
     # src/game/ (no original function; its headers are not the generators')
-    src/mrp/world_mrp.cpp
-    src/mrp/world_assets.cpp
     src/mrp/mrp_asset_check.cpp
-    src/mrp/mrp_world_check.cpp
     src/mrp/moby_mrp.cpp
     src/mrp/moby_skin_ref.cpp
     src/mrp/moby_skin_simd.cpp
@@ -245,7 +245,9 @@ set(RAC3_HOST_SOURCES
     src/render/mrp_scene.cpp
     src/render/mrp_moby_renderer.cpp
     src/render/render_view.cpp
+    src/render/view_flight.cpp
     src/render/view_widen.cpp
+    src/render/stage_ends.cpp  # (the vid-comics: the wide picture stops at the stage's ends)
     src/render/hud_wide.cpp
     src/render/view_lod.cpp
     src/render/mrp_lighting.cpp  # (M12: rac1's modern lighting, docs/lighting.md)
@@ -258,6 +260,7 @@ set(RAC3_HOST_SOURCES
     src/enhance/fades.cpp  # (M19: Fades Original / Fast: the screen fade's hook; docs/settings.md)
     src/enhance/page_text.cpp  # (M20: our pages' texts in the five languages; docs/settings.md)
     src/enhance/controls.cpp  # (M21: the PC's next / previous weapon; docs/input.md)
+    src/enhance/control_style.cpp  # (the Modern control style, R1: L2 aims on the game's lock-strafe; docs/input.md)
     src/enhance/corrected_texts.cpp  # (Corrected Texts: the PAL disc's corrections of the North American texts; docs/settings.md)
     src/enhance/corrected_texts_list.cpp  # (its allow-list: numbers only, generated by scratch/ct/gen_list.py)
     src/host/audio_out.cpp
@@ -266,9 +269,15 @@ if(WIN32)
     list(APPEND RAC3_HOST_SOURCES src/platform/win32/rac3-native.rc)
 endif()
 add_executable(rac3-native ${RAC3_HOST_SOURCES})
+include(cmake/UIAssets.cmake)
+set_property(SOURCE src/host/ui_atlas.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
+target_sources(rac3-native PRIVATE src/host/ui_atlas.cpp)
 target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_formats rac3_vk miniaudio_headers ${CMAKE_DL_LIBS})
+target_link_libraries(rac3-native PRIVATE rac::control)  # (the Modern control style's settings, rows and shots; docs/input.md)
 target_link_libraries(rac3-native PRIVATE rac::pad)  # (A0: the gamepad's rumble and a DualSense's report, M21's, in the engine; docs/input.md)
 target_link_libraries(rac3-native PRIVATE rac::platform rac::audio rac::vk)  # (A1: the OS, the mix's limiter, the Vulkan safety net; A2: the Vulkan device context)
+target_link_libraries(rac3-native PRIVATE rac::collision rac::input)  # (src/perf/collision.cpp; src/host/host_pad.cpp)
+target_link_libraries(rac3-native PRIVATE rac::ui)  # (the mouse in the full-screen menus: src/host/menu_mouse.cpp)
 target_link_libraries(rac3-native PRIVATE rac::verify)  # (A3, testing: the behaviour trace's file, the bridge guard's core)
 target_link_libraries(rac3-native PRIVATE rac::profiler rac::jobs)  # (A2: the frame profiler, RAC3_PROFILER_*; the job pool, which nothing calls yet)
 target_link_libraries(rac3-native PRIVATE ${RAC3_LEVEL_UNITS})  # (the levels after level 1: src/game/CMakeLists.txt)
@@ -308,6 +317,12 @@ if(WIN32)
     target_link_options(rac3-modcook PRIVATE -static)
 endif()
 
+# ---- the setup's asset pack: the engine's rac-pack (target rac_pack) beside the game's tools, assets/generated/mrp made into
+# assets/generated/mrp.pack (tools/setup.py; the game reads it through src/formats/generated_pack.h) ----
+if(TARGET rac_pack)
+    set_target_properties(rac_pack PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+endif()
+
 # ---- the setup's level exporter and the core's inspection (src/setup/level_core_tool.cpp; docs/formats/level-core.md) ----
 add_executable(rac3-levelcore src/setup/level_core_tool.cpp)
 target_link_libraries(rac3-levelcore PRIVATE rac3_formats)
@@ -329,8 +344,9 @@ foreach(_f IN LISTS _rac3_world_vu)
     endif()
 endforeach()
 if(_rac3_world_vu_there)
-    add_executable(rac3-worldexport src/setup/world_export_tool.cpp src/setup/world_trace.cpp src/mrp/world_assets.cpp src/mrp/world_mrp.cpp
+    add_executable(rac3-worldexport src/setup/world_export_tool.cpp src/setup/world_trace.cpp
                    src/mrp/tie_trace.cpp ${_rac3_world_vu})
+    set_source_files_properties(${_rac3_world_vu} PROPERTIES COMPILE_OPTIONS -w)  # (generated: src/game/CMakeLists.txt)
     target_link_libraries(rac3-worldexport PRIVATE rac3_formats rac3_runtime)
     if(WIN32)
         target_link_options(rac3-worldexport PRIVATE -static)
@@ -343,6 +359,7 @@ endif()
 set(_rac3_moby_vu "${RAC3_GENERATED_SRC}/game/vu/vu1_moby.cpp" "${RAC3_GENERATED_SRC}/game/vu/vu1_moby_fast.cpp")
 if(EXISTS "${RAC3_GENERATED_SRC}/game/vu/vu1_moby.cpp" AND EXISTS "${RAC3_GENERATED_SRC}/game/vu/vu1_moby_fast.cpp")
     add_executable(rac3-mobyexport src/setup/moby_export.cpp src/mrp/moby_assets.cpp src/mrp/moby_trace.cpp src/mrp/moby_skin_ref.cpp ${_rac3_moby_vu})
+    set_source_files_properties(${_rac3_moby_vu} PROPERTIES COMPILE_OPTIONS -w)
     target_link_libraries(rac3-mobyexport PRIVATE rac3_formats rac3_runtime)
     if(WIN32)
         target_link_options(rac3-mobyexport PRIVATE -static)

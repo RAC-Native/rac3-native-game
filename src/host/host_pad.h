@@ -7,6 +7,7 @@
 #define RAC3_HOST_HOST_PAD_H
 
 #include <game/ovl/gui_pages.h>
+#include <game/ovl/pause_list.h>
 
 #include <cstdint>
 
@@ -31,6 +32,7 @@ void host_pad_local(bool& next, bool& prev, float& look_x, float& look_y);
 // stepped on the game's thread; the host's frame (host_pad_frame) feeds the rebinding and writes controls.txt when it changed
 // (with a window; a headless run has no devices: its rows show the defaults and rebinding is not offered).
 const GuiPage& controls_page();
+PauseList pause_controls(Section section, int action, int direction);
 
 }  // namespace rac3::host
 

@@ -263,7 +263,13 @@ void iop_loop() {
     float* const fmp = f32 && ch > 2 ? fmulti : nullptr;
     float* const fqueued = ch > 2 ? fmulti : fbuf;
     g_iop_limiter.reset(ch);
+    // (testing) RAC3_MIRROR_RAW=<file>: what the mirror gave the device (stereo s16, 48 kHz, raw), alone frames included
+    static std::FILE* raw = [] {
+        const char* f = std::getenv("RAC3_MIRROR_RAW");
+        return f != nullptr && *f != 0 ? std::fopen(f, "wb") : nullptr;
+    }();
     auto push = [&] {
+        if (raw != nullptr && ch == 2 && !f32) std::fwrite(buf, 4, kFrame, raw);
         if (f32) {
             g_iop_limiter.process(fqueued, kFrame, ch);
             ring_push(fqueued, kFrame);

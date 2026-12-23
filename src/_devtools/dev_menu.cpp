@@ -34,7 +34,9 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <chrono>
 #include <cstdio>
+#include <thread>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -87,6 +89,8 @@ constexpr uint16_t M_FLAG_NO_UPDATE = 0x2;      // +0x34 bit 1: the moby update 
 uint32_t FN_GIVE_ITEM() { return LV(0x00416b38); }   // give_item(item): owned, ammo, quick select (rac1 item_give 0x260860)
 uint32_t FN_EQUIP() { return LV(0x00449ae8); }       // the item in hand asked for (what level 1's vendor calls after give_item)
 uint32_t FN_MOBY_RETIRE() { return LV(0x00436220); } // moby_retire(moby): state 0xfd / 0xfe, the grid (rac1 0x24eb68)
+uint32_t FN_CHUNK_LOAD() { return LV(0x004282c0); }  // chunk_load(chunk, fade): its tfrags and collision over the last ones
+uint32_t CHUNK() { return LV(0x001f3fc0); }          // the world piece in memory (levels 4, 7..10, 19, 24 have more than one)
 
 DevSettings g_settings;
 GLFWwindow* g_window = nullptr;
@@ -1045,7 +1049,7 @@ int dev_menu_game_frames() {
 namespace {
 // Testing (RAC3_DEVMENU_DO=<frame>:<action>[,..]): the menu's buttons pressed at those game frames (this function's calls),
 // for headless checks: give:<hex item>, equip:<hex item>, retire:<class>, freeze:<class>, unfreeze, kill, level:<n>,
-// save, load (the snapshot), move:<x>/<y>/<z> (a teleport), select:<class> (the Mobys tab's inspected moby), mrpoff:<layer>, renderer:mrp1|batch (the world renderer)
+// save, load (the snapshot), move:<x>/<y>/<z> (a teleport), near:<class>, bolts:<n>, chunk:<n>, scene:<hex flag>, mobys:0 and items:0 (their lists), select:<class> (the Mobys tab's inspected moby), mrpoff:<layer>, renderer:mrp1|batch (the world renderer)
 // and hide:<layer> (mrp_switches.h's Layer: 0 tfrag, 1 tie, 2 shrub, 3 moby), filter:vu|batches|2d (the GS replica's), gfx:<key>=<value> (a
 // Graphics setting: graphics_options.txt's keys, e.g. gfx:aspect=2)
 void testing_actions() {
@@ -1086,6 +1090,10 @@ void testing_actions() {
         else if (a.what == "freeze") g_freeze.classes.insert(dec);
         else if (a.what == "unfreeze") g_freeze = {};
         else if (a.what == "kill") w32(HEALTH, 0);
+        else if (a.what == "sounds") std::fprintf(stderr, "[devmenu] sounds playing %d\n", snd989_iop_active_sounds());  // (sounds:0)
+        else if (a.what == "health") { w32(HEALTH_MAX, static_cast<uint32_t>(dec)); w32(HEALTH, static_cast<uint32_t>(dec)); }  // (health:<n>: max and now)
+        else if (a.what == "camera") ee_write<uint8_t>(0x001439f4, static_cast<uint8_t>(dec));  // (camera:<n>: the Camera Mode, 0 third person, 1 lock-strafe, 2 first person)
+        else if (a.what == "stall") std::this_thread::sleep_for(std::chrono::milliseconds(dec));  // (stall:<ms>: the game's thread held, the sound's mirror plays alone)
         else if (a.what == "level") g_req.level = dec;
         else if (a.what == "save") g_req.snapshot = 1;
         else if (a.what == "load") g_req.snapshot = 2;
@@ -1108,6 +1116,32 @@ void testing_actions() {
             Vec3 p;
             if (std::sscanf(a.arg.c_str(), "%f/%f/%f", &p.x, &p.y, &p.z) == 3) hero_teleport(p);
         }
+        else if (a.what == "near") {  // (near:<class>: beside the first live moby of that class)
+            uint32_t at = 0;
+            for_each_moby([&](uint32_t m) { if (at == 0 && moby_live(m) && moby_class(m) == dec && !hero_owned(m)) at = m; });
+            if (at != 0) hero_teleport(Vec3{rf(at + 0x10) + 2.0f, rf(at + 0x14), rf(at + 0x18) + 1.0f});
+        }
+        else if (a.what == "chunk") {  // (chunk:<n>: the level's world piece n, as the missions load it; its place then with move:)
+            game_call(FN_CHUNK_LOAD(), static_cast<uint64_t>(dec), 0);
+            std::fprintf(stderr, "[devmenu] chunk %d in memory\n", r32(CHUNK()));
+        }
+        else if (a.what == "scene") {  // (scene:<hex flag>: queued and started as the level's triggers do it, main_loop.md)
+            game_call(LV(0x00417ad0), LV(0x001ea840), static_cast<uint64_t>(hex));
+            const uint64_t started = game_call(LV(0x00417c28), LV(0x001ea840)).v0;
+            std::fprintf(stderr, "[devmenu] scene %x: %s\n", static_cast<unsigned>(hex), static_cast<uint32_t>(started) == 1 ? "started" : "refused");
+        }
+        else if (a.what == "bolts") w32(0x00142660, static_cast<uint32_t>(dec));  // (docs/reversing/main_loop.md)
+        else if (a.what == "items") {  // (items:0: the items on stderr, the weapons' later versions left out)
+            for (int i = 0; i < ITEMS; ++i)
+                if (item_version(i) == 0)
+                    std::fprintf(stderr, "[devmenu] item %02x%s%s %s\n", i, item_weapon(i) ? " weapon" : "", item_owned(i) ? " owned" : "", item_name(i).c_str());
+        }
+        else if (a.what == "mobys")  // (mobys:0: the live mobys on stderr: class, place, update)
+            for_each_moby([](uint32_t m) {
+                if (moby_live(m))
+                    std::fprintf(stderr, "[devmenu] moby %08x class %04x (%d) at %.1f %.1f %.1f update %08x\n", m, moby_class(m), moby_class(m), rf(m + 0x10),
+                                 rf(m + 0x14), rf(m + 0x18), ru(m + M_UPDATE));
+            });
     }
 }
 }  // namespace

@@ -4,9 +4,9 @@
 #include <game/level_map.h>
 #include <game/common.h>
 #include <game/dispatch.h>
-#include <game/dispatch_observe.h>
 #include <game/render/render_frame_window.h>
 #include <host/gs_display.h>
+#include <mrp/frame_hooks.h>
 #include <render/view_widen.h>
 #include <runtime/gs/gs_emu.h>
 #include <runtime/kernel/ee_hw.h>
@@ -30,6 +30,7 @@ struct Note {
     uint32_t first = 0, end = 0, id = 0;
     uint8_t side = 0;
     uint64_t gen = 0;
+    bool pass = false;  // (testing, RAC3_HUD_PASSES: a pass of the 3D section, preferred to the section's own note)
 };
 std::vector<Note> g_notes;
 uint64_t g_ver = 1;  // (M38: the notes' version, for their index - on_stream: note(), the frame start's pruning, hud_wide_packet_unnoted)
@@ -62,6 +63,9 @@ bool wanted() {
 // them) and the draw of a screen's 3D model element (0x51d658, its record's +8 -> +0x1c; level 1's addresses, the level in memory's by LV)
 constexpr uint32_t kScreenDraw = 0x00519d48;
 constexpr uint32_t kModelDraw = 0x0051d658;
+// The GUI screens' list (0x4752b8, the HUD block's part 4): on level 1 the hand port calls it directly, so a screen's draw is the
+// part's first call; on another level the port runs the level's copy by address, one call deeper (the list's call open)
+constexpr uint32_t kScreenList = 0x004752b8;
 float lwf(uint32_t a) { return std::bit_cast<float>(lw(a)); }
 
 // orig: (none) the side a GUI screen is anchored to, from its elements' places (+0x10 x, +0x14 y: fractions of the 4:3 frame; the
@@ -92,7 +96,8 @@ uint8_t screen_side(uint32_t screen) {
 uint8_t element_side(int part, uint32_t addr, uint32_t a0) {
     if (part == 10 && addr == 0) return 5;  // (the frame's 3D section, the sky and the passes to the HUD block: never the 2D, gs_draw.cpp)
     if (!g_on.load(std::memory_order_relaxed)) return 0;
-    if (part == 4 && addr == LV(kScreenDraw) && g_open.size() == 1 && a0 != 0 && a0 < 0x02000000u) return screen_side(a0);
+    const bool top = g_open.size() == 1 || (g_open.size() == 2 && g_open[1].addr == LV(kScreenList));
+    if (part == 4 && addr == LV(kScreenDraw) && top && a0 != 0 && a0 < 0x02000000u) return screen_side(a0);
     return 0;
 }
 
@@ -134,11 +139,19 @@ void close_element() {
     if (!g_open.empty()) g_open.back().seg = now;
 }
 
-// orig: (none) dispatch_observe.h: a call by address inside the HUD block
+// orig: (none) rac/ps2/dispatch.h: a call by address inside the HUD block
 void on_call(uint32_t addr, uint64_t a0, bool after) {
     if (g_open.empty() || view_widen_run() == 2) return;
     if (!after) open_element(g_open.back().part, addr, static_cast<uint32_t>(a0));
     else close_element();
+}
+
+// orig: (none) on_call set or taken away, the observer there before (src/enhance/control_style.cpp's) put back
+void observe(bool on) {
+    static TrCallObserver before = nullptr;
+    if (on == (g_tr_call_observer == &on_call)) return;
+    if (on) before = g_tr_call_observer;
+    g_tr_call_observer = on ? &on_call : before;
 }
 
 // orig: (none) render_frame_window.h: the draw frame's start (part 0) and its HUD block's calls
@@ -146,12 +159,14 @@ void on_part(int part, bool after) {
     if (view_widen_run() == 2) return;  // (the game's own run: its drawing is not shown)
     if (part == 0) {
         g_open.clear();
-        g_tr_call_observer = nullptr;
+        observe(false);
         if (!wanted()) {
             g_notes.clear();
             ++g_ver;
             return;
         }
+        for (Note& n : g_notes)  // (another draw frame in the same packet: what was added after the one before ends here)
+            if (n.gen == g_gen && cursor() > n.first && cursor() < n.end) n.end = cursor();
         ++g_gen;
         ++g_frames;
         static const bool every = std::getenv("RAC3_HUD_LOG") != nullptr && std::atoi(std::getenv("RAC3_HUD_LOG")) == 2;  // (every frame)
@@ -166,10 +181,10 @@ void on_part(int part, bool after) {
     if (!wanted()) return;
     if (!after) {
         open_element(part, 0, 0);
-        g_tr_call_observer = &on_call;  // (the calls by address inside the block: only there)
+        observe(true);  // (the calls by address inside the block: only there)
     } else {
         close_element();
-        if (g_open.empty()) g_tr_call_observer = nullptr;
+        if (g_open.empty()) observe(false);
     }
 }
 
@@ -178,7 +193,8 @@ void on_part(int part, bool after) {
 const Note* note_scan(uint32_t tag) {
     const Note* hit = nullptr;
     for (const Note& nt : g_notes)
-        if (tag >= nt.first && tag < nt.end && (hit == nullptr || nt.gen > hit->gen || (nt.gen == hit->gen && hit->side == 0 && nt.side != 0)))
+        if (tag >= nt.first && tag < nt.end &&
+            (hit == nullptr || nt.gen > hit->gen || (nt.gen == hit->gen && hit->side == 0 && nt.side != 0) || (nt.gen == hit->gen && nt.pass && !hit->pass)))
             hit = &nt;
     return hit;
 }
@@ -214,6 +230,7 @@ void index_build() {
     auto better = [](const Note& a, int32_t ia, const Note& b, int32_t ib) {  // (a over b)
         if (a.gen != b.gen) return a.gen > b.gen;
         if ((a.side != 0) != (b.side != 0)) return a.side != 0;
+        if (a.pass != b.pass) return a.pass;
         return ia < ib;
     };
     for (size_t i = 0; i < g_notes.size(); ++i) {
@@ -287,6 +304,23 @@ void on_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, size_t n
 }
 }  // namespace
 
+// orig: (none) mrp/frame_hooks.h: a pass of the 3D section noted. The screen effects' pass (0x3f4fe0) draws the first person's reticle at
+// the 4:3 frame's middle as EE quads, without a depth test: a note of its own with the HUD's middle side, so that it is narrowed as the 2D
+// (in a widened view it was stretched to an oval with the 3D; what it draws over the frame's whole height, its tints, still goes with the
+// 3D, gs_draw.cpp). Testing (RAC3_HUD_PASSES=1, with RAC3_HUD_LOG): every pass a note of its own, id 0xf0000000 + the pass, so that the
+// replica's [hud-gs] lines and RAC3_GS_PROBE name the pass a primitive of the section came from
+mrp::PassObserver g_prev_pass = nullptr;
+bool g_all_passes = false;
+void on_pass(int pass, uint32_t first, uint32_t end) {
+    if (g_prev_pass != nullptr) g_prev_pass(pass, first, end);
+    if (pass != mrp::kPassScreenFx && !g_all_passes) return;
+    if (!wanted() || g_open.empty() || g_open.front().part != 10 || end <= first || end - first >= 0x100000u) return;
+    ++g_ver;
+    g_notes.push_back({first, end, 0xf0000000u + static_cast<uint32_t>(pass), static_cast<uint8_t>(pass == mrp::kPassScreenFx ? 3 : 5), g_gen, true});
+    if (g_log && g_log_frame)
+        std::fprintf(stderr, "[hud] frame %llu: pass %d (%s) %06x..%06x\n", static_cast<unsigned long long>(g_frames), pass, mrp::pass_name(pass), first, end);
+}
+
 void hud_wide_install() {
     const char* lg = std::getenv("RAC3_HUD_LOG");
     g_log = lg != nullptr && std::atoi(lg) != 0;
@@ -294,11 +328,22 @@ void hud_wide_install() {
     g_hud_part_observer = &on_part;
     g_prev_stream = g_vif1_stream_observer;
     g_vif1_stream_observer = &on_stream;
+    g_all_passes = std::getenv("RAC3_HUD_PASSES") != nullptr;
+    g_prev_pass = mrp::g_pass_observer;
+    mrp::g_pass_observer = &on_pass;
 }
 
 void hud_wide_set(bool on, bool wide) {
     g_on.store(on, std::memory_order_relaxed);
     g_wide.store(wide, std::memory_order_relaxed);
+}
+
+void hud_wide_frame_end(uint32_t limit) {
+    if (!wanted()) return;
+    const uint32_t now = cursor();
+    if (limit <= now) return;
+    ++g_ver;
+    g_notes.push_back({now, limit, g_next_id++, 3, g_gen});
 }
 
 void hud_wide_packet_unnoted() {

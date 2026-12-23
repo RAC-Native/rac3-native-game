@@ -25,13 +25,13 @@
 //                     src/host/crash_report.h
 //   RAC3_DEVMENU_SHOT=<tab>  the debug menu open on that tab (a headless screenshot of it)
 //   RAC3_DEVMENU_DO=<frame>:<action>[:<arg>],..  the debug menu's buttons pressed at those game frames (give:27, equip:27, retire:<class>,
-//                     freeze:<class>, unfreeze, kill, level:<n>, save, load, move:x/y/z, select:<class>, mrpoff:<layer>, hide:<layer>, renderer:mrp1|batch,
+//                     freeze:<class>, unfreeze, kill, level:<n>, save, load, move:x/y/z, bolts:<n>, health:<n>, camera:<n>, stall:<ms>, sounds:0, mobys:0, items:0, select:<class>, mrpoff:<layer>, hide:<layer>, renderer:mrp1|batch,
 //                     filter:vu|batches|2d; src/_devtools/README.md)
 //   RAC3_PROFILER_DUMP=N  the host profiler's summary every N frames (stages, workers, threads, memory; src/profiler/host_profiler.h);
 //                     RAC3_PROFILER_CSV=<file> a row a frame; RAC3_PROFILER_TRACE=<file>[,<from>[,<frames>]] a Chrome trace (default
 //                     from 120, 300 frames); RAC3_PROFILER_OVERLAY=1 the debug menu's profiler overlay on from the start
 //   RAC3_PAD_SCRIPT=<frame>:<buttons>,..  presses port 0's buttons from those frames on (src/game/lib/libpad.h)
-//   RAC3_WORLD_MRP_CHECK=1  the world's CPU reference checked at every tfrag / shrub start (src/mrp/mrp_world_check.h)
+//   RAC3_WORLD_MRP_CHECK=1  the world's CPU reference checked at every tfrag / shrub start (rac/ps2/world_check.h)
 //   RAC3_MRP_MOBY=0..5  the MRP's mobys (src/mrp/moby_draw_mrp.h): 0 off, 1 on (the default), 2 the skinning's CPU reference checked (src/mrp/moby_mrp.h), 3..5 the draws' checks, 6 / 7 the skinning replacement's (src/mrp/moby_skin_mrp.h)
 //   RAC3_MRP_TIE=0..4  the MRP's ties (src/mrp/tie_mrp.h): 0 off, 1 on (the default), 2 the draws' check, 3 the GPU's vertices checked, 4 dual
 //   RAC3_MRP_TFRAG=0..4  the MRP's terrain (src/mrp/tfrag_mrp.h): 0 off, 1 on (the default), 2 the draws' check, 3 the GPU's vertices checked, 4 dual
@@ -84,9 +84,12 @@
 #include <enhance/fades.h>
 #include <enhance/voice.h>
 #include <enhance/page_text.h>
+#include <enhance/pause_menu.h>
+#include <enhance/control_style.h>
 #include <enhance/controls.h>
 #include <enhance/corrected_texts.h>
 #include <game/lib/movie_skip.h>
+#include <host/earlier_saves.h>
 #include <host/audio_out.h>
 #include <host/frame_pipe.h>
 #include <host/gs_display.h>
@@ -102,6 +105,7 @@
 #include <game/ovl/gui_pages.h>
 #include <game/ovl/options_page.h>
 #include <render/view_widen.h>
+#include <perf/collision.h>
 #include <perf/pose.h>
 #include <perf/vu0l.h>
 #include <perf/world_cull.h>
@@ -113,10 +117,11 @@
 #include <mrp/moby_mrp.h>
 #include <mrp/moby_skin_mrp.h>
 #include <mrp/mrp_prof.h>
-#include <mrp/mrp_world_check.h>
 #include <mrp/shrub_mrp.h>
 #include <mrp/tfrag_mrp.h>
 #include <mrp/tie_mrp.h>
+#include <rac/ps2/world_check.h>
+#include <rac/ps2/padlib.h>
 #include <render/mrp_lighting.h>
 #include <render/mrp_world_renderer.h>
 #include <render/mrp_world_scene.h>
@@ -850,7 +855,24 @@ int main(int /*argc*/, char** /*argv*/) {
     bridge_guard_init();  // (M26, testing: RAC3_BRIDGE_GUARD, src/game/bridge/guard.h; before the host's other threads)
     behav_trace_init();   // (M26, testing: RAC3_BEHAV_TRACE, src/host/behav_trace.h)
     vu1_programs_register();  // (the 3D's VU1 programs as C++: src/game/vu/vu_programs.h)
-    mrpw::world_check_install();  // (testing, RAC3_WORLD_MRP_CHECK=1: the world's CPU reference against the programs' kicks)
+    enhance::control_style_install();  // (the Modern control style's hooks: they pass through with any other style)
+    {  // (testing, RAC3_WORLD_MRP_CHECK=1: the world's CPU reference against the programs' kicks)
+        mrpw::WorldCheckPrograms w;
+        int n = 0;
+        const Vu1Program* progs = vu1_programs(n);
+        for (int i = 0; i < n; ++i) {
+            const std::string_view name = progs[i].name;
+            if (name == "tfrag A") w.tfrag_a = progs[i].hash;
+            if (name == "tfrag B") w.tfrag_b = progs[i].hash;
+            if (name == "shrub B") w.shrub_b = progs[i].hash;
+            if (name == "shrub A") w.shrub_a = progs[i].hash, w.shrub_a_step = std::getenv("RAC3_VU_EXACT") != nullptr ? progs[i].exact : progs[i].fast;
+        }
+        mrpw::world_check_install(w);
+    }
+    pad_autopilot_source([](float& x, float& y, float& yaw) {  // (testing, RAC3_AUTOPILOT: Ratchet's place, the camera's yaw)
+        x = std::bit_cast<float>(lw(0x001a4c60)), y = std::bit_cast<float>(lw(0x001a4c64)), yaw = std::bit_cast<float>(lw(LV(0x001e2ad8)));
+        return true;
+    });
     mrpm::moby_check_install();   // (testing, RAC3_MRP_MOBY=2: the moby skinning's CPU reference against the game's)
     mrpm::moby_skin_install();    // (the MRP's mobys: the skinning replaced by its CPU reference, RAC3_MRP_MOBY)
     iop_modules_start();
@@ -858,6 +880,7 @@ int main(int /*argc*/, char** /*argv*/) {
     // a headless run's in memory only, empty (deterministic), unless RAC3_MEMCARD_DIR names one
     if (const char* md = std::getenv("RAC3_MEMCARD_DIR"); md != nullptr || !headless) mc_card_insert(mc_default_card_dir());
     else mc_card_insert("");
+    host::earlier_saves_show(headless);  // (Ratchet & Clank 1's and 2's saves, which the game looks for on the card)
     // the sound: the device (not headless) and the WAV dump (RAC3_AUDIO_WAV), before the game's first sound command; (M20) in the form the
     // Sound page's Speakers and Mix keep (advanced_options.txt, read first)
     enhance::advanced_load(!headless);  // (M17: the Advanced page's global rows, advanced_options.txt)
@@ -987,7 +1010,8 @@ int main(int /*argc*/, char** /*argv*/) {
     mrp::prof_install();        // (testing, RAC3_MRP_PROF=1: the VU1 starts timed; the outermost hook)
     render_ports_install();         // (level 1's draw frame and moby pass ported by hand, at their hook points; RAC3_HAND_PORTS=0: the originals)
     vu0l::install();  // (M25: level 1's hottest VU0 routines on a copy of VU0's registers, inside the frame hooks': src/perf/vu0l.h)
-    perf::pose::install();  // (M30a: the pose 0x439e00 by hand on every level: src/perf/pose.h)
+    perf::collision::install();  // (the collision queries from the engine, on every level: src/perf/collision.h)
+    perf::pose::install();  // (the pose 0x439e00 from the engine on every level: src/perf/pose.h)
     perf::world_cull::install();  // (M29a: the world passes' culls by hand on every level, over M25's copies: src/perf/world_cull.h)
     perf::tfrag_light::install();  // (M54: tfrag's lighting 0x4aec50 by hand on every level, at M54's hook point: src/perf/tfrag_light.h)
     perf::tie_light::install();  // (M55: the ties' lighting 0x4b3368 by hand on every level, at the draw frame's step 2: src/perf/tie_light.h)
@@ -1002,6 +1026,7 @@ int main(int /*argc*/, char** /*argv*/) {
         if (e == nullptr || std::atoi(e) != 0) {
             static const GuiPage* const pages[] = {&enhance::graphics_page(), &host::controls_page(), &enhance::advanced_page(), &enhance::sound_page()};
             gui_pages_set(pages, 4);
+            if (!headless || e != nullptr) gui_pause_set(&enhance::pause_menu);
             // (M17) the main menu's: the Advanced page with the game's Subtitles row, whose place it takes; the Language row's five
             // languages (src/enhance/language.h)
             // (M20) and the Sound page with the game's Sound row (Mono / Stereo), whose place it takes
@@ -1027,6 +1052,7 @@ int main(int /*argc*/, char** /*argv*/) {
     // notes, the DMA's observer, the replica's world places
     const bool world_renderer = mrpw::mrp_world_install();
     mrp::frame_hooks_install(world_renderer);  // (the draw frame's hook points observed, after the skinning's: the world renderer's notes; RAC3_FRAME_HOOKS / _CHECK testing)
+    mrpw::view_flight_install();  // (the flight between two planets in the widened view: src/render/view_flight.cpp)
     mrpw::view_widen_install();  // (M7: the widened view's two draw frames, the outermost hook of 0x4010d0: src/render/view_widen.h)
     mrpw::hud_wide_install();  // (M8: a HUD wider than 4:3, its side elements noted where the game draws them: src/render/hud_wide.h)
     host::host_pad_init(window, headless);  // the keyboard and gamepads as port 0's DualShock 2 (src/game/lib/libpad.h)
@@ -1112,6 +1138,7 @@ int main(int /*argc*/, char** /*argv*/) {
                 enhance::language_frame();
                 enhance::advanced_game_frame();
                 enhance::controls_game_frame();  // (M21: the PC's next / previous weapon)
+                enhance::control_style_game_frame(true);  // (the Modern style: the aim on or off, the player's mode put back)
             }  // (M17: the text language set once the front end's bank is loaded, kept)
             {
                 RAC3_PROF_ZONE(kAudioStep);
@@ -1335,6 +1362,9 @@ int main(int /*argc*/, char** /*argv*/) {
             glfwPollEvents();
         }
         host::game_thread_stop();
+        // Window close skips present() for the last submitted job. The
+        // async sink still owns a pointer into jobs until the take finishes.
+        if (pending) host::gs_display_wait(jobs[cur ^ 1].df);
         host::gs_display_release_sync();
     }
     while (!pipeline && !glfwWindowShouldClose(window)) {
@@ -1398,10 +1428,16 @@ int main(int /*argc*/, char** /*argv*/) {
 #ifdef RAC3_DEVTOOLS
         if (game_frames == 0) devtools::dev_menu_game_frame();  // (paused: its requests still done)
 #endif
+#ifdef RAC3_NET
+        const bool online_game = online::online_wanted();
+#else
+        constexpr bool online_game = false;
+#endif
         if (game_frames > 0) {
             enhance::language_frame();
             enhance::advanced_game_frame();
             enhance::controls_game_frame();  // (M21: the PC's next / previous weapon)
+            enhance::control_style_game_frame(!online_game);  // (the Modern style: the aim on or off, the player's mode put back)
         }  // (M17: the text language set once the front end's bank is loaded, kept)
         {
             RAC3_PROF_ZONE(kAudioStep);

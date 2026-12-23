@@ -608,6 +608,22 @@ struct FbCopy {
 FbCopy g_fbc;
 constexpr size_t kFbBoxAhead = 1u << 16;  // (the run's next primitives looked at for its box)
 constexpr uint64_t kFbTex0Mask = (0x3fffull) | (0xfull << 26) | (0xfull << 30);  // (TEX0's TBP0, TW, TH: the target sampled, its texel scale)
+// orig: (none) RAC3_PERF_FB_SWAP (Vulkan): a run of sprites side by side that samples its own target and writes all of every pixel it covers,
+// most of the target (the game's filter of the whole frame, each frame): the target's image becomes the copy the run reads and the copy's
+// image the target, only what the run leaves uncovered copied back, not the whole target before. 0: the copy as before; the same pixels
+int perf_fb_swap() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_FB_SWAP");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+uint64_t g_fb_swap_n = 0;
+struct FbSwapReport {
+    ~FbSwapReport() {
+        if (g_fb_swap_n != 0) std::fprintf(stderr, "[perf] target swapped with its copy (RAC3_PERF_FB_SWAP): %llu runs\n", static_cast<unsigned long long>(g_fb_swap_n));
+    }
+} g_fb_swap_report;
 uint64_t g_fb_box_st[5] = {0, 0, 0, 0, 0};  // (runs' first copies as a box; as the whole target; made whole later; px copied as boxes; boxes widened later)
 struct FbBoxReport {
     ~FbBoxReport() {
@@ -648,6 +664,27 @@ struct DateRunReport {
                          static_cast<unsigned long long>(g_date_lr_st[3]));
     }
 } g_date_run_report;
+// orig: (none) RAC3_PERF_SHADOW_MARK (Vulkan): the drop shadows' two DATE fills of the whole frame without copying the whole frame for either.
+// The first gives 0x80 to the alpha whose bit 7 is clear and leaves the colour (DATM 0, FIX 0): the larger of the two alphas, a blend.
+// From there to the second, which darkens the pixels whose bit 7 is clear, only what was drawn in between can have cleared it: the second
+// is drawn, and the target copied for its test, in that box alone. Anything the replica does not draw itself in between (a host's place,
+// a batch, a picture) undoes this: the second as before. 0: both as before; the same pixels
+int perf_shadow_mark() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_SHADOW_MARK");
+        return e == nullptr ? 1 : std::atoi(e);
+    }();
+    return m;
+}
+uint64_t g_shadow_mark_st[4] = {0, 0, 0, 0};  // (first fills' primitives by the blend; second ones' not drawn; drawn in the box; after something else)
+struct ShadowMarkReport {
+    ~ShadowMarkReport() {
+        const auto* s = g_shadow_mark_st;
+        if (s[0] != 0)
+            std::fprintf(stderr, "[perf] shadow fills (RAC3_PERF_SHADOW_MARK): %llu primitives marked by the blend; of the darkening's %llu not drawn, %llu in their shadows' box; undone %llu times\n",
+                         static_cast<unsigned long long>(s[0]), static_cast<unsigned long long>(s[1]), static_cast<unsigned long long>(s[2]), static_cast<unsigned long long>(s[3]));
+    }
+} g_shadow_mark_report;
 int perf_date_run() {
     static const int m = [] {
         const char* e = std::getenv("RAC3_PERF_DATE_RUN");
@@ -661,7 +698,12 @@ const RtRead& rt_read_copy(uint32_t page, const RenderTarget& r) {
     if (vk::is_active()) {  // (M23) an RGBA8 image of the target's size
         if (c.img.image == VK_NULL_HANDLE || c.w != r.w || c.h != r.h) {
             vk::destroy_image(c.img);
-            vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_R8G8B8A8_UNORM,
+            if (perf_fb_swap() != 0) {  // (an image as the target's own: the two may change places)
+                RenderTarget like;
+                like.w = r.w, like.h = r.h;
+                vk_target_color(like);
+                c.img = like.vc;
+            } else vk::create_image(static_cast<uint32_t>(r.w), static_cast<uint32_t>(r.h), VK_FORMAT_R8G8B8A8_UNORM,
                              VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                                  (std::getenv("RAC3_REDRAW") != nullptr ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),  // (M58, testing: read back)
                              VK_IMAGE_ASPECT_COLOR_BIT, c.img);
@@ -1097,7 +1139,11 @@ uint32_t texture_for(const Gs& gs, uint64_t tex0, uint64_t texa, const TexImage*
     // the image the primitive sampled (its id), or the memory as it is now (its generation)
     const uint64_t ver = img != nullptr ? img->id : gs.generation() | (1ull << 63);
     if (e.made() && e.gen == ver) return e.id;
-    const int tw = 1 << std::min(10u, field(tex0, 26, 4)), th = 1 << std::min(10u, field(tex0, 30, 4));
+    // Host UI atlases keep logical GS coordinates at any pixel density.
+    // Upload the immutable snapshot at its physical dimensions on both APIs.
+    const bool host_ui = img && (img->id >> 63) != 0;
+    const int tw = host_ui ? img->w : 1 << std::min(10u, field(tex0, 26, 4));
+    const int th = host_ui ? img->h : 1 << std::min(10u, field(tex0, 30, 4));
     std::vector<uint32_t> px;
     if (img == nullptr) {
         px.resize(static_cast<size_t>(tw) * th);
@@ -1140,6 +1186,20 @@ bool texture_stale(const Gs& gs, uint64_t tex0, uint64_t texa, const TexImage* i
     return !(e.made() && e.gen == ver);
 }
 
+// testing (RAC3_GS_GPULOG=<drawn frame>,..): those frames' GPU time by the replica's flushes: a timestamp before and after each,
+// gpulog_frame() reads them back some frames later
+struct GpuLog {
+    VkQueryPool pool = VK_NULL_HANDLE;
+    std::vector<std::string> what;  // (one a timestamp; empty: the end of the one before)
+    bool on = false;
+    uint64_t frame = 0, at = 0;
+} g_gpulog;
+constexpr uint32_t kGpuLogMax = 8192;
+bool gpulog_on() { return g_gpulog.on && g_gpulog.what.size() + 2 < kGpuLogMax; }
+void gpulog_mark(const char* what) {
+    vkCmdWriteTimestamp(vk::cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_gpulog.pool, static_cast<uint32_t>(g_gpulog.what.size()));
+    g_gpulog.what.emplace_back(what != nullptr ? what : "");
+}
 struct V {
     float x, y;
     float r, g, b, a;
@@ -1217,6 +1277,39 @@ unsigned batch_program(const char* vs) {
 
 void set_batch_drawer(uint32_t kind, const BatchDrawer& d) { g_drawers[kind] = d; }
 
+// orig: (none) the characters' and the drop shadows' count (0x437b48, 0x4a0830): volumes drawn into the frame's alpha alone (FBMSK 0xffffff)
+// with the frame itself as their texture, modulated: the far faces At * 130 / 128, the near ones At * 127 / 128, from 0x80; where the near
+// face is seen and the far one is not (the ground inside the volume) bit 7 is left clear, and the DATE darkening falls there. Each face must
+// find what the one before wrote. The run's one copy of the target (feedback) gave every face 0x80: the last one, the near, won, and the
+// whole volume was darkened (upright boxes round the robots' feet). Here the count is the blending's, without a copy: one up, one down; bit
+// 7 as the GS's product leaves it, whose steps are 2 above 0x80 and 1 below. 1 up, 2 down, 0 not such a draw; RAC3_GS_ALPHA_COUNT=0 as before
+int alpha_count(const Primitive& p) {
+    static const bool on = std::getenv("RAC3_GS_ALPHA_COUNT") == nullptr || std::atoi(std::getenv("RAC3_GS_ALPHA_COUNT")) != 0;
+    const DrawState& st = p.st;
+    if (!on || p.type != 3 || p.batch != nullptr || p.v.size() < 3 || field(st.frame, 32, 32) != 0xffffffu || field(st.frame, 24, 6) != 0) return 0;
+    if (field(st.prim, 4, 1) == 0 || field(st.tex0, 0, 14) != field(st.frame, 0, 9) * 32 || field(st.tex0, 20, 6) != 0) return 0;  // (its own texture)
+    if (field(st.tex0, 34, 1) == 0 || field(st.tex0, 35, 2) != 0 || field(st.test, 14, 1) != 0) return 0;  // (the alpha modulated; no DATE)
+    if (field(st.test, 0, 1) != 0 && field(st.test, 1, 3) != 1 && !(field(st.test, 1, 3) == 0 && field(st.test, 12, 2) == 1)) return 0;  // (every pixel's colour written)
+    const int a = p.v[0].a;
+    if (p.v[1].a != a || p.v[2].a != a || a < 120 || a > 136 || a == 128) return 0;
+    return a > 128 ? 1 : 2;
+}
+// the drop shadows' first fill (perf_shadow_mark): a sprite that writes alpha 0x80 where the target's bit 7 is clear, the colour as it is
+bool alpha_mark(const Primitive& p) {
+    const DrawState& st = p.st;
+    if (p.type != 6 || p.batch != nullptr || p.v.size() != 2 || p.v[0].a != 128 || p.v[1].a != 128) return false;
+    if (field(st.test, 14, 2) != 1 || field(st.prim, 4, 1) != 0 || field(st.frame, 56, 8) != 0) return false;  // (DATE, DATM 0; no texture; the alpha written)
+    if (field(st.prim, 6, 1) == 0 || field(st.alpha, 0, 8) != 0x64 || field(st.alpha, 32, 8) != 0) return false;  // ((Cs - Cd) FIX + Cd, FIX 0)
+    const bool never = field(st.test, 0, 1) != 0 && field(st.test, 1, 3) == 0 && field(st.test, 12, 2) == 1;  // (every pixel's colour, no Z)
+    if (!never && field(st.test, 0, 1) != 0 && field(st.test, 1, 3) != 1) return false;
+    if (field(st.test, 16, 1) != 0 && field(st.test, 17, 2) != 1) return false;  // (the Z test ALWAYS)
+    return never || field(st.test, 16, 1) == 0 || field(st.zbuf, 32, 1) != 0;
+}
+void count_state(int count) {
+    glEnable(GL_BLEND);
+    glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ONE);
+    glBlendEquationSeparate(GL_FUNC_ADD, count == 1 ? GL_FUNC_ADD : GL_FUNC_REVERSE_SUBTRACT);
+}
 void blend_state(const DrawState& st, bool to_rt) {
     if (!field(st.prim, 6, 1)) {
         glDisable(GL_BLEND);
@@ -1499,17 +1592,19 @@ struct VkPipeKey {
     bool blend = false;
     int sf = 0, df = 0, op = 0;
     uint32_t mask = 0xf;
+    int count = 0;  // (alpha_count; 3 alpha_mark, Vulkan)
     int dfmt = 0;
     bool stencil = false;
-    int prog = 0;  // (0 the replica's, 1 the Z buffer views', 2 the replica's DATE local read)
+    int prog = 0;  // (0 the replica's, 1 the Z buffer views', 2 the replica's DATE local read, 3 + n the big fills' g_vfull_fs[n])
     uint64_t packed() const {  // (a hash map's key)
         auto f = [](int v) { return static_cast<uint64_t>(static_cast<uint32_t>(v)); };
-        return f(topo) | f(zt) << 4 | f(zw) << 5 | f(cmp) << 6 | f(blend) << 9 | f(sf) << 10 | f(df) << 15 | f(op) << 20 | static_cast<uint64_t>(mask) << 24 |
+        return f(topo) | f(zt) << 4 | f(zw) << 5 | f(cmp) << 6 | f(blend) << 9 | f(sf) << 10 | f(df) << 15 | f(op) << 20 | static_cast<uint64_t>(mask) << 24 | f(count) << 28 |
                (f(dfmt) & 0xffff) << 32 | f(stencil) << 48 | f(prog) << 49 | f(dyn) << 52;
     }
     bool dyn = false;  // (M44) the depth's write and compare and the colour writes' enable dynamic (zw, cmp left 0 in the key)
 };
 VkShaderModule g_vvs = VK_NULL_HANDLE, g_vfs = VK_NULL_HANDLE, g_vdate_fs = VK_NULL_HANDLE, g_zvs = VK_NULL_HANDLE, g_zfs = VK_NULL_HANDLE;
+VkShaderModule g_vfull_fs[3] = {};  // flat, flat with DATE, textured
 VkDescriptorSetLayout g_vset = VK_NULL_HANDLE, g_vdate_set = VK_NULL_HANDLE, g_zset = VK_NULL_HANDLE;
 VkPipelineLayout g_vlayout = VK_NULL_HANDLE, g_vdate_layout = VK_NULL_HANDLE, g_zlayout = VK_NULL_HANDLE;
 std::unordered_map<uint64_t, VkPipeline> g_vpipes;
@@ -1520,7 +1615,7 @@ void vk_draw_shutdown() {
     const VkDevice d = vk::device();
     for (auto& [k, p] : g_vpipes) vkDestroyPipeline(d, p, nullptr);
     g_vpipes.clear();
-    for (VkShaderModule* m : {&g_vvs, &g_vfs, &g_vdate_fs, &g_zvs, &g_zfs})
+    for (VkShaderModule* m : {&g_vvs, &g_vfs, &g_vdate_fs, &g_zvs, &g_zfs, &g_vfull_fs[0], &g_vfull_fs[1], &g_vfull_fs[2]})
         if (*m != VK_NULL_HANDLE) vkDestroyShaderModule(d, *m, nullptr), *m = VK_NULL_HANDLE;
     for (VkPipelineLayout* l : {&g_vlayout, &g_vdate_layout, &g_zlayout})
         if (*l != VK_NULL_HANDLE) vkDestroyPipelineLayout(d, *l, nullptr), *l = VK_NULL_HANDLE;
@@ -1584,6 +1679,9 @@ void vk_draw_init() {
     g_vvs = vk::create_shader_module(vk::shaders::kGsDrawVs, sizeof(vk::shaders::kGsDrawVs));
     g_vfs = vk::create_shader_module(vk::shaders::kGsDrawFs, sizeof(vk::shaders::kGsDrawFs));
     g_vdate_fs = vk::create_shader_module(vk::shaders::kGsDrawDateFs, sizeof(vk::shaders::kGsDrawDateFs));
+    g_vfull_fs[0] = vk::create_shader_module(vk::shaders::kGsDrawFlatFs, sizeof(vk::shaders::kGsDrawFlatFs));
+    g_vfull_fs[1] = vk::create_shader_module(vk::shaders::kGsDrawFlatDateFs, sizeof(vk::shaders::kGsDrawFlatDateFs));
+    g_vfull_fs[2] = vk::create_shader_module(vk::shaders::kGsDrawTexFs, sizeof(vk::shaders::kGsDrawTexFs));
     g_zvs = vk::create_shader_module(vk::shaders::kGsZfxVs, sizeof(vk::shaders::kGsZfxVs));
     g_zfs = vk::create_shader_module(vk::shaders::kGsZfxFs, sizeof(vk::shaders::kGsZfxFs));
     g_vset = vk_set_layout(5);
@@ -1604,13 +1702,24 @@ void vk_target_formats(VkPipeKey& k) {
     k.dfmt = r.vd.image != VK_NULL_HANDLE ? static_cast<int>(VK_FORMAT_D32_SFLOAT) : 0;
     k.stencil = false;
 }
+// orig: (none) RAC3_PERF_FULL_PROG (Vulkan): the replica's fills of the frame (its clear, the DATE darkenings, a picture or a target over
+// it all) at a wide window's size, each some 1 ms of an integrated GPU with the program of every state. Bit 0: those drawn
+// by a program of their state (full_prog); bit 1: an alpha test NEVER's Z pass, all of whose pixels the program discards
+// unless AFAIL is ZB_ONLY, not drawn. Default both, 0 as before; the same pixels
+int perf_full_prog() {
+    static const int m = [] {
+        const char* e = std::getenv("RAC3_PERF_FULL_PROG");
+        return e == nullptr ? 3 : std::atoi(e);
+    }();
+    return m;
+}
 VkPipeline vk_pipe(const VkPipeKey& k) {
     const auto it = g_vpipes.find(k.packed());
     if (it != g_vpipes.end()) return it->second;
     vk::GraphicsPipelineDesc d{};
-    d.layout = k.prog == 0 ? g_vlayout : k.prog == 2 ? g_vdate_layout : g_zlayout;
+    d.layout = k.prog == 0 || k.prog >= 3 ? g_vlayout : k.prog == 2 ? g_vdate_layout : g_zlayout;
     d.vs = k.prog != 1 ? g_vvs : g_zvs;
-    d.fs = k.prog == 0 ? g_vfs : k.prog == 2 ? g_vdate_fs : g_zfs;
+    d.fs = k.prog >= 3 ? g_vfull_fs[k.prog - 3] : k.prog == 0 ? g_vfs : k.prog == 2 ? g_vdate_fs : g_zfs;
     d.topology = static_cast<VkPrimitiveTopology>(k.topo);
     d.cull_mode = VK_CULL_MODE_NONE;
     d.depth_test = k.zt;
@@ -1623,6 +1732,11 @@ VkPipeline vk_pipe(const VkPipeKey& k) {
     d.src_alpha_blend = VK_BLEND_FACTOR_ONE;
     d.dst_alpha_blend = VK_BLEND_FACTOR_ZERO;
     d.alpha_blend_op = VK_BLEND_OP_ADD;
+    if (k.count != 0) {
+        d.blend_enable = true;
+        d.dst_alpha_blend = VK_BLEND_FACTOR_ONE;
+        d.alpha_blend_op = k.count == 1 ? VK_BLEND_OP_ADD : k.count == 2 ? VK_BLEND_OP_REVERSE_SUBTRACT : VK_BLEND_OP_MAX;
+    }
     d.color_write_mask = k.mask;
     d.has_depth_attachment = k.dfmt != 0;
     d.has_stencil_attachment = k.stencil;
@@ -1996,6 +2110,36 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                const DepthMap* depth, const Viewport* vp, int prim_filter, size_t from, size_t to);
 }  // namespace
 
+void gpulog_frame() {
+    static const char* const env = std::getenv("RAC3_GS_GPULOG");
+    if (env == nullptr) return;
+    GpuLog& g = g_gpulog;
+    ++g.frame;
+    if (g.on && g.what.size() > 0) g.on = false;
+    if (!g.what.empty() && g.frame == g.at + 6) {
+        std::vector<uint64_t> t(g.what.size());
+        vkGetQueryPoolResults(vk::device(), g.pool, 0, static_cast<uint32_t>(t.size()), t.size() * 8, t.data(), 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+        const double ms = 1e-5;  // (the Radeon's 100 MHz clock)
+        std::printf("[gpulog] frame %llu: %zu marks, %.3f ms first to last\n", static_cast<unsigned long long>(g.at), t.size(), static_cast<double>(t.back() - t.front()) * ms);
+        for (size_t i = 0; i + 1 < t.size(); i += 2)
+            std::printf("[gpulog] %4zu gap %.4f draw %.4f %s\n", i / 2, i ? static_cast<double>(t[i] - t[i - 1]) * ms : 0.0, static_cast<double>(t[i + 1] - t[i]) * ms, g.what[i].c_str());
+        g.what.clear();
+    }
+    for (const char* p = env; *p != '\0';) {
+        if (std::strtoull(p, nullptr, 10) == g.frame && g.what.empty()) {
+            if (g.pool == VK_NULL_HANDLE) {
+                VkQueryPoolCreateInfo ci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+                ci.queryType = VK_QUERY_TYPE_TIMESTAMP, ci.queryCount = kGpuLogMax;
+                if (vkCreateQueryPool(vk::device(), &ci, nullptr, &g.pool) != VK_SUCCESS) return;
+            }
+            vkResetQueryPool(vk::device(), g.pool, 0, kGpuLogMax);
+            g.on = true, g.at = g.frame;
+        }
+        const char* c = std::strchr(p, ',');
+        if (c == nullptr) break;
+        p = c + 1;
+    }
+}
 void draw(const Gs& gs, int win_w, int win_h, float FB_W, float FB_H, const DepthMap* depth, const Viewport* vp, int prim_filter, size_t from, size_t to) {
     draw_list(gs, gs.primitives(), gs.fx_external(), nullptr, win_w, win_h, FB_W, FB_H, depth, vp, prim_filter, from, to);
 }
@@ -2390,6 +2534,7 @@ struct RepKey {
     float mip_k = 0.0f, mip_l = 0.0f;
     std::uint64_t mip_id[3] = {0, 0, 0};
     bool blend = false;
+    int count = 0;  // (alpha_count: 1 up, 2 down; 3 alpha_mark, Vulkan)
     std::uint64_t alpha = 0;
     bool ztest = false, zwrite = false;
     int ztst = 0;
@@ -3330,6 +3475,20 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
     // two passes and RGB_ONLY's mask as issue()'s), the replica's runs drawn from the vertices put in the frame's ring
     auto vk_flush_draw = [&] {
         if (batch.empty()) return;
+        if (gpulog_on()) {  // (testing)
+            const Key& lk = applied;
+            double ar = 0;
+            float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+            for (const V& v : batch) x0 = std::min(x0, v.x), x1 = std::max(x1, v.x), y0 = std::min(y0, v.y), y1 = std::max(y1, v.y);
+            if (!lk.lines)
+                for (size_t i = 0; i + 2 < batch.size(); i += 3)
+                    ar += std::abs((batch[i + 1].x - batch[i].x) * (batch[i + 2].y - batch[i].y) - (batch[i + 2].x - batch[i].x) * (batch[i + 1].y - batch[i].y)) / 2;
+            char b[400];
+            std::snprintf(b, sizeof b, "tris %5zu area %9.0f box %.0f,%.0f..%.0f,%.0f | rt %d tme %d tex %llx scr %d dt %d blend %d alpha %llx z %d/%d/%d ate %d/%d/%d mask %08x mip %d fb %.0fx%.0f", batch.size() / 3, ar, x0, y0, x1, y1,
+                          int(lk.to_rt), int(lk.tme), static_cast<unsigned long long>(lk.tex), int(lk.scr), int(lk.dt), int(lk.blend), static_cast<unsigned long long>(lk.alpha), int(lk.ztest), int(lk.ztst), int(lk.zwrite),
+                          int(lk.ate), int(lk.atst), int(lk.afail), static_cast<unsigned>(lk.fbmsk), int(lk.mip_n), FB_W, FB_H);
+            gpulog_mark(b);
+        }
         const bool active_before = vk::rendering_active();
         const uint64_t rpid_before = vk::render_pass_id();
         const Key& k = applied;
@@ -3371,8 +3530,11 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         if (pk.blend && replica_replace_on() && pk.sf == VK_BLEND_FACTOR_CONSTANT_ALPHA && pk.df == VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA &&
             pk.op == VK_BLEND_OP_ADD && hs.vk_fix == 1.0f)
             pk.blend = false, pk.sf = VK_BLEND_FACTOR_ONE, pk.df = VK_BLEND_FACTOR_ZERO, blend_const = false;
+        pk.count = k.count;
+        if (k.count != 0) pk.sf = VK_BLEND_FACTOR_ONE, pk.df = VK_BLEND_FACTOR_ZERO, pk.op = VK_BLEND_OP_ADD;  // (k.blend is false; the colour is masked)
         static const bool no_split = std::getenv("RAC3_GS_AFAIL_SPLIT") != nullptr && std::atoi(std::getenv("RAC3_GS_AFAIL_SPLIT")) == 0;
         const bool split = !no_split && k.ztest && k.zwrite && k.ate != 0 && k.atst != 1 && k.afail != 0;
+        const bool split_z = split && !((perf_full_prog() & 2) != 0 && k.atst == 0 && k.afail != 2);  // (the Z pass drawn)
         const bool rgb_only = k.ate != 0 && k.atst == 0 && k.afail == 3;
         if (g_zc.armed && g_zc.valid && k.ztest && k.zwrite && !(k.ate != 0 && k.atst == 0 && k.afail != 2) &&
             g_vk_bound == static_cast<int>(g_zc.page)) {  // (M52) depth written into the copy's target (not by an alpha test NEVER without ZB_ONLY: every pixel discarded where Z is written)
@@ -3440,6 +3602,14 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             if (k.ztst >= 2) pk.cmp = VK_COMPARE_OP_LESS_OR_EQUAL;
         }
         if (rgb_only) pk.mask &= ~8u;
+        // a big fill of a state the fixed programs know (the Z pass, when there is one, keeps the program of every state)
+        if ((perf_full_prog() & 1) != 0 && !split_z && !local_date && !k.lines && k.fge == 0 && k.scr == 0 && k.mip_n == 0 && !(k.dt != 0 && k.tme != 0) &&
+            (k.ate == 0 || k.atst == 1 || (k.atst == 0 && (k.afail == 1 || k.afail == 3))) && batch.size() <= 600) {
+            float ar = 0.0f;
+            for (size_t i = 0; i + 2 < batch.size(); i += 3)
+                ar += std::abs((batch[i + 1].x - batch[i].x) * (batch[i + 2].y - batch[i].y) - (batch[i + 2].x - batch[i].x) * (batch[i + 1].y - batch[i].y));
+            if (ar * 16.0f >= cur_fbw * cur_fbh) pk.prog = 3 + (k.tme != 0 ? 2 : k.dt != 0 ? 1 : 0);  // (twice the area: a 32nd of the frame)
+        }
         VkPipeKey dk = pk;
         if (dyn) dk.dyn = true, dk.zw = false, dk.cmp = 0;
         const VkPipeline cpipe = vk_pipe(dk);
@@ -3472,14 +3642,16 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             for (const Item& it : items)
                 if (!it.host) vkCmdDraw(cb, static_cast<uint32_t>(it.count), 1, static_cast<uint32_t>(it.first), 0);
         };
-        if (split) pass(zpipe, 1);
+        if (split_z) pass(zpipe, 1);
         pass(cpipe, 0);
     };
     auto flush = [&] {
         if (items.empty()) return;
         ++g_stat_draws;
         if (vkon) {  // (M23)
+            const bool logged = gpulog_on() && !batch.empty();
             vk_flush_draw();
+            if (logged) gpulog_mark(nullptr);
             batch.clear();
             items.clear();
             return;
@@ -4018,7 +4190,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     glActiveTexture(GL_TEXTURE0);
                 }
             }
-            if (chg(&Key::blend) || chg(&Key::alpha) || chg(&Key::to_rt)) {
+            if (chg(&Key::blend) || chg(&Key::count) || chg(&Key::alpha) || chg(&Key::to_rt)) {
                 DrawState bs{};  // (blend_state reads PRIM's ABE and ALPHA: the key's)
                 bs.prim = k.blend ? (1ull << 6) : 0;
                 bs.alpha = k.alpha;
@@ -4087,8 +4259,45 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         }
         chk_pi = SIZE_MAX;
     };
+    // (perf_shadow_mark) the first fill's primitives in this list, and the box of what the replica drew into its target since (its pixels)
+    struct ShadowMark {
+        struct Strip {
+            float x0, y0, x1, y1, sx;
+            int sc[4];
+        };
+        bool on = false;
+        uint32_t fbp = 0;
+        uint64_t gen = 0;
+        int w = 0, h = 0;
+        float lw = 1.0f, lh = 1.0f;
+        std::vector<Strip> strips;
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    } mark;
+    auto mark_off = [&] {
+        if (mark.on) ++g_shadow_mark_st[3];
+        mark.on = false;
+    };
+    auto mark_drawn = [&](const V* q, size_t n, float sx, const int* sc) {  // (vertices drawn into the target: their box, two pixels more each side)
+        float bx0 = 1e30f, bx1 = -1e30f, by0 = 1e30f, by1 = -1e30f;
+        bool ok = true;
+        for (size_t i = 0; i < n; ++i) {
+            const float tx = ((q[i].x / mark.lw * 2.0f - 1.0f) * sx + 1.0f) * 0.5f * static_cast<float>(mark.w), ty = q[i].y / mark.lh * static_cast<float>(mark.h);
+            ok = ok && std::abs(tx) < 1e8f && std::abs(ty) < 1e8f;
+            bx0 = std::min(bx0, tx), bx1 = std::max(bx1, tx), by0 = std::min(by0, ty), by1 = std::max(by1, ty);
+        }
+        if (!ok) {
+            mark_off();
+            return;
+        }
+        const int x0 = std::max(static_cast<int>(std::floor(bx0)) - 2, std::max(sc[0], 0)), x1 = std::min(static_cast<int>(std::ceil(bx1)) + 2, std::min(sc[0] + sc[2], mark.w));
+        const int y0 = std::max(static_cast<int>(std::floor(by0)) - 2, std::max(sc[1], 0)), y1 = std::min(static_cast<int>(std::ceil(by1)) + 2, std::min(sc[1] + sc[3], mark.h));
+        if (x1 <= x0 || y1 <= y0) return;
+        if (mark.x1 <= mark.x0) mark.x0 = x0, mark.y0 = y0, mark.x1 = x1, mark.y1 = y1;
+        else mark.x0 = std::min(mark.x0, x0), mark.y0 = std::min(mark.y0, y0), mark.x1 = std::max(mark.x1, x1), mark.y1 = std::max(mark.y1, y1);
+    };
+    size_t swap_end = 0;  // (perf_fb_swap: a run whose target holds nothing until it is drawn goes to its end in one batch)
     for (size_t pi = from; pi < prim_end; ++pi) {
-        if (zre != nullptr && zread_try(pi)) {
+        if (zre != nullptr && pi >= swap_end && zread_try(pi)) {
             rt_c = nullptr;
             cur_sid = kNoSid;
         }
@@ -4109,6 +4318,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 if ((R.flags & kPrepZfx) != 0) {  // (a view of a target's Z buffer: drawn so, as the loop's own path)
                     rt_c = nullptr;
                     if (const size_t n = zfx_try(pi); n != 0) {
+                        mark_off();
                         pi += n - 1;
                         continue;
                     }
@@ -4132,6 +4342,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     cur_sid = R.sid;
                 }
                 const V* q = P->chunks[R.sid >> 16].verts.data() + R.voff;
+                if (mark.on && cur.to_rt && R.fbp == mark.fbp && (cur.fbmsk >> 24) != 0xffu) mark_drawn(q, R.nv, cur.sx, cur.sc);
                 if (const size_t a = pi + 8; a < prims.size() && a / kPrepChunk == ch) {  // (a later record's vertices read in early)
                     const PrepRec& Ra = P->recs[a];
                     if (Ra.kind == 2) {
@@ -4166,9 +4377,11 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         if (pr.fx && fx_external) continue;  // (the MRP's)
         if (const size_t n = zfx_try(pi); n != 0) {  // (a view of a render target's Z buffer: drawn on its depth buffer)
             if (chk_on) chk.zfxn = true;
+            mark_off();
             pi += n - 1;
             continue;
         }
+        if (pr.type >= 7) mark_off();  // (not the replica's own drawing)
         if (pr.type == 7 && static_cast<int>(field(pr.st.frame, 0, 9)) != v.screen_fbp) {  // into a render target (Gs::set_picture_area)
             const auto rt = g_rt.find(field(pr.st.frame, 0, 9));
             if (prim_filter == 1 || pr.tex == nullptr || rt == g_rt.end() || rt->second.fbo == 0) continue;
@@ -4355,7 +4568,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             if (prim_filter == 1 && !p.moby) continue;
             if (prim_filter == 2 && p.moby) continue;
             const DrawState& st = p.st;
-            const bool tme = field(st.prim, 4, 1) != 0, fst = field(st.prim, 8, 1) != 0;
+            bool tme = field(st.prim, 4, 1) != 0;
+            const bool fst = field(st.prim, 8, 1) != 0;
             // the Z test (TEST ZTE / ZTST, ZBUF ZMSK) on the host's depth
             const uint32_t ztst = field(st.test, 17, 2);
             const uint32_t fbp = field(st.frame, 0, 9);
@@ -4374,6 +4588,11 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                                (is_sampled(fbp * 32) || (v.rt_min_fbp >= 0 && static_cast<int>(fbp) >= v.rt_min_fbp) ||
                                 (v.screen_psm >= 0 && psm16(field(st.frame, 24, 6)) && !psm16(static_cast<uint32_t>(v.screen_psm))) ||
                                 (v.screen_fbw > 0 && static_cast<int>(field(st.frame, 16, 6)) != v.screen_fbw));
+            static const bool s_mark = perf_shadow_mark() != 0 && perf_date_local_read() == 0 &&
+                                       (std::getenv("RAC3_GS_RT_DATE") == nullptr || std::atoi(std::getenv("RAC3_GS_RT_DATE")) != 0);
+            const bool marks = vkon && s_mark && to_rt && hb == nullptr && field(st.frame, 24, 6) == 0 && alpha_mark(p);
+            const int count = marks ? 3 : to_rt ? alpha_count(p) : 0;
+            if (count != 0) tme = false;
             const bool scr_tex = tme && !to_rt && v.screen_fbp >= 0 && field(st.tex0, 0, 14) == static_cast<uint32_t>(v.screen_fbp) * 32 && field(st.tex0, 20, 6) == 0;
             // (M33c) the destination alpha test in a render target too (a 32-bit one: its alpha is the GS's raw byte, bit 7 = 0x80 and
             // above): the frame-sized target's drop shadows mark the frame's alpha (DATE, DATM 0: bit 7 set where clear), draw the
@@ -4381,7 +4600,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             // test was left out in a target, so the darkening covered the whole frame: the 3D 0.75 of the GS's (level 2: PCSX2's
             // picture 1.30 x ours). RAC3_GS_RT_DATE=0: as before (testing)
             static const bool s_rt_date = std::getenv("RAC3_GS_RT_DATE") == nullptr || std::atoi(std::getenv("RAC3_GS_RT_DATE")) != 0;
-            const bool date_rt = s_rt_date && to_rt && field(st.test, 14, 1) != 0 && field(st.frame, 24, 6) == 0;
+            const bool date_rt = s_rt_date && to_rt && !marks && field(st.test, 14, 1) != 0 && field(st.frame, 24, 6) == 0;
             const bool date = (!to_rt && field(st.test, 14, 1) != 0) || date_rt;
             // a render target's Z test (ALWAYS too: the clear of its Z) on its own depth buffer: window depth = 1 - Z / 2^bits of ZBUF's
             // format (Z32 / Z24 / Z16), the GS's GEQUAL / GREATER as LEQUAL / LESS (the menus' item models drawn into their panels' textures)
@@ -4517,6 +4736,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 }
             } else if (p.type == 3) {
                 verts = {mk(p.v[0]), mk(p.v[1]), mk(p.v[2])};
+                if (count != 0)
+                    for (V& q : verts) q.a = 1.0f / 255.0f;
             } else if (p.type == 1) {
                 verts = {mk(p.v[0]), mk(p.v[1])};
             }
@@ -4575,7 +4796,10 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             // primitive whose part inside the scissor is within [511.5, 512) - the oxygen indicator's frame parked off the frame at x = 512,
             // less the HUD's half-pixel offset (issue #5) - lit the window's last column on every frame. Such a primitive is not drawn, as on
             // the GS.
-            if (!p.vu && !p.wide && !crop_3d && (p.type == 6 || p.type == 3)) {
+            // (a count's triangle kept: the volume is closed, each face's count undone by another's; one left out because it covers no
+            // pixel centre of the GS's frame still covers some of the larger window's, and its neighbour's count stays there alone: the
+            // drop shadows' thin vertical lines, at every size of the window but the GS's own)
+            if (!p.vu && !p.wide && !crop_3d && count == 0 && (p.type == 6 || p.type == 3)) {
                 float bx0 = p.v[0].x, bx1 = bx0, by0 = p.v[0].y, by1 = by0;
                 for (size_t i = 1; i < (p.type == 6 ? 2u : 3u); ++i) {
                     bx0 = std::min(bx0, p.v[i].x);
@@ -4649,6 +4873,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             const bool date_lr = vkon && date_rt && perf_date_local_read() != 0 && vk::has_local_read() && !scr_tex && !(from_rt && feedback);
             k.date_lr = date_lr;
             k.fbmsk = field(st.frame, 32, 32);  // FBMSK: the channels kept (whole bytes)
+            if (marks) k.fbmsk |= 0xffffffu;  // (alpha_mark: the colour as it is)
             if (tme) {
                 if (chk_on) chk.tex = true, chk.img = p.tex.get(), chk.tex0 = st.tex0, chk.texa = st.texa, chk.mip_n = p.mip_n;
                 if (from_rt && feedback) {
@@ -4698,7 +4923,8 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             k.mxl = static_cast<int>(std::min(field(st.tex1, 2, 3), 3u));
             k.mip_k = static_cast<float>(static_cast<int32_t>(field(st.tex1, 32, 12) << 20) >> 20) / 16.0f;
             k.mip_l = static_cast<float>(1u << field(st.tex1, 19, 2));
-            k.blend = field(st.prim, 6, 1) != 0;
+            k.count = count;
+            k.blend = count == 0 && field(st.prim, 6, 1) != 0;
             k.alpha = k.blend ? st.alpha : 0;
             k.ztest = ztest;
             k.ztst = static_cast<int>(ztst);
@@ -4785,6 +5011,51 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 k.sc[3] = static_cast<int>(static_cast<float>(y1 - y0 + 1) * sy);
             }
             const bool alone = scr_tex || date;  // the screen copy it reads is of this primitive's box
+            bool in_mark = false;  // (perf_shadow_mark: the second fill, drawn in the box of what was drawn since the first)
+            if (to_rt && (marks || (mark.on && fbp == mark.fbp))) {
+                const RenderTarget& r = g_rt[fbp];
+                if (mark.on && (mark.gen != g_rt_gen || mark.w != r.w || mark.h != r.h)) mark_off();
+                if (hb != nullptr) mark_off();
+                float mx0 = 0, mx1 = 0, my0 = 0, my1 = 0;
+                if (marks || (date && p.type == 6 && !verts.empty())) {
+                    mx0 = mx1 = verts[0].x, my0 = my1 = verts[0].y;
+                    for (const V& q : verts) mx0 = std::min(mx0, q.x), mx1 = std::max(mx1, q.x), my0 = std::min(my0, q.y), my1 = std::max(my1, q.y);
+                }
+                if (marks) {
+                    ++g_shadow_mark_st[0];
+                    if (!mark.on || mark.fbp != fbp || mark.x1 > mark.x0) {  // (the first of a fill, or one after other drawing: a new one)
+                        mark = ShadowMark{};
+                        mark.on = true;
+                        mark.fbp = fbp, mark.gen = g_rt_gen, mark.w = r.w, mark.h = r.h;
+                        mark.lw = static_cast<float>(r.lw), mark.lh = static_cast<float>(r.lh);
+                    }
+                    mark.strips.push_back({mx0, my0, mx1, my1, sx, {k.sc[0], k.sc[1], k.sc[2], k.sc[3]}});
+                } else if (mark.on) {
+                    if (date_rt && k.datm == 0 && p.type == 6 && !(from_rt && feedback))
+                        for (const auto& s : mark.strips)
+                            in_mark = in_mark || (s.x0 == mx0 && s.x1 == mx1 && s.y0 == my0 && s.y1 == my1 && s.sx == sx && std::memcmp(s.sc, k.sc, sizeof k.sc) == 0);
+                    if (in_mark) {  // (it changes pixels of the box alone: the box stays)
+                        const float px0 = ((mx0 / mark.lw * 2.0f - 1.0f) * sx + 1.0f) * 0.5f * static_cast<float>(r.w), px1 = ((mx1 / mark.lw * 2.0f - 1.0f) * sx + 1.0f) * 0.5f * static_cast<float>(r.w);
+                        const float py0 = my0 / mark.lh * static_cast<float>(r.h), py1 = my1 / mark.lh * static_cast<float>(r.h);
+                        if (mark.x1 <= mark.x0 || px1 + 1.0f < static_cast<float>(mark.x0) || px0 - 1.0f > static_cast<float>(mark.x1) || py1 + 1.0f < static_cast<float>(mark.y0) ||
+                            py0 - 1.0f > static_cast<float>(mark.y1)) {
+                            ++g_shadow_mark_st[1];
+                            continue;
+                        }
+                        const int ax0 = std::max(k.sc[0], mark.x0), ay0 = std::max(k.sc[1], mark.y0);
+                        const int ax1 = std::min(k.sc[0] + k.sc[2], mark.x1), ay1 = std::min(k.sc[1] + k.sc[3], mark.y1);
+                        if (ax1 <= ax0 || ay1 <= ay0 || std::ceil(px1) + 1.0f <= static_cast<float>(ax0) || std::floor(px0) - 1.0f >= static_cast<float>(ax1) ||
+                            std::ceil(py1) + 1.0f <= static_cast<float>(ay0) || std::floor(py0) - 1.0f >= static_cast<float>(ay1)) {
+                            ++g_shadow_mark_st[1];
+                            continue;
+                        }
+                        k.sc[0] = ax0, k.sc[1] = ay0, k.sc[2] = ax1 - ax0, k.sc[3] = ay1 - ay0;
+                        ++g_shadow_mark_st[2];
+                    } else if (!verts.empty() && (k.fbmsk >> 24) != 0xffu) {
+                        mark_drawn(verts.data(), verts.size(), sx, k.sc);
+                    }
+                }
+            }
             if (hb != nullptr && alone) {  // (a batch has no box: the MRP does not batch such states)
                 ++g_stat_seg_skip;
                 continue;
@@ -4852,8 +5123,12 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                         const float ty = q.y / cur_fbh * static_cast<float>(r.h);
                         px0 = std::min(px0, tx), px1 = std::max(px1, tx), py0 = std::min(py0, ty), py1 = std::max(py1, ty);
                     }
-                    const int bx0 = std::clamp(static_cast<int>(std::floor(px0)) - 1, 0, r.w), bx1 = std::clamp(static_cast<int>(std::ceil(px1)) + 1, 0, r.w);
-                    const int by0 = std::clamp(static_cast<int>(std::floor(py0)) - 1, 0, r.h), by1 = std::clamp(static_cast<int>(std::ceil(py1)) + 1, 0, r.h);
+                    int bx0 = std::clamp(static_cast<int>(std::floor(px0)) - 1, 0, r.w), bx1 = std::clamp(static_cast<int>(std::ceil(px1)) + 1, 0, r.w);
+                    int by0 = std::clamp(static_cast<int>(std::floor(py0)) - 1, 0, r.h), by1 = std::clamp(static_cast<int>(std::ceil(py1)) + 1, 0, r.h);
+                    auto to_mark = [&](int& x0, int& y0, int& x1, int& y1) {  // (the scissor lets no pixel outside the box through)
+                        if (in_mark) x0 = std::max(x0, mark.x0), y0 = std::max(y0, mark.y0), x1 = std::max(std::min(x1, mark.x1), x0), y1 = std::max(std::min(y1, mark.y1), y0);
+                    };
+                    to_mark(bx0, by0, bx1, by1);
                     if (date_lr) {
                         vk_bind(static_cast<int>(fbp), true);
                         constexpr float kEps = 1.0f / 64.0f;
@@ -4925,6 +5200,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                                 cy0 = std::clamp(static_cast<int>(std::floor(uy0)) - 1, 0, r.h), cy1 = std::clamp(static_cast<int>(std::ceil(uy1)) + 1, 0, r.h);
                                 ++g_date_box_n;
                             }
+                            to_mark(cx0, cy0, cx1, cy1);
                             const int dz = prof::detail_on() ? prof::begin(prof::kGpuRepDate) : -1;  // (M41)
                             vk::copy_image(r.vc, cx0, cy0, c.img, cx0, cy0, cx1 - cx0, cy1 - cy0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -5044,7 +5320,62 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                         RtRead& c = const_cast<RtRead&>(rt_read_copy(fbp, r));
                         std::array<int, 4> box{0, 0, r.w, r.h};
                         bool boxed = false;
-                        if (perf_fb_box() != 0 && hb == nullptr && !verts.empty()) {  // (M53: this primitive's box and the run's next ones', below)
+                        // (perf_fb_swap) the pixels the run writes whole: its sprites side by side, each of one state
+                        std::array<int, 4> full{0, 0, 0, 0};
+                        size_t run_end = pi + 1;
+                        const bool every = k.ate == 0 || k.atst == 1 || (k.atst == 0 && k.afail == 1);  // (no pixel discarded, the alpha written)
+                        if (perf_fb_swap() != 0 && hb == nullptr && !alone && p.type == 6 && p.v.size() == 2 && !verts.empty() && sx == 1.0f && !rt_2d && !p.vu && prim_filter == 0 &&
+                            s_skip.empty() && !k.blend && k.count == 0 && k.fbmsk == 0 && every && (!k.ztest || k.ztst == 1) && r.plain == color_plain()) {
+                            float x0v = verts[0].x, x1v = x0v, y0v = verts[0].y, y1v = y0v;
+                            for (const V& q : verts) x0v = std::min(x0v, q.x), x1v = std::max(x1v, q.x), y0v = std::min(y0v, q.y), y1v = std::max(y1v, q.y);
+                            const float rx0 = std::min(p.v[0].x, p.v[1].x), rx1 = std::max(p.v[0].x, p.v[1].x), ry0 = std::min(p.v[0].y, p.v[1].y), ry1 = std::max(p.v[0].y, p.v[1].y);
+                            // (the pixel's corner moved by the loop: the same for the run's next ones)
+                            bool run_ok = x1v - x0v == rx1 - rx0 && y1v - y0v == ry1 - ry0 && rx1 - rx0 >= 1.0f && ry1 - ry0 >= 1.0f;
+                            float end = rx1;
+                            for (; run_ok && run_end < prim_end; ++run_end) {
+                                const auto& o = prims[run_end];
+                                if (!(o.type == 6 && o.batch == nullptr && o.v.size() == 2 && o.vu == p.vu && o.moby == p.moby && o.wide == p.wide && o.sub == p.sub && o.fx == p.fx &&
+                                      o.hud == p.hud && o.twin == p.twin && std::memcmp(&o.st, &p.st, sizeof p.st) == 0))
+                                    break;
+                                if (std::min(o.v[0].x, o.v[1].x) != end || std::max(o.v[0].x, o.v[1].x) < end + 1.0f || std::min(o.v[0].y, o.v[1].y) != ry0 ||
+                                    std::max(o.v[0].y, o.v[1].y) != ry1)
+                                    break;
+                                end = std::max(o.v[0].x, o.v[1].x);
+                            }
+                            if (run_ok) {
+                                const float kx = static_cast<float>(r.w) / cur_fbw, ky = static_cast<float>(r.h) / cur_fbh;
+                                const float fx0 = x0v * kx, fx1 = (end + (x0v - rx0)) * kx, fy0 = y0v * ky, fy1 = y1v * ky;
+                                if (fx0 > -1e6f && fx1 < 1e6f && fy0 > -1e6f && fy1 < 1e6f)  // (a pixel less each side but at the target's own edges)
+                                    full = {std::max({fx0 <= 0.0f ? 0 : static_cast<int>(std::ceil(fx0)) + 1, k.sc[0], 0}),
+                                            std::max({fy0 <= 0.0f ? 0 : static_cast<int>(std::ceil(fy0)) + 1, k.sc[1], 0}),
+                                            std::min({static_cast<int>(std::floor(fx1)) - 1, k.sc[0] + k.sc[2], r.w}), std::min({static_cast<int>(std::floor(fy1)) - 1, k.sc[1] + k.sc[3], r.h})};
+                            }
+                        }
+                        const bool swap = full[2] > full[0] && full[3] > full[1] &&
+                                          2 * static_cast<int64_t>(full[2] - full[0]) * (full[3] - full[1]) > static_cast<int64_t>(r.w) * r.h;
+                        if (swap) {
+                            const int dz = prof::detail_on() ? prof::begin(prof::kGpuRepCopy) : -1;
+                            vk_bind(-1);
+                            std::swap(r.vc, c.img);
+                            auto back = [&](int x0, int y0, int x1, int y1) {
+                                if (x1 > x0 && y1 > y0)
+                                    vk::copy_image(c.img, x0, y0, r.vc, x0, y0, x1 - x0, y1 - y0, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                            };
+                            back(0, 0, r.w, full[1]);
+                            back(0, full[3], r.w, r.h);
+                            back(0, full[1], full[0], full[3]);
+                            back(full[2], full[1], r.w, full[3]);
+                            if (c.img.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) vk::transition_image(vk::cmd(), c.img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                            if (r.vc.layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) vk::transition_image(vk::cmd(), r.vc, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                            vk_bind(static_cast<int>(fbp));
+                            vk::set_viewport(0, 0, r.w, r.h);
+                            prof::end(dz);
+                            g_date_run.on = false;
+                            swap_end = run_end;
+                            ++g_fb_swap_n;
+                        }
+                        if (!swap && perf_fb_box() != 0 && hb == nullptr && !verts.empty()) {  // (M53: this primitive's box and the run's next ones', below)
                             float s0, s1, t0, t1, px0, px1, py0, py1;
                             if (fb_box_of(r.w, r.h, s0, s1, t0, t1, px0, px1, py0, py1)) {
                                 // the next primitives of the same state (their vertices placed as this one's; at the turn of one outside the
@@ -5081,11 +5412,13 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                                 if (!boxed) box = {0, 0, r.w, r.h};
                             }
                         }
-                        const int dz = prof::detail_on() ? prof::begin(prof::kGpuRepCopy) : -1;  // (M41)
-                        vk::copy_image(r.vc, box[0], box[1], c.img, box[0], box[1], box[2] - box[0], box[3] - box[1], VK_IMAGE_ASPECT_COLOR_BIT,
-                                       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-                        prof::end(dz);
-                        ++g_fb_box_st[boxed ? 0 : 1];
+                        if (!swap) {
+                            const int dz = prof::detail_on() ? prof::begin(prof::kGpuRepCopy) : -1;  // (M41)
+                            vk::copy_image(r.vc, box[0], box[1], c.img, box[0], box[1], box[2] - box[0], box[3] - box[1], VK_IMAGE_ASPECT_COLOR_BIT,
+                                           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                            prof::end(dz);
+                            ++g_fb_box_st[boxed ? 0 : 1];
+                        }
                         if (boxed) g_fb_box_st[3] += static_cast<uint64_t>(box[2] - box[0]) * static_cast<uint64_t>(box[3] - box[1]);
                         g_fbc.on = perf_fb_box() != 0;
                         g_fbc.fbp = fbp, g_fbc.w = r.w, g_fbc.h = r.h;
@@ -5134,8 +5467,9 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                         glActiveTexture(GL_TEXTURE0);
                     }
                 }
-                if (chg(&Key::blend) || chg(&Key::alpha) || chg(&Key::to_rt)) {
-                    blend_state(st, to_rt);
+                if (chg(&Key::blend) || chg(&Key::count) || chg(&Key::alpha) || chg(&Key::to_rt)) {
+                    if (count != 0) count_state(count);
+                    else blend_state(st, to_rt);
                 }
                 if (chg(&Key::ztest) || chg(&Key::ztst) || chg(&Key::zwrite)) {
                     if (ztest) {

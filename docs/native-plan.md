@@ -1,8 +1,8 @@
 # rac1 native/1.0 -> Ratchet & Clank 3 Native: survey (2026-11-27, read-only)
 
-Sources read: rac1 `native/1.0` worktree `/home/daino/progetti/rac1-native-game-native` (tip 9fa51610, 203 commits over
+Sources read: rac1 `native/1.0` worktree (tip 9fa51610, 203 commits over
 main 4b03be95), its docs (roadmap, status, architecture, game-logic, oracle, performance, open-engine, decisions, history
-diff vs main), the native track's design and plans in `/home/daino/progetti/rac1-scratch/native/` (DESIGN.md, SUMMARY.md,
+diff vs main), the native track's design and plans (DESIGN.md, SUMMARY.md,
 orch/plan5/STAGE5_PLAN.md, HANDOFF.md), rac1 memory notes (milestone-1-0-native, native-1-0-orchestration,
 perf-after-native); rac3 main 90e0986 docs (status, performance, port-inventory, renderer-port, architecture,
 reversing/overlay_layout.md, reversing/xmatch.md) and rac3 memory notes (perf-goal, m15, m16, m23, m24, m25).

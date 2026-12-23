@@ -6,6 +6,7 @@
 #include <render/mrp_moby_renderer.h>
 
 #include <formats/mrp_textures.h>
+#include <formats/generated_pack.h>
 #include <mrp/moby_assets.h>
 #include <mrp/moby_trace.h>
 #include <runtime/kernel/mods.h>
@@ -42,17 +43,9 @@ int index_mode() {
     return m;
 }
 
-// orig: (none) the files of a directory with an extension, sorted by their number (the armors' and the fourth header's names)
-std::vector<std::pair<int, std::filesystem::path>> numbered(const std::filesystem::path& d, const char* ext) {
-    namespace fs = std::filesystem;
-    std::vector<std::pair<int, fs::path>> out;
-    std::error_code ec;
-    if (!fs::is_directory(d, ec)) return out;
-    for (const auto& e : fs::directory_iterator(d, ec))
-        if (e.path().extension() == ext) out.emplace_back(std::atoi(e.path().stem().string().c_str()), e.path());
-    std::sort(out.begin(), out.end());
-    return out;
-}
+// orig: (none) the files of a directory with an extension, sorted by their number (the armors' and the fourth header's names): loose,
+// or the setup's pack's (formats/generated_pack.h)
+std::vector<std::pair<int, std::filesystem::path>> numbered(const std::filesystem::path& d, const char* ext) { return generated::numbered(d, ext); }
 
 }  // namespace
 
@@ -227,7 +220,8 @@ const MobyAssets* moby_assets_for(int level) {
         if (A.tex_ok.size() <= static_cast<size_t>(table)) A.tex_ok.resize(static_cast<size_t>(table) + 1);
         std::vector<formats::Texture> tx;
         std::string err;
-        if (!formats::read_textures(path.string(), tx, err)) return;
+        std::vector<uint8_t> bytes;  // (loose, or the setup's pack: formats/generated_pack.h)
+        if (!generated::read(path, bytes) || !formats::read_textures(bytes.data(), bytes.size(), path.string(), tx, err)) return;
         auto& ok = A.tex_ok[static_cast<size_t>(table)];
         ok.assign(tx.size(), 0);
         for (size_t i = 0; i < tx.size(); ++i) {

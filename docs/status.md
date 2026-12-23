@@ -1,5 +1,13 @@
 # Status
 
+**In testing.** The game runs from the boot to its levels, story and saves, with its sound and movies, on Linux and
+Windows. A complete playthrough from the start to the end has not been confirmed yet. The known bugs are in the
+[issues](https://github.com/RAC-Native/rac3-native-game/issues).
+
+## The work so far, step by step
+
+The notes below were written as each step was done: an early one may describe a limit that a later one removed.
+
 **Phases 0 to 2 under way.** The skeleton is in place, and the first code of the disc is ported and proved:
 the boot ELF's loader, which unpacks the game.
 
@@ -541,6 +549,17 @@ the boot ELF's loader, which unpacks the game.
   (`src/profiler/`). rac1's Lights, Sun, Textures, Unlocks, hoverboard and free camera wait for their RAC3 counterparts.
 - Reverse engineering notes: [`docs/reversing/`](reversing/) (the loader, the memory map, the boot to the
   main loop, the level table, the languages).
+
+**2026-12-22 (later): regenerate the code again, rac-engine 0.1.13.** The engine's translator now keeps the EE stack's top with
+sp when a function writes sp from a register (an alloca, `subu sp,sp,v0` .. `move sp,s8`): a callee's frame was taken from the
+block such a function made for itself and cleared at the callee's end. About 600 such writes, in every level and the front end;
+seen on level 33 (Qwark's Vid-Comic 2), whose laser beams ran from each emitter to the world's origin and are electric arcs
+between the emitters again. Run `./setup.sh` (the code's fingerprint differs, so it generates it again).
+
+**2026-12-22: regenerate the code.** `tools/codegen/level_unit.py` now finds a callback whose address passes through
+another register before its `addiu` (a0240d8). Every level unit gains one function, and on level 5 the taxi's smoke ages
+and clears again. The generated code changed: run `./setup.sh` (it generates the code again, as its fingerprint differs),
+or build against a tree made by the current generators.
 
 ## The plan
 

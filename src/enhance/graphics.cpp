@@ -71,6 +71,7 @@ bool apply_key(Graphics& g, const char* key, const char* val, Seen* seen = nullp
     else if (std::strcmp(key, "hud") == 0 && a >= 0 && a < 5) g.hud = a;
     else if (std::strcmp(key, "fov") == 0) g.fov = nearest(kFovs, a);
     else if (std::strcmp(key, "lod") == 0 && a >= 0 && a < 5) g.lod = kLods[a];
+    else if (std::strcmp(key, "hd_menus") == 0) g.hd_menus = a != 0;
     else if (std::strcmp(key, "texture_detail") == 0) g.texture_full = a == 0;  // (rac1's: 0 full, 1 original)
     else if (std::strcmp(key, "lighting") == 0 && a >= 0 && a < 4) {  // (the key before the switch, rac1's: 0 Original, 1..3 Low..High)
         if (seen != nullptr) seen->old_lighting = a;
@@ -148,6 +149,7 @@ void prefs_write(const Graphics& g) {
                  (!g.enhanced || g.lighting == 3) ? 0 : g.lighting + 1, g.dynamic_shadows ? 1 : 0, g.secondary_lights, g.shadow_distance, g.ao, g.texture_full ? 0 : 1, g.shadow_strength, g.sun_rays, g.ambient_particles,
                  g.hud, g.ao_intensity, g.monitor.c_str(), g.enhanced ? 1 : 0, g.lighting, g.renderer_auto ? "auto" : g.vulkan ? "vulkan" : "opengl",
                  g.renderer_set ? 1 : 0);
+    if (!g.hd_menus) std::fputs("hd_menus 0\n", f);  // default files stay unchanged
     std::fclose(f);
 }
 }  // namespace

@@ -29,6 +29,8 @@ void language_frame();
 bool language_all_texts();
 // Its handler: the PAL build's 0x3b65b8 (a function of no arguments, called by address from the menu's input)
 void language_cycle();
+// Pause stages the game language until the front end can reload the bank.
+int pause_language(int direction);
 
 }  // namespace rac3::enhance
 

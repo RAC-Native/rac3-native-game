@@ -1,53 +1,81 @@
 # rac3-native
 
-> **Current state:** the very start. The PS2 hardware layer and the setup are in place; nothing of the
-> game is ported yet, and the game shows a black screen. See [Status](docs/status.md).
+A native port of **Ratchet & Clank: Up Your Arsenal** (Ratchet & Clank 3, PlayStation 2, 2004) in C++, for Linux and
+Windows (Vulkan or OpenGL).
 
-A native PC port of **Ratchet & Clank: Up Your Arsenal** (Ratchet & Clank 3, PlayStation 2, 2004), for
-Linux and, later, Windows.
+At setup, the game's code is translated from your own disc into C++: the boot program, the front end and every level. The
+PS2's hardware is replaced at a high level, and the picture is drawn by your GPU. It is not an emulator: the game's code
+runs as native code. Hand ports of single functions, checked against the original code, replace translated ones over time.
+The parts the ports of the series share are in [rac-engine](https://github.com/RAC-Native/rac-engine) (`engine/`).
 
-The game's own code is ported to C++, function by function, from the original North American release
-(`SCUS-97353`), and each port is proved against the original code. It is not an emulator: the game's
-code runs as native C++, and a native OpenGL renderer draws the 3D from the game's own decisions.
-
-It is the sister project of [rac1-native-game](https://github.com/RAC-Native/rac1-native-game), the
-port of the first game, and follows the same approach, rules and engine.
+**Status: first release.** The game boots, saves, plays its movies and its sound, and its story has been played from the
+start to the end (on Windows, by a tester). Expect bugs all the same. The known ones are in the
+[issues](https://github.com/RAC-Native/rac3-native-game/issues); the technical state is in [Status](docs/status.md).
 
 ## Legal
 
-- This repository contains **no game assets and none of the game's code**: no executable, no levels,
-  textures, models, sounds or movies.
-- To play, you need **your own copy** of the game, as an ISO image you made yourself: the North
-  American PS2 disc `SCUS-97353`, or the European PAL disc `SCES-52456`. Everything is extracted and
-  generated from it on your machine.
-- *Ratchet & Clank* is a trademark of Sony Interactive Entertainment. This project is not affiliated
-  with, authorised or endorsed by Sony Interactive Entertainment or Insomniac Games.
+- This repository contains **no game assets and none of the game's code**: no executable, no levels, textures, models,
+  sounds or movies.
+- To play, you need **your own copy** of the game, as an ISO image you made yourself: the North American PS2 disc
+  `SCUS-97353`. The European disc (`SCES-52456`) is recognised but cannot run the game yet. Everything is extracted and
+  generated from your disc on your machine; do not share what the setup writes in `assets/` and `build/`.
+- *Ratchet & Clank* is a trademark of Sony Interactive Entertainment. This project is not affiliated with, authorised or
+  endorsed by Sony Interactive Entertainment or Insomniac Games.
 
-## Quick start (developers)
+## Setup
 
-You need Linux, CMake, a C++20 compiler (GCC or clang), Python 3.8+, a GPU with OpenGL 4.6, and your
-ISO of the game.
+One command checks your system (and says what to install), checks your disc, translates the game's code from it and builds
+the game. The first run translates and compiles the whole game: about half an hour on a PC with 8 cores and 16 GB of memory
+(8 GB works, more slowly). The setup picks how many jobs to run from your cores and memory (`-j N` to choose). The next runs
+only build what changed.
+
+**Linux** (a C++20 compiler, CMake, Python 3.8 or newer):
 
 ```bash
+git clone --recurse-submodules https://github.com/RAC-Native/rac3-native-game.git
+cd rac3-native-game
 ./setup.sh --iso /path/to/your/up-your-arsenal.iso
-RAC3_HEADLESS=1 ./build/rac3-native
+./build/rac3-native
 ```
 
-Then enable the pre-commit hook, which keeps the game's files out of the repository:
+**Windows**: double-click `setup.cmd` and give it your disc image. It prepares its own tools in `.toolchain\` (a private
+MSYS2). Then `play.cmd` starts the game.
+
+After a `git pull`, run the setup again, or let it update the game itself: `./setup.sh --update` (the newest release; `--channel development` for the dev branch). It never overwrites your own changes, and keeps the previous program if anything fails. `./setup.sh --help` lists its options. The movies need FFmpeg's libavcodec;
+without it the game is built without them.
+
+## What it adds
+
+All of it is optional, and the original look and controls stay available:
+
+- widescreen and ultrawide formats, higher resolutions, a wider view, objects drawn from farther away;
+- modern lighting and shadows ([Lighting](docs/lighting.md));
+- the Modern control style, keyboard and mouse ([Input](docs/input.md));
+- mods ([Mods](docs/mods.md)).
+
+The settings are described in [Settings](docs/settings.md).
+
+## Documentation
+
+- [Overview](docs/overview.md): the approach, and how a port is proved.
+- [Status](docs/status.md): where the port stands.
+- [Architecture](docs/architecture.md): the source tree and the rules the code follows.
+- [Rendering](docs/rendering.md), [Vulkan](docs/vulkan.md), [Performance](docs/performance.md): how the picture is
+  drawn and how fast.
+- [Audio](docs/audio.md), [Settings](docs/settings.md), [Input](docs/input.md), [Mods](docs/mods.md),
+  [online play](docs/online-mp.md) (a design): the other systems.
+- [RAC3 Native](docs/native.md): the way to a game with no translated code left.
+- [Decisions](docs/decisions.md): the architectural decisions.
+- [Branches](docs/branches.md): the branches and the engine's pin.
+- `docs/reversing/`: notes on how the game works.
+
+To contribute, enable the hook that keeps the game's files out of the repository:
 
 ```bash
 git config core.hooksPath tools/git-hooks
 ```
 
-## Documentation
-
-- [Status](docs/status.md): where the port stands, and the plan.
-- [Overview](docs/overview.md): the approach; how a port is proved.
-- [Decisions](docs/decisions.md): the architectural decisions (shared with rac1-native-game, plus this project's own).
-- [Architecture](docs/architecture.md): the source tree and the rules the code follows.
-- `docs/reversing/`: notes on how the game works.
-
 ## Licence
 
-The project's own code is under the [MIT licence](LICENSE). The third-party components it uses are
-listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The project's own code is under the [MIT licence](LICENSE) (RAC-Native contributors, see [CREDITS.md](CREDITS.md)). The third-party components are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

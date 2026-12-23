@@ -25,6 +25,7 @@
 #include <game/render/render_frame.h>
 #include <perf/pose.h>
 #include <perf/skin_batch.h>
+#include <render/view_widen.h>
 
 namespace rac3 {
 
@@ -435,7 +436,7 @@ void moby_skin_all(OrigRegs& r) {
     while (r.w(R_AT) != 0) {
         r.set(R_A0, rec);
         r.set(R_A1, work);
-        perf::pose::call(r, LV(0x0043e9f0), 0x0307ffcau);  // the record's joints' pose (rac1 moby_joints_pose; M30a: by hand, src/perf/pose.h)
+        perf::pose::call(r, LV(0x0043e9f0), 0x0307ffcau);  // the record's joints' pose (the engine's: src/perf/pose.h)
         r.set(R_A0, rec);
         r.set(R_A1, work);
         r.hook(0x003f6ff0, LV(0x0043ea00), 0x63ffffc8u);  // the record skinned (rac1 moby_skin): the next record
@@ -451,6 +452,17 @@ void moby_skin_all(OrigRegs& r) {
     for (int i = 0; i < 12; ++i) r.r[kSaved[i]].lo = ld(kSave + 8 * i);
 }
 
+// orig: (none) the call whose return address is `ra`, to the function the level in memory itself calls there (its jal's target):
+// for a function that is another one on some level, so that level 1's address has no copy there (level 8: 0x404440 and 0x4044a0
+// hide a moby of the list's view and show it again, in the place of level 1's empty 0x421dd0 and 0x421dd8)
+static void level_call(OrigRegs& r, uint32_t ra) {
+    const uint32_t target = (lw(ra - 8) & 0x03ffffffu) << 2;
+    r.call(ra, 0x00000000u, [&] {
+        return dispatch_tr(target, r.r[R_A0].lo, r.r[R_A1].lo, r.r[R_A2].lo, r.r[R_A3].lo, r.r[R_T0].lo, r.r[R_T1].lo, r.r[R_T2].lo, r.r[R_T3].lo,
+                           r.f0, r.fa[0], r.fa[1], r.fa[2], r.fa[3], r.fa[4], r.fa[5], r.fa[6], r.fa[7]);
+    });
+}
+
 // orig: 0x004009b8
 void moby_pass_mode2(OrigRegs& r) {
     // the mobys of the list *(0x1e6e50) (+0x40: up to four) drawn under their own view (+0x10..+0x18 its rotation, +0x0 its
@@ -463,7 +475,7 @@ void moby_pass_mode2(OrigRegs& r) {
     for (int i = 0; i < 10; ++i) frame.save(kAt[i], r.r[kSaved[i]]);
     float f20 = 0.0f;
     sw(sp + 0x570, eer::f2u(f20));
-    r.tr(0x00421dd0, LV(0x004009ec), 0x00000000u);
+    level_call(r, LV(0x004009ec));  // (0x421dd0: empty, but on level 8)
     r.set(R_V0, LV(0x001e6e00));
     r.set(R_S4, lw(LV(0x001e6e50)));  // the list
     const uint32_t list = r.w(R_S4);
@@ -556,6 +568,7 @@ void moby_pass_mode2(OrigRegs& r) {
         lve::mem_copy128(LV(0x001e2a60), sp + 0x450, 0x40);
         r.r[R_V0] = eer::lq(list);
         eer::sq(LV(0x001e2a40), r.r[R_V0]);
+        mrpw::view_inner_begin();  // (host: in a widened view, this one in the game's own shape)
         lve::render_view_setup();
         r.set(R_V0, LVHI(0x001f1b40));
         r.set(R_T0, LV(0x001d6220));
@@ -603,7 +616,8 @@ void moby_pass_mode2(OrigRegs& r) {
         r.set(R_V0, LV(0x001e7600));
         r.set(R_S1, 0);
         sw(LV(0x001e76b0), eer::f2u(f20));  // the projection's +0xb0 back
-        r.tr(0x003ffac8, LV(0x00400c04), 0x0000ff82u);
+        // (host: the widened view's set-up again in its place: from +0xb0 alone the y tangent would be the widened x one's)
+        if (!mrpw::view_inner_end()) r.tr(0x003ffac8, LV(0x00400c04), 0x0000ff82u);
         r.set(R_A2, 0x40);
         r.set(R_A1, sp + 0x400);
         r.set(R_A0, LV(0x001e2a60));
@@ -703,7 +717,7 @@ void moby_pass_mode2(OrigRegs& r) {
             } while (r.w(R_V0) != 0);
         }
     }
-    r.tr(0x00421dd8, LV(0x00400dc4), 0x00000000u);
+    level_call(r, LV(0x00400dc4));  // (0x421dd8: empty, but on level 8)
     for (int i = 0; i < 10; ++i) r.r[kSaved[i]].lo = ld(sp + kAt[i]);
 }
 

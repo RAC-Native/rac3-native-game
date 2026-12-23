@@ -15,6 +15,9 @@
 #          sits at the addresses the boot module's has: a unit names its image, and its functions are registered with
 #          the dispatcher under that level's overlay (src/game/dispatch.h).
 #
+#   front2 assets/dumps/rac3_front2.bin: the core, and the front end as the game reads it back when a level is left for the title
+#          (level_image.py front2): the boot module linked again without its start, its data at the same addresses
+#
 # The end of a function: there is no list of function starts (no symbol table, no matcher), so a function runs from
 # its entry to the first `jr ra` (and its delay slot) that no branch of the function jumps beyond. A `j` counts as a
 # branch inside the function when its target is not before the entry and not far ahead (JUMP_REACH); any other `j` is a
@@ -25,7 +28,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 W = os.path.abspath(os.path.join(HERE, '..', '..'))
-sys.path.insert(0, HERE)
+sys.path[:0] = [HERE, os.path.join(HERE, '..', '..', 'engine', 'tools', 'codegen')]  # (the translators the games share: engine docs/codegen.md)
 import r5900dis  # noqa: E402
 
 ASSETS = os.environ.get('RAC3_ASSETS') or os.path.join(W, 'assets')
@@ -46,12 +49,13 @@ OVERLAY = {
     'level1': 1,
 }
 CORE_CODE = (0x00116f80, 0x0013d420)
+FRONT_AGAIN = 100  # (the overlay of `front2`: src/game/level_map.h kFrontAgain)
 
 
 def _level_layout(n):
     """(entry, code range) of level n from the setup's assets/dumps/rac3_level<n>.txt (tools/codegen/level_image.py),
-    or None when the level has no image."""
-    p = os.path.join(ASSETS, 'dumps', 'rac3_level%d.txt' % n)
+    or None when the level has no image ('front2': the front end read back)."""
+    p = os.path.join(ASSETS, 'dumps', 'rac3_%s.txt' % (n if isinstance(n, str) else 'level%d' % n))
     if not os.path.isfile(p):
         return None
     entry, recs = None, []
@@ -76,6 +80,13 @@ def levels():
 
 def _register(name):
     """Any `level<N>` image: its file, its code (the core's and its code record) and its overlay N."""
+    if name == 'front2' and name not in IMAGES:
+        lay = _level_layout(name)
+        IMAGES[name] = ('dumps/rac3_front2.bin', 0x00100000, 0x001dc8b0)
+        if lay is not None:
+            CODE[name] = [CORE_CODE, lay[1]]
+        OVERLAY[name] = FRONT_AGAIN
+        return
     if name in IMAGES or not name.startswith('level') or not name[5:].isdigit():
         return
     n = int(name[5:])
@@ -102,7 +113,7 @@ class Image:
         self.code = CODE.get(name, [(self.base, self.base + os.path.getsize(path))])
         self.data = open(path, 'rb').read()
         self.end = self.base + len(self.data)
-        lay = _level_layout(int(name[5:])) if name.startswith('level') else None
+        lay = _level_layout(int(name[5:])) if name.startswith('level') else _level_layout(name) if name == 'front2' else None
         self.entry = lay[0] if lay else None
 
     def has(self, a, n=4):
@@ -110,9 +121,17 @@ class Image:
 
     def word(self, a):
         """The 32-bit word at a, or None outside the image."""
-        if not self.has(a) or a & 3:
+        i = a - self.base
+        if i < 0 or a & 3 or a + 4 > self.end:
             return None
-        return struct.unpack_from('<I', self.data, a - self.base)[0]
+        return self.words()[i >> 2]
+
+    def words(self):
+        """Every whole word of the image, from its base (computed once; word() reads them)."""
+        w = self.__dict__.get('_words')
+        if w is None:
+            w = self._words = struct.unpack_from('<%dI' % (len(self.data) // 4), self.data, 0)
+        return w
 
     def jal_targets(self):
         """Every jal target of the image (the functions the code calls by name), computed once."""
@@ -122,6 +141,18 @@ class Image:
             self._jal = {((self.base + 4 * i + 4) & 0xf0000000) | ((w & 0x3ffffff) << 2) for i, w in enumerate(words)
                          if (w >> 26) == 3 and self.in_code(self.base + 4 * i)}
         return self._jal
+
+    def branch_targets(self, lo, hi):
+        """Where the branches and the `j`s of the code lo .. hi go."""
+        out = set()
+        for a in range(lo, hi, 4):
+            w = self.word(a)
+            op = w >> 26
+            if op == 2:
+                out.add((a + 4) & 0xf0000000 | (w & 0x3ffffff) << 2)
+            elif op in (1, 4, 5, 6, 7, 20, 21, 22, 23) or (op in (16, 17, 18) and (w >> 21 & 31) == 8):
+                out.add(a + 4 + 4 * ((w & 0xffff) - ((w & 0x8000) << 1)))
+        return out
 
     def in_code(self, a):
         return any(lo <= a < hi for lo, hi in self.code)
@@ -155,6 +186,44 @@ def _branch_target(w, a):
 def jump_in_function(entry, a, t):
     """Whether `j t` at a stays inside the function that starts at entry (else: a tail call)."""
     return entry <= t <= a + JUMP_REACH
+
+
+def jump_table_again(img, ws, reg):
+    """The targets of the table a `jr reg` reads when its index was checked long before (a second switch over the same
+    value, the compiler keeping the first one's check: level 2's 0x310964): the idiom right before the jr, sll rt,<index>,2
+    with lui / addiu base; addu; lw reg; the bound from the last sltiu of that index register in the function's words `ws`
+    before it, which nothing writes since; [] when it is not that."""
+    import regflow
+    load = None  # (the lw: its base register, its immediate)
+    lo = max(0, len(ws) - 12)
+    for k in range(len(ws) - 1, lo - 1, -1):
+        w = ws[k]
+        if (w >> 26) == 0x23 and ((w >> 16) & 31) == reg:
+            load = (k, (w >> 21) & 31, (w & 0xffff) - ((w & 0x8000) << 1))
+            break
+    if load is None:
+        return []
+    base = index = None
+    hi = {}
+    for k in range(lo, load[0]):
+        w = ws[k]
+        op, rs, rt, rd = w >> 26, (w >> 21) & 31, (w >> 16) & 31, (w >> 11) & 31
+        if op == 0xf:
+            hi[rt] = (w & 0xffff) << 16
+            base = hi[rt]
+        elif op == 9 and rs in hi:
+            base = hi[rt] = (hi[rs] + (w & 0xffff) - ((w & 0x8000) << 1)) & 0xffffffff
+        elif op == 0 and (w & 0x3f) == 0 and ((w >> 6) & 31) == 2 and rd != 0:  # sll rd,rt,2
+            index = (k, rt)
+    if base is None or index is None:
+        return []
+    for k in range(index[0] - 1, -1, -1):
+        w = ws[k]
+        if (w >> 26) == 0xb and ((w >> 21) & 31) == index[1]:  # sltiu rt,<index>,bound
+            return [img.word(base + load[2] + 4 * j) for j in range(w & 0xffff)]
+        if index[1] in regflow.rw(w, 0)[1]:
+            return []
+    return []
 
 
 def jump_table(img, win):
@@ -211,21 +280,66 @@ def computed_jump(img, a):
     return []
 
 
+def stepped_jump(ws, a):
+    """The targets of a `jr r` at `a` whose register steps through the blocks after it, one block a turn of the function's
+    loop (the polygon clipper of the drop shadows, level 1's 0x620698: t0 from lui / addiu, `addiu t0,t0,0x10` for each
+    clip plane, six blocks of 16 bytes right after the jr): the constants r is built from and each block; [] when r is not
+    stepped. `ws`: the function's (address, word) list."""
+    at = dict(ws)
+    r = (at[a] >> 21) & 31
+    regs, consts, steps = {}, [], set()
+    for _b, w in ws:
+        op, rs, rt = w >> 26, (w >> 21) & 31, (w >> 16) & 31
+        if op == 0xf:
+            regs[rt] = (w & 0xffff) << 16
+        elif op == 9 and rs == rt:
+            imm = (w & 0xffff) - ((w & 0x8000) << 1)
+            if rt in regs:
+                v = (regs.pop(rt) + imm) & 0xffffffff
+                if rt == r and v in at:
+                    consts.append(v)
+            elif rt == r:
+                steps.add(imm)
+    if not consts or len(steps) != 1 or min(steps) < 8 or min(steps) % 4:
+        return []
+    step = steps.pop()
+    out = list(dict.fromkeys(consts))
+    t = a + 8  # (the first block: right after the jr and its delay slot, a whole number of steps from the constant)
+    if not any((t - c) % step == 0 for c in consts):
+        return []
+    while t in at:
+        if t not in out:
+            out.append(t)
+        # (a block that ends in a `j` has one after it; the last falls through into the common code)
+        if not any(at.get(t + 4 * k, 0) >> 26 == 2 for k in range(step // 4)):
+            break
+        t += step
+    return out
+
+
 def code_constants(img, lo, hi):
     """The addresses inside [lo, hi] the code between lo and hi builds with lui / addiu (or ori): the continuations a
     hand-written routine keeps in memory and later jumps to (`lw rt, ..; jr rt`), the targets of such a jr."""
     regs = {}
+    full = {}  # (a register whose lui / addiu is done in place: others are built from it, `addiu a3,t0,0x28`)
     out = []
     for a in range(lo, hi + 4, 4):
         w = img.word(a)
         if w is None:
             continue
         op = w >> 26
+        if op == 9 and (w >> 21) & 31 in full and (w >> 16) & 31 != (w >> 21) & 31:
+            v = (full[(w >> 21) & 31] + (w & 0xffff) - ((w & 0x8000) << 1)) & 0xffffffff
+            if lo <= v <= hi and v % 4 == 0 and v not in out:
+                out.append(v)
         if op == 0xf:
             regs[(w >> 16) & 31] = (w & 0xffff) << 16
+            full.pop((w >> 16) & 31, None)
         elif op in (9, 0xd) and ((w >> 21) & 31) in regs:
             imm = (w & 0xffff) - ((w & 0x8000) << 1) if op == 9 else (w & 0xffff)
             v = (regs[(w >> 21) & 31] + imm) & 0xffffffff if op == 9 else regs[(w >> 21) & 31] | imm
+            if (w >> 16) & 31 == (w >> 21) & 31 and (w >> 21) & 31 not in full:
+                full[(w >> 21) & 31] = v
             if lo <= v <= hi and v % 4 == 0 and v not in out:
                 out.append(v)
     return out
@@ -256,7 +370,8 @@ def listing(name, addr, maxwords=40000, min_end=0):
                 maxt = max(maxt, t)
         link_return = False
         if (w >> 26) == 0 and (w & 0x3f) == 8 and ((w >> 21) & 31) != 31:  # jr <reg>: a jump table (its cases may lie beyond)
-            tl = [t for t in jump_table(img, [img.word(addr + 4 * j) for j in range(max(0, k - 40), k)]) if t is not None]
+            before = [img.word(addr + 4 * j) for j in range(k)]
+            tl = [t for t in jump_table(img, before[-40:]) or jump_table_again(img, before, (w >> 21) & 31) if t is not None]
             for t in tl:
                 maxt = max(maxt, t)
             # a jr through a register the listing never wrote and no table: the return of a hand-written routine

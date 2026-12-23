@@ -1,16 +1,31 @@
 #include <host/host_pad.h>
+#include <host/menu_mouse.h>
+#include <host/menu_exit.h>
 
+#include <enhance/advanced.h>
+#include <enhance/page_text.h>
+#include <enhance/control_style.h>
 #include <enhance/controls.h>
+#include <game/level_map.h>
 #include <game/lib/libpad.h>
-#include <game/lib/libpad_host.h>
-#include <host/host_input.h>
+#include <host/game_input.h>
+#include <rac/control/menu.h>
+#include <rac/pad/dualsense.h>
 #include <rac/pad/rumble.h>
 #include <runtime/kernel/ee_memory.h>
+#if __has_include(<rac/pad/choose.h>)  // (the engine's gamepad choice, rac-engine docs/pad-choose.md; older engines: the first pad)
+#include <rac/pad/choose.h>
+#define RAC3_PAD_CHOOSE 1
+#else
+#define RAC3_PAD_CHOOSE 0
+#endif
 
 #include <GLFW/glfw3.h>
+#include <rac/input/check_glfw.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <chrono>
 #include <cstdio>
@@ -27,9 +42,9 @@ namespace rac3::host {
 
 namespace {
 
-namespace hi = host_input;
+namespace hi = rac::host_input;
 
-hi::Bindings g_bindings = hi::default_bindings();
+hi::Bindings g_bindings = game_input_start();  // (the engine's controls told of the game before anything asks for a default)
 bool g_ready = false;
 bool g_headless = false;
 // the Controls page's (controls_page): guarded by g_m, the game's thread reading and stepping, the host's feeding the rebinding
@@ -112,9 +127,11 @@ float g_mouse_dx = 0.0f, g_mouse_dy = 0.0f;
 hi::WheelPulse g_wheel;
 GLFWscrollfun g_prev_scroll = nullptr;  // (the callback before ours, chained)
 std::string g_pad_guid;                 // the gamepad read (its rumble: rumble.h), "" none
+std::atomic<bool> g_pad_dualsense{false};  // it is a DualSense (the Adaptive Triggers row)
 
 void scroll_callback(GLFWwindow* win, double x, double y) {
-    if (!g_cursor_free) g_wheel.scroll(y);
+    if (menu_mouse::open()) menu_mouse::wheel(y);  // (a menu's: one row a notch)
+    else if (!g_cursor_free) g_wheel.scroll(y);
     if (g_prev_scroll != nullptr) g_prev_scroll(win, x, y);
 }
 
@@ -126,14 +143,25 @@ void cursor_capture(GLFWwindow* win, bool on) {
     g_mouse_dx = g_mouse_dy = 0.0f;
 }
 
-void mouse_poll(GLFWwindow* win, bool cursor_free) {
+// The extended menus' pointer (menu_mouse.h): while one is open the cursor is let go and shown; when it closes, taken
+// back if it was captured before or the mouse was used there.
+bool g_menu_was = false, g_menu_resume = false;
+
+void mouse_poll(GLFWwindow* win, bool cursor_free, uint64_t frame) {
     g_cursor_free = cursor_free;
     bool mouse_bound = false;
     for (const auto& v : g_bindings.map)
         for (const auto& in : v) mouse_bound |= in.kind == hi::InputKind::kMouseAxis;
     const bool focused = glfwGetWindowAttrib(win, GLFW_FOCUSED) != 0;
-    if (g_cursor_captured && (!focused || cursor_free || !g_bindings.mouse_look)) cursor_capture(win, false);
-    if (!g_cursor_captured && focused && !cursor_free && g_bindings.mouse_look && mouse_bound &&
+    const bool menu = menu_mouse::poll(win, g_bindings.menu_mouse, cursor_free, frame);
+    if (menu && !g_menu_was) g_menu_resume = g_cursor_captured;
+    if (g_cursor_captured && (!focused || cursor_free || menu || !g_bindings.mouse_look)) cursor_capture(win, false);
+    if (g_menu_was && !menu && !cursor_free && (g_menu_resume || menu_mouse::used()) && focused && g_bindings.mouse_look && mouse_bound) {
+        cursor_capture(win, true);
+        g_capture_click_held = glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+    }
+    g_menu_was = menu;
+    if (!g_cursor_captured && focused && !cursor_free && !menu && g_bindings.mouse_look && mouse_bound &&
         glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
         cursor_capture(win, true);
         g_capture_click_held = true;
@@ -149,8 +177,16 @@ void mouse_poll(GLFWwindow* win, bool cursor_free) {
     }
 }
 
-// What the window's keyboard, mouse and first mapped gamepad hold now (host_input.h's HostState). `raw`: the mouse's buttons as
-// they are (a rebinding takes any click)
+// What the window's keyboard, mouse and the chosen gamepads hold now (host_input.h's HostState). `raw`: the mouse's buttons as
+// they are (a rebinding takes any click). Which gamepads: the engine's chooser (rac/pad/choose.h, the Controls page's
+// Controller row): Auto, every pad that has been used, the last pressed leading (its rumble, its labels); or the one pad
+// chosen. Before it (an engine without the chooser) the first mapped gamepad GLFW lists, the others ignored: with an Xbox pad
+// left on beside a DualSense only one of the two played (Daino, 2026-12-15).
+#if RAC3_PAD_CHOOSE
+rac::pad::Chooser g_chooser;
+uint32_t g_chooser_saved = 0;  // (the chooser's revision written to pads.txt)
+std::string pads_path() { return (std::filesystem::path(hi::controls_path()).parent_path() / "pads.txt").string(); }
+#endif
 hi::HostState host_state(GLFWwindow* win, bool raw) {
     hi::HostState st;
     const bool focused = glfwGetWindowAttrib(win, GLFW_FOCUSED) != 0;
@@ -160,6 +196,8 @@ hi::HostState host_state(GLFWwindow* win, bool raw) {
         for (int m = 0; m < static_cast<int>(st.mouse_buttons.size()); ++m) st.mouse_buttons[m] = glfwGetMouseButton(win, m) == GLFW_PRESS;
         // (the click that captured the cursor is not the game's; nor a left click while the cursor is not captured)
         if (!raw && (g_capture_click_held || (g_bindings.mouse_look && !g_cursor_captured))) st.mouse_buttons[GLFW_MOUSE_BUTTON_LEFT] = false;
+        if (!raw && menu_mouse::open())  // (a full-screen menu's clicks are the pointer's)
+            for (auto& b : st.mouse_buttons) b = false;
     }
     st.mouse_dx = g_mouse_dx;
     st.mouse_dy = g_mouse_dy;
@@ -167,6 +205,30 @@ hi::HostState host_state(GLFWwindow* win, bool raw) {
     g_wheel.frame(st);  // (a notch's press, or its release)
     GLFWgamepadstate s;
     g_pad_guid.clear();
+#if RAC3_PAD_CHOOSE
+    std::vector<rac::pad::Present> present;
+    for (int j = GLFW_JOYSTICK_1; j <= GLFW_JOYSTICK_LAST; ++j) {
+        joystick_check(j);  // (a pad connected while the game runs)
+        if (!glfwJoystickIsGamepad(j) || !glfwGetGamepadState(j, &s)) continue;
+        rac::pad::Present p;
+        p.handle = j;
+        if (const char* g = glfwGetJoystickGUID(j)) p.guid = g;
+        if (const char* n = glfwGetGamepadName(j)) p.name = n;
+        for (int b = 0; b < rac::pad::kButtons; ++b) p.buttons[b] = s.buttons[b] == GLFW_PRESS;
+        for (int a = 0; a < rac::pad::kAxes; ++a) p.axes[a] = s.axes[a];
+        present.push_back(std::move(p));
+    }
+    g_chooser.update(present);
+    st.pad_present = !g_chooser.pads(1).empty() || !present.empty();
+    for (const int h : g_chooser.pads(1))
+        for (const rac::pad::Present& p : present)
+            if (p.handle == h) hi::merge_pad(st, p.buttons, p.axes);
+    for (const rac::pad::Present& p : present)
+        if (p.handle == g_chooser.lead(1)) {
+            g_style = hi::pad_style(p.name);
+            g_pad_guid = p.guid;
+        }
+#else
     for (int j = GLFW_JOYSTICK_1; j <= GLFW_JOYSTICK_LAST; ++j) {
         joystick_check(j);  // (a pad connected while the game runs)
         if (!glfwJoystickIsGamepad(j) || !glfwGetGamepadState(j, &s)) continue;
@@ -177,6 +239,7 @@ hi::HostState host_state(GLFWwindow* win, bool raw) {
         for (int a = 0; a < static_cast<int>(st.pad_axes.size()); ++a) st.pad_axes[a] = s.axes[a];
         break;
     }
+#endif
     return st;
 }
 
@@ -317,12 +380,33 @@ void vibration_frame(uint64_t frame) {
         out.left = out.low;
         out.right = out.high;
     }
+    // (Modern's Adaptive Triggers) the effects the game's last frames set; none while no game frame runs (a load, a pause of the host's)
+    static uint64_t style_frames = 0;
+    static Clock::time_point style_when{};
+    uint32_t l2 = 0, r2 = 0;
+    if (const uint64_t k = enhance::control_style_triggers(l2, r2); k != style_frames) {
+        style_frames = k;
+        style_when = now;
+    }
+    if ((l2 | r2) != 0 && (g_headless || now - style_when < std::chrono::milliseconds(150))) {
+        auto effect = [](uint32_t v) {
+            return rac::rumble::Trigger{static_cast<uint8_t>(v >> 24), static_cast<uint8_t>(v >> 16), static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v)};
+        };
+        out.dualsense = true;  // (the light bar stays the pad's own: health below 0)
+        out.l2 = effect(l2);
+        out.r2 = effect(r2);
+    }
     static const bool vlog = std::getenv("RAC3_VIBRATION_LOG") != nullptr;  // (testing: the pad's rumble when it changes)
     if (vlog && (out.low != last.low || out.high != last.high))
         std::printf("[vibe] host frame %llu low %.3f high %.3f\n", static_cast<unsigned long long>(frame), out.low, out.high);
+    static uint32_t last_l2 = 0, last_r2 = 0;
+    if (vlog && (l2 != last_l2 || r2 != last_r2)) std::printf("[vibe] host frame %llu triggers l2 %08x r2 %08x\n", static_cast<unsigned long long>(frame), l2, r2);
+    last_l2 = l2;
+    last_r2 = r2;
     last = out;
     // (testing) RAC3_DUALSENSE_OUT in a headless run: a DualSense taken as connected, its output reports appended to that file
     static const bool fake_pad = g_headless && std::getenv("RAC3_DUALSENSE_OUT") != nullptr;
+    g_pad_dualsense.store(fake_pad || (!g_pad_guid.empty() && rac::dualsense::is_dualsense(g_pad_guid)));
     if (fake_pad) rac::rumble::set("fake-dualsense", out);
     else if (g_ready) rac::rumble::set(g_pad_guid, out);
 }
@@ -338,6 +422,17 @@ void host_pad_init(GLFWwindow* win, bool headless) {
     }
     load_controller_db();
     g_bindings = hi::load_or_create(hi::controls_path());
+#if RAC3_PAD_CHOOSE
+    {  // the Controller row's choice (pads.txt beside controls.txt)
+        std::ifstream f(pads_path());
+        std::stringstream ss;
+        if (f) ss << f.rdbuf();
+        g_chooser.load(ss.str());
+        g_chooser_saved = g_chooser.revision();
+        const rac::pad::Choice c = g_chooser.choice(1);
+        std::printf("[controls] controller: %s\n", c.kind == rac::pad::Choice::Kind::kPad ? (c.name + " (GUID " + c.guid + ")").c_str() : "auto");
+    }
+#endif
     for (int j = GLFW_JOYSTICK_1; j <= GLFW_JOYSTICK_LAST; ++j) joystick_check(j);
     if (glfwRawMouseMotionSupported()) glfwSetInputMode(win, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
     std::printf("[controls] mouse: look %s, raw motion %s\n", g_bindings.mouse_look ? "on" : "off",
@@ -367,15 +462,25 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
     // (M22) the Direct mouse when the game takes it this frame (player 0's follow camera turned in gameplay the frame before; asked
     // once a host frame): the right stick's mouse movement given to the camera as angles (src/enhance/controls.h)
     const bool game_direct = enhance::controls_mouse_direct();
+    if (!g_ready) menu_mouse::poll(nullptr, g_bindings.menu_mouse, idle, frame);  // (no window: a test's pointer only, RAC3_MOUSE_SCRIPT)
     if (g_ready || g_sim_on) {
         std::lock_guard<std::mutex> lk(g_m);
-        if (g_ready) mouse_poll(win, idle);
+        if (g_ready) mouse_poll(win, idle, frame);
         const hi::HostState st = g_ready ? host_state(win, g_remap.active()) : sim_state(frame);
         if (g_remap.active()) {  // (the Controls page's rebinding: the game's pad idle until it ends and everything is let go)
             idle |= g_remap.frame(g_bindings, st);
             std::vector<int> swapped;
             if (g_remap.take_result(&swapped) == hi::Remapper::Result::kDone) g_dirty = true;
         }
+#if RAC3_PAD_CHOOSE
+        if (g_ready && g_chooser.revision() != g_chooser_saved) {
+            g_chooser_saved = g_chooser.revision();
+            std::ofstream f(pads_path());
+            f << g_chooser.save();
+            if (!f) std::fprintf(stderr, "[controls] could not write %s\n", pads_path().c_str());
+        }
+        if (g_chooser.listening() != 0) idle = true;  // ("press a button": that press is not the game's)
+#endif
         if (g_dirty) {
             g_dirty = false;
             if (g_ready && !hi::save(g_bindings, hi::controls_path())) std::fprintf(stderr, "[controls] could not write %s\n", hi::controls_path().c_str());
@@ -386,6 +491,19 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
             const hi::PadOutput o = hi::compute(g_bindings, st, direct);
             hi::to_packet(o, p);
             s.buttons = static_cast<uint16_t>(~((p[0] << 8) | p[1]));
+            // Enter and Escape normally share Start. Split them only
+            // while answering, and swallow a held key on the way out.
+            static bool captured = false;
+            const bool ask = menu_mouse::question() || menu_exit.confirming();
+            const bool cancel = st.keys[GLFW_KEY_ESCAPE];
+            const bool accept = st.keys[GLFW_KEY_ENTER] || st.keys[GLFW_KEY_KP_ENTER];
+            captured = (captured || ask) && (cancel || accept);
+            if (captured) s.buttons &= ~0x800;
+            if (ask) {
+                if (cancel || accept) s.buttons |= cancel ? 0x10 : 0x40;
+                if (st.keys[GLFW_KEY_LEFT] || st.keys[GLFW_KEY_UP]) s.buttons |= 0x8000;
+                if (st.keys[GLFW_KEY_RIGHT] || st.keys[GLFW_KEY_DOWN]) s.buttons |= 0x2000;
+            }
             s.rx = p[2];
             s.ry = p[3];
             s.lx = p[4];
@@ -396,6 +514,12 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
             look_y = o.look_y;
         }
     }
+    if (!idle) s.buttons = menu_mouse::pad(s.buttons);  // (the menus' pointer: its presses added)
+    if (menu_exit.filter(s.buttons)) {
+        std::fprintf(stderr, "[menu] Exit to Desktop chosen\n");
+        glfwSetWindowShouldClose(win, GLFW_TRUE);
+    }
+    s.buttons = enhance::control_style_pad(s.buttons);  // (Modern: L2 the aim's, R2 the fire button while it is on)
     enhance::controls_host_items(next, prev);
     enhance::controls_host_look(look_x, look_y);
     g_local_next = next;
@@ -409,19 +533,76 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
 }
 
 namespace {
-// the Controls page's rows: the device, the remapping rows (host_input.h's 17: M21 adds the next / previous weapon), the look's
-// inversion, (M21) the mouse's look and sensitivity, the gamepad's vibration, the device's defaults; (M22) the mouse's mode
-constexpr int kRowDevice = 0, kRowFirstRemap = 1, kRowInvert = kRowFirstRemap + hi::kRemapRowCount, kRowMouseLook = kRowInvert + 1,
-              kRowMouseMode = kRowMouseLook + 1, kRowMouseSens = kRowMouseMode + 1, kRowVibration = kRowMouseSens + 1, kRowReset = kRowVibration + 1;
+// the Controls page's rows: the device, (2026-12-15) the controller, the control style's (kept in control_styles.txt), the remapping rows
+// (host_input.h's 17: M21 adds the next / previous weapon), the look's inversion, (M21) the mouse's look and sensitivity, the gamepad's
+// vibration, the device's defaults; (M22) the mouse's mode;
+// (2026-12-21) the mouse in the menus
+constexpr int kRowDevice = 0, kRowController = 1, kRowStyle = 2, kRowAimView = 3, kRowAimDistance = 4, kRowAimSide = 5, kRowAimHeight = 6,
+              kRowTriggerFire = 7, kRowFixedCameras = 8, kRowAdaptive = 9, kRowFirstRemap = 10, kRowInvert = kRowFirstRemap + hi::kRemapRowCount, kRowMouseLook = kRowInvert + 1,
+              kRowMouseMode = kRowMouseLook + 1, kRowMouseSens = kRowMouseMode + 1, kRowMenuMouse = kRowMouseSens + 1, kRowVibration = kRowMenuMouse + 1, kRowReset = kRowVibration + 1;
 constexpr int kControlsRows = kRowReset + 1;
 constexpr const char* kDirs[4] = {"Up", "Down", "Left", "Right"};
 
+// the control style's rows (rac::control's, their order and values), all shown with Third Person too: they say what Modern does. Not its
+// speed rows: the aim turns at the game's own Rotation Speed (its Camera page)
+rac::control::Row style_row_of(int i) {
+    using rac::control::Row;
+    switch (i) {
+    case kRowAimView: return Row::kAimView;
+    case kRowAimDistance: return Row::kAimDistance;
+    case kRowAimSide: return Row::kAimSide;
+    case kRowAimHeight: return Row::kAimHeight;
+    case kRowTriggerFire: return Row::kTriggerFire;
+    case kRowFixedCameras: return Row::kFixedCameraAim;
+    case kRowAdaptive: return Row::kAdaptiveTriggers;
+    default: return Row::kStyle;
+    }
+}
+// (English: the page's texts are put in the game's language where they are drawn, src/enhance/page_text.h)
+void style_row(int i, std::string& name, std::string& value) {
+    const rac::control::Settings& c = enhance::advanced().control;
+    const rac::control::Row r = style_row_of(i);
+    name = rac::control::row_name(r, rac::control::Lang::kEn);
+    value = rac::control::row_value(r, c, rac::control::Lang::kEn);
+    if (i == kRowAimSide && c.view == rac::control::AimView::kCentred) value = "0.00";
+    // (the page's count of rows is the list's from its start on: a row always there, its value telling that the pad has none)
+    if (i == kRowAdaptive && !g_pad_dualsense.load()) value = "DualSense only";
+}
+void style_step(int i, int dir) {
+    enhance::Advanced a = enhance::advanced();
+    if (i == kRowAimSide && a.control.view == rac::control::AimView::kCentred) return;
+    if (i == kRowAdaptive && !g_pad_dualsense.load()) return;
+    a.control = rac::control::step(style_row_of(i), a.control, dir == 0 ? 1 : dir, rac::control::GameRows{});
+    enhance::advanced_set(a);
+}
+// the Controller row's value (g_m held): Auto and the pad it reads now, the pad chosen (not connected: said), or the wait for a press
+std::string controller_value() {
+#if RAC3_PAD_CHOOSE
+    if (g_chooser.listening() != 0) return "Press a button";
+    const rac::pad::Choice c = g_chooser.choice(1);
+    if (c.kind == rac::pad::Choice::Kind::kPad)
+        return g_chooser.present(c) ? g_chooser.label(c) : g_chooser.label(c) + " (" + gui_text("not connected") + ")";
+    for (const rac::pad::Entry& e : g_chooser.list())
+        if (e.handle == g_chooser.lead(1)) return "Auto (" + e.label + ")";
+    return "Auto";
+#else
+    return "Auto";
+#endif
+}
+
 void controls_row(int i, std::string& name, std::string& value) {
+    if (i >= kRowStyle && i <= kRowAdaptive) {
+        style_row(i, name, value);
+        return;
+    }
     std::lock_guard<std::mutex> lk(g_m);
     const bool pad = g_device == hi::Device::kPad;
     if (i == kRowDevice) {
         name = "Device";
         value = pad ? "Gamepad" : "Keyboard / Mouse";
+    } else if (i == kRowController) {
+        name = "Controller";
+        value = controller_value();
     } else if (i >= kRowFirstRemap && i < kRowInvert) {
         const int r = i - kRowFirstRemap;
         name = hi::remap_row(r).name;
@@ -442,6 +623,9 @@ void controls_row(int i, std::string& name, std::string& value) {
         char b[16];
         std::snprintf(b, sizeof b, "%.2f", g_bindings.mouse_sensitivity);
         value = b;
+    } else if (i == kRowMenuMouse) {
+        name = "Mouse in Menus";
+        value = g_bindings.menu_mouse ? "On" : "Off";
     } else if (i == kRowVibration) {
         name = "Vibration Strength";
         const int pct = static_cast<int>(std::lround(g_bindings.vibration * 100.0f));
@@ -453,10 +637,22 @@ void controls_row(int i, std::string& name, std::string& value) {
 }
 
 void controls_step(int i, int dir) {
-    std::lock_guard<std::mutex> lk(g_m);
+    std::unique_lock<std::mutex> lk(g_m);
     if (g_remap.active()) return;
+    if (i >= kRowStyle && i <= kRowAdaptive) {
+        lk.unlock();
+        style_step(i, dir);
+        return;
+    }
     if (i == kRowDevice) {
         g_device = g_device == hi::Device::kPad ? hi::Device::kKeyboardMouse : hi::Device::kPad;
+    } else if (i == kRowController) {
+#if RAC3_PAD_CHOOSE
+        // left / right: Auto, each pad connected (the chosen one also while away); Cross: the next pad pressed
+        if (!g_ready) return;
+        if (dir == 0) g_chooser.listen(1);
+        else g_chooser.set_choice(1, g_chooser.step(1, dir));
+#endif
     } else if (i >= kRowFirstRemap && i < kRowInvert) {
         if (dir == 0 && g_ready) g_remap.begin(i - kRowFirstRemap, g_device);
     } else if (i == kRowInvert) {
@@ -473,10 +669,14 @@ void controls_step(int i, int dir) {
         const int n = dir == 0 ? (v >= 16 ? 1 : v + 1) : std::clamp(v + dir, 1, 16);
         g_bindings.mouse_sensitivity = static_cast<float>(n) / 4.0f;
         g_dirty = true;
+    } else if (i == kRowMenuMouse) {
+        g_bindings.menu_mouse = !g_bindings.menu_mouse;
+        g_dirty = true;
     } else if (i == kRowVibration) {  // (Off, 25 %, 50 %, 75 %, 100 %)
-        const int v = static_cast<int>(std::lround(g_bindings.vibration * 4.0f));
+        const int v = ee_read<uint8_t>(0x1439fe) ? static_cast<int>(std::lround(g_bindings.vibration * 4.0f)) : 0;
         const int n = dir == 0 ? (v >= 4 ? 0 : v + 1) : std::clamp(v + dir, 0, 4);
         g_bindings.vibration = static_cast<float>(n) / 4.0f;
+        ee_write<uint8_t>(0x1439fe, n != 0);
         g_dirty = true;
     } else if (i == kRowReset && dir == 0) {
         hi::reset_device(g_bindings, g_device);
@@ -489,4 +689,149 @@ const GuiPage kControlsPage{"CONTROLS", kControlsRows, &controls_row, &controls_
 
 const GuiPage& controls_page() { return kControlsPage; }
 
-}  // namespace rac3::host
+// orig: (none) The saved mode belongs to the game. Modern shares mode zero
+// with Third Person, just as on the original camera screen. In the front end
+// no save is loaded: the page chooses between those two, the others are each save's.
+PauseList pause_controls(Section section, int action, int direction) {
+    using namespace rac::control;
+    constexpr uint32_t mode = 0x1439f4, hero = 0x1a71c4;
+    const bool front = dispatch_front();
+    const int language = ee_read<uint8_t>(0x143a07);
+    const Lang lang = language >= 2 && language <= 5 ? static_cast<Lang>(language - 1) : Lang::kEn;
+    const GameRows game{15, false, true, g_pad_dualsense.load()};
+    constexpr Style tabs[] = {Style::kModern, Style::kThirdPerson, Style::kLockStrafe, Style::kFirstPerson};
+    const int styles = front ? 2 : 4;
+    Settings style;
+    int tab = 0;
+    auto read_style = [&] {
+        style = enhance::advanced().control;
+        const int camera = front ? 0 : ee_read<uint8_t>(mode);
+        if (camera == 1) style.style = Style::kLockStrafe;
+        else if (camera == 2) style.style = Style::kFirstPerson;
+        else if (style.style != Style::kModern) style.style = Style::kThirdPerson;
+        tab = static_cast<int>(std::find(std::begin(tabs), std::end(tabs), style.style) - tabs);
+    };
+    read_style();
+    PauseList list;
+    auto tr = enhance::page_text;
+    auto style_name = [&] {
+        if (style.style == Style::kModern) return tr("MODERN");
+        if (style.style == Style::kLockStrafe) return tr("Lock-Strafe");
+        return row_value(Row::kStyle, style, lang);
+    };
+    auto add = [&](int i, const char* hint, RowType type = RowType::Choice) {
+        if (action == static_cast<int>(list.rows.size())) controls_step(i, direction);
+        std::string name, value;
+        controls_row(i, name, value);
+        list.rows.push_back({tr(name), tr(value), tr(hint), type});
+        if (type == RowType::Slider) {
+            std::lock_guard<std::mutex> lk(g_m);
+            list.rows.back().fraction = i == kRowVibration ? g_bindings.vibration : (g_bindings.mouse_sensitivity - 0.25f) / 3.75f;
+        }
+    };
+    auto option = [&](int i) {
+        const Row row = style_row_of(i);
+        if (!shown(row, style, game)) return;
+        if (action == static_cast<int>(list.rows.size())) {
+            controls_step(i, direction);
+            read_style();
+        }
+        list.rows.push_back({tr(row_name(row, Lang::kEn)),
+                             tr(row == Row::kAimView && style.view == AimView::kShoulder ? "SHOULDER" : row_value(row, style, Lang::kEn)),
+                             row_help(row, lang),
+                             row == Row::kTriggerFire || row == Row::kFixedCameraAim || row == Row::kAdaptiveTriggers
+                                 ? RowType::Toggle : row == Row::kAimView ? RowType::Choice : RowType::Slider});
+        if (row == Row::kAimDistance) list.rows.back().fraction = (style.aim_distance - 2.5f) / 3.5f;
+        if (row == Row::kAimSide) list.rows.back().fraction = style.aim_side / 1.2f;
+    };
+    switch (section) {
+    case Section::Controls: {
+        auto link = [&](Section to, const char* name, const std::string& value, const char* hint) {
+            list.rows.push_back({tr(name), tr(value), tr(hint), RowType::Choice, static_cast<int>(to)});
+        };
+        auto value_of = [](int i) {
+            std::string name, value;
+            controls_row(i, name, value);
+            return value;
+        };
+        link(Section::Controller, "Controller", value_of(kRowController), "Choose the controller");
+        link(Section::Style, "Style", style_name(), "Style and aim");
+        if (!front) link(Section::Camera, "CAMERA", "", "Axes and rotation speed");
+        link(Section::Buttons, "Buttons", value_of(kRowDevice), "Change the buttons");
+        link(Section::Mouse, "Mouse", "", "Mouse settings");
+        link(Section::Feedback, "Feedback", ee_read<uint8_t>(0x1439fe) ? value_of(kRowVibration) : tr("Off"), "Pad effects");
+        break;
+    }
+    case Section::Controller:
+        add(kRowController, "Cross, then press a button on the pad", RowType::Controller);
+        list.guide = {tr("AUTO: every connected pad")};
+        break;
+    case Section::Style: {
+        if (action == 0 && (front || ee_read<uint8_t>(hero) != 1)) {  // (Clank keeps the game's mode)
+            const Style next = tabs[(tab + (direction < 0 ? styles - 1 : 1)) % styles];
+            auto a = enhance::advanced();
+            a.control.style = next == Style::kModern ? next : Style::kThirdPerson;
+            enhance::advanced_set(a);
+            // (a level: the page puts the mode in force, 0x510530, src/game/ovl/gui_pages.cpp)
+            if (!front) ee_write<uint8_t>(mode, next == Style::kLockStrafe ? 1 : next == Style::kFirstPerson ? 2 : 0);
+            read_style();
+        }
+        list.tab = tab;
+        list.rows.push_back({tr("Camera mode"), style_name(), tab == 0 ? row_help(Row::kStyle, lang) : tr("Style and aim"), RowType::Tab});
+        for (int i = kRowAimView; i <= kRowFixedCameras; ++i) option(i);
+        if (!front) list.guide = {tr("Axes and rotation speed") + ":", "> " + tr("Controls / Camera")};
+        break;
+    }
+    case Section::Buttons:
+        add(kRowDevice, "Device to configure");
+        for (int i = kRowFirstRemap; i < kRowInvert; ++i) add(i, "Press X to assign", RowType::Action);
+        add(kRowReset, "Reset device", RowType::Reset);
+        break;
+    case Section::Mouse:
+        add(kRowMouseLook, "Mouse settings", RowType::Toggle);
+        add(kRowMouseMode, "Mouse input");
+        add(kRowMouseSens, "Mouse speed", RowType::Slider);
+        add(kRowInvert, "Vertical axis", RowType::Toggle);
+        add(kRowMenuMouse, "Use the mouse in the menus", RowType::Toggle);
+        break;
+    case Section::Camera: {
+        if (front) break;
+        // The game's 0x49c368 and 0x49d6c8 update both the saved setting
+        // and the live player-one copy. Each camera mode has its own axes.
+        const unsigned m = std::min<unsigned>(ee_read<uint8_t>(mode), 2);
+        for (int i = 0; i < 3; ++i) {
+            const auto saved = 0x143964 + 0x10 * m + i * 0x30;
+            const auto active = 0x143a10 + 0x20 * m + i * 0x60;
+            int value = ee_read<uint32_t>(saved);
+            if (action == i) {
+                value = i == 2 ? std::clamp(value + 2 * direction, 0, 100) : int(!value);
+                ee_write<uint32_t>(saved, value);
+                ee_write<uint32_t>(active, value);
+            }
+            if (i == 2) {
+                list.rows.push_back({tr("Rotation speed"), std::to_string(value) + "%", tr("Axes and rotation speed"), RowType::Slider});
+                list.rows.back().fraction = value / 100.f;
+            } else {
+                list.rows.push_back({tr(i ? "Horizontal axis" : "Vertical axis"), tr(value ? "Inverted" : "Normal"),
+                                     tr("Axes and rotation speed"), RowType::Choice});
+            }
+        }
+        break;
+    }
+    case Section::Feedback:
+        add(kRowVibration, "Pad effects", RowType::Slider);
+        // Old saves may have the native motor gate off. One strength
+        // control drives both settings, without changing a save on read.
+        if (!ee_read<uint8_t>(0x1439fe)) {
+            list.rows.front().fraction = 0;
+            list.rows.front().value = tr("Off");
+        }
+        option(kRowAdaptive);
+        if (list.rows.size() == 1) list.guide = {tr("Triggers") + ":", tr("Modern + DualSense")};
+        break;
+    default: break;
+    }
+    return list;
+}
+
+} // namespace rac3::host

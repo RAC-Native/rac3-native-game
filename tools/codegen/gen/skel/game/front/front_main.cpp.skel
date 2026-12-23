@@ -13,6 +13,10 @@
 #include <game/lib/wad.h>
 #include <game/port_stubs.h>
 
+#include <rac/math/mem.h>
+#include <rac/math/motion.h>
+#include <rac/math/trig.h>
+
 namespace rac3 {
 
 using namespace eer;

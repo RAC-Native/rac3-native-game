@@ -10,6 +10,8 @@
 #ifndef RAC3_GAME_LIB_LIBPAD_H
 #define RAC3_GAME_LIB_LIBPAD_H
 
+#include <rac/ps2/padlib.h>  // (the stand-ins and the host's side; below, the addresses they stand in for: the generators' input)
+
 #include <cstdint>
 
 namespace rac3 {
@@ -52,33 +54,6 @@ int32_t pad_read(int32_t port, int32_t slot, uint32_t data);
 // orig: 0x0012f918 — scePadSetActDirect(port, slot, data[6]): the motors' values (byte 0 the small one, on / off; byte 1
 // the big one's level) kept for the host (pad_host_motors); 1
 int32_t pad_set_act_direct(int32_t port, int32_t slot, uint32_t data);
-
-// --- the host's side ---
-// The game's button bits (libpad's, as the game reads them: 1 = pressed)
-enum PadButton : uint16_t {
-    kPadL2 = 0x0001, kPadR2 = 0x0002, kPadL1 = 0x0004, kPadR1 = 0x0008,
-    kPadTriangle = 0x0010, kPadCircle = 0x0020, kPadCross = 0x0040, kPadSquare = 0x0080,
-    kPadSelect = 0x0100, kPadL3 = 0x0200, kPadR3 = 0x0400, kPadStart = 0x0800,
-    kPadUp = 0x1000, kPadRight = 0x2000, kPadDown = 0x4000, kPadLeft = 0x8000,
-};
-struct PadState {
-    uint16_t buttons = 0;                                // PadButton bits
-    uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;  // the sticks, 0x80 centred
-};
-// The state of port 0's pad from now on (the host sets it once a frame). Testing: RAC3_PAD_SCRIPT="<frame>:<buttons>,..."
-// presses buttons from a host frame on instead (names: start select cross circle square triangle up down left right
-// l1 l2 r1 r2 l3 r3; lu ld ll lr / ru rd rl rr a stick pushed fully; '+' joined; '-' none), e.g. "600:start,610:-":
-// pad_host_frame applies it.
-void pad_host_set(const PadState& s);
-void pad_host_frame(uint64_t frame);
-// What the game reads now
-PadState pad_host_seen();
-// The motors as the game last set them: the small one on / off, the big one's level
-struct PadMotors {
-    bool small = false;
-    uint8_t big = 0;
-};
-PadMotors pad_host_motors();
 
 }  // namespace rac3
 
