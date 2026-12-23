@@ -49,7 +49,6 @@ All of it is optional, and the original look and controls stay available:
 - widescreen and ultrawide formats, higher resolutions, a wider view, objects drawn from farther away;
 - modern lighting and shadows ([Lighting](docs/lighting.md));
 - the Modern control style, keyboard and mouse ([Input](docs/input.md));
-- the rewards for Ratchet & Clank 1's and 2's saves, read from rac1-native's and rac2-native's folders;
 - mods ([Mods](docs/mods.md)).
 
 The settings are described in [Settings](docs/settings.md).

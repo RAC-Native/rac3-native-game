@@ -15,8 +15,6 @@ Windows with keyboard and mouse (issue #3, Test 8).
 - Saves on a memory card of files (`~/.local/share/rac3-native/memcard`, `%APPDATA%\rac3-native\memcard` on Windows); a save the
   computer cannot write is reported to the game as failed, not as saved.
 - The movies (with FFmpeg's libavcodec) and the sound, with the IOP's mixer.
-- The rewards for Ratchet & Clank 1's and 2's saves, read from rac1-native's and rac2-native's folders; rac2-native's card is
-  also found in a folder beside this one, wherever RAC2 is played from.
 
 ### Graphics
 - Vulkan (the default) or OpenGL; widescreen and ultrawide (16:9, 21:9 and wider) with the HUD placed for the wide picture and the
@@ -36,7 +34,6 @@ Windows with keyboard and mouse (issue #3, Test 8).
 - Qwark's Vid-Comic 2: the electric beams were drawn toward the bottom left corner (the code generator's stack, engine 0.1.12).
 - Daxx: the taxi's trail no longer fills the screen (ten levels gained a function the generator had missed).
 - The ultrawide reticle was stretched.
-- RAC2's saves were not found on Windows when RAC2 runs from its own folder.
 - Loading a save brought back the language it was made in, and kept it: the language chosen last in Options now wins.
 
 ### Setup
