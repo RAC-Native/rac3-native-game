@@ -8,8 +8,8 @@ PS2's hardware is replaced at a high level, and the picture is drawn by your GPU
 runs as native code. Hand ports of single functions, checked against the original code, replace translated ones over time.
 The parts the ports of the series share are in [rac-engine](https://github.com/RAC-Native/rac-engine) (`engine/`).
 
-**Status: in testing.** The game boots, saves, plays its movies and its sound, and its story is playable. A complete
-playthrough, from the start to the end, has not been confirmed yet, so expect bugs. The known ones are in the
+**Status: first release.** The game boots, saves, plays its movies and its sound, and its story has been played from the
+start to the end (on Windows, by a tester). Expect bugs all the same. The known ones are in the
 [issues](https://github.com/RAC-Native/rac3-native-game/issues); the technical state is in [Status](docs/status.md).
 
 ## Legal
