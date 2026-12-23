@@ -6,7 +6,8 @@ Usage (from the repository's root, through ./setup.sh; on Windows setup.cmd, the
     ./setup.sh                                   again after a git pull
     ./setup.sh --data-iso <path> [--data-iso ..] other discs, as sources of data only (another region's languages:
                                                  not used by the game yet, docs/decisions.md 14)
-    ./setup.sh -j N                              build (and generate the code) with N jobs (default 4)
+    ./setup.sh -j N                              build (and generate the code) with N jobs (default: as many as the
+                                                 CPU's cores and the memory allow, tools/setup_system.py auto_jobs)
     ./setup.sh --force                           generate the game's code again even when it is up to date (hours on some PCs)
     ./setup.sh --update [--channel stable|development]
                                                  update the sources (git, or GitHub's source zip without git) to the newest
@@ -36,6 +37,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import setup_update  # noqa: E402
+import setup_system  # noqa: E402
 from setup_update import step  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -338,7 +340,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--iso", help="your disc image (the code disc)")
     ap.add_argument("--data-iso", action="append", default=[], help="another disc, as a source of data only")
-    ap.add_argument("-j", type=int, default=4, help="build jobs (default 4)")
+    ap.add_argument("-j", type=int, default=None,
+                    help="jobs at once, for the code's generation and the build (default: by the CPU's cores and the memory)")
     ap.add_argument("--force", action="store_true", help="generate the game's code again even when it is up to date")
     ap.add_argument("--no-build", action="store_true", help="only the disc's steps")
     ap.add_argument("--update", action="store_true",
@@ -358,11 +361,18 @@ def main():
     if a.update:
         setup_update.run_update(a)
         return
+    # (an explicit -j is kept for both; without it the generation and the build each get what the memory allows)
+    gen_jobs = a.j or setup_system.auto_jobs(setup_system.GEN_GB_PER_JOB)
+    build_jobs = a.j or setup_system.auto_jobs(setup_system.BUILD_GB_PER_JOB)
+    if a.j is None:
+        print(f"[setup] jobs at once: {gen_jobs} for the code's generation, {build_jobs} for the build (-j N to choose)")
+    if not a.no_build:  # (the tools and libraries the build needs: tools/setup_system.py, the install line when one is missing)
+        setup_system.check_system()
     total = 3 if a.no_build else 8
     step(1, total, "The engine (engine/)")
     engine_update()
     if a.mods:
-        sys.exit(cook_mods(a.j))
+        sys.exit(cook_mods(build_jobs))
     step(2, total, "Your disc image")
     os.makedirs(os.path.join(ASSETS, "iso"), exist_ok=True)
     os.makedirs(os.path.join(ASSETS, "dumps"), exist_ok=True)
@@ -433,7 +443,7 @@ def main():
         sys.exit("[setup] the game's code is generated from the North American disc (SCUS-97353) only, for now: give it "
                  "with --iso (this disc can be added with --data-iso)")
     exe = lambda name: os.path.join("build", name + (".exe" if os.name == "nt" else ""))
-    build = lambda *target: subprocess.run(["cmake", "--build", "build", "-j", str(a.j), *target], check=True)
+    build = lambda *target: subprocess.run(["cmake", "--build", "build", "-j", str(build_jobs), *target], check=True)
     # The order: the generated code (tools/codegen) is read from the game's executable, which the ported loader unpacks
     # from the disc; and the game links that code. So: first rac3-unpack alone (the loader and the hardware layer,
     # configured without the generated sources), the unpacking, the generation, then the whole build.
@@ -469,7 +479,7 @@ def main():
     else:
         print("[setup] generating the code from the game's own (once for each version: from half an hour to a few hours)")
         subprocess.run([sys.executable, os.path.join(ROOT, "tools", "codegen", "generate_all.py"),
-                        "--out", os.path.join(ASSETS, "generated"), "--no-insn-comments", "--jobs", str(a.j)], check=True)
+                        "--out", os.path.join(ASSETS, "generated"), "--no-insn-comments", "--jobs", str(gen_jobs)], check=True)
     step(7, total, "Building the game")
     subprocess.run(["cmake", "-B", "build", "-DRAC3_NO_GENERATED=OFF"], check=True)
     build()
@@ -487,7 +497,7 @@ def main():
     print("[setup] packing the assets")
     build("--target", "rac_pack")
     subprocess.run([exe("rac-pack"), os.path.join(ASSETS, "generated", "mrp"), os.path.join(ASSETS, "generated", "mrp.pack")], check=True)
-    if cook_mods(a.j) != 0:
+    if cook_mods(build_jobs) != 0:
         sys.exit(1)
     if os.name == "nt":  # (the DLLs the game needs, beside it: tools/win_dlls.py)
         with open(os.path.join("build", "CMakeCache.txt")) as f:

@@ -39,6 +39,51 @@ import image  # noqa: E402
 import mips2cpp  # noqa: E402
 import regflow  # noqa: E402
 
+
+class InProcess:
+    """mips2cpp run in this process, a function at a time, as its command line would (the same arguments, its standard output
+    the function's C++), instead of a new Python for each of a level's ~5,000 functions (most of a unit's time was those
+    processes' start and each one reading the unit's glue file again). The glue file is read once and each call gets its own
+    copy (main changes the hook points' lines in it). Set MKALL_SUBPROCESS=1 for the old way (a comparison)."""
+
+    def __init__(self):
+        self.glue = {}
+
+    def load_glue(self, path):
+        if path not in self.glue:
+            self.glue[path] = InProcess._load_glue(path)
+        return dict(self.glue[path])
+
+    _load_glue = staticmethod(mips2cpp.load_glue)
+
+    def run(self, cmd):
+        """(returncode, stdout, stderr) of `cmd` ([python, mips2cpp.py, args...])."""
+        if os.environ.get('MKALL_SUBPROCESS') == '1':
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            return r.returncode, r.stdout, r.stderr
+        import contextlib
+        import io
+        import traceback
+        out, err = io.StringIO(), io.StringIO()
+        argv, mips2cpp.load_glue = sys.argv, self.load_glue
+        sys.argv = [cmd[1]] + cmd[2:]
+        rc = 0
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                mips2cpp.main()
+        except SystemExit as e:
+            if e.code is None or isinstance(e.code, int):
+                rc = e.code or 0
+            else:
+                rc = 1
+                err.write(str(e.code) + '\n')
+        except Exception:
+            rc = 1
+            err.write(traceback.format_exc())
+        finally:
+            sys.argv, mips2cpp.load_glue = argv, InProcess._load_glue
+        return rc, out.getvalue(), err.getvalue()
+
 DECL_LINE = re.compile(r'^\s*([\w:<>&\* ]+?)\s+(\w+)\s*\(([^;{]*)\)\s*;(.*)$')
 ORIG = re.compile(r'orig(?:\((\w+)\))?:\s*0x0*([0-9a-fA-F]+)\b')
 CORE_END = 0x001d5680  # the core: the same code at the same addresses in the boot module's image and every level's
@@ -512,6 +557,7 @@ def run(spec, tmp):
         except OSError:
             pass
     total_parts = len(order)
+    translator = InProcess()
     for part_index, ad in enumerate(order, 1):
         nm = names[ad]
         if progress_stream is not None:
@@ -550,10 +596,10 @@ def run(spec, tmp):
             hdecls.append(uniform_decl(nm, ad))
         for a, tl in jts[ad].items():
             cmd += ['--jt', '%x=%s' % (a, ','.join('%x' % x for x in tl))]
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        if r.returncode != 0:
-            sys.exit('mkall: mips2cpp FAILED on 0x%08x (%s): %s' % (ad, nm, r.stderr[-800:]))
-        code = r.stdout.rstrip('\n')
+        rc, stdout, stderr = translator.run(cmd)
+        if rc != 0:
+            sys.exit('mkall: mips2cpp FAILED on 0x%08x (%s): %s' % (ad, nm, stderr[-800:]))
+        code = stdout.rstrip('\n')
         errs = re.findall(r'#error.*', code)
         log.append('%08x %-28s %5d lines, %d errors' % (ad, nm, code.count('\n') + 1, len(errs)))
         log += ['    ' + e for e in errs[:6]]

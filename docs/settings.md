@@ -249,7 +249,7 @@ Pictures: `scratch/m18/presets_3000.png` (main | Low | Medium | High | Lighting 
 ## HD menus and grouped Options (M3, revision C)
 
 In a window, or with `RAC3_GUI_PAGES=1` in headless tests, the title and pause menus share five sections.
-They are **Controls, Display, Graphics, Audio & Language, Gameplay**. Pause adds Save and Load at the beginning
+They are **Controls, Display, Graphics, Audio and Language, Gameplay**. Pause adds Save and Load at the beginning
 and Quit Game at the end. `RAC3_GUI_PAGES=0` keeps the original game tables. The M7, M10, M17 and M20
 notes below describe earlier revisions.
 
@@ -265,7 +265,7 @@ notes below describe earlier revisions.
   control including Off, keeping the native motor gate in sync when the player changes the value.
 - Display starts with HD Menus, then the 13 screen and view settings. Graphics shows the switch first
   and reveals the picture settings when Enhanced is active.
-- Audio & Language combines music volume, effects volume, Mono/Stereo, mix, channels, text, voice and
+- Audio and Language combines music volume, effects volume, Mono/Stereo, mix, channels, text, voice and
   subtitles. Corrected Texts is available at the title with PAL data. Text changes in a level are kept
   in console.txt and take effect on return to the title. Gameplay includes focus, movies, fades,
   Quick Select pause, help text and spoken help.

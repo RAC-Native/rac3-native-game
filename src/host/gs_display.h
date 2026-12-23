@@ -43,6 +43,7 @@ double gs_display_drain_ms(int* waits);
 // check, which keep gs_display_frame).
 struct DisplayFrame {
     std::unique_ptr<MenuFrame> menu;
+    const MenuFont* ui_font = nullptr;
     std::vector<gs::Primitive> prims;
     bool fx_external = false;
     gs::Gs::TexStats tex;  // (RAC3_FRAME_PROF)

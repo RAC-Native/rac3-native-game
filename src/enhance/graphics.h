@@ -33,7 +33,7 @@ struct Graphics {
     int hud = kHud43;
     int fov = 100;           // percent of the original's (75..150)
     int lod = 0;             // 0 Original, 25 Low, 50 Medium, 75 High, 100 Maximum
-    bool hd_menus = true;  // Options presentation, independent of the gameplay aspect and graphics preset
+    bool hd_menus = true;  // Menus, HUD palette, type and prompts, independent of the 3D preset
     bool texture_full = false;  // Texture Detail: Full (the GPU's mip choice) or Original (PS2: the GS's), the default
     // (M18) Graphics: Original (the PS2's picture: every row below ignored, kept) or Enhanced (rac1's switch, key `graphics`). The rows
     // below are the preset High's by default (rac1's: what Enhanced first shows); none of them acts while Graphics is Original
