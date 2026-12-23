@@ -41,8 +41,11 @@ Windows with keyboard and mouse (issue #3, Test 8).
   overwrites your changes, and keeps the previous program when anything fails. `--check` says what a setup would redo.
 - On Linux the setup checks the build's tools first and prints the line that installs what is missing.
 - After an update the game's code is generated again when the code generator changed (this release's does).
+- Much faster: the setup picks its jobs from your cores and memory, and the code's translation runs in one process. On a PC
+  with 16 cores, generating the code takes 12 minutes and the build 20 (it was about two hours with 2 jobs). 16 GB of memory is
+  recommended; 8 GB works, more slowly.
 
 ### Known issues
-- Qwark's Hideout: the lasers before the PDA may still be invisible (being checked). The end of level Qwark logo's edges, the ninja-type enemy now and then stuck at the end of its flip, and the others in the
+- Qwark's Hideout: the lasers before the PDA may still be invisible (not yet verified in play). The end of level Qwark logo's edges, the ninja-type enemy now and then stuck at the end of its flip, and the others in the
   [issues](https://github.com/RAC-Native/rac3-native-game/issues).
 - The European disc (`SCES-52456`) is recognised but cannot run the game yet.

@@ -25,7 +25,9 @@ start to the end (on Windows, by a tester). Expect bugs all the same. The known 
 ## Setup
 
 One command checks your system (and says what to install), checks your disc, translates the game's code from it and builds
-the game. The first run compiles the whole game: on some PCs it takes hours. The next ones only build what changed.
+the game. The first run translates and compiles the whole game: about half an hour on a PC with 8 cores and 16 GB of memory
+(8 GB works, more slowly). The setup picks how many jobs to run from your cores and memory (`-j N` to choose). The next runs
+only build what changed.
 
 **Linux** (a C++20 compiler, CMake, Python 3.8 or newer):
 
