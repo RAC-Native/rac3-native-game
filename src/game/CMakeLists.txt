@@ -14,6 +14,7 @@ add_library(rac3_game STATIC
     render/render_frame.cpp
     ovl/moby_pass.cpp
     ovl/crate.cpp
+    ovl/crate_bridge.cpp
     ovl/moby_draw.cpp
     ovl/moby_skin_shadow.cpp
     ovl/options_page.cpp
