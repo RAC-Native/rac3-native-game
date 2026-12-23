@@ -213,3 +213,55 @@ def check_system():
     if missing_req:
         print(f"\n  Then run {SETUP_CMD} again.")
         sys.exit(1)
+
+
+# ---- how many jobs at once (tools/setup.py, when no -j is given) ----
+# Measured on rac3 0.1.0's code: generating a level's code is one Python process of about 1.7 GB (one core, 5-8 minutes);
+# compiling the biggest generated unit takes BUILD_GB_PER_JOB. The system and the desktop keep SYSTEM_GB.
+GEN_GB_PER_JOB = 2.0
+BUILD_GB_PER_JOB = 3.0
+SYSTEM_GB = 4.0
+
+
+def memory_gb():
+    """(total, available) in GB, or (None, None) when unknown. RAC3_SETUP_MEMORY_GB=<total> pretends (testing)."""
+    fake = os.environ.get("RAC3_SETUP_MEMORY_GB")
+    if fake:
+        return float(fake), float(fake)
+    try:
+        if WINDOWS:
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            s = Status()
+            s.dwLength = ctypes.sizeof(Status)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s)):
+                return s.ullTotalPhys / 2**30, s.ullAvailPhys / 2**30
+            return None, None
+        if MACOS:
+            total = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True).stdout) / 2**30
+            return total, total  # (macOS keeps its free memory in caches: the total is the better guide)
+        info = {}
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                info[k] = int(v.split()[0]) / 2**20
+        return info["MemTotal"], info.get("MemAvailable", info["MemTotal"])
+    except Exception:
+        return None, None
+
+
+def auto_jobs(gb_per_job):
+    """Jobs at once for work of gb_per_job each: the CPU's cores, and the memory left to the system (SYSTEM_GB of the
+    total kept, and no more than what is free now); at least 1. 4 when the memory is unknown (the old default)."""
+    cores = os.cpu_count() or 1
+    total, available = memory_gb()
+    if total is None:
+        return max(1, min(cores, 4))
+    budget = min(total - SYSTEM_GB, available - 1.0)
+    return max(1, min(cores, int(budget // gb_per_job)))

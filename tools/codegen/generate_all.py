@@ -121,11 +121,15 @@ def write_list(root, us):
             os.remove(p)
 
 
+FOLD_JOBS = [1]  # (the fold runs alone, after the others: on --jobs processes, fold_levels.py --jobs)
+
+
 def command(unit, root, strip, tmp):
     kind, name = unit.split(':', 1)
     if kind == 'fold':
         level = os.path.join(root, 'src', 'game', 'level')
-        return [sys.executable, FOLD, '--ns', 'rac3', '--out', os.path.join(level, 'fold'), '--parts', str(FOLD_PARTS), '--math', os.path.join(HERE, 'gen', 'math.txt')] + \
+        return [sys.executable, FOLD, '--ns', 'rac3', '--out', os.path.join(level, 'fold'), '--parts', str(FOLD_PARTS), '--math', os.path.join(HERE, 'gen', 'math.txt'),
+                '--jobs', str(FOLD_JOBS[0])] + \
                ['%d=%s' % (n, os.path.join(level, 'level%d.cpp' % n)) for n in level_numbers()]
     if kind == 'mkall':
         return [sys.executable, os.path.join(HERE, 'gen_mkall.py'), 'gen', name, '--out', root, '--tmp', tmp] + (['--no-insn-comments'] if strip else [])
@@ -150,6 +154,8 @@ def run_all(sel, root, strip, tmpbase, jobs):
         failed = run_all([u for u in sel if u not in last], root, strip, tmpbase, jobs)
         return failed or run_all(last, root, strip, tmpbase, jobs)
     failed = []
+    # (the longest first, so that none of them is left alone at the end: the levels' maps, about 3 minutes, then the levels)
+    sel = sorted(sel, key=lambda u: 0 if u == 'map:levels' else 1 if u.startswith('mkall:level') else 2)
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
         for f in concurrent.futures.as_completed([ex.submit(run_unit, u, root, strip, tmpbase) for u in sel]):
             unit, rc, dt, err = f.result()
@@ -216,6 +222,7 @@ def main():
             i += 1
     sel = [u for u in us if not only or u in only or u.split(':')[0] in only]
     jobs = int(opt('--jobs', '4'))
+    FOLD_JOBS[0] = jobs
     if '--verify-strip' in a:
         sys.exit(verify_strip(sel, us, jobs))
     strip = '--no-insn-comments' in a
