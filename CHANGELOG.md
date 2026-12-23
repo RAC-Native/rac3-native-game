@@ -24,7 +24,9 @@ Windows with keyboard and mouse (issue #3, Test 8).
 - Modern lighting and shadows beside the original look ([Lighting](docs/lighting.md)).
 
 ### Menus and controls
-- The original menus' frames with the PC's pages: Controls, Display, Graphics, Gameplay ([Settings](docs/settings.md)).
+- HD menus and HUD (on by default; the original look in Options > Display > HD Menus): sharp type, amber panels and
+  PlayStation button prompts, with the PC's pages: Controls, Display, Graphics, Audio and Language, Gameplay
+  ([Settings](docs/settings.md)).
 - Exit to Desktop on the title screen and in the pause menu, with a Yes / No question.
 - The mouse in the menus; keyboard and mouse in play; gamepads chosen from a list; the Modern control style
   ([Input](docs/input.md)).
@@ -35,10 +37,12 @@ Windows with keyboard and mouse (issue #3, Test 8).
 - Daxx: the taxi's trail no longer fills the screen (ten levels gained a function the generator had missed).
 - The ultrawide reticle was stretched.
 - RAC2's saves were not found on Windows when RAC2 runs from its own folder.
+- Loading a save brought back the language it was made in, and kept it: the language chosen last in Options now wins.
 
 ### Setup
 - `./setup.sh --update` fetches the new version itself (the newest release, or the dev branch with `--channel development`), never
   overwrites your changes, and keeps the previous program when anything fails. `--check` says what a setup would redo.
+- On Linux the setup checks the build's tools first and prints the line that installs what is missing.
 - After an update the game's code is generated again when the code generator changed (this release's does).
 
 ### Known issues
