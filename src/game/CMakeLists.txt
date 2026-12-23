@@ -90,6 +90,9 @@ else()
     endif()
     set(RAC3_LEVEL_UNITS "${RAC3_LEVEL_UNITS}" CACHE INTERNAL "the levels' object libraries (src/game/CMakeLists.txt)")
     target_sources(rac3_game PRIVATE ${_rac3_core_gen})
+    # the generated units are the original game's code as it was: their warnings (unused labels and parameters, the register
+    # copies' memcpy) are the translation's, not ours, and only bury the port's own in a setup's log (rac3 issue 22)
+    set_source_files_properties(${_rac3_gen_files} PROPERTIES COMPILE_OPTIONS -w)
     # (M25, every level since M30b) each level's hottest VU0 routines copied from its own unit, their macro ops on a copy of VU0's
     # registers (tools/vu0local/gen_vu0l.py, made here at build time from the generated units, never kept: src/perf/vu0l.h; the
     # level's roots found through its map), and the host's side of them. Level 1's copy is a source of rac3_game (as since M25); the
@@ -132,6 +135,7 @@ else()
         COMMENT "The index of the levels' VU0 copies (tools/vu0local/gen_vu0l.py)" VERBATIM)
     target_sources(rac3_game PRIVATE "${_rac3_vu0l_dir}/vu0l_lv1.cpp" "${CMAKE_SOURCE_DIR}/src/perf/vu0l.cpp")
     add_library(rac3_vu0l OBJECT ${_rac3_vu0l_srcs} "${_rac3_vu0l_index}")
+    set_source_files_properties(${_rac3_vu0l_srcs} "${_rac3_vu0l_index}" "${_rac3_vu0l_dir}/vu0l_lv1.cpp" PROPERTIES COMPILE_OPTIONS -w)
     target_link_libraries(rac3_vu0l PRIVATE rac3_game)
     target_compile_options(rac3_vu0l PRIVATE -g0)
     # the pose 0x439e00 from the engine on every level (src/perf/pose.h)
