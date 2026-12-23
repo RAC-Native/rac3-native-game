@@ -4,6 +4,7 @@
 # The whole-function transliterations of tools/codegen/mkall.py, unit by unit: the driver is the engine's (its tools/codegen/
 # mkall_units.py: what a unit is, gen/mkall/<unit>.json, .glue, gen/skel/); RAC3's part is its levels and the front end read back,
 # made from level 1's unit and the boot module's.
+import copy
 import os
 import sys
 
@@ -20,9 +21,14 @@ class Levels:
     def names():
         return ['level%d' % n for n in level_unit.LEVELS] + ['front2']
 
+    _specs = {}
+
     @staticmethod
     def load(name):
-        return level_unit.spec_front2() if name == 'front2' else level_unit.spec(int(name[5:])) if name.startswith('level') else None
+        """(made once, the scan of the image taking seconds: a copy of it each time, the run's changes not seen by the next)"""
+        if name not in Levels._specs:
+            Levels._specs[name] = level_unit.spec_front2() if name == 'front2' else level_unit.spec(int(name[5:])) if name.startswith('level') else None
+        return copy.deepcopy(Levels._specs[name])
 
     @staticmethod
     def files_of(name):

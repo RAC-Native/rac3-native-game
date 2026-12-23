@@ -345,9 +345,19 @@ def code_constants(img, lo, hi):
     return out
 
 
+_LISTINGS = {}
+
+
 def listing(name, addr, maxwords=40000, min_end=0):
     """`min_end`: the listing runs at least to that address (a function whose code branches back into the one before it:
-    its listing from there includes that one's end)."""
+    its listing from there includes that one's end). Made once for each (image, address, ...): a copy of it."""
+    k = (name, addr, maxwords, min_end)
+    if k not in _LISTINGS:
+        _LISTINGS[k] = _listing(name, addr, maxwords, min_end)
+    return list(_LISTINGS[k])
+
+
+def _listing(name, addr, maxwords, min_end):
     img = image(name)
     if not img.has(addr):
         raise SystemExit('[image] 0x%08x is not in the %s image' % (addr, name))
