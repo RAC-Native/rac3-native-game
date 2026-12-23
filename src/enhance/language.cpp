@@ -80,6 +80,8 @@ void game_call(uint32_t addr) {
 }  // namespace
 
 void language_start(bool keep) {
+    // (testing: RAC3_LANGUAGE_KEEP=1 a headless run reads and writes console.txt as a window's does, XDG_CONFIG_HOME's)
+    if (const char* k = std::getenv("RAC3_LANGUAGE_KEEP"); k != nullptr && std::strcmp(k, "1") == 0) keep = true;
     g_keep = keep;
     const char* tl = std::getenv("RAC3_TEXT_LANGUAGES");
     g_all = tl != nullptr ? std::atoi(tl) == 5 : keep;
@@ -119,8 +121,32 @@ int pause_language(int direction) {
     return index;
 }
 
+// orig: (none) the language the player chose last (console.txt's, or the Options row's still waiting for the title), which a
+// loaded save does not override: a save holds the language it was made in (the options block it restores), and the game would
+// take it back at the load
+int wanted() { return g_pending >= 0 ? g_pending : g_kept; }
+
 void language_frame() {
-    if (!dispatch_front()) return;  // (the front end: its code, its bank)
+    const bool front = dispatch_front();
+    if (!front) {
+        // A level: its texts are the ones it loaded, so nothing changes in the play; when it is left (another planet, the
+        // same level again after a load, the title) the byte is the chosen language, so the next level loads its texts, voices
+        // and subtitles in it, whatever a save just restored.
+        if (!g_keep || g_env || ee_read<uint32_t>(LV(0x001d6674)) == 0) return;  // (the level exit flag the main loop tests: main_loop.md §4)
+        const int want = wanted();
+        if (valid(want) && ee_read<uint8_t>(kLanguage) != want) {
+            ee_write<uint8_t>(kLanguage, static_cast<uint8_t>(want));
+            std::printf("[language] the level is left: the text language put back to the chosen one: %d\n", want);
+        }
+        return;
+    }
+    // The front end: a save loaded from the title restores its own language; the chosen one is put back before the level loads
+    // (a five-language row's change is the player's and is kept at once by language_cycle)
+    if (g_keep && !g_env && g_all && g_pending < 0 && valid(g_kept) && ee_read<uint8_t>(kLanguage) != g_kept &&
+        ee_read<uint32_t>(kBank) != 0) {
+        g_pending = g_kept;
+        std::printf("[language] a save's language (%d) replaced by the chosen one: %d\n", ee_read<uint8_t>(kLanguage), g_kept);
+    }
     if (g_pending >= 0) {
         if (ee_read<uint32_t>(kBank) == 0) return;
         // orig: (none) as the menu's row sets it (language_cycle_ntsc 0x3b64d8, PAL 0x3b65b8): the byte, the bank loaded
@@ -145,6 +171,7 @@ void language_cycle() {
     lang = (lang + 1) % 6;
     ee_write<uint8_t>(kLanguage, static_cast<uint8_t>(lang));
     game_call(front_addr(kTextBankLoad));
+    if (g_keep && !g_env) write_kept(lang);  // (the player's choice: kept at once, the one a loaded save gives way to)
 }
 
 }  // namespace rac3::enhance
