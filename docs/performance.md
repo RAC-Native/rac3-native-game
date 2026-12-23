@@ -1766,7 +1766,7 @@ the latencies exactly: each MFP sits ESUM's 12 or ESADD's 11 instructions after 
   RAM hash and log (the traces unchanged); `tour_d`, `tour_w`: shots only; golden_packets: `l2_d`, `l2_w`, `tour_d`, `tour_w` shots
   only (their masked RAM hashes unchanged). The first gate run (before the tours' goldens) failed only on tour_d / tour_w's shot
   20000.
-- **PCSX2** (approved as the reference): not run. The AppImage (/home/daino/.local/bin/PCSX2.AppImage) carries only the xcb and
+- **PCSX2** (approved as the reference): not run. The AppImage carries only the xcb and
   Wayland Qt platform plugins (`QT_QPA_PLATFORM=offscreen`: "Could not find the Qt platform plugin offscreen"; available: xcb,
   wayland-brcm, wayland-egl, wayland), and the machine has no Xvfb or headless compositor: it would have to open a window on the
   desktop, which the rules exclude. Prepared and not needed then: the warp straight from the front end (0x1d9d84 = the level,
@@ -2014,7 +2014,7 @@ arithmetic, latencies or busy rule; no code changed.
 
 ### How the scenes were reached
 
-- **PCSX2 2.6.3** (`/home/daino/.local/bin/PCSX2.AppImage`), only under `xvfb-run` (no window on the desktop), in a capped scope
+- **PCSX2 2.6.3** (the AppImage), only under `xvfb-run` (no window on the desktop), in a capped scope
   (`systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0`), never alongside a game run or a build (waiting for other
   projects' compilers to stop); its own config under `scratch/m33b/pcsx2` (HOME and the XDG directories pointed there, the US BIOS
   scph39001 copied in from ~/.config/PCSX2, read only; no memory cards, null audio, keyboard only, SDL off; all deleted after); the
