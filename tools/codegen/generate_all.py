@@ -136,7 +136,7 @@ def command(unit, root, strip, tmp):
     if kind == 'vu':
         return [sys.executable, os.path.join(HERE, 'gen_world_vu.py'), 'gen', '--out', root]
     if kind == 'map':
-        return [sys.executable, os.path.join(HERE, 'gen_level_table.py'), 'gen', '--out', root]
+        return [sys.executable, os.path.join(HERE, 'gen_level_table.py'), 'gen', '--out', root, '--jobs', str(FOLD_JOBS[0])]
     raise SystemExit('unknown unit ' + unit)
 
 
