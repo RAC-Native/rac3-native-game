@@ -82,6 +82,7 @@ def callbacks(img):
             seen.add(w)
             out.append(w)
     # the code: lui r,hi then addiu / ori r',r,lo
+    all_words = img.words()
     hi_of = {}
     for a in range(lo, hi, 4):
         w = img.word(a)
@@ -96,9 +97,11 @@ def callbacks(img):
                 seen.add(t)
                 out.append(t)
         elif op in (9, 0xd):  # (the lui on another path: the last lui of the register in the words before, at most LUI_REACH)
-            for k in range(1, LUI_REACH + 1):
-                x = img.word(a - 4 * k)
-                if x is not None and (x >> 26) == 0xf and ((x >> 16) & 31) == rs:
+            lui = 0x3c000000 | (rs << 16)  # (a lui of rs: its opcode and rt; of the words before a, those in the image)
+            i = (a - img.base) >> 2
+            for k in range(1, min(LUI_REACH, i) + 1):
+                x = all_words[i - k]
+                if (x & 0xfc1f0000) == lui:
                     imm = w & 0xffff
                     t = (((x & 0xffff) << 16) + (imm - ((imm & 0x8000) << 1) if op == 9 else imm)) & 0xffffffff
                     if t not in seen and (start(t) if k <= 32 and rs == rt else follows(t)):

@@ -121,9 +121,17 @@ class Image:
 
     def word(self, a):
         """The 32-bit word at a, or None outside the image."""
-        if not self.has(a) or a & 3:
+        i = a - self.base
+        if i < 0 or a & 3 or a + 4 > self.end:
             return None
-        return struct.unpack_from('<I', self.data, a - self.base)[0]
+        return self.words()[i >> 2]
+
+    def words(self):
+        """Every whole word of the image, from its base (computed once; word() reads them)."""
+        w = self.__dict__.get('_words')
+        if w is None:
+            w = self._words = struct.unpack_from('<%dI' % (len(self.data) // 4), self.data, 0)
+        return w
 
     def jal_targets(self):
         """Every jal target of the image (the functions the code calls by name), computed once."""
