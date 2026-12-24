@@ -5,6 +5,7 @@ once an address, in the log) and the game goes on without it: the taxi's smoke s
     python3 tools/checks/skipped_functions.py [level ..]                    (no level given: every one)
     python3 tools/checks/skipped_functions.py --since <commit> [level ..]   what the scan of that commit missed and today's finds
     --show with either: the code of each function, and the code or the words around what names it
+    python3 tools/checks/skipped_functions.py --why <level>:<address> ..    all that is known of an address
 
 Reads the levels' images and the generated code the setup made; no game run, no build. What is looked at: the code addresses that a word
 of the data holds (`pointer`) or that a generated function makes (`made`: a lui and what is added to it), and that are neither a
@@ -12,7 +13,8 @@ generated function nor a label in one. Which function each is in comes from the 
 levels with the same code:
     MISSING  a function starts there and is not generated
     CASE     a case of a switch in a generated function, without its label there
-    MIDDLE   the middle of a generated function, its address made by another one: a second entry, or a number that looks like one
+    MIDDLE   the middle of a generated function, its address made by another one: a second entry (then it is
+             passed to a call or stored), or a number that looks like one
 Not seen: an address whose halves two branches set."""
 import bisect
 import collections
@@ -133,6 +135,54 @@ class Code:
         return out
 
 
+def use(img, by):
+    """What becomes of the address made at `by`, in the next words: passed to a call, stored, or neither."""
+    regs = {img.word(by) >> 16 & 31}
+    for a in range(by + 4, by + 80, 4):
+        w = img.word(a)
+        op = w >> 26
+        if op == 0x2b and w >> 16 & 31 in regs:
+            return 'stored at %08x' % a
+        call = op == 3 or op == 0 and w & 0x3f == 9
+        if call or w == JR_RA:
+            slot = img.word(a + 4)
+            if slot >> 26 == 0x2b and slot >> 16 & 31 in regs:
+                return 'stored at %08x' % (a + 4)
+            regs.discard(level_map.writes(slot))
+            if call and regs & set(range(4, 12)):
+                return 'passed to %s' % ('%08x' % ((a + 4) & 0xf0000000 | (w & 0x3ffffff) << 2) if op == 3 else 'a call by a register')
+            regs &= set(range(16, 24))
+        elif op == 0 and w & 0x7ff in (0x2d, 0x21, 0x25) and (w >> 21 & 31 == 0) != (w >> 16 & 31 == 0) and (w >> 21 | w >> 16) & 31 in regs:
+            regs.add(w >> 11 & 31)
+        else:
+            regs.discard(level_map.writes(w))
+        if not regs or w == JR_RA:
+            break
+    return 'neither passed nor stored nearby'
+
+
+def explain(n, a, top):
+    """All the script knows of one address."""
+    img = image.image('level%d' % n)
+    have, labels = in_unit(os.path.join(top, 'level%d.cpp' % n))
+    heads = sorted(img.jal_targets() | have)
+    code = Code(img, heads, have)
+
+    def where(x):
+        f = code.holds(x)
+        return 'not in code' if f is None else 'in %08x..%08x, %s' % (f, code.end(f) + 3, 'generated' if f in have else 'NOT generated, %s' % (
+            'called' if f in img.jal_targets() else 'never called by name'))
+    print('level %d %08x: %s; %s' % (n, a, 'a generated function' if a in have else 'a label' if a in labels else 'neither function nor label', where(a)))
+    for by in makers(img, set(heads)).get(a, []):
+        print('  made at %08x (%s), %s' % (by, where(by), use(img, by)))
+        print(listing(img, by - 24, 14))
+    for i, w in enumerate(img.words()):
+        if w == a and img.base + 4 * i >= CORE_END:
+            print('  the word at %08x' % (img.base + 4 * i))
+    print('  the code there:')
+    print(listing(img, a - 48, 32))
+
+
 def shape(img, a):
     """The function's first words without what a relink moves, up to its return: the same function on another level has the same."""
     out = []
@@ -166,6 +216,11 @@ def main():
     args = sys.argv[1:]
     old, shown = None, '--show' in args
     args = [x for x in args if x != '--show']
+    if '--why' in args:
+        for x in args[args.index('--why') + 1:]:
+            n, a = x.split(':')
+            explain(int(n), int(a, 16), generated() or sys.exit('no generated code of the levels'))
+        return 0
     if '--since' in args:
         i = args.index('--since')
         old = old_scan(args[i + 1])
@@ -202,7 +257,8 @@ def main():
         code = Code(img, heads, have)
         for a in sorted(new):
             f = a if old else code.holds(a)
-            by = next((x for x in made.get(a, []) if old or code.holds(x) in have), None)  # (made by code that is generated)
+            by = [x for x in made.get(a, []) if old or code.holds(x) in have]  # (made by code that is generated)
+            by = next((x for x in by if not use(img, x).startswith('neither')), by[0] if by else None)
             if a in points and (f == a or by is None):
                 how = 'pointer', points[a]
             elif by is not None:
@@ -227,8 +283,9 @@ def main():
                 groups.setdefault(('MIDDLE', shape(img, a)), []).append((n, a, f) + how)
     for (kind, _s), g in sorted(groups.items(), key=lambda x: (['MISSING', 'CASE', 'MIDDLE'].index(x[0][0]), x[1])):
         n, a, f, how, by = g[0]
-        print('%s %08x on level %d%s, %s at %08x%s' % (
-            kind, a, n, '' if f == a else ' in the generated %08x' % f, how, by,
+        print('%s %08x on level %d%s, %s at %s%s' % (
+            kind, a, n, '' if f == a else ' in the generated %08x' % f, how,
+            '%08x' % by if how == 'pointer' else '%08x, %s' % (by, use(image.image('level%d' % n), by)),
             '' if len(g) == 1 else '; the same code, %d levels in all: %s' % (len({x[0] for x in g}), ' '.join('%d:%x' % x[:2] for x in g[1:]))))
         if shown:
             img = image.image('level%d' % n)
