@@ -6,11 +6,16 @@ once an address, in the log) and the game goes on without it: the taxi's smoke s
     python3 tools/checks/skipped_functions.py --since <commit> [level ..]   what the scan of that commit missed and today's finds
     --show with either: the code of each function, and the code or the words around what names it
 
-Reads the levels' images and the generated code the setup made; no game run, no build. A line a function, the levels with the same code
-on it: `pointer` a word of the data is its address, `made` a generated function makes it (a lui and what is added to it). Listed is what
-no generated function has or holds and can start a function: a stack frame, or code that what is before it does not go on to. A number
-that looks like such an address is listed too: --show tells them apart. Not seen: an address whose halves two branches set."""
+Reads the levels' images and the generated code the setup made; no game run, no build. What is looked at: the code addresses that a word
+of the data holds (`pointer`) or that a generated function makes (`made`: a lui and what is added to it), and that are neither a
+generated function nor a label in one. Which function each is in comes from the generator's own listings. A line each, once for all the
+levels with the same code:
+    MISSING  a function starts there and is not generated
+    CASE     a case of a switch in a generated function, without its label there
+    MIDDLE   the middle of a generated function, its address made by another one: a second entry, or a number that looks like one
+Not seen: an address whose halves two branches set."""
 import bisect
+import collections
 import glob
 import json
 import os
@@ -50,21 +55,6 @@ def in_unit(path):
             {int(a, 16) for a in re.findall(r'\bL_([0-9a-f]+):', text)})
 
 
-def ends(w):
-    """Whether the code after the instruction w and its delay slot is not reached from it: jr, j, b."""
-    return w >> 26 == 0 and w & 0x3f == 8 or w >> 26 == 2 or w >> 16 == 0x1000
-
-
-def begins(img, t):
-    """Whether a function can start at t: a stack frame opened there, or code that what is before it does not go on to."""
-    if img.word(t) >> 16 == 0x27bd and img.word(t) & 0x8000:
-        return True
-    p = t - 4
-    while img.word(p) == 0 and t - p < 32:
-        p -= 4
-    return ends(img.word(p) or 0) or ends(img.word(p - 4) or 0)
-
-
 def makers(img, heads):
     """{code address: [where the code makes it]}: the registers' constants (lui, addiu / addu / ori on them, copies) in the order of the
     code, forgotten where a function starts (`heads`) and, the callee's to use, after a call. What only another path sets is not seen."""
@@ -92,7 +82,7 @@ def makers(img, heads):
             val.pop(r, None)
             if v is not None and r != 0:
                 val[r] = v
-                if op != 0xf and op != 0 and lo <= v < hi and v & 3 == 0:
+                if op == 9 and lo <= v < hi and v & 3 == 0:
                     out.setdefault(v, []).append(a)
     return out
 
@@ -100,6 +90,47 @@ def makers(img, heads):
 def listing(img, a, n):
     return '\n'.join('      %08x %08x %s' % (x, img.word(x), ' '.join(r5900dis.text(img.word(x), x)))
                      for x in range(a, a + 4 * n, 4) if img.word(x) is not None)
+
+
+class Code:
+    """Which function an address of the level's code is in, by the generator's own listings (image.listing)."""
+
+    def __init__(self, img, heads, have):
+        self.img, self.heads, self.have, self.ends = img, heads, have, {}
+
+    def end(self, f):
+        """The last address of the function at f, or None: no end found, so no code."""
+        if f not in self.ends:
+            try:
+                self.ends[f] = int(image.listing(self.img.name, f, 4000)[-1][:8], 16)
+            except SystemExit:
+                self.ends[f] = None
+        return self.ends[f]
+
+    def holds(self, a):
+        """The start of the function a is in: a called or generated one, or one after it that nothing calls. None: not code."""
+        k = bisect.bisect_right(self.heads, a) - 1
+        f = self.heads[k] if k >= 0 else self.img.code[-1][0]
+        while f <= a:
+            e = self.end(f)
+            if e is None:
+                return None
+            if a <= e:
+                return f
+            f = e + 4
+            while f < a and self.img.word(f) == 0:
+                f += 4
+        return None
+
+    def jumps(self, f):
+        """[(address, targets)] of the jumps by a register in the function at f, as the generator reads their tables."""
+        out, words = [], []
+        for a in range(f, (self.end(f) or f) + 4, 4):
+            w = self.img.word(a)
+            if w >> 26 == 0 and w & 0x3f == 8 and w >> 21 & 31 != 31:
+                out.append((a, image.jump_table(self.img, words[-40:]) or image.jump_table_again(self.img, words, w >> 21 & 31)))
+            words.append(w)
+        return out
 
 
 def shape(img, a):
@@ -145,7 +176,7 @@ def main():
     top = None if old else generated()
     if not old and top is None:
         sys.exit("no generated code of the levels: run the setup, or set RAC3_GENERATED_SRC to the build's")
-    groups, unnamed, dead = {}, 0, 0
+    groups, left = {}, collections.Counter()
     for n in levels:
         img = image.image('level%d' % n)
         lo, hi = img.code[-1]
@@ -167,29 +198,48 @@ def main():
             if lo <= w < hi and w & 3 == 0 and not lo <= img.base + 4 * i < hi:
                 points.setdefault(w, img.base + 4 * i)
         if new is None:
-            new = {t for t in made.keys() | points.keys() if t not in have and t not in labels and begins(img, t)}
+            new = {t for t in made.keys() | points.keys() if t not in have and t not in labels}
+        code = Code(img, heads, have)
         for a in sorted(new):
-            how = ('pointer', points[a]) if a in points else None
-            for by in made.get(a, []):  # (made by a generated function rather than by code nothing calls either)
-                k = bisect.bisect_right(heads, by) - 1
-                if old or k >= 0 and heads[k] in have:
-                    how = how or ('made', by)
-            if how is None:
-                unnamed += a not in made
-                dead += a in made
+            f = a if old else code.holds(a)
+            by = next((x for x in made.get(a, []) if old or code.holds(x) in have), None)  # (made by code that is generated)
+            if a in points and (f == a or by is None):
+                how = 'pointer', points[a]
+            elif by is not None:
+                how = 'made', by
+            else:
+                left['made only by code that is not generated either, or by none seen'] += 1
                 continue
-            groups.setdefault(shape(img, a), []).append((n, a) + how)
-    for g in sorted(groups.values()):
-        n, a, how, by = g[0]
-        print('%08x on level %d, %s at %08x%s' % (a, n, how, by, '' if len(g) == 1 else '; the same code on %d levels: %s' % (
-            len({x[0] for x in g}), ' '.join('%d:%x' % x[:2] for x in g[1:]))))
+            if f is None:
+                left['not in code'] += 1
+            elif f == a:
+                groups.setdefault(('MISSING', shape(img, a)), []).append((n, a, f) + how)
+            elif f not in have:
+                left['inside a function nothing generated has: listed itself if something names it'] += 1
+            elif how[0] == 'pointer':  # (a table's?)
+                if any(a in t or not t for _j, t in code.jumps(f)):  # (in the table, or a jump whose table was not found)
+                    groups.setdefault(('CASE', shape(img, f)), []).append((n, a, f) + how)
+                else:
+                    left['a word that is the address of the middle of a generated function, in no table of its jumps'] += 1
+            elif code.holds(by) == f:
+                left['made by the very function it is in'] += 1
+            else:
+                groups.setdefault(('MIDDLE', shape(img, a)), []).append((n, a, f) + how)
+    for (kind, _s), g in sorted(groups.items(), key=lambda x: (['MISSING', 'CASE', 'MIDDLE'].index(x[0][0]), x[1])):
+        n, a, f, how, by = g[0]
+        print('%s %08x on level %d%s, %s at %08x%s' % (
+            kind, a, n, '' if f == a else ' in the generated %08x' % f, how, by,
+            '' if len(g) == 1 else '; the same code, %d levels in all: %s' % (len({x[0] for x in g}), ' '.join('%d:%x' % x[:2] for x in g[1:]))))
         if shown:
             img = image.image('level%d' % n)
-            print(listing(img, a, 10))
+            print(listing(img, a - 16, 14))
             print('    %s here:' % how)
-            print(listing(img, by - 24, 10) if how == 'made' else '      ' + ' '.join('%08x' % (img.word(x) or 0) for x in range(by - 16, by + 20, 4)))
-    print('%d functions on %d levels; left out: %d addresses made only by code that is not generated either%s'
-          % (len(groups), len(levels), dead, '' if not old else ', %d with no address seen' % unnamed))
+            print(listing(img, by - 24, 12) if how == 'made' else '      ' + ' '.join('%08x' % (img.word(x) or 0) for x in range(by - 16, by + 20, 4)))
+    count = collections.Counter(k for k, _s in groups)
+    print('%d levels: %d missing functions, %d functions with a case that is no label, %d addresses in the middle of a generated function'
+          % (len(levels), count['MISSING'], count['CASE'], count['MIDDLE']))
+    for why, k in left.most_common():
+        print('  left out, %s: %d' % (why, k))
     return 1 if groups else 0
 
 
