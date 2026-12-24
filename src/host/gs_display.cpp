@@ -888,7 +888,7 @@ void gs_display_frame(int win_w, int win_h) {
         }
     }
     // the frame's area in the window (4:3, or the view's shape: frame_viewport)
-    gs::Viewport vp = frame_viewport(d, win_w, win_h);
+    gs::Viewport vp = win_w > 0 && win_h > 0 ? frame_viewport(d, win_w, win_h) : gs::Viewport{};
     gs::vk_targets_original(!enhance::graphics().enhanced);  // (M58)
     if (mrpw::scene_installed()) {  // (the world renderer: the frame's scene, drawn at its places in the primitives)
         std::shared_ptr<mrpw::WorldFrame> wf = mrpw::scene_take();
@@ -898,7 +898,8 @@ void gs_display_frame(int win_w, int win_h) {
         vp.world_3d = &mrpw::mrp_world_draw_mark;
     }
     int mw = 0, mh = 0;
-    if (const std::vector<uint8_t>* movie = movie_hw_shown(mw, mh)) {  // a movie playing: its picture (libmovie.h)
+    if (win_w <= 0 || win_h <= 0) {  // (minimised: nothing drawn, as gs_display_draw)
+    } else if (const std::vector<uint8_t>* movie = movie_hw_shown(mw, mh)) {  // a movie playing: its picture (libmovie.h)
         gs::TexImage img;
         img.w = mw;
         img.h = mh;
@@ -1236,6 +1237,9 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     d.w = f.w;
     d.h = f.h;
     g_drawn = d;
+    // (a minimised window is 0 x 0 on Windows: nothing drawn, the targets keep their last picture. With a Render Resolution of
+    // the view's pixels they were made again 0 x 0, which Vulkan has no image for: the clear of it closed the game)
+    if (win_w <= 0 || win_h <= 0) return;
     gs::Viewport vp = frame_viewport(d, win_w, win_h);
     vp.vu_flat = f.travel && !f.travel_wide && vp.xscale < 1.0f;  // (a picture wider than 4:3)
     if (f.travel && vp.xscale < 1.0f) travel_clear(f.prims);

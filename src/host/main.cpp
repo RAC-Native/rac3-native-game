@@ -349,8 +349,10 @@ struct Pacer {
     bool watch = false;
     double watch_t0 = 0.0;
     int watch_n = 0;
-    void wait() {
-        if (!timed) {
+    // (`minimised`: a window 0 x 0 on Windows, whose Vulkan present waits for no refresh: the clock's steps meanwhile)
+    void wait(bool minimised) {
+        if (minimised) watch_n = 0;
+        if (!timed && !minimised) {
             if (!watch) return;
             const double now = glfwGetTime();
             if (watch_n++ == 0) watch_t0 = now;
@@ -1299,7 +1301,7 @@ int main(int /*argc*/, char** /*argv*/) {
             }
             {
                 RAC3_PROF_ZONE(kPacing);
-                pacer.wait();
+                pacer.wait(fb_w <= 0 || fb_h <= 0);
             }
             {
                 RAC3_PROF_ZONE(kPresent);
@@ -1500,7 +1502,7 @@ int main(int /*argc*/, char** /*argv*/) {
         }
         {
             RAC3_PROF_ZONE(kPacing);
-            pacer.wait();
+            pacer.wait(fb_w <= 0 || fb_h <= 0);
         }
         {
             RAC3_PROF_ZONE(kPresent);
