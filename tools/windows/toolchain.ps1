@@ -117,6 +117,50 @@ if ($missing) {
     Update-Keyring
 }
 
+# The files the packages hold as hard links to another of their files: the clang package's clang.exe is one to clang++.exe
+# (clang picks C or C++ by its own file name, so a copy works the same). A drive that is not NTFS (exFAT or FAT32: an
+# external drive, a USB stick) cannot hold hard links: pacman says "Can't create" for them and goes on without them, and
+# CMake then finds no C compiler (rac1-native-game #88, #126). The missing ones are copied from their target.
+$LinkedFiles = [ordered]@{
+    'clang.exe' = 'clang++.exe'; 'clang-cpp.exe' = 'clang++.exe'
+    'x86_64-w64-mingw32-clang.exe' = 'clang++.exe'; 'x86_64-w64-mingw32-clang++.exe' = 'clang++.exe'
+    'lld.exe' = 'ld.exe'; 'llvm-cov.exe' = 'gcov.exe'; 'unzip.exe' = 'bsdunzip.exe'
+    'libdeflate-gzip.exe' = 'libdeflate-gunzip.exe'
+}
+function Repair-LinkedFiles {
+    $bin = Join-Path $Msys 'clang64\bin'
+    $copied = @()
+    foreach ($name in $LinkedFiles.Keys) {
+        $file = Join-Path $bin $name
+        $target = Join-Path $bin $LinkedFiles[$name]
+        if (-not (Test-Path $file) -and (Test-Path $target)) {
+            try {
+                Copy-Item $target $file
+                $copied += $name
+            } catch { Step "Could not copy $($LinkedFiles[$name]) to $name ($_)" }
+        }
+    }
+    if ($copied) { Step "Copied $($copied -join ', ') (the package has them as hard links, which this drive cannot hold)" }
+}
+Repair-LinkedFiles
+
+# The compilers themselves can be missing with their package installed (an antivirus, an unpacking stopped halfway), and
+# pacman -T then says nothing is missing: the package is installed again
+$compilers = @('clang.exe', 'clang++.exe') | ForEach-Object { Join-Path $Msys "clang64\bin\$_" }
+if ($compilers | Where-Object { -not (Test-Path $_) }) {
+    Step 'Installing the compiler again (clang.exe or clang++.exe is missing)'
+    if ((Invoke-Msys 'pacman -S --noconfirm mingw-w64-clang-x86_64-clang') -ne 0) {
+        Fail 'Installing the compiler failed. Check the internet connection, then run the setup again.'
+    }
+    Repair-LinkedFiles
+    $lost = $compilers | Where-Object { -not (Test-Path $_) }
+    if ($lost) {
+        Fail ("$($lost -join ', ') is still missing after installing it again. An antivirus (Windows Security too) may be " +
+              "removing it: look in its protection history, allow the file (or exclude the folder $ToolDir), then run the " +
+              "setup again.")
+    }
+}
+
 # The certificates CLANG64's programs check HTTPS with (CMake downloading the libraries of cmake/dependencies.cmake): its
 # ca-certificates package makes them with CLANG64's p11-kit, which breaks in a folder with a space in its path (it
 # runs its trust tool by a path cut at the space) and leaves the files empty: "error adding trust anchors" at the
