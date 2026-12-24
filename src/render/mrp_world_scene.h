@@ -33,6 +33,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -235,6 +236,12 @@ struct ScenePass {
     uint32_t run_first = 0, run_count = 0;
     uint32_t wfirst = 0;  // its first write
 };
+// (M6) the effects' lines and points of one kind (its range and PRIM): how many, and the first's frame, level and place (GS 12.4)
+struct FxLines {
+    uint64_t count = 0, serial = 0;
+    int level = -1;
+    std::array<uint32_t, 6> first{};  // X0 Y0 X1 Y1 Z RGBA
+};
 struct SceneFrame {
     uint64_t serial = 0;
     std::vector<ScenePass> passes;
@@ -256,7 +263,9 @@ struct SceneFrame {
     uint64_t moby_other_class = 0;  // (a moby draw's packet found in another class than its moby's)
     uint64_t moby_clip = 0, moby_lacking = 0, moby_tpl_bad = 0;  // (the moby draw starts left to their program: why)
     uint64_t tex_unknown = 0;
-    uint64_t fx_sprites = 0, fx_lines = 0;  // (M6) the effects' sprites (two triangles each) and lines / points (not drawn)
+    uint64_t fx_sprites = 0, fx_lines = 0;  // (M6) the effects' sprites (two triangles each) and lines / points (drawn with
+    uint64_t fx_lines_drawn = 0;            // RAC3_MRPW_LINES=1 only: the lines, as two triangles)
+    std::map<std::pair<int, uint32_t>, FxLines> fx_line_kinds;  // (by range, PRIM)
     double ms = 0;
     bool ok = false;
     // (the check, RAC3_MRPW_SCENE_CHECK) per draw start in order: its program, start, and the kicks the CPU makes of it

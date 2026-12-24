@@ -1196,6 +1196,9 @@ ground's vertices; levels 31 to 34 have a backdrop behind everything and need no
   `RAC3_RAMHASH=1`, `RAC3_RAMDUMPS=<f1>,..:<prefix>` EE RAM hashed after every frame, dumped at those frames; `RAC3_CLOCK=<unix
   seconds>` the clock the game reads (sceCdReadClock) fixed, for runs compared frame by frame (level 16 reads it; M11); `RAC3_MRPW_TARGETDBG=1` where the world renderer's marks draw.
 - `RAC3_MRPW_PROJ=1` projection 1 (M4 / M5's), default 0 (render_view.h); `RAC3_MRPW_FX=0` the sky and particles left to the replica;
+  `RAC3_MRPW_LINES=1` (testing) the GS lines among the sky's, the particles' and set 8's primitives drawn, one GS pixel thick: this
+  renderer leaves them out otherwise, and the replica does not draw them either. The exit report says how many each range had, of
+  which PRIM, and where the first was;
   `RAC3_VIEW_FOV_SCALE` (testing) projection 0's field of view.
 - `RAC3_MRPW_FOG=0|1|2`; `RAC3_MRPW_DIR` the assets' directory; `RAC3_MRPW_TFRAG_GPU=0` the terrain's draws on their program.
 - `RAC3_MRPM=0` the mobys left to the batch MRP (M4's mode; the Rendering tab's checkbox); `RAC3_MRPM_FALLBACK=replica` a frame whose
