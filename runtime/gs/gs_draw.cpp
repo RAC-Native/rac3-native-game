@@ -220,6 +220,7 @@ float g_vk_blend_fix = -1.0f;
 void vk_bind(int want, bool want_lr = false);
 // (M23) a new image cleared whole (colour 0, depth 1), left in `final`
 void vk_clear_new(vk::GpuImage& img, bool depth, VkImageLayout final) {
+    if (img.image == VK_NULL_HANDLE) return;  // (none was made: a size of 0, or no memory for it)
     vk::end_rendering();
     vk::transition_image(vk::cmd(), img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     if (depth) {
