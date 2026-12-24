@@ -204,6 +204,9 @@ def update_git(channel, tag):
         if branch != "HEAD" and old_head:
             subprocess.run(["git", "reset", "--hard", "-q", old_head], cwd=ROOT,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # (engine/ back too: left at the new version's commit, git shows it as a local change and the next update refuses)
+        subprocess.run(["git", "submodule", "update", "--init", "--recursive"], cwd=ROOT,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     if channel == "stable":
         print(f"  Fetching release {tag}...", flush=True)
