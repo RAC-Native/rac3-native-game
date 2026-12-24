@@ -323,7 +323,7 @@ def setup_due():
     exe = os.path.join(ROOT, "build", "rac3-native" + (".exe" if os.name == "nt" else ""))
     if not os.path.isfile(exe):
         due.append("the game is not built yet")
-    state = json.load(open(STATE)) if os.path.exists(STATE) else {}
+    state = setup_update.load_state()  # ({} when missing or cut short by a full disk)
     if not state.get("iso") or not os.path.isfile(state["iso"]):
         due.append("the disc image is not set up")
     if ok:
@@ -384,7 +384,7 @@ def main():
     step(2, total, "Your disc image")
     os.makedirs(os.path.join(ASSETS, "iso"), exist_ok=True)
     os.makedirs(os.path.join(ASSETS, "dumps"), exist_ok=True)
-    state = json.load(open(STATE)) if os.path.exists(STATE) else {}
+    state = setup_update.load_state()  # ({} when missing or cut short by a full disk)
 
     iso = a.iso or state.get("iso")
     if not iso and sys.stdin is not None and sys.stdin.isatty():  # (setup.cmd double-clicked)
