@@ -12,10 +12,11 @@ of the data holds (`pointer`) or that a generated function makes (`made`: a lui 
 generated function nor a label in one. Which function each is in comes from the generator's own listings. A line each, once for all the
 levels with the same code:
     MISSING  a function starts there and is not generated
+    INSIDE   the same, but the listings put it in code nothing generates: words before it that nothing reaches
     CASE     a case of a switch in a generated function, without its label there
     MIDDLE   the middle of a generated function, its address made by another one: a second entry (then it is
              passed to a call or stored), or a number that looks like one
-Not seen: an address whose halves two branches set."""
+Not seen: an address whose halves are joined over a branch backward."""
 import bisect
 import collections
 import glob
@@ -57,35 +58,64 @@ def in_unit(path):
             {int(a, 16) for a in re.findall(r'\bL_([0-9a-f]+):', text)})
 
 
+def branch(w, a):
+    """(target, conditional, its delay slot only when taken) of a branch or a j at a, or None."""
+    op, rt = w >> 26, w >> 16 & 31
+    if op == 2:
+        return (a + 4) & 0xf0000000 | (w & 0x3ffffff) << 2, False, False
+    if op in (4, 5, 6, 7, 20, 21, 22, 23) or op == 1 and rt < 4 or op in (16, 17, 18) and w >> 21 & 31 == 8:
+        likely = op >= 20 or (op == 1 and rt & 2 != 0) or op in (16, 17, 18) and rt & 2 != 0
+        return a + 4 + 4 * ((w & 0xffff) - ((w & 0x8000) << 1)), w >> 16 != 0x1000, likely
+    return None
+
+
 def makers(img, heads):
-    """{code address: [where the code makes it]}: the registers' constants (lui, addiu / addu / ori on them, copies) in the order of the
-    code, forgotten where a function starts (`heads`) and, the callee's to use, after a call. What only another path sets is not seen."""
+    """{code address: [where the code makes it]}: the registers' constants (lui, addiu / addu / ori on them, copies), along the code and
+    its branches forward, forgotten where a function starts (`heads`) and, the callee's to use, after a call."""
     lo, hi = img.code[-1]
-    val, called, out = {}, None, {}
+    val, at, called, out = {}, {}, None, {}  # (register: its values; the same at the targets of the branches passed)
+
+    def join(x, y):
+        return {r: (x.get(r, frozenset()) | y.get(r, frozenset())) for r in x.keys() | y.keys()}
+
+    leave = None  # (address, its branch, the registers before its delay slot)
     for a in range(lo, hi, 4):
         if a in heads:
-            val, called = {}, None
-        elif a == called:
-            val = {r: v for r, v in val.items() if 16 <= r <= 23 or r in (28, 30)}
+            val, called, leave = {}, None, None
+            at.pop(a, None)
+        else:
+            if a == called:
+                val = {r: v for r, v in val.items() if 16 <= r <= 23 or r in (28, 30)}
+            if leave is not None and a == leave[0] + 8:
+                (to, conditional, likely), before = leave[1:]
+                if to is not None and to >= a:
+                    at[to] = join(at.get(to, {}), val)
+                val, leave = (before if likely else val) if conditional else {}, None
+            if a in at:
+                val = join(val, at.pop(a))
         w = img.word(a)
         op, rs, rt, rd = w >> 26, w >> 21 & 31, w >> 16 & 31, w >> 11 & 31
         if op == 3 or op == 0 and w & 0x3f == 9:
             called = a + 8
+        b = (None, False, False) if w == JR_RA else branch(w, a)
+        if b is not None:
+            leave = a, b, dict(val)
         v, r = None, level_map.writes(w)
         if op == 0xf:
-            v = (w & 0xffff) << 16
+            v = {(w & 0xffff) << 16}
         elif op == 9 and rs in val:
-            v = val[rs] + (w & 0xffff) - ((w & 0x8000) << 1) & 0xffffffff
+            v = {x + (w & 0xffff) - ((w & 0x8000) << 1) & 0xffffffff for x in val[rs]}
         elif op == 0xd and rs in val:
-            v = val[rs] | w & 0xffff
+            v = {x | w & 0xffff for x in val[rs]}
         elif op == 0 and w & 0x7ff in (0x2d, 0x21, 0x25) and (rs == 0) != (rt == 0):  # a copy
             v = val.get(rs + rt)
         if r is not None:
             val.pop(r, None)
-            if v is not None and r != 0:
-                val[r] = v
-                if op == 9 and lo <= v < hi and v & 3 == 0:
-                    out.setdefault(v, []).append(a)
+            if v and len(v) <= 8 and r != 0:
+                val[r] = frozenset(v)
+                for x in v if op == 9 else ():
+                    if lo <= x < hi and x & 3 == 0:
+                        out.setdefault(x, []).append(a)
     return out
 
 
@@ -138,26 +168,35 @@ class Code:
 def use(img, by):
     """What becomes of the address made at `by`, in the next words: passed to a call, stored, or neither."""
     regs = {img.word(by) >> 16 & 31}
-    for a in range(by + 4, by + 80, 4):
+    b = branch(img.word(by - 4), by - 4)
+    a = by + 4 if b is None or b[1] else b[0]  # (made in the delay slot of a jump: on from its target)
+    for _k in range(24):
         w = img.word(a)
+        if w is None:
+            break
         op = w >> 26
         if op == 0x2b and w >> 16 & 31 in regs:
             return 'stored at %08x' % a
         call = op == 3 or op == 0 and w & 0x3f == 9
-        if call or w == JR_RA:
+        b = branch(w, a)
+        on = a + 4
+        if call or w == JR_RA or b is not None and not b[1]:
             slot = img.word(a + 4)
             if slot >> 26 == 0x2b and slot >> 16 & 31 in regs:
                 return 'stored at %08x' % (a + 4)
             regs.discard(level_map.writes(slot))
             if call and regs & set(range(4, 12)):
                 return 'passed to %s' % ('%08x' % ((a + 4) & 0xf0000000 | (w & 0x3ffffff) << 2) if op == 3 else 'a call by a register')
-            regs &= set(range(16, 24))
+            if call:
+                regs &= set(range(16, 24))
+            on = a + 8 if b is None else b[0]
         elif op == 0 and w & 0x7ff in (0x2d, 0x21, 0x25) and (w >> 21 & 31 == 0) != (w >> 16 & 31 == 0) and (w >> 21 | w >> 16) & 31 in regs:
             regs.add(w >> 11 & 31)
         else:
             regs.discard(level_map.writes(w))
         if not regs or w == JR_RA:
             break
+        a = on
     return 'neither passed nor stored nearby'
 
 
@@ -270,6 +309,8 @@ def main():
                 left['not in code'] += 1
             elif f == a:
                 groups.setdefault(('MISSING', shape(img, a)), []).append((n, a, f) + how)
+            elif f not in have and how[0] == 'made' and not use(img, by).startswith('neither'):
+                groups.setdefault(('INSIDE', shape(img, a)), []).append((n, a, f) + how)  # (words nothing reaches before the function)
             elif f not in have:
                 left['inside a function nothing generated has: listed itself if something names it'] += 1
             elif how[0] == 'pointer':  # (a table's?)
@@ -281,10 +322,10 @@ def main():
                 left['made by the very function it is in'] += 1
             else:
                 groups.setdefault(('MIDDLE', shape(img, a)), []).append((n, a, f) + how)
-    for (kind, _s), g in sorted(groups.items(), key=lambda x: (['MISSING', 'CASE', 'MIDDLE'].index(x[0][0]), x[1])):
+    for (kind, _s), g in sorted(groups.items(), key=lambda x: (['MISSING', 'INSIDE', 'CASE', 'MIDDLE'].index(x[0][0]), x[1])):
         n, a, f, how, by = g[0]
         print('%s %08x on level %d%s, %s at %s%s' % (
-            kind, a, n, '' if f == a else ' in the generated %08x' % f, how,
+            kind, a, n, '' if f == a else ' in %08x, not generated' % f if kind == 'INSIDE' else ' in the generated %08x' % f, how,
             '%08x' % by if how == 'pointer' else '%08x, %s' % (by, use(image.image('level%d' % n), by)),
             '' if len(g) == 1 else '; the same code, %d levels in all: %s' % (len({x[0] for x in g}), ' '.join('%d:%x' % x[:2] for x in g[1:]))))
         if shown:
@@ -293,8 +334,8 @@ def main():
             print('    %s here:' % how)
             print(listing(img, by - 24, 12) if how == 'made' else '      ' + ' '.join('%08x' % (img.word(x) or 0) for x in range(by - 16, by + 20, 4)))
     count = collections.Counter(k for k, _s in groups)
-    print('%d levels: %d missing functions, %d functions with a case that is no label, %d addresses in the middle of a generated function'
-          % (len(levels), count['MISSING'], count['CASE'], count['MIDDLE']))
+    print('%d levels: %d missing functions, %d more behind words nothing reaches, %d functions with a case that is no label, %d addresses in the middle of a generated function'
+          % (len(levels), count['MISSING'], count['INSIDE'], count['CASE'], count['MIDDLE']))
     for why, k in left.most_common():
         print('  left out, %s: %d' % (why, k))
     return 1 if groups else 0
