@@ -6,9 +6,10 @@ once an address, in the log) and the game goes on without it: the taxi's smoke s
     python3 tools/checks/skipped_functions.py --since <commit> [level ..]   what the scan of that commit missed and today's finds
     --show with either: the code of each named one, and the code or the words around what names it
 
-Reads the levels' images and the generated code the setup made; no game run, no build. The first form lists each piece of code that
-starts after a function's end, is neither called nor branched to, and is no function or part of one there: `pointer` a word of the
-image is its address, `made` a lui and an addiu / ori nearby make it, `unnamed` neither (often code the game itself never uses)."""
+Reads the levels' images and the generated code the setup made; no game run, no build. The first form lists the code that is neither a
+function nor part of one there and either starts after a function's end, neither called nor branched to, or has its address made by the
+code: `pointer` a word of the image is its address, `made` the code makes it (by a lui and what is added to it), `unnamed` neither
+(often code the game itself never uses)."""
 import glob
 import json
 import os
@@ -22,10 +23,10 @@ R = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CODEGEN = os.path.join(R, 'tools', 'codegen')
 sys.path[:0] = [CODEGEN, os.path.join(R, 'engine', 'tools', 'codegen')]
 import image  # noqa: E402
+import level_map  # noqa: E402
 import level_unit  # noqa: E402
 import r5900dis  # noqa: E402
 
-NEAR = 64  # words between a lui and the addiu that ends the address
 JR_RA = 0x03e00008
 CORE_END = 0x1d5680  # (the core is the same on every level: it holds no address of one, as level_unit.callbacks takes it)
 
@@ -67,28 +68,35 @@ def starts(img):
     return out
 
 
-def makers(img, wanted):
-    """{address: where a lui and an addiu / ori at most NEAR words later make it}, the half followed through register copies; what
-    else writes the register is not looked at (it may be on another path)."""
+def makers(img, heads):
+    """{code address: where the code makes it}: the registers' constants (lui, addiu / addu / ori on them, copies) in the order of the
+    code, forgotten where a function starts (`heads`) and, the callee's to use, after a call. What only another path sets is not seen."""
     lo, hi = img.code[-1]
-    halves, out = [], {}
+    val, called, out = {}, None, {}
     for a in range(lo, hi, 4):
+        if a in heads:
+            val, called = {}, None
+        elif a == called:
+            val = {r: v for r, v in val.items() if 16 <= r <= 23 or r in (28, 30)}
         w = img.word(a)
-        op, rs, rt = w >> 26, w >> 21 & 31, w >> 16 & 31
+        op, rs, rt, rd = w >> 26, w >> 21 & 31, w >> 16 & 31, w >> 11 & 31
+        if op == 3 or op == 0 and w & 0x3f == 9:
+            called = a + 8
+        v, r = None, level_map.writes(w)
         if op == 0xf:
-            halves.append((a, (w & 0xffff) << 16, {rt}))
+            v = (w & 0xffff) << 16
+        elif op == 9 and rs in val:
+            v = val[rs] + (w & 0xffff) - ((w & 0x8000) << 1) & 0xffffffff
+        elif op == 0xd and rs in val:
+            v = val[rs] | w & 0xffff
         elif op == 0 and w & 0x7ff in (0x2d, 0x21, 0x25) and (rs == 0) != (rt == 0):  # a copy
-            for h in halves:
-                if rs + rt in h[2]:
-                    h[2].add(w >> 11 & 31)
-        elif op in (9, 0xd):
-            halves = [h for h in halves if a - h[0] <= 4 * NEAR]
-            imm = w & 0xffff
-            if op == 9:
-                imm -= (imm & 0x8000) << 1
-            for _at, top, regs in halves:
-                if rs in regs and (top + imm) & 0xffffffff in wanted:
-                    out.setdefault((top + imm) & 0xffffffff, a)
+            v = val.get(rs + rt)
+        if r is not None:
+            val.pop(r, None)
+            if v is not None and r != 0:
+                val[r] = v
+                if op != 0xf and op != 0 and lo <= v < hi and v & 3 == 0:
+                    out.setdefault(v, a)
     return out
 
 
@@ -146,22 +154,24 @@ def main():
         inside, have, labels = 0, None, set()
         if old:
             new = sorted(set(level_unit.callbacks(img)) - old(n) - img.jal_targets())
+            made = makers(img, img.jal_targets() | set(level_unit.callbacks(img)))
         else:
             unit = os.path.join(top, 'level%d.cpp' % n)
             if not os.path.isfile(unit):
                 print('level %d: no generated code' % n)
                 continue
             have, labels = in_unit(unit)
-            new = [a for a in starts(img) if a not in have]
-            inside = sum(a in labels for a in new)
-            new = [a for a in new if a not in labels]
+            after = [a for a in starts(img) if a not in have]
+            inside = sum(a in labels for a in after)
+            after = [a for a in after if a not in labels]
+            made = makers(img, img.jal_targets() | have | set(after))
+            new = sorted(set(after) | {t for t in made if t not in have and t not in labels})
         words = struct.unpack_from('<%dI' % (len(img.data) // 4), img.data, 0)
         wanted = set(new)
         points = {}
         for i, w in enumerate(words):
             if w in wanted and img.base + 4 * i >= CORE_END:
                 points.setdefault(w, img.base + 4 * i)
-        made = makers(img, wanted)
         for a in new:
             how = ('pointer at %08x' % points[a] if a in points else 'made at %08x' % made[a] if a in made else 'unnamed')
             print('level %d: %08x %s' % (n, a, how))
