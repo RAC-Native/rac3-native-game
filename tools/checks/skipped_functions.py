@@ -6,8 +6,10 @@ once an address, in the log) and the game goes on without it: the taxi's smoke s
     python3 tools/checks/skipped_functions.py --since <commit> [level ..]   what the scan of that commit missed and today's finds
 
 Reads the levels' images and the generated code the setup made; no game run, no build. The first form lists each piece of code that
-starts after a function's end, is neither called nor branched to and is not registered with the dispatcher: `pointer` a word of the
+starts after a function's end, is neither called nor branched to, and is no function or part of one there: `pointer` a word of the
 image is its address, `made` a lui and an addiu / ori nearby make it, `unnamed` neither (often code the game itself never uses)."""
+import glob
+import json
 import os
 import re
 import struct
@@ -25,16 +27,23 @@ NEAR = 64  # words between a lui and the addiu that ends the address
 JR_RA = 0x03e00008
 
 
-def registered():
-    """{level: addresses} of the generated code's registrations."""
-    out = {}
-    top = os.path.join(os.environ.get('RAC3_GENERATED_SRC') or os.path.join(image.ASSETS, 'generated', 'src'), 'src', 'game', 'level')
-    for d, _dirs, files in os.walk(top):
-        for f in files:
-            if f.endswith('.cpp'):
-                for a, lv in re.findall(r'dispatch_register\w*\(0x([0-9a-f]+)u?, [^;]*?, (\d+)[,)]', open(os.path.join(d, f), errors='replace').read()):
-                    out.setdefault(int(lv), set()).add(int(a, 16))
-    return out
+def generated():
+    """The folder of the levels' generated code: RAC3_GENERATED_SRC, the setup's, or the one a build here was configured with."""
+    tops = [os.environ.get('RAC3_GENERATED_SRC'), os.path.join(image.ASSETS, 'generated', 'src')]
+    for c in sorted(glob.glob(os.path.join(R, 'build*', 'CMakeCache.txt'))):
+        tops += re.findall(r'^RAC3_GENERATED_SRC:\w+=(.+)$', open(c, errors='replace').read(), re.M)
+    for top in tops:
+        for d in (os.path.join(top, 'game', 'level'), os.path.join(top, 'src', 'game', 'level')) if top else ():
+            if glob.glob(os.path.join(d, 'level[0-9]*.cpp')):
+                return d
+    return None
+
+
+def in_unit(path):
+    """(the functions the level's unit registers, the labels inside them: a switch's cases too)"""
+    text = open(path, errors='replace').read()
+    return ({int(a, 16) for a in re.findall(r'\bdispatch_register\w*\(0x([0-9a-f]+)', text)},
+            {int(a, 16) for a in re.findall(r'\bL_([0-9a-f]+):', text)})
 
 
 def starts(img):
@@ -56,23 +65,27 @@ def starts(img):
 
 
 def makers(img, wanted):
-    """{address: where a lui and an addiu / ori at most NEAR words later make it}, whatever register each names."""
+    """{address: where a lui and an addiu / ori at most NEAR words later make it}, the half followed through register copies; what
+    else writes the register is not looked at (it may be on another path)."""
     lo, hi = img.code[-1]
     halves, out = [], {}
     for a in range(lo, hi, 4):
         w = img.word(a)
-        op = w >> 26
+        op, rs, rt = w >> 26, w >> 21 & 31, w >> 16 & 31
         if op == 0xf:
-            halves.append((a, (w & 0xffff) << 16))
+            halves.append((a, (w & 0xffff) << 16, {rt}))
+        elif op == 0 and w & 0x7ff in (0x2d, 0x21, 0x25) and (rs == 0) != (rt == 0):  # a copy
+            for h in halves:
+                if rs + rt in h[2]:
+                    h[2].add(w >> 11 & 31)
         elif op in (9, 0xd):
             halves = [h for h in halves if a - h[0] <= 4 * NEAR]
             imm = w & 0xffff
             if op == 9:
                 imm -= (imm & 0x8000) << 1
-            for _at, top in halves:
-                t = (top + imm) & 0xffffffff
-                if t in wanted:
-                    out.setdefault(t, a)
+            for _at, top, regs in halves:
+                if rs in regs and (top + imm) & 0xffffffff in wanted:
+                    out.setdefault((top + imm) & 0xffffffff, a)
     return out
 
 
@@ -81,7 +94,13 @@ def old_scan(commit):
     m = types.ModuleType('level_unit_old')
     m.__file__ = os.path.join(CODEGEN, 'level_unit.py')
     exec(compile(src, commit + ':level_unit.py', 'exec'), m.__dict__)
-    return m.callbacks
+
+    def listed(n):  # (level 1's list is written by hand; the others' take its functions at their copies too)
+        if n == 1:
+            text = subprocess.run(['git', '-C', R, 'show', commit + ':tools/codegen/gen/mkall/level1.json'], check=True, capture_output=True, text=True).stdout
+            return {int(x, 16) for x in json.loads(text)['callbacks']}
+        return {int(x, 16) for x in m.spec(n)['callbacks']}
+    return listed
 
 
 def main():
@@ -94,19 +113,24 @@ def main():
     levels = [int(x) for x in args] or image.levels()
     if not levels:
         sys.exit('no level images under %s: run the setup first' % image.ASSETS)
-    have = {} if old else registered()
-    if not old and not have:
-        sys.exit('no generated code of the levels under %s: run the setup first' % image.ASSETS)
+    top = None if old else generated()
+    if not old and top is None:
+        sys.exit("no generated code of the levels: run the setup, or set RAC3_GENERATED_SRC to the build's")
     total = 0
     for n in levels:
         img = image.image('level%d' % n)
+        inside = 0
         if old:
-            new = sorted(set(level_unit.callbacks(img)) - set(old(img)) - img.jal_targets())
-        elif n not in have:
-            print('level %d: no generated code' % n)
-            continue
+            new = sorted(set(level_unit.callbacks(img)) - old(n) - img.jal_targets())
         else:
-            new = [a for a in starts(img) if a not in have[n]]
+            unit = os.path.join(top, 'level%d.cpp' % n)
+            if not os.path.isfile(unit):
+                print('level %d: no generated code' % n)
+                continue
+            have, labels = in_unit(unit)
+            new = [a for a in starts(img) if a not in have]
+            inside = sum(a in labels for a in new)
+            new = [a for a in new if a not in labels]
         words = struct.unpack_from('<%dI' % (len(img.data) // 4), img.data, 0)
         wanted = set(new)
         points = {}
@@ -119,7 +143,8 @@ def main():
             print('level %d: %08x %s' % (n, a, how))
         named = sum(a in points or a in made for a in new)
         total += named
-        print('level %d: %d functions, %d of them named' % (n, len(new), named), flush=True)
+        print('level %d: %d functions, %d of them named; %d more are parts of a generated function (the cases of a switch)'
+              % (n, len(new), named, inside), flush=True)
     return 1 if total else 0
 
 

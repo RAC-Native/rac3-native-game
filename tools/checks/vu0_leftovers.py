@@ -8,7 +8,8 @@ one, found because levels 12, 30 and 35 stopped). Reads the levels' images the s
 --known looks only for the caller already known, which levels 12, 30 and 35 must show: the check of the check.
 
 A line a finding: the level, the instruction that reads (or the call whose callee does), the registers (lanes), the calls that left them.
-Not followed: a call or a jump by a register (jalr, jump tables) and VU0's microprograms; so none found is not a proof."""
+Listed only when such a routine is the last writer on every path to the read, and of every lane read of the register. Not followed: a
+call or a jump by a register (jalr, jump tables), a recursion and VU0's microprograms; so none found is not a proof."""
 import os
 import sys
 
@@ -141,9 +142,20 @@ def regs_of(m):
 EVERY = (1 << 133) - 1
 
 
+def whole(r, live):
+    """The lanes read of the registers of which `live` holds every lane read: a register partly written since (a vector stored with
+    its fourth lane never set) says nothing."""
+    m = 0
+    for k in range(34):
+        f = r >> 4 * k & 15
+        if f and f & ~(live >> 4 * k) == 0:
+            m |= f << 4 * k
+    return m
+
+
 class Flow:
-    """The VU0 lanes a routine of `left` {address: lanes, as bits} left, followed through the code: past the calls, into the functions
-    called and back in the callers."""
+    """The VU0 lanes whose last writer is a routine of `left` {address: lanes, as bits} on every path to an instruction, followed past the
+    calls, into the functions called and back in the callers."""
 
     def __init__(self, word, left):
         self.word, self.left, self.effect = word, left, {}
@@ -156,77 +168,81 @@ class Flow:
             e = self.effect[w] = bits(r), bits(d)
         return e
 
+    def run(self, a, live, gen, sink=None):
+        """The instruction (a branch or call with its delay slot) at a with the lanes `live`: ([(next, lanes)], lanes at a return or
+        None). `sink` (reads, gens) takes what is read and left."""
+        w = self.word(a)
+        if w is None:
+            return [], None
+        op = w >> 26
+
+        def does(x, at, live):
+            r, d = self.cop2(x)
+            if sink is not None and r & live:
+                r = whole(r, live)
+                if r:
+                    sink[0][at] = sink[0].get(at, 0) | r
+            return live & ~d
+
+        if op in (0x12, 0x36, 0x3e):
+            live = does(w, a, live)
+            if op == 0x12 and w >> 25 & 1 and w & 63 in (0x38, 0x39):  # (vcallms: a microprogram, not followed)
+                live = 0
+        s = step(w, a)
+        if s is None:
+            return [(a + 4, live)], None
+        slot = does(self.word(a + 4) or 0, a + 4, live)
+        if op == 0 and w & 63 == 8:  # (jr: a return; by another register the targets are not followed)
+            return [], slot if w >> 21 & 31 == 31 else None
+        t = (a + 4) & 0xf0000000 | (w & 0x3ffffff) << 2
+        if op in (2, 3) and t in self.left:
+            slot &= ~self.left[t]
+            if gen:
+                slot |= self.left[t]
+                if sink is not None:
+                    sink[1][a] = t, self.left[t]
+            return ([], slot) if op == 2 else ([(a + 8, slot)], None)
+        if op == 3:
+            r, keeps = self.kill(t)
+            r = whole(r, slot)
+            if r and sink is not None:
+                sink[0][a] = sink[0].get(a, 0) | r
+            slot &= keeps
+            if gen:
+                g = self.leaves(t)
+                slot |= g
+                if g and sink is not None:
+                    sink[1][a] = t, g
+            return [(a + 8, slot)], None
+        if not s[0]:  # (a call by a register: not followed)
+            return [(a + 8, 0)], None
+        return [(b, live if s[1] and b == a + 8 else slot) for b in s[0]], None
+
     def walk(self, entry, live, gen):
-        """From `entry` with the lanes `live`: ({address: lanes read}, lanes live at a return, [(call, callee, lanes it leaves)])."""
-        state, todo, reads, out, gens = {}, [(entry, live)], {}, 0, {}
+        """From `entry` with the lanes `live`: ({address: lanes read}, lanes at every return, {call: (callee, lanes it leaves)})."""
+        state, todo = {}, [(entry, live)]
         while todo:
             a, live = todo.pop()
-            while gen or live:
-                old = state.get(a)
-                if old is not None and live | old == old:
-                    break
-                live |= old or 0
-                state[a] = live
-                w = self.word(a)
-                if w is None:
-                    break
-                op = w >> 26
-                if op in (0x12, 0x36, 0x3e):
-                    if op == 0x12 and w >> 25 & 1 and w & 63 in (0x38, 0x39):  # (vcallms: a microprogram, not followed)
-                        live = 0
-                    r, d = self.cop2(w)
-                    if r & live:
-                        reads[a] = reads.get(a, 0) | r & live
-                    live &= ~d
-                s = step(w, a)
-                if s is None:
-                    a += 4
+            old = state.get(a)
+            if old is not None:
+                live &= old
+                if live == old:
                     continue
-                r, d = self.cop2(self.word(a + 4) or 0)
-                if r & live:
-                    reads[a + 4] = reads.get(a + 4, 0) | r & live
-                slot = live & ~d
-                call = op == 3 or op == 0 and w & 63 == 9 or op == 1 and (w >> 16 & 31) in (16, 17, 18, 19)
-                if op == 0 and w & 63 == 8:
-                    if w >> 21 & 31 == 31:
-                        out |= slot
-                    break  # (a jump by a register: its targets are entries of their own, or not followed)
-                t = (a + 4) & 0xf0000000 | (w & 0x3ffffff) << 2
-                if op in (2, 3) and t in self.left:
-                    live = slot & ~self.left[t]
-                    if gen:
-                        gens[a] = t, self.left[t]
-                        live |= self.left[t]
-                    if op == 2:
-                        out |= live
-                        break
-                    a += 8
-                elif op == 3:
-                    r, keeps = self.kill(t)
-                    if r & slot:
-                        reads[a] = reads.get(a, 0) | r & slot
-                    live = slot & keeps
-                    if gen:
-                        g = self.leaves(t)
-                        if g:
-                            gens[a] = t, g
-                        live |= g
-                    a += 8
-                elif call:  # (by a register, jalr: not followed)
-                    live = 0
-                    a += 8
-                else:
-                    to, likely, _end = s
-                    todo += [(b, live if likely and b == a + 8 else slot) for b in to]
-                    break
+            state[a] = live
+            todo += self.run(a, live, gen)[0]
+        reads, gens, out = {}, {}, None
+        for a, live in state.items():
+            back = self.run(a, live, gen, (reads, gens))[1]
+            if back is not None:
+                out = back if out is None else out & back
         if gen:
             self.visited |= state.keys()
-        return reads, out, gens
+        return reads, out or 0, gens
 
     def kill(self, f):
-        """(the lanes the function f reads before it writes them, those it can return without writing)"""
+        """(the lanes the function f reads as its caller left them, those it returns with untouched)"""
         if f not in self.kills:
-            self.kills[f] = 0, EVERY  # (a recursion)
+            self.kills[f] = 0, 0  # (a recursion)
             reads, out, _ = self.walk(f, EVERY, False)
             m = 0
             for r in reads.values():
@@ -285,7 +301,7 @@ def main():
         flow = Flow(img.word, {b: bits(left_by(img.word, b)) for b in at})
         calls = 0
         lo, hi = img.code[-1]
-        for a in range(lo, hi, 4):  # (the functions called, then what only pointers reach: from its first call on)
+        for a in range(lo, hi, 4):  # (the functions called, then what only pointers reach: from the return before its first call)
             w = img.word(a)
             if w >> 26 == 3:
                 t = (a + 4) & 0xf0000000 | (w & 0x3ffffff) << 2
@@ -294,7 +310,12 @@ def main():
                     flow.leaves(t)
         for a in range(lo, hi, 4):
             if img.word(a) >> 26 == 3 and a not in flow.visited:
-                flow.leaves(a)
+                b = a
+                while b > lo and img.word(b - 8) != 0x03e00008:
+                    b -= 4
+                flow.leaves(b)
+                if a not in flow.visited:
+                    flow.leaves(a)
         found = len(flow.hits)
         for b, m, by in sorted(flow.hits):
             print('level %d: %08x reads %s, left by %s' % (n, b, name(regs_of(m)),
