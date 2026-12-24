@@ -41,6 +41,15 @@ if ($Root -match '[^\x00-\x7F]' -and -not (Test-Path (Join-Path $Root 'build\rac
           "  C:\Games\rac3-native, then run the setup again.")
 }
 
+# Characters that break the build, said before the tools are downloaded: cmd.exe takes & and ^ for its own (the command that links
+# the program is cut in two), ; splits PATH, and [ is a wildcard for this script. ( , and = break it only in a path without spaces:
+# CMake puts one with spaces in quotes (Program Files (x86) is fine).
+if ($Root -match '[&^;\[]' -or ($Root -notmatch ' ' -and $Root -match '[(,=]')) {
+    Fail ("The game's folder has a character the build tools cannot handle: $($Matches[0])`n" +
+          "    $Root`n" +
+          "  Move the game to a folder without it in its path, for example C:\Games\rac3-native, then run the setup again.")
+}
+
 # One setup at a time: two pacman in the same MSYS2 break each other's work (and its keyring)
 $running = Get-Process pacman, gpg -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -and $_.Path.StartsWith($Msys, [StringComparison]::OrdinalIgnoreCase) }
