@@ -204,6 +204,7 @@ struct GpuTpl {
     const mrp::Packet* moby = nullptr;
     uint8_t table = 0;
     std::shared_ptr<const mrpm::MobyTplX> mx;
+    mrp::OwnedWords words;  // its words in tpl_words(), given back with it
 };
 mrp::GpuWords& tpl_words();
 // the records: shrub rows (16), colours (24 RGBA8), F, ADC, 2 spare; tie rows (16), m, F, the Q found, the culling's bits, the
@@ -283,8 +284,11 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
 // orig: (none) the frame's scene, built on the scene's worker: taken with the frame (gs_display_take, the game's thread),
 // waited for by the drawing (the GL's thread) when it meets the frame's first WorldMark
 struct WorldPlan;  // (M28c: mrp_world_renderer.cpp's)
+struct WorldAssets;
 struct WorldFrame {
     std::shared_ptr<Capture> cap;
+    // the level's assets `scene` and `fx` point into (each build's own), held until the frame is drawn and gone
+    std::shared_ptr<const WorldAssets> assets, fx_assets;
     SceneFrame scene;
     std::atomic<bool> done{false};
     // (M6) the effects' scene (Capture::fx walked), merged into `scene` once both are built (ready())
@@ -323,11 +327,11 @@ std::shared_ptr<PreloadedTextures> scene_preloaded_textures(int level);
 // orig: (none) (mrp_world_renderer.cpp) the level's texture files read
 std::shared_ptr<PreloadedTextures> read_level_textures(int level);
 
-// the level's world asset with its index and templates (loaded at its first use, any thread); the directory (RAC3_MRPW_DIR)
-struct WorldAssets;
-const WorldAssets* world_assets_for(int level);
+// the level's world asset with its index and templates (loaded at its first use, any thread; the last levels' kept, an older one while
+// someone holds it: hold it for as long as a pointer into it is used); the directory (RAC3_MRPW_DIR)
+std::shared_ptr<const WorldAssets> world_assets_for(int level);
 std::string world_asset_dir();
-const TfragLevel& world_assets_tfrag(const WorldAssets* a);
+const TfragLevel& world_assets_tfrag(const WorldAssets& a);
 
 }  // namespace rac3::mrpw
 

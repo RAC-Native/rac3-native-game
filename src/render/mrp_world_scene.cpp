@@ -7,6 +7,7 @@
 
 #include <host/gs_display.h>
 #include <mrp/moby_trace.h>
+#include <render/level_assets.h>
 #include <render/mrp_moby_renderer.h>
 #include <render/mrp_scene.h>
 #include <render/mrp_world_renderer.h>
@@ -217,7 +218,7 @@ bool decide_mobys(int level) {
         ++g_mcs.wet_off;
         return false;
     }
-    const mrpm::MobyAssets* MA = mrpm::moby_assets_ready(level);
+    const std::shared_ptr<const mrpm::MobyAssets> MA = mrpm::moby_assets_ready(level);
     if (MA == nullptr || !g_pending_mobys) {
         ++g_mcs.wet_assets;
         return false;
@@ -530,6 +531,7 @@ struct WorldAssets {
     std::unordered_map<const ShrubPacket*, std::unique_ptr<GpuTpl>> shrub_tpl;  // (pass=2: rac3-wscene2)
     std::unordered_map<const TieDraw*, std::unique_ptr<GpuTpl>> tie_tpl;        // (pass=1: rac3-wscene)
     std::unordered_map<const void*, std::unique_ptr<GpuTpl>> moby_tpl;  // (the mobys': their walk's own, on its thread)
+    std::shared_ptr<const mrpm::MobyAssets> mobys;                     // the level's moby assets, whose packets moby_tpl is of: held as long
     std::unordered_map<const ShrubPacket*, std::vector<uint8_t>> shrub_wr;  // the qwords each shrub packet's VIF list writes
     std::unordered_map<const ShrubPacket*, int> shrub_class_of;              // its class's position in the core's table
     struct CmpSpan {
@@ -538,12 +540,11 @@ struct WorldAssets {
     std::vector<std::array<std::vector<CmpSpan>, 3>> tfrag_spans;  // (M48) contiguous compare spans per (tfrag, lod)
 };
 
-const TfragLevel& world_assets_tfrag(const WorldAssets* a) { return a->tl; }
+const TfragLevel& world_assets_tfrag(const WorldAssets& a) { return a.tl; }
 
 namespace {
 
-std::mutex g_assets_mu;
-std::map<int, std::unique_ptr<WorldAssets>> g_assets;
+LevelAssets<WorldAssets>& g_assets = *new LevelAssets<WorldAssets>("world asset");
 
 uint64_t tfrag_key(const uint8_t* q5, int lod) {
     uint64_t h = 0x9e3779b97f4a7c15ull;
@@ -568,11 +569,9 @@ uint64_t shrub_key(const uint8_t* img, size_t bytes) {
 
 }  // namespace
 
-const WorldAssets* world_assets_for(int level) {
-    std::lock_guard<std::mutex> lk(g_assets_mu);
-    auto& slot = g_assets[level];
-    if (slot) return slot->ok ? slot.get() : nullptr;
-    slot = std::make_unique<WorldAssets>();
+namespace {
+std::shared_ptr<const WorldAssets> load_assets(int level) {
+    const auto slot = std::make_shared<WorldAssets>();
     WorldAssets& A = *slot;
     A.level = level;
     const auto t0 = std::chrono::steady_clock::now();
@@ -651,14 +650,18 @@ const WorldAssets* world_assets_for(int level) {
     A.ok = true;
     std::fprintf(stderr, "[mrpw] level %d's world asset: %zu tfrags, %zu shrub classes, %zu tie classes (%zu draws) in %.0f ms\n", level, A.w.tfrags.size(), A.w.shrubs.size(),
                  A.w.ties.size(), A.tie_views.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-    return &A;
+    return slot;
 }
+}  // namespace
+
+std::shared_ptr<const WorldAssets> world_assets_for(int level) { return g_assets.get(level, load_assets); }
 
 namespace {
 
 // ---- the GPU templates (shrub A, tie A: the asset's kick programs, as the GS reads their kicks) ----
 
-mrp::GpuWords g_tw;  // their words (the renderer binds them)
+// their words (the renderer binds them), a template's its own (GpuTpl::words); never destroyed: the templates give them back to the end
+mrp::GpuWords& g_tw = *new mrp::GpuWords;
 
 // orig: (none) the template's runs: the kick program's stream read as the replica reads the kicks (PRIM of the tags with PRE, the
 // A+D writes, the vertex queue of triangles, strips and fans), a run per stretch of triangles with no register write between
@@ -704,7 +707,7 @@ struct PlanBuild {
         for (auto& c : corners) {
             GpuTpl::Run r;
             r.n = static_cast<uint32_t>(c.size());
-            r.first = c.empty() ? 0 : g_tw.append(c.data(), c.size());
+            r.first = c.empty() ? 0 : t.words.append(g_tw, c.data(), c.size());
             t.runs.push_back(r);
         }
         t.ok = !fail && !t.runs.empty();
@@ -719,20 +722,20 @@ std::unique_ptr<GpuTpl> make_shrub_tpl(const ShrubPacket& p, const ShrubClass& c
     std::vector<uint32_t> words;
     for (uint32_t k = 0; k < n; ++k)
         for (int l = 0; l < 4; ++l) words.push_back(vun::u_of(static_cast<float>(p.pos[k][static_cast<size_t>(l)])));
-    t->pos = g_tw.append(words.data(), words.size());
+    t->pos = t->words.append(g_tw, words.data(), words.size());
     words.clear();
     for (uint32_t k = 0; k < n; ++k) {
         for (int l = 0; l < 3; ++l) words.push_back(vun::u_of(static_cast<float>(p.uv[k][static_cast<size_t>(l)]) * (1.0f / 4096.0f)));
         words.push_back(static_cast<uint32_t>(static_cast<int32_t>(p.uv[k][3])));
     }
-    t->uv = g_tw.append(words.data(), words.size());
+    t->uv = t->words.append(g_tw, words.data(), words.size());
     words.clear();
     for (const ShrubKickVertex& v : p.verts) {
         if (v.colour >= 24 || v.pos >= n || v.q >= n || v.uv >= n) return t;  // (not ok)
         words.push_back(v.pos | (static_cast<uint32_t>(v.q) << 8) | (static_cast<uint32_t>(v.uv) << 16) | (static_cast<uint32_t>(v.colour) << 24));
     }
     if (words.empty()) words.push_back(0);
-    t->kv = g_tw.append(words.data(), words.size());
+    t->kv = t->words.append(g_tw, words.data(), words.size());
     t->nad = 4 * static_cast<uint32_t>(p.textures.size());
     for (size_t k = 0; k < p.textures.size(); ++k)
         for (int j = 0; j < 4; ++j) {
@@ -790,13 +793,13 @@ std::unique_ptr<GpuTpl> make_tie_tpl(const TieDraw& d, const TieClass& c, const 
                                    v.cull_a | static_cast<uint32_t>(v.cull_b) << 16});
     }
     if (words.empty()) words.push_back(0);
-    t->kv = g_tw.append(words.data(), words.size());
+    t->kv = t->words.append(g_tw, words.data(), words.size());
     words.clear();
     const uint32_t ext = static_cast<uint32_t>(d.list.size() / 16);
     for (uint32_t q = 0; q < ext; ++q)
         for (int l = 0; l < 3; ++l) words.push_back(r32(d.list.data() + 16 * q + 4 * static_cast<uint32_t>(l)));
     if (words.empty()) words.push_back(0);
-    t->lw = g_tw.append(words.data(), words.size());
+    t->lw = t->words.append(g_tw, words.data(), words.size());
     t->ext = ext;
     // the A+D slots: each A+D qword the kick sends from the buffer; a TEX0's texture by its prim (VU1 1 + 5 k, k the packet's texture)
     uint32_t at = 0;
@@ -904,11 +907,11 @@ std::unique_ptr<GpuTpl> make_moby_tpl(const mrp::Packet& p, const mrpm::MobyClas
     std::vector<uint32_t> words;
     for (const mrpm::KV& v : X->kv) words.insert(words.end(), {v.w0(), v.w1()});
     if (words.empty()) words.push_back(0);
-    t->kv = g_tw.append(words.data(), words.size());
+    t->kv = t->words.append(g_tw, words.data(), words.size());
     words.clear();
     for (const auto& u : X->uvf) words.insert(words.end(), u.begin(), u.end());
     if (words.empty()) words.push_back(0);
-    t->uv = g_tw.append(words.data(), words.size());
+    t->uv = t->words.append(g_tw, words.data(), words.size());
     // the A+D qwords: each the next qword of the prims region the image holds it at (the prims in the order the switches take them)
     const uint32_t pa = mrpm::moby_prims_at(p);
     const uint32_t nq = static_cast<uint32_t>(p.image.size() / 16);
@@ -989,6 +992,7 @@ struct Walker {
     Program prog = Program::None;
     vu1::ProgramFn fn = nullptr;
     int level = -1;
+    std::shared_ptr<const WorldAssets> assets;  // its level's, which the pointers below are into (held: the level's while this walker is)
     std::map<uint32_t, const ShrubPacket*> shrub_at;  // the packet the last shrub set-up start found at a buffer base
     std::unordered_map<uint64_t, int32_t> tie_tex;     // the tie A draws' TEX0s (TBP .. TH) -> their level textures
     std::array<uint32_t, 0x400> unpack_src{};          // per VU1 qword the EE address its last UNPACK read (0: not known), as rac1's walker
@@ -2980,7 +2984,8 @@ void build(WorldFrame& wf) {
     double wst[kWsN] = {};
     SceneFrame& f = wf.scene;
     f.serial = wf.cap->serial;
-    const WorldAssets* A = world_assets_for(wf.cap->level);
+    wf.assets = world_assets_for(wf.cap->level);
+    const WorldAssets* A = wf.assets.get();
     if (A == nullptr) return;
     auto fresh = [&](Walker*& w) {
         if (w == nullptr || w->level != wf.cap->level) {
@@ -2988,11 +2993,14 @@ void build(WorldFrame& wf) {
             w = new Walker();
             w->vu.st.vf[0].f[3] = 1.0f;  // (vf0 = (0, 0, 0, 1), as the hardware's)
             w->level = wf.cap->level;
+            w->assets = wf.assets;
         }
     };
     fresh(g_walker);
     static const bool parallel = std::getenv("RAC3_MRPM_PARALLEL") == nullptr || std::atoi(std::getenv("RAC3_MRPM_PARALLEL")) != 0;
-    const mrpm::MobyAssets* MA = wf.cap->mobys ? mrpm::moby_assets_for(wf.cap->level) : nullptr;
+    const std::shared_ptr<const mrpm::MobyAssets> mobys = wf.cap->mobys ? mrpm::moby_assets_for(wf.cap->level) : nullptr;
+    if (mobys != nullptr) const_cast<WorldAssets&>(*A).mobys = mobys;  // (this thread's to write)
+    const mrpm::MobyAssets* MA = mobys.get();
     // the mobys' range, apart
     SceneFrame mf;
     mf.serial = wf.cap->serial;
@@ -3401,14 +3409,16 @@ void fx_build(WorldFrame& wf) {
     const auto t0 = std::chrono::steady_clock::now();
     SceneFrame& f = wf.fx;
     f.serial = wf.cap->serial;
+    wf.fx_assets = world_assets_for(wf.cap->level);
     if (g_fx_walker == nullptr || g_fx_walker->level != wf.cap->level) {
         delete g_fx_walker;
         g_fx_walker = new Walker();
         g_fx_walker->vu.st.vf[0].f[3] = 1.0f;
         g_fx_walker->level = wf.cap->level;
+        g_fx_walker->assets = wf.fx_assets;
     }
     Build b(f, *g_fx_walker);
-    b.A = world_assets_for(wf.cap->level);
+    b.A = wf.fx_assets.get();
     b.cap = wf.cap.get();
     for (CaptureRange& cr : wf.cap->fx) {
         capture_bytes(cr, true);  // (M31: the slices copied out, here)

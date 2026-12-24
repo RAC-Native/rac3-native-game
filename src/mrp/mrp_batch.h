@@ -15,9 +15,11 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 namespace rac3::mrp {
@@ -36,7 +38,7 @@ extern const char* const kVuGlsl;
 // A storage buffer of 32-bit words appended on the CPU, the new ones uploaded before a draw (grown as needed). Offsets
 // are in words. append / release / size / data on the game's thread; buffer on the drawing's, which may be another one (the
 // pipelined frame, src/host/gs_display.h): the two meet under a lock. Words released (a template dropped: no batch the drawing
-// may still draw reads them) are reused by later appends, uploaded again before the next draw.
+// may still draw reads them) are reused by later appends, uploaded again before the next draw. release may come from any thread.
 class GpuWords {
 public:
     uint32_t append(const uint32_t* w, size_t n);
@@ -54,6 +56,7 @@ private:
     std::mutex lock_;
     std::vector<uint32_t> words_;
     std::multimap<uint32_t, uint32_t> free_;            // (the words released: size -> offset)
+    std::map<uint32_t, uint32_t> free_at_;              // (the same by offset -> size: neighbours joined, or they would break up for good)
     std::vector<std::pair<uint32_t, uint32_t>> dirty_;  // (reused, not uploaded yet: offset, size)
     unsigned buf_ = 0;
     size_t cap_ = 0, uploaded_ = 0;
@@ -62,6 +65,51 @@ private:
     size_t vk_uploaded_[2] = {0, 0};
     std::vector<std::pair<uint32_t, uint32_t>> vk_dirty_[2];
 };
+
+// A template's words in a GpuWords, given back with it. The template is held by the interning table and by every batch that draws it
+// (std::shared_ptr): its words are reused only once neither does. The GpuWords must outlive every batch (never destroyed).
+class OwnedWords {
+public:
+    OwnedWords() = default;
+    OwnedWords(const OwnedWords&) = delete;
+    OwnedWords& operator=(const OwnedWords&) = delete;
+    ~OwnedWords() {
+        for (const auto& [at, n] : runs_) words_->release(at, n);
+    }
+    uint32_t append(GpuWords& to, const uint32_t* w, size_t n) {
+        const uint32_t at = to.append(w, n);
+        words_ = &to;
+        runs_.emplace_back(at, n);
+        return at;
+    }
+
+private:
+    GpuWords* words_ = nullptr;
+    std::vector<std::pair<uint32_t, size_t>> runs_;
+};
+
+// The clock a drawer's templates age by: the frames in which the VU1 ran a program (not frame_serial itself, which goes on while a frame
+// is shown again: a pause ages nothing). tick at every start, on the VU1's thread; true: time for a sweep.
+class TemplateClock {
+public:
+    bool tick();
+    uint64_t now() const { return now_; }
+    // the templates last used before this frame are dropped (kept for 3600 frames, a minute; RAC3_MRP_TPL_KEEP, testing)
+    uint64_t oldest() const;
+
+private:
+    uint64_t now_ = 0, seen_ = ~0ull, swept_ = 0;
+};
+// The entries of an interning table (hash -> the templates of that hash, each with `used`) not used since `oldest` dropped; how many
+template <class Table>
+size_t drop_unused(Table& table, uint64_t oldest) {
+    size_t n = 0;
+    for (auto it = table.begin(); it != table.end();) {
+        n += std::erase_if(it->second, [oldest](const auto& t) { return t->used < oldest; });
+        it = it->second.empty() ? table.erase(it) : std::next(it);
+    }
+    return n;
+}
 
 // The frames taken so far (gs_display.cpp: each frame's end, where the DMA sink runs): the clock the templates' use is told by.
 uint64_t frame_serial();

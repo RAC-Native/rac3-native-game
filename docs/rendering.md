@@ -1197,7 +1197,7 @@ ground's vertices; levels 31 to 34 have a backdrop behind everything and need no
   seconds>` the clock the game reads (sceCdReadClock) fixed, for runs compared frame by frame (level 16 reads it; M11); `RAC3_MRPW_TARGETDBG=1` where the world renderer's marks draw.
 - `RAC3_MRPW_PROJ=1` projection 1 (M4 / M5's), default 0 (render_view.h); `RAC3_MRPW_FX=0` the sky and particles left to the replica;
   `RAC3_VIEW_FOV_SCALE` (testing) projection 0's field of view.
-- `RAC3_MRPW_FOG=0|1|2`; `RAC3_MRPW_DIR` the assets' directory; `RAC3_MRPW_TFRAG_GPU=0` the terrain's draws on their program.
+- `RAC3_MRPW_FOG=0|1|2`; `RAC3_MRPW_DIR` the assets' directory; `RAC3_MRPW_LEVELS=<n>` the levels whose assets stay in memory (2); `RAC3_MRPW_TFRAG_GPU=0` the terrain's draws on their program.
 - `RAC3_MRPM=0` the mobys left to the batch MRP (M4's mode; the Rendering tab's checkbox); `RAC3_MRPM_FALLBACK=replica` a frame whose
   mobys' classes the assets lack left whole to the replica (default: those draws run on their program by the walker);
   `RAC3_MRPM_PARALLEL=0` the moby range walked after the world's on its VU1; `RAC3_MRPM_DIR` the moby assets' directory.
