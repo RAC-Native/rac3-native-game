@@ -309,6 +309,30 @@ def newest_mtime(paths):
     return newest
 
 
+def forget_moved_build():
+    """After the game's folder was moved, renamed or copied, build/ still names the old place and CMake refuses it ("The
+    current CMakeCache.txt directory is different"): the configurations deleted (the libraries' downloads have their own),
+    the next configure makes them again."""
+    build = os.path.join(ROOT, "build")
+    try:
+        with open(os.path.join(build, "CMakeCache.txt"), encoding="utf-8", errors="replace") as f:
+            home = next((l.split("=", 1)[1].strip() for l in f if l.startswith("CMAKE_HOME_DIRECTORY:")), "")
+    except OSError:
+        return
+    try:
+        if not home or os.path.samefile(home, ROOT):
+            return
+    except OSError:  # (the old place is gone)
+        pass
+    print(f"[setup] the game's folder was moved (it was {home}): the build is configured again")
+    os.remove(os.path.join(build, "CMakeCache.txt"))
+    shutil.rmtree(os.path.join(build, "CMakeFiles"), ignore_errors=True)
+    deps = os.path.join(build, "_deps")
+    for d in os.listdir(deps) if os.path.isdir(deps) else []:
+        if d.endswith(("-subbuild", "-build")):
+            shutil.rmtree(os.path.join(deps, d), ignore_errors=True)
+
+
 # What the build compiles (a file newer than the program: a new version not built yet)
 BUILD_INPUTS = ["CMakeLists.txt", "cmake", "src", "runtime", "third_party", os.path.join("engine", "src"),
                 os.path.join("engine", "CMakeLists.txt")]
@@ -456,6 +480,7 @@ def main():
     # from the disc; and the game links that code. So: first rac3-unpack alone (the loader and the hardware layer,
     # configured without the generated sources), the unpacking, the generation, then the whole build.
     step(4, total, "Unpacking the game's code from the disc")
+    forget_moved_build()
     subprocess.run(["cmake", "-B", "build", "-DRAC3_NO_GENERATED=ON"], check=True)
     build("--target", "rac3-unpack")
     # the game's executable, unpacked by the ported loader (for the tools that read the game's code)
