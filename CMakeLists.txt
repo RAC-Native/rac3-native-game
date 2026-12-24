@@ -308,6 +308,7 @@ add_executable(rac3-unpack src/setup/unpack_game.cpp)
 target_link_libraries(rac3-unpack PRIVATE rac3_runtime rac3_game)
 if(WIN32)
     target_link_options(rac3-unpack PRIVATE -static)
+    target_sources(rac3-unpack PRIVATE src/platform/win32/rac3-native.rc)  # (its manifest: paths in UTF-8, as the game)
 endif()
 
 # ---- the setup's mod cooker: each mod in mods/ cooked by the engine's cookers into assets/generated/mods/ (src/setup/mod_cook.cpp) ----
@@ -328,6 +329,7 @@ add_executable(rac3-levelcore src/setup/level_core_tool.cpp)
 target_link_libraries(rac3-levelcore PRIVATE rac3_formats)
 if(WIN32)
     target_link_options(rac3-levelcore PRIVATE -static)
+    target_sources(rac3-levelcore PRIVATE src/platform/win32/rac3-native.rc)  # (its manifest: paths in UTF-8, as the game)
 endif()
 
 # ---- the setup's world exporter (src/setup/world_export_tool.cpp; docs/formats/level-core.md "The world asset"): the
@@ -350,6 +352,7 @@ if(_rac3_world_vu_there)
     target_link_libraries(rac3-worldexport PRIVATE rac3_formats rac3_runtime)
     if(WIN32)
         target_link_options(rac3-worldexport PRIVATE -static)
+        target_sources(rac3-worldexport PRIVATE src/platform/win32/rac3-native.rc)  # (its manifest: paths in UTF-8, as the game)
     endif()
 endif()
 
@@ -363,5 +366,6 @@ if(EXISTS "${RAC3_GENERATED_SRC}/game/vu/vu1_moby.cpp" AND EXISTS "${RAC3_GENERA
     target_link_libraries(rac3-mobyexport PRIVATE rac3_formats rac3_runtime)
     if(WIN32)
         target_link_options(rac3-mobyexport PRIVATE -static)
+        target_sources(rac3-mobyexport PRIVATE src/platform/win32/rac3-native.rc)  # (its manifest: paths in UTF-8, as the game)
     endif()
 endif()

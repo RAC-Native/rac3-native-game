@@ -410,7 +410,7 @@ def main():
         if os.path.exists(path_file):
             os.remove(path_file)
     else:
-        with open(path_file, "w") as f:
+        with open(path_file, "w", encoding="utf-8") as f:  # (the game reads it as UTF-8, on Windows too)
             f.write(os.path.abspath(iso) + "\n")
 
     # the boot ELF, as the PS2's kernel loads it (runtime/kernel/ee_memory.cpp)
@@ -438,7 +438,7 @@ def main():
             sys.exit(f"{d}: the same build as the code disc")
         print(f"[setup] data disc: {KNOWN[dboot][0]}, {KNOWN[dboot][1]} ({d})")
         lines.append(os.path.abspath(d))
-    with open(os.path.join(ASSETS, "iso", "data-discs.txt"), "w") as f:
+    with open(os.path.join(ASSETS, "iso", "data-discs.txt"), "w", encoding="utf-8") as f:
         f.write("# discs used as sources of data only (written by the setup)\n" + "".join(l + "\n" for l in lines))
 
     state.update({"iso": os.path.abspath(iso), "boot_elf": boot, "data_isos": lines})
