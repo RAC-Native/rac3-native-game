@@ -49,6 +49,8 @@ constexpr double kMaxSkew = 0.005;            // the rate control's limit (+- 0.
 constexpr int kMinTarget = 2 * kFrame, kMaxTarget = 8 * kFrame, kStartTarget = 3 * kFrame;
 
 ma_context g_context;
+bool g_context_open = false;  // (false while the sound server is gone: context_renew)
+bool g_context_lost = false;  // (its server may be gone with the last device: its connection made again before the next one)
 ma_device g_device;
 bool g_started = false;  // (the sound runs: its context and its queue's producer; the device can be missing meanwhile)
 bool g_open = false;     // (the device is open)
@@ -375,12 +377,35 @@ void extras_set() {
 
 int channels_of(int c) { return c == 6 || c == 8 ? c : 2; }
 
+// (rac1's 72e97865) the device closed. PulseAudio's (PipeWire's too): with the sound server gone its thread sleeps in the
+// server's main loop, and ma_device_uninit alone, which does not wake it, would wait for it for ever (the game frozen). A
+// device whose callback has been silent is stopped first, which does
+void device_close() {
+    if (g_context.backend == ma_backend_pulseaudio && now_ms() - g_last_pull_ms.load(std::memory_order_relaxed) > 500.0) {
+        ma_device_stop(&g_device);
+        g_context_lost = true;
+    }
+    ma_device_uninit(&g_device);
+}
+
+// (rac1's 72e97865) the context's own connection to the sound server made again: it does not come back by itself, and a device
+// opened over a dead one gets no format from the server and plays in 8 bits. The same backend only: another one could take the
+// sound card before the server is back. false: no server yet
+bool context_renew() {
+    if (!g_context_lost) return true;
+    const ma_backend backend[] = {ma_backend_pulseaudio};
+    if (g_context_open) ma_context_uninit(&g_context);
+    g_context_open = ma_context_init(backend, 1, nullptr, &g_context) == MA_SUCCESS;
+    g_context_lost = !g_context_open;
+    return g_context_open;
+}
+
 // (M20, rac1's device_reopen) the device opened again: the IOP thread stopped meanwhile, the queue emptied (a moment of silence).
 // Without a device the sound goes on unheard, so that it is in place when one comes (device_watch)
 void device_reopen(int channels, bool hp) {
     const bool iop = g_iop_run.exchange(false);
     if (iop) g_iop.join();
-    if (g_open) ma_device_uninit(&g_device);
+    if (g_open) device_close();
     g_asked_ch = channels;
     g_f32 = hp;
     g_w.store(0);
@@ -390,7 +415,7 @@ void device_reopen(int channels, bool hp) {
     g_rd.target = target;
     g_rd.last_dry_ms = now_ms();
     const bool was = g_open;
-    g_open = device_open(channels);
+    g_open = context_renew() && device_open(channels);
     if (!g_open && was) std::fprintf(stderr, "rac3-native: no audio device: no sound until there is one\n");
     if (g_push_from_game) g_game_limiter.reset(g_ch);
     if (iop) {
@@ -450,6 +475,7 @@ void audio_out_start(bool headless, int channels, bool hp) {
         std::fprintf(stderr, "rac3-native: no audio device: no sound\n");
         return;
     }
+    g_context_open = true;
     g_f32 = hp;
     g_asked_ch = channels;
     g_rd.last_dry_ms = now_ms();
@@ -492,8 +518,9 @@ void audio_out_stop() {
     }
     g_push_from_game = false;
     if (g_started) {
-        if (g_open) ma_device_uninit(&g_device);
-        ma_context_uninit(&g_context);
+        if (g_open) device_close();
+        if (g_context_open) ma_context_uninit(&g_context);
+        g_context_open = false;
         g_started = g_open = false;
         const uint64_t un = g_underruns.load(), sk = g_skips.load(), al = g_alone_frames.load();
         if (un != 0 || sk != 0 || al != 0)
