@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Callers that read a VU0 register left by a routine the folded levels now call the engine for (tools/codegen/gen/math.txt).
 The engine's routine leaves VU0 alone, the original wrote it: such a caller goes on with an old value (4059f8 closest_on_segment was
-one, found because levels 12, 30 and 35 stopped). Reads the levels' images and maps the setup made; no game run, no build.
+one, found because levels 12, 30 and 35 stopped). Reads the levels' images the setup made; no game run, no build.
 
     python3 tools/checks/vu0_leftovers.py [--known] [level ..]      (no level given: every one)
 
 --known looks only for the caller already known, which levels 12, 30 and 35 must show: the check of the check.
 
-A line a finding: the level, the call's address, the routine, the first instruction that reads what it left and the registers
-(lanes). Not seen: a register read by a function called later, or by the caller's own caller; so none found is not a proof."""
+A line a finding: the level, the instruction that reads (or the call whose callee does), the registers (lanes), the calls that left them.
+Not followed: a call or a jump by a register (jalr, jump tables) and VU0's microprograms; so none found is not a proof."""
 import os
 import sys
 
@@ -130,41 +130,119 @@ def left_by(word, entry, limit=0x400):
     return out
 
 
-def reads_after(word, a, left, limit=400):
-    """[(address, registers)]: the first reads of `left` on each path from `a`, up to the next call or the return."""
-    found, todo, seen = {}, [(a, frozenset(left))], set()
-    while todo and len(seen) < limit:
-        a, live = todo.pop()
-        while live and (a, live) not in seen and len(seen) < limit:
-            seen.add((a, live))
-            w = word(a)
-            if w is None:
-                break
+def bits(regs):
+    return sum(1 << (132 if r == Q else 4 * (32 if r[0] == ACC else r[0]) + r[1]) for r in regs)
 
-            def run(x, at, live):
-                r, d = cop2(x)
-                if r & live:
-                    found.setdefault(at, set()).update(r & live)
-                return frozenset(live - d)
 
-            s = step(w, a)
-            if s is None:
-                if w >> 26 == 0x12 and (w >> 25 & 1) and (w & 63) in (0x38, 0x39):  # vcallms: a microprogram, not followed
-                    found.setdefault(a, set()).add('microprogram')
+def regs_of(m):
+    return {Q if b == 132 else (ACC if b >> 2 == 32 else b >> 2, b & 3) for b in range(133) if m >> b & 1}
+
+
+EVERY = (1 << 133) - 1
+
+
+class Flow:
+    """The VU0 lanes a routine of `left` {address: lanes, as bits} left, followed through the code: past the calls, into the functions
+    called and back in the callers."""
+
+    def __init__(self, word, left):
+        self.word, self.left, self.effect = word, left, {}
+        self.kills, self.outs, self.visited, self.hits = {}, {}, set(), []
+
+    def cop2(self, w):
+        e = self.effect.get(w)
+        if e is None:
+            r, d = cop2(w)
+            e = self.effect[w] = bits(r), bits(d)
+        return e
+
+    def walk(self, entry, live, gen):
+        """From `entry` with the lanes `live`: ({address: lanes read}, lanes live at a return, [(call, callee, lanes it leaves)])."""
+        state, todo, reads, out, gens = {}, [(entry, live)], {}, 0, {}
+        while todo:
+            a, live = todo.pop()
+            while gen or live:
+                old = state.get(a)
+                if old is not None and live | old == old:
                     break
-                live = run(w, a, live)
-                a += 4
-                continue
-            slot = word(a + 4) or 0
-            to, likely, _end = s
-            if likely:
-                todo.append((to[0], run(slot, a + 4, live)))
-                a = to[1]
-                continue
-            live = run(slot, a + 4, live)
-            todo += [(t, live) for t in to]
-            break
-    return sorted(found.items())
+                live |= old or 0
+                state[a] = live
+                w = self.word(a)
+                if w is None:
+                    break
+                op = w >> 26
+                if op in (0x12, 0x36, 0x3e):
+                    if op == 0x12 and w >> 25 & 1 and w & 63 in (0x38, 0x39):  # (vcallms: a microprogram, not followed)
+                        live = 0
+                    r, d = self.cop2(w)
+                    if r & live:
+                        reads[a] = reads.get(a, 0) | r & live
+                    live &= ~d
+                s = step(w, a)
+                if s is None:
+                    a += 4
+                    continue
+                r, d = self.cop2(self.word(a + 4) or 0)
+                if r & live:
+                    reads[a + 4] = reads.get(a + 4, 0) | r & live
+                slot = live & ~d
+                call = op == 3 or op == 0 and w & 63 == 9 or op == 1 and (w >> 16 & 31) in (16, 17, 18, 19)
+                if op == 0 and w & 63 == 8:
+                    if w >> 21 & 31 == 31:
+                        out |= slot
+                    break  # (a jump by a register: its targets are entries of their own, or not followed)
+                t = (a + 4) & 0xf0000000 | (w & 0x3ffffff) << 2
+                if op in (2, 3) and t in self.left:
+                    live = slot & ~self.left[t]
+                    if gen:
+                        gens[a] = t, self.left[t]
+                        live |= self.left[t]
+                    if op == 2:
+                        out |= live
+                        break
+                    a += 8
+                elif op == 3:
+                    r, keeps = self.kill(t)
+                    if r & slot:
+                        reads[a] = reads.get(a, 0) | r & slot
+                    live = slot & keeps
+                    if gen:
+                        g = self.leaves(t)
+                        if g:
+                            gens[a] = t, g
+                        live |= g
+                    a += 8
+                elif call:  # (by a register, jalr: not followed)
+                    live = 0
+                    a += 8
+                else:
+                    to, likely, _end = s
+                    todo += [(b, live if likely and b == a + 8 else slot) for b in to]
+                    break
+        if gen:
+            self.visited |= state.keys()
+        return reads, out, gens
+
+    def kill(self, f):
+        """(the lanes the function f reads before it writes them, those it can return without writing)"""
+        if f not in self.kills:
+            self.kills[f] = 0, EVERY  # (a recursion)
+            reads, out, _ = self.walk(f, EVERY, False)
+            m = 0
+            for r in reads.values():
+                m |= r
+            self.kills[f] = m, out
+        return self.kills[f]
+
+    def leaves(self, f):
+        """The lanes f returns with as a routine of `left` made them; what reads one inside f goes to `hits`."""
+        if f not in self.outs:
+            self.outs[f] = 0
+            reads, self.outs[f], gens = self.walk(f, 0, True)
+            for b, m in sorted(reads.items()):
+                by = [(a, t) for a, (t, g) in sorted(gens.items()) if g & m and self.walk(a + 8, g, False)[0].get(b, 0) & m]
+                self.hits.append((b, m, by))
+        return self.outs[f]
 
 
 def name(regs):
@@ -179,6 +257,7 @@ def name(regs):
 
 
 def main():
+    sys.setrecursionlimit(20000)
     sys.path[:0] = [os.path.join(R, 'tools', 'codegen'), os.path.join(R, 'engine', 'tools', 'codegen')]
     import image
     import level_map
@@ -195,28 +274,31 @@ def main():
         sys.exit('no level images under %s: run the setup first' % image.ASSETS)
     for n in levels:
         img = image.image('level%d' % n)
-        m = None if n == 1 else level_map.read(os.path.join(image.ASSETS, 'generated', 'level_map', 'level%d.map' % n))
+        pairs = {} if n == 1 else level_map.build(n)[1]
         at, lost = {}, []
         for a, what in table.items():
-            b = a if m is None else m[0].get(a)
+            b = a if n == 1 else pairs.get(a)
             if b is None:
                 lost.append(what)
             else:
                 at[b] = what
-        left = {b: left_by(img.word, b) for b in at}
-        calls = found = 0
+        flow = Flow(img.word, {b: bits(left_by(img.word, b)) for b in at})
+        calls = 0
         lo, hi = img.code[-1]
-        for a in range(lo, hi, 4):
+        for a in range(lo, hi, 4):  # (the functions called, then what only pointers reach: from its first call on)
             w = img.word(a)
-            if w >> 26 != 3:
-                continue
-            t = (a + 4) & 0xf0000000 | (w & 0x3ffffff) << 2
-            if t not in at:
-                continue
-            calls += 1
-            for b, regs in reads_after(img.word, a + 8, left[t]):
-                found += 1
-                print('level %d: %08x calls %s; %08x reads %s' % (n, a, at[t], b, name(regs)))
+            if w >> 26 == 3:
+                t = (a + 4) & 0xf0000000 | (w & 0x3ffffff) << 2
+                calls += t in at
+                if t not in at:
+                    flow.leaves(t)
+        for a in range(lo, hi, 4):
+            if img.word(a) >> 26 == 3 and a not in flow.visited:
+                flow.leaves(a)
+        found = len(flow.hits)
+        for b, m, by in sorted(flow.hits):
+            print('level %d: %08x reads %s, left by %s' % (n, b, name(regs_of(m)),
+                                                           ', '.join('%s called at %08x' % (at.get(t, '%08x' % t), a) for a, t in by) or '?'))
         total += found
         print('level %d: %d routines (not in its map: %s), %d calls, %d reads of what they left'
               % (n, len(at), ' '.join(lost) or 'none', calls, found), flush=True)
