@@ -31,6 +31,16 @@ function Invoke-Msys([string]$cmd) {
     return $LASTEXITCODE
 }
 
+# CMake cannot read its certificates from a path with accents or other non-English letters: its first download stops with
+# "error adding trust anchors from file" (rac1-native-game #185). Said before the tools are downloaded; a folder where the
+# game was built already is left alone.
+if ($Root -match '[^\x00-\x7F]' -and -not (Test-Path (Join-Path $Root 'build\rac3-native.exe'))) {
+    Fail ("The game's folder has letters the build tools cannot handle (accents or other non-English letters):`n" +
+          "    $Root`n" +
+          "  Move it to a folder whose path has only plain English letters, digits and spaces, for example`n" +
+          "  C:\Games\rac3-native, then run the setup again.")
+}
+
 if (-not (Test-Path $Bash)) {
     Write-Host ''
     Write-Host 'Preparing the tools that build the game (once: about 1 GB, a few minutes)'
