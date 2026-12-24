@@ -367,7 +367,9 @@ def update_zip(channel, tag, over_git=False):
                     "CLI (gh auth login) or set GH_TOKEN, then run the update again.")
         fail(f"Could not download or unpack {label} ({e}). Your current build was not changed.{hint}")
     archive.unlink(missing_ok=True)
-    subdirs = [d for d in unpack_dir.iterdir() if d.is_dir()]
+    # (each by its name: MSYS2's Python writes paths with / when MSYSTEM is set, in an MSYS2 shell or in Git Bash, but iterdir()'s
+    # own hold a \, and relative_to() then finds none of the files inside)
+    subdirs = [unpack_dir / d.name for d in unpack_dir.iterdir() if d.is_dir()]
     src_root = subdirs[0] if len(subdirs) == 1 else unpack_dir
 
     # The source files about to be replaced or removed, backed up

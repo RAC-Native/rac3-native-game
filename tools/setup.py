@@ -27,6 +27,7 @@ executable unpacked by the ported loader (build/rac3-unpack), the code generated
 assets/generated/src/), then the build.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -43,6 +44,7 @@ from setup_update import step  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(ROOT, "assets")
 STATE = os.path.join(ASSETS, "setup-state.json")
+WINDOWS = os.name == "nt"
 
 # The builds the port knows: the boot ELF SYSTEM.CNF names, and the link the game opens (runtime/kernel/disc.cpp).
 # The ports are written against the North American build (SCUS-97353).
@@ -363,6 +365,33 @@ def setup_due():
     return due
 
 
+def windows_tools():
+    """Windows, with setup.cmd's own tools (.toolchain): the script that installs them run again when it is not the one that
+    installed these. That is an update's setup: the previous version's setup.cmd ran the previous version's script, and the
+    new one may need a package that is not there. Then this setup starts again, as the packages may have replaced Python."""
+    tools, script = os.path.join(ROOT, ".toolchain"), os.path.join(ROOT, "tools", "windows", "toolchain.ps1")
+    checked = os.environ.pop("RAC3_TOOLS_CHECKED", None)  # (this run is the one started again, below)
+    inside = os.path.normcase(os.path.realpath(sys.executable)).startswith(os.path.normcase(os.path.realpath(tools)) + os.sep)
+    if not WINDOWS or checked or not inside:
+        return
+    try:
+        with open(os.path.join(tools, "toolchain-done.txt"), encoding="ascii", errors="replace") as f:
+            done = f.read().strip().lower()
+    except OSError:
+        done = ""
+    with open(script, "rb") as f:
+        if done == hashlib.sha256(f.read()).hexdigest():
+            return
+    print("[setup] checking the tools that build the game (this version may need new ones)...", flush=True)
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], cwd=ROOT)
+    if r.returncode:
+        sys.exit("The tools that build the game could not be brought up to date (see above). Run setup.cmd again.")
+    env = dict(os.environ, RAC3_TOOLS_CHECKED="1")
+    again = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "setup.py"), *sys.argv[1:]], env=env)
+    sys.stdout.flush()
+    os._exit(again.returncode)  # (at once: this Python's own files may be another version's by now)
+
+
 def main():
     if "--check" in sys.argv[1:]:  # (exit 10 when a setup is due: what it would redo, one per line)
         os.chdir(ROOT)
@@ -386,6 +415,8 @@ def main():
     ap.add_argument("--mods", action="store_true",
                     help="only cook the mods (mods/<mod>/ into assets/generated/mods/<mod>/: docs/mods.md), the game built")
     a = ap.parse_args()
+    if not a.update:
+        windows_tools()
 
     os.chdir(ROOT)
     # (Windows: the generators read and write the sources in UTF-8, as everywhere, not in the system's code page)
