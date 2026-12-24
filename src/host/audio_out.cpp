@@ -50,7 +50,9 @@ constexpr int kMinTarget = 2 * kFrame, kMaxTarget = 8 * kFrame, kStartTarget = 3
 
 ma_context g_context;
 ma_device g_device;
-bool g_started = false;
+bool g_started = false;  // (the sound runs: its context and its queue's producer; the device can be missing meanwhile)
+bool g_open = false;     // (the device is open)
+std::atomic<double> g_last_pull_ms{0.0};  // the device's last callback
 
 // (M20) the ring's samples: floats on the s16 scale, g_ch a frame (the device's channels: 2, 6 or 8; changed only with the device
 // and the IOP thread stopped, device_reopen): the original mix's whole numbers (played as the s16 they are), the high-precision
@@ -92,6 +94,7 @@ void pull(ma_device*, void* out, const void*, ma_uint32 frames_u) {
     const int frames = static_cast<int>(frames_u);
     Reader& rd = g_rd;
     const double t = now_ms();
+    g_last_pull_ms.store(t, std::memory_order_relaxed);
     const uint64_t w = g_w.load(std::memory_order_acquire);
     uint64_t r = g_r.load(std::memory_order_relaxed);
     int64_t fill = static_cast<int64_t>(w - r);
@@ -356,6 +359,7 @@ bool device_open(int channels) {
         ma_device_uninit(&g_device);
         return false;
     }
+    g_last_pull_ms.store(now_ms(), std::memory_order_relaxed);
     std::fprintf(stderr, "[audio] device: %s, %u Hz, %d channels%s, %s, period %u frames x %u\n", ma_get_backend_name(g_context.backend), g_device.sampleRate, g_ch,
                  g_ch == 8 ? " (7.1)" : g_ch == 6 ? " (5.1)" : "", g_f32 ? "f32 (the high-precision mix)" : "s16", g_device.playback.internalPeriodSizeInFrames,
                  g_device.playback.internalPeriods);
@@ -370,6 +374,58 @@ void extras_set() {
 }
 
 int channels_of(int c) { return c == 6 || c == 8 ? c : 2; }
+
+// (M20, rac1's device_reopen) the device opened again: the IOP thread stopped meanwhile, the queue emptied (a moment of silence).
+// Without a device the sound goes on unheard, so that it is in place when one comes (device_watch)
+void device_reopen(int channels, bool hp) {
+    const bool iop = g_iop_run.exchange(false);
+    if (iop) g_iop.join();
+    if (g_open) ma_device_uninit(&g_device);
+    g_asked_ch = channels;
+    g_f32 = hp;
+    g_w.store(0);
+    g_r.store(0);
+    const int target = g_rd.target;
+    g_rd = Reader{};
+    g_rd.target = target;
+    g_rd.last_dry_ms = now_ms();
+    const bool was = g_open;
+    g_open = device_open(channels);
+    if (!g_open && was) std::fprintf(stderr, "rac3-native: no audio device: no sound until there is one\n");
+    if (g_push_from_game) g_game_limiter.reset(g_ch);
+    if (iop) {
+        g_iop_run.store(true);
+        g_iop = std::thread(iop_loop);
+    }
+    extras_set();
+}
+
+// The device looked at twice a second: one that stopped by itself (unplugged, switched off: miniaudio moves to the new default one,
+// but not when its own thread met the loss first), or whose callback has been silent for 2 s, is opened again; with none, a
+// new try every 2 s, then less often (up to 30 s) while they fail or bring no callback
+void device_watch() {
+    static double next = 0.0, wait = 2000.0, opened = 0.0;
+    static int stopped = 0;
+    const double t = now_ms();
+    if (t < next) return;
+    next = t + 500.0;
+    if (g_open) {
+        stopped = ma_device_get_state(&g_device) == ma_device_state_stopped ? stopped + 1 : 0;
+        const bool silent = t - g_last_pull_ms.load(std::memory_order_relaxed) > 2000.0;
+        if (stopped < 2 && !silent) {
+            if (t - opened > 10000.0) wait = 2000.0;  // (it plays)
+            return;
+        }
+        if (t - opened < wait) return;
+        std::fprintf(stderr, "[audio] the device %s: opened again\n", silent && stopped == 0 ? "asks for no sound" : "stopped");
+    } else if (t - opened < wait) {
+        return;
+    }
+    stopped = 0;
+    if (opened != 0.0) wait = std::min(wait * 1.5, 30000.0);
+    opened = t;
+    device_reopen(g_asked_ch, g_f32);
+}
 }  // namespace
 
 void audio_out_start(bool headless, int channels, bool hp) {
@@ -396,12 +452,9 @@ void audio_out_start(bool headless, int channels, bool hp) {
     }
     g_f32 = hp;
     g_asked_ch = channels;
-    if (!device_open(channels)) {
-        ma_context_uninit(&g_context);
-        std::fprintf(stderr, "rac3-native: no audio device: no sound\n");
-        return;
-    }
     g_rd.last_dry_ms = now_ms();
+    g_open = device_open(channels);
+    if (!g_open) std::fprintf(stderr, "rac3-native: no audio device: no sound until there is one\n");  // (device_watch)
     g_started = true;
     const char* m = std::getenv("RAC3_IOP_MIRROR");
     if (m == nullptr || std::atoi(m) != 0) {
@@ -418,35 +471,10 @@ void audio_out_start(bool headless, int channels, bool hp) {
 
 void audio_out_set(int channels, bool hp) {
     channels = channels_of(channels);
+    if (!g_started) return;
     // (what was asked for, not what the device opened with: 5.1 on a stereo device would open it again at every frame)
-    if (!g_started || (channels == g_asked_ch && hp == g_f32)) return;
-    g_asked_ch = channels;
-    // (M20, rac1's device_reopen) the device opened again: the IOP thread stopped meanwhile, the queue emptied (a moment of silence)
-    const bool iop = g_iop_run.exchange(false);
-    if (iop) g_iop.join();
-    ma_device_uninit(&g_device);
-    g_f32 = hp;
-    g_w.store(0);
-    g_r.store(0);
-    const int target = g_rd.target;
-    g_rd = Reader{};
-    g_rd.target = target;
-    g_rd.last_dry_ms = now_ms();
-    if (!device_open(channels)) {
-        std::fprintf(stderr, "rac3-native: no audio device: no sound\n");
-        ma_context_uninit(&g_context);
-        g_started = false;
-        g_push_from_game = false;
-        if (iop) snd989_mirror_disable();
-        extras_set();
-        return;
-    }
-    if (g_push_from_game) g_game_limiter.reset(g_ch);
-    if (iop) {
-        g_iop_run.store(true);
-        g_iop = std::thread(iop_loop);
-    }
-    extras_set();
+    if (channels != g_asked_ch || hp != g_f32) device_reopen(channels, hp);
+    else device_watch();
 }
 
 void audio_out_step(bool in_step) { g_step_t0_ms.store(in_step ? now_ms() : 0.0, std::memory_order_relaxed); }
@@ -464,9 +492,9 @@ void audio_out_stop() {
     }
     g_push_from_game = false;
     if (g_started) {
-        ma_device_uninit(&g_device);
+        if (g_open) ma_device_uninit(&g_device);
         ma_context_uninit(&g_context);
-        g_started = false;
+        g_started = g_open = false;
         const uint64_t un = g_underruns.load(), sk = g_skips.load(), al = g_alone_frames.load();
         if (un != 0 || sk != 0 || al != 0)
             std::fprintf(stderr, "[audio] at exit: %llu underruns, %llu skips, %llu frames played by the IOP alone\n", static_cast<unsigned long long>(un),
