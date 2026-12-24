@@ -52,6 +52,16 @@ FetchContent_Declare(volk
 
 FetchContent_MakeAvailable(glfw glm imgui miniaudio vulkan_headers volk)
 
+# sse2neon 1.8.0 (MIT): the SSE intrinsics on AArch64 (rac2-native's pin; cmake/arm/immintrin.h includes it)
+if(RAC3_ARM64)
+    FetchContent_Declare(sse2neon
+        URL      https://github.com/DLTcollab/sse2neon/archive/refs/tags/v1.8.0.tar.gz
+        URL_HASH SHA256=e251746e3b761f3f0de1ad462b1efe53532341b6b0498d394765fceb85ce8a46
+        SOURCE_SUBDIR _no_cmake)
+    FetchContent_MakeAvailable(sse2neon)
+    include_directories(SYSTEM ${sse2neon_SOURCE_DIR})
+endif()
+
 # (the Vulkan renderer's loader: linked by the program's host code and runtime/'s drawing only, PRIVATE - its definitions never
 # reach the game's generated units, whose flags must not change)
 add_library(volk STATIC ${volk_SOURCE_DIR}/volk.c)

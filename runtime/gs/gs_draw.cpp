@@ -3096,7 +3096,7 @@ void prep_run(PrepPool& P, uint32_t gen, size_t nc, uint64_t upto) {
         if (c >= 2 * nc || c >= upto) return;
         if (!P.ticket.compare_exchange_weak(t, t + 1, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
         if (c < nc) {
-            prep_sampled(P, c * kPrepChunk, std::min(P.ctx.n, (c + 1) * kPrepChunk));
+            prep_sampled(P, c * kPrepChunk, std::min<uint64_t>(P.ctx.n, (c + 1) * kPrepChunk));
             P.samp_done.fetch_add(1, std::memory_order_acq_rel);
         } else {
             const size_t ch = c - nc;
