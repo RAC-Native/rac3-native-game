@@ -4,6 +4,7 @@ once an address, in the log) and the game goes on without it: the taxi's smoke s
 
     python3 tools/checks/skipped_functions.py [level ..]                    (no level given: every one)
     python3 tools/checks/skipped_functions.py --since <commit> [level ..]   what the scan of that commit missed and today's finds
+    --show with either: the code of each named one, and the code or the words around what names it
 
 Reads the levels' images and the generated code the setup made; no game run, no build. The first form lists each piece of code that
 starts after a function's end, is neither called nor branched to, and is no function or part of one there: `pointer` a word of the
@@ -22,9 +23,11 @@ CODEGEN = os.path.join(R, 'tools', 'codegen')
 sys.path[:0] = [CODEGEN, os.path.join(R, 'engine', 'tools', 'codegen')]
 import image  # noqa: E402
 import level_unit  # noqa: E402
+import r5900dis  # noqa: E402
 
 NEAR = 64  # words between a lui and the addiu that ends the address
 JR_RA = 0x03e00008
+CORE_END = 0x1d5680  # (the core is the same on every level: it holds no address of one, as level_unit.callbacks takes it)
 
 
 def generated():
@@ -89,6 +92,23 @@ def makers(img, wanted):
     return out
 
 
+def show(img, a, by, code, have):
+    """The start of the function at a; around `by`, the instructions, and whether a generated function holds them, or the words."""
+    def text(x):
+        w = img.word(x)
+        return '' if w is None else '      %08x %08x %s' % (x, w, ' '.join(r5900dis.text(w, x)))
+    print('\n'.join(text(x) for x in range(a, a + 40, 4)))
+    if not code:
+        print('    around the word: ' + ' '.join('%08x' % (img.word(x) or 0) for x in range(by - 32, by + 36, 4)))
+        return
+    b = by
+    while b > img.code[-1][0] and img.word(b - 8) != JR_RA:
+        b -= 4
+    inside = have is not None and any(x in have for x in range(b, by + 4, 4))
+    print('    made here%s:' % ('' if have is None else ', in a generated function' if inside else ', in code not generated either'))
+    print('\n'.join(text(x) for x in range(by - 32, by + 20, 4)))
+
+
 def old_scan(commit):
     src = subprocess.run(['git', '-C', R, 'show', commit + ':tools/codegen/level_unit.py'], check=True, capture_output=True, text=True).stdout
     m = types.ModuleType('level_unit_old')
@@ -98,7 +118,9 @@ def old_scan(commit):
     def listed(n):  # (level 1's list is written by hand; the others' take its functions at their copies too)
         if n == 1:
             text = subprocess.run(['git', '-C', R, 'show', commit + ':tools/codegen/gen/mkall/level1.json'], check=True, capture_output=True, text=True).stdout
-            return {int(x, 16) for x in json.loads(text)['callbacks']}
+            skel = subprocess.run(['git', '-C', R, 'show', commit + ':tools/codegen/gen/skel/game/level/level1.cpp.skel'],
+                                  check=True, capture_output=True, text=True).stdout  # (every function the unit has)
+            return {int(x, 16) for x in json.loads(text)['callbacks'] + re.findall(r'\blv1_([0-9a-f]+)_tr\b', skel)}
         return {int(x, 16) for x in m.spec(n)['callbacks']}
     return listed
 
@@ -106,6 +128,8 @@ def old_scan(commit):
 def main():
     args = sys.argv[1:]
     old = None
+    shown = '--show' in args
+    args = [x for x in args if x != '--show']
     if '--since' in args:
         i = args.index('--since')
         old = old_scan(args[i + 1])
@@ -119,7 +143,7 @@ def main():
     total = 0
     for n in levels:
         img = image.image('level%d' % n)
-        inside = 0
+        inside, have, labels = 0, None, set()
         if old:
             new = sorted(set(level_unit.callbacks(img)) - old(n) - img.jal_targets())
         else:
@@ -135,12 +159,14 @@ def main():
         wanted = set(new)
         points = {}
         for i, w in enumerate(words):
-            if w in wanted:
+            if w in wanted and img.base + 4 * i >= CORE_END:
                 points.setdefault(w, img.base + 4 * i)
         made = makers(img, wanted)
         for a in new:
             how = ('pointer at %08x' % points[a] if a in points else 'made at %08x' % made[a] if a in made else 'unnamed')
             print('level %d: %08x %s' % (n, a, how))
+            if shown and (a in points or a in made):
+                show(img, a, points.get(a) or made[a], a not in points, None if have is None else have | labels)
         named = sum(a in points or a in made for a in new)
         total += named
         print('level %d: %d functions, %d of them named; %d more are parts of a generated function (the cases of a switch)'
