@@ -12,6 +12,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -85,6 +86,39 @@ class WindowsTools(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.call()
         self.assertEqual(len(self.ran), 1)
+
+
+class SystemCheck(unittest.TestCase):
+    """The setup's first check, the whole of it as on Windows; only the tools found, and the game's folder, are made up."""
+    def check(self, folder="C:\\Games\\rac3-native", missing=()):
+        system = setup.setup_system
+        tools = [(d[0], d[1], lambda found=d[0] not in missing: found, *d[3:]) for d in system.WINDOWS_DEPENDENCIES]
+        out = io.StringIO()
+        with mock.patch.multiple(system, WINDOWS=True, MACOS=False, ROOT=folder, WINDOWS_DEPENDENCIES=tools), \
+                mock.patch("builtins.input", side_effect=EOFError), contextlib.redirect_stdout(out):
+            try:
+                system.check_system()
+            except SystemExit as e:
+                self.assertEqual(e.code, 1)
+                return False, out.getvalue()
+        return True, out.getvalue()
+
+    def test_everything_there(self):
+        for folder in ("C:\\Games\\rac3-native", "C:\\Program Files (x86)\\rac3", "C:\\Users\\O'Neil\\rac3"):
+            passed, text = self.check(folder)
+            self.assertTrue(passed, text)
+
+    def test_a_tool_missing(self):
+        name = next(d[0] for d in setup.setup_system.WINDOWS_DEPENDENCIES if d[1])
+        passed, text = self.check(missing=[name])
+        self.assertFalse(passed)
+        self.assertIn(name, text)
+
+    def test_a_folder_the_build_cannot_be_in(self):
+        for folder, bad in (("D:\\R&C (test)", "&"), ("D:\\a^b", "^"), ("D:\\a;b", ";"), ("D:\\a(b)", "("), ("D:\\a,b", ","), ("D:\\a=b", "=")):
+            passed, text = self.check(folder)
+            self.assertFalse(passed, folder)
+            self.assertIn(f"cannot handle: {bad}\n", text)
 
 
 if __name__ == "__main__":

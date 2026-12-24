@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from setup_update import SETUP_CMD, WINDOWS, ask, color, fail, ok, warn
+from setup_update import ROOT, SETUP_CMD, WINDOWS, ask, color, fail, ok, warn
 
 MACOS = sys.platform == "darwin"
 
