@@ -38,6 +38,9 @@ cd rac3-native-game
 ./build/rac3-native
 ```
 
+**macOS** (Apple silicon; experimental): the same commands. The game draws with Vulkan through MoltenVK, from
+[Homebrew](https://brew.sh): `brew install cmake shaderc vulkan-loader molten-vk ffmpeg`.
+
 **Windows**: double-click `setup.cmd` and give it your disc image. It prepares its own tools in `.toolchain\` (a private
 MSYS2). Then `play.cmd` starts the game.
 
