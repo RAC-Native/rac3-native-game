@@ -516,6 +516,13 @@ def main():
     step(7, total, "Building the game")
     subprocess.run(["cmake", "-B", "build", "-DRAC3_NO_GENERATED=OFF"], check=True)
     build()
+    if os.name == "nt":  # (the DLLs the game needs, beside it: tools/win_dlls.py; before the exports: a setup
+        # closed during them leaves a program that starts)
+        with open(os.path.join("build", "CMakeCache.txt")) as f:
+            compiler = next((l.split("=", 1)[1].strip() for l in f if l.startswith("CMAKE_CXX_COMPILER:")), "")
+        if subprocess.run([sys.executable, os.path.join("tools", "win_dlls.py"), exe("rac3-native"), os.path.dirname(compiler)]).returncode != 0:
+            sys.exit("[setup] the game is built, but the DLLs named above were not found: install them in the toolchain "
+                     "(FFmpeg's avcodec, avutil: the package ffmpeg) and run the setup again")
     step(8, total, "Exporting the worlds, the mobys and the mods")
     # the MRP's world assets (docs/formats/level-core.md "The world asset"): the tfrags, shrub and tie classes as rac1's
     # world.mrpw, the shrub and tie packets traced on the generated shrub A and tie A programs (so after the generation)
@@ -532,12 +539,6 @@ def main():
     subprocess.run([exe("rac-pack"), os.path.join(ASSETS, "generated", "mrp"), os.path.join(ASSETS, "generated", "mrp.pack")], check=True)
     if cook_mods(build_jobs) != 0:
         sys.exit(1)
-    if os.name == "nt":  # (the DLLs the game needs, beside it: tools/win_dlls.py)
-        with open(os.path.join("build", "CMakeCache.txt")) as f:
-            compiler = next((l.split("=", 1)[1].strip() for l in f if l.startswith("CMAKE_CXX_COMPILER:")), "")
-        if subprocess.run([sys.executable, os.path.join("tools", "win_dlls.py"), exe("rac3-native"), os.path.dirname(compiler)]).returncode != 0:
-            sys.exit("[setup] the game is built, but the DLLs named above were not found: install them in the toolchain "
-                     "(FFmpeg's avcodec, avutil: the package ffmpeg) and run the setup again")
     print("[setup] done: play with ./build/rac3-native (from the repository's root)")
     if a.play or (not a.no_play and setup_update.ask("Start the game now?", False)):
         sys.exit(setup_update.play())
