@@ -113,6 +113,16 @@ void words_and_templates() {
     const uint32_t all = W.size();
     std::vector<uint32_t> big(all, 7);
     check(W.append(big.data(), big.size()) == 0 && W.size() == all, "everything given back is one run again");
+    {  // (tie_mrp's with_dyn: a template made from another has words of its own only)
+        Template a, *b;
+        const uint32_t v[4] = {1, 2, 3, 4};
+        a.at = a.words.append(W, v, 4);
+        b = new Template(a);
+        b->at = b->words.append(W, v, 4);
+        const uint32_t at = b->at;
+        delete b;
+        check(W.append(v, 4) == at && at != a.at, "a copy gives back its own words, not those of the template it was made from");
+    }
     // (a frame shown again without the VU1: no time passes)
     const uint64_t t0 = clock.now();
     for (int k = 0; k < 5000; ++k) mrp::frame_end();

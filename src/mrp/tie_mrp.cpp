@@ -89,19 +89,16 @@ struct Template : TieTrace {
     std::vector<int16_t> skel_dyn;
     uint32_t nad = 0;
     std::vector<uint8_t> dedup;
-    uint64_t used = 0;                                 // the frame (mrp::frame_serial) it was last drawn in
-    std::vector<std::pair<uint32_t, uint32_t>> words;  // its words in g_words (offset, size): released when it is dropped
+    uint64_t used = 0;      // (g_clock's frame it was last drawn in)
+    mrp::OwnedWords words;  // its words in g_words
     uint32_t rec_words() const { return kRecHead + ncol + 3 * static_cast<uint32_t>(dyn.size()); }
 };
 
-mrp::GpuWords g_words;
-std::unordered_map<uint64_t, std::vector<std::unique_ptr<Template>>> g_templates;
+mrp::GpuWords& g_words = *new mrp::GpuWords;  // (never destroyed: the batches of the last frame give their words back at the exit)
+std::unordered_map<uint64_t, std::vector<std::shared_ptr<Template>>> g_templates;
+mrp::TemplateClock g_clock(600, 120);
 // orig: (none) `n` words of template `t` into g_words (their offset)
-uint32_t put_words(Template& t, const uint32_t* w, size_t n) {
-    const uint32_t at = g_words.append(w, n);
-    t.words.emplace_back(at, static_cast<uint32_t>(n));
-    return at;
-}
+uint32_t put_words(Template& t, const uint32_t* w, size_t n) { return t.words.append(g_words, w, n); }
 
 struct Stats {
     std::map<std::pair<int, uint32_t>, uint64_t> starts;  // (program, micro address)
@@ -263,8 +260,7 @@ std::unique_ptr<Template> trace(const VUState& st, uint32_t start, const Layout&
 // orig: (none) a template made from `base` whose list qwords `dyn` come from the record (its own words in g_words)
 // (and the skeleton's entries `ad` A+D whose data come from the draw)
 std::unique_ptr<Template> with_dyn(const Template& base, const std::vector<uint16_t>& dyn, const std::vector<uint16_t>& ad) {
-    auto t = std::make_unique<Template>(base);
-    t->words.clear();
+    auto t = std::make_unique<Template>(base);  // (none of the base's words: OwnedWords)
     t->dyn = dyn;
     t->dyn_at.assign(t->role.size(), -1);
     for (size_t j = 0; j < dyn.size(); ++j) {
@@ -381,40 +377,11 @@ bool words_change(const Template& t, const uint8_t* m, const Layout& L, std::vec
     return (dyn.size() != t.dyn.size() || ad.size() != t.nad) && dyn.size() <= 64 && ad.size() <= 64;
 }
 
-void reset_last();
-
-// orig: (none) the templates not drawn for kKeep frames dropped (their words released); a batch the drawing may still draw is a
-// frame or two old at most
-constexpr uint64_t kKeep = 600, kSweepEvery = 120;
-void sweep(uint64_t now) {
-    for (auto it = g_templates.begin(); it != g_templates.end();) {
-        auto& bucket = it->second;
-        for (size_t i = 0; i < bucket.size();) {
-            Template& t = *bucket[i];
-            if (t.used + kKeep >= now) {
-                ++i;
-                continue;
-            }
-            for (const auto& [at, n] : t.words) g_words.release(at, n);
-            reset_last();
-            bucket.erase(bucket.begin() + static_cast<std::ptrdiff_t>(i));
-            ++g_st.dropped;
-            --g_st.live;
-        }
-        it = bucket.empty() ? g_templates.erase(it) : std::next(it);
-    }
-}
-
 // orig: (none) the template of the instance draw (interned by the words it read; traced when none is, or made from one whose
 // list qwords' x y z or A+D data alone differ: words_change)
-const Template* template_for(const VUState& st, uint32_t start, const Layout& L, vu1::ProgramFn fn) {
+std::shared_ptr<const Template> template_for(const VUState& st, uint32_t start, const Layout& L, vu1::ProgramFn fn) {
     const uint8_t* m = st.mem.data();
-    const uint64_t now = mrp::frame_serial();
-    static uint64_t swept = 0;
-    if (now >= swept + kSweepEvery) {
-        swept = now;
-        sweep(now);
-    }
+    const uint64_t now = g_clock.now();
     std::vector<uint32_t> regs;
     key_regs(st, start, regs);
     // (the key: the registers, the list's first qword and the w of the next three: not the x y z a template may take from the
@@ -427,7 +394,7 @@ const Template* template_for(const VUState& st, uint32_t start, const Layout& L,
     for (const auto& t : bucket) {
         if (t->regs != regs || !same_words(*t, m, L)) continue;
         t->used = now;
-        return t.get();
+        return t;
     }
     ++g_st.lookups_missed;
     if (bucket.size() >= 256) return nullptr;
@@ -470,14 +437,14 @@ const Template* template_for(const VUState& st, uint32_t start, const Layout& L,
     g_st.live_max = std::max(g_st.live_max, ++g_st.live);
     t->used = now;
     bucket.push_back(std::move(t));
-    return bucket.back().get();
+    return bucket.back();
 }
 
 // ---- an instance draw's inputs, its batch ----
 
 struct Inputs {
     uint32_t start = 0, inst = 0;
-    const Template* t = nullptr;
+    std::shared_ptr<const Template> t;
     Consts k;
     std::vector<Q4> col;
     std::vector<uint32_t> lw;  // (a template with list words from the record) its list's x y z, the draw's in them
@@ -521,7 +488,7 @@ bool read_inputs(const VUState& st, uint32_t start, vu1::ProgramFn fn, Inputs& i
 }
 
 struct TieBatch : gs::HostBatch {
-    const Template* t = nullptr;
+    std::shared_ptr<const Template> t;
     std::shared_ptr<mrp::FrameWords> rec;
     uint32_t rec_off = 0;
     uint32_t verify_base = ~0u;  // (mode 3) its first vertex's slot in the check buffer
@@ -1470,14 +1437,12 @@ void drop_dead(TieBatch& b, const std::vector<uint8_t>& alive, size_t seg0 = 0) 
 // local memory's generation (the textures), its groups' indices per run, where its records end
 struct Last {
     std::shared_ptr<TieBatch> b;
-    const Template* t = nullptr;
+    std::shared_ptr<const Template> t;
     std::vector<RunState> st;
     uint64_t gen = 0;
     std::vector<uint32_t> gi;
     size_t rec_end = 0;
 } g_last;
-// orig: (none) (a template dropped: the batch the next may join forgotten)
-void reset_last() { g_last = Last{}; }
 
 // orig: (none) a plain instance draw (mode 1 / 3): drawn as a batch, the program not run; false: left to the program. An
 // instance of the template the last batch drew, nothing kicked since, the same drawing states (and textures), joins it: an
@@ -1548,6 +1513,11 @@ bool draw_start(vu1::Vu1& vu, const Inputs& in) {
 
 // orig: (none) the start hook (vu1::g_start_hook)
 bool on_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, const std::function<void(uint32_t)>& kick) {
+    if (g_clock.tick()) {
+        const size_t n = mrp::drop_unused(g_templates, g_clock.oldest());
+        g_st.dropped += n;
+        g_st.live -= n;
+    }
     if (g_mode == 1 && !mrp::layer_batches(mrp::kLayerTie)) return g_prev ? g_prev(vu, start, hash, fn, kick) : false;  // (the debug menu: the program's own path)
     const int prog = hash == g_hash_a ? 1 : hash == g_hash_b ? 2 : 0;
     if (prog != 0) ++g_st.starts[{prog, start}];
