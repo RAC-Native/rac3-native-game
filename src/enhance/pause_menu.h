@@ -22,7 +22,7 @@ inline PauseList pause_menu(Section section, int action, int direction) {
         if (name.empty()) return;
         if (action == static_cast<int>(list.rows.size())) page.step(i, direction);
         list.rows.push_back({page_text(name), page_text(value), page_text(help),
-                             name == "V-Sync" || name == "Dynamic Shadows" || section == Section::Gameplay
+                             name == "V-Sync" || name == "Dynamic Shadows" || name == "Surface Detail" || section == Section::Gameplay
                                  ? RowType::Toggle : RowType::Choice});
     };
     // The bytes and volume words used by 0x48d1a8. Use the same state
@@ -56,7 +56,8 @@ inline PauseList pause_menu(Section section, int action, int direction) {
                                          "Texture resolution",       "Picture effects",        "Apply a group of settings",
                                          "Scene lighting quality",   "Darkness of shadows",    "Shadow range",
                                          "Moving shadows",           "Extra light sources",    "Shading in corners",
-                                         "Depth of contact shadows", "Sunbeam quality",        "Airborne particles"};
+                                         "Depth of contact shadows", "Sunbeam quality",        "Airborne particles",
+                                         "Metal, wet floors, lava"};
         const bool display = section == Section::Display;
         if (display) {
             // Keep presentation local to the player. Preserve the graphics

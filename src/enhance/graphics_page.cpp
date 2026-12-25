@@ -16,12 +16,13 @@ enum Row : int {
     kGraphics, kPreset,  // (M18: rac1's switch and preset; the rows after them are the switch's)
     kLighting, kShadowStrength, kShadowDistance, kDynShadows, kSecondary, kAo, kAoIntensity, kSunRays,  // (M12: rac1's lighting rows; M17 AO Intensity)
     kParticles,  // (M14: rac1's ambient particles)
+    kSurface,    // (rac1's Surface Detail: the surfaces' materials)
     kRows
 };
 constexpr const char* kNames[kRows] = {"Renderer", "Display", "Monitor", "Window Size", "V-Sync", "Frame Rate Cap", "Render Resolution", "Aspect Ratio",
                                        "Fit to Screen", "HUD", "Field of View", "Level of Detail", "Texture Detail",
                                        "Graphics", "Preset", "Lighting", "Shadow Strength", "Shadow Distance", "Dynamic Shadows", "Secondary Lights",
-                                       "Ambient Occlusion", "AO Intensity", "Sun Rays", "Ambient Particles"};
+                                       "Ambient Occlusion", "AO Intensity", "Sun Rays", "Ambient Particles", "Surface Detail"};
 constexpr const char* kLightingNames[] = {"Low", "Medium", "High", "Original"};  // (M18: rac1's lighting_quality)
 constexpr const char* kDistanceNames[] = {"Low", "Medium", "High", "Maximum"};
 constexpr const char* kSecondaryNames[] = {"Off", "Game's", "All"};
@@ -96,6 +97,7 @@ int current(const Graphics& g, int i) {
     case kAoIntensity: return index_of(kAoIntensities, g.ao_intensity);
     case kSunRays: return g.sun_rays;
     case kParticles: return g.ambient_particles;
+    case kSurface: return g.surface_detail ? 1 : 0;
     default: return 0;
     }
 }
@@ -132,6 +134,7 @@ void set(Graphics& g, int i, int v) {
     case kAoIntensity: g.ao_intensity = kAoIntensities[v]; break;
     case kSunRays: g.sun_rays = v; break;
     case kParticles: g.ambient_particles = v; break;
+    case kSurface: g.surface_detail = v != 0; break;
     default: break;
     }
 }
@@ -139,7 +142,7 @@ void set(Graphics& g, int i, int v) {
 // (M18) a row under the switch shown and stepped only with Graphics Enhanced (rac1's: hidden, kept); the sun's rows not stepped with
 // Lighting Original (rac1's: greyed, kept)
 bool hidden(const Graphics& g, int i) { return i > kPreset && !g.enhanced; }
-bool needs_sun(int i) { return i == kShadowStrength || i == kShadowDistance || i == kDynShadows || i == kSunRays; }
+bool needs_sun(int i) { return i == kShadowStrength || i == kShadowDistance || i == kDynShadows || i == kSunRays || i == kSurface; }
 
 void step(int i, int dir) {
     if (i < 0 || i >= kRows) return;
@@ -211,6 +214,7 @@ void graphics_page_row(int i, std::string& name, std::string& value) {
         value = t;
         break;
     case kSunRays: value = kRaysNames[std::clamp(g.sun_rays, 0, 3)]; break;
+    case kSurface: value = g.surface_detail ? "On" : "Off"; break;
     case kParticles: value = kParticlesNames[std::clamp(g.ambient_particles, 0, 2)]; break;
     default: break;
     }

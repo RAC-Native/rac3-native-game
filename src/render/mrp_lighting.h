@@ -19,13 +19,19 @@
 //    draw of the frame's scene, depth only, into each cascade.
 //
 // What RAC3 lacks against rac1 (docs/lighting.md "RAC3"): no off-view casters (rac1's mrp_world_static capsules: only what the frame
-// draws casts), no static cache (every caster drawn each frame), no level files (lights placed by hand, the level's own sun,
-// emissive surfaces, materials; the interiors are a table in our source, mrp_interiors.inc), no automatic emitters, the mobys relit as the world is (their colours are the EE
-// skinning's, lit already: rac1's SH_SPLIT needs its GPU skinning's two colours, not ported).
+// draws casts), no static cache (every caster drawn each frame), no automatic emitters, no lights on objects (of the level files,
+// data/lights/levelNN.txt, the engine's rac::look: the lights placed by hand, the sun, its rays, the interiors, and with mrp_materials.h
+// the materials and the glow), the mobys relit as the world is (their colours are the EE skinning's, lit already: rac1's SH_SPLIT needs
+// its GPU skinning's two colours, not ported).
 #ifndef RAC3_RENDER_MRP_LIGHTING_H
 #define RAC3_RENDER_MRP_LIGHTING_H
 
 #include <cstdint>
+
+namespace rac::look {
+class Look;
+struct Surface;
+}
 
 namespace rac3::mrpw {
 
@@ -38,6 +44,7 @@ struct LightSnap;
 struct LightingSettings {
     int lighting = 0, strength = 70, distance = 3, ao = 0, rays = 0, secondary = 0;
     int ao_intensity = 75;  // (M17) percent: the occlusion's weight in the picture (rac1's AO Intensity)
+    int surface_detail = 0;  // the surfaces' materials (mrp_materials.h): 0 Off, 1 On
     bool dyn_shadows = false;
     bool sun = true;  // (M18) false: Lighting Original (the game's light, the sun off everywhere as in an interior)
 };
@@ -113,10 +120,18 @@ void* lighting_vk_post_depth(int vk_page, int w, int h);
 void lighting_vk_post_depth_forget();  // (M41) no longer valid (each world place's start: the replica draws between places)
 
 // (M14) what the ambient particles (mrp_particles.h) read of the lighting, with the lighting on or off (read only: nothing drawn):
-// whether the hero is in one of the interiors' table's places (mrp_interiors.inc); the zone's light (the hero's light sets' two
+// whether the camera or the hero is in one of the interiors of the level's light file; the zone's light (the hero's light sets' two
 // lights' colours summed, blended by +0x3a: rac1's mrp_lighting_zone_light) and the direction toward the game's sun (game_sun's;
 // weight 0: none); the frame's depth mapping and screen scales (lighting_set_depth's: Z = A + B / w, Fx, Fy; 0 not known)
-bool lighting_interior_here(const LightSnap& L);
+bool lighting_interior_here(const RenderView& v);
+// orig: (none) the light file of level `level` (data/lights/levelNN.txt, classes.txt and the mods' over them: the engine's rac::look),
+// read when the level changes (the drawing thread); its serial, another at each reading; lighting_look_reload: read again at the next frame
+const rac::look::Look& lighting_look(int32_t level);
+uint32_t lighting_look_serial();
+void lighting_look_reload();
+// (the debug menu's) a surface's line written into the level's own light file (a moby's of an armor: classes.txt), in place of the line its
+// texture had, and the files read again; false: not written
+bool lighting_look_write(int32_t level, const rac::look::Surface& s);
 void lighting_zone_light(const LightSnap& L, float rgb[3], float sun[3], float* sun_weight);
 void lighting_depth_map(float zab[2], float focal[2]);
 

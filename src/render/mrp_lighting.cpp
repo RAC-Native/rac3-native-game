@@ -8,9 +8,14 @@
 #include <runtime/vk/vk_shaders.h>
 #include <profiler/host_profiler.h>
 
+#include <rac/look/look.h>
+#include <runtime/ee/ps2_fpu.h>
+#include <runtime/kernel/mods.h>
+
 #include <glad/glad.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -286,25 +291,63 @@ V3 game_sun(const LightSnap& L, float* weight, float key[4]) {
     return norm(V3{0.4f, -0.85f, 0.35f});
 }
 
-// ---- the interiors (rac1's "interior" / "interior_set" lines, our data: docs/lighting.md "Interiors") -----------------------------
-// A hall, a ship's hold or an underwater station is lit by its zone's key light coming from above (RAC3's light sets give no other
-// kind), so the sun's shadow of the roof covers the floor and the relighting takes the key light off every wall: there the sun is
-// off and the picture is the original's lighting (the point lights and the occlusion on top). rac1 marks such places in its level
-// files; RAC3 has no files, and nothing in the game's data says "indoors" (survey: docs/lighting.md), so they are this table, our
-// choice made by looking at each level: a whole level (set -1), or the places where the hero is lit with one of the level's light
-// sets (moby +0x38, rac1's interior_set). Level numbers and set numbers only: nothing from the disc.
-struct InteriorMark {
-    int level;
-    int set;  // -1: the whole level
-};
-constexpr InteriorMark kInteriors[] = {
-#include "mrp_interiors.inc"
-};
+// ---- the level's light file (rac1's, read by the engine's rac::look; docs/lighting.md "The level's light file") ---------------------
+// data/lights/levelNN.txt (RAC3_LIGHTS_DIR for another folder) and the mods' look/levelNN.txt over it, read when the level changes:
+// lights placed by hand, the level's own sun, its sun rays, and its interiors. A hall, a ship's hold or an underwater station is lit
+// by its zone's key light coming from above (RAC3's light sets give no other kind), so the sun's shadow of the roof covers the floor
+// and the relighting takes the key light off every wall: there the sun is off and the picture is the original's lighting (the point
+// lights and the occlusion on top). Nothing in the game's data says "indoors" (survey: docs/lighting.md), so they are our choice made
+// by looking at each level: a box around the camera, or the places where the hero is lit with one of the level's light sets (moby
+// +0x38). Our numbers only: nothing from the disc. Read whether or not the lighting is on (the particles ask for the interiors).
+rac::look::Look g_look;
+int32_t g_look_level = -1;
+uint32_t g_look_serial = 0;
+std::atomic<bool> g_look_again{false};  // (the debug menu's: read again)
+std::string look_dir() {
+    const char* dir = std::getenv("RAC3_LIGHTS_DIR");
+    return std::string(dir != nullptr ? dir : "data/lights") + "/";
+}
+void look_ensure(int32_t level) {
+    if (g_look_again.exchange(false)) g_look_level = -1;
+    if (level == g_look_level) return;
+    g_look_level = level;
+    ++g_look_serial;
+    char name[32];
+    std::snprintf(name, sizeof name, "level%02d.txt", level);
+    const std::string base = look_dir();
+    std::vector<rac::look::File> files{{"the game's", base + name}}, classes{{"the game's", base + "classes.txt"}};
+    for (auto& [mod, path] : mods_layers("look", name)) files.push_back({mod, path});
+    for (auto& [mod, path] : mods_layers("look", "classes.txt")) classes.push_back({mod, path});
+    {
+        const ps2fpu::NearestScope nearest;  // (the numbers read as written, whatever the thread's rounding)
+        g_look.read(std::move(files), std::move(classes));
+        // (classes.txt: every level's lines, here the armors' textures - "moby" class 1 + the armor's file, mrp_materials.cpp table_of -,
+        // the same files on every level)
+        std::vector<int> armors(61);
+        for (int i = 0; i < 61; ++i) armors[static_cast<size_t>(i)] = 1 + i;
+        g_look.apply_classes(armors);
+    }
+    for (const std::string& n : g_look.notes) std::printf("[lights] %s\n", n.c_str());
+    g_look.notes.clear();
+    for (const rac::look::Look::Layer& l : g_look.level_layers())
+        if (l.exists)
+            std::printf("[lights] level %d: %s (%s)\n", level, l.file.name.c_str(), l.file.path.c_str());
+    if (!g_look.surfaces.empty()) std::printf("[lights] level %d: %zu surfaces with a material or a glow\n", level, g_look.surfaces.size());
+    const size_t no = g_look.emits.size() + g_look.particles.size() + g_look.noauto.size();
+    if (no > 0) std::printf("[lights] level %d: %zu lines RAC3 does not draw yet (lights on objects, particles)\n", level, no);
+}
 constexpr float kInteriorFade = 18.0f;  // (rac1's: about 0.3 s)
-bool interior_here(const LightSnap& L) {
+bool interior_here(const RenderView& v) {
     if (const char* e = std::getenv("RAC3_INTERIORS"); e != nullptr && std::atoi(e) == 0) return false;  // (testing: none)
-    for (const InteriorMark& m : kInteriors)
-        if (m.level == L.level && (m.set < 0 || (L.hero && m.set == L.hero_a))) return true;
+    const LightSnap& L = v.light;
+    look_ensure(L.level);
+    for (const rac::look::Interior& b : g_look.interiors) {
+        bool in = true;
+        for (int k = 0; k < 3; ++k) in = in && v.cam[k] >= b.lo[k] && v.cam[k] <= b.hi[k];
+        if (in) return true;
+    }
+    for (const int n : g_look.interior_sets)
+        if (L.hero && n == L.hero_a) return true;
     return false;
 }
 
@@ -429,7 +472,7 @@ void points_update(const RenderView& v) {
         float dist;
         bool game;
     };
-    Cand c[8 + 128];
+    Cand c[8 + 128 + 256];
     int n = 0;
     for (int i = 0; i < 8; ++i) {
         const float* p = L.points[i];
@@ -461,6 +504,22 @@ void points_update(const RenderView& v) {
             k.pos[3] = zr;
             k.col[3] = kZoneGain;
             k.dist = len(V3{z[0], z[1], z[2]} - g.cam) - zr;
+            k.game = false;
+        }
+        for (size_t i = 0; i < g_look.lights.size() && n < 8 + 128 + 256; ++i) {  // (and those placed by hand, the level's light file's)
+            const rac::look::Light& l = g_look.lights[i];
+            if (!l.on || !(l.radius > 0.0f)) continue;
+            Cand& k = c[n++];
+            float gain = l.intensity;
+            if (l.flicker > 0.0f) {  // (a flame's: rac1's two slow waves and a fast one, per light, on the game's frames)
+                const double t = static_cast<double>(L.frame) / 60.0, ph = static_cast<double>(i) * 1.7;
+                const double w = 0.5 * std::sin(t * 7.3 + ph) + 0.3 * std::sin(t * 13.1 + ph * 2.0) + 0.2 * std::sin(t * 29.7 + ph * 3.0);
+                gain *= 1.0f - l.flicker * 0.35f * static_cast<float>(1.0 + w);
+            }
+            for (int j = 0; j < 3; ++j) k.pos[j] = l.pos[j], k.col[j] = l.col[j];
+            k.pos[3] = l.radius;
+            k.col[3] = gain;
+            k.dist = len(V3{l.pos[0], l.pos[1], l.pos[2]} - g.cam) - l.radius;
             k.game = false;
         }
     }
@@ -504,6 +563,7 @@ LightingSettings lighting_settings() {
     s.secondary = std::clamp(env_int("RAC3_SECONDARY_LIGHTS", gr.secondary_lights), 0, 2);  // (All: as Game's, no other lights yet)
     s.ao = std::clamp(env_int("RAC3_AO", gr.ao), 0, enhance::kAoModes - 1);
     s.ao_intensity = std::clamp(env_int("RAC3_AO_INTENSITY", gr.ao_intensity), 0, 200);
+    s.surface_detail = env_int("RAC3_SURFACE_DETAIL", gr.surface_detail ? 1 : 0) != 0 ? 1 : 0;
     s.rays = s.sun ? std::clamp(env_int("RAC3_SUN_RAYS", gr.sun_rays), 0, 3) : 0;
     return s;
 }
@@ -522,6 +582,11 @@ bool lighting_frame_begin(const RenderView& v) {
     const V3 target = game_sun(v.light, &tw, tkey);
     const V3 tkey_dir = target;  // (the direction the game lit with: what a shadow takes the key light's term off along)
     V3 sun_target = target;
+    look_ensure(v.light.level);
+    if (g_look.sun.on && tw > 0.0f) {  // (the level's own sun, rac1's: its direction alone, where the game has one)
+        const float az = g_look.sun.az * 3.14159265f / 180.0f, el = g_look.sun.el * 3.14159265f / 180.0f;
+        sun_target = V3{std::cos(el) * std::cos(az), std::cos(el) * std::sin(az), std::sin(el)};
+    }
     if (const char* e = std::getenv("RAC3_SUN_DIR")) {  // (testing: the sun turned, a weight of 1 where the game has none)
         float x = 0, y = 0, z = 0;
         if (std::sscanf(e, "%f,%f,%f", &x, &y, &z) == 3 && x * x + y * y + z * z > 1e-6f) {
@@ -529,7 +594,7 @@ bool lighting_frame_begin(const RenderView& v) {
             sun_target = norm(V3{x, y, z});
         }
     }
-    const float want_in = !g.set.sun || interior_here(v.light) ? 1.0f : 0.0f;  // (M18 Lighting Original: an interior everywhere)
+    const float want_in = !g.set.sun || interior_here(v) ? 1.0f : 0.0f;  // (M18 Lighting Original: an interior everywhere)
     const bool new_level = v.light.level != g.level;
     g.interior_k = new_level ? want_in : g.interior_k + std::clamp(want_in - g.interior_k, -1.0f / kInteriorFade, 1.0f / kInteriorFade);
     if (g.interior_k > 0.5f) ++g.interior_frames;
@@ -1478,7 +1543,7 @@ void post_uniforms(GLuint p, const PostTarget& t, const RenderView& v, int w, in
 }
 }  // namespace
 
-bool lighting_post_wanted() { return g.active && (g.set.ao != 0 || (g.set.rays != 0 && g.sun_k > 0.01f)); }
+bool lighting_post_wanted() { return g.active && (g.set.ao != 0 || (g.set.rays != 0 && !g_look.sun_rays_off && g.sun_k > 0.01f)); }
 
 namespace {
 // (M50, RAC3_PERF_POST_FAST) Vulkan zero-copy depth/colour post pass with fused compute blur+composite:
@@ -1927,7 +1992,7 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
     }
     prof::end(ao_zone);
     in.img[2] = ao_final;
-    bool rays = g.set.rays != 0 && g.sun_k > 0.01f;
+    bool rays = g.set.rays != 0 && !g_look.sun_rays_off && g.sun_k > 0.01f;
     float sun_uv[2] = {0, 0};
     if (rays) {
         float vv[3];
@@ -1965,7 +2030,7 @@ void vk_post_pass(const PostTarget& t, const RenderView& v) {
     auto fill_comp = [&](uint8_t* b) {
         common(b);
         f4(b, U::kPost_uMode, mode == 1 ? 1.0f : other ? 2.0f : 0.0f, other ? 1.0f : static_cast<float>(g.set.ao_intensity) / 100.0f,
-           rays ? 1.0f : 0.0f, kGain[rs] * g.sun_k);
+           rays ? 1.0f : 0.0f, kGain[rs] * g_look.sun_rays_strength * g.sun_k);
         const float mx = kMax[rs];
         std::memcpy(b + U::kPost_uRaysMax, &mx, 4);
     };
@@ -2207,7 +2272,7 @@ void lighting_post_pass(const PostTarget& t, const RenderView& v) {
     }
     prof::end(ao_zone);
     // the rays: the sun's place on the screen (in front of the camera only)
-    bool rays = g.set.rays != 0 && g.sun_k > 0.01f;
+    bool rays = g.set.rays != 0 && !g_look.sun_rays_off && g.sun_k > 0.01f;
     float sun_uv[2] = {0, 0};
     if (rays) {
         float vv[3];
@@ -2246,7 +2311,7 @@ void lighting_post_pass(const PostTarget& t, const RenderView& v) {
     glViewport(0, 0, w, h);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
     post_uniforms(P.comp, t, v, w, h);
-    glUniform4f(glGetUniformLocation(P.comp, "uMode"), mode == 1 ? 1.0f : other ? 2.0f : 0.0f, other ? 1.0f : static_cast<float>(g.set.ao_intensity) / 100.0f, rays ? 1.0f : 0.0f, kGain[rs] * g.sun_k);
+    glUniform4f(glGetUniformLocation(P.comp, "uMode"), mode == 1 ? 1.0f : other ? 2.0f : 0.0f, other ? 1.0f : static_cast<float>(g.set.ao_intensity) / 100.0f, rays ? 1.0f : 0.0f, kGain[rs] * g_look.sun_rays_strength * g.sun_k);
     glUniform1f(glGetUniformLocation(P.comp, "uRaysMax"), kMax[rs]);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -2353,7 +2418,39 @@ void lighting_debug_hash(uint64_t frame) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(rfb));
 }
 
-bool lighting_interior_here(const LightSnap& L) { return interior_here(L); }
+bool lighting_interior_here(const RenderView& v) { return interior_here(v); }
+
+const rac::look::Look& lighting_look(int32_t level) {
+    look_ensure(level);
+    return g_look;
+}
+uint32_t lighting_look_serial() { return g_look_serial; }
+void lighting_look_reload() { g_look_again = true; }
+bool lighting_look_write(int32_t level, const rac::look::Surface& s) {
+    char name[32];
+    std::snprintf(name, sizeof name, "level%02d.txt", level);
+    const bool every = s.kind == 3 && s.o_class > 0;  // (an armor's: the same file on every level)
+    rac::look::Look file;
+    file.level_header = "# The level's light file (docs/lighting.md)\n";
+    file.classes_header = "# Every level's lines (docs/lighting.md)\n";
+    file.read({{"the game's", look_dir() + name}}, {{"the game's", look_dir() + "classes.txt"}});
+    file.apply_classes({s.o_class});
+    rac::look::Surface n = s;
+    n.global = every;
+    auto at = std::find_if(file.surfaces.begin(), file.surfaces.end(), [&](const rac::look::Surface& o) {
+        return o.kind == n.kind && o.o_class == n.o_class && o.tex == n.tex && o.global == every;
+    });
+    if (at != file.surfaces.end()) {
+        n.src = at->src;
+        *at = n;
+    } else {
+        file.surfaces.push_back(n);
+    }
+    const bool ok = file.save();
+    for (const std::string& t : file.notes) std::printf("[lights] %s\n", t.c_str());
+    lighting_look_reload();
+    return ok;
+}
 
 void lighting_zone_light(const LightSnap& L, float rgb[3], float sun[3], float* sun_weight) {
     float w = 0, key[4];

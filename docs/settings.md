@@ -41,6 +41,7 @@ section, which writes the preferences as the page does).
 | AO Intensity (`ao_intensity`) | 25 .. 125 % | 75 % | done (M17): the occlusion's weight in the picture (75 % the weight it had before the row; rac1's row, which scales its modes' strength); nothing without Ambient Occlusion. Proof (Lighting High, SSAO, the reference run to 3600): 75 % the pictures 3000 / 3500 the same as before the row (0 px), 125 % / 25 % darker / lighter (up to 11 / 10 levels, 30 % of the pixels); RAM the same at every frame |
 | Sun Rays (`sun_rays_quality`) | Off, Low, Medium, High | Low | done (M12) |
 | Ambient Particles (`ambient_particles`) | Off, Low, High | High | done (M14, rac1's renderer): our dust, ash, motes, fireflies in the air of the levels a table names ([particles.md](particles.md)); independent of Lighting |
+| Surface Detail (`surface_detail`) | Off, On | Off | done (rac1's renderer), experimental: the materials and their numbers a level's light file names ([materials.md](materials.md)); no level has such lines yet; nothing with Lighting Original; not in the presets |
 
 - **The widened view** (Aspect Ratio, Field of View; `src/render/view_widen.h`): built on rac2-native-game's widescreen (its
   docs/widescreen.md) and rac1's shadow runs: the game only ever sees its own 4:3 projection. When the view is not the original's,

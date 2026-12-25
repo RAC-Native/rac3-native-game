@@ -153,6 +153,17 @@ VU_GLSL = cpp_glsl("src/mrp/mrp_batch.cpp", "kVuGlsl")
 LIT_VS = cpp_glsl("src/render/mrp_lighting.cpp", "kLitVs")
 LIT_FS = cpp_glsl("src/render/mrp_lighting.cpp", "kLitFs")
 
+# (the materials, src/render/mrp_materials.cpp material_fs: the engine's GLSL, its src/ the generator's third argument or the submodule's)
+MAT_HEAD = cpp_glsl("src/render/mrp_materials.cpp", "kMatHead")
+MAT_DEFINES = ("MRP_MAT", "SH_POINTS", "RAC_LOOK_NO_TILES", "RAC_LOOK_NO_AIM", "RAC_LOOK_NO_SKY", "RAC_LOOK_NO_PICTURE")
+MAT_BODIES = ("kLightAim", "kLightGlow", "kMatCommon", "kMatSky", "kMatLight", "kMatPicture", "kMatWaterSky", "kMatShimmer", "kMatRelief", "kMatGrass", "kMatSurface")
+_ENGINE_SRC = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else os.path.join(_ROOT, "engine", "src")
+sys.path.insert(0, os.path.join(_ENGINE_SRC, "rac", "look"))
+import look_glsl  # noqa: E402  (the engine's)
+
+_LOOK = look_glsl.bodies(_ENGINE_SRC)
+MAT_FS = "".join(_LOOK[n] for n in MAT_BODIES)
+
 # (the replica's colour bytes, b / 255.0f as the drawing's mk rounds them: mrp_batch.cpp set_byte_table - a table, not a uniform)
 _BYTES = "const float uByte[256] = float[256](" + ", ".join(f32_exact(Fraction(b, 255)) for b in range(256)) + ");\n"
 # macOS: the same 256 values worked out, not looked up (checked with exact fractions: b * K rounded once with b * L, 1 / 255 = K + L).
@@ -167,6 +178,7 @@ _seen = set()
 _wu = [u for u in _wu if not (u[1] in _seen or _seen.add(u[1]))]
 _WBLOCK = (ubo_block("World", _wu, 1, 0), [u[1] for u in _wu])
 _WPUSH_DECL = ("layout(push_constant) uniform WorldPush { int uPass; int uCheck; };\n", _WPUSH)
+_WPUSH_MAT = ("layout(push_constant) uniform WorldPush { int uPass; int uCheck; int uMatSlot; };\n", [*_WPUSH, "uMatSlot"])
 _lu = uniforms_of(LIT_VS) + uniforms_of(LIT_FS)
 _seen = set()
 _lu = [u for u in _lu if not (u[1] in _seen or _seen.add(u[1]))]
@@ -198,7 +210,8 @@ def world_vs(kind, lit, cast=False, replay=False, world=False, merged=False, cme
     return vk_form(src, [_WBLOCK] + ([_LBLOCK] if lit else []), _WSAMP, _WLOC, _WPUSH_DECL, {"uByte": _BYTES})
 
 
-def world_fs(early, lit, drop=0):
+def world_fs(early, lit, drop=0, mat=False):
+    """mat: a lit program's material form (mrp_materials.cpp material_fs), its slot the push constants' third word, its table in the lit set"""
     src = WORLD_FS
     if drop:  # (M59, RAC3_PERF_FX_DROP) a blended pixel that leaves its target as it is discarded: its alpha 0, with 2 its colour black
         at = "    if (uCheck != 0 && pass) discard;\n"
@@ -212,6 +225,17 @@ def world_fs(early, lit, drop=0):
         src = src[:nl] + "#define MRP_LIT 1\n" + src[nl:]
         at = src.index("void main() {")
         src = src[:at] + LIT_FS + src[at:]
+    if mat:
+        assert lit
+        nl = src.index("\n") + 1
+        src = src[:nl] + "".join(f"#define {d} 1\n" for d in MAT_DEFINES) + src[nl:]
+        at = src.index("void main() {")
+        src = src[:at] + MAT_HEAD + src[at:]
+        src = vk_form(src, [_WBLOCK, _LBLOCK], _WSAMP, _WLOC, _WPUSH_MAT)
+        at = src.index("void main() {")  # (the engine's bodies have their Vulkan form in them)
+        src = src[:at] + MAT_FS + src[at:]
+        assert src.count("layout(std430, set = 0, binding = 7) readonly buffer RacMatTable") == 1
+        return src.replace("layout(std430, set = 0, binding = 7) readonly buffer RacMatTable", "layout(std430, set = 2, binding = 3) readonly buffer RacMatTable")
     return vk_form(src, [_WBLOCK] + ([_LBLOCK] if lit else []), _WSAMP, _WLOC, _WPUSH_DECL)
 
 
@@ -237,6 +261,8 @@ SHADERS += [
     ("kMrpwLitEarlyFs", "frag", world_fs(True, True)),
     ("kMrpwDropFs", "frag", world_fs(False, False, drop=1)),
     ("kMrpwDropAddFs", "frag", world_fs(False, False, drop=2)),
+    ("kMrpwMatFs", "frag", world_fs(False, True, mat=True)),
+    ("kMrpwMatEarlyFs", "frag", world_fs(True, True, mat=True)),
 ]
 
 # ---- the terrain's compute program (mrp_tfrag_gpu.cpp kCs) ------------------------------------------------------------------------

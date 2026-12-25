@@ -5,11 +5,14 @@
 // A mod's build: assets/generated/mods/<mod>/ (RAC3_MODS_DIR for another folder), in the order of the folders' names:
 //   sectors/<first sector, 8 hex digits>.bin   the disc's sectors it replaces (an edited level: tools/cook/rac3_gameplay.py),
 //                                              with its .orig: taken only when this disc's sectors are the ones it replaces
+//   look/levelNN.txt                           lines over the level's light file (data/lights; src/render/mrp_lighting.cpp)
 //   textures/<path under assets/generated>     a texture table in place of the setup's (mrp/world/level1/textures_tie.mrpt)
 #pragma once
 
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace rac3 {
 
@@ -20,5 +23,8 @@ void mods_install();
 // The file to read for `rel` under the subtree `sub` ("textures", "mrp/world/level1/textures_tie.mrpt"): a mod's when one
 // has it, else `fallback` (the game's own path).
 std::string mods_file(const std::string& sub, const std::string& rel, const std::string& fallback);
+// Every mod's file `rel` under `sub` ("look", "level01.txt"), with the mod's name: the last one wins (the first mod by name, as
+// for every other file).
+std::vector<std::pair<std::string, std::string>> mods_layers(const std::string& sub, const std::string& rel);
 
 }  // namespace rac3

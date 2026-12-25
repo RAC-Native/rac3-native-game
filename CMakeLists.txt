@@ -122,12 +122,12 @@ if(RAC3_MOVIES)
     endif()
 endif()
 set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3 iop=rac3 movie=rac3 gs_emu=rac3 disc=rac3 world memcard padlib dispatch boot_loader)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
-set(RAC_GAME_OPT_IN content formats math collision moby anim control input ui)  # (math: the vector maths, which collision, moby and anim need; anim: the joints' poses, src/perf/pose.h; moby: the mobys' lists, src/perf/mobys.h; control: the Modern control style; input: keyboard, mouse and gamepads to the pad, src/host/game_input.h; collision: the queries, src/perf/collision.h; formats: the levels' decoders; content, the mods: the engine's rac::content, opt-in; runtime/kernel/mods.cpp, M8 of its docs/modding.md)
+set(RAC_GAME_OPT_IN content formats math collision moby anim control input ui look)  # (look: the levels' light files, the materials, src/render/mrp_lighting.cpp, mrp_materials.cpp; math: the vector maths, which collision, moby and anim need; anim: the joints' poses, src/perf/pose.h; moby: the mobys' lists, src/perf/mobys.h; control: the Modern control style; input: keyboard, mouse and gamepads to the pad, src/host/game_input.h; collision: the queries, src/perf/collision.h; formats: the levels' decoders; content, the mods: the engine's rac::content, opt-in; runtime/kernel/mods.cpp, M8 of its docs/modding.md)
 # ---- online play (docs/online-mp.md step A, testing): src/net/online.h over the engine's opt-in module net. OFF: no module
 # list is named, so the engine gives RAC3 every module but the opt-in ones, as before; ON names that same list and net ----
 option(RAC3_NET "testing: online play, step A (src/net/online.h; needs an engine with the module net)" OFF)
 if(RAC3_NET)
-    set(RAC_GAME_MODULES platform io audio pad profiler jobs vk_safety vk verify ps2 facade engine content formats math collision moby anim net control input)
+    set(RAC_GAME_MODULES platform io audio pad profiler jobs vk_safety vk verify ps2 facade engine content formats math collision moby anim net control input look)
 endif()
 # (local engine work: -DRAC_ENGINE_DIR=<a rac-engine checkout> instead of the submodule; tools/native/gate.sh refuses it)
 set(RAC_ENGINE_DIR "" CACHE PATH "a rac-engine checkout to build instead of the submodule engine/ (local engine work only)")
@@ -170,13 +170,20 @@ set(RAC3_VK_COMPILER_STAMP ${RAC3_VK_SHADERS_DIR}/compiler.txt)
 file(GLOB _rac3_vk_shader_parts CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders_*.py)
 # (and the C++ files whose OpenGL GLSL those parts read and put in Vulkan's form: tools/gen_vk_shaders_world.py)
 set(_rac3_vk_glsl_sources src/render/mrp_world_renderer.cpp src/render/mrp_tfrag_gpu.cpp src/render/mrp_moby_renderer.cpp
-    src/render/mrp_lighting.cpp src/render/mrp_particles.cpp src/mrp/mrp_batch.cpp)
+    src/render/mrp_lighting.cpp src/render/mrp_materials.cpp src/render/mrp_particles.cpp src/mrp/mrp_batch.cpp)
 list(TRANSFORM _rac3_vk_glsl_sources PREPEND ${CMAKE_SOURCE_DIR}/)
+# (and the engine's: the lights' and the materials' GLSL of rac::look)
+if(RAC_ENGINE_DIR)
+    get_filename_component(_rac3_engine_src "${RAC_ENGINE_DIR}/src" ABSOLUTE BASE_DIR ${CMAKE_BINARY_DIR})
+else()
+    set(_rac3_engine_src ${CMAKE_SOURCE_DIR}/engine/src)
+endif()
+list(APPEND _rac3_vk_glsl_sources ${_rac3_engine_src}/rac/look/look_glsl.py ${_rac3_engine_src}/rac/look/light_glsl.h ${_rac3_engine_src}/rac/look/material_glsl.h)
 file(MAKE_DIRECTORY ${RAC3_VK_SHADERS_DIR})
 file(CONFIGURE OUTPUT ${RAC3_VK_COMPILER_STAMP} CONTENT "${_rac3_vk_compiler}\n")
 add_custom_command(
     OUTPUT ${RAC3_VK_SHADERS_CPP} ${RAC3_VK_SHADERS_DIR}/runtime/vk/vk_shaders.h
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders.py ${RAC3_VK_SHADERS_DIR} "${_rac3_vk_compiler}"
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders.py ${RAC3_VK_SHADERS_DIR} "${_rac3_vk_compiler}" "${_rac3_engine_src}"
     DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders.py ${_rac3_vk_shader_parts} ${_rac3_vk_glsl_sources} ${RAC3_VK_COMPILER_STAMP}
     COMMENT "Vulkan shaders (tools/gen_vk_shaders.py)"
     VERBATIM)
@@ -288,6 +295,7 @@ set(RAC3_HOST_SOURCES
     src/render/hud_wide.cpp
     src/render/view_lod.cpp
     src/render/mrp_lighting.cpp  # (M12: rac1's modern lighting, docs/lighting.md)
+    src/render/mrp_materials.cpp  # (rac1's Surface Detail through the engine's rac::look, docs/materials.md)
     src/render/mrp_particles.cpp  # (M14: rac1's ambient particles, docs/particles.md)
     src/enhance/graphics.cpp  # (M7: the Graphics settings, rac1's preferences; docs/settings.md)
     src/enhance/graphics_page.cpp  # (M7: the in-game Graphics page, src/game/ovl/gui_pages.h)
@@ -317,6 +325,7 @@ target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_formats ra
 target_link_libraries(rac3-native PRIVATE rac::control)  # (the Modern control style's settings, rows and shots; docs/input.md)
 target_link_libraries(rac3-native PRIVATE rac::pad)  # (A0: the gamepad's rumble and a DualSense's report, M21's, in the engine; docs/input.md)
 target_link_libraries(rac3-native PRIVATE rac::platform rac::audio rac::vk)  # (A1: the OS, the mix's limiter, the Vulkan safety net; A2: the Vulkan device context)
+target_link_libraries(rac3-native PRIVATE rac::look)  # (the levels' light files, the materials' table and GLSL: src/render/mrp_lighting.cpp, mrp_materials.cpp)
 target_link_libraries(rac3-native PRIVATE rac::collision rac::input)  # (src/perf/collision.cpp; src/host/host_pad.cpp)
 target_link_libraries(rac3-native PRIVATE rac::ui)  # (the mouse in the full-screen menus: src/host/menu_mouse.cpp)
 target_link_libraries(rac3-native PRIVATE rac::verify)  # (A3, testing: the behaviour trace's file, the bridge guard's core)

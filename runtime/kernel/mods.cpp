@@ -21,6 +21,7 @@ namespace fs = std::filesystem;
 struct Mods {
     rac::content::SectorOverlay sectors;
     rac::content::ContentFs files;
+    std::vector<std::pair<std::string, fs::path>> builds;  // (by name: the first wins)
     bool any = false;
 };
 
@@ -53,6 +54,7 @@ const Mods& mods() {
             const std::string name = b.filename().string();
             m.sectors.add_build(b, name);
             m.files.add_mount(rac::content::Mount{name, b, priority--});
+            m.builds.emplace_back(name, b);
             std::fprintf(stderr, "[mods] %s\n", name.c_str());
         }
         m.any = !builds.empty();
@@ -74,6 +76,17 @@ std::string mods_file(const std::string& sub, const std::string& rel, const std:
     if (!m.any) return fallback;
     const rac::content::Resolved r = m.files.resolve(sub, rel);
     return r.from != nullptr ? r.path.string() : fallback;
+}
+
+std::vector<std::pair<std::string, std::string>> mods_layers(const std::string& sub, const std::string& rel) {
+    std::vector<std::pair<std::string, std::string>> out;
+    const Mods& m = mods();
+    for (auto it = m.builds.rbegin(); it != m.builds.rend(); ++it) {
+        const fs::path p = it->second / sub / rel;
+        std::error_code ec;
+        if (fs::is_regular_file(p, ec)) out.emplace_back(it->first, p.string());
+    }
+    return out;
 }
 
 }  // namespace rac3
