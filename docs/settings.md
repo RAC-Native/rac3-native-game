@@ -764,6 +764,7 @@ planets. The museum and the vid-comics are no planet of the map: the planet befo
 The game itself never reads it: deleting it loses only what the launcher shows. It starts again with a new game (from the title to
 Veldin without the Shock Blaster: a save made on Veldin later on is not one). A headless run
 writes none, unless `RAC3_PROGRESS=<file>` names one (testing); `RAC3_PROGRESS=0` writes none.
+
 ## PS2 saves
 
 The saves of the PS2 game go to and from the port with three commands. `<card>` is a memory card image (`.ps2`), one of PCSX2's
