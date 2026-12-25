@@ -75,6 +75,7 @@
 // GS replica / the MRP's batches) on the game's thread instead of its own (src/host/gs_display.h; off too in those testing modes and
 // with RAC3_MRP_PROF)
 #include <game/loader/loader.h>
+#include <game/dispatch.h>
 #include <game/level_map.h>
 #include <enhance/graphics.h>
 #include <enhance/graphics_page.h>
@@ -405,7 +406,8 @@ struct Pacer {
 // orig: (none) testing (RAC3_STATE_LOG, RAC3_WATCH, RAC3_POKE): the game's state printed, EE RAM written, after a frame's update on the
 // game's thread. Steering the pad scripts through a level and reaching its later areas to test their code; never gameplay.
 void testing_state_hook(uint64_t frame) {
-    rac::crash::set_level(ee_read<int32_t>(0x1d545c));  // (the crash report's)
+    const int code = dispatch_overlay();  // (the crash report's level: the one whose code runs. 0x1d545c is the one last asked for)
+    rac::crash::set_level(code > 0 && code < kFrontAgain ? code : -1);
     struct Poke {
         uint64_t from, to;
         uint32_t addr, word;
