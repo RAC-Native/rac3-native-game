@@ -16,6 +16,7 @@ enum Row : int {
     kRenderer,  // (M23: rac1's, first on its Display page)
     kGpu,       // (rac1's, below it)
     kDisplay, kMonitor, kWindow, kVsync, kFpsCap, kScale, kAspect, kFit, kHud, kFov, kLod, kTexture,
+    kFxaa,      // (rac1's Anti-Aliasing, the last of the Display page's)
     kGraphics, kPreset,  // (M18: rac1's switch and preset; the rows after them are the switch's)
     kLighting, kShadowStrength, kShadowDistance, kDynShadows, kSecondary, kAo, kAoIntensity, kSunRays,  // (M12: rac1's lighting rows; M17 AO Intensity)
     kParticles,  // (M14: rac1's ambient particles)
@@ -24,7 +25,7 @@ enum Row : int {
     kRows
 };
 constexpr const char* kNames[kRows] = {"Renderer", "GPU", "Display", "Monitor", "Window Size", "V-Sync", "Frame Rate Cap", "Render Resolution", "Aspect Ratio",
-                                       "Fit to Screen", "HUD", "Field of View", "Level of Detail", "Texture Detail",
+                                       "Fit to Screen", "HUD", "Field of View", "Level of Detail", "Texture Detail", "Anti-Aliasing",
                                        "Graphics", "Preset", "Lighting", "Shadow Strength", "Shadow Distance", "Dynamic Shadows", "Secondary Lights",
                                        "Ambient Occlusion", "AO Intensity", "Sun Rays", "Ambient Particles", "Surface Detail",
                                        "Per-Pixel Lighting"};
@@ -99,6 +100,7 @@ int current(const Graphics& g, int i) {
     case kFov: return index_of(kFovs, g.fov);
     case kLod: return index_of(kLods, g.lod);
     case kTexture: return g.texture_full ? 1 : 0;
+    case kFxaa: return g.fxaa ? 1 : 0;
     case kGraphics: return g.enhanced ? 1 : 0;
     case kPreset: return graphics_preset_of(g);
     case kLighting: return g.lighting;
@@ -145,6 +147,7 @@ void set(Graphics& g, int i, int v) {
     case kFov: g.fov = kFovs[v]; break;
     case kLod: g.lod = kLods[v]; break;
     case kTexture: g.texture_full = v != 0; break;
+    case kFxaa: g.fxaa = v != 0; break;
     case kGraphics: g.enhanced = v != 0; break;
     case kPreset: graphics_preset_set(g, v); break;
     case kLighting: g.lighting = v; break;
@@ -229,6 +232,7 @@ void graphics_page_row(int i, std::string& name, std::string& value) {
     case kFov: value = scale_text(g.fov); break;
     case kLod: value = kLodNames[index_of(kLods, g.lod)]; break;
     case kTexture: value = g.texture_full ? "Full" : "Original"; break;
+    case kFxaa: value = g.fxaa ? "FXAA" : "Off"; break;
     case kGraphics: value = g.enhanced ? "Enhanced" : "Original"; break;
     case kPreset: value = kPresetNames[std::clamp(graphics_preset_of(g), 0, kPresetCustom)]; break;
     case kLighting: value = kLightingNames[std::clamp(g.lighting, 0, 3)]; break;
