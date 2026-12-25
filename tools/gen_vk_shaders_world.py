@@ -153,6 +153,20 @@ VU_GLSL = cpp_glsl("src/mrp/mrp_batch.cpp", "kVuGlsl")
 LIT_VS = cpp_glsl("src/render/mrp_lighting.cpp", "kLitVs")
 LIT_FS = cpp_glsl("src/render/mrp_lighting.cpp", "kLitFs")
 
+# (the materials, src/render/mrp_materials.cpp material_fs: the engine's GLSL, its src/ the generator's third argument or the submodule's)
+MAT_HEAD = cpp_glsl("src/render/mrp_materials.cpp", "kMatHead")
+MAT_DEFINES = ("MRP_MAT", "SH_POINTS", "RAC_LOOK_NO_TILES", "RAC_LOOK_NO_AIM", "RAC_LOOK_NO_SKY", "RAC_LOOK_NO_PICTURE")
+MAT_BODIES = ("kLightAim", "kLightGlow", "kMatCommon", "kMatSky", "kMatLight", "kMatPicture", "kMatWaterSky", "kMatShimmer", "kMatRelief", "kMatGrass", "kMatSurface")
+_ENGINE_SRC = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else os.path.join(_ROOT, "engine", "src")
+sys.path.insert(0, os.path.join(_ENGINE_SRC, "rac", "look"))
+import look_glsl  # noqa: E402  (the engine's)
+
+_LOOK = look_glsl.bodies(_ENGINE_SRC)
+MAT_FS = "".join(_LOOK[n] for n in MAT_BODIES)
+# (Per-Pixel Lighting, mrp_world_renderer.cpp pixel_fs)
+with open(os.path.join(_ENGINE_SRC, "rac", "scene", "shaders", "model_light.glsl"), encoding="utf-8") as _f:
+    PX_FS = _f.read() + _LOOK["kLightWorldNormal"]
+
 # (the replica's colour bytes, b / 255.0f as the drawing's mk rounds them: mrp_batch.cpp set_byte_table - a table, not a uniform)
 _BYTES = "const float uByte[256] = float[256](" + ", ".join(f32_exact(Fraction(b, 255)) for b in range(256)) + ");\n"
 # macOS: the same 256 values worked out, not looked up (checked with exact fractions: b * K rounded once with b * L, 1 / 255 = K + L).
@@ -167,20 +181,22 @@ _seen = set()
 _wu = [u for u in _wu if not (u[1] in _seen or _seen.add(u[1]))]
 _WBLOCK = (ubo_block("World", _wu, 1, 0), [u[1] for u in _wu])
 _WPUSH_DECL = ("layout(push_constant) uniform WorldPush { int uPass; int uCheck; };\n", _WPUSH)
+_WPUSH_MAT = ("layout(push_constant) uniform WorldPush { int uPass; int uCheck; int uMatSlot; };\n", [*_WPUSH, "uMatSlot"])
 _lu = uniforms_of(LIT_VS) + uniforms_of(LIT_FS)
 _seen = set()
 _lu = [u for u in _lu if not (u[1] in _seen or _seen.add(u[1]))]
 _LBLOCK = (ubo_block("Lit", _lu, 2, 0), [u[1] for u in _lu])
 _WSAMP = {"uArr": (1, 1), "uShMap": (2, 1), "uPtMap": (2, 2)}
-_WLOC = {"vColor": 0, "vTex": 1, "vFog": 2, "vClamp": 3, "vShW": 4, "vShKind": 5}
+_WLOC = {"vColor": 0, "vTex": 1, "vFog": 2, "vClamp": 3, "vShW": 4, "vShKind": 5, "vShNormalP": 6, "vShNormalG": 7}
 
 
-def world_vs(kind, lit, cast=False, replay=False, world=False, merged=False, cmerged=False, orig=None):
+def world_vs(kind, lit, cast=False, replay=False, world=False, merged=False, cmerged=False, orig=None, px=False):
     """(M34) cast: the casters' first pass, its vertices kept (MRP_CAST); replay: the passes after it (kVsReplay); world: the world's
     lit passes from them (kVsReplayW); (M41) merged: kVsReplayWM. (M42) orig: Original's (no lighting) - "store" the kind's own main
     keeping its vertices (sh_store) with every vertex then put outside the clip volume (nothing rasterised: the store pass), "world"
     kVsReplayW and "merged" kVsReplayWM without the lighting's parts. The C++'s raw strings are not edited for these: the lighting's
-    gShWp (sh_store's world point; none without the lighting: 0) declared here, before the VU's GLSL"""
+    gShWp (sh_store's world point; none without the lighting: 0) declared here, before the VU's GLSL. px: the lit moby's with its
+    vertices' normals (MRP_PX, Per-Pixel Lighting)"""
     if orig is not None:
         main = VS_MAINS[kind] if orig == "store" else VS_REPLAY_W if orig == "world" else VS_REPLAY_WM
         if orig == "store":
@@ -193,12 +209,14 @@ def world_vs(kind, lit, cast=False, replay=False, world=False, merged=False, cme
     src = VS_HEAD + (LIT_VS if lit else "") + VU_GLSL + VS_EMIT + (VS_REPLAY_M if cmerged else VS_REPLAY_WM if merged else VS_REPLAY_W if world else VS_REPLAY if replay else VS_MAINS[kind])
     if lit:
         nl = src.index("\n") + 1
-        extra = ("#define MRP_CAST 1\n" if cast or replay else "") + ("#define MRP_REPLAY 1\n" if replay else "")
+        extra = ("#define MRP_CAST 1\n" if cast or replay else "") + ("#define MRP_REPLAY 1\n" if replay else "") + ("#define MRP_PX 1\n" if px else "")
         src = src[:nl] + f"#define MRP_LIT 1\n#define MRP_KIND {kind}\n" + extra + src[nl:]
     return vk_form(src, [_WBLOCK] + ([_LBLOCK] if lit else []), _WSAMP, _WLOC, _WPUSH_DECL, {"uByte": _BYTES})
 
 
-def world_fs(early, lit, drop=0):
+def world_fs(early, lit, drop=0, mat=False, px=False):
+    """mat: a lit program's material form (mrp_materials.cpp material_fs), its slot the push constants' third word, its table in the lit set;
+    px: the lit mobys' per pixel (mrp_world_renderer.cpp pixel_fs)"""
     src = WORLD_FS
     if drop:  # (M59, RAC3_PERF_FX_DROP) a blended pixel that leaves its target as it is discarded: its alpha 0, with 2 its colour black
         at = "    if (uCheck != 0 && pass) discard;\n"
@@ -212,6 +230,23 @@ def world_fs(early, lit, drop=0):
         src = src[:nl] + "#define MRP_LIT 1\n" + src[nl:]
         at = src.index("void main() {")
         src = src[:at] + LIT_FS + src[at:]
+    if px:
+        assert lit
+        nl = src.index("\n") + 1
+        src = src[:nl] + "#define MRP_PX 1\n" + src[nl:]
+        at = src.index("void main() {")
+        src = src[:at] + PX_FS + src[at:]
+    if mat:
+        assert lit
+        nl = src.index("\n") + 1
+        src = src[:nl] + "".join(f"#define {d} 1\n" for d in MAT_DEFINES) + src[nl:]
+        at = src.index("void main() {")
+        src = src[:at] + MAT_HEAD + src[at:]
+        src = vk_form(src, [_WBLOCK, _LBLOCK], _WSAMP, _WLOC, _WPUSH_MAT)
+        at = src.index("void main() {")  # (the engine's bodies have their Vulkan form in them)
+        src = src[:at] + MAT_FS + src[at:]
+        assert src.count("layout(std430, set = 0, binding = 7) readonly buffer RacMatTable") == 1
+        return src.replace("layout(std430, set = 0, binding = 7) readonly buffer RacMatTable", "layout(std430, set = 2, binding = 3) readonly buffer RacMatTable")
     return vk_form(src, [_WBLOCK] + ([_LBLOCK] if lit else []), _WSAMP, _WLOC, _WPUSH_DECL)
 
 
@@ -237,6 +272,13 @@ SHADERS += [
     ("kMrpwLitEarlyFs", "frag", world_fs(True, True)),
     ("kMrpwDropFs", "frag", world_fs(False, False, drop=1)),
     ("kMrpwDropAddFs", "frag", world_fs(False, False, drop=2)),
+    ("kMrpwMatFs", "frag", world_fs(False, True, mat=True)),
+    ("kMrpwMatEarlyFs", "frag", world_fs(True, True, mat=True)),
+    ("kMrpwMobyPxVs", "vert", world_vs(4, True, px=True)),
+    ("kMrpwPxFs", "frag", world_fs(False, True, px=True)),
+    ("kMrpwPxEarlyFs", "frag", world_fs(True, True, px=True)),
+    ("kMrpwPxMatFs", "frag", world_fs(False, True, mat=True, px=True)),
+    ("kMrpwPxMatEarlyFs", "frag", world_fs(True, True, mat=True, px=True)),
 ]
 
 # ---- the terrain's compute program (mrp_tfrag_gpu.cpp kCs) ------------------------------------------------------------------------

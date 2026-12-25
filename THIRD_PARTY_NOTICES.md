@@ -15,6 +15,7 @@ to a release and checked against its SHA-256. They are not stored in this reposi
 | [GLM](https://github.com/g-truc/glm) | 1.0.1 | MIT | vector and matrix math |
 | [Dear ImGui](https://github.com/ocornut/imgui) | 1.91.4 (docking) | MIT | the menus' and the debug tools' widgets |
 | [miniaudio](https://github.com/mackron/miniaudio) | 0.11.25 | public domain / MIT-0 | audio output |
+| [stb](https://github.com/nothings/stb) | commit 5c205738 (stb_image 2.30, stb_image_write 1.16) | public domain / MIT | the skins' PNG files |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | 1.3.296 | Apache-2.0 or MIT | the Vulkan API's declarations |
 | [volk](https://github.com/zeux/volk) | 1.3.296 | MIT | the Vulkan functions, loaded when the game starts |
 | [sse2neon](https://github.com/DLTcollab/sse2neon) | 1.8.0 | MIT | the SIMD code on ARM (macOS); not downloaded elsewhere |

@@ -447,6 +447,8 @@ void control_style_game_frame(bool allowed) {
     g_on.store(on, std::memory_order_release);
 }
 
+bool control_style_aiming() { return g_on.load(std::memory_order_acquire); }
+
 uint64_t control_style_triggers(uint32_t& l2, uint32_t& r2) {
     l2 = g_trigger_l2.load(std::memory_order_acquire);
     r2 = g_trigger_r2.load(std::memory_order_acquire);

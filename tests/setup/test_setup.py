@@ -1,9 +1,11 @@
-"""The setup's own code (tools/setup.py, tools/setup_update.py) on small made-up folders: no game data, nothing
-downloaded. From the repository's root: python3 tests/setup/test_setup.py (needs git, CMake and a C++ compiler)."""
+"""RAC3's part of the setup (tools/setup.py): its discs and options, on made-up disc images; the shared part has its tests in rac-engine
+(tests/setup). No game data, nothing built or downloaded. From the repository's root: python3 tests/setup/test_setup.py"""
 import contextlib
+import importlib.util
 import io
+import json
 import os
-import subprocess
+import struct
 import sys
 import tempfile
 import unittest
@@ -12,153 +14,109 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
-import setup  # noqa: E402
-import setup_update  # noqa: E402
+import engine_fetch  # noqa: E402
+
+with mock.patch.object(engine_fetch, "ensure"):  # (the engine that is there, pinned or not)
+    spec = importlib.util.spec_from_file_location("rac3_setup", REPO / "tools" / "setup.py")
+    setup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(setup)
 
 
-def quiet():
-    return contextlib.redirect_stdout(io.StringIO())
+def make_disc(path, boot, **more):
+    """An ISO9660 image: SYSTEM.CNF, the boot ELF and `more` in its root."""
+    files = {"SYSTEM.CNF": f"BOOT2 = cdrom0:\\{boot};1\r\n".encode(), boot: b"\x7fELF " + boot.encode(), **more}
+    root, data, lba = b"", b"", 19
+    for name, content in files.items():
+        r = bytearray(33) + name.encode() + b";1"
+        r += b"\0" * (len(r) % 2)
+        r[0], r[32] = len(r), len(name) + 2
+        struct.pack_into("<I", r, 2, lba)
+        struct.pack_into("<I", r, 10, len(content))
+        root += bytes(r)
+        data += content.ljust(2048, b"\0")
+        lba += 1
+    pvd = bytearray(2048)
+    pvd[0:6] = b"\x01CD001"
+    struct.pack_into("<I", pvd, 158, 18)
+    struct.pack_into("<I", pvd, 166, 2048)
+    path.write_bytes(b"\0" * (16 * 2048) + bytes(pvd) + b"\0" * 2048 + root.ljust(2048, b"\0") + data)
+    return path
 
 
-class TempFolder(unittest.TestCase):
+class Rac3Test(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(os.path.realpath(tmp.name))
+        (self.dir / "tools").mkdir()
+        (self.dir / "tools" / "setup.json").write_bytes((REPO / "tools" / "setup.json").read_bytes())
+        self.us = make_disc(self.dir / "us.iso", "SCUS_973.53", **{"I5BOOTN.ELF": b"\x7fELF multiplayer"})
+        self.pal = make_disc(self.dir / "pal.iso", "SCES_524.56")
+        self.ran = []
 
-    def patch(self, module, **values):
-        for name, value in values.items():
-            p = mock.patch.object(module, name, value)
-            p.start()
-            self.addCleanup(p.stop)
+    def run_setup(self, *args):
+        """Its exit status; the commands it would run are in self.ran."""
+        s = setup.Rac3(str(self.dir), engine_fetch)
+        out = io.StringIO()
+        with mock.patch.object(s, "run", lambda *cmd: self.ran.append([os.path.basename(str(c)) for c in cmd])), \
+                mock.patch.object(setup.Setup, "generate", lambda _: self.ran.append(["generate"])), \
+                mock.patch.object(s, "bundle_dlls"), \
+                mock.patch("rac_setup.system.check_system"), contextlib.redirect_stdout(out):
+            (self.dir / "build").mkdir(exist_ok=True)
+            try:
+                code = s.main([str(a) for a in args])
+            except SystemExit as e:
+                code = e.code
+        self.out = out.getvalue()
+        return code
 
+    def state(self):
+        return json.loads((self.dir / "assets" / "setup-state.json").read_text())
 
-class DiscImage(TempFolder):
-    """link(): the image the setup was given, at its place in assets/iso."""
+    def test_the_discs_alone(self):
+        self.assertEqual(self.run_setup("--iso", self.us, "--data-iso", self.pal, "--no-build"), 0)
+        self.assertEqual(self.ran, [])
+        self.assertIn("[3/3]", self.out)
+        self.assertEqual(self.state(), {"iso": str(self.us), "boot_elf": "SCUS_973.53", "data_isos": [str(self.pal)]})
+        self.assertEqual((self.dir / "assets/dumps/I5BOOTN.ELF").read_bytes(), b"\x7fELF multiplayer")
+        self.assertEqual((self.dir / "assets/dumps/SCUS_973.53").read_bytes(), b"\x7fELF SCUS_973.53")
+        self.assertEqual((self.dir / "assets/iso/data-discs.txt").read_text().splitlines()[1:], [str(self.pal)])
+        self.assertEqual(self.run_setup("--no-build"), 0)  # (both remembered)
+        self.assertEqual(self.state()["data_isos"], [str(self.pal)])
 
-    def setUp(self):
-        super().setUp()
-        self.place = self.dir / "iso" / "rac3-ntsc-u.iso"
-        self.place.parent.mkdir()
-        self.other = self.dir / "downloads" / "game.iso"
-        self.other.parent.mkdir()
-        self.other.write_bytes(b"new")
+    def test_a_data_disc_of_the_same_build(self):
+        self.assertIn("the same build", self.run_setup("--iso", self.us, "--data-iso", self.us, "--no-build"))
+        other = make_disc(self.dir / "other.iso", "SCUS_123.45")
+        self.assertIn("SCUS_123.45", self.run_setup("--iso", self.us, "--data-iso", other, "--no-build"))
 
-    def test_image_already_in_place_is_kept(self):
-        self.place.write_bytes(b"disc")
-        self.assertTrue(setup.link(str(self.place), str(self.place)))
-        self.assertEqual(self.place.read_bytes(), b"disc")
-        self.assertFalse(self.place.is_symlink())
+    def test_the_european_disc_has_no_code_yet(self):
+        self.assertIn("SCUS-97353", self.run_setup("--iso", self.pal, "--no-play"))
+        self.assertEqual(self.ran, [])
 
-    def test_another_image_in_place_is_renamed(self):
-        self.place.write_bytes(b"old")
-        self.place.with_name("rac3-ntsc-u-1.iso").write_bytes(b"older")
-        with quiet():
-            setup.link(str(self.other), str(self.place))
-        self.assertEqual(self.place.with_name("rac3-ntsc-u-1.iso").read_bytes(), b"older")
-        self.assertEqual(self.place.with_name("rac3-ntsc-u-2.iso").read_bytes(), b"old")
-        self.assertEqual(self.other.read_bytes(), b"new")
+    def test_the_whole_setup(self):
+        level_image = mock.Mock(level_records=lambda iso, level: None if level > 2 else ())
+        with mock.patch.dict(sys.modules, level_image=level_image):
+            self.assertEqual(self.run_setup("--iso", self.us, "--no-play", "-j", "2"), 0)
+        self.assertIn("[8/8]", self.out)
+        steps = [c[0] if c[0] != "cmake" else " ".join(c[c.index("--target") + 1:] if "--target" in c else c[-1:])
+                 for c in self.ran if not c[0].startswith("python")]
+        self.assertEqual(steps, ["-DRAC3_NO_GENERATED=ON", "rac3-unpack", "rac3-unpack", "rac3-unpack", "rac3-levelcore",
+                                 "rac3-levelcore", "generate", "-DRAC3_NO_GENERATED=OFF", "2", "rac3-worldexport", "rac3-mobyexport",
+                                 "rac_pack", "rac-pack", "rac3-modcook", "rac3-modcook"])
+        self.assertEqual([c[3] for c in self.ran if "level_image.py" in c], ["1", "2", "front2"])
 
-    @unittest.skipIf(os.name == "nt", "links need a permission on Windows")
-    def test_link_is_replaced(self):
-        old = self.dir / "old.iso"
-        old.write_bytes(b"old")
-        self.place.symlink_to(old)
-        self.assertTrue(setup.link(str(self.other), str(self.place)))
-        self.assertEqual(self.place.read_bytes(), b"new")
-        self.assertEqual(old.read_bytes(), b"old")
-        self.assertTrue(setup.link(str(self.place), str(self.place)))  # (given the link itself)
-        self.assertEqual(self.place.read_bytes(), b"new")
+    def test_the_mods_alone(self):
+        self.assertEqual(self.run_setup("--mods"), 0)
+        self.assertEqual([c[-1] for c in self.ran], ["rac3-modcook", "tools"])
 
+    def test_check(self):
+        self.assertEqual(self.run_setup("--check"), 10)
+        self.assertIn("the game's assets, exported from the disc", self.out)
 
-class State(TempFolder):
-    def test_cut_or_wrong_state_is_a_first_setup(self):
-        state = self.dir / "setup-state.json"
-        self.patch(setup_update, STATE_FILE=state)
-        for text in ("", '{"iso": "/ga', "[]", "null"):
-            state.write_text(text)
-            self.assertEqual(setup_update.load_state(), {})
-        state.write_text('{"iso": "/game.iso"}')
-        self.assertEqual(setup_update.load_state(), {"iso": "/game.iso"})
-
-
-class MovedFolder(TempFolder):
-    """forget_moved_build(), on a small CMake project with a library fetched as the game's are."""
-
-    def cmake(self, root):
-        return subprocess.run(["cmake", "-S", str(root), "-B", str(root / "build")], capture_output=True, text=True)
-
-    def test_build_is_configured_again(self):
-        lib = self.dir / "lib"
-        lib.mkdir()
-        (lib / "CMakeLists.txt").write_text("project(lib NONE)\n")
-        old = self.dir / "old"
-        old.mkdir()
-        (old / "CMakeLists.txt").write_text(
-            "cmake_minimum_required(VERSION 3.24)\nproject(game CXX)\ninclude(FetchContent)\n"
-            f'FetchContent_Declare(lib URL "{lib.as_posix()}")\nFetchContent_MakeAvailable(lib)\n')
-        r = self.cmake(old)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.patch(setup, ROOT=str(old))
-        setup.forget_moved_build()  # (in its place: nothing is deleted)
-        self.assertTrue((old / "build" / "CMakeCache.txt").exists())
-
-        new = self.dir / "new"
-        old.rename(new)
-        (new / "build" / "generated.cpp").write_text("kept")
-        self.assertNotEqual(self.cmake(new).returncode, 0)  # (what the player met)
-        self.patch(setup, ROOT=str(new))
-        with quiet():
-            setup.forget_moved_build()
-        r = self.cmake(new)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual((new / "build" / "generated.cpp").read_text(), "kept")
-
-    def test_no_build_yet(self):
-        self.patch(setup, ROOT=str(self.dir))
-        setup.forget_moved_build()
-
-
-class UpdateRollback(TempFolder):
-    """update_git()'s restore callback, on a real clone with a submodule."""
-
-    def git(self, cwd, *cmd):
-        r = subprocess.run(["git", *cmd], cwd=cwd, capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        return r.stdout.strip()
-
-    def commit(self, repo, name, text):
-        (repo / name).write_text(text)
-        self.git(repo, "add", "-A")
-        self.git(repo, "commit", "-q", "-m", text)
-
-    def test_engine_goes_back_too(self):
-        config = self.dir / "gitconfig"
-        config.write_text("[user]\nname = t\nemail = t@example.invalid\n[protocol \"file\"]\nallow = always\n")
-        env = mock.patch.dict(os.environ, GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_NOSYSTEM="1")
-        env.start()
-        self.addCleanup(env.stop)
-        engine, game, clone = (self.dir / n for n in ("engine", "game", "clone"))
-        for repo in (engine, game):
-            self.git(self.dir, "init", "-q", "-b", "dev", str(repo))
-        self.commit(engine, "e.txt", "engine 1")
-        self.git(game, "submodule", "--quiet", "add", str(engine), "engine")
-        self.commit(game, "g.txt", "game 1")
-        self.git(self.dir, "clone", "-q", "--recurse-submodules", str(game), str(clone))
-        old = self.git(clone / "engine", "rev-parse", "HEAD")
-        self.commit(engine, "e.txt", "engine 2")
-        self.git(game / "engine", "pull", "-q", "origin", "dev")
-        self.commit(game, "g.txt", "game 2")
-
-        self.patch(setup_update, ROOT=clone)
-        with quiet():
-            restore = setup_update.update_git("dev", None)
-        self.git(clone, "submodule", "--quiet", "update", "--init")  # (as the setup does after an update)
-        self.assertNotEqual(self.git(clone / "engine", "rev-parse", "HEAD"), old)
-        restore()  # (the new version does not build)
-        self.assertEqual((clone / "g.txt").read_text(), "game 1")
-        self.assertEqual(self.git(clone / "engine", "rev-parse", "HEAD"), old)
-        self.assertEqual(self.git(clone, "status", "--porcelain"), "")
+    def test_an_update_keeps_the_data_discs(self):
+        s = setup.Rac3(str(self.dir), engine_fetch)
+        s.args = s.arguments().parse_args(["--update", "--data-iso", str(self.pal)])
+        self.assertEqual(s.update_arguments(), ["--data-iso", str(self.pal)])
 
 
 if __name__ == "__main__":

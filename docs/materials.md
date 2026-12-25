@@ -1,9 +1,66 @@
-# Materials, water and grass: what RAC3 would need (M14 study)
+# Materials (Surface Detail)
 
-rac1-native-game's Surface Detail (materials: metal, wet, puddle, lava, water, mud, quicksand), its water held still and Water
-Reflections, and its Grass ([its docs/materials.md](https://github.com/RAC-Native/rac1-native-game/blob/main/docs/materials.md)) are
-**not ported**. This page is the study M14 made of what they depend on and what RAC3 has in its place, and a proposal. Nothing of it is
-built.
+rac1-native-game's Surface Detail on RAC3, from the engine's shared code (`rac::look`): a texture of a level named in the level's light
+file is drawn as a material (metal, wet, puddle, lava, water, mud, quicksand, grass) or glows. Off by default, experimental, with no
+line shipped yet: the levels' lines are to be written by eye, with the debug menu. The water held still, Water Reflections, rac1's
+blades of grass and the reflections from the last frame's picture are **not ported**.
+
+**Options > Graphics > Surface Detail** (Off, On; key `surface_detail`, rac1's), with Graphics Enhanced and Lighting not Original. Not in
+the presets. Off, the `material` lines are not drawn. On a level
+whose file has nothing to draw (today every one), no material program is made and every draw uses the program it had.
+Testing: `RAC3_SURFACE_DETAIL` 0 / 1 over the row, `RAC3_LIGHTS_DIR` another folder of light files; the run's end prints
+`[materials] N batches drawn with a material or a glow`.
+
+What **glows** (`emissive` lines, a material's glow) is drawn in every lit frame, with Surface Detail off too, as rac1's.
+
+## The lines
+
+In `data/lights/levelNN.txt` (rac1's syntax: [its docs/materials.md](https://github.com/RAC-Native/rac1-native-game/blob/main/docs/materials.md)
+has each material's look and numbers):
+
+```
+material <table> <class> tex <n> <type> [a b c] [glow <strength> <threshold>]
+emissive <table> <class> tex <n> <strength> <threshold>
+```
+
+| table | class | n |
+|---|---|---|
+| `tfrag`, `tie`, `shrub` | 0 (not looked at) | the texture in the level's own table: RAC3's textures are the level's, shared by its classes |
+| `moby` | 0 | the texture in the level's mobys' table |
+| `moby` | 1 + k | the texture in armor file k's table: the same on every level, so its line goes into `data/lights/classes.txt` |
+
+The numbers are RAC3's: rac1's lines do not carry over. At most 254 lines a level; of two lines for a texture the last counts.
+Lines that RAC3 does not draw yet (`emit`, `particles`, `noauto`) are kept and counted in the log.
+
+## Marking a surface
+
+Debug menu (F1) > Rendering > Materials (Surface Detail): tick **Try the line below** and **Flash its texture**, choose what it belongs
+to, and step with **Next in the picture** through the textures the frame draws until the wanted surface flashes. Untick the flash, choose
+the material and its numbers, then **Write it into the light file** (the game's own file, not a mod's layer; a line the texture had is
+replaced, everything else in the file stays as it is). **Read the light files again** takes in a file edited by hand.
+
+To choose from outside the game (testing): `RAC3_MATERIALS_SHEET=<folder>` writes each level's textures as it loads,
+`levelNN_<table>.ppm` (and `armorNN.ppm`), 16 cells of 128 pixels a row, texture n in row n / 16, column n % 16; and, with Lighting not
+Original, `levelNN_drawn.txt`, the batches the lit frames drew with each, again every 300 frames. They are the game's art: never
+committed.
+
+## How it is drawn
+
+`src/render/mrp_materials.{h,cpp}`. The scene knows each run's texture table and texture (`SceneWrite::tex`, `table`), so a lit batch
+whose texture has a line gets its slot (`materials_slot`) and the lit programs' material form: the same vertex programs, the fragment's
+with `MRP_MAT` defined and the engine's bodies spliced in (`light_glsl.h`, `material_glsl.h`; the table's layout `material_table.h`).
+The pixel's world point, the face's normal, the sun's visibility and the point lights are the lighting's (M12).
+
+- OpenGL: made when first needed; the table a storage buffer on binding 7, the slot the uniform `uMatSlot`.
+- Vulkan: `tools/gen_vk_shaders_world.py` makes `kMrpwMatFs` / `kMrpwMatEarlyFs` from the same strings; the table is the lit set's binding
+  3, the slot in the push constants, the pipelines' key has a bit for it.
+- The materials' clock is the game's frames: it stops with the pause.
+- Grass is the ground's relief only, pushed by Ratchet's feet and leaning with the level's wind; rac1's blades (shells) need a pass more.
+- Rain rings are everywhere on a level with `rain on`: no sky grid tells what is under a roof (the collision is not read).
+
+# The study before it (M14)
+
+What rac1's depend on and what RAC3 has in its place, as written before the above was built.
 
 ## What rac1's depend on
 
@@ -35,7 +92,7 @@ parameters (`sh_material`, `mrp_materials_glsl.inc`). Besides the tags:
   their own, is to be found (the debug menu's Rendering tab's per-program tint, `RAC3_SHADOW_DEBUG=6`, tells at once).
 - **The collision**: not read. rac1 reads its collision tree for the sky grid (rain under roofs) and the lava; RAC3's collision
   layout is not reversed.
-- **Tags**: none. RAC3 has no level files and no Lights tab; nothing in the game's data says "metal" or "grass" (as nothing said
+- **Tags**: none (then: no level files and no Lights tab); nothing in the game's data says "metal" or "grass" (as nothing said
   "indoors", M13's survey).
 
 ## Can it be derived from the data?
@@ -58,7 +115,9 @@ collision's kind) and for "animated" surfaces as candidates.
 
 ## Proposal
 
-1. **A tag table of ours**, as the interiors' (`mrp_interiors.inc`) and the particles' (`mrp_particles.inc`): `{level, table, texture,
+(Built since: 1 as rac1's lines, 3's Low. Open: 2's statistics, 3's High, 4, 5, 6.)
+
+1. **A tag table of ours**, as the interiors' (then `mrp_interiors.inc`, now `data/lights`) and the particles' (`mrp_particles.inc`): `{level, table, texture,
    type, a, b, c}`, numbers only, nothing from the disc (rac1's `material` lines are the same kind of data: our art, by number).
 2. **A candidate finder** to fill it (testing, not shipped): at the level's load print each texture with its table, index, size, mean
    colour, saturation and the classes using it (rac1's `RAC1_LIGHTS_TRACE`), and flag the statistics' candidates and the animated ones;

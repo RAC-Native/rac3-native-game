@@ -10,6 +10,9 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
   one) even when the window had been moved to another: on a 60 Hz monitor beside a 120 Hz one it could run at half speed. It
   follows the monitor the window is on now, also when it is moved while playing. On Wayland a window's place is not known:
   choose the monitor in Options > Display.
+- **When the game crashes, it says so.** A window tells you that the game had to close and where the report is: a text file in
+  the `crash-reports` folder beside your saves, with the game's version, your graphics card and driver and where in the game it
+  happened. Attach it to an issue to help us fix it. Your user name is taken out, and nothing is ever sent.
 - **Closing the game while a level loads** waits for the files being read (a fraction of a second) instead of ending under
   them, which could crash on the way out.
 
