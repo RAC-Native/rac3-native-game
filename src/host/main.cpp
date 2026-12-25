@@ -47,6 +47,7 @@
 //                     (M20: 6 / 8 channels with 5.1 / 7.1, f32 with High Precision, as chosen at the start);
 //   RAC3_AUDIO_MIX=hp|original, RAC3_AUDIO_CHANNELS=2|6|8  the Sound page's Mix / Speakers for a test run (src/enhance/advanced.h)
 //   RAC3_SND_TRACE=1  the sound driver's commands and banks printed
+//   RAC3_SPEED_LOG=1  each change of the speed Options > Display > Game Speed gives (src/host/game_speed.h; with RAC3_GRAPHICS="game_speed 50")
 //   RAC3_PACE=1  a headless run paced to 60 Hz by the clock, as a window whose display's refresh does not divide into 60 Hz
 //   RAC3_GRAPHICS="key value,.."  the Graphics settings for a test run (graphics_options.txt's keys: aspect 2, fov 120, render_scale 50,
 //                     texture_detail 0 ...; src/enhance/graphics.h); RAC3_VIEW_PROJ_CHECK=1 the projection set-up's hand port checked
@@ -92,6 +93,7 @@
 #include <host/earlier_saves.h>
 #include <host/audio_out.h>
 #include <host/frame_pipe.h>
+#include <host/game_speed.h>
 #include <host/gs_display.h>
 #include <host/host_pad.h>
 #include <game/lib/libmc.h>
@@ -309,7 +311,9 @@ struct Pacer {
 
     // the game frames a picture holds (Options > Graphics > Frame Rate Cap: 2 at 30, else 1: the game always runs at 60 Hz)
     int steps = 1;
-    double step() const { return kStep * steps; }
+    double speed = 1.0;  // (Game Speed: under 1 the game's frames come less often, on the clock; src/host/game_speed.h)
+    bool no_swap = false;  // (the swap interval found not to hold the frames, below: the clock's until the settings change)
+    double step() const { return kStep * steps / speed; }
 
     void init(bool headless) {
         if (headless) {
@@ -320,8 +324,15 @@ struct Pacer {
         }
         apply();
     }
-    // the Graphics settings' V-Sync and Frame Rate Cap applied (at the start, and when they change)
-    void apply() {
+    // Game Speed's for the next frames: the clock's steps while the game is slowed, then what V-Sync and the cap gave
+    void set_speed(double s, bool headless) {
+        if (s == speed) return;
+        speed = s;
+        if (headless) next = glfwGetTime();
+        else apply(false);
+    }
+    // the Graphics settings' V-Sync and Frame Rate Cap applied (at the start, and when they change), and Game Speed's (`settings` false)
+    void apply(bool settings = true) {
         const enhance::Graphics& g = enhance::graphics();
         const bool vsync = g.vsync;
         steps = g.fps_cap == 30 ? 2 : 1;
@@ -331,12 +342,14 @@ struct Pacer {
         const int mult = hz >= 59 ? (hz + 1) / 60 : 0;  // (59 / 60 / 61 Hz: 1, 119..121: 2 ...)
         const bool divides = mult >= 1 && std::abs(hz - 60 * mult) <= mult;
         // (M23: Vulkan presents at each refresh at most: a picture held for several refreshes is the clock's)
-        timed = !vsync || !divides || (vulkan && mult * steps != 1);
+        if (settings) no_swap = false;
+        const bool slowed = speed < 1.0;
+        timed = slowed || no_swap || !vsync || !divides || (vulkan && mult * steps != 1);
         watch = !timed;
         watch_n = 0;
         if (vulkan) vk::set_vsync(vsync);
-        else glfwSwapInterval(!vsync ? 0 : divides ? mult * steps : 1);
-        std::printf("[host] display %d Hz, V-Sync %s, %d pictures a second at most: %s\n", hz, vsync ? "on" : "off", 60 / steps,
+        else glfwSwapInterval(!vsync ? 0 : divides && !slowed ? mult * steps : 1);
+        if (settings) std::printf("[host] display %d Hz, V-Sync %s, %d pictures a second at most: %s\n", hz, vsync ? "on" : "off", 60 / steps,
                     timed ? (vsync ? "the game paced to 60 Hz by the clock, the swap on the display's refresh" : "the game paced to 60 Hz by the clock, no vsync")
                           : mult * steps == 1 ? "a frame per refresh" : "a picture every few refreshes");
         next = glfwGetTime();
@@ -358,7 +371,7 @@ struct Pacer {
             if (watch_n++ == 0) watch_t0 = now;
             if (watch_n == 121) {
                 if ((now - watch_t0) / 120.0 < step() * 60.0 / 70.0) {
-                    timed = true;
+                    timed = no_swap = true;
                     next = now;
                     std::printf("[host] the swap interval does not hold the frames to the display's refresh: the game paced to 60 Hz by the clock\n");
                 }
@@ -1077,6 +1090,12 @@ int main(int /*argc*/, char** /*argv*/) {
 
     uint64_t frame = 0;
     bool game_returned = false;
+    // Options > Display > Game Speed: once a turn of the loop that runs a game frame, the game's thread between frames
+    auto speed_frame = [&](bool online_play) {
+        const double s = host::game_speed_now(frame, game_returned || online_play);
+        pacer.set_speed(s, headless);
+        host::audio_out_set_slowed(s < 1.0);
+    };
     // (M39) this thread's cores (RAC3_PERF_AFFINITY): after the renderer's and the sound's threads are made (they keep the CPUs they
     // started with), before the game's thread (it starts on this one's, then takes its own)
     platform::place_thread(platform::ThreadKind::Main);
@@ -1326,6 +1345,7 @@ int main(int /*argc*/, char** /*argv*/) {
                 continue;
             }
             if (game_frames == 1) game_frames = pacer.steps;  // (Frame Rate Cap 30: two game frames a picture)
+            speed_frame(false);
             prof::frame_steps(game_frames);
             bool menu_input = false, in_a_row = false;
 #ifdef RAC3_DEVTOOLS
@@ -1399,6 +1419,9 @@ int main(int /*argc*/, char** /*argv*/) {
             game_frames = run ? std::min(game_frames, 1) : 0;
             if (!run) ++frames_held;
         }
+        speed_frame(online::online_wanted());
+#else
+        speed_frame(false);
 #endif
         prof::end(ev_zone);
         mrp::prof_frame(frame);
