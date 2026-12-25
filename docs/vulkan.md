@@ -53,16 +53,20 @@ it reads `renderer d3d12` as Vulkan and shows two values.
 
 - **The build**: `-DRAC3_D3D12=AUTO` (the default: in when the tools and the engine have what it needs, else a line says what is
   missing), `REQUIRED` (an error instead), `OFF`. It needs glslc, `spirv-cross` and DXC 1.9.2609 or later (`tools/windows/toolchain.ps1`
-  fetches the last two), and an engine whose layer has `vkCmdDrawIndirect`. Outside Windows nothing of it is built.
+  fetches the last two), and an engine later than v0.1.26 (its layer has `set_start_shaders`). Outside Windows nothing of it is built.
 - **The shaders**: `tools/gen_d3d12_shaders.py` gives the shaders of `tools/gen_vk_shaders.py` to the engine's generator. A new Vulkan
   shader is taken by itself; one that DXC refuses stops a Windows build that has Direct3D 12, so try the script after adding one.
 - **What it leaves out**: the Vulkan paths behind the optional features (the vertices written by the GPU, the indirect draws with a
   count, the compute post passes, the compression control): the picture is the ordinary path's, slower.
-- **Trying the fallback**: `RAC3_D3D12_FAIL=device` (no device passes) or `lost`; the rest of the variables: engine `docs/d3d12.md`,
-  section 4.
+- **Every pipeline without the game**: `cmake --build <build dir> --target rac3-d3d12-pipelines`, then run
+  `<build dir>/rac3-d3d12-pipelines.exe`: it makes each one on this machine's device and prints the driver's words for one it refuses.
+  Run it on Windows after any change to the shaders: Wine takes what a real driver refuses.
+- **Trying the fallback**: `RAC3_D3D12_FAIL=device` (no device passes), `pipeline` (the world's shaders refused at the start) or `lost`;
+  the rest of the variables: engine `docs/d3d12.md`, section 4.
 
-**Not verified** with the game: the shaders and the program compile for Windows, and the engine's layer passes `tests/d3d12`; no level
-has been drawn on Direct3D 12 yet.
+**The first run on Windows** (RTX 3050 Ti, 2026-12-25) drew the effects and no world: the driver refused 14 of the 75 shaders, whose push
+constants had no register (engine `docs/d3d12.md`, section 3). Fixed the same day, and Microsoft's validator now takes all 75 with their
+root signatures. **Not verified yet**: the levels beside Vulkan's, on Windows, after the fix.
 
 ## How it is built
 

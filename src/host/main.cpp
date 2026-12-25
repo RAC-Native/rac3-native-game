@@ -905,6 +905,8 @@ int main(int /*argc*/, char** /*argv*/) {
     if (!headless) enhance::graphics_set_monitors(monitor_names());  // (M17: the Monitor row's values; none headless)
 #if defined(RAC3_HAVE_D3D12)
     register_d3d12_shaders();
+    // (the world's and the 2D's: a driver that refuses them starts Vulkan, instead of a game with no world)
+    rac::d3d12::set_start_shaders({"kMrpwTfragVs", "kMrpwMobyVs", "kMrpwKeepCmpCs", "kMrpwMobyKeepCs", "kGsDrawVs"});
     enhance::graphics_offer_d3d12(rac::d3d12::have_shaders());  // (the Renderer row's DirectX 12: only a build with its shaders)
 #endif
     enhance::graphics_load(!headless);
