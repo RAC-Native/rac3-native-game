@@ -267,6 +267,34 @@ GLFWmonitor* display_monitor() {
     GLFWmonitor** all = glfwGetMonitors(&n);
     return all != nullptr && i >= 0 && i < n ? all[i] : glfwGetPrimaryMonitor();
 }
+// orig: (none) the monitor the window is on, whose refresh paces it: a fullscreen window's own, else the one most of the window lies
+// over (moved by the player, it can be another than the Monitor row's). Wayland does not tell a window's place: the row's then.
+GLFWmonitor* window_monitor(GLFWwindow* w) {
+    if (GLFWmonitor* own = w != nullptr ? glfwGetWindowMonitor(w) : nullptr) return own;
+    GLFWmonitor* best = display_monitor();
+    if (w == nullptr || glfwGetPlatform() == GLFW_PLATFORM_WAYLAND) return best;
+    int n = 0, wx = 0, wy = 0, ww = 0, wh = 0;
+    GLFWmonitor** all = glfwGetMonitors(&n);
+    glfwGetWindowPos(w, &wx, &wy);
+    glfwGetWindowSize(w, &ww, &wh);
+    int64_t most = 0;
+    for (int i = 0; all != nullptr && i < n; ++i) {
+        const GLFWvidmode* mode = glfwGetVideoMode(all[i]);
+        if (mode == nullptr) continue;
+        int x = 0, y = 0;
+        glfwGetMonitorPos(all[i], &x, &y);
+        const int64_t over_w = std::min(wx + ww, x + mode->width) - std::max(wx, x), over_h = std::min(wy + wh, y + mode->height) - std::max(wy, y);
+        if (over_w <= 0 || over_h <= 0 || over_w * over_h <= most) continue;
+        most = over_w * over_h;
+        best = all[i];
+    }
+    return best;
+}
+int window_refresh(GLFWwindow* w) {
+    GLFWmonitor* m = window_monitor(w);
+    const GLFWvidmode* mode = m != nullptr ? glfwGetVideoMode(m) : nullptr;
+    return mode != nullptr ? mode->refreshRate : 0;
+}
 // orig: (none) (M17) the monitors' names for the Monitor row: GLFW's, two of the same name told apart by their place (rac1's)
 std::vector<std::string> monitor_names() {
     std::vector<std::string> names;
@@ -311,6 +339,9 @@ struct Pacer {
     int steps = 1;
     double step() const { return kStep * steps; }
 
+    GLFWwindow* window = nullptr;
+    int hz = 0;  // the refresh the pacing was chosen for: the window's monitor's
+
     void init(bool headless) {
         if (headless) {
             if (!vulkan) glfwSwapInterval(0);
@@ -325,9 +356,7 @@ struct Pacer {
         const enhance::Graphics& g = enhance::graphics();
         const bool vsync = g.vsync;
         steps = g.fps_cap == 30 ? 2 : 1;
-        int hz = 0;
-        if (GLFWmonitor* m = display_monitor())  // (M17: the Monitor row's, else the primary)
-            if (const GLFWvidmode* mode = glfwGetVideoMode(m)) hz = mode->refreshRate;
+        hz = window_refresh(window);
         const int mult = hz >= 59 ? (hz + 1) / 60 : 0;  // (59 / 60 / 61 Hz: 1, 119..121: 2 ...)
         const bool divides = mult >= 1 && std::abs(hz - 60 * mult) <= mult;
         // (M23: Vulkan presents at each refresh at most: a picture held for several refreshes is the clock's)
@@ -340,6 +369,14 @@ struct Pacer {
                     timed ? (vsync ? "the game paced to 60 Hz by the clock, the swap on the display's refresh" : "the game paced to 60 Hz by the clock, no vsync")
                           : mult * steps == 1 ? "a frame per refresh" : "a picture every few refreshes");
         next = glfwGetTime();
+    }
+    // the window moved to a monitor of another refresh (looked at twice a second): the pacing chosen again. A 120 Hz monitor's swap
+    // interval of 2 on a 60 Hz one is a game at half speed
+    int moved_n = 0;
+    void moved() {
+        if (window == nullptr || ++moved_n < 30) return;
+        moved_n = 0;
+        if (const int now = window_refresh(window); now > 0 && now != hz) apply();
     }
     // before a picture's swap: the clock's next step waited for (most of it asleep)
     int late = 0;          // (RAC3_FRAME_PROF) the pictures more than 1 ms past their step, and the most
@@ -970,6 +1007,7 @@ int main(int /*argc*/, char** /*argv*/) {
     g_window = window;
     Pacer pacer;
     pacer.vulkan = vulkan;
+    if (!headless) pacer.window = window;
     pacer.init(headless);
     // the Graphics settings' window rows applied when they change (the debug menu), the preferences written
     uint32_t gfx_serial = enhance::graphics_serial();
@@ -978,6 +1016,7 @@ int main(int /*argc*/, char** /*argv*/) {
         enhance::graphics_frame();
         enhance::advanced_frame();
         host::audio_out_set(enhance::advanced().audio_channels, enhance::advanced().audio_hp);  // (M20: the Sound page's Speakers / Mix)
+        pacer.moved();
         const uint32_t sn = enhance::graphics_serial();
         if (sn == gfx_serial) return;
         gfx_serial = sn;

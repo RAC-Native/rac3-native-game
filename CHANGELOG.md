@@ -4,6 +4,13 @@ What changed in each release. Releases are source only: you build the game with 
 from your own disc (the North American `SCUS-97353`). Issue numbers refer to this repository's issues. The engine's own
 changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 
+## Unreleased
+
+- **The right speed on a second monitor.** With V-Sync on, the game was paced for the monitor of Options > Display (or the main
+  one) even when the window had been moved to another: on a 60 Hz monitor beside a 120 Hz one it could run at half speed. It
+  follows the monitor the window is on now, also when it is moved while playing. On Wayland a window's place is not known:
+  choose the monitor in Options > Display.
+
 ## 0.1.1
 
 - **The setup no longer deletes a disc image kept in the game's own folder.** In 0.1.0, a disc image saved as a real file at
