@@ -27,7 +27,9 @@ runtime/           the PS2 hardware layer, no game logic
   iop/             the IOP's modules as host servers; the sound driver on 989snd (docs/audio.md)
 third_party/       glad, 989snd (OpenGOAL's, adapted), gamecontrollerdb
 tools/
-  setup.py         the setup (run through setup.sh)
+  setup.py         the setup (run through setup.sh): RAC3's steps; the rest is the engine's tools/rac_setup (engine/docs/setup.md),
+                   with setup.json, this game's names, discs and packages. setup.sh, setup.cmd, engine_fetch.py and
+                   windows/engine.ps1 are the same in every game (engine/tools/rac_setup/game_files.py check)
   codegen/         the code generators and their inputs (see "The generated code" below)
   git-hooks/       the pre-commit hook that keeps the game out of the repository
   ghidra_scripts/  headless Ghidra scripts used for the reverse engineering
@@ -51,7 +53,7 @@ engine/            rac-engine, the engine the native ports share: a git submodul
                    never given to the game's units: the exporters (they compile generated
                    VU units) reach the first two headers by their path into engine/, so their flags stay as they
                    were, and rac3_vk is the built shaders alone. ./setup.sh fetches it (git submodule update --init;
-                   setup.py --update fetches the new sources first, tools/setup_update.py), setup.py --check reports
+                   setup.py --update fetches the new sources first), setup.py --check reports
                    it among what a setup would redo (exit 10), the gate's engine
                    row refuses a moved, dirty or overridden one (-DRAC_ENGINE_DIR: local engine work) and one with
                    game names in its code (engine/tools/checks/game_names.py).

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# rac3-native's guided setup: checks your system, builds the game, checks your disc image and
-# generates the game's data. The work is done by tools/setup.py, which needs Python 3.8 or newer.
-# Usage: ./setup.sh [--iso <path-to-your-iso>] [--force [steps]] [-j N]  (./setup.sh --help)
+# The game's guided setup: checks your system, fetches the engine, checks your disc image, translates the game's
+# code from it and builds the game. The work is done by tools/setup.py, which needs Python 3.8 or newer.
+# Usage: ./setup.sh [--iso <path-to-your-iso>] [-j N] ...  (./setup.sh --help)
+# The same file in every game: its original is rac-engine's tools/rac_setup/game_files/setup.sh.
 
 case "${BASH_SOURCE[0]}" in
     */*) DIR="$(cd "${BASH_SOURCE[0]%/*}" && pwd)" ;;
