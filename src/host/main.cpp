@@ -197,7 +197,7 @@ bool intro_movie_skipped(uint32_t lsn, uint32_t mode, bool front) { return enhan
 bool g_test_switches = false;  // the RAC3_* testing variables honoured (headless, or the debug tools)
 constexpr const char* PLAYER_ENV[] = {
     "RAC3_DEBUG_TOOLS", "RAC3_HEADLESS", "RAC3_ISO", "RAC3_WINDOW", "RAC3_FULLSCREEN", "RAC3_VSYNC", "RAC3_NO_AUDIO", "RAC3_PIPELINE", "RAC3_SINK_THREAD", "RAC3_RENDERER",
-    "RAC3_GRAPHICS_FILE", "RAC3_ADVANCED_FILE", "RAC3_MODS", "RAC3_MODS_DIR", "RAC3_GPU",
+    "RAC3_GRAPHICS_FILE", "RAC3_ADVANCED_FILE", "RAC3_MODS", "RAC3_MODS_DIR", "RAC3_GPU", "RAC3_RC1_SAVES", "RAC3_RC2_SAVES",
     "RAC3_SKINS", "RAC3_SKIN", "RAC3_SKINS_DIR", "RAC3_SKIN_DUMP",  // (docs/skins.md)
     "RAC3_AUDIO_DEVICE", "RAC3_AUDIO_PERIOD_MS", "RAC3_AUDIO_PERIODS", "RAC3_MOVIE_VOLUME",  // (M18: rac1's player variables for the sound)
 };
@@ -898,10 +898,10 @@ int main(int /*argc*/, char** /*argv*/) {
     // a headless run's in memory only, empty (deterministic), unless RAC3_MEMCARD_DIR names one
     if (const char* md = std::getenv("RAC3_MEMCARD_DIR"); md != nullptr || !headless) mc_card_insert(mc_default_card_dir());
     else mc_card_insert("");
-    host::earlier_saves_show(headless);  // (Ratchet & Clank 1's and 2's saves, which the game looks for on the card)
     // the sound: the device (not headless) and the WAV dump (RAC3_AUDIO_WAV), before the game's first sound command; (M20) in the form the
     // Sound page's Speakers and Mix keep (advanced_options.txt, read first)
     enhance::advanced_load(!headless);  // (M17: the Advanced page's global rows, advanced_options.txt)
+    host::earlier_saves_show(headless);  // (Ratchet & Clank 1's and 2's saves, which the game looks for on the card)
     host::audio_out_start(headless, enhance::advanced().audio_channels, enhance::advanced().audio_hp);
 
     if (!glfwInit()) { std::fprintf(stderr, "rac3-native: GLFW init failed\n"); return 1; }

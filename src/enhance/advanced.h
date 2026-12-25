@@ -15,6 +15,8 @@
 //    Same as Text (the default) is the original. src/enhance/voice.h.
 //  - Corrected Texts (`corrected_texts`, rac1's key: 0 Off, 1 On): the North American texts as the PAL disc corrects them; the
 //    main menu's page only, shown only when the PAL disc is a data disc. src/enhance/corrected_texts.h.
+//  - (no row on the page) `earlier_saves`: 1, the default, Ratchet & Clank 1's and 2's saves are found and the game rewards them as with
+//    one memory card on a PS2; 0, they are not looked for. Read at the start. src/host/earlier_saves.h.
 //  - Fades (`fades`, rac1's key: 1 Original, 0 Fast; M19): Original (RAC3's default) shows the screen fade's frames as on the PS2,
 //    Fast runs them inside one host frame (rac1's default; a removed compromise). src/enhance/fades.h.
 //  - (M20) The Sound page (rac1's Options > Sound rows the host keeps, in advanced_options.txt as rac1's): Mix (`audio_mix`: 0
@@ -58,6 +60,7 @@ struct Advanced {
     int voice = -1;           // (-1 the same as the text, else the game's language code: src/enhance/voice.h)
     bool audio_hp = false;    // (M20) the Sound page's Mix: High Precision (`audio_mix 1`)
     int audio_channels = 2;   // (M20) the Sound page's Speakers: 2 Stereo, 6 (5.1), 8 (7.1) (`audio_channels`)
+    bool earlier_saves = true;     // (`earlier_saves 0`: no page row) the earlier games' saves shown on the card: src/host/earlier_saves.h
     bool corrected_texts = false;  // Corrected Texts (`corrected_texts`, rac1's key; src/enhance/corrected_texts.h)
     rac::control::Settings control = control_defaults();  // (control_styles.txt) the control style: src/enhance/control_style.h
     bool operator==(const Advanced&) const = default;
