@@ -4,6 +4,11 @@ What changed in each release. Releases are source only: you build the game with 
 from your own disc (the North American `SCUS-97353`). Issue numbers refer to this repository's issues. The engine's own
 changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 
+## Unreleased
+
+- **Closing the game while a level loads** waits for the files being read (a fraction of a second) instead of ending under
+  them, which could crash on the way out.
+
 ## 0.1.1
 
 - **The setup no longer deletes a disc image kept in the game's own folder.** In 0.1.0, a disc image saved as a real file at
