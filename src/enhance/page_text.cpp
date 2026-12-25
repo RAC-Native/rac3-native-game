@@ -175,6 +175,8 @@ constexpr Text kTexts[] = {
     {{"Monitor", "Moniteur", "Bildschirm", "Monitor", "Monitor"}},  // (rac1)
     {{"Window Size", "Taille de fenêtre", "Fenstergröße", "Tamaño de ventana", "Finestra"}},  // (rac1)
     {{"V-Sync", "V-Sync", "V-Sync", "V-Sync", "V-Sync"}},
+    {{"Game Speed", "Vitesse du jeu", "Spieltempo", "Velocidad del juego", "Velocità di gioco"}},  // (rac1)
+    {{"Slower in play, not in menus", "Ralentit le jeu, pas les menus", "Nur im Spiel, nicht in Menüs", "Más lento al jugar, no en menús", "Rallenta il gioco, non i menu"}},
     {{"Frame Rate Cap", "Limite FPS", "Bildratenlimit", "Límite de FPS", "Limite FPS"}},  // (rac1)
     {{"Render Resolution", "Résolution 3D", "Renderauflösung", "Resolución 3D", "Risoluzione 3D"}},  // (rac1)
     {{"Aspect Ratio", "Format d'image", "Seitenverhältnis", "Relación de aspecto", "Formato"}},  // (rac1)

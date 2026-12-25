@@ -25,6 +25,7 @@ struct Graphics {
     int win_w = 960, win_h = 720;  // the size in window mode
     bool vsync = true;
     int fps_cap = 60;  // 30, 60, 120, 144, 240; 0 unlimited
+    int game_speed = 100;  // Game Speed: percent, in play only (100 .. 50; src/host/game_speed.h)
     // the picture's
     int render_scale = 0;    // the 3D's resolution: 0 Original (the GS's, 512 x 448: the frame-sized render targets one pixel a GS pixel), else
                              // percent of the window's (50..200, steps of 25); the 2D always at the window's
@@ -87,6 +88,7 @@ inline constexpr int kScales[] = {0, 50, 75, 100, 125, 150, 175, 200};
 inline constexpr int kFovs[] = {75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 130, 140, 150};
 inline constexpr int kLods[] = {0, 25, 50, 75, 100};
 inline constexpr int kCaps[] = {30, 60, 120, 144, 240, 0};
+inline constexpr int kSpeeds[] = {50, 60, 70, 80, 90, 100};  // (Game Speed)
 inline constexpr int kShadowStrengths[] = {50, 60, 70, 80, 90, 100};
 inline constexpr int kAoIntensities[] = {25, 50, 75, 100, 125};  // (rac1's AO_STRS)
 inline constexpr int kAoModes = 11;  // (Ambient Occlusion's values, rac1's)

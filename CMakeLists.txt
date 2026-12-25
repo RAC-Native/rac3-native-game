@@ -346,6 +346,7 @@ set(RAC3_HOST_SOURCES
     src/host/main.cpp
     src/host/gs_display.cpp
     src/host/frame_pipe.cpp
+    src/host/game_speed.cpp  # (Options > Display > Game Speed: where it applies)
     src/host/earlier_saves.cpp src/host/host_pad.cpp
     src/host/menu_mouse.cpp
     src/host/ee_run_state.cpp  # (what a stretch of code changes beside EE memory, saved and put back: port_check, the widened view)
