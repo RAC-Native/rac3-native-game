@@ -15,8 +15,12 @@
 //    Same as Text (the default) is the original. src/enhance/voice.h.
 //  - Corrected Texts (`corrected_texts`, rac1's key: 0 Off, 1 On): the North American texts as the PAL disc corrects them; the
 //    main menu's page only, shown only when the PAL disc is a data disc. src/enhance/corrected_texts.h.
+//  - (no row on the page) `earlier_saves`: 1, the default, Ratchet & Clank 1's and 2's saves are found and the game rewards them as with
+//    one memory card on a PS2; 0, they are not looked for. Read at the start. src/host/earlier_saves.h.
 //  - Fades (`fades`, rac1's key: 1 Original, 0 Fast; M19): Original (RAC3's default) shows the screen fade's frames as on the PS2,
 //    Fast runs them inside one host frame (rac1's default; a removed compromise). src/enhance/fades.h.
+//  - Tap Triangle (`quick_tap`, rac1's key: 0 Off, 1 two items, 2 three): a short press of Triangle takes the item used before.
+//    src/enhance/controls.h.
 //  - First Agents (`first_agents`, ours: 0 Off, 1 On): the Agents of Doom with the robot level 7 still has from before the released
 //    one, from the next level loaded. Off (the default) is the original. src/enhance/first_agents.h.
 //  - (M20) The Sound page (rac1's Options > Sound rows the host keeps, in advanced_options.txt as rac1's): Mix (`audio_mix`: 0
@@ -30,6 +34,8 @@
 //    style is the game's own Camera Mode row's too (src/enhance/control_style.h). With no such file yet, the keys the first builds
 //    wrote here are read (`control_style` 0 / 1, `aim_view` 0 / 1, `aim_distance`, `aim_side`, `trigger_fire`, `aim_fixed_cameras`,
 //    `adaptive_triggers`); RAC3_ADVANCED takes them too, and `aim_height`.
+//  - Fades and the control style go with each saved game too, as rac1's (docs/settings.md "Settings kept with each save"; rac-engine's
+//    `rac::kept`): the files above hold the player's general settings, whatever save is loaded.
 //  - The main menu's version of the page adds the game's own Subtitles row (0x148, its byte 0x143956, its handler 0x3b6530), whose
 //    place in the main menu's Options list the page takes (src/game/front/fe_pages.h).
 #ifndef RAC3_ENHANCE_ADVANCED_H
@@ -57,9 +63,11 @@ struct Advanced {
     bool focus_pause = false;
     bool skip_intro = false;
     bool fast_fades = false;  // (`fades 0`)
+    int quick_tap = 0;        // Tap Triangle (`quick_tap`, rac1's key): 0 Off, 1 the last two items, 2 the last three
     int voice = -1;           // (-1 the same as the text, else the game's language code: src/enhance/voice.h)
     bool audio_hp = false;    // (M20) the Sound page's Mix: High Precision (`audio_mix 1`)
     int audio_channels = 2;   // (M20) the Sound page's Speakers: 2 Stereo, 6 (5.1), 8 (7.1) (`audio_channels`)
+    bool earlier_saves = true;     // (`earlier_saves 0`: no page row) the earlier games' saves shown on the card: src/host/earlier_saves.h
     bool corrected_texts = false;  // Corrected Texts (`corrected_texts`, rac1's key; src/enhance/corrected_texts.h)
     bool first_agents = false;     // First Agents (`first_agents`; src/enhance/first_agents.h)
     rac::control::Settings control = control_defaults();  // (control_styles.txt) the control style: src/enhance/control_style.h
@@ -71,6 +79,9 @@ const Advanced& advanced();
 // every setting at its default), then RAC3_ADVANCED (testing: "key value,key value": the file's keys) applied
 void advanced_load(bool enhancements);
 void advanced_set(const Advanced& a);
+// The settings kept with each save: the player's card watched for the game's own saves (after advanced_load and the card put in,
+// before the game runs; nothing in a headless run, whose settings are its command's)
+void advanced_keep_with_saves();
 // Once a host frame: the preferences written when changed
 void advanced_frame();
 bool advanced_apply(Advanced& a, const std::string& item);
@@ -84,11 +95,14 @@ bool advanced_focus_paused(bool focused, uint64_t frame);
 bool advanced_skip_intro();
 // The movie player's question (src/game/lib/libmovie.h movie_set_skip): this movie ended at its first picture
 bool advanced_intro_movie(uint32_t lsn, uint32_t mode, bool front);
-// After each host frame's game frames, on the game's thread: the front end's presses noted (Intro Movies)
+// After each host frame's game frames, on the game's thread: the settings of a save just loaded put in force; the front end's presses
+// noted (Intro Movies)
 void advanced_game_frame();
 
 // Fades: Fast (read by the screen fade's hook, src/enhance/fades.cpp)
 bool advanced_fast_fades();
+// Tap Triangle: the items a tap goes round, 2 or 3; 0 Off (src/enhance/controls.cpp)
+int advanced_quick_tap();
 // Voice: -1 the same as the text, else the game's language code (read by src/enhance/voice.cpp)
 int advanced_voice();
 // Corrected Texts: the row (read by src/enhance/corrected_texts.cpp, which applies RAC3_CORRECTED_TEXTS and the data disc)

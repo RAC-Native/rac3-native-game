@@ -10,6 +10,8 @@
 #include <game/lib/ee_regs.h>
 #include <platform/platform.h>
 #include <runtime/kernel/ee_memory.h>
+#include <rac/kept/kept.h>
+#include <rac/ps2/memcard.h>
 #include <rac/ui/focus.h>
 
 #include <algorithm>
@@ -29,6 +31,7 @@ bool g_enabled = false;  // (the preferences read and written: not in a headless
 bool g_dirty = false;
 std::atomic<bool> g_skip_intro{false};
 std::atomic<bool> g_fast_fades{false};
+std::atomic<int> g_quick_tap{0};
 std::atomic<int> g_voice{-1};
 std::atomic<bool> g_corrected_texts{false};
 std::atomic<bool> g_first_agents{false};
@@ -36,6 +39,30 @@ std::atomic<bool> g_modern{false}, g_aim_centred{false};
 std::atomic<float> g_aim_distance{3.5f}, g_aim_side{0.9f}, g_aim_height{0.0f};
 std::atomic<bool> g_trigger_fire{true}, g_aim_fixed{false}, g_adaptive{true};
 rac::control::Profiles g_styles;  // (control_styles.txt, every player's: only player 1 plays here, the others' lines are kept)
+
+// ---- the settings kept with each save (docs/settings.md) ----
+rac::kept::Kept g_kept("R3PC");
+bool g_keeping = false;  // (the card watched)
+// the ids in the files: rac1-native's where it has the setting (its docs/saves.md), rac-engine docs/kept-settings.md; never reused
+constexpr uint16_t kKeptFades = 4, kKeptControl = 0x41;
+
+// orig: (none) the settings a save keeps; the control style without the pad's own switches, which are the machine's
+rac::kept::Values kept_values(const Advanced& a) {
+    rac::control::Settings c = a.control;
+    c.vibration = rac::control::Settings{}.vibration;
+    c.adaptive_triggers = rac::control::Settings{}.adaptive_triggers;
+    return {{kKeptFades, rac::kept::number(a.fast_fades ? 0 : 1)}, {kKeptControl, rac::kept::text(rac::control::to_text(c))}};
+}
+// orig: (none) those of `v` put in `a`; what it does not say left
+void kept_apply(const rac::kept::Values& v, Advanced& a) {
+    a.fast_fades = rac::kept::number_of(v, kKeptFades, 2, a.fast_fades ? 0 : 1) == 0;
+    const std::string text = rac::kept::text_of(v, kKeptControl);
+    if (text.empty()) return;
+    rac::control::Settings c = rac::control::clamped(rac::control::from_text(text, a.control));
+    c.vibration = a.control.vibration;
+    c.adaptive_triggers = a.control.adaptive_triggers;
+    a.control = c;
+}
 
 // the values the threads read, from g_a
 void style_publish() {
@@ -69,9 +96,11 @@ bool apply_key(Advanced& a, const char* key, const char* val) {
     }
     int v = 0;
     if (std::sscanf(val, "%d", &v) != 1) return false;
-    if (std::strcmp(key, "focus_pause") == 0) a.focus_pause = v != 0;
+    if (std::strcmp(key, "earlier_saves") == 0) a.earlier_saves = v != 0;
+    else if (std::strcmp(key, "focus_pause") == 0) a.focus_pause = v != 0;
     else if (std::strcmp(key, "skip_intro") == 0) a.skip_intro = v != 0;
     else if (std::strcmp(key, "fades") == 0) a.fast_fades = v == 0;
+    else if (std::strcmp(key, "quick_tap") == 0) a.quick_tap = std::clamp(v, 0, 2);  // (rac1's key)
     else if (std::strcmp(key, "audio_mix") == 0) a.audio_hp = v == 1;  // (M20, rac1's keys)
     else if (std::strcmp(key, "audio_channels") == 0) a.audio_channels = v == 6 || v == 8 ? v : 2;
     else if (std::strcmp(key, "corrected_texts") == 0) a.corrected_texts = v != 0;  // (rac1's key)
@@ -105,9 +134,9 @@ void prefs_write(const Advanced& a) {
     std::error_code ec;
     if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
     char text[512];
-    std::snprintf(text, sizeof text, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\ncorrected_texts %d\nfirst_agents %d\n",
-                 a.focus_pause ? 1 : 0, a.skip_intro ? 1 : 0, a.fast_fades ? 0 : 1, voice_choice_name(a.voice), a.audio_hp ? 1 : 0,
-                 a.audio_channels, a.corrected_texts ? 1 : 0, a.first_agents ? 1 : 0);
+    std::snprintf(text, sizeof text, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\ncorrected_texts %d\nearlier_saves %d\nquick_tap %d\nfirst_agents %d\n",
+                  a.focus_pause ? 1 : 0, a.skip_intro ? 1 : 0, a.fast_fades ? 0 : 1, voice_choice_name(a.voice), a.audio_hp ? 1 : 0,
+                  a.audio_channels, a.corrected_texts ? 1 : 0, a.earlier_saves ? 1 : 0, a.quick_tap, a.first_agents ? 1 : 0);
     if (!platform::write_file_replace(path, std::string(text))) std::fprintf(stderr, "[advanced] could not write %s\n", path.string().c_str());
     g_styles.set(1, a.control);
     const std::string styles = g_styles.save(), at = styles_path().string();
@@ -130,8 +159,8 @@ bool styles_read(Advanced& a) {
 
 // ---- the pages ----
 // (Corrected Texts: the main menu's page only, and only when a data disc gives them, src/enhance/corrected_texts.h)
-enum Row : int { kSubtitles, kVoice, kFocusPause, kSkipIntro, kFades, kFirstAgents, kCorrectedRow, kRows };
-constexpr const char* kNames[kRows] = {"Subtitles", "Voice", "Pause on Focus Loss", "Intro Movies", "Fades", "First Agents", "Corrected Texts"};
+enum Row : int { kSubtitles, kVoice, kFocusPause, kSkipIntro, kFades, kTapRow, kFirstAgents, kCorrectedRow, kRows };
+constexpr const char* kNames[kRows] = {"Subtitles", "Voice", "Pause on Focus Loss", "Intro Movies", "Fades", "Tap Triangle", "First Agents", "Corrected Texts"};
 constexpr int kVoices = static_cast<int>(sizeof kVoiceChoices / sizeof kVoiceChoices[0]);
 
 // orig: (none) the Voice row's place of a choice
@@ -153,6 +182,7 @@ void row_value(int r, std::string& name, std::string& value) {
     case kSkipIntro: value = a.skip_intro ? "Skip" : "Original"; break;
     case kVoice: value = voice_choice_text(a.voice); break;
     case kFades: value = a.fast_fades ? "Fast" : "Original"; break;
+    case kTapRow: value = a.quick_tap == 0 ? "Off" : a.quick_tap == 1 ? "2" : "3"; break;
     case kFirstAgents: value = a.first_agents ? "On" : "Off"; break;
     case kCorrectedRow: value = a.corrected_texts ? "On" : "Off"; break;
     default: break;
@@ -173,6 +203,7 @@ void row_step(int r, int dir) {
     case kFocusPause: a.focus_pause = dir == 0 ? !a.focus_pause : dir > 0; break;
     case kSkipIntro: a.skip_intro = dir == 0 ? !a.skip_intro : dir > 0; break;
     case kFades: a.fast_fades = dir == 0 ? !a.fast_fades : dir > 0; break;
+    case kTapRow: a.quick_tap = dir == 0 ? (a.quick_tap + 1) % 3 : std::clamp(a.quick_tap + dir, 0, 2); break;
     case kFirstAgents: a.first_agents = dir == 0 ? !a.first_agents : dir > 0; break;
     case kCorrectedRow: {
         const bool on = dir == 0 ? !a.corrected_texts : dir > 0;
@@ -199,7 +230,7 @@ void row_step(int r, int dir) {
 void pause_row(int i, std::string& name, std::string& value) { row_value(i + 1, name, value); }
 void pause_step(int i, int dir) { row_step(i + 1, dir); }
 
-const GuiPage kPage{"ADVANCED", kFirstAgents, &pause_row, &pause_step, 1};  // (Voice .. First Agents)
+const GuiPage kPage{"ADVANCED", kFirstAgents, &pause_row, &pause_step, 1};  // (Voice .. Tap Triangle, First Agents)
 
 // ---- (M20) the Sound pages ----
 enum SoundRow : int { kSoundMode, kMix, kSpeakers, kSoundRows };
@@ -312,6 +343,7 @@ void advanced_load(bool enhancements) {
     }
     g_skip_intro.store(g_a.skip_intro, std::memory_order_release);
     g_fast_fades.store(g_a.fast_fades, std::memory_order_release);
+    g_quick_tap.store(g_a.quick_tap, std::memory_order_release);
     g_voice.store(g_a.voice, std::memory_order_release);
     g_corrected_texts.store(g_a.corrected_texts, std::memory_order_release);
     g_first_agents.store(g_a.first_agents, std::memory_order_release);
@@ -326,17 +358,22 @@ void advanced_set(const Advanced& a) {
     g_dirty = true;
     g_skip_intro.store(g_a.skip_intro, std::memory_order_release);
     g_fast_fades.store(g_a.fast_fades, std::memory_order_release);
+    g_quick_tap.store(g_a.quick_tap, std::memory_order_release);
     g_voice.store(g_a.voice, std::memory_order_release);
     g_corrected_texts.store(g_a.corrected_texts, std::memory_order_release);
     g_first_agents.store(g_a.first_agents, std::memory_order_release);
     style_publish();
+    if (g_keeping) g_kept.choose(kept_values(g_a));  // (the player's choice: general, and for the next save written)
 }
 
 void advanced_frame() {
     std::lock_guard<std::mutex> lk(g_m);
     if (!g_dirty) return;
     g_dirty = false;
-    if (g_enabled) prefs_write(g_a);
+    if (!g_enabled) return;
+    Advanced general = g_a;  // (not those of the save loaded)
+    if (g_keeping) kept_apply(g_kept.general(), general);
+    prefs_write(general);
 }
 
 bool advanced_focus_paused(bool focused, uint64_t frame) {
@@ -351,6 +388,11 @@ bool advanced_focus_paused(bool focused, uint64_t frame) {
 }
 
 bool advanced_fast_fades() { return g_fast_fades.load(std::memory_order_acquire); }
+
+int advanced_quick_tap() {
+    const int v = g_quick_tap.load(std::memory_order_acquire);
+    return v == 0 ? 0 : v + 1;
+}
 
 int advanced_voice() { return g_voice.load(std::memory_order_acquire); }
 
@@ -384,7 +426,46 @@ bool advanced_intro_movie(uint32_t /*lsn*/, uint32_t /*mode*/, bool front) {
     return own && advanced_skip_intro();
 }
 
+void advanced_keep_with_saves() {
+    std::lock_guard<std::mutex> lk(g_m);
+    if (!g_enabled) return;
+    g_keeping = true;
+    g_kept.start(kept_values(g_a));
+    mc_card_on_save([](SaveEvent what, const std::string& path, const std::filesystem::path& save) {
+        if (std::filesystem::path(path).parent_path() != "BASCUS-97353RATCHET") return;  // (an earlier game's, read for its bonuses)
+        std::error_code ec;
+        const bool there = std::filesystem::exists(rac::kept::beside(save), ec);
+        if (what == SaveEvent::kLoaded) g_kept.loaded(save);
+        else if (what == SaveEvent::kDeleted) g_kept.deleted(save);
+        else if (!g_kept.written(save)) {
+            std::fprintf(stderr, "[advanced] %s: its settings could not be written\n", path.c_str());
+            return;
+        }
+        std::printf("[advanced] %s: %s\n", path.c_str(),
+                    what == SaveEvent::kWritten ? "written, its settings beside it" :
+                    what == SaveEvent::kDeleted ? "deleted" : there ? "loaded, its settings too" : "loaded, without settings of its own");
+    });
+}
+
+// orig: (none) the settings of a save just loaded put in force; back in the front end, the general ones (a new game starts there)
+static void kept_frame() {
+    std::lock_guard<std::mutex> lk(g_m);
+    if (!g_keeping) return;
+    static bool was_front = true;
+    const bool front = dispatch_front();
+    if (front && !was_front) g_kept.fresh();
+    was_front = front;
+    rac::kept::Values v;
+    if (!g_kept.take(v)) return;
+    kept_apply(v, g_a);
+    g_kept.settle(kept_values(g_a));
+    g_fast_fades.store(g_a.fast_fades, std::memory_order_release);
+    style_publish();
+    std::printf("[advanced] in force: fades %d, %s\n", g_a.fast_fades ? 0 : 1, rac::control::to_text(g_a.control).c_str());
+}
+
 void advanced_game_frame() {
+    kept_frame();
     if (!dispatch_front()) return;  // (the front end)
     const uint32_t pad = ee_read<uint32_t>(0x001d52fcu);  // (the menu's pad record: +0x1a4 the buttons pressed this frame)
     if (pad != 0 && pad < 0x2000000u && ee_read<uint32_t>(pad + 0x1a4) != 0) g_pressed_since_movie.store(true);

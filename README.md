@@ -56,7 +56,13 @@ All of it is optional, and the original look and controls stay available:
 - the Modern control style, keyboard and mouse ([Input](docs/input.md));
 - mods ([Mods](docs/mods.md)).
 
-The settings are described in [Settings](docs/settings.md).
+The settings are described in [Settings](docs/settings.md), and so is [bringing your PS2 saves over](docs/settings.md#ps2-saves).
+
+## If the game crashes
+
+A window says so and gives the path of a report: a text file in the `crash-reports` folder beside your saves. Attach it to an
+[issue](https://github.com/RAC-Native/rac3-native-game/issues) and say what you were doing. It holds the versions, your graphics
+card and driver, the level and where in the code the game stopped; your user name is taken out, and nothing is ever sent.
 
 ## Documentation
 
@@ -65,7 +71,7 @@ The settings are described in [Settings](docs/settings.md).
 - [Architecture](docs/architecture.md): the source tree and the rules the code follows.
 - [Rendering](docs/rendering.md), [Vulkan](docs/vulkan.md), [Performance](docs/performance.md): how the picture is
   drawn and how fast.
-- [Audio](docs/audio.md), [Settings](docs/settings.md), [Input](docs/input.md), [Mods](docs/mods.md),
+- [Audio](docs/audio.md), [Settings](docs/settings.md), [Input](docs/input.md), [Mods](docs/mods.md), [Skins](docs/skins.md),
   [online play](docs/online-mp.md) (a design): the other systems.
 - [RAC3 Native](docs/native.md): the way to a game with no translated code left.
 - [Decisions](docs/decisions.md): the architectural decisions.

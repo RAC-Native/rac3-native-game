@@ -1,0 +1,26 @@
+{
+  "project": "rac3-native",
+  "title": "Ratchet & Clank: Up Your Arsenal",
+  "repo": "RAC-Native/rac3-native-game",
+  "exe": "rac3-native",
+  "codegen_fingerprint": "RAC3_CODEGEN_FINGERPRINT",
+  "build_type": "RelWithDebInfo",
+  "build_inputs": ["CMakeLists.txt", "cmake", "src", "runtime", "third_party", "engine/src", "engine/CMakeLists.txt"],
+  "gen_gb_per_job": 2.0,
+  "build_gb_per_job": 3.0,
+  "discs": {
+    "SCUS_973.53": {"serial": "SCUS-97353", "region": "North America (NTSC-U)", "link": "rac3-ntsc-u.iso"},
+    "SCES_524.56": {"serial": "SCES-52456", "region": "Europe (PAL)", "link": "rac3-pal.iso"}
+  },
+  "needs": {
+    "linux": ["cmake", "make", "compiler", "pkg-config", "opengl", "x11", "wayland", "glsl"],
+    "windows": ["cmake", "compiler", "ninja", "pkg-config", "glsl"],
+    "macos": ["cmake", "compiler", "glsl", "vulkan-loader", "moltenvk", "avcodec"]
+  },
+  "wants": {
+    "linux": ["avcodec", "vulkan-driver"],
+    "windows": ["avcodec"]
+  },
+  "windows_packages": ["python", "cmake", "clang", "ninja", "pkgconf", "sdl3", "vulkan-headers", "vulkan-loader", "shaderc", "spirv-cross", "ffmpeg"],
+  "windows_dxc": true
+}

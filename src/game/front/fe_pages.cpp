@@ -11,6 +11,7 @@
 #include <game/ovl/pause_list.h>
 #include <game/ovl/menu_frame.h>
 #include <game/ovl/menu_snapshot.h>
+#include <runtime/kernel/mods.h>
 
 #include <algorithm>
 #include <cctype>
@@ -186,7 +187,7 @@ struct Grouped {
     bool wide = false;            // the help's bar (its label over both columns)
     uint32_t width = 0;           // its width before
     HintLine hint;
-    bool child() const { return !top && section >= Section::Controller; }
+    bool child() const { return !top && controls_page(section); }
     // Reserve the bottom label for help on settings pages.
     bool help() const { return !top; }
     int shown() const { return help() ? kShown - 1 : kShown; }
@@ -225,6 +226,7 @@ PauseList fe_rows() {
     if (!fe.top) return gui_pause_model()(fe.section, -1, 0);
     PauseList l;
     for (int i = 0; i < kSections; ++i) l.rows.push_back({gui_text(section_title(static_cast<Section>(i))), "", "", RowType::Choice, i});
+    if (mods_count() > 0) l.rows.push_back({gui_text(section_title(Section::Mods)), "", "", RowType::Choice, static_cast<int>(Section::Mods)});
     return l;
 }
 
@@ -323,10 +325,11 @@ bool fe_input(uint32_t keys) {
     if (fe.top) {
         if (keys & (kLeft | kRight)) return true;
         if ((keys & kCross) == 0) return false;
-        if (sel < 0 || sel >= kSections) return true;
+        const PauseList page = fe_rows();
+        if (sel < 0 || sel >= static_cast<int>(page.rows.size())) return true;
         fe.topRow = sel;
         fe.top = false;
-        fe.section = static_cast<Section>(sel);
+        fe.section = static_cast<Section>(page.rows[sel].link);
         select(0);
     } else if ((keys & kTriangle) != 0) {
         if (fe.resetPending) {

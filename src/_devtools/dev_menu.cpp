@@ -8,6 +8,8 @@
 #include "dev_profiler.h"
 
 #include <enhance/graphics.h>
+#include <render/mrp_lighting.h>
+#include <render/mrp_materials.h>
 #include <render/mrp_world_renderer.h>
 #include <render/mrp_world_scene.h>
 #include <game/level_map.h>
@@ -29,6 +31,10 @@
 #include <imgui_impl_opengl3.h>
 #include <imgui_impl_vulkan.h>
 #include <runtime/vk/vk_context.h>
+#if defined(RAC3_HAVE_D3D12)
+#include <rac/vk/d3d12/d3d12_imgui.h>
+#include <runtime/vk/vk_backend.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -787,13 +793,78 @@ void graphics_rows() {
         static const char* const kLq[] = {"Low", "Medium", "High", "Original (no sun)"};
         combo("Lighting", g.lighting, kLq, 4);
         combo("Ambient Occlusion", g.ao, enhance::kAoNames, enhance::kAoModes);
+        ImGui::Checkbox("Surface Detail (the light files' materials)", &g.surface_detail);
+        ImGui::Checkbox("Per-Pixel Lighting (the models)", &g.pixel_light);
     }
     enhance::graphics_set(g);
     ImGui::TextDisabled("Kept in %s (not in a headless run). Every default is the original's picture.", enhance::graphics_prefs_path().c_str());
 }
 
+// A texture's material found, tried and written into the level's light file (docs/materials.md "Marking a surface")
+void materials_rows() {
+    using rac::look::Surface;
+    static bool trying = false, flash = true;
+    static Surface s = [] { Surface x; x.kind = 0; x.type = rac::look::MAT_METAL; return x; }();
+    static int params_of = -1;  // (the type whose defaults are in s.p)
+    static const char* said = "";
+    if (!ImGui::CollapsingHeader("Materials (Surface Detail)")) {
+        if (trying) mrpw::materials_try(nullptr, false);
+        trying = false;
+        return;
+    }
+    const enhance::Enhancements e = enhance::graphics_enhancements(enhance::graphics());
+    if (!e.surface_detail) ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Not drawn now: Graphics Enhanced, Lighting not Original and Surface Detail on are needed.");
+    ImGui::Checkbox("Try the line below", &trying);
+    ImGui::SameLine();
+    ImGui::Checkbox("Flash its texture (to find it)", &flash);
+    static const char* const kKinds[] = {"tfrag (the ground)", "tie (buildings)", "shrub (small things)", "moby (0 the level's, 1 + n armor n's)"};
+    ImGui::Combo("Of", &s.kind, kKinds, 4);
+    if (s.kind == 3 && ImGui::InputInt("Class", &s.o_class)) s.o_class = std::clamp(s.o_class, 0, 61);
+    if (s.kind != 3) s.o_class = 0;
+    if (ImGui::InputInt("Texture", &s.tex)) s.tex = std::clamp(s.tex, 0, 1023);
+    // (the textures the last frame drew: only those are worth a look)
+    std::vector<int> drawn;
+    for (const Surface& d : mrpw::materials_drawn())
+        if (d.kind == s.kind && d.o_class == s.o_class) drawn.push_back(d.tex);
+    ImGui::BeginDisabled(drawn.empty());
+    const auto next = std::upper_bound(drawn.begin(), drawn.end(), s.tex), here = std::lower_bound(drawn.begin(), drawn.end(), s.tex);
+    if (ImGui::Button("Previous in the picture") && !drawn.empty()) s.tex = here == drawn.begin() ? drawn.back() : *(here - 1);
+    ImGui::SameLine();
+    if (ImGui::Button("Next in the picture") && !drawn.empty()) s.tex = next == drawn.end() ? drawn.front() : *next;
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::TextDisabled("%zu drawn", drawn.size());
+    if (ImGui::BeginCombo("Material", rac::look::material_name(s.type))) {
+        for (int t = 0; t < rac::look::MAT_COUNT; ++t)
+            if (ImGui::Selectable(rac::look::material_name(t), t == s.type)) s.type = t;
+        ImGui::EndCombo();
+    }
+    if (s.type == rac::look::MAT_EMISSIVE) {
+        ImGui::SliderFloat("Strength", &s.strength, 0.0f, 4.0f);
+        ImGui::SliderFloat("From brightness", &s.threshold, 0.0f, 1.0f);
+    } else {
+        const rac::look::MatParam* m = rac::look::material_params(s.type);
+        for (int i = 0; i < 3; ++i) {
+            if (params_of != s.type) s.p[i] = m[i].def;
+            if (m[i].name != nullptr) ImGui::SliderFloat(m[i].name, &s.p[i], m[i].lo, m[i].hi);
+        }
+        params_of = s.type;
+        ImGui::SliderFloat("Glow", &s.glow, 0.0f, 4.0f);
+        if (s.glow > 0.0f) ImGui::SliderFloat("Glow from brightness", &s.glow_threshold, 0.0f, 1.0f);
+    }
+    mrpw::materials_try(trying ? &s : nullptr, flash);
+    ImGui::Text("%s", rac::look::format(s).c_str());
+    if (ImGui::Button("Write it into the light file")) said = mrpw::lighting_look_write(r32(LEVEL), s) ? "Written." : "Not written: see the log.";
+    ImGui::SameLine();
+    // (data/lights edited by hand while the game runs)
+    if (ImGui::Button("Read the light files again")) mrpw::lighting_look_reload(), said = "Read again.";
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", said);
+}
+
 void tab_rendering() {
     graphics_rows();
+    materials_rows();
     ImGui::SeparatorText("The world's renderer");
     if (!mrpw::scene_installed()) {
         ImGui::TextDisabled("rac1's world renderer is not installed (no world assets: ./setup.sh)");
@@ -975,6 +1046,13 @@ void dev_menu_init(GLFWwindow* window, bool with_menu) {
     ImGui::GetStyle().ScaleAllSizes(1.2f);
     io.FontGlobalScale = 1.2f;
     g_imgui_vk = vk::is_active();  // (M23: the debug menu drawn with the renderer's API, rac1's)
+#if defined(RAC3_HAVE_D3D12)  // (the Vulkan renderer's code on Direct3D 12: ImGui's DX12 backend, drawn at the present)
+    if (g_imgui_vk && vk::backend() == vk::Backend::kD3D12) {
+        ImGui_ImplGlfw_InitForOther(window, true);
+        rac::d3d12::imgui_init();
+        return;
+    }
+#endif
     if (g_imgui_vk) {
         ImGui_ImplGlfw_InitForVulkan(window, true);
         ImGui_ImplVulkan_LoadFunctions([](const char* name, void* inst) { return vkGetInstanceProcAddr(static_cast<VkInstance>(inst), name); }, vk::instance());
@@ -1006,6 +1084,10 @@ void dev_menu_shutdown() {
     if (!g_menu) return;
     if (g_imgui_vk) {
         vk::wait_idle();
+#if defined(RAC3_HAVE_D3D12)
+        if (vk::backend() == vk::Backend::kD3D12) rac::d3d12::imgui_shutdown();
+        else
+#endif
         ImGui_ImplVulkan_Shutdown();
     } else {
         ImGui_ImplOpenGL3_Shutdown();
@@ -1189,6 +1271,10 @@ void dev_menu_game_frame() {
 
 void dev_menu_draw(double update_ms, double frame_ms) {
     if (!g_menu || (!g_settings.open && !g_settings.show_stats && !profiler_overlay_wanted())) return;
+#if defined(RAC3_HAVE_D3D12)
+    if (g_imgui_vk && vk::backend() == vk::Backend::kD3D12) rac::d3d12::imgui_new_frame();
+    else
+#endif
     if (g_imgui_vk) ImGui_ImplVulkan_NewFrame();
     else ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
