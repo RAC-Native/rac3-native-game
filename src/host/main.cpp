@@ -1039,6 +1039,7 @@ int main(int argc, char** argv) {
     const bool vulkan = window != nullptr;
     rac::crash::set(rac::crash::Field::kRenderer, d3d12 ? "DirectX 12" : vulkan ? "Vulkan" : "OpenGL");
     if (vulkan && !d3d12) rac::crash::set_vulkan_device(vk::physical_device());
+    else if (d3d12) rac::crash::set(rac::crash::Field::kGpu, vk::device_name().c_str());
     enhance::graphics_set_renderer_running(vulkan, renderer_why == enhance::RendererWhy::kNone && !vulkan && (g0.vulkan || env_vk) ? enhance::RendererWhy::kEnv : renderer_why, d3d12);
     if (!vulkan) {
         window = glfwCreateWindow(fs_mode != nullptr ? fs_mode->width : g0.win_w, fs_mode != nullptr ? fs_mode->height : g0.win_h,
