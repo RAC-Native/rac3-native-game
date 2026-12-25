@@ -27,6 +27,7 @@
 #include <runtime/kernel/mods.h>
 
 #include <rac/facade/index_range.h>
+#include <rac/look/light_glsl.h>
 
 #include <glad/glad.h>
 #define GLFW_INCLUDE_NONE
@@ -600,6 +601,10 @@ void main() {
 #ifdef MRP_LIT
     sh_prepare();  // (M12, the lit programs: mrp_lighting.h; in uniform control flow, the derivatives)
 #endif
+#ifdef MRP_PX
+    vShNormal = vShNormalP / vShW.w;  // (Per-Pixel Lighting: the engine's, on the face's normal and point of sh_prepare)
+    px_world();
+#endif
     vec4 c = vColor;
 #ifdef MRP_MAT
     vec3 c_game = c.rgb;  // (the game's vertex colour: what the materials, mrp_materials.h, take as the original's light)
@@ -706,7 +711,10 @@ constexpr int kReplMD = kAllProgs + 9 * kProgs, kReplMF = kAllProgs + 10 * kProg
 constexpr int kOStore = kAllProgs + 11 * kProgs, kOWRepl = kAllProgs + 12 * kProgs, kOWReplE = kAllProgs + 13 * kProgs, kOWReplM = kAllProgs + 14 * kProgs,
               kOWReplME = kAllProgs + 15 * kProgs;
 constexpr int kCastSolidProg = kAllProgs + 16 * kProgs;  // (M51) RAC3_PERF_CASTER_OPT: solid casters from 16B wpc_pos
-constexpr int kDropProgs = kCastSolidProg + 1;  // (M59, Vulkan, RAC3_PERF_FX_DROP) [kDropProgs + d - 1]: the stream's, its fragment program gen_vk_shaders_world.py's world_fs with drop d (1, 2)
+// (Per-Pixel Lighting, docs/lighting.md) the lit mobys' with their vertices' normals (MRP_PX; late / early tests): in OpenGL made at their
+// first batch (form_prog)
+constexpr int kPxProgs = kCastSolidProg + 1;
+constexpr int kDropProgs = kPxProgs + 2;  // (M59, Vulkan, RAC3_PERF_FX_DROP) [kDropProgs + d - 1]: the stream's, its fragment program gen_vk_shaders_world.py's world_fs with drop d (1, 2)
 constexpr int kProgSlots = kDropProgs + 2;
 static_assert(kProgSlots <= 128, "VkPipeKey::packed keeps the program in 7 bits (the eighth is the depth clamp's)");
 GLuint g_prog[kProgSlots] = {};
@@ -722,16 +730,16 @@ GLuint g_rec_buf = 0, g_sv_buf = 0, g_desc_buf = 0, g_cmda_buf = 0, g_cmde_buf =
 size_t g_rec_cap = 0, g_sv_cap = 0, g_desc_cap = 0, g_cmda_cap = 0, g_cmde_cap = 0;
 bool g_gl_tried = false, g_gl_ok = false;
 
-// The material form of the lit programs (mrp_materials.h; the same vertex programs, OpenGL), by the lit program's own index: made at the
-// first batch of a surface with a material, none before
-struct MatProg {
+// (OpenGL) the lit programs' other forms, made at their first batch, none before: [1] by the lit program's own index its material form
+// (mrp_materials.h; the same vertex programs), [0] and [1] of kPxProgs the mobys' per pixel, without and with a material
+struct FormProg {
     GLuint prog = 0;
     bool tried = false;
     uint64_t frame = 0;  // (the lit frame, g_lit_frames, its receivers' uniforms were set for)
     GLint slot = -1;
     Locs loc;
     LitLocs lit;
-} g_mat_prog[kProgSlots];
+} g_form_prog[2][kProgSlots];
 uint64_t g_lit_frames = 0;  // (lit_frame's count)
 
 bool vk_world_init();  // (M23, below)
@@ -765,6 +773,10 @@ std::string lit_fs(std::string src) {
 }
 // program slot i's vertex program
 std::string world_vs(int i) {
+    if (i >= kPxProgs && i < kDropProgs) {  // (the lit moby's, MRP_PX defined)
+        std::string vs = world_vs(2 * kProgs + kProgMoby);
+        return vs.insert(vs.find('\n') + 1, "#define MRP_PX 1\n");
+    }
     const char* mains[kProgs] = {kVsStream, kVsTfrag, kVsShrub, kVsTie, mrpm::kMobyVsMain};
     const int var = i < kAllProgs ? -1 : (i - kAllProgs) / kProgs;
     const bool lit = i >= 2 * kProgs, cast = var >= 1, replay = var >= 3;
@@ -851,24 +863,39 @@ bool init_gl() {
     return g_gl_ok;
 }
 
-// orig: (none) (OpenGL) the material form of lit program `pi` (null: it did not build - the batch drawn as without a material), its
-// receivers' uniforms set for this lit frame
-MatProg* mat_prog(int pi, const RenderView& v) {
-    MatProg& m = g_mat_prog[pi];
+// the engine's src/rac/scene/shaders/model_light.glsl (made a string by CMakeLists.txt): model_normal, that px_world calls
+const char* const kModelLight =
+#include <model_light_glsl.inc>
+    ;
+// orig: (none) a lit fragment program for normals between the vertices: the engine's px_world and what it needs
+std::string pixel_fs(std::string src) {
+    src.insert(src.find('\n') + 1, "#define MRP_PX 1\n");
+    src.insert(src.find("void main() {"), std::string(kModelLight) + rac::look::glsl::kLightWorldNormal);
+    return src;
+}
+
+// orig: (none) (OpenGL) the form of lit program `pi` asked for (a material's, the mobys' per pixel: FormProg; null: it did not build -
+// the batch drawn as without them), its receivers' uniforms set for this lit frame
+FormProg* form_prog(int pi, bool mat, const RenderView& v) {
+    FormProg& m = g_form_prog[mat ? 1 : 0][pi];
     if (!m.tried) {
         m.tried = true;
+        const bool px = pi >= kPxProgs;
         const int var = pi < kAllProgs ? -1 : (pi - kAllProgs) / kProgs;
-        const bool early = var == 6 || (var < 0 && (pi / kProgs) % 2 == 1);
+        const bool early = px ? pi > kPxProgs : var == 6 || (var < 0 && (pi / kProgs) % 2 == 1);
+        std::string fs = lit_fs(early ? early_fs() : std::string(kFs));
+        if (px) fs = pixel_fs(std::move(fs));
+        if (mat) fs = material_fs(std::move(fs));
         const GLuint p = glCreateProgram();
         glAttachShader(p, compile(GL_VERTEX_SHADER, world_vs(pi)));
-        glAttachShader(p, compile(GL_FRAGMENT_SHADER, material_fs(lit_fs(early ? early_fs() : std::string(kFs)))));
+        glAttachShader(p, compile(GL_FRAGMENT_SHADER, fs));
         glLinkProgram(p);
         GLint ok = 0;
         glGetProgramiv(p, GL_LINK_STATUS, &ok);
         if (!ok) {
             char log[4096];
             glGetProgramInfoLog(p, sizeof log, nullptr, log);
-            std::fprintf(stderr, "[mrpw] material program %d: %s\n", pi, log);
+            std::fprintf(stderr, "[mrpw] program %d%s: %s\n", pi, mat ? " with a material" : "", log);
         } else {
             m.loc = world_locs(p);
             m.lit = lighting_locs(p);
@@ -972,7 +999,7 @@ struct CasterOptPlan {
 };
 struct VkWorld {
     bool tried = false, ok = false;
-    VkShaderModule vs[2][kProgs] = {}, fs[8] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early; (M59) plain with drop 1, 2; the materials' (mrp_materials.h) lit, lit early
+    VkShaderModule vs[2][kProgs] = {}, fs[12] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early; (M59) plain with drop 1, 2; the materials' (mrp_materials.h) lit, lit early; the mobys' per pixel lit, lit early, the same with a material
     VkShaderModule cast_vs[kProgs] = {}, repl_vs[kProgs] = {}, wrepl_vs[kProgs] = {}, wreplm_vs[kProgs] = {}, replm_vs[kProgs] = {};  // (M34) the casters' first pass's / the others' / the world's (shrub, tie, moby)
     VkShaderModule ostore_vs[kProgs] = {}, owrepl_vs[kProgs] = {}, owreplm_vs[kProgs] = {};  // (M42) Original's store pass's, its world replays (shrub, tie, moby)
     VkShaderModule keep_cs[2][kProgs] = {};  // (M49) RAC3_PERF_KEEP_CS: compute vertex-keep [lit][kind] (shrub, tie, moby)
@@ -984,6 +1011,7 @@ struct VkWorld {
     VkDescriptorSetLayout keep_cmp_set = VK_NULL_HANDLE;
     VkPipelineLayout keep_cmp_layout = VK_NULL_HANDLE;
     VkShaderModule cast_solid_vs = VK_NULL_HANDLE;  // (M51) RAC3_PERF_CASTER_OPT
+    VkShaderModule moby_px_vs = VK_NULL_HANDLE;     // (Per-Pixel Lighting)
     VkShaderModule cast_aabb_cs = VK_NULL_HANDLE, cast_cull_cs = VK_NULL_HANDLE;
     VkPipeline cast_aabb_pipe = VK_NULL_HANDLE, cast_cull_pipe = VK_NULL_HANDLE;
     VkDescriptorSetLayout cast_aabb_set = VK_NULL_HANDLE, cast_cull_set = VK_NULL_HANDLE;
@@ -1040,6 +1068,7 @@ void vk_world_shutdown() {
             if (v[k] != VK_NULL_HANDLE) vkDestroyShaderModule(d, v[k], nullptr);
     if (g_vkw.keep_cmp_cs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vkw.keep_cmp_cs, nullptr);
     if (g_vkw.cast_solid_vs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vkw.cast_solid_vs, nullptr);
+    if (g_vkw.moby_px_vs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vkw.moby_px_vs, nullptr);
     if (g_vkw.cast_aabb_cs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vkw.cast_aabb_cs, nullptr);
     if (g_vkw.cast_cull_cs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vkw.cast_cull_cs, nullptr);
     vk::destroy_buffer_now(g_vkw.wpc);
@@ -1109,6 +1138,11 @@ bool vk_world_init() {
     g_vkw.fs[5] = mod(sh::kMrpwDropAddFs, sizeof sh::kMrpwDropAddFs);
     g_vkw.fs[6] = mod(sh::kMrpwMatFs, sizeof sh::kMrpwMatFs);  // (mrp_materials.h)
     g_vkw.fs[7] = mod(sh::kMrpwMatEarlyFs, sizeof sh::kMrpwMatEarlyFs);
+    g_vkw.moby_px_vs = mod(sh::kMrpwMobyPxVs, sizeof sh::kMrpwMobyPxVs);  // (Per-Pixel Lighting)
+    g_vkw.fs[8] = mod(sh::kMrpwPxFs, sizeof sh::kMrpwPxFs);
+    g_vkw.fs[9] = mod(sh::kMrpwPxEarlyFs, sizeof sh::kMrpwPxEarlyFs);
+    g_vkw.fs[10] = mod(sh::kMrpwPxMatFs, sizeof sh::kMrpwPxMatFs);
+    g_vkw.fs[11] = mod(sh::kMrpwPxMatEarlyFs, sizeof sh::kMrpwPxMatEarlyFs);
     g_vkw.cast_solid_vs = mod(sh::kMrpwCastSolidVs, sizeof sh::kMrpwCastSolidVs);
     const VkShaderStageFlags vs = VK_SHADER_STAGE_VERTEX_BIT, fs = VK_SHADER_STAGE_FRAGMENT_BIT;
     const VkDescriptorType sb = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, ub = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, ci = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1177,7 +1211,7 @@ bool vk_world_init() {
     for (int i : {kProgShrub, kProgTie, kProgMoby})
         if (g_vkw.keep_pipe[0][i] == VK_NULL_HANDLE || g_vkw.keep_pipe[1][i] == VK_NULL_HANDLE) return false;
     return g_vkw.layout != VK_NULL_HANDLE && g_vkw.keep_layout != VK_NULL_HANDLE && g_vkw.keep_cmp_layout != VK_NULL_HANDLE &&
-           g_vkw.keep_cmp_pipe != VK_NULL_HANDLE && g_vkw.cast_solid_vs != VK_NULL_HANDLE &&
+           g_vkw.keep_cmp_pipe != VK_NULL_HANDLE && g_vkw.cast_solid_vs != VK_NULL_HANDLE && g_vkw.moby_px_vs != VK_NULL_HANDLE &&
            g_vkw.cast_aabb_pipe != VK_NULL_HANDLE && g_vkw.cast_cull_pipe != VK_NULL_HANDLE;
 }
 
@@ -1229,6 +1263,9 @@ VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d, bool dyn = f
     if (pi == kCastSolidProg) {
         x.vs = g_vkw.cast_solid_vs;
         x.fs = VK_NULL_HANDLE;
+    } else if (pi >= kPxProgs && pi < kDropProgs) {
+        x.vs = g_vkw.moby_px_vs;
+        x.fs = g_vkw.fs[8 + (mat ? 2 : 0) + pi - kPxProgs];
     } else if (pi >= kDropProgs) {  // (M59)
         x.vs = g_vkw.vs[0][kProgStream];
         x.fs = g_vkw.fs[4 + pi - kDropProgs];
@@ -1240,7 +1277,7 @@ VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d, bool dyn = f
     x.vs = var >= 9 ? g_vkw.replm_vs[kind] : var >= 7 ? g_vkw.wreplm_vs[kind] : var >= 5 ? g_vkw.wrepl_vs[kind] : var >= 3 ? g_vkw.repl_vs[kind] : var >= 1 ? g_vkw.cast_vs[kind] : g_vkw.vs[lit ? 1 : 0][kind];
     x.fs = var == 0 || var == 1 || var == 3 || var == 9 ? VK_NULL_HANDLE : var == 10 ? g_vkw.fs[2] : var >= 5 ? g_vkw.fs[early ? 3 : 2] : var >= 2 ? g_vkw.fs[2] : g_vkw.fs[(lit ? 2 : 0) + (early ? 1 : 0)];
     }
-    if (mat) x.fs = g_vkw.fs[early ? 7 : 6];
+    if (mat && pi < kPxProgs) x.fs = g_vkw.fs[early ? 7 : 6];
     if (x.vs == VK_NULL_HANDLE) return VK_NULL_HANDLE;
     x.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     x.cull_mode = VK_CULL_MODE_NONE;
@@ -1685,6 +1722,7 @@ struct Stats {
     uint64_t merged_subs = 0, merged_runs = 0;  // (M41) the subranges drawn as one draw, their runs
     uint64_t omerged_subs = 0, omerged_runs = 0;  // (M42) Original's: the same
     uint64_t mat_batches = 0;  // (the batches drawn with a material, mrp_materials.h)
+    uint64_t px_subs = 0;      // (the mobys' draws lit per pixel)
     uint64_t ostore_frames = 0, ostore_draws = 0, ostore_runs = 0, orepl_subs = 0, ofull_subs = 0;  // (M42) the store passes, their draws and runs; the world's keepable subranges replayed / in full
     uint64_t keep_cs_frames = 0, keep_cs_dispatches = 0, keep_cs_runs = 0, keep_cs_chk_frames = 0, keep_cs_chk_verts = 0, keep_cs_chk_bad = 0;  // (M49)
     uint64_t gs_tex_batches = 0, gs_tex_mipmapped = 0, gs_tex_uploads = 0, moby_marks = 0;
@@ -2779,6 +2817,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     bind_run_texture(k, tme, white, layer, mip_n, static_cast<int>(S.runs[runs[0]].kind));
     const int mat = g_lit_now && tme && white == 0 ? materials_slot(k.table, k.tex) : 0;  // (its texture's material, mrp_materials.h; 0 none)
     if (mat != 0) ++g_st.mat_batches;
+    const bool px = g_lit_now && S.moby_normals;  // (Per-Pixel Lighting)
     if (inhash_on()) {
         uint64_t h = g_inh_batches;
         h = inh_mix(h, &k.st, sizeof k.st);
@@ -2897,7 +2936,8 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             while (j < runs.size() && S.runs[runs[j]].kind == kind && early[j] == e) ++j;
             int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
                      (e != 0 ? kProgs : 0) + (g_lit_now ? 2 * kProgs : 0);
-            if (world_replay(S, kind, runs[i], runs[j - 1])) pi = (e != 0 ? kWReplE : kWRepl) + pi % kProgs;  // (M34)
+            if (kind == RunKind::Moby && px) pi = kPxProgs + (e != 0 ? 1 : 0), ++g_st.px_subs;  // (its vertices from the record: the kept ones have no normal)
+            else if (world_replay(S, kind, runs[i], runs[j - 1])) pi = (e != 0 ? kWReplE : kWRepl) + pi % kProgs;  // (M34)
             else if (orig_replay(S, kind, runs[i], runs[j - 1])) pi = (e != 0 ? kOWReplE : kOWRepl) + pi % kProgs;  // (M42)
             Sub sb{i, j, pi, kind == RunKind::Tfrag, VK_NULL_HANDLE, VK_NULL_HANDLE};
             // (M41) a subrange of the kept vertices' runs whose commands are one triangle list each (instance 1, a multiple of 3
@@ -2960,12 +3000,13 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     }
     bool set[kProgSlots] = {};
     auto use = [&](int pi, int pass) {
-        const MatProg* mp = mat != 0 ? mat_prog(pi, g_wf->cap->view) : nullptr;
+        const FormProg* mp = mat != 0 || pi >= kPxProgs ? form_prog(pi, mat != 0, g_wf->cap->view) : nullptr;
+        if (mp == nullptr && pi >= kPxProgs) pi = (2 + pi - kPxProgs) * kProgs + kProgMoby;  // (not built: the lit moby's own)
         glUseProgram(mp != nullptr ? mp->prog : g_prog[pi]);
         const Locs& L = mp != nullptr ? mp->loc : g_loc[pi];
         if (!set[pi]) {
             set[pi] = true;
-            if (mp != nullptr) glUniform1i(mp->slot, mat), materials_bind_gl();
+            if (mp != nullptr && mat != 0) glUniform1i(mp->slot, mat), materials_bind_gl();
             glUniform2f(L.off, offx, offy);
             glUniform1i(L.depth_mode, hs.depth_mode);
             glUniform4f(L.depth_ab, hs.dab[0], hs.dab[1], hs.dab[2], hs.dab[3]);
@@ -3016,7 +3057,10 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             if (!check) g_st.segs += static_cast<uint64_t>(j - i);
             int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
                      (e != 0 && !check ? kProgs : 0) + (g_lit_now ? 2 * kProgs : 0);
-            if (!check && world_replay(S, kind, first, last)) {  // (M34: the kept vertices, binding 5 bound again - the tfrag compute's is 5 too)
+            if (!check && kind == RunKind::Moby && px) {
+                pi = kPxProgs + (e != 0 ? 1 : 0);  // (its vertices from the record: the kept ones have no normal)
+                ++g_st.px_subs;
+            } else if (!check && world_replay(S, kind, first, last)) {  // (M34: the kept vertices, binding 5 bound again - the tfrag compute's is 5 too)
                 pi = (e != 0 ? kWReplE : kWRepl) + pi % kProgs;
                 glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, g_wpc_buf_gl());
             }
@@ -5028,6 +5072,7 @@ void mrp_world_report() {
     lighting_report();
     particles_report();
     if (g_st.mat_batches != 0) std::fprintf(stderr, "[materials] %llu batches drawn with a material or a glow\n", static_cast<unsigned long long>(g_st.mat_batches));
+    if (g_st.px_subs != 0) std::fprintf(stderr, "[lighting] %llu draws of mobys lit per pixel\n", static_cast<unsigned long long>(g_st.px_subs));
     if (g_cst.frames != 0)
         std::fprintf(stderr, "[lighting] shadow pass: %llu frames, %llu caster batches drawn (%llu draw calls), %llu not casting (no Z written / tested)\n",
                      static_cast<unsigned long long>(g_cst.frames), static_cast<unsigned long long>(g_cst.batches), static_cast<unsigned long long>(g_cst.draws),

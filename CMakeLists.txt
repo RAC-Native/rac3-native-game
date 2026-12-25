@@ -178,7 +178,12 @@ if(RAC_ENGINE_DIR)
 else()
     set(_rac3_engine_src ${CMAKE_SOURCE_DIR}/engine/src)
 endif()
-list(APPEND _rac3_vk_glsl_sources ${_rac3_engine_src}/rac/look/look_glsl.py ${_rac3_engine_src}/rac/look/light_glsl.h ${_rac3_engine_src}/rac/look/material_glsl.h)
+list(APPEND _rac3_vk_glsl_sources ${_rac3_engine_src}/rac/look/look_glsl.py ${_rac3_engine_src}/rac/look/light_glsl.h ${_rac3_engine_src}/rac/look/material_glsl.h
+    ${_rac3_engine_src}/rac/scene/shaders/model_light.glsl)
+# (and for OpenGL the engine's model_light.glsl as a string: mrp_world_renderer.cpp)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_rac3_engine_src}/rac/scene/shaders/model_light.glsl)
+file(READ ${_rac3_engine_src}/rac/scene/shaders/model_light.glsl _rac3_model_light)
+file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated_glsl/model_light_glsl.inc CONTENT "R\"GLSL(@_rac3_model_light@)GLSL\"\n" @ONLY)
 file(MAKE_DIRECTORY ${RAC3_VK_SHADERS_DIR})
 file(CONFIGURE OUTPUT ${RAC3_VK_COMPILER_STAMP} CONTENT "${_rac3_vk_compiler}\n")
 add_custom_command(
@@ -288,6 +293,7 @@ set(RAC3_HOST_SOURCES
     src/render/mrp_tfrag_gpu.cpp
     src/render/mrp_scene.cpp
     src/render/mrp_moby_renderer.cpp
+    src/render/mrp_moby_normals.cpp
     src/render/render_view.cpp
     src/render/view_flight.cpp
     src/render/view_widen.cpp
@@ -334,6 +340,7 @@ target_link_libraries(rac3-native PRIVATE ${RAC3_LEVEL_UNITS})  # (the levels af
 if(TARGET rac3_vu0l)
     target_link_libraries(rac3-native PRIVATE rac3_vu0l)  # (M30b: the levels' VU0 copies after level 1 and their index: src/game/CMakeLists.txt)
 endif()
+target_include_directories(rac3-native PRIVATE ${CMAKE_BINARY_DIR}/generated_glsl)  # (model_light_glsl.inc)
 if(RAC3_DEVTOOLS)
     target_link_libraries(rac3-native PRIVATE rac3_devtools)
     target_compile_definitions(rac3-native PRIVATE RAC3_DEVTOOLS=1)

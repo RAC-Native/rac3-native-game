@@ -564,6 +564,7 @@ LightingSettings lighting_settings() {
     s.ao = std::clamp(env_int("RAC3_AO", gr.ao), 0, enhance::kAoModes - 1);
     s.ao_intensity = std::clamp(env_int("RAC3_AO_INTENSITY", gr.ao_intensity), 0, 200);
     s.surface_detail = env_int("RAC3_SURFACE_DETAIL", gr.surface_detail ? 1 : 0) != 0 ? 1 : 0;
+    s.pixel_light = s.lighting != 0 && env_int("RAC3_PIXEL_LIGHT", gr.pixel_light ? 1 : 0) != 0 ? 1 : 0;
     s.rays = s.sun ? std::clamp(env_int("RAC3_SUN_RAYS", gr.sun_rays), 0, 3) : 0;
     return s;
 }
@@ -2510,6 +2511,10 @@ uniform vec4 uShCube;
 uniform vec2 uShZAB;
 noperspective out vec4 vShW;
 flat out int vShKind;
+#ifdef MRP_PX
+noperspective out vec3 vShNormalP;  // (Per-Pixel Lighting) the vertex's normal in the world over its w, as vShW; 0: none
+noperspective out vec3 vShNormalG;  // the same as the game's colour goes between the vertices: for its own light in that colour
+#endif
 #ifdef MRP_CAST
 vec3 gShWp;  // (M34) the vertex's world point, kept for the frame's other caster passes (mrp_world_renderer.cpp sh_store)
 #endif
@@ -2618,6 +2623,11 @@ void sh_prepare() {
     vis = 1.0 - (1.0 - vis) * uShSunK;
     sh_state = vec4(vis, facing, float(casc), 1.0);
 }
+#ifdef MRP_PX
+noperspective in vec3 vShNormalP;
+noperspective in vec3 vShNormalG;
+vec3 vShNormal, sh_ng, sh_nk;  // (px_world: the normal between the vertices; the one in the game's colour; the pixel's for the sun)
+#endif
 vec3 sh_points(vec3 c) {
     if (uShOn == 0 || uPtN <= 0) return c;
     vec3 add = vec3(0.0);
@@ -2660,7 +2670,11 @@ vec3 sh_apply(vec3 c) {
     if (uShDebug == 2) return vec3(sh_state.x * max(sh_state.y, 0.15));
     vec3 o = c;
     if (uShKey.w >= 0.0) {
+#ifdef MRP_PX
+        float ndg = dot(sh_ng, uShKeyDir), nds = dot(sh_nk, uShSun);
+#else
         float ndg = dot(sh_n, uShKeyDir), nds = dot(sh_n, uShSun);
+#endif
         vec3 kg = uShKey.rgb * max(ndg, uShKey.w * ndg), ks = uShKey.rgb * max(nds, uShKey.w * nds);
         o = max(c + uShSunK * (ks * sh_vis - kg), vec3(0.0));
     } else {

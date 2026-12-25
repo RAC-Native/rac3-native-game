@@ -45,6 +45,7 @@ struct LightingSettings {
     int lighting = 0, strength = 70, distance = 3, ao = 0, rays = 0, secondary = 0;
     int ao_intensity = 75;  // (M17) percent: the occlusion's weight in the picture (rac1's AO Intensity)
     int surface_detail = 0;  // the surfaces' materials (mrp_materials.h): 0 Off, 1 On
+    int pixel_light = 0;     // Per-Pixel Lighting, the mobys' (mrp_moby_normals.h): 0 Off, 1 On
     bool dyn_shadows = false;
     bool sun = true;  // (M18) false: Lighting Original (the game's light, the sun off everywhere as in an interior)
 };

@@ -149,6 +149,7 @@ constexpr Text kTexts[] = {
     {{"Sunbeam quality", "Qualité des rayons", "Qualität der Sonnenstrahlen", "Calidad de rayos solares", "Qualità raggi solari"}},
     {{"Airborne particles", "Particules en suspension", "Partikel in der Luft", "Partículas en el aire", "Particelle in sospensione"}},
     {{"Metal, wet floors, lava", "Métal, sols mouillés, lave", "Metall, nasse Böden, Lava", "Metal, suelos mojados, lava", "Metallo, suoli bagnati, lava"}},
+    {{"Smooth light on models", "Lumière douce sur les modèles", "Weiches Licht auf Modellen", "Luz suave en los modelos", "Luce morbida sui modelli"}},
     // the pages (their Options entries and titles)
     {{"GRAPHICS", "GRAPHISMES", "GRAFIK", "GRÁFICOS", "GRAFICA"}},  // (rac1)
     {{"Confirm reset", "Confirmer la réinitialisation", "Zurücksetzen bestätigen", "Confirmar reinicio", "Conferma ripristino"}},
@@ -186,6 +187,7 @@ constexpr Text kTexts[] = {
     {{"Sun Rays", "Rayons du soleil", "Sonnenstrahlen", "Rayos de sol", "Raggi di sole"}},  // (rac1)
     {{"Ambient Particles", "Particules ambiantes", "Umgebungspartikel", "Partículas ambientales", "Particelle ambientali"}},  // (rac1)
     {{"Surface Detail", "Détail des surfaces", "Oberflächendetail", "Detalle de superficies", "Dettaglio superfici"}},  // (rac1)
+    {{"Per-Pixel Lighting", "Lumière par pixel", "Licht pro Pixel", "Luz por píxel", "Luce per pixel"}},  // (rac1)
     // Graphics: the values
     {{"Window", "Fenêtre", "Fenster", "Ventana", "Finestra"}},  // (rac1)
     {{"Fullscreen", "Plein écran", "Vollbild", "Completa", "Intero"}},  // (rac1)

@@ -95,6 +95,7 @@ bool apply_key(Graphics& g, const char* key, const char* val, Seen* seen = nullp
     else if (std::strcmp(key, "sun_rays_quality") == 0 && a >= 0 && a < 4) g.sun_rays = a;
     else if (std::strcmp(key, "ambient_particles") == 0 && a >= 0 && a < 3) g.ambient_particles = a;  // (rac1's: 0 Off, 1 Low, 2 High)
     else if (std::strcmp(key, "surface_detail") == 0) g.surface_detail = a != 0;  // (rac1's 0 Off, 1 Low, 2 High: On)
+    else if (std::strcmp(key, "pixel_lighting") == 0) g.pixel_light = a != 0;
     else return false;
     return true;
 }
@@ -149,6 +150,7 @@ void prefs_write(const Graphics& g) {
     std::string all = text;
     if (!g.hd_menus) all += "hd_menus 0\n";  // default files stay unchanged
     if (g.surface_detail) all += "surface_detail 1\n";
+    if (g.pixel_light) all += "pixel_lighting 1\n";
     if (!platform::write_file_replace(path, all)) std::fprintf(stderr, "[graphics] could not write %s\n", path.string().c_str());
 }
 }  // namespace
@@ -306,6 +308,7 @@ Enhancements graphics_enhancements(const Graphics& g) {
     e.sun_rays = sun ? g.sun_rays : 0;
     e.ambient_particles = g.ambient_particles;
     e.surface_detail = sun && g.surface_detail;  // (Lighting Original: the surfaces as painted)
+    e.pixel_light = sun && g.pixel_light;
     return e;
 }
 

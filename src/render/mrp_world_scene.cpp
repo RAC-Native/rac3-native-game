@@ -7,6 +7,8 @@
 
 #include <host/gs_display.h>
 #include <mrp/moby_trace.h>
+#include <render/mrp_lighting.h>
+#include <render/mrp_moby_normals.h>
 #include <render/mrp_moby_renderer.h>
 #include <render/mrp_scene.h>
 #include <render/mrp_world_renderer.h>
@@ -850,6 +852,7 @@ struct MobyTplX {
     std::vector<std::array<uint32_t, 2>> ad_hi;  // per A+D slot its register lanes as kicked (z w)
     uint32_t ns = 0, kicks = 0;
     uint8_t endq = 0, endq_ord = 0;
+    MobyTris tris;  // (Per-Pixel Lighting, mrp_moby_normals.h)
 };
 }  // namespace rac3::mrpm
 
@@ -974,6 +977,14 @@ std::unique_ptr<GpuTpl> make_moby_tpl(const mrp::Packet& p, const mrpm::MobyClas
         X->op_slot.push_back(slot);
     }
     t->nad = static_cast<uint32_t>(t->ad_off.size());
+    std::vector<std::array<uint8_t, 3>> tris;
+    for (const auto& run : pb.corners)
+        for (size_t i = 0; i + 2 < run.size(); i += 3) {
+            std::array<uint8_t, 3> s{};
+            for (size_t k = 0; k < 3; ++k) s[k] = static_cast<uint8_t>(X->kv[run[i + k]].pos - 1);
+            tris.push_back(s);
+        }
+    X->tris = mrpm::moby_tris(ca.c, static_cast<size_t>(&p - ca.c.packets.data()), tris, X->ns);
     pb.finish();
     t->mx = std::move(X);
     if (!t->ok) return fail(t, "the plan");
@@ -2119,6 +2130,9 @@ struct Build {
     }
 
     // ---- the mobys (M5) ----
+    mrpm::MobyNormals normals;  // (SceneFrame::moby_normals) the moby being drawn, and its rows
+    std::vector<uint32_t> normals_rows;
+    bool normals_asked = false;
     // orig: (none) the asset's packet the moby program's buffer at `b` holds: in the class of the scene's moby whose chain the start is
     // in, else in any class (each candidate checked word for word against what the program reads)
     const mrp::Packet* moby_packet(uint32_t b, const mrpm::MobyClassAsset** cls) {
@@ -2173,7 +2187,7 @@ struct Build {
         GpuDraw g;
         g.tpl = t;
         g.rec = static_cast<uint32_t>(f.recs.size());
-        g.nrec = kMobyRecHead + 4 * ns;
+        g.nrec = kMobyRecHead + (f.moby_normals ? 5 : 4) * ns;
         f.recs.resize(f.recs.size() + g.nrec, 0);
         uint32_t* r = &f.recs[g.rec];
         std::memcpy(r, k.rows, 64);
@@ -2188,6 +2202,11 @@ struct Build {
             r[kMobyRecHead + 3 * ns + s2 - 1] = (c[0] & 0xff) | ((c[1] & 0xff) << 8) | ((c[2] & 0xff) << 16) | ((c[3] & 0xff) << 24);
         }
         std::memcpy(r + kMobyRecHead, pos.data(), 12 * static_cast<size_t>(ns));
+        if (f.moby_normals) {  // (the draws of one moby follow each other, its rows theirs all)
+            if (!normals_rows.empty() && std::memcmp(normals_rows.data(), r, 64) != 0) normals.finish(f.recs.data());
+            normals_rows.assign(r, r + 16);
+            normals.add(X.tris, ns, g.rec + kMobyRecHead, g.rec + kMobyRecHead + 4 * ns);
+        }
         g.ad = static_cast<uint32_t>(f.ad.size());
         g.nad = t->nad;
         for (uint32_t q = 0; q < t->nad; ++q) {
@@ -2588,6 +2607,10 @@ struct Build {
         size_t sp = 0;     // (the piece the code is in: cr.src)
         // (the mobys' range: a scene pass per dry stretch, at its mark; the pieces the replica runs walked for the state alone)
         const bool moby = cr.pass == kPassMobyRange;
+        if (moby && !normals_asked) {
+            normals_asked = true;  // (once a scene: its records are all of one form)
+            f.moby_normals = lighting_settings().pixel_light != 0;
+        }
         size_t pc = 0;
         bool open = false;
         ScenePass cur;
@@ -2671,6 +2694,10 @@ struct Build {
             i += nb;
         }
         if (moby) close();
+        if (moby && f.moby_normals) {
+            normals.finish(f.recs.data());
+            normals_rows.clear();
+        }
         piece = nullptr;
     }
 };
@@ -2831,6 +2858,7 @@ void merge_scene(SceneFrame& f, SceneFrame& m) {
     f.moby_left += m.moby_left;
     f.moby_other_class += m.moby_other_class;
     f.moby_clip += m.moby_clip;
+    f.moby_normals |= m.moby_normals;
     f.moby_lacking += m.moby_lacking;
     f.moby_tpl_bad += m.moby_tpl_bad;
 }

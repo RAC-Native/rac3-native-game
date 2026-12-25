@@ -362,6 +362,21 @@ uint mqof(uint s, uint ord) {
     mxform(s, ord, P);
     return floatBitsToUint(vu_div(rw[uRec + 19], P[3]));
 }
+#ifdef MRP_PX
+// (Per-Pixel Lighting) slot s's normal (mrp_moby_normals.h: after the colours) into the world: by the rows as its position (P3 the
+// position's w), then as sh_vertex takes the screen point back to the view; 0: none
+void px_normal(uint s, uint P3) {
+    int col = int(rw[uRec + 23]), ns = (col - 24) / 3;
+    vec3 n = vec3((ivec3(int(rw[uRec + col + ns + int(s - 1u)])) << ivec3(22, 12, 2)) >> 22) / 511.0;
+    vec3 v = vec3(0.0);
+    for (int a = 0; a < 3; ++a) v += n[a] * vec3(uintBitsToFloat(rw[uRec + 4 * a]), uintBitsToFloat(rw[uRec + 4 * a + 1]), uintBitsToFloat(rw[uRec + 4 * a + 3]));
+    v.xy *= uintBitsToFloat(rw[uRec + 19]) / uShScr.zw;
+    vec3 w = uShRot * (uintBitsToFloat(P3) < 0.0 ? -v : v);
+    w = dot(w, w) > 0.0 ? normalize(w) : vec3(0.0);
+    vShNormalG = w;
+    vShNormalP = w * vShW.w;
+}
+#endif
 void main() {
     load_desc();
     uint kv = tw[gl_VertexID];
@@ -389,6 +404,9 @@ void main() {
     uint cs = uFlat != 0 ? (tw[uKv + int(tw[c0 + 2]) * 2] >> 16) & 0xffu : (d0 >> 16) & 0xffu;
     uint c = rw[uRec + int(rw[uRec + 23]) + int(cs - 1u)];
     emit(X, Y, (Z >> 4) & 0xffffffu, (f >> 4) & 0xffu, c, uintBitsToFloat(s), uintBitsToFloat(t), uintBitsToFloat(h));
+#ifdef MRP_PX
+    px_normal(pos, P[3]);
+#endif
 #ifdef MRP_LIT
     // (M12, a caster: Shadow Distance - the moby's origin's view depth, its rows' T.w, past it no shadow of the sun)
     if (uShPass == 1 && uShMobyDist > 0.0 && abs(uintBitsToFloat(rw[uRec + 15])) > uShMobyDist) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);

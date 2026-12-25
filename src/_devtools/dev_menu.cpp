@@ -790,6 +790,7 @@ void graphics_rows() {
         combo("Lighting", g.lighting, kLq, 4);
         combo("Ambient Occlusion", g.ao, enhance::kAoNames, enhance::kAoModes);
         ImGui::Checkbox("Surface Detail (the light files' materials)", &g.surface_detail);
+        ImGui::Checkbox("Per-Pixel Lighting (the models)", &g.pixel_light);
     }
     enhance::graphics_set(g);
     ImGui::TextDisabled("Kept in %s (not in a headless run). Every default is the original's picture.", enhance::graphics_prefs_path().c_str());

@@ -42,6 +42,7 @@ section, which writes the preferences as the page does).
 | Sun Rays (`sun_rays_quality`) | Off, Low, Medium, High | Low | done (M12) |
 | Ambient Particles (`ambient_particles`) | Off, Low, High | High | done (M14, rac1's renderer): our dust, ash, motes, fireflies in the air of the levels a table names ([particles.md](particles.md)); independent of Lighting |
 | Surface Detail (`surface_detail`) | Off, On | Off | done (rac1's renderer), experimental: the materials and their numbers a level's light file names ([materials.md](materials.md)); no level has such lines yet; nothing with Lighting Original; not in the presets |
+| Per-Pixel Lighting (`pixel_lighting`) | Off, On | Off | done (rac1's renderer), experimental: the sun and the lamps smooth over the characters and objects ([lighting.md](lighting.md#per-pixel-lighting)); nothing with Lighting Original; not in the presets |
 
 - **The widened view** (Aspect Ratio, Field of View; `src/render/view_widen.h`): built on rac2-native-game's widescreen (its
   docs/widescreen.md) and rac1's shadow runs: the game only ever sees its own 4:3 projection. When the view is not the original's,
