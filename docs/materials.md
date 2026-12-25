@@ -1,7 +1,7 @@
 # Materials (Surface Detail)
 
 rac1-native-game's Surface Detail on RAC3, from the engine's shared code (`rac::look`): a texture of a level named in the level's light
-file is drawn as a material (metal, wet, puddle, lava, water, mud, quicksand, grass) or glows. Off by default, experimental, with no
+file is drawn as a material (metal, wet, puddle, lava, water, mud, quicksand, grass, glass) or glows. Off by default, experimental, with no
 line shipped yet: the levels' lines are to be written by eye, with the debug menu. The water held still, Water Reflections, rac1's
 blades of grass and the reflections from the last frame's picture are **not ported**.
 
@@ -19,7 +19,7 @@ In `data/lights/levelNN.txt` (rac1's syntax: [its docs/materials.md](https://git
 has each material's look and numbers):
 
 ```
-material <table> <class> tex <n> <type> [a b c] [glow <strength> <threshold>]
+material <table> <class> tex <n> <type> [a b c] [pixel <roughness> <strength> [lacquer] | leather <roughness> <strength>] [glow <strength> <threshold>]
 emissive <table> <class> tex <n> <strength> <threshold>
 ```
 
@@ -29,7 +29,12 @@ emissive <table> <class> tex <n> <strength> <threshold>
 | `moby` | 0 | the texture in the level's mobys' table |
 | `moby` | 1 + k | the texture in armor file k's table: the same on every level, so its line goes into `data/lights/classes.txt` |
 
-The numbers are RAC3's: rac1's lines do not carry over. At most 254 lines a level; of two lines for a texture the last counts.
+The numbers are RAC3's: rac1's lines do not carry over. Lines that look the same share a slot, so a level has at most 254 different
+looks (the log says how many lines are past them); of two lines for a texture the last counts.
+
+`pixel` and `leather` (a moby's `metal`) and `glass` (a moby's half-transparent texture) need Per-Pixel Lighting on: only then do the
+mobys' draws have the normals they reflect with. Off, a metal has its first two numbers and glass is the original's texture.
+
 Lines that RAC3 does not draw yet (`emit`, `particles`, `noauto`) are kept and counted in the log.
 
 ## Marking a surface
@@ -54,6 +59,9 @@ The pixel's world point, the face's normal, the sun's visibility and the point l
 - OpenGL: made when first needed; the table a storage buffer on binding 7, the slot the uniform `uMatSlot`.
 - Vulkan: `tools/gen_vk_shaders_world.py` makes `kMrpwMatFs` / `kMrpwMatEarlyFs` from the same strings; the table is the lit set's binding
   3, the slot in the push constants, the pipelines' key has a bit for it.
+- The mobys' form with their normals (`MRP_PX`) also defines `SH_MOBY` and `SH_PIXEL`, which the engine's `pixel` metal, leather and
+  `sh_glass` (after `sh_material`, on the colour and the alpha) are in.
+- Slots: `rac::look::share_slots`, made again when the light file or an option changes, every frame while the debug menu tries a line.
 - The materials' clock is the game's frames: it stops with the pause.
 - Grass is the ground's relief only, pushed by Ratchet's feet and leaning with the level's wind; rac1's blades (shells) need a pass more.
 - Rain rings are everywhere on a level with `rain on`: no sky grid tells what is under a roof (the collision is not read).

@@ -850,6 +850,19 @@ void materials_rows() {
             if (m[i].name != nullptr) ImGui::SliderFloat(m[i].name, &s.p[i], m[i].lo, m[i].hi);
         }
         params_of = s.type;
+        if (s.type == rac::look::MAT_METAL && s.kind == 3) {  // (with Per-Pixel Lighting: a polished metal's own numbers, or hide and straps)
+            int form = s.px_rough >= 0.0f ? 1 : s.hide_rough >= 0.0f ? 2 : 0;
+            if (ImGui::Combo("With Per-Pixel Lighting", &form, "the same\0polished (\"pixel\")\0leather\0")) {
+                s.px_rough = form == 1 ? 0.3f : -1.0f, s.px_strength = form == 1 ? 1.0f : 0.0f, s.px_coat = 0.0f;
+                s.hide_rough = form == 2 ? 0.42f : -1.0f, s.hide_strength = form == 2 ? 1.2f : 0.0f;
+            }
+            if (form != 0) {
+                ImGui::SliderFloat("Its roughness", form == 1 ? &s.px_rough : &s.hide_rough, m[0].lo, m[0].hi);
+                ImGui::SliderFloat("Its strength", form == 1 ? &s.px_strength : &s.hide_strength, m[1].lo, m[1].hi);
+            }
+            if (form == 1) ImGui::SliderFloat("Lacquer", &s.px_coat, 0.0f, 1.0f);
+        }
+        if (s.type == rac::look::MAT_GLASS && (s.kind != 3 || !e.pixel_light)) ImGui::TextDisabled("Glass: a moby's texture only, with Per-Pixel Lighting on.");
         ImGui::SliderFloat("Glow", &s.glow, 0.0f, 4.0f);
         if (s.glow > 0.0f) ImGui::SliderFloat("Glow from brightness", &s.glow_threshold, 0.0f, 1.0f);
     }

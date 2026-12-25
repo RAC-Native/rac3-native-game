@@ -31,10 +31,12 @@ struct Materials {
     bool on = false;
     uint32_t serial = 0;  // (the light file's, lighting_look_serial: the slots made again when it changes)
     int detail = -1;
+    int pixel_light = -1;
     std::vector<std::vector<uint8_t>> slots;  // per texture table, per texture
+    rac::look::SharedSlots shared;            // the lines' slots (lines that look the same share one), what the table is filled from
     rac::look::MatTable table;
     GLuint buf = 0;
-    bool trying = false;     // (this frame: materials_try's line is the last of `list`)
+    bool trying = false;     // (this frame: materials_try's line is the first of `list`: it has a slot however many lines there are)
     std::vector<rac::look::Surface> list;
 } g;
 
@@ -58,14 +60,18 @@ int table_of(const rac::look::Surface& s) {
 
 void make_slots(const std::vector<rac::look::Surface>& list, const rac::look::MatOptions& o) {
     g.slots.clear();
-    for (size_t i = 0; i < std::min<size_t>(list.size(), rac::look::kMatSlots); ++i) {
+    g.shared = rac::look::share_slots(list);
+    if (g.shared.dropped != 0 && !g.trying)
+        std::printf("[materials] %zu lines not drawn: more than %d different looks on the level\n", g.shared.dropped, rac::look::kMatSlots);
+    for (size_t n = 0; n < list.size(); ++n) {
+        const size_t i = g.trying ? (n + 1) % list.size() : n;  // (the tried line after the level's: it wins)
         const rac::look::Surface& s = list[i];
         const int t = table_of(s);
-        if (t < 0 || s.tex < 0 || s.tex > 0xffff || !rac::look::surface_drawn(s, o)) continue;
+        if (t < 0 || s.tex < 0 || s.tex > 0xffff || g.shared.slot[i] == 0 || !rac::look::surface_drawn(s, o)) continue;
         if (g.slots.size() <= static_cast<size_t>(t)) g.slots.resize(static_cast<size_t>(t) + 1);
         std::vector<uint8_t>& v = g.slots[static_cast<size_t>(t)];
         if (v.size() <= static_cast<size_t>(s.tex)) v.resize(static_cast<size_t>(s.tex) + 1, 0);
-        v[static_cast<size_t>(s.tex)] = static_cast<uint8_t>(i + 1);  // (the last line for a texture, as rac::look::surface_slot)
+        v[static_cast<size_t>(s.tex)] = g.shared.slot[i];  // (the last line for a texture, as rac::look::surface_slot)
     }
 }
 
@@ -84,14 +90,14 @@ bool try_list(const std::vector<rac::look::Surface>& lines, uint32_t frame) {
                 }
         }
     if (!g_try.on) return false;
-    g.list.assign(lines.begin(), lines.begin() + static_cast<ptrdiff_t>(std::min<size_t>(lines.size(), rac::look::kMatSlots - 1)));
     rac::look::Surface s = g_try.s;
     if (g_try.flash) {
         s.type = rac::look::MAT_EMISSIVE;
         s.strength = frame / 20 % 2 == 0 ? 3.0f : 0.25f;
         s.threshold = 0.0f;
     }
-    g.list.push_back(s);
+    g.list.assign(1, s);
+    g.list.insert(g.list.end(), lines.begin(), lines.end());
     return true;
 }
 
@@ -182,21 +188,23 @@ bool materials_frame(const RenderView& v) {
     const int detail = lighting_settings().surface_detail;
     rac::look::MatOptions o;
     o.surface_detail = detail;
+    o.pixel_light = lighting_settings().pixel_light != 0;  // (the mobys' "pixel" and "leather" numbers: their programs then have MRP_PX)
     o.grass = detail != 0 ? 1 : 0;  // (the ground's relief; rac1's shells of blades are not drawn here)
     o.rain = look.rain;
     o.seconds = static_cast<double>(v.light.frame % 60000u) / 60.0;  // (the game's frames: a pause holds the materials still)
     const bool was = g.trying;
     g.trying = try_list(look.surfaces, v.light.frame);
     const std::vector<rac::look::Surface>& lines = g.trying ? g.list : look.surfaces;
-    if (g.serial != lighting_look_serial() || g.detail != detail || g.trying || was) {
+    if (g.serial != lighting_look_serial() || g.detail != detail || g.pixel_light != int{o.pixel_light} || g.trying || was) {
         g.serial = lighting_look_serial();
         g.detail = detail;
+        g.pixel_light = o.pixel_light;
         make_slots(lines, o);
     }
     g.on = !g.slots.empty() || g.trying;
     if (!g.on) return false;
     const ps2fpu::NearestScope nearest;
-    rac::look::fill_material_table(lines, o, g.table);
+    rac::look::fill_material_table(g.shared.list, o, g.table);
     // the grass: Ratchet's feet push it, the level's wind leans it (its particles' first line with one, else a breeze), and its distance
     const LightSnap& L = v.light;
     if (L.hero && std::isfinite(L.hero_pos[0] + L.hero_pos[1] + L.hero_pos[2])) {
@@ -257,6 +265,8 @@ std::string material_fs(std::string src) {
     // (what RAC3 has not: rac1's lights by screen tile and their aims, the sky grid, the last frame's picture. The generator's MAT_DEFINES)
     src.insert(src.find('\n') + 1,
                "#define MRP_MAT 1\n#define SH_POINTS 1\n#define RAC_LOOK_NO_TILES 1\n#define RAC_LOOK_NO_AIM 1\n#define RAC_LOOK_NO_SKY 1\n#define RAC_LOOK_NO_PICTURE 1\n");
+    // (the lit mobys with their normals, Per-Pixel Lighting: what the bodies ask SH_MOBY and SH_PIXEL for - "pixel" metal, leather, glass)
+    if (src.find("#define MRP_PX 1\n") != std::string::npos) src.insert(src.find('\n') + 1, "#define SH_MOBY 1\n#define SH_PIXEL 1\n");
     std::string body(kMatHead);
     for (const char* b : {L::kLightAim, L::kLightGlow, L::kMatCommon, L::kMatSky, L::kMatLight, L::kMatPicture, L::kMatWaterSky, L::kMatShimmer, L::kMatRelief,
                           L::kMatGrass, L::kMatSurface})
