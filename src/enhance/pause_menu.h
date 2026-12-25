@@ -1,5 +1,6 @@
 #pragma once
 #include <enhance/advanced.h>
+#include <enhance/bug_fixes.h>
 #include <enhance/graphics.h>
 #include <enhance/graphics_page.h>
 #include <enhance/language.h>
@@ -99,6 +100,16 @@ inline PauseList pause_menu(Section section, int action, int direction) {
         toggle(0x143a06, "Quick Select pause", "Pause while choosing a weapon.");
         toggle(0x143955, "Help text", "Show gameplay tips.");
         toggle(0x143954, "Spoken help", "Play spoken tips.");
+        for (size_t i = 0; i < bug_fixes().count(); ++i) {
+            const auto& fix = bug_fixes()[i];
+            bool on = bug_fixes().row(fix.number);
+            if (action == static_cast<int>(list.rows.size())) {
+                on = direction ? direction > 0 : !on;
+                bug_fixes().set(fix.number, on);
+                advanced_changed();
+            }
+            list.rows.push_back({page_text(fix.name), page_text(on ? "On" : "Off"), page_text(fix.help), RowType::Toggle});
+        }
         break;
     default: return host::pause_controls(section, action, direction);
     }

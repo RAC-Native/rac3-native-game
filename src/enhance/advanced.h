@@ -68,6 +68,8 @@ const Advanced& advanced();
 // every setting at its default), then RAC3_ADVANCED (testing: "key value,key value": the file's keys) applied
 void advanced_load(bool enhancements);
 void advanced_set(const Advanced& a);
+// The same file's Bug Fixes lines (src/enhance/bug_fixes.h) changed: written with the rest
+void advanced_changed();
 // Once a host frame: the preferences written when changed
 void advanced_frame();
 bool advanced_apply(Advanced& a, const std::string& item);
