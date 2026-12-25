@@ -902,6 +902,7 @@ int main(int /*argc*/, char** /*argv*/) {
     // Sound page's Speakers and Mix keep (advanced_options.txt, read first)
     enhance::advanced_load(!headless);  // (M17: the Advanced page's global rows, advanced_options.txt)
     host::earlier_saves_show(headless);  // (Ratchet & Clank 1's and 2's saves, which the game looks for on the card)
+    enhance::advanced_keep_with_saves();
     host::audio_out_start(headless, enhance::advanced().audio_channels, enhance::advanced().audio_hp);
 
     if (!glfwInit()) { std::fprintf(stderr, "rac3-native: GLFW init failed\n"); return 1; }
