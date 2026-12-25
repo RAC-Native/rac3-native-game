@@ -100,6 +100,7 @@
 #include <mrp/frame_hooks.h>
 #include <host/port_check.h>
 #include <host/progress.h>
+#include <rac/ps2_card/transfer.h>
 #include <host/behav_trace.h>
 #include <game/bridge/guard.h>
 #include <game/render/render_frame_port.h>
@@ -171,6 +172,7 @@ void register_d3d12_shaders();  // (made when the game is built: tools/gen_d3d12
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <unordered_map>
 #include <iterator>
 #include <set>
@@ -828,7 +830,17 @@ void prim_dump(const std::vector<gs::Primitive>& prims, uint64_t frame) {
 
 }  // namespace
 
-int main(int /*argc*/, char** /*argv*/) {
+int main(int argc, char** argv) {
+    // the player's saves to and from a PS2 memory card (--save-list, --save-import, --save-export: docs/settings.md "PS2 saves"):
+    // no disc, no window. (Windows: the arguments are UTF-8, by the program's manifest)
+    if (argc > 1 && rac::ps2_card::is_transfer_command(argv[1])) {
+        const rac::ps2_card::TransferGame saves{"rac3-native",
+                                                {{"BASCUS-97353", "SCUS-97353", "ntsc-u", true}, {"BESCES-52456", "SCES-52456", "pal", false}},
+                                                mc_default_card_dir(),
+                                                {},
+                                                {".pc"}};
+        return rac::ps2_card::transfer_run(saves, {argv + 1, argv + argc}, std::cout, std::cerr);
+    }
     rac3::host::crash_report_install();  // (M32, testing: RAC3_CRASH_REPORT=1|gdb, src/host/crash_report.h; unset: nothing installed)
     const bool have_disc = std::filesystem::exists(disc_path());
     if (!have_disc || !std::filesystem::exists(disc_boot_elf_path())) {
