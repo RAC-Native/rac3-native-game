@@ -121,6 +121,7 @@
 #include <mrp/shrub_mrp.h>
 #include <mrp/tfrag_mrp.h>
 #include <mrp/tie_mrp.h>
+#include <rac/mods/library.h>
 #include <rac/ps2/world_check.h>
 #include <rac/ps2/padlib.h>
 #include <render/mrp_lighting.h>
@@ -196,7 +197,7 @@ bool intro_movie_skipped(uint32_t lsn, uint32_t mode, bool front) { return enhan
 bool g_test_switches = false;  // the RAC3_* testing variables honoured (headless, or the debug tools)
 constexpr const char* PLAYER_ENV[] = {
     "RAC3_DEBUG_TOOLS", "RAC3_HEADLESS", "RAC3_ISO", "RAC3_WINDOW", "RAC3_FULLSCREEN", "RAC3_VSYNC", "RAC3_NO_AUDIO", "RAC3_PIPELINE", "RAC3_SINK_THREAD", "RAC3_RENDERER",
-    "RAC3_GRAPHICS_FILE", "RAC3_ADVANCED_FILE", "RAC3_GPU",
+    "RAC3_GRAPHICS_FILE", "RAC3_ADVANCED_FILE", "RAC3_MODS", "RAC3_MODS_DIR", "RAC3_GPU",
     "RAC3_SKINS", "RAC3_SKIN", "RAC3_SKINS_DIR", "RAC3_SKIN_DUMP",  // (docs/skins.md)
     "RAC3_AUDIO_DEVICE", "RAC3_AUDIO_PERIOD_MS", "RAC3_AUDIO_PERIODS", "RAC3_MOVIE_VOLUME",  // (M18: rac1's player variables for the sound)
 };
@@ -919,7 +920,10 @@ int main(int /*argc*/, char** /*argv*/) {
 #endif
     enhance::graphics_load(!headless);
     if (!headless) enhance::graphics_set_gpu_lister(gpu_list);  // (the GPU row's values; none headless)
-    skins::load(!headless);  // (what Ratchet wears: the mods' skins, skins.txt; docs/skins.md)
+    std::vector<std::filesystem::path> skin_mods;
+    for (const rac::mods::Mod& m : mods_library().list())
+        if (m.active && !m.dir.empty()) skin_mods.push_back(m.dir);
+    skins::load(!headless, &skin_mods);  // (what Ratchet wears: the mods' skins, skins.txt; docs/skins.md)
     enhance::language_start(!headless);  // (M17: the console's language, console.txt; before the game's boot reads it)
     const enhance::Graphics g0 = enhance::graphics();
     vk::set_gpu_choice(g0.gpu, g0.gpu_uuid);  // (read by vk::init; RAC3_GPU over it)

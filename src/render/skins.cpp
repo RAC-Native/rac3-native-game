@@ -100,10 +100,12 @@ void choice_write() {
 
 // orig: (none) the folders that may hold skins/: the mods' in the order of their names (the first wins, docs/mods.md; the cook has
 // nothing to do for a skin, so the mod's own folder is read), then the player's own
-std::vector<fs::path> roots() {
+std::vector<fs::path> roots(const std::vector<fs::path>* mods) {
     std::vector<fs::path> out;
     std::error_code ec;
-    if (const char* off = std::getenv("RAC3_MODS"); off == nullptr || std::string(off) != "0") {
+    if (mods != nullptr) {
+        out = *mods;
+    } else if (const char* off = std::getenv("RAC3_MODS"); off == nullptr || std::string(off) != "0") {
         for (fs::directory_iterator it("mods", ec), end; !ec && it != end; it.increment(ec)) {
             std::error_code e2;
             if (fs::is_directory(it->path() / "skins", e2)) out.push_back(it->path());
@@ -142,7 +144,7 @@ void make_mips(Texture& t) {
 }
 }  // namespace
 
-void load(bool enhancements) {
+void load(bool enhancements, const std::vector<fs::path>* mods) {
     g_catalog.reset();
     g_hero.clear();
     g_wanted.clear();
@@ -155,7 +157,7 @@ void load(bool enhancements) {
     if ((off != nullptr && std::string(off) == "0") || (!enhancements && asked == nullptr)) return;
     auto cat = std::make_unique<rac::skin::Catalog>("rac3", load_png);
     std::vector<std::string> log;
-    cat->scan(roots(), log);
+    cat->scan(roots(mods), log);
     for (const std::string& l : log) std::printf("%s\n", l.c_str());
     const std::vector<rac::skin::Skin>& all = cat->skins();
     for (size_t i = 0; i < all.size(); ++i) {
