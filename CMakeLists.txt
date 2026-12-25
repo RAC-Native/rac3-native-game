@@ -416,6 +416,12 @@ if(APPLE)
     set_target_properties(rac3-native PROPERTIES BUILD_RPATH "/opt/homebrew/lib;/usr/local/lib")
 endif()
 include(cmake/UIAssets.cmake)
+
+# Check embedded font geometry without a window or disc.
+add_executable(rac3-font-test EXCLUDE_FROM_ALL tests/host/font_test.cpp)
+target_include_directories(rac3-font-test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src ${CMAKE_BINARY_DIR})
+target_link_libraries(rac3-font-test PRIVATE imgui)
+
 set_property(SOURCE src/host/ui_atlas.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
 target_sources(rac3-native PRIVATE src/host/ui_atlas.cpp)
 target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_formats rac3_vk miniaudio_headers ${CMAKE_DL_LIBS})
