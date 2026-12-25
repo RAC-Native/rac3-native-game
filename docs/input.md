@@ -117,6 +117,13 @@ The wheel's notches are presses (rac1's `WheelPulse`): one host frame held, one 
   selected), the switch done once it is (within 2 s). The special items 0x24..0x26 (the ring's specials: they set
   `0x1439f4` and call `0x510530`, nothing in hand) are passed over.
 
+**Tap Triangle** (Options > Gameplay: Off, 2, 3; `quick_tap` 0, 1, 2 in `advanced_options.txt`, rac1's option and key; Off by
+default): a press of Triangle let go within 9 frames takes the item used before, the same way as the actions above, going round the
+last two or three in hand (not the wrench, a swing puts it there; owned ones only, 0x142ca0). The rule is rac-engine's
+`rac/control/quick_tap.h` (`RingTap`): Triangle and the ring stay the game's, and it is a tap only when the press opened the quick
+select and it closed with no slot chosen. So the ring shows for those few frames, and a press that opens none (a vendor's) takes
+nothing. Not in an online game. `RAC3_HOST_INPUT_LOG=1` prints each tap.
+
 The addresses are level 1's, other levels' through their maps (`LV`); on a level without a map nothing is done.
 
 ## The Modern control style (off by default)

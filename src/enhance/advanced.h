@@ -17,6 +17,8 @@
 //    main menu's page only, shown only when the PAL disc is a data disc. src/enhance/corrected_texts.h.
 //  - Fades (`fades`, rac1's key: 1 Original, 0 Fast; M19): Original (RAC3's default) shows the screen fade's frames as on the PS2,
 //    Fast runs them inside one host frame (rac1's default; a removed compromise). src/enhance/fades.h.
+//  - Tap Triangle (`quick_tap`, rac1's key: 0 Off, 1 two items, 2 three): a short press of Triangle takes the item used before.
+//    src/enhance/controls.h.
 //  - (M20) The Sound page (rac1's Options > Sound rows the host keeps, in advanced_options.txt as rac1's): Mix (`audio_mix`: 0
 //    Original, the SPU2's 16-bit mix, the default; 1 High Precision, the voices summed in float, a limiter at the end) and Speakers
 //    (`audio_channels`: 2 Stereo, the default; 6 5.1; 8 7.1: the voices placed on the speakers). Only the sound heard changes,
@@ -55,6 +57,7 @@ struct Advanced {
     bool focus_pause = false;
     bool skip_intro = false;
     bool fast_fades = false;  // (`fades 0`)
+    int quick_tap = 0;        // Tap Triangle (`quick_tap`, rac1's key): 0 Off, 1 the last two items, 2 the last three
     int voice = -1;           // (-1 the same as the text, else the game's language code: src/enhance/voice.h)
     bool audio_hp = false;    // (M20) the Sound page's Mix: High Precision (`audio_mix 1`)
     int audio_channels = 2;   // (M20) the Sound page's Speakers: 2 Stereo, 6 (5.1), 8 (7.1) (`audio_channels`)
@@ -86,6 +89,8 @@ void advanced_game_frame();
 
 // Fades: Fast (read by the screen fade's hook, src/enhance/fades.cpp)
 bool advanced_fast_fades();
+// Tap Triangle: the items a tap goes round, 2 or 3; 0 Off (src/enhance/controls.cpp)
+int advanced_quick_tap();
 // Voice: -1 the same as the text, else the game's language code (read by src/enhance/voice.cpp)
 int advanced_voice();
 // Corrected Texts: the row (read by src/enhance/corrected_texts.cpp, which applies RAC3_CORRECTED_TEXTS and the data disc)
