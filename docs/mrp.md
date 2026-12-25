@@ -105,8 +105,8 @@ copy of the list), those A+D values are the draw's (`wval`: the run states, the 
 state after), as long as they rewrite their registers where the template's values did (`same_dedup`: the runs are then the
 template's). A list qword whose x y z no kicked vertex reads (shown by runs with them poisoned) is in no identity but by its w.
 The key hashes the list's first qword and the w of the next three only. A template not drawn for 600 frames is dropped, its
-words in `GpuWords` released and reused (`GpuWords::release`, the reused ranges uploaded again); the frames counted where the
-sink takes them (`mrp::frame_serial`).
+words in `GpuWords` released and reused (`GpuWords::release`, the reused ranges uploaded again); the frames counted, and what is
+still read kept, as for the other parts (below).
 
 The playtest's teleport tour (`scratch/play/t5env.sh`, 20,000 frames to level 2's load):
 
@@ -129,6 +129,31 @@ pictures (38, to 12,700, every part on against every part off) the same. The tow
 playtest found 5 levels apart at its frames 9,780..9,890 (10,230..10,340 now that the movies run at their speed) do not show:
 the batches against the program every 10 frames over 10,150..10,400 the same pictures (at 48dbf77 too), the dual check none
 there.
+
+### The other parts' templates, and the levels' assets, over a long session
+
+The terrain's, the shrubs' and the mobys' templates (`tfrag_mrp`, `shrub_mrp`, `moby_draw_mrp`) were never dropped: each level
+visited, each camera, left its own. They now go when no draw used them for 3,600 frames (a minute; `RAC3_MRP_TPL_KEEP`), looked
+for every 600 (`mrp::TemplateClock`, `mrp::drop_unused`). The report's `dropped unused` counts them.
+
+- **Nothing still read is freed.** A template is owned (`std::shared_ptr`) by its table and by every batch that draws it, and its
+  words in `GpuWords` go back with it (`mrp::OwnedWords`): they are reused once neither has it. A shrub's plan holds its template
+  and that one its trace, so the addresses their keys are made of stay theirs. A reused range is uploaded in order on OpenGL, and
+  on Vulkan into a frame slot's own copy, written once that slot's frame is off the GPU.
+- **A pause ages nothing**: the clock counts the frames in which the VU1 ran, not those shown again (`mrp::frame_serial` does).
+- **A level come back to** finds its templates gone and makes them again: a template is a function of the VU1 memory it is looked
+  up by, so the same words give the same template.
+- `GpuWords::release` joins neighbouring free ranges: big templates find room again, and the buffer stops growing.
+
+The MRP's world renderer kept each visited level's assets (`WorldAssets`, `MobyAssets`, with the GPU templates' words) to the end
+of the game. Two levels' now stay (`RAC3_MRPW_LEVELS`; `src/render/level_assets.h`): the level left and the one gone to. An older
+one is held by the frames built of it (`WorldFrame::assets`), its walker and the preload's thread, and freed with the last of
+them. While any of them has it, its level gets that very one again, so there are never two of a level. A level whose assets are
+gone reads its files again, on the preload's thread at its load, as at its first visit (`[mrpw] level N's assets read ahead at
+its load in N ms`; `let go` when they go).
+
+`tests/mrp_memory/run.sh <build directory>` checks the words, the clock and the levels, with no game data. The savings, the
+frame times and the pictures are still to be measured in the game.
 
 ## The checks
 

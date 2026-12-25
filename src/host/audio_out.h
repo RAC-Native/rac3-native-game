@@ -25,7 +25,7 @@ namespace rac3::host {
 // limiter at its end, the device in f32). The WAV file keeps the form chosen at the start (6 / 8 channels; f32 with `hp`).
 void audio_out_start(bool headless, int channels = 2, bool hp = false);
 // (M20) The Sound page's Speakers / Mix changed: the device opened again in that form (a moment of silence); the host's thread,
-// between game frames. Nothing without a device.
+// between game frames, every frame: it also opens the device again when it stopped (unplugged) and when one is there at last.
 void audio_out_set(int channels, bool hp);
 // The game's thread enters (true) / leaves (false) a game frame: a stall is a frame that lasts.
 void audio_out_step(bool in_step);

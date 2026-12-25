@@ -125,6 +125,9 @@ mirror and the queue running as a player's would). The player's variables (M18, 
 `RAC3_AUDIO_PERIOD_MS` (1..200, default 10) and `RAC3_AUDIO_PERIODS` (2..16, default 3), the device's buffer, raised if the
 sound crackles; `RAC3_MOVIE_VOLUME` (the movies' gain, default 1.0); `RAC3_AUDIO_DEVICE=null` (the null device,
 also in a window). Not checked on a sound device here (every run headless).
+**A device that goes away**: twice a second the host's thread looks whether the device stopped by itself, or has not asked for
+sound for 2 s (unplugged, switched off), and opens the default one again; without any, also at the start, it tries again every
+2 s, then less often (up to 30 s). The sound goes on unheard meanwhile.
 
 **The WAV dump**: `RAC3_AUDIO_WAV=<file>` writes each vsync's mix of the game's IOP (the movie's sound included),
 48 kHz stereo s16 (M20: 6 / 8 channels with 5.1 / 7.1, f32 with High Precision, as chosen at the start), in a headless run too. The header is rewritten every 2 s, so a run cut short leaves a valid file.
