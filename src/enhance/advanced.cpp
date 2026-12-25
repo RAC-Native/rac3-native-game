@@ -414,7 +414,8 @@ void advanced_keep_with_saves() {
     g_kept.start(kept_values(g_a));
     mc_card_on_save([](SaveEvent what, const std::string& path, const std::filesystem::path& save) {
         if (std::filesystem::path(path).parent_path() != "BASCUS-97353RATCHET") return;  // (an earlier game's, read for its bonuses)
-        const bool there = std::filesystem::exists(rac::kept::beside(save));
+        std::error_code ec;
+        const bool there = std::filesystem::exists(rac::kept::beside(save), ec);
         if (what == SaveEvent::kLoaded) g_kept.loaded(save);
         else if (what == SaveEvent::kDeleted) g_kept.deleted(save);
         else if (!g_kept.written(save)) {
