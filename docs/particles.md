@@ -42,7 +42,7 @@ table adds some. `RAC3_PARTICLES_LINES="kind density [wx wy gust tint];..."` (te
   far in units x 1024, + 0x238 / + 0x23c the GS FOG there, 255 none: set by 0x3fec2c from the level block's 0x1dfa64.., which 0x4252f0
   copies at the load, or from a zone's). A line's share of the fog's colour tints its colour (dust in a haze takes the haze's colour:
   Aquatos's blue, the sewers' green); the particles fade toward the fog's colour with their distance as the scene does.
-- **Indoors**: what falls from the sky (ash, rain, snow) is not drawn in the interiors' table's places (`mrp_interiors.inc`, M13's
+- **Indoors**: what falls from the sky (ash, rain, snow) is not drawn in the interiors (`data/lights/levelNN.txt`, M13's
   `interior_here`), faded over 18 frames as the lighting's sun.
 - **The time**: the game's frame counter 0x1df9c8 / 60 s: the same in every run of a test; the pause menu shows a stored frame.
 - **No terrain, no particles**: a frame whose scene has no tfrag (the flight through space at level 8's arrival, a scene of mobys

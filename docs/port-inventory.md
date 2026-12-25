@@ -42,6 +42,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | rac1 row (file key) | rac3 | RAC3 needs differently | Kind | Estimate |
 |---|---|---|---|---|
 | Renderer (`renderer`): Vulkan, OpenGL | **M23** ([vulkan.md](vulkan.md)) | the Vulkan back end of rac1's renderer over RAC3's world renderer, lighting and particles, and RAC3's GS replica path (rac1 drew its 2D apart); `RAC3_RENDERER` also picks the MRP (batch or rac1's) | G | done |
+| GPU (`gpu`, `gpu_uuid`) | yes ([settings.md](settings.md)) | the engine's `list_gpus` and `set_gpu_choice`; no restart popup: the row's help says it | G | done |
 | Display Mode (`display`) | yes (M7) | - | G | - |
 | Monitor (`monitor`, by name) | **M17** | GLFW's monitors by name, fullscreen on it / a window centred on it (rac1's `host_fullscreen_monitor`), its refresh for the pacing; not checkable headless | G | done |
 | Window Size, V-Sync, Frame Rate Cap, Render Resolution, Aspect Ratio, Fit to Screen, HUD, Field of View, Level of Detail, Texture Detail | yes (M7, M8) | RAC3's widened view is a double run of the draw frame (settings.md) | G | - |
@@ -49,7 +50,10 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | Lighting, Shadow Strength, Shadow Distance, Dynamic Shadows, Secondary Lights, Sun Rays | yes (M12, M13) | RAC3's interiors table, zone lights | G | - |
 | AO Intensity (`ao_intensity`) | **M17** | the occlusion's weight in rac3's composite (rac1 scales its modes' strength) | G | done |
 | Ambient Occlusion: SSAO+, HBAO, GTAO, MXAO (and 1/2) | **M18** (SSAO, SSAO 1/2 since M12) | rac1's other AO passes in the view's space of rac3's post pass (lighting.md "The other occlusion modes"); rac1's values for the key (RAC3's old 2 read as 6) | G | done |
-| Surface Detail, Water Reflections, Grass | no (studied: [materials.md](materials.md)) | RAC3's levels' texture tags (light files), water planes | G | large |
+| Surface Detail | yes ([materials.md](materials.md)), off by default | the engine's `rac::look`; no level's lines written yet | G | the lines, by eye |
+| Per-Pixel Lighting | yes, the mobys ([lighting.md](lighting.md#per-pixel-lighting)), off by default | normals worked out from the skinned positions; the world has none | G | the world's normals |
+| Skins | yes, Ratchet's in the campaign ([skins.md](skins.md)), off by default, none shipped | one player; the multiplayer levels keep the original | G | the multiplayer's players, the fur |
+| Water Reflections, Grass (the blades), the last frame's reflections | no (studied: [materials.md](materials.md)) | water planes, a pass over the ground | G | large |
 | Ambient Particles | yes (M14) | - | G | - |
 | Lighting: Original (the game's light with the effects) | **M18** | the sun off everywhere as M13's interiors | G | done |
 
@@ -61,7 +65,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | Next Weapon / Previous Weapon (PC actions), the mouse wheel | **M21** | the quick select's two rings, put in hand as its release 0x41ab20 does, or the open ring's selection moved, between game frames ([input.md](input.md#the-wheel-and-the-weapon-actions)) | G (input; equips through the game's own code) | done |
 | Mouse look, Mouse Sensitivity (Stick) | **M21** | the host's mouse (capture on a click, raw motion), rac1's Stick mode; Mouse Look off by default | G | done |
 | Mouse Mode Direct | **M22** | the follow camera's `cam0_turn` 0x3e7668 a hook point (a regeneration), rac1's `advanced_mouse_camera` on RAC3's offsets ([input.md](input.md#direct-how-it-is-done)); the Controls page's Mouse Mode row, Stick by default | G | done |
-| Aim Sensitivity | no | rac1's is its modern aim's; RAC3 has none (its lock-strafe aims with the stick): with Modern aiming, if ever | P | with Modern aiming |
+| Aim Sensitivity | yes | the mouse while the Modern style aims, a factor of Mouse Sensitivity ([input.md](input.md#direct-how-it-is-done)) | G (input) | done |
 | Vibration (on the host) | **M21** | the game's own motors (scePadSetActDirect) to rac1's `rumble.h` (kernel FF, XInput, a DualSense's report), Vibration Strength; the game's Vibration switch stays the game's | G | done |
 | Adaptive Triggers, light bar | no | rac1's are its own pulses (RAC1 has no vibration); RAC3 would need its own events | G | medium |
 
@@ -107,7 +111,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 |---|---|---|---|---|
 | The pages in the main menu and the pause menu | yes (M7, M10); M17 adds Advanced to both | RAC3's main menu table cannot grow: our pages take the places of 16:9, Progressive Scan and (M17) Subtitles | G | - |
 | New Game: Original / Modern, then the graphics preset | no | needs gameplay rows to choose (few apply to RAC3) and the Graphics switch | P | medium, after those |
-| `save<N>.pc` (the gameplay rows per save) | no | RAC3's memory card writes (libmc); only once a P row exists | P | medium |
+| `save<N>.pc` (the gameplay rows per save) | yes: Fades and the control style (settings.md "Settings kept with each save") | beside the card's folder, by the engine's `rac::kept` | P | - |
 | Update check (Updates page) | no | the repository's releases; a menu entry (no free slot in RAC3's main menu table) | G | medium |
 | Launcher (Windows / Linux) | no | rac1's launcher retargeted (setup, discs, saves) | G | large |
 | Mods (disc files folder, texture replacement, Mods menu) | no | the disc layer's resolver (designed for data discs), the MRP's texture hashes | G | large |

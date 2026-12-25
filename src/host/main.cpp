@@ -21,8 +21,7 @@
 //                     e.g. Ratchet moved (a test only, never gameplay): 3000-3004:1a4c60=384.0;1a4c64=137.0;1a4c68=84.0
 //   RAC3_AUTOPILOT=<from>-<to>:x/y;x/y..  port 0's left stick steered toward those points of the level (src/game/lib/libpad.cpp autopilot)
 //   RAC3_ALARM=<seconds>  SIGALRM then (a hang: under gdb, `bt` shows where)
-//   RAC3_CRASH_REPORT=1|gdb  (M32) a crash's signal, registers, call stack and mappings on stderr (gdb: every thread's stack too);
-//                     src/host/crash_report.h
+//   RAC3_CRASH_REPORT=gdb  (M32) a crash has gdb print every thread's stack too (its report is always written: src/host/crash_report.h)
 //   RAC3_DEVMENU_SHOT=<tab>  the debug menu open on that tab (a headless screenshot of it)
 //   RAC3_DEVMENU_DO=<frame>:<action>[:<arg>],..  the debug menu's buttons pressed at those game frames (give:27, equip:27, retire:<class>,
 //                     freeze:<class>, unfreeze, kill, level:<n>, save, load, move:x/y/z, bolts:<n>, health:<n>, camera:<n>, stall:<ms>, sounds:0, mobys:0, items:0, select:<class>, mrpoff:<layer>, hide:<layer>, renderer:mrp1|batch,
@@ -76,9 +75,11 @@
 // GS replica / the MRP's batches) on the game's thread instead of its own (src/host/gs_display.h; off too in those testing modes and
 // with RAC3_MRP_PROF)
 #include <game/loader/loader.h>
+#include <game/dispatch.h>
 #include <game/level_map.h>
 #include <enhance/graphics.h>
 #include <enhance/graphics_page.h>
+#include <render/skins.h>
 #include <enhance/advanced.h>
 #include <enhance/language.h>
 #include <enhance/fades.h>
@@ -98,6 +99,8 @@
 #include <game/vu/vu_programs.h>
 #include <mrp/frame_hooks.h>
 #include <host/port_check.h>
+#include <host/progress.h>
+#include <rac/ps2_card/transfer.h>
 #include <host/behav_trace.h>
 #include <game/bridge/guard.h>
 #include <game/render/render_frame_port.h>
@@ -120,6 +123,7 @@
 #include <mrp/shrub_mrp.h>
 #include <mrp/tfrag_mrp.h>
 #include <mrp/tie_mrp.h>
+#include <rac/mods/library.h>
 #include <rac/ps2/world_check.h>
 #include <rac/ps2/padlib.h>
 #include <render/mrp_lighting.h>
@@ -139,10 +143,19 @@
 #include <runtime/gs/gs_draw_vk.h>
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/kernel/mods.h>
+#include <runtime/vk/vk_backend.h>
 #include <runtime/vk/vk_context.h>
 #include <runtime/vk/vk_shaders.h>
+#if defined(RAC3_HAVE_D3D12)
+#include <rac/vk/d3d12/d3d12_host.h>
+namespace rac3 {
+void register_d3d12_shaders();  // (made when the game is built: tools/gen_d3d12_shaders.py)
+}
+#endif
 #include <rac/vk/vk_safety.h>  // (A1: the Vulkan safety net, in the engine)
 #include <host/crash_report.h>
+#include <rac/crash/crash.h>
+#include <rac/crash/vulkan.h>
 #include <runtime/vu/vu0.h>
 #include <runtime/vu/vu1.h>
 #ifdef RAC3_DEVTOOLS
@@ -161,6 +174,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <unordered_map>
 #include <iterator>
 #include <set>
@@ -188,8 +202,11 @@ bool intro_movie_skipped(uint32_t lsn, uint32_t mode, bool front) { return enhan
 bool g_test_switches = false;  // the RAC3_* testing variables honoured (headless, or the debug tools)
 constexpr const char* PLAYER_ENV[] = {
     "RAC3_DEBUG_TOOLS", "RAC3_HEADLESS", "RAC3_ISO", "RAC3_WINDOW", "RAC3_FULLSCREEN", "RAC3_VSYNC", "RAC3_NO_AUDIO", "RAC3_PIPELINE", "RAC3_SINK_THREAD", "RAC3_RENDERER",
-    "RAC3_GRAPHICS_FILE", "RAC3_ADVANCED_FILE",
+    "RAC3_GRAPHICS_FILE", "RAC3_ADVANCED_FILE", "RAC3_MODS", "RAC3_MODS_DIR", "RAC3_GPU", "RAC3_RC1_SAVES", "RAC3_RC2_SAVES",
+    "RAC3_SKINS", "RAC3_SKIN", "RAC3_SKINS_DIR", "RAC3_SKIN_DUMP",  // (docs/skins.md)
     "RAC3_AUDIO_DEVICE", "RAC3_AUDIO_PERIOD_MS", "RAC3_AUDIO_PERIODS", "RAC3_MOVIE_VOLUME",  // (M18: rac1's player variables for the sound)
+    // (rac::crash; the last two come from the process that crashed, for the one that shows the message)
+    "RAC3_CRASH_MESSAGE", "RAC3_CRASH_DIR", "RAC3_CRASH_TEST", "RAC3_CRASH_FILE", "RAC3_CRASH_SHOWN",
 };
 
 // orig: (host) the gate, from the ELF's .init_array before the static initialisers (glibc passes argc / argv; on Windows
@@ -287,6 +304,12 @@ std::vector<std::string> monitor_names() {
     }
     return names;
 }
+// orig: (none) the machine's Vulkan devices for the GPU row (the engine's list_gpus: no renderer needed)
+std::vector<enhance::Gpu> gpu_list() {
+    std::vector<enhance::Gpu> l;
+    for (const vk::GpuInfo& d : vk::list_gpus()) l.push_back({d.name, d.uuid, {}});
+    return l;
+}
 // orig: (none) (M17) a window (not fullscreen) centred on the chosen monitor (on Wayland its place is the compositor's: GLFW ignores it)
 void window_on_monitor(GLFWwindow* w, int win_w, int win_h) {
     GLFWmonitor* m = display_monitor();
@@ -383,6 +406,8 @@ struct Pacer {
 // orig: (none) testing (RAC3_STATE_LOG, RAC3_WATCH, RAC3_POKE): the game's state printed, EE RAM written, after a frame's update on the
 // game's thread. Steering the pad scripts through a level and reaching its later areas to test their code; never gameplay.
 void testing_state_hook(uint64_t frame) {
+    const int code = dispatch_overlay();  // (the crash report's level: the one whose code runs. 0x1d545c is the one last asked for)
+    rac::crash::set_level(code > 0 && code < kFrontAgain ? code : -1);
     struct Poke {
         uint64_t from, to;
         uint32_t addr, word;
@@ -579,6 +604,14 @@ void testing_ram_hook(uint64_t frame) {
 // orig: (none) (M23) the frame's start: the window's picture and depth cleared (OpenGL: the window's framebuffer; Vulkan: a frame begun,
 // its main images cleared) - and the frame shown: OpenGL's swap, Vulkan's present (a frame shown counted by the safety net)
 GLFWwindow* g_window = nullptr;
+
+// The driver stopped the graphics card: nothing more can be drawn. The next start is on OpenGL when the Renderer row chose Vulkan, and
+// the player is told instead of being left with a frozen picture (not headless: a test's run goes on).
+bool g_lost_marks = false, g_lost_ends = false;
+void device_lost(const char* where) {
+    if (g_lost_marks) rac::vk_safety::device_lost(where);
+    if (g_lost_ends) rac::crash::device_lost(where);
+}
 void frame_begin(int fb_w, int fb_h) {
     if (vk::is_active()) {
         vk::begin_frame(fb_w, fb_h, 0.0f, 0.0f, 0.0f, 1.0f);
@@ -811,8 +844,19 @@ void prim_dump(const std::vector<gs::Primitive>& prims, uint64_t frame) {
 
 }  // namespace
 
-int main(int /*argc*/, char** /*argv*/) {
-    rac3::host::crash_report_install();  // (M32, testing: RAC3_CRASH_REPORT=1|gdb, src/host/crash_report.h; unset: nothing installed)
+int main(int argc, char** argv) {
+    // the player's saves to and from a PS2 memory card (--save-list, --save-import, --save-export: docs/settings.md "PS2 saves"):
+    // no disc, no window. (Windows: the arguments are UTF-8, by the program's manifest)
+    if (argc > 1 && rac::ps2_card::is_transfer_command(argv[1])) {
+        const rac::ps2_card::TransferGame saves{"rac3-native",
+                                                {{"BASCUS-97353", "SCUS-97353", "ntsc-u", true}, {"BESCES-52456", "SCES-52456", "pal", false}},
+                                                mc_default_card_dir(),
+                                                {},
+                                                {".pc"}};
+        return rac::ps2_card::transfer_run(saves, {argv + 1, argv + argc}, std::cout, std::cerr);
+    }
+    // (a crash: a report in a file and a message, src/host/crash_report.h)
+    if (rac3::host::crash_report_start(std::getenv("RAC3_HEADLESS") == nullptr && std::getenv("RAC3_FRAMES") == nullptr)) return 0;
     const bool have_disc = std::filesystem::exists(disc_path());
     if (!have_disc || !std::filesystem::exists(disc_boot_elf_path())) {
         std::fprintf(stderr, "\nrac3-native: %s\n"
@@ -841,6 +885,7 @@ int main(int /*argc*/, char** /*argv*/) {
             p = c + 1;
         }
     }
+    rac::crash::set(rac::crash::Field::kDisc, disc_boot_elf().c_str());
     std::printf("[host] rac3-native: disc %s (%s)%s\n", disc_path().c_str(), disc_boot_elf().c_str(),
                 disc_other_region() ? ", another region's build" : "");
 
@@ -882,10 +927,11 @@ int main(int /*argc*/, char** /*argv*/) {
     // a headless run's in memory only, empty (deterministic), unless RAC3_MEMCARD_DIR names one
     if (const char* md = std::getenv("RAC3_MEMCARD_DIR"); md != nullptr || !headless) mc_card_insert(mc_default_card_dir());
     else mc_card_insert("");
-    host::earlier_saves_show(headless);  // (Ratchet & Clank 1's and 2's saves, which the game looks for on the card)
     // the sound: the device (not headless) and the WAV dump (RAC3_AUDIO_WAV), before the game's first sound command; (M20) in the form the
     // Sound page's Speakers and Mix keep (advanced_options.txt, read first)
     enhance::advanced_load(!headless);  // (M17: the Advanced page's global rows, advanced_options.txt)
+    host::earlier_saves_show(headless);  // (Ratchet & Clank 1's and 2's saves, which the game looks for on the card)
+    enhance::advanced_keep_with_saves();
     host::audio_out_start(headless, enhance::advanced().audio_channels, enhance::advanced().audio_hp);
 
     if (!glfwInit()) { std::fprintf(stderr, "rac3-native: GLFW init failed\n"); return 1; }
@@ -896,23 +942,38 @@ int main(int /*argc*/, char** /*argv*/) {
     // the Graphics settings (src/enhance/graphics.h): the player's preferences, none read in a headless run (every setting its
     // default, the original's picture) but RAC3_GRAPHICS (testing) and the window's RAC3_WINDOW
     if (!headless) enhance::graphics_set_monitors(monitor_names());  // (M17: the Monitor row's values; none headless)
+#if defined(RAC3_HAVE_D3D12)
+    register_d3d12_shaders();
+    // (the world's and the 2D's: a driver that refuses them starts Vulkan, instead of a game with no world)
+    rac::d3d12::set_start_shaders({"kMrpwTfragVs", "kMrpwMobyVs", "kMrpwKeepCmpCs", "kMrpwMobyKeepCs", "kGsDrawVs"});
+    enhance::graphics_offer_d3d12(rac::d3d12::have_shaders());  // (the Renderer row's DirectX 12: only a build with its shaders)
+#endif
     enhance::graphics_load(!headless);
+    if (!headless) enhance::graphics_set_gpu_lister(gpu_list);  // (the GPU row's values; none headless)
+    std::vector<std::filesystem::path> skin_mods;
+    for (const rac::mods::Mod& m : mods_library().list())
+        if (m.active && !m.dir.empty()) skin_mods.push_back(m.dir);
+    skins::load(!headless, &skin_mods);  // (what Ratchet wears: the mods' skins, skins.txt; docs/skins.md)
     enhance::language_start(!headless);  // (M17: the console's language, console.txt; before the game's boot reads it)
     const enhance::Graphics g0 = enhance::graphics();
+    vk::set_gpu_choice(g0.gpu, g0.gpu_uuid);  // (read by vk::init; RAC3_GPU over it)
     GLFWmonitor* fs_monitor = g0.fullscreen && !headless ? display_monitor() : nullptr;
     const GLFWvidmode* fs_mode = fs_monitor != nullptr ? glfwGetVideoMode(fs_monitor) : nullptr;
     // (M23) Options > Graphics > Renderer (docs/vulkan.md, rac1's): the Vulkan renderer, read once, here; OpenGL when Vulkan cannot
     // start (no driver, no Vulkan 1.3, no device with what it needs, the build without its shaders) or when the last Vulkan run crashed
     // in its start or lost its GPU (rac/vk/vk_safety.h: the row's choice or auto only). The row never chosen (`renderer auto`, the default):
     // Vulkan in a window, OpenGL headless (the tests' renderer). RAC3_RENDERER=vulkan|opengl|auto for one run (auto: the auto path
-    // headless too, the safety net included); its other words (batch, mrp1) choose the MRP, not the renderer
-    bool env_vk = false, env_gl = false, env_auto = false;
+    // headless too, the safety net included); its other words (batch, mrp1) choose the MRP, not the renderer.
+    // The row's DirectX 12 (Windows, never by auto) or RAC3_RENDERER=d3d12: this same renderer's code on Direct3D 12 (the engine's
+    // docs/d3d12.md); Vulkan when it cannot start
+    bool env_vk = false, env_gl = false, env_auto = false, env_d3d12 = false;
     if (const char* e = std::getenv("RAC3_RENDERER")) {
         const std::string r = e;
         for (size_t p = 0; p <= r.size();) {
             const size_t q = std::min(r.find(',', p), r.size());
             const std::string w = r.substr(p, q - p);
-            env_vk = env_vk || w == "vulkan" || w == "vk";
+            env_d3d12 = env_d3d12 || w == "d3d12" || w == "dx12";
+            env_vk = env_vk || w == "vulkan" || w == "vk" || w == "d3d12" || w == "dx12";
             env_gl = env_gl || w == "opengl" || w == "gl";
             env_auto = env_auto || w == "auto";
             p = q + 1;
@@ -921,6 +982,8 @@ int main(int /*argc*/, char** /*argv*/) {
     const bool vk_auto = env_auto || (!env_vk && !env_gl && g0.renderer_auto);
     bool want_vk = env_vk || (!env_gl && (g0.vulkan || (vk_auto && (!headless || env_auto))));
     const bool vk_by_row = want_vk && !env_vk;
+    const bool want_d3d12 = env_d3d12 || (vk_by_row && !vk_auto && g0.d3d12);
+    bool d3d12 = false;  // (running on it)
     enhance::RendererWhy renderer_why = enhance::RendererWhy::kNone;
     std::string renderer_text;
     rac::vk_safety::start(headless);
@@ -930,7 +993,7 @@ int main(int /*argc*/, char** /*argv*/) {
         if (m != rac::vk_safety::Marker::kNone) {
             want_vk = false;
             renderer_why = m == rac::vk_safety::Marker::kDeviceLost ? enhance::RendererWhy::kDeviceLost : enhance::RendererWhy::kStartFailed;
-            renderer_text += ". Options > Graphics > Renderer: choose Vulkan again to try it";
+            renderer_text += ". Options > Graphics > Renderer: choose " + std::string(want_d3d12 ? "DirectX 12" : "Vulkan") + " again to try it";
         }
     }
     GLFWwindow* window = nullptr;
@@ -939,9 +1002,26 @@ int main(int /*argc*/, char** /*argv*/) {
         window = glfwCreateWindow(fs_mode != nullptr ? fs_mode->width : g0.win_w, fs_mode != nullptr ? fs_mode->height : g0.win_h,
                                   "Ratchet & Clank: Up Your Arsenal", fs_mode != nullptr ? fs_monitor : nullptr, nullptr);
         if (vk_by_row) rac::vk_safety::starting();
+        if (want_d3d12 && window != nullptr) {
+#if defined(RAC3_HAVE_D3D12)
+            vk::select_backend(vk::Backend::kD3D12);
+            d3d12 = vk::init(window, !headless && g0.vsync, headless);
+            if (d3d12) {
+                std::printf("[renderer] Direct3D 12\n");
+            } else {
+                std::fprintf(stderr, "[renderer] Vulkan instead of Direct3D 12: %s\n", vk::init_failure_text().c_str());
+                vk::shutdown();
+                vk::select_backend(vk::Backend::kVulkan);
+            }
+#else
+            std::fprintf(stderr, "[renderer] Vulkan instead of Direct3D 12: this build has no Direct3D 12\n");
+#endif
+        }
         // (A2: the shaders are RAC3's, built here: the engine's context is told when the build has none)
-        if (window != nullptr && (vk::shaders::kAvailable ? vk::init(window, !headless && g0.vsync, headless) : vk::init_no_shaders())) {
-            if (vk_by_row) vk::set_device_lost_hook(rac::vk_safety::device_lost);
+        if (window != nullptr && (d3d12 || (vk::shaders::kAvailable ? vk::init(window, !headless && g0.vsync, headless) : vk::init_no_shaders()))) {
+            g_lost_marks = vk_by_row;
+            g_lost_ends = !headless;
+            vk::set_device_lost_hook(device_lost);
             if (vk_auto) std::printf("[renderer] auto: Vulkan (Options > Graphics > Renderer to choose)\n");
         } else {
             rac::vk_safety::start_over();  // (vk::init's own checks: they fall back at every start)
@@ -959,7 +1039,10 @@ int main(int /*argc*/, char** /*argv*/) {
     if (renderer_why != enhance::RendererWhy::kNone)
         std::fprintf(stderr, "[renderer] OpenGL instead of Vulkan: %s\n", renderer_text.empty() ? "Vulkan could not start" : renderer_text.c_str());
     const bool vulkan = window != nullptr;
-    enhance::graphics_set_renderer_running(vulkan, renderer_why == enhance::RendererWhy::kNone && !vulkan && (g0.vulkan || env_vk) ? enhance::RendererWhy::kEnv : renderer_why);
+    rac::crash::set(rac::crash::Field::kRenderer, d3d12 ? "DirectX 12" : vulkan ? "Vulkan" : "OpenGL");
+    if (vulkan && !d3d12) rac::crash::set_vulkan_device(vk::physical_device());
+    else if (d3d12) rac::crash::set(rac::crash::Field::kGpu, vk::device_name().c_str());
+    enhance::graphics_set_renderer_running(vulkan, renderer_why == enhance::RendererWhy::kNone && !vulkan && (g0.vulkan || env_vk) ? enhance::RendererWhy::kEnv : renderer_why, d3d12);
     if (!vulkan) {
         window = glfwCreateWindow(fs_mode != nullptr ? fs_mode->width : g0.win_w, fs_mode != nullptr ? fs_mode->height : g0.win_h,
                                   "Ratchet & Clank: Up Your Arsenal", fs_mode != nullptr ? fs_monitor : nullptr, nullptr);
@@ -1001,6 +1084,9 @@ int main(int /*argc*/, char** /*argv*/) {
     if (!vulkan) {  // (M45) the OpenGL device named in every run's log, as Vulkan's is (not only with the profiler on)
         const GLubyte* r = glGetString(GL_RENDERER);
         const GLubyte* ve = glGetString(GL_VENDOR);
+        const GLubyte* vs = glGetString(GL_VERSION);
+        if (r != nullptr) rac::crash::set(rac::crash::Field::kGpu, reinterpret_cast<const char*>(r));
+        if (vs != nullptr) rac::crash::set(rac::crash::Field::kDriver, reinterpret_cast<const char*>(vs));
         std::fprintf(stderr, "[gl] the device: %s (%s)\n", r != nullptr ? reinterpret_cast<const char*>(r) : "?", ve != nullptr ? reinterpret_cast<const char*>(ve) : "?");
     }
 
@@ -1057,6 +1143,7 @@ int main(int /*argc*/, char** /*argv*/) {
     mrpw::view_flight_install();  // (the flight between two planets in the widened view: src/render/view_flight.cpp)
     mrpw::view_widen_install();  // (M7: the widened view's two draw frames, the outermost hook of 0x4010d0: src/render/view_widen.h)
     mrpw::hud_wide_install();  // (M8: a HUD wider than 4:3, its side elements noted where the game draws them: src/render/hud_wide.h)
+    host::progress_start(headless);  // (the launcher's progress.json: src/host/progress.h)
     host::host_pad_init(window, headless);  // the keyboard and gamepads as port 0's DualShock 2 (src/game/lib/libpad.h)
 
 #ifdef RAC3_DEVTOOLS
@@ -1139,6 +1226,7 @@ int main(int /*argc*/, char** /*argv*/) {
             if (j.game_frames > 0) {
                 enhance::language_frame();
                 enhance::advanced_game_frame();
+                host::progress_frame();
                 enhance::controls_game_frame();  // (M21: the PC's next / previous weapon)
                 enhance::control_style_game_frame(true);  // (the Modern style: the aim on or off, the player's mode put back)
             }  // (M17: the text language set once the front end's bank is loaded, kept)
@@ -1438,7 +1526,8 @@ int main(int /*argc*/, char** /*argv*/) {
         if (game_frames > 0) {
             enhance::language_frame();
             enhance::advanced_game_frame();
-            enhance::controls_game_frame();  // (M21: the PC's next / previous weapon)
+            host::progress_frame();
+            enhance::controls_game_frame(!online_game);  // (M21: the PC's next / previous weapon; Tap Triangle)
             enhance::control_style_game_frame(!online_game);  // (the Modern style: the aim on or off, the player's mode put back)
         }  // (M17: the text language set once the front end's bank is loaded, kept)
         {
@@ -1511,9 +1600,11 @@ int main(int /*argc*/, char** /*argv*/) {
         RAC3_PROF_ZONE(kEvents);
         glfwPollEvents();
     }
+    rac::crash::closing();
 #ifdef RAC3_NET
     online::online_exit(frame);  // (the session left, its members told: src/net/online.h)
 #endif
+    host::progress_finish();  // (the time played since its last write)
     host::gs_display_stop();  // (the sink's thread done: the reports below read its state)
     std::printf("[host] %llu frames%s\n", static_cast<unsigned long long>(frame), game_returned ? " (the game's entry returned)" : "");
     rac3::vu0::fallback_report();  // (testing, RAC3_VU_FALLBACK=1: the VU starts no port ran)

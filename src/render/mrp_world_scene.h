@@ -213,7 +213,7 @@ mrp::GpuWords& tpl_words();
 constexpr uint32_t kShrubRec = 44;
 constexpr uint32_t kTieRecHead = 20;
 // the moby records (the batch MRP's, moby_draw_mrp.cpp): R0 R1 R2 T (16), the offset (x y z), the numerator, F, F with ADC, the Q
-// found, the colours' offset, then per slot its ITOF0'd position (3), then per slot its colour (RGBA8)
+// found, the colours' offset, then per slot its ITOF0'd position (3), then per slot its colour (RGBA8), then with SceneFrame::moby_normals per slot its normal (mrp_moby_normals.h)
 constexpr uint32_t kMobyRecHead = 24;
 struct GpuDraw {
     const GpuTpl* tpl = nullptr;
@@ -269,6 +269,7 @@ struct SceneFrame {
     std::map<std::pair<int, uint32_t>, FxLines> fx_line_kinds;  // (by range, PRIM)
     double ms = 0;
     bool ok = false;
+    bool moby_normals = false;  // (Per-Pixel Lighting) the moby records have their normals
     // (the check, RAC3_MRPW_SCENE_CHECK) per draw start in order: its program, start, and the kicks the CPU makes of it
     std::vector<CheckDraw> check;
     std::vector<CheckDraw> bstates;  // (testing, RAC3_MRPW_TFBDBG) each tfrag B start's VU1 state (set-ups included), in order

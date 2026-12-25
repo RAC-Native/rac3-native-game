@@ -1,6 +1,6 @@
 // See frame_pipe.h.
 #include <host/frame_pipe.h>
-#include <host/crash_report.h>
+#include <rac/crash/crash.h>
 
 #include <platform/platform.h>
 #include <profiler/host_profiler.h>
@@ -43,7 +43,7 @@ double ms_since(std::chrono::steady_clock::time_point t) { return std::chrono::d
 void loop() {
     platform::set_thread_name("rac3-game");
     platform::place_thread(platform::ThreadKind::Game);  // (M39: its cores, RAC3_PERF_AFFINITY)
-    crash_report_thread();  // (M32, testing: RAC3_CRASH_REPORT, the coroutine's overflow reported too)
+    rac::crash::thread_start();  // (a stack overflow of the coroutine reported too)
     ps2fpu::enter_ee_rounding();  // (the ports' arithmetic; the coroutine created here carries it)
     for (;;) {
         std::function<void()> job;
