@@ -1160,6 +1160,9 @@ bool lines_on() {
     return on;
 }
 
+// (a count's PRIM, FxLines: none written before the vertex)
+constexpr uint32_t kNoPrim = 0x800;
+
 // The GS side of the kicks the walker's programs send (and of the ranges' DIRECT packets: their register writes): the replica's
 // gs_emu.cpp Gs::gif / packed / write_reg / vertex_kick, its register writes into the scene's writes, its triangles into stream runs
 struct GsSide {
@@ -1183,6 +1186,7 @@ struct GsSide {
     uint32_t left = 0, flg = 0, nreg = 1, reg = 0;
     uint64_t regs = 0;
     bool draw = true;  // (a DIRECT's: its register writes only; the replica draws its vertices)
+    bool prim_set = false;  // (a PRIM written since this side began: without one the vertices are taken for points, whatever they were)
     int range = -1;    // (the effects: 0 the sky, 1 the particles, 2 set 8; the report's lines and points)
 
     explicit GsSide(SceneFrame& fr) : f(fr) {}
@@ -1204,7 +1208,7 @@ struct GsSide {
         f.writes.push_back(w);
         open = false;
         switch (r) {
-        case 0x00: prim = v; queue.clear(); break;
+        case 0x00: prim = v; prim_set = true; queue.clear(); break;
         case 0x01: crgba = static_cast<uint32_t>(v); cq = vun::f_of(static_cast<uint32_t>(v >> 32)); break;
         case 0x02: cs = vun::f_of(static_cast<uint32_t>(v)); ct = vun::f_of(static_cast<uint32_t>(v >> 32)); break;
         case 0x03: cu = static_cast<float>(bits(v, 0, 14)) / 16.0f; cv = static_cast<float>(bits(v, 16, 14)) / 16.0f; break;
@@ -1320,7 +1324,7 @@ struct GsSide {
             ++f.fx_lines;
             const uint64_t p = bits(prmodecont, 0, 1) ? prim : ((prmode & ~7ull) | (prim & 7));
             if (range >= 0) {
-                FxLines& n = f.fx_line_kinds[{range, static_cast<uint32_t>(p & 0x7ff)}];
+                FxLines& n = f.fx_line_kinds[{range, static_cast<uint32_t>(p & 0x7ff) | (prim_set ? 0u : kNoPrim)}];
                 if (n.count++ == 0) {
                     const V &a = queue[queue.size() - need], &b = queue.back();
                     n.first = {a.x, a.y, b.x, b.y, b.z, b.rgba};
@@ -2648,6 +2652,7 @@ struct Build {
         const uint8_t* p = cr.bytes.data();
         const uint32_t n = static_cast<uint32_t>(cr.bytes.size());
         GsSide direct(f);  // (the DIRECT packets: their register writes; their vertices the replica's)
+        direct.range = gs.range;
         size_t sp = 0;     // (the piece the code is in: cr.src)
         // (the mobys' range: a scene pass per dry stretch, at its mark; the pieces the replica runs walked for the state alone)
         const bool moby = cr.pass == kPassMobyRange;
@@ -4042,8 +4047,9 @@ void scene_report() {
     static const char* const kRange[3] = {"the sky", "the particles", "set 8's setup"};
     static const char* const kPrim[3] = {"points", "lines", "line strips"};
     for (const auto& [k, n] : t.fx_line_kinds)
-        std::fprintf(stderr, "[mrpw] scene: effects (M6): %s in %s: %llu (PRIM 0x%03x); the first on level %d, frame %llu: %.1f %.1f to %.1f %.1f, Z 0x%x, RGBA 0x%08x\n",
-                     kPrim[std::min(k.second & 7u, 2u)], kRange[std::clamp(k.first, 0, 2)], static_cast<unsigned long long>(n.count), k.second, n.level,
+        std::fprintf(stderr, "[mrpw] scene: effects (M6): %s in %s: %llu (PRIM 0x%03x%s); the first on level %d, frame %llu: %.1f %.1f to %.1f %.1f, Z 0x%x, RGBA 0x%08x\n",
+                     kPrim[std::min(k.second & 7u, 2u)], kRange[std::clamp(k.first, 0, 2)], static_cast<unsigned long long>(n.count), k.second & 0x7ff,
+                     (k.second & kNoPrim) != 0 ? ", none written: not known to be points" : "", n.level,
                      static_cast<unsigned long long>(n.serial), n.first[0] / 16.0, n.first[1] / 16.0, n.first[2] / 16.0, n.first[3] / 16.0, n.first[4], n.first[5]);
     {
         std::lock_guard<std::mutex> lk(g_other_m);
