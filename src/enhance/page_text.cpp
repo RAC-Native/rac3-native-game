@@ -107,6 +107,7 @@ constexpr Text kTexts[] = {
     {{"Mouse settings", "Régler la vue à la souris", "Kamera mit der Maus steuern", "Ajustar vista con ratón", "Regola la visuale col mouse"}},
     {{"Use the mouse in the menus", "Utiliser la souris dans les menus", "Menüs mit der Maus bedienen", "Usar el ratón en los menús", "Usa il mouse nei menu"}},
     {{"Mouse input", "Direct ou via le joystick", "Direkt oder Stick simulieren", "Directo o con joystick", "Diretto o tramite levetta"}},
+    {{"Mouse speed while aiming in Modern", "Vitesse de la souris en visée (Moderne)", "Maustempo beim Zielen (Modern)", "Velocidad del ratón al apuntar (Moderno)", "Velocità del mouse mentre miri (Moderna)"}},
     {{"Mouse speed", "Vitesse de la souris", "Mausgeschwindigkeit", "Velocidad del ratón", "Velocità del mouse"}},
     {{"Vertical axis", "Axe vertical", "Vertikale Achse", "Eje vertical", "Asse verticale"}},
     {{"Pad effects", "Vibration de la manette", "Controller-Vibration", "Vibración del mando", "Vibrazione del controller"}},
@@ -247,6 +248,7 @@ constexpr Text kTexts[] = {
     {{"Direct", "Direct", "Direkt", "Directo", "Diretto"}},  // (rac1)
     {{"Stick", "Joystick", "Stick", "Stick", "Levetta"}},  // (rac1; French as the Right Stick row's)
     {{"Mouse Sensitivity", "Sensibilité souris", "Mausempfindlichkeit", "Sensibilidad del ratón", "Sensibilità mouse"}},  // (rac1)
+    {{"Aim Sensitivity", "Sensibilité de visée", "Zielempfindlichkeit", "Sensibilidad al apuntar", "Sensibilità mira"}},
     {{"Vibration Strength", "Force des vibrations", "Vibrationsstärke", "Intensidad de vibración", "Intensità vibrazione"}},
     // (the Modern control style; "Modern" and the triggers' name rac1's)
     {{"Control Style", "Style de commandes", "Steuerungsstil", "Estilo de control", "Stile di controllo"}},

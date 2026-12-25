@@ -466,7 +466,7 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
     if (g_ready || g_sim_on) {
         std::lock_guard<std::mutex> lk(g_m);
         if (g_ready) mouse_poll(win, idle, frame);
-        const hi::HostState st = g_ready ? host_state(win, g_remap.active()) : sim_state(frame);
+        hi::HostState st = g_ready ? host_state(win, g_remap.active()) : sim_state(frame);
         if (g_remap.active()) {  // (the Controls page's rebinding: the game's pad idle until it ends and everything is let go)
             idle |= g_remap.frame(g_bindings, st);
             std::vector<int> swapped;
@@ -488,6 +488,8 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
         if (!idle) {
             uint8_t p[6];
             const bool direct = game_direct && g_bindings.mouse_mode == hi::MouseMode::kDirect;
+            // (the Modern aim is the game's own lock-strafe, turned by the stick: the mouse on that stick at the Aim Sensitivity)
+            if (enhance::control_style_aiming()) st.mouse_dx *= g_bindings.aim_sensitivity, st.mouse_dy *= g_bindings.aim_sensitivity;
             const hi::PadOutput o = hi::compute(g_bindings, st, direct);
             hi::to_packet(o, p);
             s.buttons = static_cast<uint16_t>(~((p[0] << 8) | p[1]));
@@ -539,8 +541,10 @@ namespace {
 // (2026-12-21) the mouse in the menus
 constexpr int kRowDevice = 0, kRowController = 1, kRowStyle = 2, kRowAimView = 3, kRowAimDistance = 4, kRowAimSide = 5, kRowAimHeight = 6,
               kRowTriggerFire = 7, kRowFixedCameras = 8, kRowAdaptive = 9, kRowFirstRemap = 10, kRowInvert = kRowFirstRemap + hi::kRemapRowCount, kRowMouseLook = kRowInvert + 1,
-              kRowMouseMode = kRowMouseLook + 1, kRowMouseSens = kRowMouseMode + 1, kRowMenuMouse = kRowMouseSens + 1, kRowVibration = kRowMenuMouse + 1, kRowReset = kRowVibration + 1;
+              kRowMouseMode = kRowMouseLook + 1, kRowMouseSens = kRowMouseMode + 1, kRowAimSens = kRowMouseSens + 1, kRowMenuMouse = kRowAimSens + 1, kRowVibration = kRowMenuMouse + 1, kRowReset = kRowVibration + 1;
 constexpr int kControlsRows = kRowReset + 1;
+// Mouse Sensitivity or Aim Sensitivity (g_m held)
+float& mouse_row(int i) { return i == kRowAimSens ? g_bindings.aim_sensitivity : g_bindings.mouse_sensitivity; }
 constexpr const char* kDirs[4] = {"Up", "Down", "Left", "Right"};
 
 // the control style's rows (rac::control's, their order and values), all shown with Third Person too: they say what Modern does. Not its
@@ -618,10 +622,10 @@ void controls_row(int i, std::string& name, std::string& value) {
     } else if (i == kRowMouseMode) {  // (rac1's row: Direct, Stick)
         name = "Mouse Mode";
         value = g_bindings.mouse_mode == hi::MouseMode::kDirect ? "Direct" : "Stick";
-    } else if (i == kRowMouseSens) {
-        name = "Mouse Sensitivity";
+    } else if (i == kRowMouseSens || i == kRowAimSens) {
+        name = i == kRowMouseSens ? "Mouse Sensitivity" : "Aim Sensitivity";
         char b[16];
-        std::snprintf(b, sizeof b, "%.2f", g_bindings.mouse_sensitivity);
+        std::snprintf(b, sizeof b, "%.2f", mouse_row(i));
         value = b;
     } else if (i == kRowMenuMouse) {
         name = "Mouse in Menus";
@@ -664,10 +668,10 @@ void controls_step(int i, int dir) {
     } else if (i == kRowMouseMode) {
         g_bindings.mouse_mode = g_bindings.mouse_mode == hi::MouseMode::kDirect ? hi::MouseMode::kStick : hi::MouseMode::kDirect;
         g_dirty = true;
-    } else if (i == kRowMouseSens) {  // (rac1's: 0.25 to 4 by 0.25; Cross the next, round)
-        const int v = static_cast<int>(std::lround(g_bindings.mouse_sensitivity * 4.0f));
+    } else if (i == kRowMouseSens || i == kRowAimSens) {  // (rac1's: 0.25 to 4 by 0.25; Cross the next, round)
+        const int v = static_cast<int>(std::lround(mouse_row(i) * 4.0f));
         const int n = dir == 0 ? (v >= 16 ? 1 : v + 1) : std::clamp(v + dir, 1, 16);
-        g_bindings.mouse_sensitivity = static_cast<float>(n) / 4.0f;
+        mouse_row(i) = static_cast<float>(n) / 4.0f;
         g_dirty = true;
     } else if (i == kRowMenuMouse) {
         g_bindings.menu_mouse = !g_bindings.menu_mouse;
@@ -726,7 +730,7 @@ PauseList pause_controls(Section section, int action, int direction) {
         list.rows.push_back({tr(name), tr(value), tr(hint), type});
         if (type == RowType::Slider) {
             std::lock_guard<std::mutex> lk(g_m);
-            list.rows.back().fraction = i == kRowVibration ? g_bindings.vibration : (g_bindings.mouse_sensitivity - 0.25f) / 3.75f;
+            list.rows.back().fraction = i == kRowVibration ? g_bindings.vibration : (mouse_row(i) - 0.25f) / 3.75f;
         }
     };
     auto option = [&](int i) {
@@ -791,6 +795,7 @@ PauseList pause_controls(Section section, int action, int direction) {
         add(kRowMouseLook, "Mouse settings", RowType::Toggle);
         add(kRowMouseMode, "Mouse input");
         add(kRowMouseSens, "Mouse speed", RowType::Slider);
+        add(kRowAimSens, "Mouse speed while aiming in Modern", RowType::Slider);
         add(kRowInvert, "Vertical axis", RowType::Toggle);
         add(kRowMenuMouse, "Use the mouse in the menus", RowType::Toggle);
         break;

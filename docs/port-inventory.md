@@ -61,7 +61,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | Next Weapon / Previous Weapon (PC actions), the mouse wheel | **M21** | the quick select's two rings, put in hand as its release 0x41ab20 does, or the open ring's selection moved, between game frames ([input.md](input.md#the-wheel-and-the-weapon-actions)) | G (input; equips through the game's own code) | done |
 | Mouse look, Mouse Sensitivity (Stick) | **M21** | the host's mouse (capture on a click, raw motion), rac1's Stick mode; Mouse Look off by default | G | done |
 | Mouse Mode Direct | **M22** | the follow camera's `cam0_turn` 0x3e7668 a hook point (a regeneration), rac1's `advanced_mouse_camera` on RAC3's offsets ([input.md](input.md#direct-how-it-is-done)); the Controls page's Mouse Mode row, Stick by default | G | done |
-| Aim Sensitivity | no | rac1's is its modern aim's; RAC3 has none (its lock-strafe aims with the stick): with Modern aiming, if ever | P | with Modern aiming |
+| Aim Sensitivity | yes | the mouse while the Modern style aims, a factor of Mouse Sensitivity ([input.md](input.md#direct-how-it-is-done)) | G (input) | done |
 | Vibration (on the host) | **M21** | the game's own motors (scePadSetActDirect) to rac1's `rumble.h` (kernel FF, XInput, a DualSense's report), Vibration Strength; the game's Vibration switch stays the game's | G | done |
 | Adaptive Triggers, light bar | no | rac1's are its own pulses (RAC1 has no vibration); RAC3 would need its own events | G | medium |
 
