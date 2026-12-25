@@ -24,6 +24,7 @@ section, which writes the preferences as the page does).
 | Window Size (`window w h`) | 640x480 to 3840x2160, rac1's 16 sizes | 960x720 | done |
 | V-Sync (`vsync`) | Off, On | On | done (the swap interval; with Vulkan (M23) the present mode, a picture held for several refreshes paced by the clock; the game still paced to 60 Hz, `Pacer`) |
 | Frame Rate Cap (`fps_cap`) | 30, 60, 120, 144, 240, Unlimited | 60 | done: 30 shows every second game frame (two game frames a picture); above 60 nothing changes (the game makes 60 pictures a second) |
+| Game Speed (`game_speed`, percent; written only when not 100) | x0.50 to x1.00, steps of x0.10 | x1.00 | in play only, [below](#game-speed); rac1's and rac2's row, last on the Display page. **Not verified** with the game |
 | Render Resolution (`render_scale`) | Original (the GS's: 512 x 448), x0.50 to x2.00 of the window's | Original | done: the 3D's targets (below) |
 | Aspect Ratio (`aspect`) | 4:3 Original, 16:9, Fill Screen (the window's shape, 4:3 to 32:9) | 4:3 Original | done: the game's state the same as at 4:3 but the sun flare's occlusion (below) |
 | Fit to Screen (`fit`) | Black Bars, Stretch | Black Bars | done |
@@ -31,6 +32,7 @@ section, which writes the preferences as the page does).
 | Field of View (`fov`) | x0.75 to x1.50 of the original's, both angles | x1.00 | as Aspect Ratio (the widened view's) |
 | Level of Detail (`lod`) | Original, Low, Medium, High, Maximum | Original | done (M8): the passes' LOD distances x2 / x4 / x8 / x16 in the picture's run (below) |
 | Texture Detail (`texture_detail`) | Full (the GPU's mip choice over every level), Original (PS2: the GS's level from Q) | Original | done in rac1's renderer (`RAC3_RENDERER=mrp1`); the batch MRP always Original |
+| Anti-Aliasing (`fxaa`; written only when on) | Off, FXAA | Off | written: the 3D's jagged edges smoothed, the HUD and the text sharp ([below](#anti-aliasing)); rac1's row. **Not verified** with the game |
 | **Graphics** (`graphics`) | Original, Enhanced | Original | done (M18, rac1's switch): Original the PS2's picture, every row below ignored (kept, hidden); [below](#graphics-original--enhanced-and-the-presets-m18) |
 | **Preset** (none: what the rows below match) | Low, Medium, High (Custom when they match none) | High | done (M18, rac1's presets) |
 | Lighting (`lighting_quality`; `lighting` before M18) | Low, Medium, High, Original | High | done (M12, rac1's renderer): the sun's cascaded shadows, the world and the mobys relit by the sun ([lighting.md](lighting.md)); the sun off in the interiors (M13, [a table](lighting.md#interiors-m13)); Original (M18): the sun off everywhere, the other rows on top |
@@ -189,6 +191,49 @@ section, which writes the preferences as the page does).
 Windows; `RAC3_GRAPHICS_FILE` another file), rac1's keys (`display`, `window`, `render_scale`, `aspect`, `fit`, `lod`, `fov`,
 `vsync`, `fps_cap`, `texture_detail`, `hud`, the lighting's, `ao_intensity`, `monitor`), written when a row changes. `RAC3_WINDOW`, `RAC3_FULLSCREEN` and `RAC3_VSYNC` (the
 player's variables before M7) still apply over the file. rac1 also keeps the picture rows in each save's `save<N>.pc`: not yet.
+
+### Anti-Aliasing
+
+FXAA over the 3D (`src/render/mrp_fxaa.{h,cpp}`), the last row of the Display page; `fxaa 1` in `graphics_options.txt`. It works with
+Graphics Original and Enhanced and is in no preset.
+
+- **Where**: after the frame's last moby place, the lighting's post pass and the ambient particles, before the game's effects and the
+  2D. The 3D's target is copied and drawn back over itself through the engine's filter (`rac/look/glsl.h` `kFxaaBody`,
+  rac2-native-game's), on the target's own pixels: with Render Resolution Original those are the GS's 512 x 448, so the edges get
+  softer rather than finer; at x1.00 and over it smooths the window's.
+- **What it leaves alone**: the target's alpha (the GS's blending reads it), and the rows outside the 3D's scissor box, neither drawn
+  nor sampled. A frame the batch MRP does not draw, and one without mobys, has no FXAA.
+- **Off**: nothing copied, nothing drawn, no program made. The profiler's stage: `GPU: FXAA`.
+- For a test run: `RAC3_GRAPHICS="fxaa 1"`.
+
+**Checked without the game**: the pass on a picture of ours in OpenGL and Vulkan (Mesa's software drivers): the slanted edge smoothed,
+flat areas, alpha and everything outside the box unchanged, the two renderers' pictures the same to the byte. **Not verified**:
+everything with the game. To look at: Off the same picture as before; FXAA at Render Resolution Original and x1.00, OpenGL, Vulkan and
+DirectX 12, Graphics Original and Enhanced; the HUD and the menus sharp; the pause menu's picture; the cost on an integrated GPU.
+
+### Game Speed
+
+An accessibility option, as rac1's and rac2's: the game in play at x1.00 (the default) down to x0.50, for who wants more time. Last
+on the Display page, title and pause; kept as `game_speed <percent>` in `graphics_options.txt` (written only when it is not 100), in no
+save. A value between two steps becomes the nearest.
+
+- **How**: the host gives the game fewer of its frames a second (`Pacer`, src/host/main.cpp): 30 instead of 60 at x0.50, each on the
+  clock's own step. The world, the hero and the timers slow together; nothing of the game's code or memory changes, and at the same
+  input each game frame is the one it would have been. The EE's timer 1, by which the main loop decides to catch up, is an ideal
+  PS2's (the engine's `rac/ps2/ee_timer.h`), so the game does not try to make up the time.
+- **In play only** (`game_speed_now`, src/host/game_speed.h): a level in memory, its game mode 0
+  ([main_loop.md](reversing/main_loop.md), 3.1) and its main loop going round. The pause menu and the map (3), the movies (1), the
+  cutscenes (2), the ring while it holds the game (4), the travels (6), the other modes, the title, and the loads and fades that wait
+  in a loop of their own run at full speed. Never in online play.
+- **The sound**: the device plays 60 vsyncs of sound a second and the slowed game gives fewer; the mirror ([audio.md](audio.md)) plays
+  alone between them, up to the queue's target. The music and the voices keep their pitch and tempo, and each effect starts at the
+  game's moment.
+- **V-Sync and Frame Rate Cap** keep their meaning: while the game is slowed the clock paces it, then the swap interval does again.
+- `RAC3_SPEED_LOG=1` prints each change (`[speed] frame N: 50 %`).
+
+**Checked without the game**: the gate (`tests/game_speed/run.sh`) and the host's code compiled. **Not verified**: everything with
+the game. To look at: x0.50 in play, then the pause menu, the map, a vendor, a cutscene, a movie and a travel at full speed; the
+music's pitch, and no clicks; V-Sync on and off; `RAC3_RAMHASH` with `RAC3_GRAPHICS="game_speed 50"` equal to the run without it.
 
 ### Graphics: Original / Enhanced and the presets (M18)
 

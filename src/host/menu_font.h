@@ -29,7 +29,7 @@ struct Glyph {
 // indexed texture use different palettes. Put the pad sheet in the lower
 // half so a single immutable GS snapshot can carry both sheets.
 struct MenuFont {
-    std::array<uint64_t, 0xbe> metrics{};
+    std::array<uint64_t, 0xbe> metrics{}, small_metrics{};
     std::shared_ptr<const gs::TexImage> image;
     // Modal boxes use the small font. Its CLAMP rectangles identify
     // individual glyphs, even when the GS texture moves in VRAM.
@@ -47,6 +47,7 @@ struct MenuFont {
             if ((word & 65535) < 12 && glyph.w && glyph.h) {
                 const auto pad = ee_read<uint8_t>(0x14a850 + 2 * (word & 65535));
                 const auto key = glyph.clamp() | (uint64_t(pad) << 63);
+                if (!pad && glyph.u + glyph.w <= 256 && glyph.v + glyph.h <= 128) small_metrics[i] = word;
                 small.emplace(key, i);
                 native.emplace(key, i);
             }

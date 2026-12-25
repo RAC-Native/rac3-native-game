@@ -932,3 +932,10 @@ _ABLOCK = (ubo_block("Part", _au, 0, 0), [u[1] for u in _au])
 _ALOC = {"vQ": 0, "vA": 1, "vW": 2, "vC": 3, "FragColor": 0}
 SHADERS.append(("kPartVs", "vert", vk_form("#version 460 core\n" + PART_COMMON + PART_VS, [_ABLOCK], {"uDepth": (0, 1)}, _ALOC)))
 SHADERS.append(("kPartFs", "frag", vk_form("#version 460 core\n" + PART_COMMON + PART_FS, [_ABLOCK], {"uDepth": (0, 1)}, _ALOC)))
+
+# ---- Anti-Aliasing (mrp_fxaa.cpp gl_init: "#version" + kHead + the engine's kFxaaBody + kMain) ----------------------------------------
+_F = "src/render/mrp_fxaa.cpp"
+_FPUSH = ("layout(push_constant) uniform Push {\n    vec4 uBox;\n    vec2 uTexel;\n};\n", ["uBox", "uTexel"])
+SHADERS.append(("kFxaaVs", "vert", vk_form(cpp_glsl(_F, "kVs"), [], {}, {"vUv": 0})))
+SHADERS.append(("kFxaaFs", "frag", vk_form("#version 460 core\n" + cpp_glsl(_F, "kHead") + _LOOK["kFxaaBody"] + cpp_glsl(_F, "kMain"), [], {"uColor": (0, 0)},
+                                           {"vUv": 0, "FragColor": 0}, push=_FPUSH)))
