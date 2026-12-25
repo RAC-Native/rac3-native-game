@@ -39,6 +39,11 @@ to, and step with **Next in the picture** through the textures the frame draws u
 the material and its numbers, then **Write it into the light file** (the game's own file, not a mod's layer; a line the texture had is
 replaced, everything else in the file stays as it is). **Read the light files again** takes in a file edited by hand.
 
+To choose from outside the game (testing): `RAC3_MATERIALS_SHEET=<folder>` writes each level's textures as it loads,
+`levelNN_<table>.ppm` (and `armorNN.ppm`), 16 cells of 128 pixels a row, texture n in row n / 16, column n % 16; and, with Lighting not
+Original, `levelNN_drawn.txt`, the batches the lit frames drew with each, again every 300 frames. They are the game's art: never
+committed.
+
 ## How it is drawn
 
 `src/render/mrp_materials.{h,cpp}`. The scene knows each run's texture table and texture (`SceneWrite::tex`, `table`), so a lit batch

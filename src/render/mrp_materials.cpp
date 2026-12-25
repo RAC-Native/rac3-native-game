@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <mutex>
 #include <vector>
 
@@ -93,7 +94,76 @@ bool try_list(const std::vector<rac::look::Surface>& lines, uint32_t frame) {
     g.list.push_back(s);
     return true;
 }
+
+// (testing, RAC3_MATERIALS_SHEET=<folder>) the levels' textures as numbered sheets, and how often the lit frames draw each: what a
+// level's lines are chosen from (docs/materials.md)
+const char* sheet_dir() {
+    static const char* d = std::getenv("RAC3_MATERIALS_SHEET");
+    return d != nullptr && d[0] != 0 ? d : nullptr;
+}
+struct Sheet {
+    int level = -1;
+    uint32_t frames = 0;
+    std::vector<std::vector<std::atomic<uint32_t>>> drawn;  // per table, per texture: the batches drawn
+} g_sheet;
+const char* table_name(int t) {
+    static const char* const names[4] = {"tfrag", "tie", "shrub", "moby"};
+    return t < 4 ? names[t] : "armor";
+}
+void sheet_counts() {
+    char name[64];
+    std::snprintf(name, sizeof name, "level%02d_drawn.txt", g_sheet.level);
+    FILE* f = std::fopen((std::filesystem::path(sheet_dir()) / name).string().c_str(), "w");
+    if (f == nullptr) return;
+    std::fprintf(f, "# level %d, %u lit frames: table class tex batches\n", g_sheet.level, g_sheet.frames);
+    for (size_t t = 0; t < g_sheet.drawn.size(); ++t)
+        for (size_t i = 0; i < g_sheet.drawn[t].size(); ++i)
+            if (const uint32_t n = g_sheet.drawn[t][i].load(); n != 0)
+                std::fprintf(f, "%s %d %zu %u\n", t < 3 ? table_name(static_cast<int>(t)) : "moby", std::max(static_cast<int>(t) - 3, 0), i, n);
+    std::fclose(f);
+}
 }  // namespace
+
+void materials_sheet(int level, const std::vector<std::vector<formats::Texture>>& tables) {
+    if (sheet_dir() == nullptr) return;
+    std::error_code ec;
+    std::filesystem::create_directories(sheet_dir(), ec);
+    g_sheet.level = level;
+    g_sheet.frames = 0;
+    g_sheet.drawn.clear();
+    constexpr uint32_t kCols = 16, kCell = 128;
+    for (size_t t = 0; t < tables.size(); ++t) {
+        const std::vector<formats::Texture>& T = tables[t];
+        g_sheet.drawn.emplace_back(T.size());
+        if (T.empty()) continue;
+        const uint32_t w = kCols * kCell, h = (static_cast<uint32_t>(T.size()) + kCols - 1) / kCols * kCell;
+        std::vector<uint8_t> px(static_cast<size_t>(w) * h * 3, 0);
+        for (size_t i = 0; i < T.size(); ++i) {
+            const formats::Texture& x = T[i];
+            if (x.width == 0 || x.height == 0 || x.mips.empty() || x.mips[0].size() < static_cast<size_t>(x.width) * x.height) continue;
+            const uint32_t big = std::max<uint32_t>(x.width, x.height);
+            for (uint32_t v = 0; v < kCell; ++v)
+                for (uint32_t u = 0; u < kCell; ++u) {
+                    const uint32_t sx = u * big / kCell, sy = v * big / kCell;
+                    if (sx >= x.width || sy >= x.height) continue;
+                    uint32_t c = x.mips[0][static_cast<size_t>(sy) * x.width + sx];
+                    if (((c & 0x08) != 0) != ((c & 0x10) != 0)) c ^= 0x18u;  // (the palette's CSM1 order)
+                    const uint32_t rgba = x.palette[c];
+                    uint8_t* o = &px[((i / kCols * kCell + v) * static_cast<size_t>(w) + i % kCols * kCell + u) * 3];
+                    for (uint32_t k = 0; k < 3; ++k) o[k] = static_cast<uint8_t>(rgba >> (8 * k));
+                }
+        }
+        char name[64];
+        if (t < 4) std::snprintf(name, sizeof name, "level%02d_%s.ppm", level, table_name(static_cast<int>(t)));
+        else std::snprintf(name, sizeof name, "armor%02zu.ppm", t - 4);  // (the same on every level)
+        if (FILE* f = std::fopen((std::filesystem::path(sheet_dir()) / name).string().c_str(), "wb")) {
+            std::fprintf(f, "P6\n%u %u\n255\n", w, h);
+            std::fwrite(px.data(), 1, px.size(), f);
+            std::fclose(f);
+        }
+    }
+    std::printf("[materials] level %d: %zu texture sheets in %s\n", level, tables.size(), sheet_dir());
+}
 
 void materials_try(const rac::look::Surface* s, bool flash) {
     std::lock_guard<std::mutex> lock(g_try.m);
@@ -107,6 +177,7 @@ std::vector<rac::look::Surface> materials_drawn() {
 }
 
 bool materials_frame(const RenderView& v) {
+    if (sheet_dir() != nullptr && g_sheet.level >= 0 && ++g_sheet.frames % 300 == 0) sheet_counts();
     const rac::look::Look& look = lighting_look(v.light.level);
     const int detail = lighting_settings().surface_detail;
     rac::look::MatOptions o;
@@ -148,6 +219,9 @@ bool materials_frame(const RenderView& v) {
 void materials_off() { g.on = false; }
 
 int materials_slot(int table, int tex) {
+    if (sheet_dir() != nullptr && table >= 0 && tex >= 0 && static_cast<size_t>(table) < g_sheet.drawn.size() &&
+        static_cast<size_t>(tex) < g_sheet.drawn[static_cast<size_t>(table)].size())
+        g_sheet.drawn[static_cast<size_t>(table)][static_cast<size_t>(tex)].fetch_add(1, std::memory_order_relaxed);
     if (g.on && g.trying && table >= 0 && table < kSeenTables && tex >= 0 && tex < kSeenTex)
         g_seen[table][tex / 32].fetch_or(1u << (tex % 32), std::memory_order_relaxed);
     if (!g.on || table < 0 || tex < 0 || static_cast<size_t>(table) >= g.slots.size()) return 0;

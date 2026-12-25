@@ -174,6 +174,7 @@ void load_textures(Level& L) {
     const auto t0 = std::chrono::steady_clock::now();
     L.tex = std::move(pt->tables);
     if (L.tex.size() < 3) L.tex.resize(3);
+    materials_sheet(L.id, L.tex);
     L.ref.assign(L.tex.size(), {});
     for (size_t k = 0; k < L.tex.size(); ++k) {
         L.ref[k].assign(L.tex[k].size(), TexRef{});

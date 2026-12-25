@@ -8,6 +8,8 @@
 #ifndef RAC3_RENDER_MRP_MATERIALS_H
 #define RAC3_RENDER_MRP_MATERIALS_H
 
+#include <formats/mrp_textures.h>
+
 #include <rac/look/look.h>
 
 #include <cstddef>
@@ -44,6 +46,8 @@ extern const char* const kMatHead;
 void materials_try(const rac::look::Surface* s, bool flash);
 // orig: (none) (any thread) the textures the last lit frame drew while a line was tried, as its kind, class and texture (nothing else set)
 std::vector<rac::look::Surface> materials_drawn();
+// orig: (none) (testing, RAC3_MATERIALS_SHEET) the level's textures, by table, written as numbered sheets; nothing without the variable
+void materials_sheet(int level, const std::vector<std::vector<formats::Texture>>& tables);
 
 }  // namespace rac3::mrpw
 
