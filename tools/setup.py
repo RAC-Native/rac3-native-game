@@ -74,7 +74,7 @@ class Rac3(Setup):
         """The data discs (none read by the game yet): their builds checked, listed for runtime/kernel/disc.cpp."""
         state = self.load_state()
         paths = []
-        for d in dict.fromkeys([*state.get("data_isos", []), *(os.path.abspath(d) for d in self.args.data_iso)]):
+        for d in dict.fromkeys([*(self.moved_here(d) for d in state.get("data_isos", [])), *(os.path.abspath(d) for d in self.args.data_iso)]):
             try:
                 boot, _ = disc.boot_elf(d)
             except (OSError, ValueError) as e:
