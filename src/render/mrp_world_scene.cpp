@@ -44,6 +44,7 @@
 #include <initializer_list>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -852,7 +853,9 @@ struct MobyTplX {
     std::vector<std::array<uint32_t, 2>> ad_hi;  // per A+D slot its register lanes as kicked (z w)
     uint32_t ns = 0, kicks = 0;
     uint8_t endq = 0, endq_ord = 0;
-    MobyTris tris;  // (Per-Pixel Lighting, mrp_moby_normals.h)
+    std::vector<std::array<uint8_t, 3>> corners;  // its triangles' slots, 0 based
+    // (Per-Pixel Lighting, mrp_moby_normals.h) made at the first draw with the option on, by the mobys' walk, the only one to read it
+    mutable std::optional<MobyTris> tris;
 };
 }  // namespace rac3::mrpm
 
@@ -977,14 +980,12 @@ std::unique_ptr<GpuTpl> make_moby_tpl(const mrp::Packet& p, const mrpm::MobyClas
         X->op_slot.push_back(slot);
     }
     t->nad = static_cast<uint32_t>(t->ad_off.size());
-    std::vector<std::array<uint8_t, 3>> tris;
     for (const auto& run : pb.corners)
         for (size_t i = 0; i + 2 < run.size(); i += 3) {
             std::array<uint8_t, 3> s{};
             for (size_t k = 0; k < 3; ++k) s[k] = static_cast<uint8_t>(X->kv[run[i + k]].pos - 1);
-            tris.push_back(s);
+            X->corners.push_back(s);
         }
-    X->tris = mrpm::moby_tris(ca.c, static_cast<size_t>(&p - ca.c.packets.data()), tris, X->ns);
     pb.finish();
     t->mx = std::move(X);
     if (!t->ok) return fail(t, "the plan");
@@ -2205,7 +2206,8 @@ struct Build {
         if (f.moby_normals) {  // (the draws of one moby follow each other, its rows theirs all)
             if (!normals_rows.empty() && std::memcmp(normals_rows.data(), r, 64) != 0) normals.finish(f.recs.data());
             normals_rows.assign(r, r + 16);
-            normals.add(X.tris, ns, g.rec + kMobyRecHead, g.rec + kMobyRecHead + 4 * ns);
+            if (!X.tris) X.tris = mrpm::moby_tris(ca->c, static_cast<size_t>(p - ca->c.packets.data()), X.corners, ns);
+            normals.add(*X.tris, ns, g.rec + kMobyRecHead, g.rec + kMobyRecHead + 4 * ns);
         }
         g.ad = static_cast<uint32_t>(f.ad.size());
         g.nad = t->nad;

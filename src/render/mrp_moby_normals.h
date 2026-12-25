@@ -19,7 +19,7 @@
 
 namespace rac3::mrpm {
 
-// A packet's triangles (of its kick program) and its slots' groups, at the level's load
+// A packet's triangles (of its kick program) and its slots' groups, made at its first draw with the option on
 struct MobyTris {
     struct Tri {
         std::array<uint8_t, 3> slot{};  // 0 .. ns - 1

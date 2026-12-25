@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
-#include <map>
 
 namespace rac3::mrpm {
 
@@ -31,13 +30,28 @@ MobyTris moby_tris(const mrp::MobyClass& c, size_t packet, const std::vector<std
     std::vector<const mrp::SkinVertex*> of(ns, nullptr);
     if (p.skin_ok) {
         for (size_t s = 0; s < std::min<size_t>(ns, p.vertices.size()); ++s) of[s] = &p.vertices[s];
-        // the duplicates: the vertex cache as the packets before this one of its LOD, and this one, leave it
-        std::map<uint16_t, const mrp::SkinVertex*> cache;
-        for (size_t k = 0; k <= packet; ++k)
-            if (c.packets[k].lod == p.lod && c.packets[k].skin_ok)
-                for (const mrp::SkinVertex& v : c.packets[k].vertices) cache[v.cache_index & 0x1ff] = &v;
-        for (size_t d = 0; d < p.duplicates.size() && p.vertices.size() + d < ns; ++d)
-            if (const auto it = cache.find(p.duplicates[d] & 0x1ff); it != cache.end()) of[p.vertices.size() + d] = it->second;
+        // the duplicates: the vertex cache as the packets before this one of its LOD, and this one, leave it. Read backwards, the last
+        // write to an entry first, until every entry asked for is found
+        const size_t nd = p.vertices.size() < ns ? std::min<size_t>(p.duplicates.size(), ns - p.vertices.size()) : 0;
+        std::array<const mrp::SkinVertex*, 0x200> cache{};
+        std::array<bool, 0x200> asked{};
+        size_t left = 0;
+        for (size_t d = 0; d < nd; ++d) {
+            bool& a = asked[p.duplicates[d] & 0x1ff];
+            left += !a;
+            a = true;
+        }
+        for (size_t k = packet + 1; k-- > 0 && left != 0;) {
+            if (c.packets[k].lod != p.lod || !c.packets[k].skin_ok) continue;
+            const auto& vs = c.packets[k].vertices;
+            for (size_t i = vs.size(); i-- > 0 && left != 0;) {
+                const size_t e = vs[i].cache_index & 0x1ff;
+                if (!asked[e] || cache[e] != nullptr) continue;
+                cache[e] = &vs[i];
+                --left;
+            }
+        }
+        for (size_t d = 0; d < nd; ++d) of[p.vertices.size() + d] = cache[p.duplicates[d] & 0x1ff];
     }
     for (uint32_t s = 0; s < ns; ++s)
         if (of[s] != nullptr) t.group[s] = of[s]->normal[0] | of[s]->normal[1] << 8;
