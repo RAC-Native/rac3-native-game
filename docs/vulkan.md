@@ -53,7 +53,7 @@ picks Direct3D 12. When it cannot start, the game tries Vulkan, then OpenGL, and
 it reads `renderer d3d12` as Vulkan and shows two values.
 
 - **The build**: `-DRAC3_D3D12=AUTO` (the default: in when the tools and the engine have what it needs, else a line says what is
-  missing), `REQUIRED` (an error instead), `OFF`. It needs glslc, `spirv-cross` and DXC 1.9.2609 or later (`tools/windows/toolchain.ps1`
+  missing), `REQUIRED` (an error instead), `OFF`. It needs glslc, `spirv-cross` and DXC 1.9.2609 or later (`engine/tools/rac_setup/windows/toolchain.ps1`
   fetches the last two), and an engine later than v0.1.26 (its layer has `set_start_shaders`). Outside Windows nothing of it is built.
 - **The shaders**: `tools/gen_d3d12_shaders.py` gives the shaders of `tools/gen_vk_shaders.py` to the engine's generator. A new Vulkan
   shader is taken by itself; one that DXC refuses stops a Windows build that has Direct3D 12, so try the script after adding one.

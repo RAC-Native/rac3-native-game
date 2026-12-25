@@ -255,7 +255,7 @@ add_dependencies(rac3_vk rac3_vk_shaders)
 
 # ---- the Direct3D 12 renderer's shaders (Windows; the engine's docs/d3d12.md; RAC3_D3D12 above): made from the Vulkan renderer's GLSL
 # when the game is built, by tools/gen_d3d12_shaders.py with the engine's tools/d3d12/gen_shaders.py (glslc, SPIRV-Cross, then
-# DXC: Microsoft's DirectXShaderCompiler, which tools/windows/toolchain.ps1 puts in .toolchain/dxc/) ----
+# DXC: Microsoft's DirectXShaderCompiler, which engine/tools/rac_setup/windows/toolchain.ps1 puts in .toolchain/dxc/) ----
 if(RAC_KNOB_VK_D3D12)
     set(_rac3_d3d12_required "")
     if(RAC3_D3D12 STREQUAL "REQUIRED")
