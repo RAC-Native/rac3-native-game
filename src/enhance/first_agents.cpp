@@ -224,7 +224,12 @@ eer::TrRet run(uint32_t offset, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t 
 
 // orig: (none) an agent's update
 eer::TrRet robot_update(TR_ARGS) {
-    if (g_level.code == 0) return dispatch_tr(g_level.agent, TR_PASS);  // (the model could not be put in: the released agent)
+    if (g_level.code == 0) {  // (the model could not be put in: the released agent, with the texture already made the robot's)
+        static bool said = false;
+        if (!said) std::fprintf(stderr, "[first agents] level %d: the robot was not put in, the released agents come out with its texture\n", dispatch_overlay());
+        said = true;
+        return dispatch_tr(g_level.agent, TR_PASS);
+    }
     return run(0, a0, a1, a2, a3);
 }
 // orig: (none) the function the robot puts in a draw list
