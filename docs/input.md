@@ -37,7 +37,7 @@ A file written before M21 keeps its bindings; the new actions get their defaults
 | `mouse_sensitivity` | 0.25 .. 4 on the page (the file: up to 100): 1.0 is 20 pixels in a game frame for a full tilt | 1 | same |
 | `invert_look_y` | 0, 1 | 0 | same |
 | `mouse_mode` | `stick`, `direct` (M22: the follow camera turned by the movement, below) | stick (rac1: direct) | same key |
-| `aim_sensitivity` | kept for rac1's modern aim; unused | 1 | same |
+| `aim_sensitivity` | 0.25 .. 4 on the page: a factor of `mouse_sensitivity` while the Modern style aims | 1 | same (rac1: Direct only) |
 | `vibration_strength` | 0 .. 1: the game's motors scaled (the page: Off, 25 %, 50 %, 75 %, 100 %) | 1 | rac1's Vibration is its own pulses (Advanced, `vibration` Off / Low / High) |
 
 Default bindings are rac1's where RAC3 had them (M7), plus the weapons: **Next Weapon** wheel down and X, **Previous
@@ -93,8 +93,9 @@ mouse movement: Stick, or Direct with the mouse still, call cam0_turn as it is. 
 `RAC3_HOST_INPUT_LOG=1` prints a `[direct]` line for each turn (the mouse's or the stick's): the offset's heading before, after
 the mouse's turn and after cam0_turn, the inputs, the pitch spring.
 
-Aim Sensitivity (`aim_sensitivity`) stays read and unused: rac1 gives it to its modern aim; RAC3's Modern style (below)
-aims with the game's own lock-strafe, at its Rotation Speed.
+Aim Sensitivity (`aim_sensitivity`) is the mouse's while the Modern style (below) aims. That aim is the game's own lock-strafe,
+turned by the right stick at its Rotation Speed, so the mouse moves the stick there in both modes, by Mouse Sensitivity times Aim
+Sensitivity; past the stick's full tilt a faster movement turns no faster. The gamepad's stick and the keys are not changed.
 
 ## The wheel and the weapon actions
 
@@ -200,7 +201,7 @@ DualSense as connected and appends its output reports to the file.
 ## The Controls page
 
 Pause > Options > Controls (and the main menu's): Device, the 7 rows of the Modern control style (above), the 17 remapping rows (rac1's: Cross .. Right Stick, **Next
-Weapon**, **Previous Weapon**), Invert Look (Y), **Mouse Look** (Off, On), **Mouse Mode** (Stick, Direct: M22), **Mouse Sensitivity** (0.25 to 4 by 0.25),
+Weapon**, **Previous Weapon**), Invert Look (Y), **Mouse Look** (Off, On), **Mouse Mode** (Stick, Direct: M22), **Mouse Sensitivity** (0.25 to 4 by 0.25), **Aim Sensitivity** (the same steps),
 **Vibration Strength** (Off, 25 %, 50 %, 75 %, 100 %), the device's Defaults (the gamepad's put back the vibration's
 strength, the keyboard and mouse's the sensitivity). Every row in the five languages (`src/enhance/page_text.cpp`).
 
