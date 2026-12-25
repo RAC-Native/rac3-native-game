@@ -106,8 +106,8 @@ inline PauseList pause_menu(Section section, int action, int direction) {
         list.rows.push_back({page_text("Text"), page_text(names[text]), page_text(front ? "Menus and subtitles" : "On return to title")});
         add(advanced_page(), 0, "Voice language");
         toggle(0x143956, "Subtitles", "Subtitles in the movies");
-        if (front && advanced_main_page().rows > 6) {
-            add(advanced_main_page(), 6, "The PAL version's texts");
+        if (front && advanced_main_page().rows > 7) {
+            add(advanced_main_page(), 7, "The PAL version's texts");
             list.rows.back().type = RowType::Toggle;
         }
         break;
