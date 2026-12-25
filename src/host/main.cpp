@@ -62,6 +62,7 @@
 //                     fades 0, voice_language de; src/enhance/advanced.h); RAC3_ADVANCED_HOOKS=0 Voice's, Fades' and (M22) the Direct mouse's hooks not installed;
 //                     RAC3_TEST_UNFOCUSED=<frame>,<turns> the window seen without the focus for that many
 //                     turns of the host's loop at that frame
+//   RAC3_BUG_FIXES=1,2|all|none  the Bug Fixes of the run, over their rows (src/enhance/bug_fixes.h)
 //   RAC3_CORRECTED_TEXTS=1|0  Corrected Texts over the Advanced row (src/enhance/corrected_texts.h); RAC3_CT_LOG=1 each corrected id
 //                     the text lookup answers, with the game frame
 //   RAC3_LANGUAGE=en|fr|de|es|it  the text language of a test run (src/enhance/language.h; a headless run's is English);
@@ -87,6 +88,7 @@
 #include <enhance/pause_menu.h>
 #include <enhance/control_style.h>
 #include <enhance/controls.h>
+#include <enhance/bug_fixes.h>
 #include <enhance/corrected_texts.h>
 #include <game/lib/movie_skip.h>
 #include <host/earlier_saves.h>
@@ -1213,6 +1215,7 @@ int main(int argc, char** argv) {
                     game_returned = ee_thread_run(game_entry);
                 }
                 enhance::corrected_texts_game_frame();  // (the text table in use checked between game frames)
+                enhance::bug_fixes_game_frame(!headless);  // (Bug Fixes: src/enhance/bug_fixes.h; the pipelined frame is never online)
 #ifdef RAC3_DEVTOOLS
                 RAC3_PROF_ZONE(kGameFrames);
                 devtools::dev_menu_game_frame();  // (the debug menu's cheats and its requests, between game frames)
@@ -1502,12 +1505,18 @@ int main(int argc, char** argv) {
             host::audio_out_hold(game_frames == 0);  // (the debug menu's pause: the IOP's mirror waits too)
             host::audio_out_step(true);  // (the IOP's mirror plays alone only while the game's thread is stuck in a frame)
         }
+#ifdef RAC3_NET
+        const bool online_game = online::online_wanted();
+#else
+        constexpr bool online_game = false;
+#endif
         for (int k = 0; k < game_frames && !game_returned; ++k) {
             {
                 RAC3_PROF_ZONE(kGameCode);
                 game_returned = ee_thread_run(game_entry);
             }
             enhance::corrected_texts_game_frame();  // (the text table in use checked between game frames)
+            enhance::bug_fixes_game_frame(!headless && !online_game);  // (Bug Fixes: src/enhance/bug_fixes.h)
 #ifdef RAC3_DEVTOOLS
             RAC3_PROF_ZONE(kGameFrames);
             devtools::dev_menu_game_frame();  // (the debug menu's cheats and its requests, between game frames)
@@ -1515,11 +1524,6 @@ int main(int argc, char** argv) {
         }
 #ifdef RAC3_DEVTOOLS
         if (game_frames == 0) devtools::dev_menu_game_frame();  // (paused: its requests still done)
-#endif
-#ifdef RAC3_NET
-        const bool online_game = online::online_wanted();
-#else
-        constexpr bool online_game = false;
 #endif
         if (game_frames > 0) {
             enhance::language_frame();

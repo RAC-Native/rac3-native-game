@@ -9,6 +9,9 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 - **When the game crashes, it says so.** A window tells you that the game had to close and where the report is: a text file in
   the `crash-reports` folder beside your saves, with the game's version, your graphics card and driver and where in the game it
   happened. Attach it to an issue to help us fix it. Your user name is taken out, and nothing is ever sent.
+- **Bug fixes**: Options > Gameplay has a first switch for a bug of the original game, off by default. **Fix: Comic Objects**: in
+  Qwark's vid-comics the object he carries no longer disappears when he is far from the camera, as on the later discs
+  ([Bug fixes](docs/bug-fixes.md)).
 
 ## 0.1.1
 

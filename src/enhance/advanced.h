@@ -79,6 +79,8 @@ void advanced_set(const Advanced& a);
 // The settings kept with each save: the player's card watched for the game's own saves (after advanced_load and the card put in,
 // before the game runs; nothing in a headless run, whose settings are its command's)
 void advanced_keep_with_saves();
+// The same file's Bug Fixes lines (src/enhance/bug_fixes.h) changed: written with the rest
+void advanced_changed();
 // Once a host frame: the preferences written when changed
 void advanced_frame();
 bool advanced_apply(Advanced& a, const std::string& item);
