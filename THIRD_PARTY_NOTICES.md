@@ -17,6 +17,7 @@ to a release and checked against its SHA-256. They are not stored in this reposi
 | [miniaudio](https://github.com/mackron/miniaudio) | 0.11.25 | public domain / MIT-0 | audio output |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | 1.3.296 | Apache-2.0 or MIT | the Vulkan API's declarations |
 | [volk](https://github.com/zeux/volk) | 1.3.296 | MIT | the Vulkan functions, loaded when the game starts |
+| [sse2neon](https://github.com/DLTcollab/sse2neon) | 1.8.0 | MIT | the SIMD code on ARM (macOS); not downloaded elsewhere |
 
 ## Included in `third_party/`
 

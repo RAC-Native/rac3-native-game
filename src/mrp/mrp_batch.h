@@ -35,6 +35,10 @@ namespace rac3::mrp {
 //   float vu_madd(uint acc, uint a, uint b)  macw(cop(acc) + cop(a) * cop(b)) as bits through vu_res: MADD / MADDA
 extern const char* const kVuGlsl;
 
+// Whether the batch drawers can draw: they are OpenGL's only (docs/vulkan.md). With Vulkan there is no GL context to build their
+// shaders in, and nothing is missing: the world renderer draws, and with it off the VU1 programs' own path does. Said once in the log.
+bool batch_drawers_available();
+
 // A storage buffer of 32-bit words appended on the CPU, the new ones uploaded before a draw (grown as needed). Offsets
 // are in words. append / release / size / data on the game's thread; buffer on the drawing's, which may be another one (the
 // pipelined frame, src/host/gs_display.h): the two meet under a lock. Words released (a template dropped: no batch the drawing

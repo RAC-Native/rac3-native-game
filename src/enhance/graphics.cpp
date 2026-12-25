@@ -136,21 +136,18 @@ void prefs_write(const Graphics& g) {
     const std::filesystem::path path = graphics_prefs_path();
     std::error_code ec;
     if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
-    std::FILE* f = platform::open_file(path, "w");
-    if (f == nullptr) {
-        std::fprintf(stderr, "[graphics] could not write %s\n", path.string().c_str());
-        return;
-    }
+    char text[2048];  // (the monitor's name, the one free text, comes from a line of 512)
     const int lod_i = static_cast<int>(std::find(std::begin(kLods), std::end(kLods), g.lod) - std::begin(kLods));
-    std::fprintf(f, "display %d\nwindow %d %d\nrender_scale %d\naspect %d\nfit %d\nlod %d\nfov %d\nvsync %d\nfps_cap %d\nlighting %d\ndynamic_shadows %d\n"
+    std::snprintf(text, sizeof text, "display %d\nwindow %d %d\nrender_scale %d\naspect %d\nfit %d\nlod %d\nfov %d\nvsync %d\nfps_cap %d\nlighting %d\ndynamic_shadows %d\n"
                     "secondary_lights %d\nshadow_distance %d\nambient_occlusion %d\ntexture_detail %d\nshadow_strength %d\nsun_rays_quality %d\nambient_particles %d\n"
                     "hud %d\nao_intensity %d\nmonitor %s\ngraphics %d\nlighting_quality %d\nrenderer %s\nrenderer_set %d\n",
                  g.fullscreen ? 1 : 0, g.win_w, g.win_h, g.render_scale, g.aspect, g.stretch ? 1 : 0, lod_i < 5 ? lod_i : 0, g.fov, g.vsync ? 1 : 0, g.fps_cap,
                  (!g.enhanced || g.lighting == 3) ? 0 : g.lighting + 1, g.dynamic_shadows ? 1 : 0, g.secondary_lights, g.shadow_distance, g.ao, g.texture_full ? 0 : 1, g.shadow_strength, g.sun_rays, g.ambient_particles,
                  g.hud, g.ao_intensity, g.monitor.c_str(), g.enhanced ? 1 : 0, g.lighting, g.renderer_auto ? "auto" : g.vulkan ? "vulkan" : "opengl",
                  g.renderer_set ? 1 : 0);
-    if (!g.hd_menus) std::fputs("hd_menus 0\n", f);  // default files stay unchanged
-    std::fclose(f);
+    std::string all = text;
+    if (!g.hd_menus) all += "hd_menus 0\n";  // default files stay unchanged
+    if (!platform::write_file_replace(path, all)) std::fprintf(stderr, "[graphics] could not write %s\n", path.string().c_str());
 }
 }  // namespace
 

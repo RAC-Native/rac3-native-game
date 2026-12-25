@@ -102,24 +102,14 @@ void prefs_write(const Advanced& a) {
     const std::filesystem::path path = advanced_prefs_path();
     std::error_code ec;
     if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
-    std::FILE* f = platform::open_file(path, "w");
-    if (f == nullptr) {
-        std::fprintf(stderr, "[advanced] could not write %s\n", path.string().c_str());
-        return;
-    }
-    std::fprintf(f, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\ncorrected_texts %d\n",
+    char text[512];
+    std::snprintf(text, sizeof text, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\ncorrected_texts %d\n",
                  a.focus_pause ? 1 : 0, a.skip_intro ? 1 : 0, a.fast_fades ? 0 : 1, voice_choice_name(a.voice), a.audio_hp ? 1 : 0,
                  a.audio_channels, a.corrected_texts ? 1 : 0);
-    std::fclose(f);
+    if (!platform::write_file_replace(path, std::string(text))) std::fprintf(stderr, "[advanced] could not write %s\n", path.string().c_str());
     g_styles.set(1, a.control);
     const std::string styles = g_styles.save(), at = styles_path().string();
-    std::FILE* c = platform::open_file(styles_path(), "w");
-    if (c == nullptr) {
-        std::fprintf(stderr, "[advanced] could not write %s\n", at.c_str());
-        return;
-    }
-    std::fwrite(styles.data(), 1, styles.size(), c);
-    std::fclose(c);
+    if (!platform::write_file_replace(styles_path(), styles)) std::fprintf(stderr, "[advanced] could not write %s\n", at.c_str());
 }
 
 // orig: (none) the control style's file read over the old keys; false when there is none

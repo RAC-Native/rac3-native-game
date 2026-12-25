@@ -1118,6 +1118,10 @@ void moby_draw_install() {
         g_mode = 0;
         return;
     }
+    if (g_mode != 3 && !mrp::batch_drawers_available()) {
+        g_mode = 0;
+        return;
+    }
     if (g_mode == 5) gs::g_mrp_dual = true;
     if (g_mode != 3 && !gl_init()) {
         std::fprintf(stderr, "[mrp moby] the vertex shader did not build: off\n");

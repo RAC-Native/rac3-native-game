@@ -58,6 +58,7 @@ bool g_started = false;
 std::vector<float> g_ring(kCap * kMaxCh);
 int g_ch = 2;
 bool g_f32 = false;
+int g_asked_ch = 2;  // the channels last asked for: g_ch is fewer when the device does not take them (audio_out_set compares these)
 std::atomic<uint64_t> g_w{0}, g_r{0};
 std::atomic<double> g_last_push_ms{0.0};
 std::atomic<uint64_t> g_underruns{0}, g_skips{0}, g_alone_frames{0};
@@ -394,6 +395,7 @@ void audio_out_start(bool headless, int channels, bool hp) {
         return;
     }
     g_f32 = hp;
+    g_asked_ch = channels;
     if (!device_open(channels)) {
         ma_context_uninit(&g_context);
         std::fprintf(stderr, "rac3-native: no audio device: no sound\n");
@@ -416,7 +418,9 @@ void audio_out_start(bool headless, int channels, bool hp) {
 
 void audio_out_set(int channels, bool hp) {
     channels = channels_of(channels);
-    if (!g_started || (channels == g_ch && hp == g_f32)) return;
+    // (what was asked for, not what the device opened with: 5.1 on a stereo device would open it again at every frame)
+    if (!g_started || (channels == g_asked_ch && hp == g_f32)) return;
+    g_asked_ch = channels;
     // (M20, rac1's device_reopen) the device opened again: the IOP thread stopped meanwhile, the queue emptied (a moment of silence)
     const bool iop = g_iop_run.exchange(false);
     if (iop) g_iop.join();
