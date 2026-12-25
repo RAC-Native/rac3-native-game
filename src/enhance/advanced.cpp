@@ -31,6 +31,7 @@ bool g_enabled = false;  // (the preferences read and written: not in a headless
 bool g_dirty = false;
 std::atomic<bool> g_skip_intro{false};
 std::atomic<bool> g_fast_fades{false};
+std::atomic<int> g_quick_tap{0};
 std::atomic<int> g_voice{-1};
 std::atomic<bool> g_corrected_texts{false};
 std::atomic<bool> g_modern{false}, g_aim_centred{false};
@@ -98,6 +99,7 @@ bool apply_key(Advanced& a, const char* key, const char* val) {
     else if (std::strcmp(key, "focus_pause") == 0) a.focus_pause = v != 0;
     else if (std::strcmp(key, "skip_intro") == 0) a.skip_intro = v != 0;
     else if (std::strcmp(key, "fades") == 0) a.fast_fades = v == 0;
+    else if (std::strcmp(key, "quick_tap") == 0) a.quick_tap = std::clamp(v, 0, 2);  // (rac1's key)
     else if (std::strcmp(key, "audio_mix") == 0) a.audio_hp = v == 1;  // (M20, rac1's keys)
     else if (std::strcmp(key, "audio_channels") == 0) a.audio_channels = v == 6 || v == 8 ? v : 2;
     else if (std::strcmp(key, "corrected_texts") == 0) a.corrected_texts = v != 0;  // (rac1's key)
@@ -130,9 +132,9 @@ void prefs_write(const Advanced& a) {
     std::error_code ec;
     if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
     char text[512];
-    std::snprintf(text, sizeof text, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\ncorrected_texts %d\nearlier_saves %d\n",
-                 a.focus_pause ? 1 : 0, a.skip_intro ? 1 : 0, a.fast_fades ? 0 : 1, voice_choice_name(a.voice), a.audio_hp ? 1 : 0,
-                 a.audio_channels, a.corrected_texts ? 1 : 0, a.earlier_saves ? 1 : 0);
+    std::snprintf(text, sizeof text, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\ncorrected_texts %d\nearlier_saves %d\nquick_tap %d\n",
+                  a.focus_pause ? 1 : 0, a.skip_intro ? 1 : 0, a.fast_fades ? 0 : 1, voice_choice_name(a.voice), a.audio_hp ? 1 : 0,
+                  a.audio_channels, a.corrected_texts ? 1 : 0, a.earlier_saves ? 1 : 0, a.quick_tap);
     if (!platform::write_file_replace(path, std::string(text))) std::fprintf(stderr, "[advanced] could not write %s\n", path.string().c_str());
     g_styles.set(1, a.control);
     const std::string styles = g_styles.save(), at = styles_path().string();
@@ -155,8 +157,8 @@ bool styles_read(Advanced& a) {
 
 // ---- the pages ----
 // (Corrected Texts: the main menu's page only, and only when a data disc gives them, src/enhance/corrected_texts.h)
-enum Row : int { kSubtitles, kVoice, kFocusPause, kSkipIntro, kFades, kCorrectedRow, kRows };
-constexpr const char* kNames[kRows] = {"Subtitles", "Voice", "Pause on Focus Loss", "Intro Movies", "Fades", "Corrected Texts"};
+enum Row : int { kSubtitles, kVoice, kFocusPause, kSkipIntro, kFades, kTapRow, kCorrectedRow, kRows };
+constexpr const char* kNames[kRows] = {"Subtitles", "Voice", "Pause on Focus Loss", "Intro Movies", "Fades", "Tap Triangle", "Corrected Texts"};
 constexpr int kVoices = static_cast<int>(sizeof kVoiceChoices / sizeof kVoiceChoices[0]);
 
 // orig: (none) the Voice row's place of a choice
@@ -178,6 +180,7 @@ void row_value(int r, std::string& name, std::string& value) {
     case kSkipIntro: value = a.skip_intro ? "Skip" : "Original"; break;
     case kVoice: value = voice_choice_text(a.voice); break;
     case kFades: value = a.fast_fades ? "Fast" : "Original"; break;
+    case kTapRow: value = a.quick_tap == 0 ? "Off" : a.quick_tap == 1 ? "2" : "3"; break;
     case kCorrectedRow: value = a.corrected_texts ? "On" : "Off"; break;
     default: break;
     }
@@ -197,6 +200,7 @@ void row_step(int r, int dir) {
     case kFocusPause: a.focus_pause = dir == 0 ? !a.focus_pause : dir > 0; break;
     case kSkipIntro: a.skip_intro = dir == 0 ? !a.skip_intro : dir > 0; break;
     case kFades: a.fast_fades = dir == 0 ? !a.fast_fades : dir > 0; break;
+    case kTapRow: a.quick_tap = dir == 0 ? (a.quick_tap + 1) % 3 : std::clamp(a.quick_tap + dir, 0, 2); break;
     case kCorrectedRow: {
         const bool on = dir == 0 ? !a.corrected_texts : dir > 0;
         if (on == a.corrected_texts) return;
@@ -222,7 +226,7 @@ void row_step(int r, int dir) {
 void pause_row(int i, std::string& name, std::string& value) { row_value(i + 1, name, value); }
 void pause_step(int i, int dir) { row_step(i + 1, dir); }
 
-const GuiPage kPage{"ADVANCED", kFades, &pause_row, &pause_step, 1};  // (Voice .. Fades)
+const GuiPage kPage{"ADVANCED", kTapRow, &pause_row, &pause_step, 1};  // (Voice .. Tap Triangle)
 
 // ---- (M20) the Sound pages ----
 enum SoundRow : int { kSoundMode, kMix, kSpeakers, kSoundRows };
@@ -335,6 +339,7 @@ void advanced_load(bool enhancements) {
     }
     g_skip_intro.store(g_a.skip_intro, std::memory_order_release);
     g_fast_fades.store(g_a.fast_fades, std::memory_order_release);
+    g_quick_tap.store(g_a.quick_tap, std::memory_order_release);
     g_voice.store(g_a.voice, std::memory_order_release);
     g_corrected_texts.store(g_a.corrected_texts, std::memory_order_release);
     style_publish();
@@ -348,6 +353,7 @@ void advanced_set(const Advanced& a) {
     g_dirty = true;
     g_skip_intro.store(g_a.skip_intro, std::memory_order_release);
     g_fast_fades.store(g_a.fast_fades, std::memory_order_release);
+    g_quick_tap.store(g_a.quick_tap, std::memory_order_release);
     g_voice.store(g_a.voice, std::memory_order_release);
     g_corrected_texts.store(g_a.corrected_texts, std::memory_order_release);
     style_publish();
@@ -376,6 +382,11 @@ bool advanced_focus_paused(bool focused, uint64_t frame) {
 }
 
 bool advanced_fast_fades() { return g_fast_fades.load(std::memory_order_acquire); }
+
+int advanced_quick_tap() {
+    const int v = g_quick_tap.load(std::memory_order_acquire);
+    return v == 0 ? 0 : v + 1;
+}
 
 int advanced_voice() { return g_voice.load(std::memory_order_acquire); }
 

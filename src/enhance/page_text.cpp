@@ -124,6 +124,7 @@ constexpr Text kTexts[] = {
     {{"Voice language", "Langue des voix", "Sprachausgabe", "Idioma de las voces", "Lingua del doppiaggio"}},
     {{"Inactive window", "Pause en arrière-plan", "Pause im Hintergrund", "Pausa en segundo plano", "Pausa in secondo piano"}},
     {{"Opening movies", "Vidéos de démarrage", "Startvideos abspielen", "Vídeos de inicio", "Filmati di avvio"}},
+    {{"Short press: a recent item", "Appui court : un objet récent", "Kurz drücken: letztes Objekt", "Toque corto: un objeto reciente", "Tocco breve: un oggetto recente"}},
     {{"Transition speed", "Vitesse des transitions", "Tempo der Übergänge", "Velocidad de transición", "Velocità delle transizioni"}},
 
     {{"Enable Enhanced for more", "Active Amélioré pour régler", "Mehr Optionen mit Verbessert", "Activa Mejorado para ajustar", "Attiva Migliorata per regolare"}},
@@ -284,6 +285,7 @@ constexpr Text kTexts[] = {
     // Advanced
     {{"Subtitles", "Sous-titres", "Untertitel", "Subtítulos", "Sottotitoli"}},  // (game: 0x148)
     {{"Voice", "Voix", "Stimme", "Voz", "Voce"}},  // (game: 0x18d)
+    {{"Tap Triangle", "Appui Triangle", "Dreieck kurz", "Toque Triángulo", "Tocco Triangolo"}},  // (rac1)
     {{"Pause on Focus Loss", "Pause si inactif", "Pause ohne Fokus", "Pausa sin foco", "Pausa senza focus"}},
     {{"Intro Movies", "Vidéos d'intro", "Intro-Filme", "Vídeos de intro", "Filmati iniziali"}},
     {{"Fades", "Fondus", "Blenden", "Fundidos", "Dissolvenze"}},  // (rac1)

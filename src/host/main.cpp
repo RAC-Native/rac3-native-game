@@ -1487,7 +1487,7 @@ int main(int /*argc*/, char** /*argv*/) {
         if (game_frames > 0) {
             enhance::language_frame();
             enhance::advanced_game_frame();
-            enhance::controls_game_frame();  // (M21: the PC's next / previous weapon)
+            enhance::controls_game_frame(!online_game);  // (M21: the PC's next / previous weapon; Tap Triangle)
             enhance::control_style_game_frame(!online_game);  // (the Modern style: the aim on or off, the player's mode put back)
         }  // (M17: the text language set once the front end's bank is loaded, kept)
         {
