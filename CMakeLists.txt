@@ -55,8 +55,8 @@ set(RAC_GAME_APP_NAME rac3-native)
 set(RAC_GAME_ENV_PREFIX RAC3_)  # (every variable the engine reads keeps its RAC3_ name: RAC_ENV("DUALSENSE_OUT"))
 set(RAC_GAME_NAMESPACE rac3)
 set(RAC_GAME_ENGINE_API 0)
-# the engine release engine/ is pinned to (the tag v0.1.25, engine/CHANGELOG.md): the configure stops when they differ
-set(RAC_GAME_ENGINE_VERSION 0.1.25)
+# the engine release engine/ is pinned to (its tag, engine/CHANGELOG.md): the configure stops when they differ
+set(RAC_GAME_ENGINE_VERSION 0.1.28)
 set(RAC_GAME_TRACE_ID 3)  # (A3: the behaviour trace's header word)
 set(RAC_GAME_REQUIRED_OPTIONS -frounding-math -ffp-contract=off -fno-strict-aliasing)  # (checked by the engine)
 set(RAC_GAME_RENDERER_ROW "Options > Graphics > Renderer")  # (A2: the log's words when the GPU is lost)
@@ -70,8 +70,55 @@ endif()
 set(RAC_KNOB_WIN32_THREAD_LIST 0)  # (Windows: the profiler's thread list a system snapshot at each sample)
 set(RAC_KNOB_JOBS_ONE_CALLER 0)    # (the job pool: no mutex for two callers at once)
 set(RAC_KNOB_VU_OPERAND_STALLS 1)  # (the VU's operand stalls count for Q, P and the flags, as in the generated ports: tools/codegen/vu_timing.py)
-set(RAC_KNOB_VK_GPU_CHOICE 1)      # (RAC3_GPU=<a number, a part of the name>: the GPU that draws; no Options row yet)
+set(RAC_KNOB_VK_GPU_CHOICE 1)      # (Options > Display > GPU, RAC3_GPU=<a number, a part of the name>: the GPU that draws)
 set(RAC_KNOB_VK_RAY_TRACING 0)     # (the device's ray queries left off: RAC3 has no Water Reflections)
+# (Windows: the Direct3D 12 renderer beside Vulkan, Options > Graphics > Renderer or RAC3_RENDERER=d3d12, the engine's docs/d3d12.md.
+# RAC3_D3D12: AUTO, without dxc built without its shaders and never starting; REQUIRED, no dxc an error; OFF, left out)
+if(WIN32)
+    set(RAC3_D3D12 AUTO CACHE STRING "the Direct3D 12 renderer: AUTO (no shaders without dxc), REQUIRED (no dxc: an error) or OFF")
+    set_property(CACHE RAC3_D3D12 PROPERTY STRINGS AUTO REQUIRED OFF)
+    if(NOT RAC3_D3D12 STREQUAL "OFF")
+        # (what the layer and ImGui's DX12 backend use that an old MinGW-w64's headers have not: Ubuntu 24.04's, 11)
+        include(CheckCXXSourceCompiles)
+        check_cxx_source_compiles("
+            #include <windows.h>
+            #include <d3d12.h>
+            #include <dxgi1_6.h>
+            int main() {
+                PFN_D3D12_SERIALIZE_ROOT_SIGNATURE serialize = nullptr;
+                ID3D12GraphicsCommandList5* list = nullptr;
+                ID3D12DeviceRemovedExtendedData* dred = nullptr;
+                ID3D12InfoQueue* queue = nullptr;
+                IDXGIFactory6* factory = nullptr;
+                D3D12_FEATURE_DATA_D3D12_OPTIONS6 options = {};
+                D3D12_RAYTRACING_INSTANCE_DESC instance = {};
+                (void)serialize; (void)list; (void)dred; (void)queue; (void)factory; (void)options; (void)instance;
+                return D3D12_RAYTRACING_TIER_1_1 + D3D_SHADER_MODEL_6_6 + D3D12_SHADING_RATE_2X2;
+            }" RAC3_D3D12_HEADERS)
+        # (and an engine whose layer has the commands RAC3 records beyond RAC1's, a register for every push constant block and
+        # set_start_shaders, the last of the three to come: later than v0.1.26)
+        set(_rac3_d3d12_layer ${CMAKE_CURRENT_SOURCE_DIR}/engine)
+        if(RAC_ENGINE_DIR)
+            set(_rac3_d3d12_layer ${RAC_ENGINE_DIR})
+        endif()
+        set(_rac3_d3d12_draws "")
+        if(EXISTS ${_rac3_d3d12_layer}/src/rac/vk/d3d12/d3d12_host.h)
+            file(STRINGS ${_rac3_d3d12_layer}/src/rac/vk/d3d12/d3d12_host.h _rac3_d3d12_draws REGEX "^void set_start_shaders")
+        endif()
+        if(NOT _rac3_d3d12_draws)
+            if(RAC3_D3D12 STREQUAL "REQUIRED")
+                message(FATAL_ERROR "RAC3_D3D12=REQUIRED: this engine's Direct3D 12 layer cannot draw RAC3 (it needs an engine later than v0.1.26).")
+            endif()
+            message(STATUS "Direct3D 12: this engine's layer cannot draw RAC3 yet - left out")
+        elseif(RAC3_D3D12_HEADERS)
+            set(RAC_KNOB_VK_D3D12 1)
+        elseif(RAC3_D3D12 STREQUAL "REQUIRED")
+            message(FATAL_ERROR "RAC3_D3D12=REQUIRED: this compiler's Direct3D 12 headers are too old (MinGW-w64 12 or later).")
+        else()
+            message(STATUS "Direct3D 12: this compiler's headers are too old - left out")
+        endif()
+    endif()
+endif()
 # The movies' MPEG-2 pictures (the engine's ps2 group movie, its form rac3: engine docs/a5-gs-movie.md): FFmpeg's libavcodec
 # when pkg-config finds it (optional), the target ffmpeg_avcodec the engine links (RAC_KNOB_MOVIE_DECODER: 1 when it exists).
 # Without it the game's player finds a movie that cannot be opened.
@@ -122,12 +169,30 @@ if(RAC3_MOVIES)
     endif()
 endif()
 set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3 iop=rac3 movie=rac3 gs_emu=rac3 disc=rac3 world memcard padlib dispatch boot_loader)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
-set(RAC_GAME_OPT_IN content formats math collision moby anim control input ui)  # (math: the vector maths, which collision, moby and anim need; anim: the joints' poses, src/perf/pose.h; moby: the mobys' lists, src/perf/mobys.h; control: the Modern control style; input: keyboard, mouse and gamepads to the pad, src/host/game_input.h; collision: the queries, src/perf/collision.h; formats: the levels' decoders; content, the mods: the engine's rac::content, opt-in; runtime/kernel/mods.cpp, M8 of its docs/modding.md)
-# ---- online play (docs/online-mp.md step A, testing): src/net/online.h over the engine's opt-in module net. OFF: no module
-# list is named, so the engine gives RAC3 every module but the opt-in ones, as before; ON names that same list and net ----
+# The engine's opt-in modules RAC3 takes, one a line with what it is for (branches that add one each then merge easily)
+set(RAC_GAME_OPT_IN
+    content    # the mods: runtime/kernel/mods.cpp, M8 of its docs/modding.md
+    formats    # the levels' decoders
+    math       # the vector maths, which collision, moby and anim need
+    collision  # the queries: src/perf/collision.h
+    moby       # the mobys' lists: src/perf/mobys.h
+    anim       # the joints' poses: src/perf/pose.h
+    control    # the Modern control style
+    input      # keyboard, mouse and gamepads to the pad: src/host/game_input.h
+    ui         # the mouse in the full-screen menus: src/host/menu_mouse.cpp
+    look       # the levels' light files, the materials: src/render/mrp_lighting.cpp, mrp_materials.cpp
+    skin       # what Ratchet wears: src/render/skins.cpp
+    mods       # the mods' list, choices and page: src/enhance/mods_page.cpp
+    games      # where the earlier games' saves are
+    kept       # the settings kept with each save
+    progress   # the launcher's progress.json
+    ps2_card   # the saves to and from PS2 memory cards
+    crash      # a crash's report and message
+)
+# ---- online play (docs/online-mp.md step A, testing): src/net/online.h over the engine's opt-in module net, taken only when ON ----
 option(RAC3_NET "testing: online play, step A (src/net/online.h; needs an engine with the module net)" OFF)
 if(RAC3_NET)
-    set(RAC_GAME_MODULES platform io audio pad profiler jobs vk_safety vk verify ps2 facade engine content formats math collision moby anim net control input)
+    list(APPEND RAC_GAME_OPT_IN net)
 endif()
 # (local engine work: -DRAC_ENGINE_DIR=<a rac-engine checkout> instead of the submodule; tools/native/gate.sh refuses it)
 set(RAC_ENGINE_DIR "" CACHE PATH "a rac-engine checkout to build instead of the submodule engine/ (local engine work only)")
@@ -170,13 +235,25 @@ set(RAC3_VK_COMPILER_STAMP ${RAC3_VK_SHADERS_DIR}/compiler.txt)
 file(GLOB _rac3_vk_shader_parts CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders_*.py)
 # (and the C++ files whose OpenGL GLSL those parts read and put in Vulkan's form: tools/gen_vk_shaders_world.py)
 set(_rac3_vk_glsl_sources src/render/mrp_world_renderer.cpp src/render/mrp_tfrag_gpu.cpp src/render/mrp_moby_renderer.cpp
-    src/render/mrp_lighting.cpp src/render/mrp_particles.cpp src/mrp/mrp_batch.cpp)
+    src/render/mrp_lighting.cpp src/render/mrp_materials.cpp src/render/mrp_particles.cpp src/mrp/mrp_batch.cpp)
 list(TRANSFORM _rac3_vk_glsl_sources PREPEND ${CMAKE_SOURCE_DIR}/)
+# (and the engine's: the lights' and the materials' GLSL of rac::look)
+if(RAC_ENGINE_DIR)
+    get_filename_component(_rac3_engine_src "${RAC_ENGINE_DIR}/src" ABSOLUTE BASE_DIR ${CMAKE_BINARY_DIR})
+else()
+    set(_rac3_engine_src ${CMAKE_SOURCE_DIR}/engine/src)
+endif()
+list(APPEND _rac3_vk_glsl_sources ${_rac3_engine_src}/rac/look/look_glsl.py ${_rac3_engine_src}/rac/look/light_glsl.h ${_rac3_engine_src}/rac/look/material_glsl.h
+    ${_rac3_engine_src}/rac/scene/shaders/model_light.glsl)
+# (and for OpenGL the engine's model_light.glsl as a string: mrp_world_renderer.cpp)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_rac3_engine_src}/rac/scene/shaders/model_light.glsl)
+file(READ ${_rac3_engine_src}/rac/scene/shaders/model_light.glsl _rac3_model_light)
+file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated_glsl/model_light_glsl.inc CONTENT "R\"GLSL(@_rac3_model_light@)GLSL\"\n" @ONLY)
 file(MAKE_DIRECTORY ${RAC3_VK_SHADERS_DIR})
 file(CONFIGURE OUTPUT ${RAC3_VK_COMPILER_STAMP} CONTENT "${_rac3_vk_compiler}\n")
 add_custom_command(
     OUTPUT ${RAC3_VK_SHADERS_CPP} ${RAC3_VK_SHADERS_DIR}/runtime/vk/vk_shaders.h
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders.py ${RAC3_VK_SHADERS_DIR} "${_rac3_vk_compiler}"
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders.py ${RAC3_VK_SHADERS_DIR} "${_rac3_vk_compiler}" "${_rac3_engine_src}"
     DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders.py ${_rac3_vk_shader_parts} ${_rac3_vk_glsl_sources} ${RAC3_VK_COMPILER_STAMP}
     COMMENT "Vulkan shaders (tools/gen_vk_shaders.py)"
     VERBATIM)
@@ -194,6 +271,29 @@ target_include_directories(rac3_vk PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR
 target_link_libraries(rac3_vk PUBLIC volk glfw imgui)
 add_dependencies(rac3_vk rac3_vk_shaders)
 
+# ---- the Direct3D 12 renderer's shaders (Windows; the engine's docs/d3d12.md; RAC3_D3D12 above): made from the Vulkan renderer's GLSL
+# when the game is built, by tools/gen_d3d12_shaders.py with the engine's tools/d3d12/gen_shaders.py (glslc, SPIRV-Cross, then
+# DXC: Microsoft's DirectXShaderCompiler, which engine/tools/rac_setup/windows/toolchain.ps1 puts in .toolchain/dxc/) ----
+if(RAC_KNOB_VK_D3D12)
+    set(_rac3_d3d12_required "")
+    if(RAC3_D3D12 STREQUAL "REQUIRED")
+        set(_rac3_d3d12_required REQUIRED)
+    endif()
+    rac_vk_d3d12_shaders(rac3_vk SCRIPT ${CMAKE_SOURCE_DIR}/tools/gen_d3d12_shaders.py
+        DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders.py ${_rac3_vk_shader_parts} ${_rac3_vk_glsl_sources}
+        DXC_HINTS ${CMAKE_SOURCE_DIR}/.toolchain/dxc/bin/x64
+        ${_rac3_d3d12_required})
+    target_compile_definitions(rac3_vk PUBLIC RAC3_HAVE_D3D12=1)
+    target_sources(imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp)
+    # (testing, not in the game: every pipeline made on this machine's device, docs/vulkan.md)
+    add_executable(rac3-d3d12-pipelines EXCLUDE_FROM_ALL tests/d3d12/pipelines.cpp)
+    target_link_libraries(rac3-d3d12-pipelines PRIVATE rac3_vk rac::vk)
+    if(MINGW)
+        target_link_options(rac3-d3d12-pipelines PRIVATE -static)
+    endif()
+    target_link_libraries(imgui PUBLIC d3d12 dxgi d3dcompiler)  # (ImGui's DX12 backend compiles its two shaders with d3dcompiler_47, part of Windows)
+endif()
+
 # ---- runtime/ : the PS2 hardware layer only (EE / VU / GS), no game logic ----
 add_library(rac3_runtime STATIC
     runtime/kernel/mods.cpp  # (M8 of the engine's docs/modding.md: the mods' builds through rac::content)
@@ -208,7 +308,7 @@ target_link_libraries(rac3_runtime PUBLIC rac::ps2)  # (A4: the PS2 runtime, rac
 add_library(rac3_session_clock STATIC src/host/session_clock.cpp)
 target_link_libraries(rac_ps2 PRIVATE rac3_session_clock)
 target_link_libraries(rac3_runtime PRIVATE rac::platform)  # (A1: the engine's include path for runtime/'s own .cpp files, never its users')
-target_link_libraries(rac3_runtime PRIVATE rac::content)  # (the mods: runtime/kernel/mods.cpp)
+target_link_libraries(rac3_runtime PRIVATE rac::content rac::mods)  # (the mods: runtime/kernel/mods.cpp)
 # (M23: the GS replica's drawing with Vulkan, gs_draw.cpp; PRIVATE: nothing of it reaches the game's units' flags. A2: the device
 # context and the profiler are the engine's)
 target_link_libraries(rac3_runtime PRIVATE rac3_vk rac::vk rac::profiler)
@@ -251,7 +351,7 @@ set(RAC3_HOST_SOURCES
     src/host/ee_run_state.cpp  # (what a stretch of code changes beside EE memory, saved and put back: port_check, the widened view)
     src/perf/collision.cpp  # (the collision queries from the engine, on every level; its docs/shared-collision.md)
     src/host/port_check.cpp  # (testing: the hand ports checked in place against the originals, RAC3_PORT_CHECK)
-    src/host/crash_report.cpp  # (M32, testing: the crash reporter, RAC3_CRASH_REPORT; docs/native.md)
+    src/host/crash_report.cpp  # (the crash report and its message, the engine's rac::crash; docs/native.md)
     src/host/behav_trace.cpp  # (M26, testing: the behaviour trace's fields, RAC3_BEHAV_TRACE; docs/native.md)
     src/game/bridge/guard.cpp  # (M26, testing: the bridge guard's RAC3 part, RAC3_BRIDGE_GUARD; docs/native.md)
     # src/mrp/ : the Modern Rendering Pipeline's host code (docs/mrp.md; decision 10: the world's and the mobys' skinning's
@@ -281,6 +381,7 @@ set(RAC3_HOST_SOURCES
     src/render/mrp_tfrag_gpu.cpp
     src/render/mrp_scene.cpp
     src/render/mrp_moby_renderer.cpp
+    src/render/mrp_moby_normals.cpp
     src/render/render_view.cpp
     src/render/view_flight.cpp
     src/render/view_widen.cpp
@@ -288,6 +389,8 @@ set(RAC3_HOST_SOURCES
     src/render/hud_wide.cpp
     src/render/view_lod.cpp
     src/render/mrp_lighting.cpp  # (M12: rac1's modern lighting, docs/lighting.md)
+    src/render/mrp_materials.cpp  # (rac1's Surface Detail through the engine's rac::look, docs/materials.md)
+    src/render/skins.cpp  # (what Ratchet wears, through the engine's rac::skin, docs/skins.md)
     src/render/mrp_particles.cpp  # (M14: rac1's ambient particles, docs/particles.md)
     src/enhance/graphics.cpp  # (M7: the Graphics settings, rac1's preferences; docs/settings.md)
     src/enhance/graphics_page.cpp  # (M7: the in-game Graphics page, src/game/ovl/gui_pages.h)
@@ -296,12 +399,14 @@ set(RAC3_HOST_SOURCES
     src/enhance/voice.cpp  # (M19: Voice apart from the text: the asset lookup's hook, the movies' track; docs/settings.md)
     src/enhance/bug_fixes.cpp  # (Bug Fixes: the original's own bugs, a switch each; docs/bug-fixes.md)
     src/enhance/fades.cpp  # (M19: Fades Original / Fast: the screen fade's hook; docs/settings.md)
+    src/enhance/mods_page.cpp  # (Options > Mods; docs/mods.md)
     src/enhance/page_text.cpp  # (M20: our pages' texts in the five languages; docs/settings.md)
     src/enhance/controls.cpp  # (M21: the PC's next / previous weapon; docs/input.md)
     src/enhance/control_style.cpp  # (the Modern control style, R1: L2 aims on the game's lock-strafe; docs/input.md)
     src/enhance/corrected_texts.cpp  # (Corrected Texts: the PAL disc's corrections of the North American texts; docs/settings.md)
     src/enhance/corrected_texts_list.cpp  # (its allow-list: numbers only, generated by scratch/ct/gen_list.py)
     src/host/audio_out.cpp
+    src/host/progress.cpp  # (the launcher's progress.json; docs/settings.md)
 )
 if(WIN32)
     list(APPEND RAC3_HOST_SOURCES src/platform/win32/rac3-native.rc)
@@ -316,9 +421,17 @@ set_property(SOURCE src/host/ui_atlas.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "$
 target_sources(rac3-native PRIVATE src/host/ui_atlas.cpp)
 target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_formats rac3_vk miniaudio_headers ${CMAKE_DL_LIBS})
 target_link_libraries(rac3-native PRIVATE rac::control)  # (the Modern control style's settings, rows and shots; docs/input.md)
+target_link_libraries(rac3-native PRIVATE rac::kept)  # (the settings kept with each save; docs/settings.md)
 target_link_libraries(rac3-native PRIVATE rac::pad)  # (A0: the gamepad's rumble and a DualSense's report, M21's, in the engine; docs/input.md)
 target_link_libraries(rac3-native PRIVATE rac::platform rac::audio rac::vk)  # (A1: the OS, the mix's limiter, the Vulkan safety net; A2: the Vulkan device context)
-target_link_libraries(rac3-native PRIVATE rac::collision rac::input)  # (src/perf/collision.cpp; src/host/host_pad.cpp)
+target_link_libraries(rac3-native PRIVATE rac::skin stb_headers)  # (src/render/skins.cpp)
+target_link_libraries(rac3-native PRIVATE rac::look)  # (the levels' light files, the materials' table and GLSL: src/render/mrp_lighting.cpp, mrp_materials.cpp)
+target_link_libraries(rac3-native PRIVATE rac::collision rac::input rac::games)  # (src/host/earlier_saves.cpp; src/perf/collision.cpp; src/host/host_pad.cpp)
+target_link_libraries(rac3-native PRIVATE rac::mods)  # (Options > Mods: src/enhance/mods_page.cpp)
+target_link_libraries(rac3-native PRIVATE rac::progress)  # (src/host/progress.cpp)
+target_link_libraries(rac3-native PRIVATE rac::ps2_card)  # (--save-list, --save-import, --save-export: src/host/main.cpp)
+target_link_libraries(rac3-native PRIVATE rac::crash)  # (a crash's report and message: src/host/crash_report.cpp)
+target_compile_definitions(rac3-native PRIVATE RAC3_VERSION="${PROJECT_VERSION}")
 target_link_libraries(rac3-native PRIVATE rac::ui)  # (the mouse in the full-screen menus: src/host/menu_mouse.cpp)
 target_link_libraries(rac3-native PRIVATE rac::verify)  # (A3, testing: the behaviour trace's file, the bridge guard's core)
 target_link_libraries(rac3-native PRIVATE rac::profiler rac::jobs)  # (A2: the frame profiler, RAC3_PROFILER_*; the job pool, which nothing calls yet)
@@ -326,6 +439,7 @@ target_link_libraries(rac3-native PRIVATE ${RAC3_LEVEL_UNITS})  # (the levels af
 if(TARGET rac3_vu0l)
     target_link_libraries(rac3-native PRIVATE rac3_vu0l)  # (M30b: the levels' VU0 copies after level 1 and their index: src/game/CMakeLists.txt)
 endif()
+target_include_directories(rac3-native PRIVATE ${CMAKE_BINARY_DIR}/generated_glsl)  # (model_light_glsl.inc)
 if(RAC3_DEVTOOLS)
     target_link_libraries(rac3-native PRIVATE rac3_devtools)
     target_compile_definitions(rac3-native PRIVATE RAC3_DEVTOOLS=1)
@@ -360,10 +474,21 @@ target_link_libraries(rac3-bug-fixes-test PRIVATE rac3_runtime)
 
 # ---- the setup's mod cooker: each mod in mods/ cooked by the engine's cookers into assets/generated/mods/ (src/setup/mod_cook.cpp) ----
 add_executable(rac3-modcook src/setup/mod_cook.cpp)
-target_link_libraries(rac3-modcook PRIVATE rac::content)
+target_include_directories(rac3-modcook PRIVATE ${CMAKE_SOURCE_DIR})  # (runtime/kernel/mod_steps.h: the steps, shared with the game)
+target_link_libraries(rac3-modcook PRIVATE rac::content rac::mods)
 if(WIN32)
+    target_sources(rac3-modcook PRIVATE src/platform/win32/rac3-native.rc)  # (its manifest: paths in UTF-8, as the game)
     target_link_options(rac3-modcook PRIVATE -static)
 endif()
+
+# ---- the skins on made-up pictures, no disc needed: cmake --build build --target rac3-skins-test (tests/skins/skins_test.cpp) ----
+add_executable(rac3-skins-test EXCLUDE_FROM_ALL tests/skins/skins_test.cpp src/render/skins.cpp src/enhance/graphics.cpp)
+target_include_directories(rac3-skins-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(rac3-skins-test PRIVATE rac::platform rac::skin stb_headers)
+
+# ---- the mods and their page on made-up mods, no disc needed: cmake --build build --target rac3-mods-test (tests/mods/mods_test.cpp) ----
+add_executable(rac3-mods-test EXCLUDE_FROM_ALL tests/mods/mods_test.cpp src/enhance/mods_page.cpp src/enhance/page_text.cpp)
+target_link_libraries(rac3-mods-test PRIVATE rac3_runtime rac::content rac::mods)
 
 # ---- the setup's asset pack: the engine's rac-pack (target rac_pack) beside the game's tools, assets/generated/mrp made into
 # assets/generated/mrp.pack (tools/setup.py; the game reads it through src/formats/generated_pack.h) ----

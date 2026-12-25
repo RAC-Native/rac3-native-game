@@ -26,6 +26,8 @@ their defaults are rac1's preset High, what Enhanced first shows.
 | Secondary Lights (`secondary_lights`) | Off, Game's, All | All | the game's 8 dynamic point lights per pixel (below: their term is in the vertex colours already; what changes is where their cube shadow hides them). All: besides, the level's zone lights, added (their place and colour the game's data, their reach ours: [Point lights](#point-lights-m13)) |
 | Ambient Occlusion (`ambient_occlusion`, rac1's values 0..10) | Off, SSAO, SSAO+, HBAO, GTAO, GTAO 1/2, SSAO 1/2, SSAO+ 1/2, HBAO 1/2, MXAO, MXAO 1/2 | MXAO | M12's depth-only SSAO (12 taps); M18 rac1's other modes ([below](#the-other-occlusion-modes-m18)); the 1/2 ones at half the 3D's resolution. RAC3's files before M18 had 2 for SSAO 1/2: read as 6 |
 | Sun Rays (`sun_rays_quality`) | Off, Low, Medium, High | Low | rac1's shafts of light from the sky's openings toward the sun |
+| Surface Detail (`surface_detail`) | Off, On | Off | the materials the level's light file names ([materials.md](materials.md)) |
+| Per-Pixel Lighting (`pixel_lighting`) | Off, On | Off | the light on the models' smooth normals ([below](#per-pixel-lighting)) |
 
 Testing overrides (environment, over the rows as they act: with Graphics Original all off): `RAC3_LIGHTING` (0 off, 1..3 Low..High),
 `RAC3_LIGHTING_SUN` (0: Lighting Original's sun off), `RAC3_AO` (rac1's values, M18: 2 is SSAO+ now, 6 SSAO 1/2),
@@ -58,8 +60,26 @@ rac1's `set_sun` / `game_sun` / `fit_cascades` as they are: of a set's two light
 direction toward it), its weight its share of the set's brightest; set 0's direction and key light whenever set 0 has a sun, the weight
 the hero's sets' (blended by +0x3a); turned at most 1 degree a frame, its weight faded 1 / 30 a frame; no sun where the zone's light
 comes from below. Three cascades at 18 / 60 / 220 units, each slice's bounding sphere in an orthographic box snapped to its texels,
-reaching 400 units toward the sun. What rac1 adds from its level files (the level's own sun, lights placed by hand, emissive surfaces,
-materials, particles) has no RAC3 files yet; its interiors are a table in our source (below).
+reaching 400 units toward the sun. Of what rac1 adds from its level files, RAC3 reads the level's own sun, the
+lights placed by hand, the interiors (below) and the surfaces' materials and glow ([materials.md](materials.md)); lights on objects and
+particles not yet.
+
+## The level's light file
+
+`data/lights/levelNN.txt`, rac1's format, read by the engine's `rac::look` when the level changes (`look_ensure` in
+`src/render/mrp_lighting.cpp`; `RAC3_LIGHTS_DIR`: another folder). Our numbers only, nothing from the disc. What RAC3 draws of it:
+
+| line | what |
+|---|---|
+| `light x y z  r g b  intensity radius flicker on` | a lamp placed by hand, with Secondary Lights All, beside the zone lights |
+| `sun <azimuth> <elevation>` | the sun's direction (degrees), where the game has a sun |
+| `sun_rays off`, `sun_rays_strength <0..2>` | the sun's rays on this level |
+| `interior x0 y0 z0 x1 y1 z1`, `interior_set <n>` | the interiors (below): a box around the camera, or the hero's light set |
+| `material ...`, `emissive ...` | a texture drawn as a material, or glowing: [materials.md](materials.md). An armor's go into `classes.txt`, read on every level |
+
+The others of rac1's (lights on objects, particles) are read and counted in the log, not drawn yet. A
+mod's `look/levelNN.txt` is a layer over the file, with the changed lines only ([mods.md](mods.md)). With Graphics: Original none of
+it is seen. The files ship with the game: a package must have `data/lights` beside the program.
 
 ## Interiors (M13)
 
@@ -67,12 +87,11 @@ rac1's choice, not the game's: a hall, a ship's hold or a station is lit by its 
 of the roof covers the floor and the relighting takes the key light off the walls (level 3's floor went dark, level 8's pillars
 green). In an interior the sun is off - its weight faded to 0 over 18 frames (rac1's `kInteriorFade`, about 0.3 s), at once on a new
 level - and the picture is the original's lighting, with the point lights and the occlusion on top. Code: `interior_here` in
-`src/render/mrp_lighting.cpp`, the table `src/render/mrp_interiors.inc`.
+`src/render/mrp_lighting.cpp`, the places `data/lights/levelNN.txt`.
 
-**Which places.** rac1 marks them in its level files (`interior` boxes around the camera, `interior_set` light sets). RAC3 has no files,
-and the survey (below) found nothing in the game's data that says "indoors", so the places are a table of ours, level numbers and light
-set numbers only, nothing from the disc: `{level, -1}` the whole level, `{level, n}` where the hero is lit with the level's light set n
-(moby +0x38, rac1's `interior_set`). `RAC3_INTERIORS=0` (testing) turns the table off.
+**Which places.** rac1 marks them in its level files (`interior` boxes around the camera, `interior_set` light sets). The survey
+(below) found nothing in the game's data that says "indoors", so the places are our choice, in the level's light file: a box larger than
+the level for the whole of it, or the hero's light set (moby +0x38). `RAC3_INTERIORS=0` (testing) turns them off.
 
 | Level | Mark | Why |
 |---|---|---|
@@ -125,6 +144,27 @@ Read-only reversing of where RAC3's point lights come from (level 1's code; the 
   0.5 x n.l x (1 - d / r)); with Dynamic Shadows the nearest four cast cube shadows, cast by the mobys alone (rac1's rule for its
   lights placed by hand). Level 3 (`scratch/m13/za_3`): a faint warm glow along the hall (at most 10 of 255); level 2: the hut by the
   hero's start lit from inside its door (at most 51).
+
+## Per-Pixel Lighting
+
+Options > Graphics > Per-Pixel Lighting (Off, On; key `pixel_lighting`, rac1's; `RAC3_PIXEL_LIGHT` 0 / 1 over it, testing). Off by
+default, not in the presets, experimental; with Graphics Enhanced and Lighting not Original. On, the sun's relighting and the lamps
+turn smoothly over the characters and the objects, where the triangles' own normals show the triangles.
+
+- **What it covers**: the mobys (Ratchet, enemies, crates, ships ...). The world (tfrag, tie, shrub) keeps the triangle's normal: its
+  draws carry none. A moby cut by the picture's edge is drawn by the game's clipping program for the cut parts: those keep it too.
+- **The normals** (`src/render/mrp_moby_normals.{h,cpp}`): the chain has no normals, only the colours lit with them on the EE. They are
+  worked out from the skinned positions, on the scene's worker: the triangles' normals summed over the vertices at one place, over all
+  the packets of the moby. The class's own normals (two angle bytes a vertex) tell a triangle's outer side and keep the hard edges
+  hard. They go after the colours in the moby's record, only with the option on: off, the records are as they were.
+- **The shaders**: `MRP_PX`, forms of the lit programs of their own (`kPxProgs`): the vertex program turns the normal into the world as
+  `sh_vertex` does the point; the fragment's is the engine's `px_world` (`rac/look/light_glsl.h`): the key light taken off with the
+  normal as the vertices' colour has it, the sun put back with the pixel's. The game's other lights stay in the vertices' colours.
+- **The cost**: the mobys' vertices are not taken from the ones the shadow pass keeps (`RAC3_PERF_CASTER_REPLAY`: those have no normal),
+  so their VU arithmetic runs once more a pass; the normals take about 0.05 microseconds a vertex on the worker (a sphere of 126
+  vertices, measured in the cloud). Not measured in the game yet.
+
+At the run's end: `[lighting] N draws of mobys lit per pixel`.
 
 ## How it is drawn (what differs from rac1)
 

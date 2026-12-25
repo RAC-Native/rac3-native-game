@@ -13,10 +13,12 @@
 #include <mrp/world_assets.h>
 #include <profiler/host_profiler.h>
 #include <render/mrp_lighting.h>
+#include <render/mrp_materials.h>
 #include <render/mrp_moby_renderer.h>
 #include <render/mrp_particles.h>
 #include <render/mrp_tfrag_gpu.h>
 #include <render/mrp_world_scene.h>
+#include <render/skins.h>
 #include <runtime/gs/gs_draw.h>
 #include <runtime/gs/gs_draw_vk.h>
 #include <runtime/vk/vk_context.h>
@@ -26,6 +28,7 @@
 #include <runtime/kernel/mods.h>
 
 #include <rac/facade/index_range.h>
+#include <rac/look/light_glsl.h>
 
 #include <glad/glad.h>
 #define GLFW_INCLUDE_NONE
@@ -86,8 +89,23 @@ struct Level {
     std::vector<Bucket> buckets;
     double ms_read = 0, ms_upload = 0;
     bool preloaded = false;
+    // the skin Ratchet wears (skins.h; -1 none): its textures' arrays after the level's own in `buckets`, and their places
+    int skin = -1;
+    size_t own_buckets = 0;
+    std::map<std::pair<int, int>, TexRef> skin_ref;  // (table, index)
 };
 Level g_level;
+
+// orig: (none) a run's texture in the level's arrays: the worn skin's in its place when it changes it; null when it is not known
+const TexRef* tex_ref(uint32_t table, int32_t tex) {
+    if (tex < 0 || table >= g_level.ref.size() || static_cast<size_t>(tex) >= g_level.ref[table].size()) return nullptr;
+    if (!g_level.skin_ref.empty() && table >= static_cast<uint32_t>(mrpm::kTableArmor)) {
+        const auto it = g_level.skin_ref.find({static_cast<int>(table), tex});
+        if (it != g_level.skin_ref.end()) return &it->second;
+    }
+    const TexRef& r = g_level.ref[table][static_cast<size_t>(tex)];
+    return r.bucket >= 0 ? &r : nullptr;
+}
 
 }  // namespace
 
@@ -161,6 +179,21 @@ void vk_upload_bucket(const Level& L, Bucket& b, uint32_t layers) {
     vk::transition_image(vk::cmd(), b.img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
+// orig: (none) each texture of the armor files' tables (Ratchet's) that is drawn, its level 0 as RGBA with the GS's alpha
+template <typename F>
+void armor_textures(const Level& L, F&& each) {
+    auto csm1 = [](uint32_t i) { return ((i & 0x08) != 0) != ((i & 0x10) != 0) ? i ^ 0x18u : i; };
+    std::vector<uint32_t> px;
+    for (size_t k = static_cast<size_t>(mrpm::kTableArmor); k < L.tex.size(); ++k)
+        for (size_t i = 0; i < L.tex[k].size(); ++i) {
+            if (L.ref[k][i].bucket < 0) continue;
+            const formats::Texture& t = L.tex[k][i];
+            px.resize(static_cast<size_t>(t.width) * t.height);
+            for (size_t q = 0; q < px.size(); ++q) px[q] = t.palette[csm1(t.mips[0][q])];
+            each(static_cast<int>(k), static_cast<int>(i), t, px);
+        }
+}
+
 // orig: (none) the level's textures (the world's, the mobys': read ahead by the level's load, else now) to RGBA (palette[CSM1 index],
 // the GS's 0..0x80 alpha kept) in one texture array per size, every mip (rac1's load_textures)
 void load_textures(Level& L) {
@@ -172,6 +205,7 @@ void load_textures(Level& L) {
     const auto t0 = std::chrono::steady_clock::now();
     L.tex = std::move(pt->tables);
     if (L.tex.size() < 3) L.tex.resize(3);
+    materials_sheet(L.id, L.tex);
     L.ref.assign(L.tex.size(), {});
     for (size_t k = 0; k < L.tex.size(); ++k) {
         L.ref[k].assign(L.tex[k].size(), TexRef{});
@@ -242,17 +276,108 @@ void load_textures(Level& L) {
         }
     }
     if (!vk::is_active()) glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    L.own_buckets = L.buckets.size();
+    if (skins::dumping())  // (testing, skins.h)
+        armor_textures(L, [](int table, int i, const formats::Texture& t, const std::vector<uint32_t>& px) { skins::dump(table - mrpm::kTableArmor, i, t.width, t.height, px.data()); });
     L.ms_upload = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     std::fprintf(stderr, "[mrpw] level %d's textures: %zu tables, %zu arrays; read in %.0f ms (%s), made and uploaded in %.0f ms\n", L.id, L.tex.size(), L.buckets.size(),
                  L.ms_read, L.preloaded ? "ahead, at the level's load" : "now", L.ms_upload);
 }
 
-void free_level(Level& L) {
-    for (Bucket& b : L.buckets) {
+void free_buckets(Level& L, size_t from) {
+    for (size_t i = from; i < L.buckets.size(); ++i) {
+        Bucket& b = L.buckets[i];
         if (b.img.image != VK_NULL_HANDLE) vk::destroy_image(b.img);  // (M23)
         if (b.tex != 0) glDeleteTextures(1, &b.tex);
     }
+    L.buckets.resize(std::min(from, L.buckets.size()));
+}
+void free_level(Level& L) {
+    free_buckets(L, 0);
     L = Level{};
+}
+
+// orig: (none) the array of a skin's textures of one size, every mip the draws can ask for. False: no memory for it
+bool upload_skin_bucket(Bucket& b, const std::vector<std::shared_ptr<const skins::Texture>>& layers) {
+    const uint32_t n = static_cast<uint32_t>(layers.size());
+    if (vk::is_active()) {
+        vk::create_image(b.w, b.h, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, b.img, n, 0,
+                         VK_IMAGE_VIEW_TYPE_2D_ARRAY, b.levels);
+        if (b.img.image == VK_NULL_HANDLE) return false;
+        size_t total = 0;
+        for (uint32_t l = 0; l < b.levels; ++l) total += layers[0]->mips[l].size() * 4 * n;
+        const vk::RingAlloc ra = vk::alloc_ring(std::max<size_t>(total, 16), 16);
+        if (ra.ptr == nullptr) return vk::destroy_image(b.img), false;
+        std::vector<VkBufferImageCopy> regions;
+        size_t at = 0;
+        for (uint32_t layer = 0; layer < n; ++layer)
+            for (uint32_t l = 0; l < b.levels; ++l) {
+                const std::vector<uint32_t>& px = layers[layer]->mips[l];
+                std::memcpy(static_cast<uint8_t*>(ra.ptr) + at, px.data(), px.size() * 4);
+                VkBufferImageCopy c{};
+                c.bufferOffset = ra.offset + at;
+                c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, layer, 1};
+                c.imageExtent = {std::max(1u, b.w >> l), std::max(1u, b.h >> l), 1};
+                regions.push_back(c);
+                at += px.size() * 4;
+            }
+        vk::end_rendering();
+        vk::transition_image(vk::cmd(), b.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        vkCmdCopyBufferToImage(vk::cmd(), ra.buffer, b.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(regions.size()), regions.data());
+        vk::transition_image(vk::cmd(), b.img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        return true;
+    }
+    glGenTextures(1, &b.tex);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, b.tex);
+    for (uint32_t l = 0; l < b.levels; ++l) {
+        const GLsizei w = static_cast<GLsizei>(std::max(1u, b.w >> l)), h = static_cast<GLsizei>(std::max(1u, b.h >> l));
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, static_cast<GLint>(l), GL_RGBA8, w, h, static_cast<GLsizei>(n), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        for (uint32_t layer = 0; layer < n; ++layer)
+            glTexSubImage3D(GL_TEXTURE_2D_ARRAY, static_cast<GLint>(l), 0, 0, static_cast<GLint>(layer), w, h, 1, GL_RGBA, GL_UNSIGNED_BYTE, layers[layer]->mips[l].data());
+    }
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(b.levels) - 1);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    return true;
+}
+
+// orig: (none) once a frame, before its draws: the worn skin's textures made and uploaded when it or the level changed, the one
+// before let go. A skin's texture keeps its original's `opaque` and never more mips than it, so what the scene sorted and kept by
+// them holds. The campaign's levels and the vid-comics only: the multiplayer's (40 and on) have more than one Ratchet
+void wear_skin(Level& L) {
+    const int skin = L.id < 40 ? skins::worn() : -1;
+    if (skin == L.skin) return;
+    L.skin = skin;
+    L.skin_ref.clear();
+    free_buckets(L, L.own_buckets);
+    if (skin < 0) return;
+    std::map<std::pair<uint32_t, uint32_t>, std::vector<std::pair<std::pair<int, int>, std::shared_ptr<const skins::Texture>>>> by_size;
+    armor_textures(L, [&](int table, int i, const formats::Texture& t, const std::vector<uint32_t>& px) {
+        const bool opaque = L.ref[static_cast<size_t>(table)][static_cast<size_t>(i)].opaque;
+        if (auto s = skins::texture(skin, t.width, t.height, px.data(), opaque)) by_size[{s->w, s->h}].push_back({{table, i}, std::move(s)});
+    });
+    for (auto& [size, list] : by_size) {
+        Bucket b;
+        b.w = size.first;
+        b.h = size.second;
+        std::vector<std::shared_ptr<const skins::Texture>> layers;
+        std::map<std::pair<int, int>, TexRef> refs;
+        for (const auto& [at, t] : list) {
+            // (the same picture in several armor files: one layer)
+            const auto same = std::find(layers.begin(), layers.end(), t);
+            TexRef r = L.ref[static_cast<size_t>(at.first)][static_cast<size_t>(at.second)];
+            r.bucket = static_cast<int>(L.buckets.size());
+            r.layer = static_cast<uint32_t>(same - layers.begin());
+            r.mips = std::min<uint32_t>(r.mips, static_cast<uint32_t>(t->mips.size()));
+            b.levels = std::max(b.levels, r.mips);
+            if (same == layers.end()) layers.push_back(t);
+            refs[at] = r;
+        }
+        if (!upload_skin_bucket(b, layers)) continue;  // (the original's stay)
+        L.buckets.push_back(std::move(b));
+        L.skin_ref.merge(refs);
+    }
+    std::fprintf(stderr, "[skins] level %d: %s changes %zu of Ratchet's textures\n", L.id, skins::name(skin).c_str(), L.skin_ref.size());
 }
 
 // ---- the shaders ---------------------------------------------------------------------------------------------------------------
@@ -599,7 +724,14 @@ void main() {
 #ifdef MRP_LIT
     sh_prepare();  // (M12, the lit programs: mrp_lighting.h; in uniform control flow, the derivatives)
 #endif
+#ifdef MRP_PX
+    vShNormal = vShNormalP / vShW.w;  // (Per-Pixel Lighting: the engine's, on the face's normal and point of sh_prepare)
+    px_world();
+#endif
     vec4 c = vColor;
+#ifdef MRP_MAT
+    vec3 c_game = c.rgb;  // (the game's vertex colour: what the materials, mrp_materials.h, take as the original's light)
+#endif
 #ifdef MRP_LIT
     if (uShPass == 0) c.rgb = sh_apply(c.rgb);
 #endif
@@ -616,6 +748,9 @@ void main() {
                 int level = lod <= 0.0 ? 0 : min(int(floor(lod + 0.5)), uMipMxl);
                 idx = clamp(level, 0, uMipN);
             }
+#ifdef MRP_MAT
+            st = sh_mat_uv(st, uint(uMatSlot));
+#endif
             if (vClamp.x <= vClamp.z) st = clamp(st, vClamp.xy, vClamp.zw);
             if (uMipFull != 0) t = textureLod(uArr, vec3(st, uLayer), clamp(textureQueryLod(uArr, st).y, 0.0, float(uMipN)));
             else t = textureLod(uArr, vec3(st, uLayer), float(idx));
@@ -624,6 +759,14 @@ void main() {
         else if (uTfx == 1) { o.rgb = t.rgb; o.a = uTcc != 0 ? t.a : c.a; }
         else if (uTfx == 2) { o.rgb = t.rgb * c.rgb * (255.0 / 128.0) + c.a; o.a = uTcc != 0 ? t.a + c.a : c.a; }
         else { o.rgb = t.rgb * c.rgb * (255.0 / 128.0) + c.a; o.a = uTcc != 0 ? t.a : c.a; }
+#ifdef MRP_MAT
+        {   // (rac1's: the glow, then the material, on the texel lit; orig: the texel as the original's lighting shows it)
+            uint slot = uint(uMatSlot);
+            vec3 orig = uTfx == 1 ? t.rgb : t.rgb * c_game * (255.0 / 128.0) + (uTfx >= 2 ? c.a : 0.0);
+            o.rgb = sh_emissive(o.rgb, orig, t.rgb, slot);
+            o.rgb = sh_material(o.rgb, orig, t.rgb, uTfx == 1 ? vec3(1.0) : c.rgb * (255.0 / 128.0), slot);
+        }
+#endif
     }
     o = clamp(o, 0.0, 1.0);
 #ifdef MRP_LIT
@@ -691,7 +834,10 @@ constexpr int kReplMD = kAllProgs + 9 * kProgs, kReplMF = kAllProgs + 10 * kProg
 constexpr int kOStore = kAllProgs + 11 * kProgs, kOWRepl = kAllProgs + 12 * kProgs, kOWReplE = kAllProgs + 13 * kProgs, kOWReplM = kAllProgs + 14 * kProgs,
               kOWReplME = kAllProgs + 15 * kProgs;
 constexpr int kCastSolidProg = kAllProgs + 16 * kProgs;  // (M51) RAC3_PERF_CASTER_OPT: solid casters from 16B wpc_pos
-constexpr int kDropProgs = kCastSolidProg + 1;  // (M59, Vulkan, RAC3_PERF_FX_DROP) [kDropProgs + d - 1]: the stream's, its fragment program gen_vk_shaders_world.py's world_fs with drop d (1, 2)
+// (Per-Pixel Lighting, docs/lighting.md) the lit mobys' with their vertices' normals (MRP_PX; late / early tests): in OpenGL made at their
+// first batch (form_prog)
+constexpr int kPxProgs = kCastSolidProg + 1;
+constexpr int kDropProgs = kPxProgs + 2;  // (M59, Vulkan, RAC3_PERF_FX_DROP) [kDropProgs + d - 1]: the stream's, its fragment program gen_vk_shaders_world.py's world_fs with drop d (1, 2)
 constexpr int kProgSlots = kDropProgs + 2;
 static_assert(kProgSlots <= 128, "VkPipeKey::packed keeps the program in 7 bits (the eighth is the depth clamp's)");
 GLuint g_prog[kProgSlots] = {};
@@ -706,6 +852,18 @@ GLuint g_vao = 0, g_tfrag_vao = 0;
 GLuint g_rec_buf = 0, g_sv_buf = 0, g_desc_buf = 0, g_cmda_buf = 0, g_cmde_buf = 0;
 size_t g_rec_cap = 0, g_sv_cap = 0, g_desc_cap = 0, g_cmda_cap = 0, g_cmde_cap = 0;
 bool g_gl_tried = false, g_gl_ok = false;
+
+// (OpenGL) the lit programs' other forms, made at their first batch, none before: [1] by the lit program's own index its material form
+// (mrp_materials.h; the same vertex programs), [0] and [1] of kPxProgs the mobys' per pixel, without and with a material
+struct FormProg {
+    GLuint prog = 0;
+    bool tried = false;
+    uint64_t frame = 0;  // (the lit frame, g_lit_frames, its receivers' uniforms were set for)
+    GLint slot = -1;
+    Locs loc;
+    LitLocs lit;
+} g_form_prog[2][kProgSlots];
+uint64_t g_lit_frames = 0;  // (lit_frame's count)
 
 bool vk_world_init();  // (M23, below)
 
@@ -724,6 +882,47 @@ GLuint compile(GLenum type, const std::string& src) {
     return sh;
 }
 
+// the world's fragment program with the early tests (RAC3_PERF_OPAQUE: the same shader, its depth test and write before it)
+std::string early_fs() {
+    std::string src(kFs);
+    src.insert(src.find('\n') + 1, "layout(early_fragment_tests) in;\n");
+    return src;
+}
+// (M12) the lit variants: MRP_LIT defined after the version line, the lighting's fragment part before main
+std::string lit_fs(std::string src) {
+    src.insert(src.find('\n') + 1, "#define MRP_LIT 1\n");
+    src.insert(src.find("void main() {"), kLitFs);
+    return src;
+}
+// program slot i's vertex program
+std::string world_vs(int i) {
+    if (i >= kPxProgs && i < kDropProgs) {  // (the lit moby's, MRP_PX defined)
+        std::string vs = world_vs(2 * kProgs + kProgMoby);
+        return vs.insert(vs.find('\n') + 1, "#define MRP_PX 1\n");
+    }
+    const char* mains[kProgs] = {kVsStream, kVsTfrag, kVsShrub, kVsTie, mrpm::kMobyVsMain};
+    const int var = i < kAllProgs ? -1 : (i - kAllProgs) / kProgs;
+    const bool lit = i >= 2 * kProgs, cast = var >= 1, replay = var >= 3;
+    std::string vs = std::string(kVsHead) + (lit ? kLitVs : "") + mrp::kVuGlsl + kVsEmit + (var >= 5 ? kVsReplayW : replay ? kVsReplay : mains[i % kProgs]);
+    if (lit)
+        vs.insert(vs.find('\n') + 1, "#define MRP_LIT 1\n#define MRP_KIND " + std::to_string(i % kProgs) + "\n" + (cast ? "#define MRP_CAST 1\n" : "") +
+                                          (replay ? "#define MRP_REPLAY 1\n" : ""));
+    return vs;
+}
+// a linked program's locations, its constant uniforms set (the program left bound)
+Locs world_locs(GLuint p) {
+    auto u = [p](const char* n) { return glGetUniformLocation(p, n); };
+    const Locs L{u("uOff"), u("uLaunder"), u("uByte"), u("uDepthMode"), u("uDepthAB"), u("uFb"), u("uRt"), u("uScaleX"), u("uFlat"), u("uProj"), u("uNdc"),
+             u("uLayer"), u("uWhite"), u("uFge"), u("uFogCol"), u("uTme"),
+             u("uTfx"), u("uTcc"), u("uAte"), u("uAtst"), u("uAref"), u("uAfail"), u("uPass"), u("uMipN"), u("uMipLcm"), u("uMipMxl"), u("uMipK"), u("uMipL"), u("uMipFull"), u("uCheck")};
+    glUseProgram(p);
+    glUniform1ui(L.launder, 0u);
+    glUniform1i(L.check, 0);
+    glUniform1i(u("uArr"), 0);
+    mrp::set_byte_table(L.byte);  // (in the drawing's rounding: the replica's mk's)
+    return L;
+}
+
 bool init_gl() {
     if (g_gl_tried) return g_gl_ok;
     g_gl_tried = true;
@@ -735,17 +934,9 @@ bool init_gl() {
     p_mdai = reinterpret_cast<PfnMultiDrawArraysIndirect>(glfwGetProcAddress("glMultiDrawArraysIndirect"));
     p_mdei = reinterpret_cast<PfnMultiDrawElementsIndirect>(glfwGetProcAddress("glMultiDrawElementsIndirect"));
     if (p_mdai == nullptr || p_mdei == nullptr) return false;
-    const char* mains[kProgs] = {kVsStream, kVsTfrag, kVsShrub, kVsTie, mrpm::kMobyVsMain};
     const GLuint fs = compile(GL_FRAGMENT_SHADER, kFs);
-    std::string fs_early_src(kFs);  // (RAC3_PERF_OPAQUE: the same shader, its depth test and write before it)
-    fs_early_src.insert(fs_early_src.find('\n') + 1, "layout(early_fragment_tests) in;\n");
+    const std::string fs_early_src = early_fs();
     const GLuint fs_early = compile(GL_FRAGMENT_SHADER, fs_early_src);
-    // (M12) the lit variants: MRP_LIT defined after the version line, the lighting's fragment part before main
-    auto lit_fs = [](std::string src) {
-        src.insert(src.find('\n') + 1, "#define MRP_LIT 1\n");
-        src.insert(src.find("void main() {"), kLitFs);
-        return src;
-    };
     const GLuint fs_lit = compile(GL_FRAGMENT_SHADER, lit_fs(kFs));
     const GLuint fs_lit_early = compile(GL_FRAGMENT_SHADER, lit_fs(fs_early_src));
     for (int i = 0; i < kProgSlots; ++i) {
@@ -756,12 +947,7 @@ bool init_gl() {
         if (var >= 1 && i % kProgs < kProgShrub) continue;
         if (var >= 7) continue;  // (M41, M42: Vulkan's only)
         const bool lit = i >= 2 * kProgs, early = var == 6 || (var < 0 && (i / kProgs) % 2 == 1), depth_only = var == 0 || var == 1 || var == 3;
-        const bool cast = var >= 1, replay = var >= 3;
-        std::string vs = std::string(kVsHead) + (lit ? kLitVs : "") + mrp::kVuGlsl + kVsEmit + (var >= 5 ? kVsReplayW : replay ? kVsReplay : mains[i % kProgs]);
-        if (lit)
-            vs.insert(vs.find('\n') + 1, "#define MRP_LIT 1\n#define MRP_KIND " + std::to_string(i % kProgs) + "\n" + (cast ? "#define MRP_CAST 1\n" : "") +
-                                              (replay ? "#define MRP_REPLAY 1\n" : ""));
-        const GLuint v = compile(GL_VERTEX_SHADER, vs);
+        const GLuint v = compile(GL_VERTEX_SHADER, world_vs(i));
         const GLuint p = glCreateProgram();
         glAttachShader(p, v);
         if (!depth_only) glAttachShader(p, lit ? (early ? fs_lit_early : fs_lit) : (early ? fs_early : fs));
@@ -775,16 +961,7 @@ bool init_gl() {
             return false;
         }
         g_prog[i] = p;
-        Locs& L = g_loc[i];
-        auto u = [p](const char* n) { return glGetUniformLocation(p, n); };
-        L = Locs{u("uOff"), u("uLaunder"), u("uByte"), u("uDepthMode"), u("uDepthAB"), u("uFb"), u("uRt"), u("uScaleX"), u("uFlat"), u("uProj"), u("uNdc"),
-                 u("uLayer"), u("uWhite"), u("uFge"), u("uFogCol"), u("uTme"),
-                 u("uTfx"), u("uTcc"), u("uAte"), u("uAtst"), u("uAref"), u("uAfail"), u("uPass"), u("uMipN"), u("uMipLcm"), u("uMipMxl"), u("uMipK"), u("uMipL"), u("uMipFull"), u("uCheck")};
-        glUseProgram(p);
-        glUniform1ui(L.launder, 0u);
-        glUniform1i(L.check, 0);
-        glUniform1i(u("uArr"), 0);
-        mrp::set_byte_table(L.byte);  // (in the drawing's rounding: the replica's mk's)
+        g_loc[i] = world_locs(p);
         if (lit) g_lit_loc[i] = lighting_locs(p);
     }
     glUseProgram(0);
@@ -809,6 +986,55 @@ bool init_gl() {
     return g_gl_ok;
 }
 
+// the engine's src/rac/scene/shaders/model_light.glsl (made a string by CMakeLists.txt): model_normal, that px_world calls
+const char* const kModelLight =
+#include <model_light_glsl.inc>
+    ;
+// orig: (none) a lit fragment program for normals between the vertices: the engine's px_world and what it needs
+std::string pixel_fs(std::string src) {
+    src.insert(src.find('\n') + 1, "#define MRP_PX 1\n");
+    src.insert(src.find("void main() {"), std::string(kModelLight) + rac::look::glsl::kLightWorldNormal);
+    return src;
+}
+
+// orig: (none) (OpenGL) the form of lit program `pi` asked for (a material's, the mobys' per pixel: FormProg; null: it did not build -
+// the batch drawn as without them), its receivers' uniforms set for this lit frame
+FormProg* form_prog(int pi, bool mat, const RenderView& v) {
+    FormProg& m = g_form_prog[mat ? 1 : 0][pi];
+    if (!m.tried) {
+        m.tried = true;
+        const bool px = pi >= kPxProgs;
+        const int var = pi < kAllProgs ? -1 : (pi - kAllProgs) / kProgs;
+        const bool early = px ? pi > kPxProgs : var == 6 || (var < 0 && (pi / kProgs) % 2 == 1);
+        std::string fs = lit_fs(early ? early_fs() : std::string(kFs));
+        if (px) fs = pixel_fs(std::move(fs));
+        if (mat) fs = material_fs(std::move(fs));
+        const GLuint p = glCreateProgram();
+        glAttachShader(p, compile(GL_VERTEX_SHADER, world_vs(pi)));
+        glAttachShader(p, compile(GL_FRAGMENT_SHADER, fs));
+        glLinkProgram(p);
+        GLint ok = 0;
+        glGetProgramiv(p, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[4096];
+            glGetProgramInfoLog(p, sizeof log, nullptr, log);
+            std::fprintf(stderr, "[mrpw] program %d%s: %s\n", pi, mat ? " with a material" : "", log);
+        } else {
+            m.loc = world_locs(p);
+            m.lit = lighting_locs(p);
+            m.slot = glGetUniformLocation(p, "uMatSlot");
+            m.prog = p;
+        }
+    }
+    if (m.prog == 0) return nullptr;
+    if (m.frame != g_lit_frames) {
+        m.frame = g_lit_frames;
+        glUseProgram(m.prog);
+        lighting_bind_receiver(m.lit, v);
+    }
+    return &m;
+}
+
 // ---- (M23) the Vulkan form (vk::is_active; docs/vulkan.md) ---------------------------------------------------------------------
 // The same programs (tools/gen_vk_shaders_world.py: the GLSL above in Vulkan's form): set 0 the five storage buffers (the template
 // words, the records, the stream vertices, the tfrag compute's vertices, the draw commands' words), set 1 a batch's uniforms (a std140
@@ -817,12 +1043,12 @@ bool init_gl() {
 // split's and RGB_ONLY's changes, as draw_batch makes them), and the bound target's formats. The frame's words in the frame's ring,
 // the draw commands drawn by vkCmdDraw(Indexed)Indirect with the commands the GL multi-draws (their baseInstance: gl_InstanceIndex)
 struct VkPipeKey {
-    int prog = 0, mask = 0, zt = 0, zw = 0, cmp = 0, blend = 0, sf = 0, df = 0, op = 0, cfmt = 0, dfmt = 0, sten = 0, bias = 0, clamp = 0;
+    int prog = 0, mask = 0, zt = 0, zw = 0, cmp = 0, blend = 0, sf = 0, df = 0, op = 0, cfmt = 0, dfmt = 0, sten = 0, bias = 0, clamp = 0, mat = 0;
     // (the fields packed into one word: a hash map's key, looked up for every run of every batch - a std::map of tuples cost 7 % of
     // the drawing thread)
     uint64_t packed() const {
         auto f = [](int v) { return static_cast<uint64_t>(static_cast<uint32_t>(v)); };
-        return f(prog) | f(mask) << 8 | f(zt) << 12 | f(zw) << 13 | f(cmp) << 14 | f(blend) << 17 | f(sf) << 18 | f(df) << 23 | f(op) << 28 |
+        return f(prog) | f(mask) << 8 | f(zt) << 12 | f(zw) << 13 | f(cmp) << 14 | f(blend) << 17 | f(sf) << 18 | f(df) << 23 | (f(op) & 7) << 28 | f(mat) << 31 |
                (f(cfmt) & 0xffff) << 32 | (f(dfmt) & 0x3fff) << 48 | f(sten) << 62 | f(bias) << 63 | (f(clamp) != 0 ? 0x80ull : 0);
     }
 };
@@ -896,7 +1122,7 @@ struct CasterOptPlan {
 };
 struct VkWorld {
     bool tried = false, ok = false;
-    VkShaderModule vs[2][kProgs] = {}, fs[6] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early; (M59) plain with drop 1, 2
+    VkShaderModule vs[2][kProgs] = {}, fs[12] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early; (M59) plain with drop 1, 2; the materials' (mrp_materials.h) lit, lit early; the mobys' per pixel lit, lit early, the same with a material
     VkShaderModule cast_vs[kProgs] = {}, repl_vs[kProgs] = {}, wrepl_vs[kProgs] = {}, wreplm_vs[kProgs] = {}, replm_vs[kProgs] = {};  // (M34) the casters' first pass's / the others' / the world's (shrub, tie, moby)
     VkShaderModule ostore_vs[kProgs] = {}, owrepl_vs[kProgs] = {}, owreplm_vs[kProgs] = {};  // (M42) Original's store pass's, its world replays (shrub, tie, moby)
     VkShaderModule keep_cs[2][kProgs] = {};  // (M49) RAC3_PERF_KEEP_CS: compute vertex-keep [lit][kind] (shrub, tie, moby)
@@ -908,6 +1134,7 @@ struct VkWorld {
     VkDescriptorSetLayout keep_cmp_set = VK_NULL_HANDLE;
     VkPipelineLayout keep_cmp_layout = VK_NULL_HANDLE;
     VkShaderModule cast_solid_vs = VK_NULL_HANDLE;  // (M51) RAC3_PERF_CASTER_OPT
+    VkShaderModule moby_px_vs = VK_NULL_HANDLE;     // (Per-Pixel Lighting)
     VkShaderModule cast_aabb_cs = VK_NULL_HANDLE, cast_cull_cs = VK_NULL_HANDLE;
     VkPipeline cast_aabb_pipe = VK_NULL_HANDLE, cast_cull_pipe = VK_NULL_HANDLE;
     VkDescriptorSetLayout cast_aabb_set = VK_NULL_HANDLE, cast_cull_set = VK_NULL_HANDLE;
@@ -964,6 +1191,7 @@ void vk_world_shutdown() {
             if (v[k] != VK_NULL_HANDLE) vkDestroyShaderModule(d, v[k], nullptr);
     if (g_vkw.keep_cmp_cs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vkw.keep_cmp_cs, nullptr);
     if (g_vkw.cast_solid_vs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vkw.cast_solid_vs, nullptr);
+    if (g_vkw.moby_px_vs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vkw.moby_px_vs, nullptr);
     if (g_vkw.cast_aabb_cs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vkw.cast_aabb_cs, nullptr);
     if (g_vkw.cast_cull_cs != VK_NULL_HANDLE) vkDestroyShaderModule(d, g_vkw.cast_cull_cs, nullptr);
     vk::destroy_buffer_now(g_vkw.wpc);
@@ -1031,14 +1259,21 @@ bool vk_world_init() {
     g_vkw.fs[3] = mod(sh::kMrpwLitEarlyFs, sizeof sh::kMrpwLitEarlyFs);
     g_vkw.fs[4] = mod(sh::kMrpwDropFs, sizeof sh::kMrpwDropFs);  // (M59)
     g_vkw.fs[5] = mod(sh::kMrpwDropAddFs, sizeof sh::kMrpwDropAddFs);
+    g_vkw.fs[6] = mod(sh::kMrpwMatFs, sizeof sh::kMrpwMatFs);  // (mrp_materials.h)
+    g_vkw.fs[7] = mod(sh::kMrpwMatEarlyFs, sizeof sh::kMrpwMatEarlyFs);
+    g_vkw.moby_px_vs = mod(sh::kMrpwMobyPxVs, sizeof sh::kMrpwMobyPxVs);  // (Per-Pixel Lighting)
+    g_vkw.fs[8] = mod(sh::kMrpwPxFs, sizeof sh::kMrpwPxFs);
+    g_vkw.fs[9] = mod(sh::kMrpwPxEarlyFs, sizeof sh::kMrpwPxEarlyFs);
+    g_vkw.fs[10] = mod(sh::kMrpwPxMatFs, sizeof sh::kMrpwPxMatFs);
+    g_vkw.fs[11] = mod(sh::kMrpwPxMatEarlyFs, sizeof sh::kMrpwPxMatEarlyFs);
     g_vkw.cast_solid_vs = mod(sh::kMrpwCastSolidVs, sizeof sh::kMrpwCastSolidVs);
     const VkShaderStageFlags vs = VK_SHADER_STAGE_VERTEX_BIT, fs = VK_SHADER_STAGE_FRAGMENT_BIT;
     const VkDescriptorType sb = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, ub = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, ci = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     g_vkw.set0 = vk_set_layout({{sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}, {sb, vs}});  // (M34: 5 wpc; M51: 6 wpc_pos)
     g_vkw.set1 = vk_set_layout({{ub, vs | fs}, {ci, fs}});
-    g_vkw.set2 = vk_set_layout({{ub, vs | fs}, {ci, fs}, {ci, fs}});
+    g_vkw.set2 = vk_set_layout({{ub, vs | fs}, {ci, fs}, {ci, fs}, {sb, fs}});  // (3: the materials' table)
     const VkDescriptorSetLayout sets[3] = {g_vkw.set0, g_vkw.set1, g_vkw.set2};
-    const VkPushConstantRange pcr{vs | fs, 0, 8};
+    const VkPushConstantRange pcr{vs | fs, 0, 12};  // (uPass, uCheck; the materials' uMatSlot)
     VkPipelineLayoutCreateInfo pci{};
     pci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     pci.setLayoutCount = 3;
@@ -1099,7 +1334,7 @@ bool vk_world_init() {
     for (int i : {kProgShrub, kProgTie, kProgMoby})
         if (g_vkw.keep_pipe[0][i] == VK_NULL_HANDLE || g_vkw.keep_pipe[1][i] == VK_NULL_HANDLE) return false;
     return g_vkw.layout != VK_NULL_HANDLE && g_vkw.keep_layout != VK_NULL_HANDLE && g_vkw.keep_cmp_layout != VK_NULL_HANDLE &&
-           g_vkw.keep_cmp_pipe != VK_NULL_HANDLE && g_vkw.cast_solid_vs != VK_NULL_HANDLE &&
+           g_vkw.keep_cmp_pipe != VK_NULL_HANDLE && g_vkw.cast_solid_vs != VK_NULL_HANDLE && g_vkw.moby_px_vs != VK_NULL_HANDLE &&
            g_vkw.cast_aabb_pipe != VK_NULL_HANDLE && g_vkw.cast_cull_pipe != VK_NULL_HANDLE;
 }
 
@@ -1107,7 +1342,8 @@ bool vk_world_init() {
 // the target bound now
 // (M44) `dyn`: the depth's write and compare and the colour writes' enable dynamic (set by the caller before each draw): d's depth_write
 // and depth_compare not in the key - a pipeline of its own map
-VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d, bool dyn = false) {
+// `mat`: a lit program's material form (mrp_materials.h: the same vertex program)
+VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d, bool dyn = false, bool mat = false) {
     const vk::RenderTarget& t = vk::current_target();
     VkPipeKey k;
     k.prog = pi;
@@ -1124,6 +1360,7 @@ VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d, bool dyn = f
     k.sten = t.stencil_view != VK_NULL_HANDLE ? 1 : 0;
     k.bias = d.depth_bias_enable ? 1 : 0;
     k.clamp = d.depth_clamp ? 1 : 0;
+    k.mat = mat ? 1 : 0;
     const uint64_t pk = k.packed();
     const size_t cidx = vk::state_cache_enabled() ? static_cast<size_t>((pk ^ (pk >> 17)) & 31u) : 0u;
     VkWorld::PipeSlot& csl = g_vkw.pipe_cache[dyn ? 1 : 0][cidx];
@@ -1149,6 +1386,9 @@ VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d, bool dyn = f
     if (pi == kCastSolidProg) {
         x.vs = g_vkw.cast_solid_vs;
         x.fs = VK_NULL_HANDLE;
+    } else if (pi >= kPxProgs && pi < kDropProgs) {
+        x.vs = g_vkw.moby_px_vs;
+        x.fs = g_vkw.fs[8 + (mat ? 2 : 0) + pi - kPxProgs];
     } else if (pi >= kDropProgs) {  // (M59)
         x.vs = g_vkw.vs[0][kProgStream];
         x.fs = g_vkw.fs[4 + pi - kDropProgs];
@@ -1160,6 +1400,7 @@ VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d, bool dyn = f
     x.vs = var >= 9 ? g_vkw.replm_vs[kind] : var >= 7 ? g_vkw.wreplm_vs[kind] : var >= 5 ? g_vkw.wrepl_vs[kind] : var >= 3 ? g_vkw.repl_vs[kind] : var >= 1 ? g_vkw.cast_vs[kind] : g_vkw.vs[lit ? 1 : 0][kind];
     x.fs = var == 0 || var == 1 || var == 3 || var == 9 ? VK_NULL_HANDLE : var == 10 ? g_vkw.fs[2] : var >= 5 ? g_vkw.fs[early ? 3 : 2] : var >= 2 ? g_vkw.fs[2] : g_vkw.fs[(lit ? 2 : 0) + (early ? 1 : 0)];
     }
+    if (mat && pi < kPxProgs) x.fs = g_vkw.fs[early ? 7 : 6];
     if (x.vs == VK_NULL_HANDLE) return VK_NULL_HANDLE;
     x.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     x.cull_mode = VK_CULL_MODE_NONE;
@@ -1557,17 +1798,26 @@ VkDescriptorSet vk_lit_set(const RenderView& v, const float* vp, const float* cu
     VkDescriptorImageInfo ii[2]{};
     ii[0] = {cmp, reinterpret_cast<VkImageView>(map), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     ii[1] = {cmp, reinterpret_cast<VkImageView>(cmap), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet w[3]{};
-    for (uint32_t i = 0; i < 3; ++i) {
+    // (the materials' table, the receivers' set on a level with some: else a buffer standing for it, read by no program drawn)
+    VkDescriptorBufferInfo mi{g_vkw.dummy.buffer, 0, VK_WHOLE_SIZE};
+    size_t mat_bytes = 0;
+    if (const void* mat = vp == nullptr ? materials_table(&mat_bytes) : nullptr) {
+        const vk::RingAlloc ma = vk::alloc_ring(mat_bytes, 256);
+        std::memcpy(ma.ptr, mat, mat_bytes);
+        mi = {ma.buffer, ma.offset, mat_bytes};
+    }
+    VkWriteDescriptorSet w[4]{};
+    for (uint32_t i = 0; i < 4; ++i) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[i].dstSet = set;
         w[i].dstBinding = i;
         w[i].descriptorCount = 1;
-        w[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : i == 3 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         if (i == 0) w[i].pBufferInfo = &bi;
+        else if (i == 3) w[i].pBufferInfo = &mi;
         else w[i].pImageInfo = &ii[i - 1];
     }
-    vkUpdateDescriptorSets(vk::device(), 3, w, 0, nullptr);
+    vkUpdateDescriptorSets(vk::device(), 4, w, 0, nullptr);
     return set;
 }
 // the block's fields by their offsets
@@ -1594,6 +1844,8 @@ struct Stats {
     uint64_t opq_noblend_batches = 0, opq_noblend_runs = 0;  // (M48) opaque blend disabled on no_split batches
     uint64_t merged_subs = 0, merged_runs = 0;  // (M41) the subranges drawn as one draw, their runs
     uint64_t omerged_subs = 0, omerged_runs = 0;  // (M42) Original's: the same
+    uint64_t mat_batches = 0;  // (the batches drawn with a material, mrp_materials.h)
+    uint64_t px_subs = 0;      // (the mobys' draws lit per pixel)
     uint64_t ostore_frames = 0, ostore_draws = 0, ostore_runs = 0, orepl_subs = 0, ofull_subs = 0;  // (M42) the store passes, their draws and runs; the world's keepable subranges replayed / in full
     uint64_t keep_cs_frames = 0, keep_cs_dispatches = 0, keep_cs_runs = 0, keep_cs_chk_frames = 0, keep_cs_chk_verts = 0, keep_cs_chk_bad = 0;  // (M49)
     uint64_t gs_tex_batches = 0, gs_tex_mipmapped = 0, gs_tex_uploads = 0, moby_marks = 0;
@@ -1864,8 +2116,7 @@ uint8_t alpha_state(const RunKey& k, bool vert_opq) {
     const uint32_t tfx = fld(st.tex0, 35, 2), tcc = fld(st.tex0, 34, 1);
     bool tex_opq = false;  // (a level texture's; a texture not known is drawn white, 0x80; a moby texture the assets do not name: not known here)
     if (tme) {
-        if (k.tex >= 0 && k.table < g_level.ref.size() && static_cast<size_t>(k.tex) < g_level.ref[k.table].size() && g_level.ref[k.table][static_cast<size_t>(k.tex)].bucket >= 0)
-            tex_opq = g_level.ref[k.table][static_cast<size_t>(k.tex)].opaque;
+        if (const TexRef* r = tex_ref(k.table, k.tex)) tex_opq = r->opaque;
         else if (k.tex != mrpm::kSpecialTexture)
             tex_opq = true;
     }
@@ -2364,6 +2615,7 @@ bool prepare_new(WorldFrame& wf) {
         load_textures(g_level);
         g_level.loaded = true;
     }
+    wear_skin(g_level);
     ++g_st.frames;
     WorldPlan* const P = plan_mode() != 0 && wf.plan && wf.plan->cmds && wf.plan->cmd_runs <= S.runs.size() ? wf.plan.get() : nullptr;
     const TfragLevel& tl = world_assets_tfrag(*A);
@@ -2591,9 +2843,7 @@ void bind_run_texture(const RunKey& k, bool tme, int& white, float& layer, int& 
     g_vkw.smp = VK_NULL_HANDLE;
     // the texture: the level's (its array, layer, the sampler of MMAG / MMIN / the wrap), the levels the GS may pick
     if (tme) {
-        const TexRef* r = nullptr;
-        if (k.tex >= 0 && k.table < g_level.ref.size() && static_cast<size_t>(k.tex) < g_level.ref[k.table].size() && g_level.ref[k.table][static_cast<size_t>(k.tex)].bucket >= 0)
-            r = &g_level.ref[k.table][static_cast<size_t>(k.tex)];
+        const TexRef* r = tex_ref(k.table, k.tex);
         const gs::TexImage* gimg = r == nullptr && k.tex == mrpm::kSpecialTexture ? gs_texture(st.tex0) : nullptr;
         if (gimg != nullptr) {  // (a moby texture the assets do not name: its picture from the GS replica's memory, level 0)
             const uint32_t s = (fld(st.tex1, 5, 1) != 0 ? 1u : 0u) | (fld(st.tex1, 6, 3) >= 4 ? 2u : 0u) | (fld(st.clamp, 0, 2) == 0 ? 4u : 0u) | (fld(st.clamp, 2, 2) == 0 ? 8u : 0u);
@@ -2686,6 +2936,9 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     float layer = 0;
     int mip_n = 0;
     bind_run_texture(k, tme, white, layer, mip_n, static_cast<int>(S.runs[runs[0]].kind));
+    const int mat = g_lit_now && tme && white == 0 ? materials_slot(k.table, k.tex) : 0;  // (its texture's material, mrp_materials.h; 0 none)
+    if (mat != 0) ++g_st.mat_batches;
+    const bool px = g_lit_now && S.moby_normals;  // (Per-Pixel Lighting)
     if (inhash_on()) {
         uint64_t h = g_inh_batches;
         h = inh_mix(h, &k.st, sizeof k.st);
@@ -2804,7 +3057,8 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             while (j < runs.size() && S.runs[runs[j]].kind == kind && early[j] == e) ++j;
             int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
                      (e != 0 ? kProgs : 0) + (g_lit_now ? 2 * kProgs : 0);
-            if (world_replay(S, kind, runs[i], runs[j - 1])) pi = (e != 0 ? kWReplE : kWRepl) + pi % kProgs;  // (M34)
+            if (kind == RunKind::Moby && px) pi = kPxProgs + (e != 0 ? 1 : 0), ++g_st.px_subs;  // (its vertices from the record: the kept ones have no normal)
+            else if (world_replay(S, kind, runs[i], runs[j - 1])) pi = (e != 0 ? kWReplE : kWRepl) + pi % kProgs;  // (M34)
             else if (orig_replay(S, kind, runs[i], runs[j - 1])) pi = (e != 0 ? kOWReplE : kOWRepl) + pi % kProgs;  // (M42)
             Sub sb{i, j, pi, kind == RunKind::Tfrag, VK_NULL_HANDLE, VK_NULL_HANDLE};
             // (M41) a subrange of the kept vertices' runs whose commands are one triangle list each (instance 1, a multiple of 3
@@ -2829,11 +3083,11 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             // (M59: not where the Z pass is drawn, whose pixels are the ones it keeps)
             if (drop != 0 && kind == RunKind::Stream && !zpass) sb.pi = kDropProgs + drop - 1;
             if (dyn) {  // (M44) one pipeline, the passes' differences set per draw
-                sb.cp = vk_world_pipe(sb.pi, cd, true);
+                sb.cp = vk_world_pipe(sb.pi, cd, true, mat != 0);
                 sb.zp = zpass ? sb.cp : VK_NULL_HANDLE;
             } else {
-            sb.zp = zpass ? vk_world_pipe(sb.pi, zd) : VK_NULL_HANDLE;
-            sb.cp = vk_world_pipe(sb.pi, cd);
+            sb.zp = zpass ? vk_world_pipe(sb.pi, zd, false, mat != 0) : VK_NULL_HANDLE;
+            sb.cp = vk_world_pipe(sb.pi, cd, false, mat != 0);
             }
             subs.push_back(sb);
             i = j;
@@ -2842,6 +3096,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
         const VkCommandBuffer cb = vk::cmd();
         auto draw_all_vk = [&](int pass) {
             vk_push_pass(cb, pass, ds);
+            if (mat != 0) vkCmdPushConstants(cb, g_vkw.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 8, 4, &mat);
             for (const Sub& sb : subs) {
                 const uint32_t first = runs[sb.i], last = runs[sb.j - 1];
                 const uint32_t n = last - first + 1;
@@ -2866,10 +3121,13 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     }
     bool set[kProgSlots] = {};
     auto use = [&](int pi, int pass) {
-        glUseProgram(g_prog[pi]);
-        const Locs& L = g_loc[pi];
+        const FormProg* mp = mat != 0 || pi >= kPxProgs ? form_prog(pi, mat != 0, g_wf->cap->view) : nullptr;
+        if (mp == nullptr && pi >= kPxProgs) pi = (2 + pi - kPxProgs) * kProgs + kProgMoby;  // (not built: the lit moby's own)
+        glUseProgram(mp != nullptr ? mp->prog : g_prog[pi]);
+        const Locs& L = mp != nullptr ? mp->loc : g_loc[pi];
         if (!set[pi]) {
             set[pi] = true;
+            if (mp != nullptr && mat != 0) glUniform1i(mp->slot, mat), materials_bind_gl();
             glUniform2f(L.off, offx, offy);
             glUniform1i(L.depth_mode, hs.depth_mode);
             glUniform4f(L.depth_ab, hs.dab[0], hs.dab[1], hs.dab[2], hs.dab[3]);
@@ -2920,7 +3178,10 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             if (!check) g_st.segs += static_cast<uint64_t>(j - i);
             int pi = (kind == RunKind::Stream ? kProgStream : kind == RunKind::Tfrag ? kProgTfrag : kind == RunKind::Shrub ? kProgShrub : kind == RunKind::Tie ? kProgTie : kProgMoby) +
                      (e != 0 && !check ? kProgs : 0) + (g_lit_now ? 2 * kProgs : 0);
-            if (!check && world_replay(S, kind, first, last)) {  // (M34: the kept vertices, binding 5 bound again - the tfrag compute's is 5 too)
+            if (!check && kind == RunKind::Moby && px) {
+                pi = kPxProgs + (e != 0 ? 1 : 0);  // (its vertices from the record: the kept ones have no normal)
+                ++g_st.px_subs;
+            } else if (!check && world_replay(S, kind, first, last)) {  // (M34: the kept vertices, binding 5 bound again - the tfrag compute's is 5 too)
                 pi = (e != 0 ? kWReplE : kWRepl) + pi % kProgs;
                 glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, g_wpc_buf_gl());
             }
@@ -3326,10 +3587,7 @@ void build_caster_opt_plan(CasterOptPlan& plan, const SceneFrame& S, const uint6
             bool solid = fld(st.test, 0, 1) == 0 || alpha_state(made, alpha_state_needs_vert(made) && run_vert_opaque(S, r)) <= 1;
             const bool tme = !solid && fld(st.prim, 4, 1) != 0;
             if (!solid && tme) {
-                const TexRef* tr = nullptr;
-                if (made.tex >= 0 && made.table < g_level.ref.size() && static_cast<size_t>(made.tex) < g_level.ref[made.table].size() &&
-                    g_level.ref[made.table][static_cast<size_t>(made.tex)].bucket >= 0)
-                    tr = &g_level.ref[made.table][static_cast<size_t>(made.tex)];
+                const TexRef* tr = tex_ref(made.table, made.tex);
                 const gs::TexImage* gimg = tr == nullptr && made.tex == mrpm::kSpecialTexture ? gs_texture(st.tex0) : nullptr;
                 if (tr == nullptr && gimg == nullptr) solid = true;
             }
@@ -4354,9 +4612,13 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
     const RenderView& v = wf.cap->view;
     if (g_mrp_world_projection != 0 || !lighting_frame_begin(v)) {
         lighting_frame_off();
+        materials_off();
         return;
     }
     ++g_cst.frames;
+    ++g_lit_frames;
+    materials_frame(v);
+    if (!vk::is_active()) materials_upload_gl();
     scene_depth(S);
     if (inhash_on()) std::fprintf(stderr, "[inhash] lit %016llx\n", static_cast<unsigned long long>(lighting_debug_hash()));
     if (std::getenv("RAC3_LIT_PROBE") != nullptr && (g_cst.frames == 600)) {  // (testing: the streams' Z and Q, a moby's record)
@@ -4927,6 +5189,8 @@ void mrp_world_report() {
     scene_report();
     lighting_report();
     particles_report();
+    if (g_st.mat_batches != 0) std::fprintf(stderr, "[materials] %llu batches drawn with a material or a glow\n", static_cast<unsigned long long>(g_st.mat_batches));
+    if (g_st.px_subs != 0) std::fprintf(stderr, "[lighting] %llu draws of mobys lit per pixel\n", static_cast<unsigned long long>(g_st.px_subs));
     if (g_cst.frames != 0)
         std::fprintf(stderr, "[lighting] shadow pass: %llu frames, %llu caster batches drawn (%llu draw calls), %llu not casting (no Z written / tested)\n",
                      static_cast<unsigned long long>(g_cst.frames), static_cast<unsigned long long>(g_cst.batches), static_cast<unsigned long long>(g_cst.draws),

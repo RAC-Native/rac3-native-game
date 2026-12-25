@@ -47,7 +47,7 @@ struct Kind {
     float alpha;
     bool additive;  // glows: added to the picture (embers, fireflies, motes)
     bool emissive;  // their own light: not dimmed by the zone's (embers, fireflies)
-    bool outdoors;  // what falls from the sky: not drawn in the interiors (mrp_interiors.inc)
+    bool outdoors;  // what falls from the sky: not drawn in the interiors (data/lights)
     float streak;   // rain: the streak's length in seconds of its motion
     float min_px;   // the smallest drawn size, pixels (smaller: the alpha lowered instead)
     float soft;     // the distance over which a particle fades into the surface behind it (units)
@@ -498,7 +498,7 @@ void particles_draw(const PostTarget& t, const RenderView& v, const float zab[2]
         g.cam_vel = next ? d : V3f{0, 0, 0};
         g.cam = cam;
         // the interiors: what falls from the sky faded out there (the lighting's fade; at once on a new level)
-        const float want = lighting_interior_here(L) ? 1.0f : 0.0f;
+        const float want = lighting_interior_here(v) ? 1.0f : 0.0f;
         g.interior_k = L.level != g.level ? want : g.interior_k + std::clamp(want - g.interior_k, -1.0f / kInteriorFade, 1.0f / kInteriorFade);
         g.level = L.level;
         g.frame = L.frame;

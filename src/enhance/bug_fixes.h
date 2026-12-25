@@ -1,13 +1,13 @@
 // Bug Fixes: the original game's own bugs, each with a switch of its own, off by default (docs/bug-fixes.md). Not a port: host
-// code, outside src/game/. The switches are rac-engine's rac::settings::BugFixes (bug_fix_switches.h until the engine this game
-// pins has it); their lines are in advanced_options.txt, their rows in the Options' Gameplay section.
+// code, outside src/game/. The switches are rac-engine's rac::settings::BugFixes;
+// their lines are in advanced_options.txt, their rows in the Options' Gameplay section.
 //
 // With every switch off nothing of the game's state changes. They are off in a headless run and in an online game, whose machines
 // must run the same; testing: RAC3_BUG_FIXES=1,2|all|none decides for the whole run.
 #ifndef RAC3_ENHANCE_BUG_FIXES_H
 #define RAC3_ENHANCE_BUG_FIXES_H
 
-#include <enhance/bug_fix_switches.h>
+#include <rac/settings/bug_fixes.h>
 
 namespace rac3::enhance {
 

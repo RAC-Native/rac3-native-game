@@ -17,7 +17,8 @@ section, which writes the preferences as the page does).
 
 | Row (file key) | Values | Default | State |
 |---|---|---|---|
-| Renderer (`renderer`, `renderer_set`) | Vulkan, OpenGL (`renderer auto` until chosen) | auto: Vulkan in a window, OpenGL headless | done (M23, rac1's row, first on the page): read once at the start, a change takes effect at the next start; OpenGL when Vulkan cannot start or its last run failed, the reason in the log's `[renderer]` line and the row showing `Vulkan (OpenGL)`; `RAC3_RENDERER=vulkan\|opengl\|auto` for one run ([vulkan.md](vulkan.md)). **Not verified** in a window (every run headless) |
+| Renderer (`renderer`, `renderer_set`) | OpenGL, Vulkan, and on Windows DirectX 12 where the build has it (`renderer auto` until chosen) | auto: Vulkan in a window, OpenGL headless | done (M23, rac1's row, first on the page): read once at the start, a change takes effect at the next start; OpenGL when Vulkan cannot start or its last run failed, the reason in the log's `[renderer]` line and the row showing `Vulkan (OpenGL)`; `RAC3_RENDERER=vulkan\|d3d12\|opengl\|auto` for one run ([vulkan.md](vulkan.md)); DirectX 12 falls back to Vulkan, then OpenGL. **Not verified** in a window (every run headless) |
+| GPU (`gpu <name>`, `gpu_uuid`) | Automatic, then the Vulkan devices by a short name ("Radeon 890M", "RTX 4070 Ti"; two alike " #2") | Automatic: the best one that can run the renderer | rac1's row: read once at the start, a change takes effect at the next start; kept by UUID, then by name; one not there at the start, or that cannot run the renderer: the automatic choice, the reason in the log's `[gpu]` lines, the row still showing it. With the Renderer row on OpenGL it shows `Not with OpenGL` and does not step. `RAC3_GPU=<number, part of the name or UUID, auto>` for one run, over the row. The names' rules are the engine's (`rac/vk/gpu_name.h`). **Not verified** in the game |
 | Display (`display`) | Window, Fullscreen (the primary monitor at its mode) | Window | done |
 | Monitor (`monitor <name>`) | Primary, then the connected monitors by name (GLFW's; two of one name told apart by their place) | Primary | done (M17, rac1's row): fullscreen on it at its mode, a window centred on it (on Wayland the compositor places windows); its refresh for the pacing; kept by name, a monitor not connected at the start falls back to the primary. **Not verified** in a window (every run headless: no monitors listed, the row shows Primary) |
 | Window Size (`window w h`) | 640x480 to 3840x2160, rac1's 16 sizes | 960x720 | done |
@@ -41,6 +42,8 @@ section, which writes the preferences as the page does).
 | AO Intensity (`ao_intensity`) | 25 .. 125 % | 75 % | done (M17): the occlusion's weight in the picture (75 % the weight it had before the row; rac1's row, which scales its modes' strength); nothing without Ambient Occlusion. Proof (Lighting High, SSAO, the reference run to 3600): 75 % the pictures 3000 / 3500 the same as before the row (0 px), 125 % / 25 % darker / lighter (up to 11 / 10 levels, 30 % of the pixels); RAM the same at every frame |
 | Sun Rays (`sun_rays_quality`) | Off, Low, Medium, High | Low | done (M12) |
 | Ambient Particles (`ambient_particles`) | Off, Low, High | High | done (M14, rac1's renderer): our dust, ash, motes, fireflies in the air of the levels a table names ([particles.md](particles.md)); independent of Lighting |
+| Surface Detail (`surface_detail`) | Off, On | Off | done (rac1's renderer), experimental: the materials and their numbers a level's light file names ([materials.md](materials.md)); no level has such lines yet; nothing with Lighting Original; not in the presets |
+| Per-Pixel Lighting (`pixel_lighting`) | Off, On | Off | done (rac1's renderer), experimental: the sun and the lamps smooth over the characters and objects ([lighting.md](lighting.md#per-pixel-lighting)); nothing with Lighting Original; not in the presets |
 
 - **The widened view** (Aspect Ratio, Field of View; `src/render/view_widen.h`): built on rac2-native-game's widescreen (its
   docs/widescreen.md) and rac1's shadow runs: the game only ever sees its own 4:3 projection. When the view is not the original's,
@@ -517,7 +520,7 @@ not offer (the widened view and the window's own modes stand for them, as the pa
 ### Advanced (M17)
 
 `src/enhance/advanced.{h,cpp}`: the global rows, the machine's settings, kept in `~/.config/rac3-native/advanced_options.txt`
-(rac1's file; `RAC3_ADVANCED_FILE` another), never in a save; both are ours (rac1 has neither). The pause menu's page has the two
+(rac1's file; `RAC3_ADVANCED_FILE` another); Fades and the control style go with each save too (next section). The pause menu's page has the two
 rows; the main menu's has the game's Subtitles row first (above). Headless runs keep both at their defaults (the file neither read
 nor written; `RAC3_ADVANCED="key value,.."`, testing, sets them for a run). rac1's gameplay rows: RAC3 has Quick Select pause,
 the strafe, Buy All Ammo's vendor, its cutscenes' START skip and a vibration switch as its own options; Modern aiming, Fades and the
@@ -529,9 +532,12 @@ rest are listed with estimates in [port-inventory.md](port-inventory.md).
 | Intro Movies (`skip_intro`) | Original, Skip | Original | Skip: the movies the front end plays on its own are ended at their first picture by the movie player's own skip (the return value START gives): the logos at the start (sector 0x63444, the front end's mode 0x80: START cannot skip them in the original) - the game then goes to the main menu without the intro (0x9d5), as when START skips the intro - and the attract loop's movies when the main menu waits. "On its own": no button pressed in the front end since the start or since its movie before; NEW GAME's movie (0x47d0) and the multiplayer tutorial follow a press and play, the levels' movies always play |
 | **Voice** (`voice_language`: `same`, `en`, `fr`, `de`, `es`, `it`; M19) | Same as Text, English, French, German, Spanish, Italian | Same as Text | the spoken language apart from the text's (below, "Voice and Fades (M19)") |
 | **Fades** (`fades`: 1 Original, 0 Fast; M19) | Original, Fast | Original | Fast: the screen fade's frames run inside one host frame, the screen cuts (below) |
+| **Ratchet's Skin** (`skins.txt`: `player1 <id>`, rac1's) | Original, the skins found | Original | the look Ratchet wears; the row only when there is a skin ([skins.md](skins.md)) |
+| **Tap Triangle** (`quick_tap`: 0 Off, 1 two items, 2 three; rac1's) | Off, 2, 3 | Off | a short press of Triangle takes the item used before, a hold opens the quick select ([input.md](input.md#the-wheel-and-the-weapon-actions)) |
 | the control style and its settings (`control_styles.txt`; the old keys `control_style`, `aim_view`, `aim_distance`, `aim_side`, `trigger_fire`, `aim_fixed_cameras`, `adaptive_triggers` still read) | on the Controls page, and the game's own Camera Mode row | Third Person | [input.md](input.md), "The Modern control style" |
 | **Corrected Texts** (`corrected_texts`: 0, 1; rac1's key) | Off, On | Off | the main menu's page only, shown only when the PAL disc is a data disc: the North American texts as the PAL disc corrects them (below, "Corrected Texts") |
 | **Fix: ...** (`bugfix_<name>`: 0, 1) | Off, On | Off | the original game's own bugs, a row each ([bug-fixes.md](bug-fixes.md)) |
+| the earlier games' saves (`earlier_saves`: 1, 0) | no row, the file only | 1 | 1: the saves of rac1-native and rac2-native are found when the game starts and shown on the memory card, read only, so the game rewards them as the original does for saves on the same card; 0: they are not looked for. `RAC3_RC1_SAVES` / `RAC3_RC2_SAVES` name a folder for one run (empty: none) |
 
 Proofs (`RAC3_RAMHASH`, every frame, headless, one run at a time; scratch/m17):
 
@@ -542,12 +548,30 @@ Proofs (`RAC3_RAMHASH`, every frame, headless, one run at a time; scratch/m17):
 | the same, the row Off | main | the same (no pause) |
 | Intro Movies: Skip, the reference run's input | main | differs from the logos on, as it must: the logos skipped at their first picture, the intro not played, the main menu at frame 500 (the original: the intro until START at 1350); NEW GAME's movie played, level 1 reached with the reference input (frame 2950 the vendor's greeting) |
 
+### Settings kept with each save
+
+As in rac1-native, a playthrough's settings go with its save: Fades and the control style (its aim view, distance, side, height,
+speeds, trigger and fixed-camera rows). They are in `BASCUS-97353RATCHET-save<N>.pc` beside the `memcard` folder, one for each save
+(the form: rac-engine `docs/kept-settings.md`). The save is the game's own and holds nothing of ours: an older build and an emulator
+load it as before.
+
+- Loading a save puts its settings in force. A save without the file takes the general ones, and so does the front end when the game
+  goes back to it, for a new game.
+- What the player changes becomes the general setting too, and goes with the next save written. `advanced_options.txt` and
+  `control_styles.txt` hold the general settings: loading a save never changes them.
+- The other rows, the pad's vibration and adaptive triggers, and the Graphics and Sound pages are the machine's and are not kept.
+- A headless run keeps and applies nothing.
+
+The code: `advanced_keep_with_saves()` in `src/enhance/advanced.cpp`, told of the saves by the engine's memory card
+(`mc_card_on_save`: a save loaded is told from one listed by how far the game reads it). The log has an `[advanced]` line for each
+save written, loaded or deleted, and one with the settings put in force.
+
 ### Voice and Fades (M19)
 
 Two rows of rac1's that needed hook points in the generated code: one regeneration (`tools/codegen/gen/hooks.txt`, both `+main`)
 and every level unit rebuilt once (33 level units and level 1's at -j1: about 2 h 10 min, the generation about 1 h 55 min at two
 jobs; the disk's free space stayed at 22 GB: the objects are replaced in place). Both rows are on the Advanced page, in the pause
-menu and the main menu (after the game's Subtitles row there); both are the machine's (advanced_options.txt), never a save's.
+menu and the main menu (after the game's Subtitles row there); Voice is the machine's (advanced_options.txt), never a save's; Fades goes with each save too.
 
 **Voice** (`src/enhance/voice.{h,cpp}`; rac1's row, its key `voice_language` and names `same`, `en`, `fr`, `de`, `es`, `it`): the
 spoken language apart from the text. RAC3 has one language byte, 0x143a07, for both; the host keeps the voice language beside it.
@@ -730,6 +754,33 @@ Proofs (headless, the integrated GPU, one run at a time; scratch/ct):
 | the main menu's row in French and Spanish: Off -> On -> Off | - | the Options screen's R1 label "RÈGLER L'ÈCRAN" -> "RÉGLER L'ÉCRAN" (Spanish "AJUSTAR" -> "AJUST.") at once, back at Off (90 / 41 records put back) |
 | the Missions page (`RAC3_CT_SHOW`): Spanish 0x1c quotes, row off and on; the longest "(optional)" names in German, French, Italian, Spanish | - | the North American 0x1c / 0x1d draw as nothing, PAL's quotes draw; the names fit their two lines but German 4551's (three: left out) |
 
+## The launcher's progress
+
+`src/host/progress.{h,cpp}` writes `progress.json` in the data folder (`~/.local/share/rac3-native`, `%APPDATA%\rac3-native` on
+Windows) for the RAC Native launcher: the planet played, the planets reached, their percentage and the time played. The file is
+the engine's `rac::progress` ([engine/docs/progress.md](../engine/docs/progress.md)); RAC3's part is the table of its levels'
+planets. The museum and the vid-comics are no planet of the map: the planet before stays, the time counts.
+
+The game itself never reads it: deleting it loses only what the launcher shows. It starts again with a new game (from the title to
+Veldin without the Shock Blaster: a save made on Veldin later on is not one). A headless run
+writes none, unless `RAC3_PROGRESS=<file>` names one (testing); `RAC3_PROGRESS=0` writes none.
+
+## PS2 saves
+
+The saves of the PS2 game go to and from the port with three commands. `<card>` is a memory card image (`.ps2`), one of PCSX2's
+folder memory cards, or a plain folder with the save's folder in it. Close the game and the emulator first.
+
+```bash
+./build/rac3-native --save-list <card>      # what is on it
+./build/rac3-native --save-import <card>    # its saves to the port
+./build/rac3-native --save-export <card>    # the port's saves to it (a .ps2 file that does not exist is made)
+```
+
+The game's save folders move whole, with every slot in them (`--dir <name>`: one folder only). One already there is replaced
+only with `--force`, and the old one is kept (`memcard-backup` beside the port's `memcard`). Only the North American disc's saves are imported; the
+European disc's are listed. The commands are the engine's
+([engine/docs/ps2-card.md](../engine/docs/ps2-card.md)).
+
 ## Debug tools
 
 The debug tools are for development and testing. They are off unless asked for with `--debug-tools` on the command line or
@@ -765,4 +816,4 @@ profiler (the engine's `rac::profiler`) stays in the program, its zones one atom
 
 **Environment variables a player may use** (always honoured: `PLAYER_ENV` in `src/host/main.cpp`): `RAC3_ISO` (the disc
 image's path), `RAC3_WINDOW`, `RAC3_FULLSCREEN`, `RAC3_VSYNC`, `RAC3_NO_AUDIO`, `RAC3_PIPELINE`,
-`RAC3_SINK_THREAD`, `RAC3_RENDERER`, `RAC3_GRAPHICS_FILE`, `RAC3_ADVANCED_FILE`. `RAC3_HEADLESS` runs without a visible window for automated tests, and also allows the testing variables.
+`RAC3_SINK_THREAD`, `RAC3_RENDERER`, `RAC3_GRAPHICS_FILE`, `RAC3_ADVANCED_FILE`, `RAC3_GPU` (the card, over the GPU row), `RAC3_MODS`, `RAC3_MODS_DIR` ([Mods](mods.md)). `RAC3_HEADLESS` runs without a visible window for automated tests, and also allows the testing variables.

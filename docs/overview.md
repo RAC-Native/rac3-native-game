@@ -9,7 +9,7 @@ projects, and how a port is checked.
 into C++ (`tools/codegen`, with the generators the ports share in rac-engine), the boot program, the front end and every
 level. Hand ports of single functions, checked against the original as described below, replace translated ones over
 time. The hardware layer is mostly the shared engine's now (`engine/`, [rac-engine](https://github.com/RAC-Native/rac-engine),
-release v0.1.8: its PS2 runtime `rac::ps2`, and the Vulkan device); `runtime/` keeps forwarding headers and RAC3's own
+a release of it: its PS2 runtime `rac::ps2`, and the Vulkan device); `runtime/` keeps forwarding headers and RAC3's own
 parts. The picture is drawn with Vulkan (the default) or OpenGL. The numbered steps below describe the approach as it was
 first written (2026-10).
 
