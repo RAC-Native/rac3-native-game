@@ -531,6 +531,7 @@ rest are listed with estimates in [port-inventory.md](port-inventory.md).
 | **Fades** (`fades`: 1 Original, 0 Fast; M19) | Original, Fast | Original | Fast: the screen fade's frames run inside one host frame, the screen cuts (below) |
 | the control style and its settings (`control_styles.txt`; the old keys `control_style`, `aim_view`, `aim_distance`, `aim_side`, `trigger_fire`, `aim_fixed_cameras`, `adaptive_triggers` still read) | on the Controls page, and the game's own Camera Mode row | Third Person | [input.md](input.md), "The Modern control style" |
 | **Corrected Texts** (`corrected_texts`: 0, 1; rac1's key) | Off, On | Off | the main menu's page only, shown only when the PAL disc is a data disc: the North American texts as the PAL disc corrects them (below, "Corrected Texts") |
+| the earlier games' saves (`earlier_saves`: 1, 0) | no row, the file only | 1 | 1: the saves of rac1-native and rac2-native are found when the game starts and shown on the memory card, read only, so the game rewards them as the original does for saves on the same card; 0: they are not looked for. `RAC3_RC1_SAVES` / `RAC3_RC2_SAVES` name a folder for one run (empty: none) |
 
 Proofs (`RAC3_RAMHASH`, every frame, headless, one run at a time; scratch/m17):
 

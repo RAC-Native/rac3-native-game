@@ -68,7 +68,8 @@ bool apply_key(Advanced& a, const char* key, const char* val) {
     }
     int v = 0;
     if (std::sscanf(val, "%d", &v) != 1) return false;
-    if (std::strcmp(key, "focus_pause") == 0) a.focus_pause = v != 0;
+    if (std::strcmp(key, "earlier_saves") == 0) a.earlier_saves = v != 0;
+    else if (std::strcmp(key, "focus_pause") == 0) a.focus_pause = v != 0;
     else if (std::strcmp(key, "skip_intro") == 0) a.skip_intro = v != 0;
     else if (std::strcmp(key, "fades") == 0) a.fast_fades = v == 0;
     else if (std::strcmp(key, "audio_mix") == 0) a.audio_hp = v == 1;  // (M20, rac1's keys)
@@ -103,9 +104,9 @@ void prefs_write(const Advanced& a) {
     std::error_code ec;
     if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
     char text[512];
-    std::snprintf(text, sizeof text, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\ncorrected_texts %d\n",
+    std::snprintf(text, sizeof text, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\ncorrected_texts %d\nearlier_saves %d\n",
                  a.focus_pause ? 1 : 0, a.skip_intro ? 1 : 0, a.fast_fades ? 0 : 1, voice_choice_name(a.voice), a.audio_hp ? 1 : 0,
-                 a.audio_channels, a.corrected_texts ? 1 : 0);
+                 a.audio_channels, a.corrected_texts ? 1 : 0, a.earlier_saves ? 1 : 0);
     if (!platform::write_file_replace(path, std::string(text))) std::fprintf(stderr, "[advanced] could not write %s\n", path.string().c_str());
     g_styles.set(1, a.control);
     const std::string styles = g_styles.save(), at = styles_path().string();

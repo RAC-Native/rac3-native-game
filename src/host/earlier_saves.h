@@ -5,7 +5,7 @@
 
 namespace rac3::host {
 
-// After the card is inserted. A headless run shows them only when RAC3_RC1_SAVES / RAC3_RC2_SAVES name them (deterministic).
+// After the card is inserted and the preferences read (`earlier_saves 0` in advanced_options.txt: none looked for). A headless run shows them only when RAC3_RC1_SAVES / RAC3_RC2_SAVES name them (deterministic).
 void earlier_saves_show(bool headless);
 
 }  // namespace rac3::host
