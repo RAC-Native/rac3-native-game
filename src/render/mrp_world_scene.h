@@ -33,6 +33,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -204,6 +205,7 @@ struct GpuTpl {
     const mrp::Packet* moby = nullptr;
     uint8_t table = 0;
     std::shared_ptr<const mrpm::MobyTplX> mx;
+    mrp::OwnedWords words;  // its words in tpl_words(), given back with it
 };
 mrp::GpuWords& tpl_words();
 // the records: shrub rows (16), colours (24 RGBA8), F, ADC, 2 spare; tie rows (16), m, F, the Q found, the culling's bits, the
@@ -235,6 +237,12 @@ struct ScenePass {
     uint32_t run_first = 0, run_count = 0;
     uint32_t wfirst = 0;  // its first write
 };
+// (M6) the effects' lines and points of one kind (its range and PRIM): how many, and the first's frame, level and place (GS 12.4)
+struct FxLines {
+    uint64_t count = 0, serial = 0;
+    int level = -1;
+    std::array<uint32_t, 6> first{};  // X0 Y0 X1 Y1 Z RGBA
+};
 struct SceneFrame {
     uint64_t serial = 0;
     std::vector<ScenePass> passes;
@@ -256,7 +264,9 @@ struct SceneFrame {
     uint64_t moby_other_class = 0;  // (a moby draw's packet found in another class than its moby's)
     uint64_t moby_clip = 0, moby_lacking = 0, moby_tpl_bad = 0;  // (the moby draw starts left to their program: why)
     uint64_t tex_unknown = 0;
-    uint64_t fx_sprites = 0, fx_lines = 0;  // (M6) the effects' sprites (two triangles each) and lines / points (not drawn)
+    uint64_t fx_sprites = 0, fx_lines = 0;  // (M6) the effects' sprites (two triangles each) and lines / points (drawn with
+    uint64_t fx_lines_drawn = 0;            // RAC3_MRPW_LINES=1 only: the lines, as two triangles)
+    std::map<std::pair<int, uint32_t>, FxLines> fx_line_kinds;  // (by range, PRIM)
     double ms = 0;
     bool ok = false;
     bool moby_normals = false;  // (Per-Pixel Lighting) the moby records have their normals
@@ -284,8 +294,11 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
 // orig: (none) the frame's scene, built on the scene's worker: taken with the frame (gs_display_take, the game's thread),
 // waited for by the drawing (the GL's thread) when it meets the frame's first WorldMark
 struct WorldPlan;  // (M28c: mrp_world_renderer.cpp's)
+struct WorldAssets;
 struct WorldFrame {
     std::shared_ptr<Capture> cap;
+    // the level's assets `scene` and `fx` point into (each build's own), held until the frame is drawn and gone
+    std::shared_ptr<const WorldAssets> assets, fx_assets;
     SceneFrame scene;
     std::atomic<bool> done{false};
     // (M6) the effects' scene (Capture::fx walked), merged into `scene` once both are built (ready())
@@ -324,11 +337,11 @@ std::shared_ptr<PreloadedTextures> scene_preloaded_textures(int level);
 // orig: (none) (mrp_world_renderer.cpp) the level's texture files read
 std::shared_ptr<PreloadedTextures> read_level_textures(int level);
 
-// the level's world asset with its index and templates (loaded at its first use, any thread); the directory (RAC3_MRPW_DIR)
-struct WorldAssets;
-const WorldAssets* world_assets_for(int level);
+// the level's world asset with its index and templates (loaded at its first use, any thread; the last levels' kept, an older one while
+// someone holds it: hold it for as long as a pointer into it is used); the directory (RAC3_MRPW_DIR)
+std::shared_ptr<const WorldAssets> world_assets_for(int level);
 std::string world_asset_dir();
-const TfragLevel& world_assets_tfrag(const WorldAssets* a);
+const TfragLevel& world_assets_tfrag(const WorldAssets& a);
 
 }  // namespace rac3::mrpw
 

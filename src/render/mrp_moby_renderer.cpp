@@ -9,6 +9,7 @@
 #include <formats/generated_pack.h>
 #include <mrp/moby_assets.h>
 #include <mrp/moby_trace.h>
+#include <render/level_assets.h>
 #include <runtime/kernel/mods.h>
 
 #include <algorithm>
@@ -25,10 +26,7 @@ namespace rac3::mrpm {
 
 namespace {
 
-std::mutex g_mu;
-std::map<int, std::unique_ptr<MobyAssets>> g_assets;
-std::map<int, const MobyAssets*> g_loaded;  // (moby_assets_ready: read under g_ready_mu, set once a level's are complete)
-std::mutex g_ready_mu;
+LevelAssets<MobyAssets>& g_assets = *new LevelAssets<MobyAssets>("moby assets");
 
 struct Stats {
     uint64_t lookups = 0, cached = 0, scanned = 0, scanned_all = 0, missed = 0, verify_failed = 0;
@@ -198,17 +196,11 @@ const mrp::Packet* moby_find_packet(const MobyAssets& A, const uint8_t* mem, uin
     return found;
 }
 
-const MobyAssets* moby_assets_ready(int level) {
-    std::lock_guard<std::mutex> lk(g_ready_mu);
-    const auto it = g_loaded.find(level);
-    return it != g_loaded.end() ? it->second : nullptr;
-}
+std::shared_ptr<const MobyAssets> moby_assets_ready(int level) { return g_assets.ready(level); }
 
-const MobyAssets* moby_assets_for(int level) {
-    std::lock_guard<std::mutex> lk(g_mu);
-    auto& slot = g_assets[level];
-    if (slot) return slot->ok ? slot.get() : nullptr;
-    slot = std::make_unique<MobyAssets>();
+namespace {
+std::shared_ptr<const MobyAssets> load_assets(int level) {
+    const auto slot = std::make_shared<MobyAssets>();
     MobyAssets& A = *slot;
     A.level = level;
     namespace fs = std::filesystem;
@@ -328,12 +320,11 @@ const MobyAssets* moby_assets_for(int level) {
     if (std::getenv("RAC3_MRPW_DEBUG") != nullptr)
         for (const auto& ca : A.classes)
             if (!ca->drawable) std::fprintf(stderr, "[mrpm] class %d%s not drawable: %s\n", ca->c.o_class, ca->armor >= 0 ? " (an armor)" : "", ca->why.c_str());
-    {
-        std::lock_guard<std::mutex> lk2(g_ready_mu);
-        g_loaded[level] = &A;
-    }
-    return &A;
+    return slot;
 }
+}  // namespace
+
+std::shared_ptr<const MobyAssets> moby_assets_for(int level) { return g_assets.get(level, load_assets); }
 
 // The moby draw's vertex (moby_draw_mrp.cpp's kVsMain, on the world renderer's descriptors and emit): the record at uRec (the rows R0
 // R1 R2 T, the offset, the numerator, F, F with ADC, the Q found, the colours' word offset; the slots' ITOF0'd positions, colours), the

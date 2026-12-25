@@ -101,7 +101,7 @@ std::vector<std::pair<int, std::string>> level_texture_files(int level) {
         const std::string file = level_dir_name(level) + "/textures_" + names[k] + ".mrpt";
         out.emplace_back(k, mods_file("textures", "mrp/world/" + file, world_asset_dir() + "/" + file));  // (a mod's table first)
     }
-    if (const mrpm::MobyAssets* MA = mrpm::moby_assets_for(level))
+    if (const std::shared_ptr<const mrpm::MobyAssets> MA = mrpm::moby_assets_for(level))
         for (const auto& t : MA->textures) out.push_back(t);
     return out;
 }
@@ -2397,9 +2397,9 @@ void mrp_world_plan_append(WorldPlan& P, WorldPlan&& from, size_t at, uint32_t r
     }
 }
 void mrp_world_plan_commands(WorldPlan& P, const SceneFrame& S, int level) {
-    const WorldAssets* A = world_assets_for(level);
+    const std::shared_ptr<const WorldAssets> A = world_assets_for(level);
     if (A == nullptr) return;
-    make_tfrag_frame(S, world_assets_tfrag(A), P.tf, P.tf_ntri);
+    make_tfrag_frame(S, world_assets_tfrag(*A), P.tf, P.tf_ntri);
     make_commands(S, P.tf, 0, S.runs.size(), P.cmda, P.cmde, P.desc);
     P.cmd_runs = S.runs.size();
     P.cmds = true;
@@ -2408,9 +2408,9 @@ void mrp_world_plan_commands(WorldPlan& P, const SceneFrame& S, int level) {
 // (M56, RAC3_PERF_SCENE_TAIL) mrp_world_plan_commands in parts: the tfrag frame and the vectors at their sizes (zeroed), then the
 // runs' commands by ranges (each range's words its own: the workers make them side by side), then the plan marked as having them
 bool mrp_world_plan_commands_begin(WorldPlan& P, const SceneFrame& S, int level) {
-    const WorldAssets* A = world_assets_for(level);
+    const std::shared_ptr<const WorldAssets> A = world_assets_for(level);
     if (A == nullptr) return false;
-    make_tfrag_frame(S, world_assets_tfrag(A), P.tf, P.tf_ntri);
+    make_tfrag_frame(S, world_assets_tfrag(*A), P.tf, P.tf_ntri);
     const size_t n = S.runs.size();
     P.cmda.assign(4 * n, 0u);
     P.cmde.assign(5 * n, 0u);
@@ -2486,7 +2486,7 @@ bool prepare_new(WorldFrame& wf) {
     SceneFrame& S = wf.scene;
     if (!S.ok || !init_gl()) return false;
     const int level = wf.cap->level;
-    const WorldAssets* A = world_assets_for(level);
+    const WorldAssets* const A = wf.assets.get();  // (the build's: the scene's tfrag draws are its entries')
     if (A == nullptr) return false;
     if (!g_level.loaded || g_level.id != level) {
         free_level(g_level);
@@ -2496,7 +2496,7 @@ bool prepare_new(WorldFrame& wf) {
     }
     ++g_st.frames;
     WorldPlan* const P = plan_mode() != 0 && wf.plan && wf.plan->cmds && wf.plan->cmd_runs <= S.runs.size() ? wf.plan.get() : nullptr;
-    const TfragLevel& tl = world_assets_tfrag(A);
+    const TfragLevel& tl = world_assets_tfrag(*A);
     const TfragFrame& T = S.tfrag;
     g_tfrag_alpha1.resize(T.draws.size());
     for (size_t d = 0; d < T.draws.size(); ++d) {
