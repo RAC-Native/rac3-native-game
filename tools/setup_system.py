@@ -6,12 +6,13 @@ headers, volk) are not checked; GLFW needs the system's X11 and Wayland developm
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-from setup_update import SETUP_CMD, WINDOWS, ask, color, fail, ok, warn
+from setup_update import ROOT, SETUP_CMD, WINDOWS, ask, color, fail, ok, warn
 
 MACOS = sys.platform == "darwin"
 
@@ -161,6 +162,12 @@ def report(missing_req, missing_opt):
 
 
 def check_windows():
+    # (tools/windows/toolchain.ps1 says the same before it downloads the tools: this is for a shell with its own)
+    bad = re.search(r"[&^;]" if " " in str(ROOT) else r"[&^;(,=]", str(ROOT))
+    if bad:
+        fail(f"The game's folder has a character the build tools cannot handle: {bad.group()}\n"
+             f"    {ROOT}\n"
+             f"  Move the game to a folder without it in its path, for example C:\\Games\\rac3-native, then run {SETUP_CMD} again.")
     missing = [d for d in WINDOWS_DEPENDENCIES if not d[2]()]
     missing_req = [d for d in missing if d[1]]
     report(missing_req, [d for d in missing if not d[1]])
@@ -173,16 +180,35 @@ def check_windows():
         sys.exit(1)
 
 
+def brew_file(*paths):
+    return any(Path(root, p).exists() for root in ("/opt/homebrew", "/usr/local") for p in paths)
+
+
+# macOS: (what, required, check, Homebrew's formula; None: Apple's command line tools)
+MACOS_DEPENDENCIES = [
+    ("CMake 3.20 or newer", True, cmake_ok, "cmake"),
+    ("Apple's command line tools (clang)", True, compiler_ok, None),
+    ("glslc (the shader compiler)", True, glslc_ok, "shaderc"),
+    ("the Vulkan loader", True, lambda: brew_file("lib/libvulkan.1.dylib"), "vulkan-loader"),
+    ("MoltenVK (Vulkan on Metal)", True, lambda: brew_file("lib/libMoltenVK.dylib"), "molten-vk"),
+    # (without it the front end asks for the first movie again and again: the game does not reach its menu)
+    ("FFmpeg's libavcodec (the game's movies)", True, lambda: brew_file("include/libavcodec/avcodec.h"), "ffmpeg"),
+]
+
+
 def check_macos():
-    missing = [name for name, what in (("cmake", "cmake"), ("clang++", "Apple's command line tools: xcode-select --install"),
-                                       ("glslc", "shaderc")) if not shutil.which(name)]
+    missing = [d for d in MACOS_DEPENDENCIES if not d[2]()]
+    report([d for d in missing if d[1]], [d for d in missing if not d[1]])
     if not missing:
-        ok("Everything needed to build the game is installed.")
         return
-    for name in missing:
-        print(color("1;31", f"  Missing: {name}"))
-    print(f"\n  With Homebrew (https://brew.sh): {color('1', 'brew install cmake shaderc')}, then run {SETUP_CMD} again.")
-    sys.exit(1)
+    if any(d[3] is None for d in missing):
+        print(f"\n  Apple's tools: {color('1', 'xcode-select --install')}")
+    brew = [d[3] for d in missing if d[3] is not None]
+    if brew:
+        print(f"\n  With Homebrew (https://brew.sh): {color('1', 'brew install ' + ' '.join(brew))}")
+    if any(d[1] for d in missing):
+        print(f"\n  Then run {SETUP_CMD} again.")
+        sys.exit(1)
 
 
 def check_system():

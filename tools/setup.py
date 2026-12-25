@@ -27,6 +27,7 @@ executable unpacked by the ported loader (build/rac3-unpack), the code generated
 assets/generated/src/), then the build.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -43,6 +44,7 @@ from setup_update import step  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(ROOT, "assets")
 STATE = os.path.join(ASSETS, "setup-state.json")
+WINDOWS = os.name == "nt"
 
 # The builds the port knows: the boot ELF SYSTEM.CNF names, and the link the game opens (runtime/kernel/disc.cpp).
 # The ports are written against the North American build (SCUS-97353).
@@ -102,6 +104,14 @@ def identify(path):
 def link(src, dst):
     """A symbolic link to the image; where links cannot be made, its path in assets/iso/disc-path.txt."""
     target = os.path.realpath(src)  # (the image itself: given the link it replaces, the link must not point at itself)
+    if os.path.isfile(dst) and not os.path.islink(dst):  # (an image the player put there: never deleted)
+        if os.path.samefile(src, dst):
+            return True
+        n, (stem, ext) = 1, os.path.splitext(dst)
+        while os.path.lexists(f"{stem}-{n}{ext}"):
+            n += 1
+        os.rename(dst, f"{stem}-{n}{ext}")
+        print(f"[setup] {dst} is another disc image: kept as {stem}-{n}{ext}")
     if os.path.lexists(dst):
         os.remove(dst)
     try:
@@ -301,6 +311,30 @@ def newest_mtime(paths):
     return newest
 
 
+def forget_moved_build():
+    """After the game's folder was moved, renamed or copied, build/ still names the old place and CMake refuses it ("The
+    current CMakeCache.txt directory is different"): the configurations deleted (the libraries' downloads have their own),
+    the next configure makes them again."""
+    build = os.path.join(ROOT, "build")
+    try:
+        with open(os.path.join(build, "CMakeCache.txt"), encoding="utf-8", errors="replace") as f:
+            home = next((l.split("=", 1)[1].strip() for l in f if l.startswith("CMAKE_HOME_DIRECTORY:")), "")
+    except OSError:
+        return
+    try:
+        if not home or os.path.samefile(home, ROOT):
+            return
+    except OSError:  # (the old place is gone)
+        pass
+    print(f"[setup] the game's folder was moved (it was {home}): the build is configured again")
+    os.remove(os.path.join(build, "CMakeCache.txt"))
+    shutil.rmtree(os.path.join(build, "CMakeFiles"), ignore_errors=True)
+    deps = os.path.join(build, "_deps")
+    for d in os.listdir(deps) if os.path.isdir(deps) else []:
+        if d.endswith(("-subbuild", "-build")):
+            shutil.rmtree(os.path.join(deps, d), ignore_errors=True)
+
+
 # What the build compiles (a file newer than the program: a new version not built yet)
 BUILD_INPUTS = ["CMakeLists.txt", "cmake", "src", "runtime", "third_party", os.path.join("engine", "src"),
                 os.path.join("engine", "CMakeLists.txt")]
@@ -315,7 +349,7 @@ def setup_due():
     exe = os.path.join(ROOT, "build", "rac3-native" + (".exe" if os.name == "nt" else ""))
     if not os.path.isfile(exe):
         due.append("the game is not built yet")
-    state = json.load(open(STATE)) if os.path.exists(STATE) else {}
+    state = setup_update.load_state()  # ({} when missing or cut short by a full disk)
     if not state.get("iso") or not os.path.isfile(state["iso"]):
         due.append("the disc image is not set up")
     if ok:
@@ -329,6 +363,33 @@ def setup_due():
     if not os.path.isfile(os.path.join(ASSETS, "generated", "mrp.pack")):
         due.append("the game's assets, exported from the disc")
     return due
+
+
+def windows_tools():
+    """Windows, with setup.cmd's own tools (.toolchain): the script that installs them run again when it is not the one that
+    installed these. That is an update's setup: the previous version's setup.cmd ran the previous version's script, and the
+    new one may need a package that is not there. Then this setup starts again, as the packages may have replaced Python."""
+    tools, script = os.path.join(ROOT, ".toolchain"), os.path.join(ROOT, "tools", "windows", "toolchain.ps1")
+    checked = os.environ.pop("RAC3_TOOLS_CHECKED", None)  # (this run is the one started again, below)
+    inside = os.path.normcase(os.path.realpath(sys.executable)).startswith(os.path.normcase(os.path.realpath(tools)) + os.sep)
+    if not WINDOWS or checked or not inside:
+        return
+    try:
+        with open(os.path.join(tools, "toolchain-done.txt"), encoding="ascii", errors="replace") as f:
+            done = f.read().strip().lower()
+    except OSError:
+        done = ""
+    with open(script, "rb") as f:
+        if done == hashlib.sha256(f.read()).hexdigest():
+            return
+    print("[setup] checking the tools that build the game (this version may need new ones)...", flush=True)
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], cwd=ROOT)
+    if r.returncode:
+        sys.exit("The tools that build the game could not be brought up to date (see above). Run setup.cmd again.")
+    env = dict(os.environ, RAC3_TOOLS_CHECKED="1")
+    again = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "setup.py"), *sys.argv[1:]], env=env)
+    sys.stdout.flush()
+    os._exit(again.returncode)  # (at once: this Python's own files may be another version's by now)
 
 
 def main():
@@ -354,6 +415,8 @@ def main():
     ap.add_argument("--mods", action="store_true",
                     help="only cook the mods (mods/<mod>/ into assets/generated/mods/<mod>/: docs/mods.md), the game built")
     a = ap.parse_args()
+    if not a.update:
+        windows_tools()
 
     os.chdir(ROOT)
     # (Windows: the generators read and write the sources in UTF-8, as everywhere, not in the system's code page)
@@ -376,7 +439,7 @@ def main():
     step(2, total, "Your disc image")
     os.makedirs(os.path.join(ASSETS, "iso"), exist_ok=True)
     os.makedirs(os.path.join(ASSETS, "dumps"), exist_ok=True)
-    state = json.load(open(STATE)) if os.path.exists(STATE) else {}
+    state = setup_update.load_state()  # ({} when missing or cut short by a full disk)
 
     iso = a.iso or state.get("iso")
     if not iso and sys.stdin is not None and sys.stdin.isatty():  # (setup.cmd double-clicked)
@@ -402,7 +465,7 @@ def main():
         if os.path.exists(path_file):
             os.remove(path_file)
     else:
-        with open(path_file, "w") as f:
+        with open(path_file, "w", encoding="utf-8") as f:  # (the game reads it as UTF-8, on Windows too)
             f.write(os.path.abspath(iso) + "\n")
 
     # the boot ELF, as the PS2's kernel loads it (runtime/kernel/ee_memory.cpp)
@@ -430,7 +493,7 @@ def main():
             sys.exit(f"{d}: the same build as the code disc")
         print(f"[setup] data disc: {KNOWN[dboot][0]}, {KNOWN[dboot][1]} ({d})")
         lines.append(os.path.abspath(d))
-    with open(os.path.join(ASSETS, "iso", "data-discs.txt"), "w") as f:
+    with open(os.path.join(ASSETS, "iso", "data-discs.txt"), "w", encoding="utf-8") as f:
         f.write("# discs used as sources of data only (written by the setup)\n" + "".join(l + "\n" for l in lines))
 
     state.update({"iso": os.path.abspath(iso), "boot_elf": boot, "data_isos": lines})
@@ -448,6 +511,7 @@ def main():
     # from the disc; and the game links that code. So: first rac3-unpack alone (the loader and the hardware layer,
     # configured without the generated sources), the unpacking, the generation, then the whole build.
     step(4, total, "Unpacking the game's code from the disc")
+    forget_moved_build()
     subprocess.run(["cmake", "-B", "build", "-DRAC3_NO_GENERATED=ON"], check=True)
     build("--target", "rac3-unpack")
     # the game's executable, unpacked by the ported loader (for the tools that read the game's code)
@@ -483,6 +547,13 @@ def main():
     step(7, total, "Building the game")
     subprocess.run(["cmake", "-B", "build", "-DRAC3_NO_GENERATED=OFF"], check=True)
     build()
+    if os.name == "nt":  # (the DLLs the game needs, beside it: tools/win_dlls.py; before the exports: a setup
+        # closed during them leaves a program that starts)
+        with open(os.path.join("build", "CMakeCache.txt")) as f:
+            compiler = next((l.split("=", 1)[1].strip() for l in f if l.startswith("CMAKE_CXX_COMPILER:")), "")
+        if subprocess.run([sys.executable, os.path.join("tools", "win_dlls.py"), exe("rac3-native"), os.path.dirname(compiler)]).returncode != 0:
+            sys.exit("[setup] the game is built, but the DLLs named above were not found: install them in the toolchain "
+                     "(FFmpeg's avcodec, avutil: the package ffmpeg) and run the setup again")
     step(8, total, "Exporting the worlds, the mobys and the mods")
     # the MRP's world assets (docs/formats/level-core.md "The world asset"): the tfrags, shrub and tie classes as rac1's
     # world.mrpw, the shrub and tie packets traced on the generated shrub A and tie A programs (so after the generation)
@@ -499,12 +570,6 @@ def main():
     subprocess.run([exe("rac-pack"), os.path.join(ASSETS, "generated", "mrp"), os.path.join(ASSETS, "generated", "mrp.pack")], check=True)
     if cook_mods(build_jobs) != 0:
         sys.exit(1)
-    if os.name == "nt":  # (the DLLs the game needs, beside it: tools/win_dlls.py)
-        with open(os.path.join("build", "CMakeCache.txt")) as f:
-            compiler = next((l.split("=", 1)[1].strip() for l in f if l.startswith("CMAKE_CXX_COMPILER:")), "")
-        if subprocess.run([sys.executable, os.path.join("tools", "win_dlls.py"), exe("rac3-native"), os.path.dirname(compiler)]).returncode != 0:
-            sys.exit("[setup] the game is built, but the DLLs named above were not found: install them in the toolchain "
-                     "(FFmpeg's avcodec, avutil: the package ffmpeg) and run the setup again")
     print("[setup] done: play with ./build/rac3-native (from the repository's root)")
     if a.play or (not a.no_play and setup_update.ask("Start the game now?", False)):
         sys.exit(setup_update.play())

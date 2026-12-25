@@ -9,6 +9,7 @@ build runs this again: CMakeLists.txt lists those files as the shaders' inputs).
 import os
 import re
 import struct
+import sys
 from fractions import Fraction
 
 _ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -114,6 +115,9 @@ def vk_form(src, blocks, samplers, locations, push=None, consts=None):
         return f"layout(location = {locations[n]}) {m.group(1)}"
     src = re.sub(r"^((?:(?:noperspective|flat|smooth)\s+)?(out|in)\s+(\w+)\s+(\w+)\s*;)", loc, src, flags=re.M)
     src = re.sub(r"layout\(std430, binding = (\d+)\)", r"layout(std430, set = 0, binding = \1)", src)
+    if sys.platform == "darwin" and "uByte" in consts:  # (_BYTES)
+        src = re.sub(r"\buByte\[([^\[\]]*)\]", r"byte_unit(\1)", src)
+        assert "uByte" not in src, "a use of uByte left"
     src = src.replace("gl_VertexID", "gl_VertexIndex").replace("gl_BaseInstance", "gl_InstanceIndex")
     # the version line: Vulkan's, the blocks after it (and after the #defines put there)
     lines = src.split("\n")
@@ -151,6 +155,11 @@ LIT_FS = cpp_glsl("src/render/mrp_lighting.cpp", "kLitFs")
 
 # (the replica's colour bytes, b / 255.0f as the drawing's mk rounds them: mrp_batch.cpp set_byte_table - a table, not a uniform)
 _BYTES = "const float uByte[256] = float[256](" + ", ".join(f32_exact(Fraction(b, 255)) for b in range(256)) + ");\n"
+# macOS: the same 256 values worked out, not looked up (checked with exact fractions: b * K rounded once with b * L, 1 / 255 = K + L).
+# MoltenVK's Metal copies the table into each vertex's stack four times, and Metal's compiler then fails on the terrain's program
+# ("Internal compiler error"): its pipeline is not made
+if sys.platform == "darwin":
+    _BYTES = ("float byte_unit(uint b) { float f = float(b); return fma(f, uintBitsToFloat(0x3b808081u), f * uintBitsToFloat(0xaf7efeffu)); }\n")
 
 _WPUSH = ["uPass", "uCheck"]
 _wu = [u for u in uniforms_of(VS_HEAD) + uniforms_of(WORLD_FS) if u[1] not in _WPUSH and u[1] != "uByte"]

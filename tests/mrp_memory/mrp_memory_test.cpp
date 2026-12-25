@@ -39,6 +39,7 @@ void destroy_buffer(GpuBuffer& b) {
     std::free(b.mapped);
     b = GpuBuffer{};
 }
+bool is_active() { return true; }
 }  // namespace rac::vk
 
 using namespace rac3;
