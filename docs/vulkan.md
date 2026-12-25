@@ -19,7 +19,7 @@ writes `renderer opengl` or `renderer vulkan` with `renderer_set 1`; a file with
 row (first on the Graphics page, in the five languages: Renderer, Moteur de rendu, Renderer, Renderizador, Renderer) shows the
 choice, and the renderer running beside it when it is the other one: `Vulkan (OpenGL)`.
 
-`RAC3_RENDERER` takes comma-separated words: `vulkan` (or `vk`), `opengl` (`gl`), `auto` (the auto path headless too, the safety net
+`RAC3_RENDERER` takes comma-separated words: `vulkan` (or `vk`), `d3d12` (`dx12`, [below](#directx-12-windows)), `opengl` (`gl`), `auto` (the auto path headless too, the safety net
 included) choose the API; `batch` / `mrp1` still choose the MRP (docs/rendering.md). A headless run with `RAC3_RENDERER=vulkan` makes
 an invisible GLFW window without a GL context and no swapchain, and draws into the frame's own image, read back for the screenshots:
 the same test runs as OpenGL's.
@@ -41,6 +41,28 @@ every start to OpenGL until the player chooses the Renderer row again. The log's
 
 Each path can be tried headless with fake failures, rac1's: `RAC3_VK_FAIL=loader|check|first|crash|lost`, the markers with
 `RAC3_RENDERER=auto RAC3_VK_MARKERS=1` (or a preferences file with `renderer vulkan`, `XDG_CONFIG_HOME` / `RAC3_GRAPHICS_FILE`).
+
+## DirectX 12 (Windows)
+
+The same renderer can run on Direct3D 12: RAC3 goes on calling `rac::vk` and recording Vulkan commands, and the engine's layer carries
+them out (engine `docs/d3d12.md`). On Windows, in a build that has it, the Renderer row has a third value, **DirectX 12**
+(`renderer d3d12` in the preferences), and `RAC3_RENDERER=d3d12` chooses it for one run. **Vulkan stays the default**: `auto` never
+picks Direct3D 12. When it cannot start, the game tries Vulkan, then OpenGL, and the log says why
+(`[renderer] Vulkan instead of Direct3D 12: <the reason>`); the saved choice is kept. The markers above cover it too. A build without
+it reads `renderer d3d12` as Vulkan and shows two values.
+
+- **The build**: `-DRAC3_D3D12=AUTO` (the default: in when the tools and the engine have what it needs, else a line says what is
+  missing), `REQUIRED` (an error instead), `OFF`. It needs glslc, `spirv-cross` and DXC 1.9.2609 or later (`tools/windows/toolchain.ps1`
+  fetches the last two), and an engine whose layer has `vkCmdDrawIndirect`. Outside Windows nothing of it is built.
+- **The shaders**: `tools/gen_d3d12_shaders.py` gives the shaders of `tools/gen_vk_shaders.py` to the engine's generator. A new Vulkan
+  shader is taken by itself; one that DXC refuses stops a Windows build that has Direct3D 12, so try the script after adding one.
+- **What it leaves out**: the Vulkan paths behind the optional features (the vertices written by the GPU, the indirect draws with a
+  count, the compute post passes, the compression control): the picture is the ordinary path's, slower.
+- **Trying the fallback**: `RAC3_D3D12_FAIL=device` (no device passes) or `lost`; the rest of the variables: engine `docs/d3d12.md`,
+  section 4.
+
+**Not verified** with the game: the shaders and the program compile for Windows, and the engine's layer passes `tests/d3d12`; no level
+has been drawn on Direct3D 12 yet.
 
 ## How it is built
 

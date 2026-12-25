@@ -139,8 +139,15 @@
 #include <runtime/gs/gs_draw_vk.h>
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/kernel/mods.h>
+#include <runtime/vk/vk_backend.h>
 #include <runtime/vk/vk_context.h>
 #include <runtime/vk/vk_shaders.h>
+#if defined(RAC3_HAVE_D3D12)
+#include <rac/vk/d3d12/d3d12_host.h>
+namespace rac3 {
+void register_d3d12_shaders();  // (made when the game is built: tools/gen_d3d12_shaders.py)
+}
+#endif
 #include <rac/vk/vk_safety.h>  // (A1: the Vulkan safety net, in the engine)
 #include <host/crash_report.h>
 #include <runtime/vu/vu0.h>
@@ -896,6 +903,10 @@ int main(int /*argc*/, char** /*argv*/) {
     // the Graphics settings (src/enhance/graphics.h): the player's preferences, none read in a headless run (every setting its
     // default, the original's picture) but RAC3_GRAPHICS (testing) and the window's RAC3_WINDOW
     if (!headless) enhance::graphics_set_monitors(monitor_names());  // (M17: the Monitor row's values; none headless)
+#if defined(RAC3_HAVE_D3D12)
+    register_d3d12_shaders();
+    enhance::graphics_offer_d3d12(rac::d3d12::have_shaders());  // (the Renderer row's DirectX 12: only a build with its shaders)
+#endif
     enhance::graphics_load(!headless);
     enhance::language_start(!headless);  // (M17: the console's language, console.txt; before the game's boot reads it)
     const enhance::Graphics g0 = enhance::graphics();
@@ -905,14 +916,17 @@ int main(int /*argc*/, char** /*argv*/) {
     // start (no driver, no Vulkan 1.3, no device with what it needs, the build without its shaders) or when the last Vulkan run crashed
     // in its start or lost its GPU (rac/vk/vk_safety.h: the row's choice or auto only). The row never chosen (`renderer auto`, the default):
     // Vulkan in a window, OpenGL headless (the tests' renderer). RAC3_RENDERER=vulkan|opengl|auto for one run (auto: the auto path
-    // headless too, the safety net included); its other words (batch, mrp1) choose the MRP, not the renderer
-    bool env_vk = false, env_gl = false, env_auto = false;
+    // headless too, the safety net included); its other words (batch, mrp1) choose the MRP, not the renderer.
+    // The row's DirectX 12 (Windows, never by auto) or RAC3_RENDERER=d3d12: this same renderer's code on Direct3D 12 (the engine's
+    // docs/d3d12.md); Vulkan when it cannot start
+    bool env_vk = false, env_gl = false, env_auto = false, env_d3d12 = false;
     if (const char* e = std::getenv("RAC3_RENDERER")) {
         const std::string r = e;
         for (size_t p = 0; p <= r.size();) {
             const size_t q = std::min(r.find(',', p), r.size());
             const std::string w = r.substr(p, q - p);
-            env_vk = env_vk || w == "vulkan" || w == "vk";
+            env_d3d12 = env_d3d12 || w == "d3d12" || w == "dx12";
+            env_vk = env_vk || w == "vulkan" || w == "vk" || w == "d3d12" || w == "dx12";
             env_gl = env_gl || w == "opengl" || w == "gl";
             env_auto = env_auto || w == "auto";
             p = q + 1;
@@ -921,6 +935,8 @@ int main(int /*argc*/, char** /*argv*/) {
     const bool vk_auto = env_auto || (!env_vk && !env_gl && g0.renderer_auto);
     bool want_vk = env_vk || (!env_gl && (g0.vulkan || (vk_auto && (!headless || env_auto))));
     const bool vk_by_row = want_vk && !env_vk;
+    const bool want_d3d12 = env_d3d12 || (vk_by_row && !vk_auto && g0.d3d12);
+    bool d3d12 = false;  // (running on it)
     enhance::RendererWhy renderer_why = enhance::RendererWhy::kNone;
     std::string renderer_text;
     rac::vk_safety::start(headless);
@@ -930,7 +946,7 @@ int main(int /*argc*/, char** /*argv*/) {
         if (m != rac::vk_safety::Marker::kNone) {
             want_vk = false;
             renderer_why = m == rac::vk_safety::Marker::kDeviceLost ? enhance::RendererWhy::kDeviceLost : enhance::RendererWhy::kStartFailed;
-            renderer_text += ". Options > Graphics > Renderer: choose Vulkan again to try it";
+            renderer_text += ". Options > Graphics > Renderer: choose " + std::string(want_d3d12 ? "DirectX 12" : "Vulkan") + " again to try it";
         }
     }
     GLFWwindow* window = nullptr;
@@ -939,8 +955,23 @@ int main(int /*argc*/, char** /*argv*/) {
         window = glfwCreateWindow(fs_mode != nullptr ? fs_mode->width : g0.win_w, fs_mode != nullptr ? fs_mode->height : g0.win_h,
                                   "Ratchet & Clank: Up Your Arsenal", fs_mode != nullptr ? fs_monitor : nullptr, nullptr);
         if (vk_by_row) rac::vk_safety::starting();
+        if (want_d3d12 && window != nullptr) {
+#if defined(RAC3_HAVE_D3D12)
+            vk::select_backend(vk::Backend::kD3D12);
+            d3d12 = vk::init(window, !headless && g0.vsync, headless);
+            if (d3d12) {
+                std::printf("[renderer] Direct3D 12\n");
+            } else {
+                std::fprintf(stderr, "[renderer] Vulkan instead of Direct3D 12: %s\n", vk::init_failure_text().c_str());
+                vk::shutdown();
+                vk::select_backend(vk::Backend::kVulkan);
+            }
+#else
+            std::fprintf(stderr, "[renderer] Vulkan instead of Direct3D 12: this build has no Direct3D 12\n");
+#endif
+        }
         // (A2: the shaders are RAC3's, built here: the engine's context is told when the build has none)
-        if (window != nullptr && (vk::shaders::kAvailable ? vk::init(window, !headless && g0.vsync, headless) : vk::init_no_shaders())) {
+        if (window != nullptr && (d3d12 || (vk::shaders::kAvailable ? vk::init(window, !headless && g0.vsync, headless) : vk::init_no_shaders()))) {
             if (vk_by_row) vk::set_device_lost_hook(rac::vk_safety::device_lost);
             if (vk_auto) std::printf("[renderer] auto: Vulkan (Options > Graphics > Renderer to choose)\n");
         } else {
@@ -959,7 +990,7 @@ int main(int /*argc*/, char** /*argv*/) {
     if (renderer_why != enhance::RendererWhy::kNone)
         std::fprintf(stderr, "[renderer] OpenGL instead of Vulkan: %s\n", renderer_text.empty() ? "Vulkan could not start" : renderer_text.c_str());
     const bool vulkan = window != nullptr;
-    enhance::graphics_set_renderer_running(vulkan, renderer_why == enhance::RendererWhy::kNone && !vulkan && (g0.vulkan || env_vk) ? enhance::RendererWhy::kEnv : renderer_why);
+    enhance::graphics_set_renderer_running(vulkan, renderer_why == enhance::RendererWhy::kNone && !vulkan && (g0.vulkan || env_vk) ? enhance::RendererWhy::kEnv : renderer_why, d3d12);
     if (!vulkan) {
         window = glfwCreateWindow(fs_mode != nullptr ? fs_mode->width : g0.win_w, fs_mode != nullptr ? fs_mode->height : g0.win_h,
                                   "Ratchet & Clank: Up Your Arsenal", fs_mode != nullptr ? fs_monitor : nullptr, nullptr);
