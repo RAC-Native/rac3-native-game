@@ -32,6 +32,7 @@ section, which writes the preferences as the page does).
 | Field of View (`fov`) | x0.75 to x1.50 of the original's, both angles | x1.00 | as Aspect Ratio (the widened view's) |
 | Level of Detail (`lod`) | Original, Low, Medium, High, Maximum | Original | done (M8): the passes' LOD distances x2 / x4 / x8 / x16 in the picture's run (below) |
 | Texture Detail (`texture_detail`) | Full (the GPU's mip choice over every level), Original (PS2: the GS's level from Q) | Original | done in rac1's renderer (`RAC3_RENDERER=mrp1`); the batch MRP always Original |
+| Anti-Aliasing (`fxaa`; written only when on) | Off, FXAA | Off | written: the 3D's jagged edges smoothed, the HUD and the text sharp ([below](#anti-aliasing)); rac1's row. **Not verified** with the game |
 | **Graphics** (`graphics`) | Original, Enhanced | Original | done (M18, rac1's switch): Original the PS2's picture, every row below ignored (kept, hidden); [below](#graphics-original--enhanced-and-the-presets-m18) |
 | **Preset** (none: what the rows below match) | Low, Medium, High (Custom when they match none) | High | done (M18, rac1's presets) |
 | Lighting (`lighting_quality`; `lighting` before M18) | Low, Medium, High, Original | High | done (M12, rac1's renderer): the sun's cascaded shadows, the world and the mobys relit by the sun ([lighting.md](lighting.md)); the sun off in the interiors (M13, [a table](lighting.md#interiors-m13)); Original (M18): the sun off everywhere, the other rows on top |
@@ -190,6 +191,25 @@ section, which writes the preferences as the page does).
 Windows; `RAC3_GRAPHICS_FILE` another file), rac1's keys (`display`, `window`, `render_scale`, `aspect`, `fit`, `lod`, `fov`,
 `vsync`, `fps_cap`, `texture_detail`, `hud`, the lighting's, `ao_intensity`, `monitor`), written when a row changes. `RAC3_WINDOW`, `RAC3_FULLSCREEN` and `RAC3_VSYNC` (the
 player's variables before M7) still apply over the file. rac1 also keeps the picture rows in each save's `save<N>.pc`: not yet.
+
+### Anti-Aliasing
+
+FXAA over the 3D (`src/render/mrp_fxaa.{h,cpp}`), the last row of the Display page; `fxaa 1` in `graphics_options.txt`. It works with
+Graphics Original and Enhanced and is in no preset.
+
+- **Where**: after the frame's last moby place, the lighting's post pass and the ambient particles, before the game's effects and the
+  2D. The 3D's target is copied and drawn back over itself through the engine's filter (`rac/look/glsl.h` `kFxaaBody`,
+  rac2-native-game's), on the target's own pixels: with Render Resolution Original those are the GS's 512 x 448, so the edges get
+  softer rather than finer; at x1.00 and over it smooths the window's.
+- **What it leaves alone**: the target's alpha (the GS's blending reads it), and the rows outside the 3D's scissor box, neither drawn
+  nor sampled. A frame the batch MRP does not draw, and one without mobys, has no FXAA.
+- **Off**: nothing copied, nothing drawn, no program made. The profiler's stage: `GPU: FXAA`.
+- For a test run: `RAC3_GRAPHICS="fxaa 1"`.
+
+**Checked without the game**: the pass on a picture of ours in OpenGL and Vulkan (Mesa's software drivers): the slanted edge smoothed,
+flat areas, alpha and everything outside the box unchanged, the two renderers' pictures the same to the byte. **Not verified**:
+everything with the game. To look at: Off the same picture as before; FXAA at Render Resolution Original and x1.00, OpenGL, Vulkan and
+DirectX 12, Graphics Original and Enhanced; the HUD and the menus sharp; the pause menu's picture; the cost on an integrated GPU.
 
 ### Game Speed
 

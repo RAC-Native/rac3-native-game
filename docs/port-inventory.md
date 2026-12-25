@@ -46,6 +46,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | Display Mode (`display`) | yes (M7) | - | G | - |
 | Monitor (`monitor`, by name) | **M17** | GLFW's monitors by name, fullscreen on it / a window centred on it (rac1's `host_fullscreen_monitor`), its refresh for the pacing; not checkable headless | G | done |
 | Window Size, V-Sync, Frame Rate Cap, Render Resolution, Aspect Ratio, Fit to Screen, HUD, Field of View, Level of Detail, Texture Detail | yes (M7, M8) | RAC3's widened view is a double run of the draw frame (settings.md) | G | - |
+| Anti-Aliasing | yes (`fxaa`) | FXAA over the 3D's target after the last moby place ([settings.md](settings.md#anti-aliasing)) | G | written, to check with the game |
 | Graphics: Original / Enhanced, Preset (Low / Medium / High) | **M18** | one switch over the M12-M14 rows, the presets' table (rac1's, the rows RAC3 has); keys `graphics`, `lighting_quality` and the old `lighting` (rac1's settings.md "Before the switch"); the rows hidden as empty rows (the game's list keeps its length) | G | done |
 | Lighting, Shadow Strength, Shadow Distance, Dynamic Shadows, Secondary Lights, Sun Rays | yes (M12, M13) | RAC3's interiors table, zone lights | G | - |
 | AO Intensity (`ao_intensity`) | **M17** | the occlusion's weight in rac3's composite (rac1 scales its modes' strength) | G | done |

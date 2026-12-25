@@ -145,6 +145,7 @@ constexpr Text kTexts[] = {
     {{"Camera viewing angle", "Angle de la caméra", "Blickwinkel der Kamera", "Ángulo de visión", "Angolo di visuale"}},
     {{"Detail of distant objects", "Détail des objets éloignés", "Details entfernter Objekte", "Detalle de objetos lejanos", "Dettaglio oggetti lontani"}},
     {{"Texture resolution", "Résolution des textures", "Texturauflösung", "Resolución de texturas", "Risoluzione texture"}},
+    {{"Smooth edges, sharp HUD", "Bords lissés, HUD net", "Glatte Kanten, scharfes HUD", "Bordes suaves, HUD nítido", "Bordi morbidi, HUD nitido"}},
     {{"Apply a group of settings", "Appliquer un profil", "Grafikprofil anwenden", "Aplicar un perfil", "Applica un profilo grafico"}},
     {{"Scene lighting quality", "Qualité de l'éclairage", "Qualität der Beleuchtung", "Calidad de iluminación", "Qualità illuminazione"}},
     {{"Darkness of shadows", "Intensité des ombres", "Dunkelheit der Schatten", "Intensidad de sombras", "Intensità delle ombre"}},
@@ -185,6 +186,7 @@ constexpr Text kTexts[] = {
     {{"Field of View", "Champ de vision", "Sichtfeld", "Campo de visión", "Campo visivo"}},  // (rac1)
     {{"Level of Detail", "Niveau de détail", "Detailstufe", "Nivel de detalle", "Livello di dettaglio"}},  // (rac1)
     {{"Texture Detail", "Détail des textures", "Texturdetail", "Detalle de texturas", "Dettaglio texture"}},  // (rac1)
+    {{"Anti-Aliasing", "Anticrénelage", "Kantenglättung", "Antialiasing", "Antialiasing"}},  // (rac1)
     {{"Graphics", "Graphismes", "Grafik", "Gráficos", "Grafica"}},  // (rac1)
     {{"Preset", "Préréglage", "Voreinstellung", "Preajuste", "Preset"}},  // (rac1)
     {{"Lighting", "Éclairage", "Beleuchtung", "Iluminación", "Illuminazione"}},  // (rac1)
