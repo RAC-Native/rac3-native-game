@@ -2,6 +2,7 @@
 #include <enhance/graphics.h>
 
 #include <platform/platform.h>
+#include <rac/vk/gpu_name.h>
 
 #include <algorithm>
 #include <atomic>
@@ -44,6 +45,15 @@ bool apply_key(Graphics& g, const char* key, const char* val, Seen* seen = nullp
     int a = 0, b = 0;
     if (std::strcmp(key, "monitor") == 0) {  // (the name, the rest of the line: rac1's key; empty the primary)
         g.monitor = val;
+        return true;
+    }
+    if (std::strcmp(key, "gpu") == 0) {  // (the name, the rest of the line, rac1's; its UUID the next key)
+        g.gpu = val;
+        g.gpu_uuid.clear();
+        return true;
+    }
+    if (std::strcmp(key, "gpu_uuid") == 0) {
+        g.gpu_uuid = val;
         return true;
     }
     if (std::strcmp(key, "renderer") == 0) {  // (M23: a name, rac1's: opengl / vulkan / auto)
@@ -150,6 +160,8 @@ void prefs_write(const Graphics& g) {
                  g.renderer_set ? 1 : 0);
     std::string all = text;
     if (!g.hd_menus) all += "hd_menus 0\n";  // default files stay unchanged
+    if (!g.gpu.empty()) all += "gpu " + g.gpu + "\n";
+    if (!g.gpu_uuid.empty()) all += "gpu_uuid " + g.gpu_uuid + "\n";
     if (!platform::write_file_replace(path, all)) std::fprintf(stderr, "[graphics] could not write %s\n", path.string().c_str());
 }
 }  // namespace
@@ -253,6 +265,35 @@ int graphics_monitor_index(const Graphics& g) {
     const std::vector<std::string> m = graphics_monitors();
     for (size_t i = 0; i < m.size(); ++i)
         if (m[i] == g.monitor) return static_cast<int>(i);
+    return -1;
+}
+
+namespace {
+constexpr size_t kGpuLabel = 18;  // (the row's value in characters, rac1's)
+std::vector<Gpu> (*g_gpu_lister)() = nullptr;
+}  // namespace
+
+void graphics_set_gpu_lister(std::vector<Gpu> (*fn)()) { g_gpu_lister = fn; }
+const std::vector<Gpu>& graphics_gpus() {
+    static const std::vector<Gpu> list = [] {
+        std::vector<Gpu> l;
+        if (g_gpu_lister != nullptr) l = g_gpu_lister();
+        std::vector<std::string> names;
+        for (const Gpu& d : l) names.push_back(d.name);
+        const std::vector<std::string> labels = rac::vk::gpu_labels(names, kGpuLabel);
+        for (size_t i = 0; i < l.size(); ++i) l[i].label = labels[i];
+        return l;
+    }();
+    return list;
+}
+int graphics_gpu_index(const Graphics& g) {
+    const std::vector<Gpu>& l = graphics_gpus();
+    if (!g.gpu_uuid.empty())
+        for (size_t i = 0; i < l.size(); ++i)
+            if (l[i].uuid == g.gpu_uuid) return static_cast<int>(i);
+    if (!g.gpu.empty())
+        for (size_t i = 0; i < l.size(); ++i)
+            if (l[i].name == g.gpu) return static_cast<int>(i);
     return -1;
 }
 

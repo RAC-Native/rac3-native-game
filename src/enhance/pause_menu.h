@@ -48,8 +48,8 @@ inline PauseList pause_menu(Section section, int action, int direction) {
     case Section::Display:
     case Section::Graphics: {
         const auto& page = graphics_page();
-        constexpr int split = 13; // kGraphics, first picture setting
-        constexpr const char* hints[] = {"Restart to apply",         "Window or full screen",  "Full-screen monitor",
+        constexpr int split = 14; // kGraphics, first picture setting
+        constexpr const char* hints[] = {"Restart to apply",         "Restart to apply",       "Window or full screen",  "Full-screen monitor",
                                          "Size in windowed mode",    "Sync to the monitor",    "Maximum frames per second",
                                          "3D resolution only",       "Width of the game view", "Black bars or stretch",
                                          "Counter placement",        "Camera viewing angle",   "Detail of distant objects",

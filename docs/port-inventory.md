@@ -42,6 +42,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | rac1 row (file key) | rac3 | RAC3 needs differently | Kind | Estimate |
 |---|---|---|---|---|
 | Renderer (`renderer`): Vulkan, OpenGL | **M23** ([vulkan.md](vulkan.md)) | the Vulkan back end of rac1's renderer over RAC3's world renderer, lighting and particles, and RAC3's GS replica path (rac1 drew its 2D apart); `RAC3_RENDERER` also picks the MRP (batch or rac1's) | G | done |
+| GPU (`gpu`, `gpu_uuid`) | yes ([settings.md](settings.md)) | the engine's `list_gpus` and `set_gpu_choice`; no restart popup: the row's help says it | G | done |
 | Display Mode (`display`) | yes (M7) | - | G | - |
 | Monitor (`monitor`, by name) | **M17** | GLFW's monitors by name, fullscreen on it / a window centred on it (rac1's `host_fullscreen_monitor`), its refresh for the pacing; not checkable headless | G | done |
 | Window Size, V-Sync, Frame Rate Cap, Render Resolution, Aspect Ratio, Fit to Screen, HUD, Field of View, Level of Detail, Texture Detail | yes (M7, M8) | RAC3's widened view is a double run of the draw frame (settings.md) | G | - |
