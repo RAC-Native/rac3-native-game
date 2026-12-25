@@ -161,6 +161,7 @@ constexpr Text kTexts[] = {
 
     // Graphics: the rows
     {{"Renderer", "Moteur de rendu", "Renderer", "Renderizador", "Renderer"}},  // (M23: rac1's; French ours)
+    {{"GPU", "GPU", "GPU", "GPU", "GPU"}},  // (rac1)
     {{"Display", "Affichage", "Anzeigemodus", "Modo de pantalla", "Modalità schermo"}},  // (rac1's Display Mode)
     {{"Monitor", "Moniteur", "Bildschirm", "Monitor", "Monitor"}},  // (rac1)
     {{"Window Size", "Taille de fenêtre", "Fenstergröße", "Tamaño de ventana", "Finestra"}},  // (rac1)
@@ -204,6 +205,8 @@ constexpr Text kTexts[] = {
     {{"Custom", "Personnalisé", "Eigene", "Personal", "Personale"}},  // (rac1)
     {{"Game's", "Du jeu", "Des Spiels", "Del juego", "Del gioco"}},  // (rac1)
     {{"All", "Toutes", "Alle", "Todas", "Tutte"}},  // (rac1)
+    {{"Automatic", "Automatique", "Automatisch", "Automática", "Automatica"}},  // (rac1)
+    {{"Not with OpenGL", "Pas avec OpenGL", "Nicht mit OpenGL", "No con OpenGL", "Non con OpenGL"}},
     {{"No Sun", "Sans soleil", "Ohne Sonne", "Sin sol", "Senza sole"}},
     {{"On", "Oui", "Ein", "Sí", "Sì"}},   // (game: 0x175)
     {{"Off", "Non", "Aus", "No", "No"}},  // (game: 0x176)

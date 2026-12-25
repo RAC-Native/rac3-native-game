@@ -70,7 +70,7 @@ endif()
 set(RAC_KNOB_WIN32_THREAD_LIST 0)  # (Windows: the profiler's thread list a system snapshot at each sample)
 set(RAC_KNOB_JOBS_ONE_CALLER 0)    # (the job pool: no mutex for two callers at once)
 set(RAC_KNOB_VU_OPERAND_STALLS 1)  # (the VU's operand stalls count for Q, P and the flags, as in the generated ports: tools/codegen/vu_timing.py)
-set(RAC_KNOB_VK_GPU_CHOICE 1)      # (RAC3_GPU=<a number, a part of the name>: the GPU that draws; no Options row yet)
+set(RAC_KNOB_VK_GPU_CHOICE 1)      # (Options > Display > GPU, RAC3_GPU=<a number, a part of the name>: the GPU that draws)
 set(RAC_KNOB_VK_RAY_TRACING 0)     # (the device's ray queries left off: RAC3 has no Water Reflections)
 # The movies' MPEG-2 pictures (the engine's ps2 group movie, its form rac3: engine docs/a5-gs-movie.md): FFmpeg's libavcodec
 # when pkg-config finds it (optional), the target ffmpeg_avcodec the engine links (RAC_KNOB_MOVIE_DECODER: 1 when it exists).

@@ -287,6 +287,12 @@ std::vector<std::string> monitor_names() {
     }
     return names;
 }
+// orig: (none) the machine's Vulkan devices for the GPU row (the engine's list_gpus: no renderer needed)
+std::vector<enhance::Gpu> gpu_list() {
+    std::vector<enhance::Gpu> l;
+    for (const vk::GpuInfo& d : vk::list_gpus()) l.push_back({d.name, d.uuid, {}});
+    return l;
+}
 // orig: (none) (M17) a window (not fullscreen) centred on the chosen monitor (on Wayland its place is the compositor's: GLFW ignores it)
 void window_on_monitor(GLFWwindow* w, int win_w, int win_h) {
     GLFWmonitor* m = display_monitor();
@@ -897,8 +903,10 @@ int main(int /*argc*/, char** /*argv*/) {
     // default, the original's picture) but RAC3_GRAPHICS (testing) and the window's RAC3_WINDOW
     if (!headless) enhance::graphics_set_monitors(monitor_names());  // (M17: the Monitor row's values; none headless)
     enhance::graphics_load(!headless);
+    if (!headless) enhance::graphics_set_gpu_lister(gpu_list);  // (the GPU row's values; none headless)
     enhance::language_start(!headless);  // (M17: the console's language, console.txt; before the game's boot reads it)
     const enhance::Graphics g0 = enhance::graphics();
+    vk::set_gpu_choice(g0.gpu, g0.gpu_uuid);  // (read by vk::init; RAC3_GPU over it)
     GLFWmonitor* fs_monitor = g0.fullscreen && !headless ? display_monitor() : nullptr;
     const GLFWvidmode* fs_mode = fs_monitor != nullptr ? glfwGetVideoMode(fs_monitor) : nullptr;
     // (M23) Options > Graphics > Renderer (docs/vulkan.md, rac1's): the Vulkan renderer, read once, here; OpenGL when Vulkan cannot

@@ -57,6 +57,9 @@ struct Graphics {
     bool vulkan = false;
     bool renderer_auto = true;
     bool renderer_set = false;
+    // the GPU row (rac1's keys `gpu`, its full name, and `gpu_uuid`; both empty: Automatic): the Vulkan device, read once as the Renderer
+    // row is. A GPU not there at the start: the automatic choice (the engine's set_gpu_choice), this one kept
+    std::string gpu, gpu_uuid;
     bool operator==(const Graphics&) const = default;
 };
 
@@ -129,6 +132,16 @@ void graphics_set_monitors(std::vector<std::string> names);
 std::vector<std::string> graphics_monitors();
 // The chosen monitor's index in that list, -1 the primary (none chosen, or not connected now: rac1's fallback)
 int graphics_monitor_index(const Graphics& g);
+// The GPU row's values after Automatic: the machine's Vulkan devices, asked of the host's function at the row's first use (none in a
+// headless run) and kept; `label` the row's text (the engine's rac/vk/gpu_name.h)
+struct Gpu {
+    std::string name, uuid;
+    std::string label;
+};
+void graphics_set_gpu_lister(std::vector<Gpu> (*fn)());
+const std::vector<Gpu>& graphics_gpus();
+// The chosen GPU's index in that list by its UUID, then by its name; -1 Automatic or not there now
+int graphics_gpu_index(const Graphics& g);
 // The view's shape for a window w x h: 4:3, 16:9, or the window's own (Fill Screen, 4:3 .. 32:9)
 float graphics_view_aspect(int win_w, int win_h);
 

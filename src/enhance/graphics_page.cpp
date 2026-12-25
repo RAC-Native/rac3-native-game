@@ -3,6 +3,8 @@
 
 #include <enhance/graphics.h>
 
+#include <rac/vk/gpu_name.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <iterator>
@@ -12,13 +14,14 @@ namespace rac3::enhance {
 namespace {
 enum Row : int {
     kRenderer,  // (M23: rac1's, first on its Display page)
+    kGpu,       // (rac1's, below it)
     kDisplay, kMonitor, kWindow, kVsync, kFpsCap, kScale, kAspect, kFit, kHud, kFov, kLod, kTexture,
     kGraphics, kPreset,  // (M18: rac1's switch and preset; the rows after them are the switch's)
     kLighting, kShadowStrength, kShadowDistance, kDynShadows, kSecondary, kAo, kAoIntensity, kSunRays,  // (M12: rac1's lighting rows; M17 AO Intensity)
     kParticles,  // (M14: rac1's ambient particles)
     kRows
 };
-constexpr const char* kNames[kRows] = {"Renderer", "Display", "Monitor", "Window Size", "V-Sync", "Frame Rate Cap", "Render Resolution", "Aspect Ratio",
+constexpr const char* kNames[kRows] = {"Renderer", "GPU", "Display", "Monitor", "Window Size", "V-Sync", "Frame Rate Cap", "Render Resolution", "Aspect Ratio",
                                        "Fit to Screen", "HUD", "Field of View", "Level of Detail", "Texture Detail",
                                        "Graphics", "Preset", "Lighting", "Shadow Strength", "Shadow Distance", "Dynamic Shadows", "Secondary Lights",
                                        "Ambient Occlusion", "AO Intensity", "Sun Rays", "Ambient Particles"};
@@ -50,6 +53,7 @@ std::string scale_text(int pct) {
 // row i's values' count and the current one's index
 int count(int i) {
     switch (i) {
+    case kGpu: return 1 + static_cast<int>(graphics_gpus().size());  // (Automatic, then the devices)
     case kMonitor: return 1 + static_cast<int>(graphics_monitors().size());  // (Primary, then the monitors by name)
     case kWindow: return static_cast<int>(std::size(kSizes));
     case kFpsCap: return static_cast<int>(std::size(kCaps));
@@ -73,6 +77,7 @@ int count(int i) {
 int current(const Graphics& g, int i) {
     switch (i) {
     case kRenderer: return g.renderer_auto ? (graphics_renderer_running_vulkan() ? 1 : 0) : (g.vulkan ? 1 : 0);
+    case kGpu: return g.gpu.empty() && g.gpu_uuid.empty() ? 0 : graphics_gpu_index(g) >= 0 ? graphics_gpu_index(g) + 1 : -1;  // (-1: not there now)
     case kDisplay: return g.fullscreen ? 1 : 0;
     case kMonitor: return g.monitor.empty() ? 0 : graphics_monitor_index(g) + 1;  // (a monitor not connected now: -1 + 1, Primary's place)
     case kWindow: return window_index(g);
@@ -105,6 +110,13 @@ void set(Graphics& g, int i, int v) {
         g.vulkan = v != 0;
         g.renderer_auto = false;
         break;
+    case kGpu: {
+        const std::vector<Gpu>& l = graphics_gpus();
+        const bool one = v > 0 && v <= static_cast<int>(l.size());
+        g.gpu = one ? l[static_cast<size_t>(v - 1)].name : std::string();
+        g.gpu_uuid = one ? l[static_cast<size_t>(v - 1)].uuid : std::string();
+        break;
+    }
     case kDisplay: g.fullscreen = v != 0; break;
     case kMonitor: {
         const std::vector<std::string> m = graphics_monitors();
@@ -139,17 +151,19 @@ void set(Graphics& g, int i, int v) {
 // (M18) a row under the switch shown and stepped only with Graphics Enhanced (rac1's: hidden, kept); the sun's rows not stepped with
 // Lighting Original (rac1's: greyed, kept)
 bool hidden(const Graphics& g, int i) { return i > kPreset && !g.enhanced; }
+// the GPU row is Vulkan's: not stepped with the Renderer row on OpenGL (rac1's: greyed, kept)
+bool needs_vulkan(const Graphics& g, int i) { return i == kGpu && !g.vulkan && !g.renderer_auto; }
 bool needs_sun(int i) { return i == kShadowStrength || i == kShadowDistance || i == kDynShadows || i == kSunRays; }
 
 void step(int i, int dir) {
     if (i < 0 || i >= kRows) return;
     Graphics g = graphics();
-    if (hidden(g, i) || (needs_sun(i) && g.lighting == 3)) return;
+    if (hidden(g, i) || (needs_sun(i) && g.lighting == 3) || needs_vulkan(g, i)) return;
     const int n = count(i), cur = current(g, i);
     int v = cur;
     if (i == kPreset && cur >= kPresets) v = dir < 0 ? kPresets - 1 : 0;  // (from Custom: the first forward, the last back, rac1's)
     else if (i == kPreset) v = dir < 0 ? (cur + kPresets - 1) % kPresets : (cur + 1) % kPresets;  // (the presets in turn)
-    else if (cur < 0) v = dir < 0 ? n - 1 : 0;  // (a size not in the list: the list's ends)
+    else if (cur < 0) v = dir < 0 ? n - 1 : 0;  // (a size or a GPU not in the list: the list's ends)
     else if (dir == 0) v = (cur + 1) % n;
     else v = std::max(0, std::min(n - 1, cur + dir));
     if (v == cur) return;
@@ -175,6 +189,12 @@ void graphics_page_row(int i, std::string& name, std::string& value) {
         const bool run = graphics_renderer_running_vulkan();
         if (g.renderer_auto) value = run ? "Vulkan" : "OpenGL";
         else value = std::string(g.vulkan ? "Vulkan" : "OpenGL") + (run != g.vulkan ? (run ? " (Vulkan)" : " (OpenGL)") : "");
+        break;
+    }
+    case kGpu: {  // (a GPU not there now: its name)
+        const int k = graphics_gpu_index(g);
+        if (g.gpu.empty() && g.gpu_uuid.empty()) value = "Automatic";
+        else value = k >= 0 ? graphics_gpus()[static_cast<size_t>(k)].label : rac::vk::gpu_short_name(g.gpu);
         break;
     }
     case kDisplay: value = g.fullscreen ? "Fullscreen" : "Window"; break;
@@ -215,6 +235,7 @@ void graphics_page_row(int i, std::string& name, std::string& value) {
     default: break;
     }
     if (needs_sun(i) && g.lighting == 3) value = "No Sun";  // (Lighting Original: kept, not stepped; rac1 greys them)
+    if (needs_vulkan(g, i)) value = "Not with OpenGL";
 }
 
 const GuiPage& graphics_page() { return kPage; }
