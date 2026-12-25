@@ -47,9 +47,15 @@ std::string scale_text(int pct) {
     return t;
 }
 
+// the Renderer row's values: OpenGL, Vulkan, and DirectX 12 where the build has it; the one chosen, the one running
+constexpr const char* kRendererNames[] = {"OpenGL", "Vulkan", "DirectX 12"};
+int renderer_chosen(const Graphics& g) { return !g.vulkan ? 0 : g.d3d12 ? 2 : 1; }
+int renderer_running() { return !graphics_renderer_running_vulkan() ? 0 : graphics_renderer_running_d3d12() ? 2 : 1; }
+
 // row i's values' count and the current one's index
 int count(int i) {
     switch (i) {
+    case kRenderer: return graphics_d3d12_offered() ? 3 : 2;
     case kMonitor: return 1 + static_cast<int>(graphics_monitors().size());  // (Primary, then the monitors by name)
     case kWindow: return static_cast<int>(std::size(kSizes));
     case kFpsCap: return static_cast<int>(std::size(kCaps));
@@ -72,7 +78,7 @@ int count(int i) {
 }
 int current(const Graphics& g, int i) {
     switch (i) {
-    case kRenderer: return g.renderer_auto ? (graphics_renderer_running_vulkan() ? 1 : 0) : (g.vulkan ? 1 : 0);
+    case kRenderer: return g.renderer_auto ? renderer_running() : renderer_chosen(g);
     case kDisplay: return g.fullscreen ? 1 : 0;
     case kMonitor: return g.monitor.empty() ? 0 : graphics_monitor_index(g) + 1;  // (a monitor not connected now: -1 + 1, Primary's place)
     case kWindow: return window_index(g);
@@ -103,6 +109,7 @@ void set(Graphics& g, int i, int v) {
     switch (i) {
     case kRenderer:
         g.vulkan = v != 0;
+        g.d3d12 = v == 2;
         g.renderer_auto = false;
         break;
     case kDisplay: g.fullscreen = v != 0; break;
@@ -172,9 +179,9 @@ void graphics_page_row(int i, std::string& name, std::string& value) {
     char t[32];
     switch (i) {
     case kRenderer: {  // (M23, rac1's: the choice, and the renderer running beside it when another; auto: the one running)
-        const bool run = graphics_renderer_running_vulkan();
-        if (g.renderer_auto) value = run ? "Vulkan" : "OpenGL";
-        else value = std::string(g.vulkan ? "Vulkan" : "OpenGL") + (run != g.vulkan ? (run ? " (Vulkan)" : " (OpenGL)") : "");
+        const int run = renderer_running(), chosen = g.renderer_auto ? run : renderer_chosen(g);
+        value = kRendererNames[chosen];
+        if (run != chosen) value += std::string(" (") + kRendererNames[run] + ")";
         break;
     }
     case kDisplay: value = g.fullscreen ? "Fullscreen" : "Window"; break;

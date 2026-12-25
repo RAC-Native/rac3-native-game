@@ -57,6 +57,8 @@ struct Graphics {
     bool vulkan = false;
     bool renderer_auto = true;
     bool renderer_set = false;
+    // `renderer d3d12` (Windows): the Vulkan renderer's code on Direct3D 12, so `vulkan` is 1 too; never by auto (docs/vulkan.md)
+    bool d3d12 = false;
     bool operator==(const Graphics&) const = default;
 };
 
@@ -64,8 +66,13 @@ struct Graphics {
 // then the safety net's markers, then RAC3_RENDERER's choice)
 enum class RendererWhy { kNone, kNoShaders, kNoDriver, kNoVulkan13, kNoDevice, kMissing, kOther, kStartFailed, kDeviceLost, kEnv };
 // The renderer the host runs, said once after making its window, and why it is not the one asked for
-void graphics_set_renderer_running(bool vulkan, RendererWhy why);
+void graphics_set_renderer_running(bool vulkan, RendererWhy why, bool d3d12 = false);  // (d3d12: with `vulkan`, its code on Direct3D 12)
 bool graphics_renderer_running_vulkan();
+bool graphics_renderer_running_d3d12();
+// The Renderer row's third value, DirectX 12: offered when the build has its shaders (Windows; the host says so before graphics_load).
+// Not offered: `renderer d3d12` in a preferences file is Vulkan
+void graphics_offer_d3d12(bool offered);
+bool graphics_d3d12_offered();
 RendererWhy graphics_renderer_why();
 // The host's function called when the player chooses the Renderer row (the safety net's markers removed: the engine's rac/vk/vk_safety.h)
 void graphics_set_renderer_chosen_hook(void (*fn)());

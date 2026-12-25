@@ -29,6 +29,10 @@
 #include <imgui_impl_opengl3.h>
 #include <imgui_impl_vulkan.h>
 #include <runtime/vk/vk_context.h>
+#if defined(RAC3_HAVE_D3D12)
+#include <rac/vk/d3d12/d3d12_imgui.h>
+#include <runtime/vk/vk_backend.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -975,6 +979,13 @@ void dev_menu_init(GLFWwindow* window, bool with_menu) {
     ImGui::GetStyle().ScaleAllSizes(1.2f);
     io.FontGlobalScale = 1.2f;
     g_imgui_vk = vk::is_active();  // (M23: the debug menu drawn with the renderer's API, rac1's)
+#if defined(RAC3_HAVE_D3D12)  // (the Vulkan renderer's code on Direct3D 12: ImGui's DX12 backend, drawn at the present)
+    if (g_imgui_vk && vk::backend() == vk::Backend::kD3D12) {
+        ImGui_ImplGlfw_InitForOther(window, true);
+        rac::d3d12::imgui_init();
+        return;
+    }
+#endif
     if (g_imgui_vk) {
         ImGui_ImplGlfw_InitForVulkan(window, true);
         ImGui_ImplVulkan_LoadFunctions([](const char* name, void* inst) { return vkGetInstanceProcAddr(static_cast<VkInstance>(inst), name); }, vk::instance());
@@ -1006,6 +1017,10 @@ void dev_menu_shutdown() {
     if (!g_menu) return;
     if (g_imgui_vk) {
         vk::wait_idle();
+#if defined(RAC3_HAVE_D3D12)
+        if (vk::backend() == vk::Backend::kD3D12) rac::d3d12::imgui_shutdown();
+        else
+#endif
         ImGui_ImplVulkan_Shutdown();
     } else {
         ImGui_ImplOpenGL3_Shutdown();
@@ -1189,6 +1204,10 @@ void dev_menu_game_frame() {
 
 void dev_menu_draw(double update_ms, double frame_ms) {
     if (!g_menu || (!g_settings.open && !g_settings.show_stats && !profiler_overlay_wanted())) return;
+#if defined(RAC3_HAVE_D3D12)
+    if (g_imgui_vk && vk::backend() == vk::Backend::kD3D12) rac::d3d12::imgui_new_frame();
+    else
+#endif
     if (g_imgui_vk) ImGui_ImplVulkan_NewFrame();
     else ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
