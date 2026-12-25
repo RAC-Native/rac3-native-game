@@ -1342,6 +1342,10 @@ void shrub_mrp_install() {
         } else if (std::string(progs[i].name) == "shrub B" && mrpa::asset_check_on())
             g_hash_b = progs[i].hash;
     if (g_hash_a == 0) return;
+    if (g_mode != 2 && !mrp::batch_drawers_available()) {
+        g_mode = 0;
+        return;
+    }
     gs::g_mrp_dual = g_mode == 4;
     if (g_mode != 2 && !gl_init()) {
         std::fprintf(stderr, "[mrp shrub] the vertex shader did not build: off\n");

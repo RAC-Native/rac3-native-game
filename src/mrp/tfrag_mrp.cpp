@@ -1721,6 +1721,10 @@ void tfrag_mrp_install() {
         g_mode = 0;
         return;
     }
+    if (g_mode != 2 && !mrp::batch_drawers_available()) {
+        g_mode = 0;
+        return;
+    }
     if (g_mode == 4) gs::g_mrp_dual = true;
     if (g_mode != 2 && !gl_init()) {
         std::fprintf(stderr, "[mrp tfrag] the shaders did not build: off\n");

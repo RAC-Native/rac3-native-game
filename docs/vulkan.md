@@ -70,8 +70,8 @@ Requirements: Vulkan 1.3 with rac1's features (above).
 
 ## What it does not do
 
-- The batch MRP's drawers (`RAC3_RENDERER=batch`, `RAC3_MRP_*` check modes): OpenGL's only; with Vulkan their batches are not drawn
-  (the default renderer draws none).
+- The batch MRP's drawers (`RAC3_RENDERER=batch`, `RAC3_MRP_*` check modes): OpenGL's only; with Vulkan they are not
+  installed (the log says it in one line) and no batches are drawn (the default renderer draws none).
 - The testing comparisons that draw both ways (`RAC3_MRP_DUAL`, `gs::rt_snapshot`), `RAC3_PERF_OPAQUE=2`'s occlusion queries,
   `RAC3_MRPW_TEXCHECK`.
 - Switching the renderer while the game runs.

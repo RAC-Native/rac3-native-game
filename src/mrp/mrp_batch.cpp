@@ -9,6 +9,7 @@
 #endif
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 namespace rac3::mrp {
@@ -253,6 +254,15 @@ void bind_frame_words(const std::shared_ptr<FrameWords>& f, unsigned binding) {
     }
     f->sealed = true;
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, binding, g_rec_buf);
+}
+
+// orig: (none)
+bool batch_drawers_available() {
+    if (!vk::is_active()) return true;
+    static bool said = false;
+    if (!said) std::fprintf(stderr, "[mrp] Vulkan: the batch drawers (OpenGL's only) are not used\n");
+    said = true;
+    return false;
 }
 
 // orig: (none)
