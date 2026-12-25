@@ -474,7 +474,9 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
             g_check_target = g_cap;
         }
     }
-    if (level_skip && past) g_pending.clear();  // (the level change's packet: its notes dropped, nothing captured)
+    // (the level change's packet: its notes dropped at once, nothing captured. The loading screen draws without a frame drawn here, in the
+    // same buffers: notes kept until a packet as long as the old one went on matching its packets, each counted as another frame)
+    if (level_skip) g_pending.clear();
     if (past && g_cap) finish_capture();  // (the stream went past the last world range: the frame's world is complete)
     if (fx_past && !g_check_mode) fx_close();  // (and past the effects of the frame drawn before; the check's: at the take, its starts recorded)
 }
