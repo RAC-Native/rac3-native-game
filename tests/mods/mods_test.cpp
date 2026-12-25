@@ -44,7 +44,7 @@ void texture_mod(const std::string& name, const std::string& manifest) {
     if (!manifest.empty()) put(mod / "mod.json", manifest);
     put(build / "textures/mrp/a.mrpt", name);
     put(build / "textures.log", "");
-    const rac::content::ToolCooker c(rac::content::tool_step("textures"), {}, "python3");
+    const rac::content::ToolCooker c(rac3::mod_steps()[0].tool, {}, "python3");
     put(build / "textures.json", "{\"cooker\": \"textures\", \"version\": " + std::to_string(c.version()) + ", \"inputs\": \"" +
                                      rac::content::stamp_text(c.inputs(mod)) + "\"}");
 }

@@ -357,7 +357,7 @@ endif()
 # ---- the setup's mod cooker: each mod in mods/ cooked by the engine's cookers into assets/generated/mods/ (src/setup/mod_cook.cpp) ----
 add_executable(rac3-modcook src/setup/mod_cook.cpp)
 target_include_directories(rac3-modcook PRIVATE ${CMAKE_SOURCE_DIR})  # (runtime/kernel/mod_steps.h: the steps, shared with the game)
-target_link_libraries(rac3-modcook PRIVATE rac::content)
+target_link_libraries(rac3-modcook PRIVATE rac::content rac::mods)
 if(WIN32)
     target_link_options(rac3-modcook PRIVATE -static)
 endif()
