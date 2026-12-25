@@ -11,7 +11,7 @@
 //
 // Exit code 0 when every step of every mod cooked (or was up to date); 1 when one failed (the others still cooked; the
 // failed step's part of the build stays empty).
-#include <rac/content/cook_tools.h>
+#include <runtime/kernel/mod_steps.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -25,18 +25,8 @@ using namespace rac::content;
 
 namespace {
 
-// (the steps RAC3 takes: models are rac1's OBJ, which RAC3 does not read)
-const rac::content::ToolStep kGameplay{"rac3-gameplay", "gameplay", 1};
-
-std::vector<ToolStep> steps() { return {tool_step("textures"), kGameplay}; }
-
 // (the part of the build a step writes, which the game reads whole)
 const char* part_of(const ToolStep& s) { return s.name == "textures" ? "textures" : "sectors"; }
-
-bool has_inputs(const fs::path& mod, const ToolStep& s) {
-    std::error_code ec;
-    return fs::is_directory(mod / s.inputs, ec);
-}
 
 }  // namespace
 
@@ -50,7 +40,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> names;
     if (fs::is_directory(mods, ec))
         for (const fs::directory_entry& e : fs::directory_iterator(mods, ec))
-            if (e.is_directory() && e.path().filename().string()[0] != '.') names.push_back(e.path().filename().string());
+            if (e.is_directory() && e.path().filename().string()[0] != '.' && e.path().filename().string()[0] != '_') names.push_back(e.path().filename().string());
     std::sort(names.begin(), names.end());
     // (a build whose mod is gone: removed)
     if (fs::is_directory(builds, ec))
@@ -65,9 +55,9 @@ int main(int argc, char** argv) {
     for (const std::string& n : names) {
         const fs::path mod = mods / n, build = builds / n;
         int cooked = 0, kept = 0;
-        for (const ToolStep& s : steps()) {
+        for (const ToolStep& s : rac3::mod_steps()) {
             ToolCooker c(s, tools);
-            if (!has_inputs(mod, s)) {  // (nothing for this step: an earlier cook's files of it removed)
+            if (!rac3::mod_step_has_inputs(mod, s)) {  // (nothing for this step: an earlier cook's files of it removed)
                 fs::remove(build / (s.name + ".json"), ec);
                 fs::remove_all(build / part_of(s), ec);
                 continue;

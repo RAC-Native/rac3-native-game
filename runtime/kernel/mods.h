@@ -1,8 +1,9 @@
 // The mods (docs/mods.md): the builds the setup cooked from them, read by the game where it reads the disc and its texture
-// tables. The engine's rac::content does the lookups (its docs/modding.md, step M8): SectorOverlay for the disc's sectors,
-// ContentFs for the files. With no mod built, or RAC3_MODS=0, nothing is looked up and every read is what it was.
+// tables. The engine's rac::mods finds them, keeps the player's choices and does the lookups (its docs/mods-menu.md). With no mod,
+// or RAC3_MODS=0, nothing is looked up and every read is what it was.
 //
-// A mod's build: assets/generated/mods/<mod>/ (RAC3_MODS_DIR for another folder), in the order of the folders' names:
+// A mod's build: assets/generated/mods/<mod>/ (RAC3_MODS_DIR for another folder), in the mods' order (mod.json's priority, then
+// the folder's name):
 //   sectors/<first sector, 8 hex digits>.bin   the disc's sectors it replaces (an edited level: tools/cook/rac3_gameplay.py),
 //                                              with its .orig: taken only when this disc's sectors are the ones it replaces
 //   textures/<path under assets/generated>     a texture table in place of the setup's (mrp/world/level1/textures_tie.mrpt)
@@ -10,6 +11,10 @@
 
 #include <cstdint>
 #include <string>
+
+namespace rac::mods {
+class Library;
+}
 
 namespace rac3 {
 
@@ -20,5 +25,8 @@ void mods_install();
 // The file to read for `rel` under the subtree `sub` ("textures", "mrp/world/level1/textures_tie.mrpt"): a mod's when one
 // has it, else `fallback` (the game's own path).
 std::string mods_file(const std::string& sub, const std::string& rel, const std::string& fallback);
+// The mods found and the player's choices (the main menu's Options > Mods, src/enhance/mods_page.h): the game's thread
+rac::mods::Library& mods_library();
+int mods_count();
 
 }  // namespace rac3

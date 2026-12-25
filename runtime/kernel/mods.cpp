@@ -3,15 +3,17 @@
 
 #include "disc.h"
 
-#include <rac/content/content_fs.h>
-#include <rac/content/sector_overlay.h>
+#include "mod_steps.h"
 
-#include <algorithm>
+#include <rac/mods/builds.h>
+#include <rac/mods/library.h>
+#include <rac/platform/platform.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <mutex>
-#include <vector>
+#include <string>
 
 namespace rac3 {
 
@@ -19,13 +21,34 @@ namespace {
 namespace fs = std::filesystem;
 
 struct Mods {
-    rac::content::SectorOverlay sectors;
-    rac::content::ContentFs files;
-    bool any = false;
+    rac::mods::Library library;
+    rac::mods::Builds builds;
 };
 
-// orig: (none) — enhancement: the mods' builds, found once (immutable after: the disc's reads may come from any thread)
-const Mods& mods() {
+// orig: (none) — enhancement: why a mod cannot be used ("" when it can): a step's build is missing, or made from other sources or
+// by another version of the setup. A mod with nothing to cook needs no build.
+std::string build_problem(const rac::mods::Mod& m, const fs::path& builds) {
+    if (m.dir.empty()) return "";  // (its folder is gone, its build is still there: read until the next setup removes it)
+    for (const rac::content::ToolStep& s : rac3::mod_steps()) {
+        if (!mod_step_has_inputs(m.dir, s)) continue;
+        // (the check runs nothing: no Python looked for)
+        const std::string why = rac::content::ToolCooker(s, {}, "python3").check(m.dir, builds / m.dir.filename());
+        if (!why.empty()) return why;
+    }
+    return "";
+}
+
+// orig: (none) — enhancement: the player's choices (Options > Mods). A headless run reads none: every mod is on, as in the tests
+fs::path choices_file() {
+    if (const char* f = std::getenv("RAC3_MODS_FILE")) return f;
+    if (std::getenv("RAC3_HEADLESS") != nullptr) return {};
+    const fs::path d = rac::platform::config_dir();
+    return d.empty() ? fs::path("mods.txt") : d / "mods.txt";
+}
+
+// orig: (none) — enhancement: the mods and their builds, found once (the builds do not change after: the disc's reads may come from
+// any thread; the library's choices are the game's thread's, the Mods page)
+Mods& mods() {
     static Mods m;
     static std::once_flag once;
     std::call_once(once, [] {
@@ -33,47 +56,39 @@ const Mods& mods() {
         if (off != nullptr && std::string(off) == "0") return;
         const char* d = std::getenv("RAC3_MODS_DIR");
         const fs::path dir = d != nullptr ? d : "assets/generated/mods";
+        const auto log = [](const std::string& s) { std::fprintf(stderr, "[mods] %s\n", s.c_str()); };
+        rac::mods::Config c;
+        if (d == nullptr) c.mods = "mods";  // (builds from another folder: whatever is there, mods/ not looked at)
+        c.builds = dir;
+        c.choices = choices_file();
+        c.about = "rac3-native: the mods on and off (main menu > Options > Mods); a mod not listed is on";
+        c.game = "rac3";
+        c.manifest_needed = false;
+        c.check = [dir](const rac::mods::Mod& mod, const auto&) { return build_problem(mod, dir); };
+        c.log = log;
+        m.library.find(std::move(c));
+        if (!m.library.any_active()) return;
         std::error_code ec;
-        if (!fs::is_directory(dir, ec)) return;
-        std::vector<fs::path> builds;
-        for (const auto& e : fs::directory_iterator(dir, ec))
-            if (e.is_directory()) builds.push_back(e.path());
-        std::sort(builds.begin(), builds.end());
         const auto disc_bytes = fs::file_size(disc_path(), ec);
-        if (!ec) m.sectors.set_disc_sectors(disc_bytes / 2048);
-        m.sectors.set_log([](const std::string& s) { std::fprintf(stderr, "[mods] %s\n", s.c_str()); });
         // (each patch taken only when the sectors it replaces are this disc's as it was made from: another region's are not)
-        m.sectors.set_disc_reader([](std::uint64_t lba, std::uint64_t n, void* dst) {
+        m.builds.set(m.library, dir, {ec ? 0 : disc_bytes / 2048, [](std::uint64_t lba, std::uint64_t n, void* dst) {
             return lba + n <= 0xffffffffu && disc_read_image(static_cast<uint32_t>(lba), static_cast<uint32_t>(n), dst);
-        });
-        m.files.set_base("assets/generated");
-        m.files.set_log([](rac::content::LogLevel, const std::string& s) { std::fprintf(stderr, "%s\n", s.c_str()); });
-        int priority = static_cast<int>(builds.size());
-        for (const fs::path& b : builds) {
-            const std::string name = b.filename().string();
-            m.sectors.add_build(b, name);
-            m.files.add_mount(rac::content::Mount{name, b, priority--});
-            std::fprintf(stderr, "[mods] %s\n", name.c_str());
-        }
-        m.any = !builds.empty();
+        }}, log);
     });
     return m;
 }
 
 // The disc's read of `sectors` sectors from `lba` into `dst` (what the image gave), the mods' sectors copied over it
-void mods_disc_sectors(uint32_t lba, uint32_t sectors, void* dst) {
-    const Mods& m = mods();
-    if (!m.sectors.empty()) m.sectors.apply(lba, sectors, dst);
-}
+void mods_disc_sectors(uint32_t lba, uint32_t sectors, void* dst) { mods().builds.disc_sectors(lba, sectors, dst); }
 }  // namespace
 
 void mods_install() { disc_set_sectors_hook(mods_disc_sectors); }
 
+rac::mods::Library& mods_library() { return mods().library; }
+int mods_count() { return static_cast<int>(mods().library.list().size()); }
+
 std::string mods_file(const std::string& sub, const std::string& rel, const std::string& fallback) {
-    const Mods& m = mods();
-    if (!m.any) return fallback;
-    const rac::content::Resolved r = m.files.resolve(sub, rel);
-    return r.from != nullptr ? r.path.string() : fallback;
+    return mods().builds.file(sub, rel, fallback);
 }
 
 }  // namespace rac3

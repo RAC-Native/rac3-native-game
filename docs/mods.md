@@ -12,10 +12,16 @@ texture tables of the worlds and the mobys. The engine does the work (`engine/do
 
 ```
 mods/<mod>/
+  mod.json                     optional: its name and who made it (below)
   gameplay/<level>.json        a level's gameplay file as a document (engine/tools/cook/rac3_gameplay.py), edited
   textures/<path>/             a texture table exported by engine/tools/cook/textures.py, its PNGs edited
                                (<path> as the game looks it up: mrp/world/level1/textures_tie)
 ```
+
+`mod.json` is the same as in the other games, every field optional: `{"name": "...", "author": "...", "version": "...",
+"description": "...", "priority": 0, "game": "rac3"}`. Without it the mod is named after its folder. When two mods change the same
+thing the higher `priority` wins, then the first by folder name. A mod whose `game` is another's is not loaded. A folder whose name starts with `.` or
+`_` is not a mod.
 
 Make a level's document from your disc, edit it (by hand, or with the engine's editor, `engine/tools/editor`), and put it
 in `gameplay/`:
@@ -44,8 +50,23 @@ assets/generated/mods/<mod>/
 
 ## Playing
 
-`./build/rac3-native` reads every mod in `assets/generated/mods/`, in the order of the folders' names; the log names each
-(`[mods] ...`). `RAC3_MODS=0` plays without them, `RAC3_MODS_DIR=<folder>` reads the builds from another folder.
+**Main menu > Options > Mods** lists the mods, with their author, version and description, and turns each on or off: the change
+applies at the next start. The entry is there only when there are mods, and only in the main menu. A mod is on until you turn it
+off. "Needs setup" means that it was not cooked, or that its files changed since: run `./setup.sh --mods`. "Not loaded" means that its
+`mod.json` cannot be read, or that it is for another game. The choices are kept in `mods.txt` in the game's settings folder ([Settings](settings.md)).
+
+The log names each mod and says why one is not on (`[mods] ...`). `RAC3_MODS=0` plays without them, `RAC3_MODS_DIR=<folder>`
+reads every build of another folder. A run with `RAC3_HEADLESS` reads no choices (`RAC3_MODS_FILE=<file>` gives it some).
 
 An edited level must stay the size the disc gives it: a level larger, packed, than the disc's is refused at the cook (the
-log says by how much). Two mods that change the same level: the first one, by name, is taken, and the log names the other.
+log says by how much). Two mods that change the same level: the first one, by priority and then by name, is taken, and the log names the other.
+
+## The code
+
+The list, the choices and the page's words are the engine's `rac::mods` (`engine/docs/mods-menu.md`). Here:
+`runtime/kernel/mods.cpp` (the folders, the builds over the disc's reads), `runtime/kernel/mod_steps.h` (what the setup cooks),
+`src/enhance/mods_page.cpp` (the page). They are tried on made-up mods, with no disc:
+
+```
+cmake --build build --target rac3-mods-test && ./build/rac3-mods-test
+```
