@@ -1138,6 +1138,12 @@ std::atomic<uint64_t> g_tie_fast_checked{0}, g_tie_fast_bad{0};
 // (testing, RAC3_MRPW_RUN=1: every world draw start run on its program, its kicks the scene's: the walker's own reference)
 const bool g_run_all = std::getenv("RAC3_MRPW_RUN") != nullptr && std::atoi(std::getenv("RAC3_MRPW_RUN")) != 0;
 
+// (RAC3_MRPW_LINES=1) the lines of the ranges this renderer draws: off until a run shows which they are (docs/rendering.md)
+bool lines_on() {
+    static const bool on = std::getenv("RAC3_MRPW_LINES") != nullptr && std::atoi(std::getenv("RAC3_MRPW_LINES")) != 0;
+    return on;
+}
+
 // The GS side of the kicks the walker's programs send (and of the ranges' DIRECT packets: their register writes): the replica's
 // gs_emu.cpp Gs::gif / packed / write_reg / vertex_kick, its register writes into the scene's writes, its triangles into stream runs
 struct GsSide {
@@ -1161,6 +1167,7 @@ struct GsSide {
     uint32_t left = 0, flg = 0, nreg = 1, reg = 0;
     uint64_t regs = 0;
     bool draw = true;  // (a DIRECT's: its register writes only; the replica draws its vertices)
+    int range = -1;    // (the effects: 0 the sky, 1 the particles, 2 set 8; the report's lines and points)
 
     explicit GsSide(SceneFrame& fr) : f(fr) {}
     int32_t tex_default = -1;  // (a TEX0 the draw's prims do not name: a moby's, the GS's picture: mrpm::kSpecialTexture)
@@ -1194,6 +1201,44 @@ struct GsSide {
         default: break;
         }
     }
+    void stream_run() {  // the stream run taking triangles, begun when none is open
+        if (open) return;
+        SceneRun r;
+        r.kind = RunKind::Stream;
+        r.wend = static_cast<uint32_t>(f.writes.size());
+        r.a = static_cast<uint32_t>(f.sverts.size());
+        r.b = 0;
+        f.runs.push_back(r);
+        open = true;
+    }
+    // (RAC3_MRPW_LINES=1) a line as two triangles, one GS pixel thick across its longer axis (the pixels the GS lights: one for
+    // each step of that axis)
+    void line(const V& a, const V& b, bool flat) {
+        const int32_t dx = static_cast<int32_t>(b.x) - static_cast<int32_t>(a.x), dy = static_cast<int32_t>(b.y) - static_cast<int32_t>(a.y);
+        if (dx == 0 && dy == 0) return;
+        const bool wide = std::abs(dx) >= std::abs(dy);
+        stream_run();
+        auto put = [&](const V& v, int32_t o) {
+            StreamVertex sv;
+            sv.x = static_cast<uint32_t>(std::clamp(static_cast<int32_t>(v.x) + (wide ? 0 : o), 0, 0xffff));
+            sv.y = static_cast<uint32_t>(std::clamp(static_cast<int32_t>(v.y) + (wide ? o : 0), 0, 0xffff));
+            sv.z = v.z;
+            sv.f = v.f;
+            sv.s = v.s;
+            sv.t = v.t;
+            sv.q = v.q;
+            sv.rgba = flat ? b.rgba : v.rgba;
+            f.sverts.push_back(sv);
+        };
+        put(a, -8);
+        put(b, -8);
+        put(a, 8);
+        put(b, -8);
+        put(b, 8);
+        put(a, 8);
+        f.runs.back().b += 6;
+        ++f.fx_lines_drawn;
+    }
     void vertex(uint32_t x, uint32_t y, uint32_t z, uint32_t fog, bool kick) {
         if (!draw) return;
         // (XYZF2's writes are vertices: not a state write, the run stays open)
@@ -1215,15 +1260,7 @@ struct GsSide {
         }
         if (queue.size() < need) return;
         if (kick && type == 6) {  // a sprite: two triangles as the replica draws it (gs_draw.cpp: the second vertex's colour, Z, F, Q)
-            if (!open) {
-                SceneRun r;
-                r.kind = RunKind::Stream;
-                r.wend = static_cast<uint32_t>(f.writes.size());
-                r.a = static_cast<uint32_t>(f.sverts.size());
-                r.b = 0;
-                f.runs.push_back(r);
-                open = true;
-            }
+            stream_run();
             const V& a = queue[queue.size() - 2];
             const V& b = queue.back();
             auto sv_of = [&](uint32_t x, uint32_t y, float s, float t) {
@@ -1245,15 +1282,7 @@ struct GsSide {
             f.runs.back().b += 6;
             ++f.fx_sprites;
         } else if (kick && need == 3) {
-            if (!open) {
-                SceneRun r;
-                r.kind = RunKind::Stream;
-                r.wend = static_cast<uint32_t>(f.writes.size());
-                r.a = static_cast<uint32_t>(f.sverts.size());
-                r.b = 0;
-                f.runs.push_back(r);
-                open = true;
-            }
+            stream_run();
             const uint64_t p = bits(prmodecont, 0, 1) ? prim : ((prmode & ~7ull) | (prim & 7));
             const bool flat = bits(p, 3, 1) == 0;
             for (size_t k = queue.size() - 3; k < queue.size(); ++k) {
@@ -1273,6 +1302,15 @@ struct GsSide {
         } else if (kick) {
             ++f.stream_other;  // (points, lines: none seen in a world range; the effects' counted)
             ++f.fx_lines;
+            const uint64_t p = bits(prmodecont, 0, 1) ? prim : ((prmode & ~7ull) | (prim & 7));
+            if (range >= 0) {
+                FxLines& n = f.fx_line_kinds[{range, static_cast<uint32_t>(p & 0x7ff)}];
+                if (n.count++ == 0) {
+                    const V &a = queue[queue.size() - need], &b = queue.back();
+                    n.first = {a.x, a.y, b.x, b.y, b.z, b.rgba};
+                }
+            }
+            if (need == 2 && lines_on()) line(queue[queue.size() - 2], queue.back(), bits(p, 3, 1) == 0);
         }
         switch (type) {
         case 2: queue.erase(queue.begin(), queue.end() - 1); break;
@@ -2691,7 +2729,8 @@ std::condition_variable g_done_cv;
 struct Totals {
     uint64_t frames = 0, draws[kPrograms] = {}, unknown[kPrograms] = {}, programs_run[kPrograms] = {}, setups = 0, unknown_program = 0, runs = 0, writes = 0, svert = 0, other = 0;
     uint64_t moby_left = 0, moby_other_class = 0, moby_passes = 0, moby_clip = 0, moby_lacking = 0, moby_tpl_bad = 0;
-    uint64_t fx_sprites = 0, fx_lines = 0, fx_passes[3] = {}, fx_verts = 0;
+    uint64_t fx_sprites = 0, fx_lines = 0, fx_lines_drawn = 0, fx_passes[3] = {}, fx_verts = 0;
+    std::map<std::pair<int, uint32_t>, FxLines> fx_line_kinds;
     double moby_ms = 0;
     double ms = 0, ms_max = 0;
 };
@@ -3418,6 +3457,7 @@ void fx_build(WorldFrame& wf) {
         sp.run_first = static_cast<uint32_t>(f.runs.size());
         sp.wfirst = static_cast<uint32_t>(f.writes.size());
         b.pass = cr.pass;
+        b.gs.range = cr.pass - kPassSkyRange;
         b.gs.open = false;
         b.walk(cr);
         sp.run_count = static_cast<uint32_t>(f.runs.size()) - sp.run_first;
@@ -3434,6 +3474,12 @@ void fx_build(WorldFrame& wf) {
     }
     g_tot.fx_sprites += f.fx_sprites;
     g_tot.fx_lines += f.fx_lines;
+    g_tot.fx_lines_drawn += f.fx_lines_drawn;
+    for (const auto& [k, n] : f.fx_line_kinds) {
+        FxLines& t = g_tot.fx_line_kinds[k];
+        if (t.count == 0) t = {0, f.serial, wf.cap->level, n.first};
+        t.count += n.count;
+    }
     for (const ScenePass& sp : f.passes) {
         ++g_tot.fx_passes[sp.pass - kPassSkyRange];
         for (uint32_t r = sp.run_first; r < sp.run_first + sp.run_count; ++r)
@@ -3946,12 +3992,19 @@ void scene_report() {
         std::fprintf(stderr, "[mrpw] scene: effects (M6): %llu frames' effects walked apart, %.3f ms a frame\n", static_cast<unsigned long long>(g_fx_tot.frames),
                      g_fx_tot.ms / static_cast<double>(g_fx_tot.frames));
     std::fprintf(stderr, "[mrpw] scene: effects (M6): ranges walked: the sky %llu, the particles %llu, set 8's setup %llu; starts: particles %llu, set 8 %llu; %llu "
-                         "stream vertices (%llu sprites as two triangles), %llu lines / points not drawn; the replica's DIRECT kicks left to this renderer %llu, a "
+                         "stream vertices (%llu sprites as two triangles), %llu lines / points, %llu of them drawn (RAC3_MRPW_LINES); the replica's DIRECT kicks left to this renderer %llu, a "
                          "TEX0's picture changed within a frame %llu\n",
                  static_cast<unsigned long long>(t.fx_passes[0]), static_cast<unsigned long long>(t.fx_passes[1]), static_cast<unsigned long long>(t.fx_passes[2]),
                  static_cast<unsigned long long>(t.programs_run[7]), static_cast<unsigned long long>(t.programs_run[8]), static_cast<unsigned long long>(t.fx_verts),
                  static_cast<unsigned long long>(t.fx_sprites), static_cast<unsigned long long>(t.fx_lines),
+                 static_cast<unsigned long long>(t.fx_lines_drawn),
                  static_cast<unsigned long long>(gs::gs_global().dry_gif_kicks()), static_cast<unsigned long long>(gs::gs_global().dry_tex_changed()));
+    static const char* const kRange[3] = {"the sky", "the particles", "set 8's setup"};
+    static const char* const kPrim[3] = {"points", "lines", "line strips"};
+    for (const auto& [k, n] : t.fx_line_kinds)
+        std::fprintf(stderr, "[mrpw] scene: effects (M6): %s in %s: %llu (PRIM 0x%03x); the first on level %d, frame %llu: %.1f %.1f to %.1f %.1f, Z 0x%x, RGBA 0x%08x\n",
+                     kPrim[std::min(k.second & 7u, 2u)], kRange[std::clamp(k.first, 0, 2)], static_cast<unsigned long long>(n.count), k.second, n.level,
+                     static_cast<unsigned long long>(n.serial), n.first[0] / 16.0, n.first[1] / 16.0, n.first[2] / 16.0, n.first[3] / 16.0, n.first[4], n.first[5]);
     {
         std::lock_guard<std::mutex> lk(g_other_m);
         if (!g_other.empty()) {
