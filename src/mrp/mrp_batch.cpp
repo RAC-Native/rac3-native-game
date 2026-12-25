@@ -263,27 +263,24 @@ std::atomic<uint64_t> g_frame_serial{0};
 }  // namespace
 // orig: (none)
 uint64_t frame_serial() { return g_frame_serial.load(std::memory_order_relaxed); }
-namespace {
-uint64_t tpl_keep() {
-    static const uint64_t n = [] {
-        const char* e = std::getenv("RAC3_MRP_TPL_KEEP");
-        return e != nullptr && std::atoll(e) > 0 ? static_cast<uint64_t>(std::atoll(e)) : uint64_t{3600};
-    }();
-    return n;
+// orig: (none)
+TemplateClock::TemplateClock(uint64_t keep, uint64_t every) : keep_(keep) {
+    const char* e = std::getenv("RAC3_MRP_TPL_KEEP");
+    if (e != nullptr && std::atoll(e) > 0) keep_ = static_cast<uint64_t>(std::atoll(e));
+    every_ = std::min(keep_, every);
 }
-}  // namespace
 // orig: (none)
 bool TemplateClock::tick() {
     const uint64_t f = frame_serial();
     if (f == seen_) return false;
     seen_ = f;
     ++now_;
-    if (now_ < swept_ + std::min<uint64_t>(tpl_keep(), 600)) return false;
+    if (now_ < swept_ + every_) return false;
     swept_ = now_;
     return true;
 }
 // orig: (none)
-uint64_t TemplateClock::oldest() const { return now_ > tpl_keep() ? now_ - tpl_keep() : 0; }
+uint64_t TemplateClock::oldest() const { return now_ > keep_ ? now_ - keep_ : 0; }
 // orig: (none)
 void frame_end() { g_frame_serial.fetch_add(1, std::memory_order_relaxed); }
 

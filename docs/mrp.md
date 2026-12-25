@@ -105,8 +105,8 @@ copy of the list), those A+D values are the draw's (`wval`: the run states, the 
 state after), as long as they rewrite their registers where the template's values did (`same_dedup`: the runs are then the
 template's). A list qword whose x y z no kicked vertex reads (shown by runs with them poisoned) is in no identity but by its w.
 The key hashes the list's first qword and the w of the next three only. A template not drawn for 600 frames is dropped, its
-words in `GpuWords` released and reused (`GpuWords::release`, the reused ranges uploaded again); the frames counted where the
-sink takes them (`mrp::frame_serial`).
+words in `GpuWords` released and reused (`GpuWords::release`, the reused ranges uploaded again); the frames counted, and what is
+still read kept, as for the other parts (below).
 
 The playtest's teleport tour (`scratch/play/t5env.sh`, 20,000 frames to level 2's load):
 

@@ -75,7 +75,7 @@ private:
 class OwnedWords {
 public:
     OwnedWords() = default;
-    OwnedWords(const OwnedWords&) = delete;
+    OwnedWords(const OwnedWords&) {}  // (a template made from another: the words stay the other's, its own are put in)
     OwnedWords& operator=(const OwnedWords&) = delete;
     ~OwnedWords() {
         for (const auto& [at, n] : runs_) words_->release(at, n);
@@ -96,12 +96,15 @@ private:
 // is shown again: a pause ages nothing). tick at every start, on the VU1's thread; true: time for a sweep.
 class TemplateClock {
 public:
+    explicit TemplateClock(uint64_t keep = 3600, uint64_t every = 600);
     bool tick();
     uint64_t now() const { return now_; }
-    // the templates last used before this frame are dropped (kept for 3600 frames, a minute; RAC3_MRP_TPL_KEEP, testing)
+    // the templates last used before this frame are dropped (kept for `keep` frames, looked for every `every`: a minute, the ties' ten
+    // seconds; RAC3_MRP_TPL_KEEP, testing: every drawer's)
     uint64_t oldest() const;
 
 private:
+    uint64_t keep_, every_;
     uint64_t now_ = 0, seen_ = ~0ull, swept_ = 0;
 };
 // The entries of an interning table (hash -> the templates of that hash, each with `used`) not used since `oldest` dropped; how many
