@@ -98,6 +98,7 @@
 #include <game/vu/vu_programs.h>
 #include <mrp/frame_hooks.h>
 #include <host/port_check.h>
+#include <host/progress.h>
 #include <host/behav_trace.h>
 #include <game/bridge/guard.h>
 #include <game/render/render_frame_port.h>
@@ -1057,6 +1058,7 @@ int main(int /*argc*/, char** /*argv*/) {
     mrpw::view_flight_install();  // (the flight between two planets in the widened view: src/render/view_flight.cpp)
     mrpw::view_widen_install();  // (M7: the widened view's two draw frames, the outermost hook of 0x4010d0: src/render/view_widen.h)
     mrpw::hud_wide_install();  // (M8: a HUD wider than 4:3, its side elements noted where the game draws them: src/render/hud_wide.h)
+    host::progress_start(headless);  // (the launcher's progress.json: src/host/progress.h)
     host::host_pad_init(window, headless);  // the keyboard and gamepads as port 0's DualShock 2 (src/game/lib/libpad.h)
 
 #ifdef RAC3_DEVTOOLS
@@ -1139,6 +1141,7 @@ int main(int /*argc*/, char** /*argv*/) {
             if (j.game_frames > 0) {
                 enhance::language_frame();
                 enhance::advanced_game_frame();
+                host::progress_frame();
                 enhance::controls_game_frame();  // (M21: the PC's next / previous weapon)
                 enhance::control_style_game_frame(true);  // (the Modern style: the aim on or off, the player's mode put back)
             }  // (M17: the text language set once the front end's bank is loaded, kept)
@@ -1438,6 +1441,7 @@ int main(int /*argc*/, char** /*argv*/) {
         if (game_frames > 0) {
             enhance::language_frame();
             enhance::advanced_game_frame();
+            host::progress_frame();
             enhance::controls_game_frame();  // (M21: the PC's next / previous weapon)
             enhance::control_style_game_frame(!online_game);  // (the Modern style: the aim on or off, the player's mode put back)
         }  // (M17: the text language set once the front end's bank is loaded, kept)
@@ -1514,6 +1518,7 @@ int main(int /*argc*/, char** /*argv*/) {
 #ifdef RAC3_NET
     online::online_exit(frame);  // (the session left, its members told: src/net/online.h)
 #endif
+    host::progress_finish();  // (the time played since its last write)
     host::gs_display_stop();  // (the sink's thread done: the reports below read its state)
     std::printf("[host] %llu frames%s\n", static_cast<unsigned long long>(frame), game_returned ? " (the game's entry returned)" : "");
     rac3::vu0::fallback_report();  // (testing, RAC3_VU_FALLBACK=1: the VU starts no port ran)

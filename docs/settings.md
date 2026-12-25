@@ -729,6 +729,16 @@ Proofs (headless, the integrated GPU, one run at a time; scratch/ct):
 | the main menu's row in French and Spanish: Off -> On -> Off | - | the Options screen's R1 label "RÈGLER L'ÈCRAN" -> "RÉGLER L'ÉCRAN" (Spanish "AJUSTAR" -> "AJUST.") at once, back at Off (90 / 41 records put back) |
 | the Missions page (`RAC3_CT_SHOW`): Spanish 0x1c quotes, row off and on; the longest "(optional)" names in German, French, Italian, Spanish | - | the North American 0x1c / 0x1d draw as nothing, PAL's quotes draw; the names fit their two lines but German 4551's (three: left out) |
 
+## The launcher's progress
+
+`src/host/progress.{h,cpp}` writes `progress.json` in the data folder (`~/.local/share/rac3-native`, `%APPDATA%\rac3-native` on
+Windows) for the RAC Native launcher: the planet played, the planets reached, their percentage and the time played. The file is
+the engine's `rac::progress` ([engine/docs/progress.md](../engine/docs/progress.md)); RAC3's part is the table of its levels'
+planets. The museum and the vid-comics are no planet of the map: the planet before stays, the time counts.
+
+The game itself never reads it: deleting it loses only what the launcher shows. It starts again with a new game. A headless run
+writes none, unless `RAC3_PROGRESS=<file>` names one (testing); `RAC3_PROGRESS=0` writes none.
+
 ## Debug tools
 
 The debug tools are for development and testing. They are off unless asked for with `--debug-tools` on the command line or
