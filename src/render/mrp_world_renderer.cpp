@@ -18,6 +18,7 @@
 #include <render/mrp_particles.h>
 #include <render/mrp_tfrag_gpu.h>
 #include <render/mrp_world_scene.h>
+#include <render/skins.h>
 #include <runtime/gs/gs_draw.h>
 #include <runtime/gs/gs_draw_vk.h>
 #include <runtime/vk/vk_context.h>
@@ -88,8 +89,23 @@ struct Level {
     std::vector<Bucket> buckets;
     double ms_read = 0, ms_upload = 0;
     bool preloaded = false;
+    // the skin Ratchet wears (skins.h; -1 none): its textures' arrays after the level's own in `buckets`, and their places
+    int skin = -1;
+    size_t own_buckets = 0;
+    std::map<std::pair<int, int>, TexRef> skin_ref;  // (table, index)
 };
 Level g_level;
+
+// orig: (none) a run's texture in the level's arrays: the worn skin's in its place when it changes it; null when it is not known
+const TexRef* tex_ref(uint32_t table, int32_t tex) {
+    if (tex < 0 || table >= g_level.ref.size() || static_cast<size_t>(tex) >= g_level.ref[table].size()) return nullptr;
+    if (!g_level.skin_ref.empty() && table >= static_cast<uint32_t>(mrpm::kTableArmor)) {
+        const auto it = g_level.skin_ref.find({static_cast<int>(table), tex});
+        if (it != g_level.skin_ref.end()) return &it->second;
+    }
+    const TexRef& r = g_level.ref[table][static_cast<size_t>(tex)];
+    return r.bucket >= 0 ? &r : nullptr;
+}
 
 }  // namespace
 
@@ -161,6 +177,21 @@ void vk_upload_bucket(const Level& L, Bucket& b, uint32_t layers) {
     if (!regions.empty())
         vkCmdCopyBufferToImage(vk::cmd(), ra.buffer, b.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(regions.size()), regions.data());
     vk::transition_image(vk::cmd(), b.img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+// orig: (none) each texture of the armor files' tables (Ratchet's) that is drawn, its level 0 as RGBA with the GS's alpha
+template <typename F>
+void armor_textures(const Level& L, F&& each) {
+    auto csm1 = [](uint32_t i) { return ((i & 0x08) != 0) != ((i & 0x10) != 0) ? i ^ 0x18u : i; };
+    std::vector<uint32_t> px;
+    for (size_t k = static_cast<size_t>(mrpm::kTableArmor); k < L.tex.size(); ++k)
+        for (size_t i = 0; i < L.tex[k].size(); ++i) {
+            if (L.ref[k][i].bucket < 0) continue;
+            const formats::Texture& t = L.tex[k][i];
+            px.resize(static_cast<size_t>(t.width) * t.height);
+            for (size_t q = 0; q < px.size(); ++q) px[q] = t.palette[csm1(t.mips[0][q])];
+            each(static_cast<int>(k), static_cast<int>(i), t, px);
+        }
 }
 
 // orig: (none) the level's textures (the world's, the mobys': read ahead by the level's load, else now) to RGBA (palette[CSM1 index],
@@ -245,17 +276,108 @@ void load_textures(Level& L) {
         }
     }
     if (!vk::is_active()) glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    L.own_buckets = L.buckets.size();
+    if (skins::dumping())  // (testing, skins.h)
+        armor_textures(L, [](int table, int i, const formats::Texture& t, const std::vector<uint32_t>& px) { skins::dump(table - mrpm::kTableArmor, i, t.width, t.height, px.data()); });
     L.ms_upload = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     std::fprintf(stderr, "[mrpw] level %d's textures: %zu tables, %zu arrays; read in %.0f ms (%s), made and uploaded in %.0f ms\n", L.id, L.tex.size(), L.buckets.size(),
                  L.ms_read, L.preloaded ? "ahead, at the level's load" : "now", L.ms_upload);
 }
 
-void free_level(Level& L) {
-    for (Bucket& b : L.buckets) {
+void free_buckets(Level& L, size_t from) {
+    for (size_t i = from; i < L.buckets.size(); ++i) {
+        Bucket& b = L.buckets[i];
         if (b.img.image != VK_NULL_HANDLE) vk::destroy_image(b.img);  // (M23)
         if (b.tex != 0) glDeleteTextures(1, &b.tex);
     }
+    L.buckets.resize(std::min(from, L.buckets.size()));
+}
+void free_level(Level& L) {
+    free_buckets(L, 0);
     L = Level{};
+}
+
+// orig: (none) the array of a skin's textures of one size, every mip the draws can ask for. False: no memory for it
+bool upload_skin_bucket(Bucket& b, const std::vector<std::shared_ptr<const skins::Texture>>& layers) {
+    const uint32_t n = static_cast<uint32_t>(layers.size());
+    if (vk::is_active()) {
+        vk::create_image(b.w, b.h, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, b.img, n, 0,
+                         VK_IMAGE_VIEW_TYPE_2D_ARRAY, b.levels);
+        if (b.img.image == VK_NULL_HANDLE) return false;
+        size_t total = 0;
+        for (uint32_t l = 0; l < b.levels; ++l) total += layers[0]->mips[l].size() * 4 * n;
+        const vk::RingAlloc ra = vk::alloc_ring(std::max<size_t>(total, 16), 16);
+        if (ra.ptr == nullptr) return vk::destroy_image(b.img), false;
+        std::vector<VkBufferImageCopy> regions;
+        size_t at = 0;
+        for (uint32_t layer = 0; layer < n; ++layer)
+            for (uint32_t l = 0; l < b.levels; ++l) {
+                const std::vector<uint32_t>& px = layers[layer]->mips[l];
+                std::memcpy(static_cast<uint8_t*>(ra.ptr) + at, px.data(), px.size() * 4);
+                VkBufferImageCopy c{};
+                c.bufferOffset = ra.offset + at;
+                c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, layer, 1};
+                c.imageExtent = {std::max(1u, b.w >> l), std::max(1u, b.h >> l), 1};
+                regions.push_back(c);
+                at += px.size() * 4;
+            }
+        vk::end_rendering();
+        vk::transition_image(vk::cmd(), b.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        vkCmdCopyBufferToImage(vk::cmd(), ra.buffer, b.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(regions.size()), regions.data());
+        vk::transition_image(vk::cmd(), b.img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        return true;
+    }
+    glGenTextures(1, &b.tex);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, b.tex);
+    for (uint32_t l = 0; l < b.levels; ++l) {
+        const GLsizei w = static_cast<GLsizei>(std::max(1u, b.w >> l)), h = static_cast<GLsizei>(std::max(1u, b.h >> l));
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, static_cast<GLint>(l), GL_RGBA8, w, h, static_cast<GLsizei>(n), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        for (uint32_t layer = 0; layer < n; ++layer)
+            glTexSubImage3D(GL_TEXTURE_2D_ARRAY, static_cast<GLint>(l), 0, 0, static_cast<GLint>(layer), w, h, 1, GL_RGBA, GL_UNSIGNED_BYTE, layers[layer]->mips[l].data());
+    }
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(b.levels) - 1);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    return true;
+}
+
+// orig: (none) once a frame, before its draws: the worn skin's textures made and uploaded when it or the level changed, the one
+// before let go. A skin's texture keeps its original's `opaque` and never more mips than it, so what the scene sorted and kept by
+// them holds. The campaign's levels and the vid-comics only: the multiplayer's (40 and on) have more than one Ratchet
+void wear_skin(Level& L) {
+    const int skin = L.id < 40 ? skins::worn() : -1;
+    if (skin == L.skin) return;
+    L.skin = skin;
+    L.skin_ref.clear();
+    free_buckets(L, L.own_buckets);
+    if (skin < 0) return;
+    std::map<std::pair<uint32_t, uint32_t>, std::vector<std::pair<std::pair<int, int>, std::shared_ptr<const skins::Texture>>>> by_size;
+    armor_textures(L, [&](int table, int i, const formats::Texture& t, const std::vector<uint32_t>& px) {
+        const bool opaque = L.ref[static_cast<size_t>(table)][static_cast<size_t>(i)].opaque;
+        if (auto s = skins::texture(skin, t.width, t.height, px.data(), opaque)) by_size[{s->w, s->h}].push_back({{table, i}, std::move(s)});
+    });
+    for (auto& [size, list] : by_size) {
+        Bucket b;
+        b.w = size.first;
+        b.h = size.second;
+        std::vector<std::shared_ptr<const skins::Texture>> layers;
+        std::map<std::pair<int, int>, TexRef> refs;
+        for (const auto& [at, t] : list) {
+            // (the same picture in several armor files: one layer)
+            const auto same = std::find(layers.begin(), layers.end(), t);
+            TexRef r = L.ref[static_cast<size_t>(at.first)][static_cast<size_t>(at.second)];
+            r.bucket = static_cast<int>(L.buckets.size());
+            r.layer = static_cast<uint32_t>(same - layers.begin());
+            r.mips = std::min<uint32_t>(r.mips, static_cast<uint32_t>(t->mips.size()));
+            b.levels = std::max(b.levels, r.mips);
+            if (same == layers.end()) layers.push_back(t);
+            refs[at] = r;
+        }
+        if (!upload_skin_bucket(b, layers)) continue;  // (the original's stay)
+        L.buckets.push_back(std::move(b));
+        L.skin_ref.merge(refs);
+    }
+    std::fprintf(stderr, "[skins] level %d: %s changes %zu of Ratchet's textures\n", L.id, skins::name(skin).c_str(), L.skin_ref.size());
 }
 
 // ---- the shaders ---------------------------------------------------------------------------------------------------------------
@@ -1994,8 +2116,7 @@ uint8_t alpha_state(const RunKey& k, bool vert_opq) {
     const uint32_t tfx = fld(st.tex0, 35, 2), tcc = fld(st.tex0, 34, 1);
     bool tex_opq = false;  // (a level texture's; a texture not known is drawn white, 0x80; a moby texture the assets do not name: not known here)
     if (tme) {
-        if (k.tex >= 0 && k.table < g_level.ref.size() && static_cast<size_t>(k.tex) < g_level.ref[k.table].size() && g_level.ref[k.table][static_cast<size_t>(k.tex)].bucket >= 0)
-            tex_opq = g_level.ref[k.table][static_cast<size_t>(k.tex)].opaque;
+        if (const TexRef* r = tex_ref(k.table, k.tex)) tex_opq = r->opaque;
         else if (k.tex != mrpm::kSpecialTexture)
             tex_opq = true;
     }
@@ -2494,6 +2615,7 @@ bool prepare_new(WorldFrame& wf) {
         load_textures(g_level);
         g_level.loaded = true;
     }
+    wear_skin(g_level);
     ++g_st.frames;
     WorldPlan* const P = plan_mode() != 0 && wf.plan && wf.plan->cmds && wf.plan->cmd_runs <= S.runs.size() ? wf.plan.get() : nullptr;
     const TfragLevel& tl = world_assets_tfrag(A);
@@ -2721,9 +2843,7 @@ void bind_run_texture(const RunKey& k, bool tme, int& white, float& layer, int& 
     g_vkw.smp = VK_NULL_HANDLE;
     // the texture: the level's (its array, layer, the sampler of MMAG / MMIN / the wrap), the levels the GS may pick
     if (tme) {
-        const TexRef* r = nullptr;
-        if (k.tex >= 0 && k.table < g_level.ref.size() && static_cast<size_t>(k.tex) < g_level.ref[k.table].size() && g_level.ref[k.table][static_cast<size_t>(k.tex)].bucket >= 0)
-            r = &g_level.ref[k.table][static_cast<size_t>(k.tex)];
+        const TexRef* r = tex_ref(k.table, k.tex);
         const gs::TexImage* gimg = r == nullptr && k.tex == mrpm::kSpecialTexture ? gs_texture(st.tex0) : nullptr;
         if (gimg != nullptr) {  // (a moby texture the assets do not name: its picture from the GS replica's memory, level 0)
             const uint32_t s = (fld(st.tex1, 5, 1) != 0 ? 1u : 0u) | (fld(st.tex1, 6, 3) >= 4 ? 2u : 0u) | (fld(st.clamp, 0, 2) == 0 ? 4u : 0u) | (fld(st.clamp, 2, 2) == 0 ? 8u : 0u);
@@ -3467,10 +3587,7 @@ void build_caster_opt_plan(CasterOptPlan& plan, const SceneFrame& S, const uint6
             bool solid = fld(st.test, 0, 1) == 0 || alpha_state(made, alpha_state_needs_vert(made) && run_vert_opaque(S, r)) <= 1;
             const bool tme = !solid && fld(st.prim, 4, 1) != 0;
             if (!solid && tme) {
-                const TexRef* tr = nullptr;
-                if (made.tex >= 0 && made.table < g_level.ref.size() && static_cast<size_t>(made.tex) < g_level.ref[made.table].size() &&
-                    g_level.ref[made.table][static_cast<size_t>(made.tex)].bucket >= 0)
-                    tr = &g_level.ref[made.table][static_cast<size_t>(made.tex)];
+                const TexRef* tr = tex_ref(made.table, made.tex);
                 const gs::TexImage* gimg = tr == nullptr && made.tex == mrpm::kSpecialTexture ? gs_texture(st.tex0) : nullptr;
                 if (tr == nullptr && gimg == nullptr) solid = true;
             }

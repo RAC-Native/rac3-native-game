@@ -122,12 +122,12 @@ if(RAC3_MOVIES)
     endif()
 endif()
 set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3 iop=rac3 movie=rac3 gs_emu=rac3 disc=rac3 world memcard padlib dispatch boot_loader)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
-set(RAC_GAME_OPT_IN content formats math collision moby anim control input ui look)  # (look: the levels' light files, the materials, src/render/mrp_lighting.cpp, mrp_materials.cpp; math: the vector maths, which collision, moby and anim need; anim: the joints' poses, src/perf/pose.h; moby: the mobys' lists, src/perf/mobys.h; control: the Modern control style; input: keyboard, mouse and gamepads to the pad, src/host/game_input.h; collision: the queries, src/perf/collision.h; formats: the levels' decoders; content, the mods: the engine's rac::content, opt-in; runtime/kernel/mods.cpp, M8 of its docs/modding.md)
+set(RAC_GAME_OPT_IN content formats math collision moby anim control input ui look skin)  # (look: the levels' light files, the materials, src/render/mrp_lighting.cpp, mrp_materials.cpp; math: the vector maths, which collision, moby and anim need; anim: the joints' poses, src/perf/pose.h; moby: the mobys' lists, src/perf/mobys.h; control: the Modern control style; input: keyboard, mouse and gamepads to the pad, src/host/game_input.h; collision: the queries, src/perf/collision.h; formats: the levels' decoders; content, the mods: the engine's rac::content, opt-in; runtime/kernel/mods.cpp, M8 of its docs/modding.md)
 # ---- online play (docs/online-mp.md step A, testing): src/net/online.h over the engine's opt-in module net. OFF: no module
 # list is named, so the engine gives RAC3 every module but the opt-in ones, as before; ON names that same list and net ----
 option(RAC3_NET "testing: online play, step A (src/net/online.h; needs an engine with the module net)" OFF)
 if(RAC3_NET)
-    set(RAC_GAME_MODULES platform io audio pad profiler jobs vk_safety vk verify ps2 facade engine content formats math collision moby anim net control input look)
+    set(RAC_GAME_MODULES platform io audio pad profiler jobs vk_safety vk verify ps2 facade engine content formats math collision moby anim net control input look skin)
 endif()
 # (local engine work: -DRAC_ENGINE_DIR=<a rac-engine checkout> instead of the submodule; tools/native/gate.sh refuses it)
 set(RAC_ENGINE_DIR "" CACHE PATH "a rac-engine checkout to build instead of the submodule engine/ (local engine work only)")
@@ -302,6 +302,7 @@ set(RAC3_HOST_SOURCES
     src/render/view_lod.cpp
     src/render/mrp_lighting.cpp  # (M12: rac1's modern lighting, docs/lighting.md)
     src/render/mrp_materials.cpp  # (rac1's Surface Detail through the engine's rac::look, docs/materials.md)
+    src/render/skins.cpp  # (what Ratchet wears, through the engine's rac::skin, docs/skins.md)
     src/render/mrp_particles.cpp  # (M14: rac1's ambient particles, docs/particles.md)
     src/enhance/graphics.cpp  # (M7: the Graphics settings, rac1's preferences; docs/settings.md)
     src/enhance/graphics_page.cpp  # (M7: the in-game Graphics page, src/game/ovl/gui_pages.h)
@@ -331,6 +332,7 @@ target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_formats ra
 target_link_libraries(rac3-native PRIVATE rac::control)  # (the Modern control style's settings, rows and shots; docs/input.md)
 target_link_libraries(rac3-native PRIVATE rac::pad)  # (A0: the gamepad's rumble and a DualSense's report, M21's, in the engine; docs/input.md)
 target_link_libraries(rac3-native PRIVATE rac::platform rac::audio rac::vk)  # (A1: the OS, the mix's limiter, the Vulkan safety net; A2: the Vulkan device context)
+target_link_libraries(rac3-native PRIVATE rac::skin stb_headers)  # (src/render/skins.cpp)
 target_link_libraries(rac3-native PRIVATE rac::look)  # (the levels' light files, the materials' table and GLSL: src/render/mrp_lighting.cpp, mrp_materials.cpp)
 target_link_libraries(rac3-native PRIVATE rac::collision rac::input)  # (src/perf/collision.cpp; src/host/host_pad.cpp)
 target_link_libraries(rac3-native PRIVATE rac::ui)  # (the mouse in the full-screen menus: src/host/menu_mouse.cpp)
@@ -374,6 +376,11 @@ target_link_libraries(rac3-modcook PRIVATE rac::content)
 if(WIN32)
     target_link_options(rac3-modcook PRIVATE -static)
 endif()
+
+# ---- the skins on made-up pictures, no disc needed: cmake --build build --target rac3-skins-test (tests/skins/skins_test.cpp) ----
+add_executable(rac3-skins-test EXCLUDE_FROM_ALL tests/skins/skins_test.cpp src/render/skins.cpp src/enhance/graphics.cpp)
+target_include_directories(rac3-skins-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(rac3-skins-test PRIVATE rac::platform rac::skin stb_headers)
 
 # ---- the setup's asset pack: the engine's rac-pack (target rac_pack) beside the game's tools, assets/generated/mrp made into
 # assets/generated/mrp.pack (tools/setup.py; the game reads it through src/formats/generated_pack.h) ----

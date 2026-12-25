@@ -79,6 +79,7 @@
 #include <game/level_map.h>
 #include <enhance/graphics.h>
 #include <enhance/graphics_page.h>
+#include <render/skins.h>
 #include <enhance/advanced.h>
 #include <enhance/language.h>
 #include <enhance/fades.h>
@@ -189,6 +190,7 @@ bool g_test_switches = false;  // the RAC3_* testing variables honoured (headles
 constexpr const char* PLAYER_ENV[] = {
     "RAC3_DEBUG_TOOLS", "RAC3_HEADLESS", "RAC3_ISO", "RAC3_WINDOW", "RAC3_FULLSCREEN", "RAC3_VSYNC", "RAC3_NO_AUDIO", "RAC3_PIPELINE", "RAC3_SINK_THREAD", "RAC3_RENDERER",
     "RAC3_GRAPHICS_FILE", "RAC3_ADVANCED_FILE",
+    "RAC3_SKINS", "RAC3_SKIN", "RAC3_SKINS_DIR", "RAC3_SKIN_DUMP",  // (docs/skins.md)
     "RAC3_AUDIO_DEVICE", "RAC3_AUDIO_PERIOD_MS", "RAC3_AUDIO_PERIODS", "RAC3_MOVIE_VOLUME",  // (M18: rac1's player variables for the sound)
 };
 
@@ -897,6 +899,7 @@ int main(int /*argc*/, char** /*argv*/) {
     // default, the original's picture) but RAC3_GRAPHICS (testing) and the window's RAC3_WINDOW
     if (!headless) enhance::graphics_set_monitors(monitor_names());  // (M17: the Monitor row's values; none headless)
     enhance::graphics_load(!headless);
+    skins::load(!headless);  // (what Ratchet wears: the mods' skins, skins.txt; docs/skins.md)
     enhance::language_start(!headless);  // (M17: the console's language, console.txt; before the game's boot reads it)
     const enhance::Graphics g0 = enhance::graphics();
     GLFWmonitor* fs_monitor = g0.fullscreen && !headless ? display_monitor() : nullptr;
