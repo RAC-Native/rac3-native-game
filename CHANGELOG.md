@@ -10,6 +10,8 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
   one) even when the window had been moved to another: on a 60 Hz monitor beside a 120 Hz one it could run at half speed. It
   follows the monitor the window is on now, also when it is moved while playing. On Wayland a window's place is not known:
   choose the monitor in Options > Display.
+- **Closing the game while a level loads** waits for the files being read (a fraction of a second) instead of ending under
+  them, which could crash on the way out.
 
 ## 0.1.1
 
