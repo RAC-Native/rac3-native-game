@@ -8,6 +8,8 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 
 - **The models in the vendor are no longer stretched in widescreen** (issue #52): Ratchet in the armour page, the ship, the skins, and
   the pause menu's Trophy Room keep their shape and place at 16:9 and wider.
+- **Closing the game while a level loads** waits for the files being read (a fraction of a second) instead of ending under
+  them, which could crash on the way out.
 
 ## 0.1.1
 

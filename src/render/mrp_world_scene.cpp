@@ -3579,6 +3579,8 @@ namespace {
 std::mutex g_pre_mu;
 std::shared_ptr<PreloadedTextures> g_pre_tex;
 int g_pre_level = -1;
+int g_pre_running = 0;  // (g_pre_mu) the read-ahead threads not done: scene_sync waits for them, the game closed during a level's load
+std::condition_variable& g_pre_cv = *new std::condition_variable;
 }  // namespace
 
 void scene_preload_level() {
@@ -3590,6 +3592,10 @@ void scene_preload_level() {
         if (!generated::is_dir(world_asset_dir() + "/" + level_dir_name(static_cast<int>(level)))) return;
     }
     // (on a thread of its own: the world's asset, the mobys', the textures' files; the GL's part at the first frame drawn)
+    {
+        std::lock_guard<std::mutex> lk(g_pre_mu);
+        ++g_pre_running;
+    }
     std::thread([lv = static_cast<int>(level)] {
         platform::set_thread_name("rac3-preload");
         platform::place_thread(platform::ThreadKind::Other);  // (M39: its cores, RAC3_PERF_AFFINITY)
@@ -3603,6 +3609,12 @@ void scene_preload_level() {
         }
         std::fprintf(stderr, "[mrpw] level %d's assets read ahead at its load in %.0f ms (world %s, mobys %s, textures %.0f ms)\n", lv,
                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), w ? "yes" : "no", m ? "yes" : "no", pt->ms);
+        pt.reset();
+        {
+            std::lock_guard<std::mutex> lk(g_pre_mu);
+            --g_pre_running;
+        }
+        g_pre_cv.notify_all();
     }).detach();
 }
 
@@ -3615,6 +3627,10 @@ std::shared_ptr<PreloadedTextures> scene_preloaded_textures(int level) {
 }
 
 void scene_sync() {
+    {
+        std::unique_lock<std::mutex> lk(g_pre_mu);
+        g_pre_cv.wait(lk, [] { return g_pre_running == 0; });
+    }
     if (g_fx_thread != nullptr) {
         std::unique_lock<std::mutex> lk(g_fx_thread->m);
         g_fx_thread->cv.wait(lk, [] { return g_fx_thread->q.empty() && !g_fx_thread->busy; });
