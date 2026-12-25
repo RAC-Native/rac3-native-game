@@ -26,6 +26,8 @@ in `gameplay/`:
 python3 engine/tools/cook/rac3_gameplay.py to-json assets/iso/rac3-ntsc-u.iso <level> mods/<mod>/gameplay/<level>.json
 ```
 
+A mod can also hold skins for Ratchet, `skins/<id>/skin.json`: nothing to cook, read from the mod's own folder ([skins.md](skins.md)).
+
 ## Cooking
 
 ```
