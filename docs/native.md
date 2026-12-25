@@ -285,22 +285,19 @@ were the generated functions (`lv1_<addr>_tr`), level 1's VU0 copies (`vu0l_lv1:
 stayed the golden's, and the run took 61 s against 40 s off. The trap on the player block fires at the first write: the loader's
 `stub_unpack` putting the boot ELF in place (`guard_report.py trap` names it).
 
-## The crash reporter (`RAC3_CRASH_REPORT`)
+## The crash report
 
-`src/host/crash_report.{h,cpp}` (M32, testing) installs, at the start of `main`, handlers for SIGSEGV, SIGBUS, SIGILL, SIGFPE and
-SIGABRT:
+A crash writes a report in `<data folder>/crash-reports` and on stderr, and shows a message that says where it is: the engine's
+`rac::crash` (its [docs/crash-reports.md](../engine/docs/crash-reports.md)), started by `src/host/crash_report.{h,cpp}` at the start of
+`main`. No message in a headless run or with `RAC3_FRAMES`. It took the place of M32's own reporter (2026-12-25): what
+`RAC3_CRASH_REPORT=1` turned on is now always on (its `[crash]` lines are the report's text).
 
-- `RAC3_CRASH_REPORT=1` writes to stderr, as `[crash]` lines: the signal, its code and fault address, the thread's name and id, the
-  registers, the `/proc/self/maps` lines the fault address and the pc fall in, and the call stack (`backtrace_symbols_fd`, then the
-  executable's frames as offsets: `addr2line -f -C -e build/rac3-native <offset>`).
-- `RAC3_CRASH_REPORT=gdb` first has gdb attach and print every thread's stack (`info threads`, `thread apply all bt 48`; the process
-  names gdb its tracer, as Yama's ptrace rule asks; at most 180 s). gdb comes before the in-process stack: an unwinder that faults
-  again on a broken stack ends the process at once.
-
-Then the signal's default action: the process ends with it. The main thread and the game's thread (whose coroutine has a stack of its
-own) get a signal stack, so an overflow is reported too. Unset (or `0`): nothing is installed and nothing changes. No core is needed:
-on this machine apport writes cores to a root-owned directory (`/var/lib/apport/coredump`) the runs cannot clean, so the runs keep
-`ulimit -c` at 0 and use the reporter. `scratch/m32/run.sh` and `hunt.sh` run with it on.
+- `RAC3_CRASH_REPORT=gdb` (testing, Linux) also has gdb attach before the call stack is written, and print every thread's stack on
+  stderr (`info threads`, `thread apply all bt 48`; the process names gdb its tracer, as Yama's ptrace rule asks; at most 180 s).
+- Then the signal's default action: the process ends with it. The game's thread has a signal stack too, so an overflow of the
+  coroutine's stack is reported. No core is needed: the runs keep `ulimit -c` at 0. `scratch/m32/run.sh` and `hunt.sh` run with it.
+- In a window, a lost graphics card (`VK_ERROR_DEVICE_LOST`) ends the game with the same report and a message about the driver,
+  instead of leaving a frozen picture; the next start is on OpenGL as before (docs/vulkan.md).
 
 ## Proving a wave
 

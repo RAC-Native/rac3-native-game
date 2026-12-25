@@ -58,6 +58,12 @@ All of it is optional, and the original look and controls stay available:
 
 The settings are described in [Settings](docs/settings.md), and so is [bringing your PS2 saves over](docs/settings.md#ps2-saves).
 
+## If the game crashes
+
+A window says so and gives the path of a report: a text file in the `crash-reports` folder beside your saves. Attach it to an
+[issue](https://github.com/RAC-Native/rac3-native-game/issues) and say what you were doing. It holds the versions, your graphics
+card and driver, the level and where in the code the game stopped; your user name is taken out, and nothing is ever sent.
+
 ## Documentation
 
 - [Overview](docs/overview.md): the approach, and how a port is proved.
