@@ -6,6 +6,7 @@
 #include <enhance/page_text.h>
 #include <game/level_map.h>
 #include <host/host_pad.h>
+#include <render/skins.h>
 #include <runtime/kernel/ee_memory.h>
 #include <algorithm>
 
@@ -97,6 +98,20 @@ inline PauseList pause_menu(Section section, int action, int direction) {
         add(advanced_page(), 1, "Inactive window");
         add(advanced_page(), 2, "Opening movies");
         add(advanced_page(), 3, "Transition speed");
+        if (const int skins = skins::count(); skins > 0) {  // (docs/skins.md; no row when there is none)
+            if (action == static_cast<int>(list.rows.size())) {
+                const int turn = skins + 1, at = skins::worn() + 1;  // (0 the original's look)
+                skins::wear(direction == 0 ? (at + 1) % turn - 1 : std::clamp(at + direction, 0, turn - 1) - 1);
+            }
+            const int worn = skins::worn();
+            std::string shown = worn < 0 ? page_text("Original") : skins::name(worn);
+            if (shown.size() > 24) {  // (cut between two characters, the box is narrow)
+                size_t n = 22;
+                while (n > 0 && (static_cast<unsigned char>(shown[n]) & 0xc0) == 0x80) --n;
+                shown = shown.substr(0, n) + "..";
+            }
+            list.rows.push_back({page_text("Ratchet's Skin"), shown, page_text("The look Ratchet wears."), RowType::Choice});
+        }
         toggle(0x143a06, "Quick Select pause", "Pause while choosing a weapon.");
         toggle(0x143955, "Help text", "Show gameplay tips.");
         toggle(0x143954, "Spoken help", "Play spoken tips.");

@@ -296,6 +296,9 @@ constexpr Text kTexts[] = {
     {{"Stereo", "Stéréo", "Stereo", "Estéreo", "Stereo"}},  // (game: 0x237)
     {{"Mix", "Mixage", "Mischung", "Mezcla", "Mix"}},  // (rac1)
     {{"High Precision", "Haute précision", "Hohe Präzision", "Alta precisión", "Alta precisione"}},  // (rac1)
+    // Skins (docs/skins.md)
+    {{"Ratchet's Skin", "Apparence de Ratchet", "Ratchets Skin", "Aspecto de Ratchet", "Aspetto di Ratchet"}},
+    {{"The look Ratchet wears.", "L'apparence que porte Ratchet.", "Das Aussehen von Ratchet.", "El aspecto que lleva Ratchet.", "L'aspetto che indossa Ratchet."}},
     {{"Speakers", "Enceintes", "Lautsprecher", "Altavoces", "Altoparlanti"}},
 };
 
