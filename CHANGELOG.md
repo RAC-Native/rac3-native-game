@@ -4,6 +4,12 @@ What changed in each release. Releases are source only: you build the game with 
 from your own disc (the North American `SCUS-97353`). Issue numbers refer to this repository's issues. The engine's own
 changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 
+## Unreleased
+
+- **When the game crashes, it says so.** A window tells you that the game had to close and where the report is: a text file in
+  the `crash-reports` folder beside your saves, with the game's version, your graphics card and driver and where in the game it
+  happened. Attach it to an issue to help us fix it. Your user name is taken out, and nothing is ever sent.
+
 ## 0.1.1
 
 - **The setup no longer deletes a disc image kept in the game's own folder.** In 0.1.0, a disc image saved as a real file at
