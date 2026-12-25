@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace rac3::mrp {
@@ -136,8 +137,12 @@ uint32_t GpuWords::append(const uint32_t* w, size_t n) {
     if (it != free_.end()) {  // (the smallest released run it fits in; the rest released again)
         const uint32_t at = it->second, len = it->first;
         free_.erase(it);
+        free_at_.erase(at);
         std::copy(w, w + n, words_.begin() + at);
-        if (len > n) free_.emplace(len - static_cast<uint32_t>(n), at + static_cast<uint32_t>(n));
+        if (len > n) {
+            free_.emplace(len - static_cast<uint32_t>(n), at + static_cast<uint32_t>(n));
+            free_at_.emplace(at + static_cast<uint32_t>(n), len - static_cast<uint32_t>(n));
+        }
         if (at < uploaded_) dirty_.emplace_back(at, static_cast<uint32_t>(n));
         for (int k = 0; k < 2; ++k)  // (M23)
             if (at < vk_uploaded_[k]) vk_dirty_[k].emplace_back(at, static_cast<uint32_t>(n));
@@ -161,7 +166,28 @@ uint64_t GpuWords::debug_hash(uint32_t upto) {
 void GpuWords::release(uint32_t at, size_t n) {
     if (n == 0) return;
     const std::lock_guard<std::mutex> hold(lock_);
-    free_.emplace(static_cast<uint32_t>(n), at);
+    uint32_t len = static_cast<uint32_t>(n);
+    const auto by_size = [this](uint32_t size, uint32_t off) {
+        for (auto [i, e] = free_.equal_range(size); i != e; ++i)
+            if (i->second == off) return void(free_.erase(i));
+    };
+    auto next = free_at_.lower_bound(at);
+    if (next != free_at_.end() && next->first == at + len) {  // (the released run after it joined)
+        len += next->second;
+        by_size(next->second, next->first);
+        next = free_at_.erase(next);
+    }
+    if (next != free_at_.begin()) {  // (the one before)
+        const auto prev = std::prev(next);
+        if (prev->first + prev->second == at) {
+            at = prev->first;
+            len += prev->second;
+            by_size(prev->second, prev->first);
+            free_at_.erase(prev);
+        }
+    }
+    free_.emplace(len, at);
+    free_at_.emplace(at, len);
 }
 
 // orig: (none)
@@ -237,6 +263,27 @@ std::atomic<uint64_t> g_frame_serial{0};
 }  // namespace
 // orig: (none)
 uint64_t frame_serial() { return g_frame_serial.load(std::memory_order_relaxed); }
+namespace {
+uint64_t tpl_keep() {
+    static const uint64_t n = [] {
+        const char* e = std::getenv("RAC3_MRP_TPL_KEEP");
+        return e != nullptr && std::atoll(e) > 0 ? static_cast<uint64_t>(std::atoll(e)) : uint64_t{3600};
+    }();
+    return n;
+}
+}  // namespace
+// orig: (none)
+bool TemplateClock::tick() {
+    const uint64_t f = frame_serial();
+    if (f == seen_) return false;
+    seen_ = f;
+    ++now_;
+    if (now_ < swept_ + std::min<uint64_t>(tpl_keep(), 600)) return false;
+    swept_ = now_;
+    return true;
+}
+// orig: (none)
+uint64_t TemplateClock::oldest() const { return now_ > tpl_keep() ? now_ - tpl_keep() : 0; }
 // orig: (none)
 void frame_end() { g_frame_serial.fetch_add(1, std::memory_order_relaxed); }
 
