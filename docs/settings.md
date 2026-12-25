@@ -729,6 +729,22 @@ Proofs (headless, the integrated GPU, one run at a time; scratch/ct):
 | the main menu's row in French and Spanish: Off -> On -> Off | - | the Options screen's R1 label "RÈGLER L'ÈCRAN" -> "RÉGLER L'ÉCRAN" (Spanish "AJUSTAR" -> "AJUST.") at once, back at Off (90 / 41 records put back) |
 | the Missions page (`RAC3_CT_SHOW`): Spanish 0x1c quotes, row off and on; the longest "(optional)" names in German, French, Italian, Spanish | - | the North American 0x1c / 0x1d draw as nothing, PAL's quotes draw; the names fit their two lines but German 4551's (three: left out) |
 
+## PS2 saves
+
+The saves of the PS2 game go to and from the port with three commands. `<card>` is a memory card image (`.ps2`), one of PCSX2's
+folder memory cards, or a plain folder with the save's folder in it. Close the game and the emulator first.
+
+```bash
+./build/rac3-native --save-list <card>      # what is on it
+./build/rac3-native --save-import <card>    # its saves to the port
+./build/rac3-native --save-export <card>    # the port's saves to it (a .ps2 file that does not exist is made)
+```
+
+The game's save folders move whole, with every slot in them (`--dir <name>`: one folder only). One already there is replaced
+only with `--force`, and the old one is kept (`memcard-backup` beside the port's `memcard`). Only the North American disc's saves are imported; the
+European disc's are listed. The commands are the engine's
+([engine/docs/ps2-card.md](../engine/docs/ps2-card.md)).
+
 ## Debug tools
 
 The debug tools are for development and testing. They are off unless asked for with `--debug-tools` on the command line or
