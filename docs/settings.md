@@ -765,4 +765,4 @@ profiler (the engine's `rac::profiler`) stays in the program, its zones one atom
 
 **Environment variables a player may use** (always honoured: `PLAYER_ENV` in `src/host/main.cpp`): `RAC3_ISO` (the disc
 image's path), `RAC3_WINDOW`, `RAC3_FULLSCREEN`, `RAC3_VSYNC`, `RAC3_NO_AUDIO`, `RAC3_PIPELINE`,
-`RAC3_SINK_THREAD`, `RAC3_RENDERER`, `RAC3_GRAPHICS_FILE`, `RAC3_ADVANCED_FILE`. `RAC3_HEADLESS` runs without a visible window for automated tests, and also allows the testing variables.
+`RAC3_SINK_THREAD`, `RAC3_RENDERER`, `RAC3_GRAPHICS_FILE`, `RAC3_ADVANCED_FILE`, `RAC3_GPU` (the card, over the GPU row). `RAC3_HEADLESS` runs without a visible window for automated tests, and also allows the testing variables.
