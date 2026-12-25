@@ -25,7 +25,8 @@ struct Texture {
 // Once, at the start, before the first picture: the skins of the mods (mods/<mod>/skins) and of the player's own folder
 // (RAC3_SKINS_DIR, else data: data/skins), and the choice (skins.txt beside the other settings, rac1's file: "player1 <id>").
 // `enhancements` false (a headless run): neither, unless RAC3_SKIN names a skin. RAC3_SKINS=0: none
-void load(bool enhancements);
+// `mods`: the folders of the mods that are on, the first wins (null: every folder of mods/, by name; the tests)
+void load(bool enhancements, const std::vector<std::filesystem::path>* mods = nullptr);
 
 // The menu's row (the game's thread): the skins found, the one chosen (-1 the original's look), its name as shown
 int count();

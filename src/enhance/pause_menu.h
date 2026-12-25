@@ -3,6 +3,7 @@
 #include <enhance/graphics.h>
 #include <enhance/graphics_page.h>
 #include <enhance/language.h>
+#include <enhance/mods_page.h>
 #include <enhance/page_text.h>
 #include <game/level_map.h>
 #include <host/host_pad.h>
@@ -116,6 +117,7 @@ inline PauseList pause_menu(Section section, int action, int direction) {
         toggle(0x143955, "Help text", "Show gameplay tips.");
         toggle(0x143954, "Spoken help", "Play spoken tips.");
         break;
+    case Section::Mods: return mods_page(action, direction);
     default: return host::pause_controls(section, action, direction);
     }
     if (section == Section::Graphics && list.rows.size() == 1) list.guide = {page_text("Enable Enhanced for more")};

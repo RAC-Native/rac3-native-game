@@ -11,7 +11,7 @@ choice is kept in `~/.config/rac3-native/skins.txt` (rac1's file: `player1 <id>`
 ## Where the skins are
 
 ```
-mods/<mod>/skins/<id>/skin.json    a mod's (the mods in the order of their names; of two skins with one id the first counts)
+mods/<mod>/skins/<id>/skin.json    a mod's (a mod that is on; the mods in their order, mods.md; of two skins with one id the first counts)
 data/skins/<id>/skin.json          the player's own
 ```
 
