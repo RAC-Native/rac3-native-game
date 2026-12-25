@@ -523,6 +523,7 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
     }
     s.buttons = enhance::control_style_pad(s.buttons);  // (Modern: L2 the aim's, R2 the fire button while it is on)
     enhance::controls_host_items(next, prev);
+    enhance::controls_host_triangle((s.buttons & 0x10) != 0);
     enhance::controls_host_look(look_x, look_y);
     g_local_next = next;
     g_local_prev = prev;

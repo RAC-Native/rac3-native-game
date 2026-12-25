@@ -10,6 +10,9 @@
 //    as 0x41ab20 does when Triangle is let go: the switch counters 0x1a7d00..0x1a7d08, the item asked for 0x1a71d8, the recent
 //    items 0x503930, the ammo clamped to the version's most; the item's model loaded first (0x429fc8 / 0x429db0) when it is not.
 //    The quick select's three special items (0x24..0x26: not put in the hand, they set 0x1439f4) are passed over.
+// Tap Triangle (rac1's option, `quick_tap`; Off by default): a press of Triangle let go within 9 frames, with no slot chosen on the
+// quick select it opened, puts the item used before in hand the same way, among the last two or three. The game keeps Triangle and
+// its ring (the ring shows for those frames); a press that opens none (a vendor's) takes nothing.
 // With no press nothing here runs: the defaults (and every headless run without RAC3_HOST_INPUT) leave the game as it is.
 //
 // (M22) The Direct mouse (rac1-native-game's Mouse Mode Direct, its #117; docs/input.md "Mouse: Direct"): the mouse's movement bound
@@ -28,8 +31,11 @@ namespace rac3::enhance {
 
 // Once a host frame, the host's thread, before the game's frames: the two actions held now (src/host/host_pad.cpp)
 void controls_host_items(bool next, bool prev);
-// After each host frame's game frames, on the game's thread: a new press of an action done
-void controls_game_frame();
+// The same for Triangle, as the game is given it (Tap Triangle)
+void controls_host_triangle(bool held);
+// After each host frame's game frames, on the game's thread: a new press of an action done. `tap` false (an online game: every
+// machine must do the same): no Tap Triangle
+void controls_game_frame(bool tap = true);
 
 // (M22) Once a host frame, the host's thread, before computing the pad: whether the game takes the Direct mouse now (player 0's follow
 // camera ran in gameplay since the last call; the call starts a new wait)

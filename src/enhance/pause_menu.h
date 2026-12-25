@@ -89,8 +89,8 @@ inline PauseList pause_menu(Section section, int action, int direction) {
         list.rows.push_back({page_text("Text"), page_text(names[text]), page_text(front ? "Menus and subtitles" : "On return to title")});
         add(advanced_page(), 0, "Voice language");
         toggle(0x143956, "Subtitles", "Subtitles in the movies");
-        if (front && advanced_main_page().rows > 5) {
-            add(advanced_main_page(), 5, "The PAL version's texts");
+        if (front && advanced_main_page().rows > 6) {
+            add(advanced_main_page(), 6, "The PAL version's texts");
             list.rows.back().type = RowType::Toggle;
         }
         break;
@@ -114,6 +114,8 @@ inline PauseList pause_menu(Section section, int action, int direction) {
             list.rows.push_back({page_text("Ratchet's Skin"), shown, page_text("The look Ratchet wears."), RowType::Choice});
         }
         toggle(0x143a06, "Quick Select pause", "Pause while choosing a weapon.");
+        add(advanced_page(), 4, "Short press: a recent item");
+        list.rows.back().type = RowType::Choice;  // (Off, 2, 3)
         toggle(0x143955, "Help text", "Show gameplay tips.");
         toggle(0x143954, "Spoken help", "Play spoken tips.");
         break;
