@@ -28,6 +28,8 @@
 //    style is the game's own Camera Mode row's too (src/enhance/control_style.h). With no such file yet, the keys the first builds
 //    wrote here are read (`control_style` 0 / 1, `aim_view` 0 / 1, `aim_distance`, `aim_side`, `trigger_fire`, `aim_fixed_cameras`,
 //    `adaptive_triggers`); RAC3_ADVANCED takes them too, and `aim_height`.
+//  - Fades and the control style go with each saved game too, as rac1's (docs/settings.md "Settings kept with each save"; rac-engine's
+//    `rac::kept`): the files above hold the player's general settings, whatever save is loaded.
 //  - The main menu's version of the page adds the game's own Subtitles row (0x148, its byte 0x143956, its handler 0x3b6530), whose
 //    place in the main menu's Options list the page takes (src/game/front/fe_pages.h).
 #ifndef RAC3_ENHANCE_ADVANCED_H
@@ -68,6 +70,9 @@ const Advanced& advanced();
 // every setting at its default), then RAC3_ADVANCED (testing: "key value,key value": the file's keys) applied
 void advanced_load(bool enhancements);
 void advanced_set(const Advanced& a);
+// The settings kept with each save: the player's card watched for the game's own saves (after advanced_load and the card put in,
+// before the game runs; nothing in a headless run, whose settings are its command's)
+void advanced_keep_with_saves();
 // Once a host frame: the preferences written when changed
 void advanced_frame();
 bool advanced_apply(Advanced& a, const std::string& item);
@@ -81,7 +86,8 @@ bool advanced_focus_paused(bool focused, uint64_t frame);
 bool advanced_skip_intro();
 // The movie player's question (src/game/lib/libmovie.h movie_set_skip): this movie ended at its first picture
 bool advanced_intro_movie(uint32_t lsn, uint32_t mode, bool front);
-// After each host frame's game frames, on the game's thread: the front end's presses noted (Intro Movies)
+// After each host frame's game frames, on the game's thread: the settings of a save just loaded put in force; the front end's presses
+// noted (Intro Movies)
 void advanced_game_frame();
 
 // Fades: Fast (read by the screen fade's hook, src/enhance/fades.cpp)

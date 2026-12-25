@@ -107,7 +107,7 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 |---|---|---|---|---|
 | The pages in the main menu and the pause menu | yes (M7, M10); M17 adds Advanced to both | RAC3's main menu table cannot grow: our pages take the places of 16:9, Progressive Scan and (M17) Subtitles | G | - |
 | New Game: Original / Modern, then the graphics preset | no | needs gameplay rows to choose (few apply to RAC3) and the Graphics switch | P | medium, after those |
-| `save<N>.pc` (the gameplay rows per save) | no | RAC3's memory card writes (libmc); only once a P row exists | P | medium |
+| `save<N>.pc` (the gameplay rows per save) | yes: Fades and the control style (settings.md "Settings kept with each save") | beside the card's folder, by the engine's `rac::kept` | P | - |
 | Update check (Updates page) | no | the repository's releases; a menu entry (no free slot in RAC3's main menu table) | G | medium |
 | Launcher (Windows / Linux) | no | rac1's launcher retargeted (setup, discs, saves) | G | large |
 | Mods (disc files folder, texture replacement, Mods menu) | no | the disc layer's resolver (designed for data discs), the MRP's texture hashes | G | large |

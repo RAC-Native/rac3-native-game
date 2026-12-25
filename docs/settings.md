@@ -517,7 +517,7 @@ not offer (the widened view and the window's own modes stand for them, as the pa
 ### Advanced (M17)
 
 `src/enhance/advanced.{h,cpp}`: the global rows, the machine's settings, kept in `~/.config/rac3-native/advanced_options.txt`
-(rac1's file; `RAC3_ADVANCED_FILE` another), never in a save; both are ours (rac1 has neither). The pause menu's page has the two
+(rac1's file; `RAC3_ADVANCED_FILE` another); Fades and the control style go with each save too (next section). The pause menu's page has the two
 rows; the main menu's has the game's Subtitles row first (above). Headless runs keep both at their defaults (the file neither read
 nor written; `RAC3_ADVANCED="key value,.."`, testing, sets them for a run). rac1's gameplay rows: RAC3 has Quick Select pause,
 the strafe, Buy All Ammo's vendor, its cutscenes' START skip and a vibration switch as its own options; Modern aiming, Fades and the
@@ -541,12 +541,30 @@ Proofs (`RAC3_RAMHASH`, every frame, headless, one run at a time; scratch/m17):
 | the same, the row Off | main | the same (no pause) |
 | Intro Movies: Skip, the reference run's input | main | differs from the logos on, as it must: the logos skipped at their first picture, the intro not played, the main menu at frame 500 (the original: the intro until START at 1350); NEW GAME's movie played, level 1 reached with the reference input (frame 2950 the vendor's greeting) |
 
+### Settings kept with each save
+
+As in rac1-native, a playthrough's settings go with its save: Fades and the control style (its aim view, distance, side, height,
+speeds, trigger and fixed-camera rows). They are in `BASCUS-97353RATCHET-save<N>.pc` beside the `memcard` folder, one for each save
+(the form: rac-engine `docs/kept-settings.md`). The save is the game's own and holds nothing of ours: an older build and an emulator
+load it as before.
+
+- Loading a save puts its settings in force. A save without the file takes the general ones, and so does the front end when the game
+  goes back to it, for a new game.
+- What the player changes becomes the general setting too, and goes with the next save written. `advanced_options.txt` and
+  `control_styles.txt` hold the general settings: loading a save never changes them.
+- The other rows, the pad's vibration and adaptive triggers, and the Graphics and Sound pages are the machine's and are not kept.
+- A headless run keeps and applies nothing.
+
+The code: `advanced_keep_with_saves()` in `src/enhance/advanced.cpp`, told of the saves by the engine's memory card
+(`mc_card_on_save`: a save loaded is told from one listed by how far the game reads it). The log has an `[advanced]` line for each
+save written, loaded or deleted, and one with the settings put in force.
+
 ### Voice and Fades (M19)
 
 Two rows of rac1's that needed hook points in the generated code: one regeneration (`tools/codegen/gen/hooks.txt`, both `+main`)
 and every level unit rebuilt once (33 level units and level 1's at -j1: about 2 h 10 min, the generation about 1 h 55 min at two
 jobs; the disk's free space stayed at 22 GB: the objects are replaced in place). Both rows are on the Advanced page, in the pause
-menu and the main menu (after the game's Subtitles row there); both are the machine's (advanced_options.txt), never a save's.
+menu and the main menu (after the game's Subtitles row there); Voice is the machine's (advanced_options.txt), never a save's; Fades goes with each save too.
 
 **Voice** (`src/enhance/voice.{h,cpp}`; rac1's row, its key `voice_language` and names `same`, `en`, `fr`, `de`, `es`, `it`): the
 spoken language apart from the text. RAC3 has one language byte, 0x143a07, for both; the host keeps the voice language beside it.

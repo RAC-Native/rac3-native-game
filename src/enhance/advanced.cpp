@@ -10,6 +10,8 @@
 #include <game/lib/ee_regs.h>
 #include <platform/platform.h>
 #include <runtime/kernel/ee_memory.h>
+#include <rac/kept/kept.h>
+#include <rac/ps2/memcard.h>
 #include <rac/ui/focus.h>
 
 #include <algorithm>
@@ -35,6 +37,30 @@ std::atomic<bool> g_modern{false}, g_aim_centred{false};
 std::atomic<float> g_aim_distance{3.5f}, g_aim_side{0.9f}, g_aim_height{0.0f};
 std::atomic<bool> g_trigger_fire{true}, g_aim_fixed{false}, g_adaptive{true};
 rac::control::Profiles g_styles;  // (control_styles.txt, every player's: only player 1 plays here, the others' lines are kept)
+
+// ---- the settings kept with each save (docs/settings.md) ----
+rac::kept::Kept g_kept("R3PC");
+bool g_keeping = false;  // (the card watched)
+// the ids in the files: rac1-native's where it has the setting (its docs/saves.md), rac-engine docs/kept-settings.md; never reused
+constexpr uint16_t kKeptFades = 4, kKeptControl = 0x41;
+
+// orig: (none) the settings a save keeps; the control style without the pad's own switches, which are the machine's
+rac::kept::Values kept_values(const Advanced& a) {
+    rac::control::Settings c = a.control;
+    c.vibration = rac::control::Settings{}.vibration;
+    c.adaptive_triggers = rac::control::Settings{}.adaptive_triggers;
+    return {{kKeptFades, rac::kept::number(a.fast_fades ? 0 : 1)}, {kKeptControl, rac::kept::text(rac::control::to_text(c))}};
+}
+// orig: (none) those of `v` put in `a`; what it does not say left
+void kept_apply(const rac::kept::Values& v, Advanced& a) {
+    a.fast_fades = rac::kept::number_of(v, kKeptFades, 2, a.fast_fades ? 0 : 1) == 0;
+    const std::string text = rac::kept::text_of(v, kKeptControl);
+    if (text.empty()) return;
+    rac::control::Settings c = rac::control::clamped(rac::control::from_text(text, a.control));
+    c.vibration = a.control.vibration;
+    c.adaptive_triggers = a.control.adaptive_triggers;
+    a.control = c;
+}
 
 // the values the threads read, from g_a
 void style_publish() {
@@ -324,13 +350,17 @@ void advanced_set(const Advanced& a) {
     g_voice.store(g_a.voice, std::memory_order_release);
     g_corrected_texts.store(g_a.corrected_texts, std::memory_order_release);
     style_publish();
+    if (g_keeping) g_kept.choose(kept_values(g_a));  // (the player's choice: general, and for the next save written)
 }
 
 void advanced_frame() {
     std::lock_guard<std::mutex> lk(g_m);
     if (!g_dirty) return;
     g_dirty = false;
-    if (g_enabled) prefs_write(g_a);
+    if (!g_enabled) return;
+    Advanced general = g_a;  // (not those of the save loaded)
+    if (g_keeping) kept_apply(g_kept.general(), general);
+    prefs_write(general);
 }
 
 bool advanced_focus_paused(bool focused, uint64_t frame) {
@@ -377,7 +407,45 @@ bool advanced_intro_movie(uint32_t /*lsn*/, uint32_t /*mode*/, bool front) {
     return own && advanced_skip_intro();
 }
 
+void advanced_keep_with_saves() {
+    std::lock_guard<std::mutex> lk(g_m);
+    if (!g_enabled) return;
+    g_keeping = true;
+    g_kept.start(kept_values(g_a));
+    mc_card_on_save([](SaveEvent what, const std::string& path, const std::filesystem::path& save) {
+        if (std::filesystem::path(path).parent_path() != "BASCUS-97353RATCHET") return;  // (an earlier game's, read for its bonuses)
+        const bool there = std::filesystem::exists(rac::kept::beside(save));
+        if (what == SaveEvent::kLoaded) g_kept.loaded(save);
+        else if (what == SaveEvent::kDeleted) g_kept.deleted(save);
+        else if (!g_kept.written(save)) {
+            std::fprintf(stderr, "[advanced] %s: its settings could not be written\n", path.c_str());
+            return;
+        }
+        std::printf("[advanced] %s: %s\n", path.c_str(),
+                    what == SaveEvent::kWritten ? "written, its settings beside it" :
+                    what == SaveEvent::kDeleted ? "deleted" : there ? "loaded, its settings too" : "loaded, without settings of its own");
+    });
+}
+
+// orig: (none) the settings of a save just loaded put in force; back in the front end, the general ones (a new game starts there)
+static void kept_frame() {
+    std::lock_guard<std::mutex> lk(g_m);
+    if (!g_keeping) return;
+    static bool was_front = true;
+    const bool front = dispatch_front();
+    if (front && !was_front) g_kept.fresh();
+    was_front = front;
+    rac::kept::Values v;
+    if (!g_kept.take(v)) return;
+    kept_apply(v, g_a);
+    g_kept.settle(kept_values(g_a));
+    g_fast_fades.store(g_a.fast_fades, std::memory_order_release);
+    style_publish();
+    std::printf("[advanced] in force: fades %d, %s\n", g_a.fast_fades ? 0 : 1, rac::control::to_text(g_a.control).c_str());
+}
+
 void advanced_game_frame() {
+    kept_frame();
     if (!dispatch_front()) return;  // (the front end)
     const uint32_t pad = ee_read<uint32_t>(0x001d52fcu);  // (the menu's pad record: +0x1a4 the buttons pressed this frame)
     if (pad != 0 && pad < 0x2000000u && ee_read<uint32_t>(pad + 0x1a4) != 0) g_pressed_since_movie.store(true);
