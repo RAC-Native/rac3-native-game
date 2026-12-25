@@ -84,6 +84,21 @@ class Rac3Test(unittest.TestCase):
         self.assertEqual(self.run_setup("--no-build"), 0)  # (both remembered)
         self.assertEqual(self.state()["data_isos"], [str(self.pal)])
 
+    def test_a_data_disc_in_a_copied_folder(self):
+        old = self.dir / "old"
+        for d in (old, self.dir / "discs"):
+            d.mkdir()
+            make_disc(d / "pal.iso", "SCES_524.56")
+        (old / "discs").mkdir()
+        (old / "pal.iso").rename(old / "discs" / "pal.iso")
+        (self.dir / "build").mkdir()
+        (self.dir / "build" / "CMakeCache.txt").write_text(f"CMAKE_HOME_DIRECTORY:INTERNAL={old.as_posix()}\n")
+        self.assertEqual(self.run_setup("--iso", self.us, "--no-build"), 0)
+        state = {**self.state(), "data_isos": [str(old / "discs" / "pal.iso")]}
+        (self.dir / "assets" / "setup-state.json").write_text(json.dumps(state))
+        self.assertEqual(self.run_setup("--no-build"), 0)
+        self.assertEqual(self.state()["data_isos"], [str(self.dir / "discs" / "pal.iso")])  # (the copy's, not the first folder's)
+
     def test_a_data_disc_of_the_same_build(self):
         self.assertIn("the same build", self.run_setup("--iso", self.us, "--data-iso", self.us, "--no-build"))
         other = make_disc(self.dir / "other.iso", "SCUS_123.45")

@@ -78,6 +78,7 @@ bool apply_key(Graphics& g, const char* key, const char* val, Seen* seen = nullp
     else if (std::strcmp(key, "renderer_set") == 0) g.renderer_set = a != 0;  // (M23)
     else if (std::strcmp(key, "vsync") == 0) g.vsync = a != 0;
     else if (std::strcmp(key, "fps_cap") == 0) g.fps_cap = nearest(kCaps, a);
+    else if (std::strcmp(key, "game_speed") == 0) g.game_speed = nearest(kSpeeds, a);  // (rac1's and rac2's key: percent)
     else if (std::strcmp(key, "render_scale") == 0) g.render_scale = nearest(kScales, a);
     else if (std::strcmp(key, "aspect") == 0 && a >= 0 && a < 3) g.aspect = a;
     else if (std::strcmp(key, "fit") == 0) g.stretch = a != 0;
@@ -162,6 +163,7 @@ void prefs_write(const Graphics& g) {
                  g.hud, g.ao_intensity, g.monitor.c_str(), g.enhanced ? 1 : 0, g.lighting, g.renderer_auto ? "auto" : g.d3d12 ? "d3d12" : g.vulkan ? "vulkan" : "opengl",
                  g.renderer_set ? 1 : 0);
     std::string all = text;
+    if (g.game_speed != 100) all += "game_speed " + std::to_string(g.game_speed) + "\n";  // (written only when chosen, as the next)
     if (!g.hd_menus) all += "hd_menus 0\n";  // default files stay unchanged
     if (!g.gpu.empty()) all += "gpu " + g.gpu + "\n";
     if (!g.gpu_uuid.empty()) all += "gpu_uuid " + g.gpu_uuid + "\n";
