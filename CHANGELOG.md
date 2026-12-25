@@ -4,6 +4,12 @@ What changed in each release. Releases are source only: you build the game with 
 from your own disc (the North American `SCUS-97353`). Issue numbers refer to this repository's issues. The engine's own
 changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 
+## Unreleased
+
+- **First Agents** (Options, Gameplay; off by default): the Agents of Doom with the first robot they had, never used in the released
+  game but still on the disc. Its model and code are read from your own disc. It takes effect from the next level; level 11
+  keeps the released agents ([Settings](docs/settings.md)).
+
 ## 0.1.1
 
 - **The setup no longer deletes a disc image kept in the game's own folder.** In 0.1.0, a disc image saved as a real file at
