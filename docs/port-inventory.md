@@ -50,7 +50,9 @@ Estimates are working days of one agent, the proofs included, on this machine's 
 | Lighting, Shadow Strength, Shadow Distance, Dynamic Shadows, Secondary Lights, Sun Rays | yes (M12, M13) | RAC3's interiors table, zone lights | G | - |
 | AO Intensity (`ao_intensity`) | **M17** | the occlusion's weight in rac3's composite (rac1 scales its modes' strength) | G | done |
 | Ambient Occlusion: SSAO+, HBAO, GTAO, MXAO (and 1/2) | **M18** (SSAO, SSAO 1/2 since M12) | rac1's other AO passes in the view's space of rac3's post pass (lighting.md "The other occlusion modes"); rac1's values for the key (RAC3's old 2 read as 6) | G | done |
-| Surface Detail, Water Reflections, Grass | no (studied: [materials.md](materials.md)) | RAC3's levels' texture tags (light files), water planes | G | large |
+| Surface Detail | yes ([materials.md](materials.md)), off by default | the engine's `rac::look`; no level's lines written yet | G | the lines, by eye |
+| Per-Pixel Lighting | yes, the mobys ([lighting.md](lighting.md#per-pixel-lighting)), off by default | normals worked out from the skinned positions; the world has none | G | the world's normals |
+| Water Reflections, Grass (the blades), the last frame's reflections | no (studied: [materials.md](materials.md)) | water planes, a pass over the ground | G | large |
 | Ambient Particles | yes (M14) | - | G | - |
 | Lighting: Original (the game's light with the effects) | **M18** | the sun off everywhere as M13's interiors | G | done |
 

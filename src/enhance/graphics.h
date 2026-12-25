@@ -51,6 +51,8 @@ struct Graphics {
     int sun_rays = 1;           // 0 Off, 1 Low, 2 Medium, 3 High
     // (M14) rac1's ambient particles (src/render/mrp_particles.h, docs/particles.md)
     int ambient_particles = 2;  // 0 Off, 1 Low, 2 High
+    bool surface_detail = false;  // Surface Detail (rac1's key): the surfaces' materials (src/render/mrp_materials.h, docs/materials.md); not in the presets
+    bool pixel_light = false;     // Per-Pixel Lighting (rac1's key pixel_lighting): the sun and the lamps on the models' smooth normals (docs/lighting.md); not in the presets
     // (M23) the Renderer row (rac1's keys `renderer` opengl / vulkan / auto and `renderer_set`; docs/vulkan.md): read once, when the
     // host makes its window (a change takes effect at the next start). Never chosen (`renderer auto`, the default): Vulkan in a window
     // (OpenGL when it cannot start), OpenGL in a headless run; chosen by the player: `vulkan` 1 / 0, renderer_set
@@ -106,6 +108,7 @@ struct Enhancements {
     int shadow_strength = 70, shadow_distance = 3;
     bool dynamic_shadows = false;
     int secondary_lights = 0, ao = 0, ao_intensity = 75, sun_rays = 0, ambient_particles = 0;
+    bool surface_detail = false, pixel_light = false;
 };
 struct Size {
     int w, h;
