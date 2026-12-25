@@ -72,6 +72,53 @@ set(RAC_KNOB_JOBS_ONE_CALLER 0)    # (the job pool: no mutex for two callers at 
 set(RAC_KNOB_VU_OPERAND_STALLS 1)  # (the VU's operand stalls count for Q, P and the flags, as in the generated ports: tools/codegen/vu_timing.py)
 set(RAC_KNOB_VK_GPU_CHOICE 1)      # (RAC3_GPU=<a number, a part of the name>: the GPU that draws; no Options row yet)
 set(RAC_KNOB_VK_RAY_TRACING 0)     # (the device's ray queries left off: RAC3 has no Water Reflections)
+# (Windows: the Direct3D 12 renderer beside Vulkan, Options > Graphics > Renderer or RAC3_RENDERER=d3d12, the engine's docs/d3d12.md.
+# RAC3_D3D12: AUTO, without dxc built without its shaders and never starting; REQUIRED, no dxc an error; OFF, left out)
+if(WIN32)
+    set(RAC3_D3D12 AUTO CACHE STRING "the Direct3D 12 renderer: AUTO (no shaders without dxc), REQUIRED (no dxc: an error) or OFF")
+    set_property(CACHE RAC3_D3D12 PROPERTY STRINGS AUTO REQUIRED OFF)
+    if(NOT RAC3_D3D12 STREQUAL "OFF")
+        # (what the layer and ImGui's DX12 backend use that an old MinGW-w64's headers have not: Ubuntu 24.04's, 11)
+        include(CheckCXXSourceCompiles)
+        check_cxx_source_compiles("
+            #include <windows.h>
+            #include <d3d12.h>
+            #include <dxgi1_6.h>
+            int main() {
+                PFN_D3D12_SERIALIZE_ROOT_SIGNATURE serialize = nullptr;
+                ID3D12GraphicsCommandList5* list = nullptr;
+                ID3D12DeviceRemovedExtendedData* dred = nullptr;
+                ID3D12InfoQueue* queue = nullptr;
+                IDXGIFactory6* factory = nullptr;
+                D3D12_FEATURE_DATA_D3D12_OPTIONS6 options = {};
+                D3D12_RAYTRACING_INSTANCE_DESC instance = {};
+                (void)serialize; (void)list; (void)dred; (void)queue; (void)factory; (void)options; (void)instance;
+                return D3D12_RAYTRACING_TIER_1_1 + D3D_SHADER_MODEL_6_6 + D3D12_SHADING_RATE_2X2;
+            }" RAC3_D3D12_HEADERS)
+        # (and an engine whose layer has the commands RAC3 records beyond RAC1's, a register for every push constant block and
+        # set_start_shaders, the last of the three to come: later than v0.1.26)
+        set(_rac3_d3d12_layer ${CMAKE_CURRENT_SOURCE_DIR}/engine)
+        if(RAC_ENGINE_DIR)
+            set(_rac3_d3d12_layer ${RAC_ENGINE_DIR})
+        endif()
+        set(_rac3_d3d12_draws "")
+        if(EXISTS ${_rac3_d3d12_layer}/src/rac/vk/d3d12/d3d12_host.h)
+            file(STRINGS ${_rac3_d3d12_layer}/src/rac/vk/d3d12/d3d12_host.h _rac3_d3d12_draws REGEX "^void set_start_shaders")
+        endif()
+        if(NOT _rac3_d3d12_draws)
+            if(RAC3_D3D12 STREQUAL "REQUIRED")
+                message(FATAL_ERROR "RAC3_D3D12=REQUIRED: this engine's Direct3D 12 layer cannot draw RAC3 (it needs an engine later than v0.1.26).")
+            endif()
+            message(STATUS "Direct3D 12: this engine's layer cannot draw RAC3 yet - left out")
+        elseif(RAC3_D3D12_HEADERS)
+            set(RAC_KNOB_VK_D3D12 1)
+        elseif(RAC3_D3D12 STREQUAL "REQUIRED")
+            message(FATAL_ERROR "RAC3_D3D12=REQUIRED: this compiler's Direct3D 12 headers are too old (MinGW-w64 12 or later).")
+        else()
+            message(STATUS "Direct3D 12: this compiler's headers are too old - left out")
+        endif()
+    endif()
+endif()
 # The movies' MPEG-2 pictures (the engine's ps2 group movie, its form rac3: engine docs/a5-gs-movie.md): FFmpeg's libavcodec
 # when pkg-config finds it (optional), the target ffmpeg_avcodec the engine links (RAC_KNOB_MOVIE_DECODER: 1 when it exists).
 # Without it the game's player finds a movie that cannot be opened.
@@ -193,6 +240,29 @@ add_library(rac3_vk STATIC ${RAC3_VK_SHADERS_CPP})
 target_include_directories(rac3_vk PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src ${RAC3_VK_SHADERS_DIR})
 target_link_libraries(rac3_vk PUBLIC volk glfw imgui)
 add_dependencies(rac3_vk rac3_vk_shaders)
+
+# ---- the Direct3D 12 renderer's shaders (Windows; the engine's docs/d3d12.md; RAC3_D3D12 above): made from the Vulkan renderer's GLSL
+# when the game is built, by tools/gen_d3d12_shaders.py with the engine's tools/d3d12/gen_shaders.py (glslc, SPIRV-Cross, then
+# DXC: Microsoft's DirectXShaderCompiler, which tools/windows/toolchain.ps1 puts in .toolchain/dxc/) ----
+if(RAC_KNOB_VK_D3D12)
+    set(_rac3_d3d12_required "")
+    if(RAC3_D3D12 STREQUAL "REQUIRED")
+        set(_rac3_d3d12_required REQUIRED)
+    endif()
+    rac_vk_d3d12_shaders(rac3_vk SCRIPT ${CMAKE_SOURCE_DIR}/tools/gen_d3d12_shaders.py
+        DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders.py ${_rac3_vk_shader_parts} ${_rac3_vk_glsl_sources}
+        DXC_HINTS ${CMAKE_SOURCE_DIR}/.toolchain/dxc/bin/x64
+        ${_rac3_d3d12_required})
+    target_compile_definitions(rac3_vk PUBLIC RAC3_HAVE_D3D12=1)
+    target_sources(imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp)
+    # (testing, not in the game: every pipeline made on this machine's device, docs/vulkan.md)
+    add_executable(rac3-d3d12-pipelines EXCLUDE_FROM_ALL tests/d3d12/pipelines.cpp)
+    target_link_libraries(rac3-d3d12-pipelines PRIVATE rac3_vk rac::vk)
+    if(MINGW)
+        target_link_options(rac3-d3d12-pipelines PRIVATE -static)
+    endif()
+    target_link_libraries(imgui PUBLIC d3d12 dxgi d3dcompiler)  # (ImGui's DX12 backend compiles its two shaders with d3dcompiler_47, part of Windows)
+endif()
 
 # ---- runtime/ : the PS2 hardware layer only (EE / VU / GS), no game logic ----
 add_library(rac3_runtime STATIC

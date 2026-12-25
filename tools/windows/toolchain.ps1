@@ -5,14 +5,19 @@
 # SDL3 (the window, the sound, the gamepads), the Vulkan loader and FFmpeg (the movies) are DLLs: the setup copies them
 # beside the program (tools/win_dlls.py, at the end of the setup), so the game also starts without MSYS2. The
 # Vulkan driver is the GPU's own (Windows' graphics driver).
+# SPIRV-Cross and DXC (Microsoft's DirectXShaderCompiler, a fixed release in .toolchain\dxc, checked against its SHA-256) make the
+# DirectX 12 renderer's shaders from the Vulkan renderer's (docs/vulkan.md).
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'  # (Invoke-WebRequest's progress bar makes it very slow on PowerShell 5)
 
 $MsysRelease = '20260927'
 $MsysSha256 = 'ad336cccfda47758b5e15cda993fbba421115cb0b126697daef1ee4dfe37209f'
 $MsysUrl = "https://repo.msys2.org/distrib/x86_64/msys2-base-x86_64-$MsysRelease.sfx.exe"
+$DxcRelease = 'v1.9.2609'
+$DxcSha256 = 'ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1'
+$DxcUrl = "https://github.com/microsoft/DirectXShaderCompiler/releases/download/$DxcRelease/dxc_2026_09_29.zip"
 $Packages = @('python', 'cmake', 'clang', 'ninja', 'pkgconf', 'sdl3', 'vulkan-headers', 'vulkan-loader', 'shaderc',
-              'ffmpeg') | ForEach-Object { "mingw-w64-clang-x86_64-$_" }
+              'spirv-cross', 'ffmpeg') | ForEach-Object { "mingw-w64-clang-x86_64-$_" }
 
 $Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $ToolDir = Join-Path $Root '.toolchain'
@@ -277,6 +282,33 @@ if ($bundles | Where-Object { -not (Test-Path $_) -or (Get-Item $_).Length -lt 1
         } else {
             Fail 'The certificates for the downloads could not be made. Delete the .toolchain folder, then run the setup again.'
         }
+    }
+}
+
+# DXC for the Direct3D 12 renderer's shaders: a fixed release, unpacked into .toolchain\dxc (its version in dxc\release.txt). Not
+# fatal: without it the game builds without that renderer (Vulkan and OpenGL as before), and the next setup tries again.
+$DxcDir = Join-Path $ToolDir 'dxc'
+$DxcStamp = Join-Path $DxcDir 'release.txt'
+if (-not (Test-Path $DxcStamp) -or (Get-Content $DxcStamp -Raw).Trim() -ne $DxcRelease) {
+    Step "Downloading DXC $DxcRelease (the Direct3D 12 renderer's shader compiler)"
+    $zip = Join-Path $ToolDir "dxc-$DxcRelease.zip"
+    try {
+        $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+        if ($curl) {
+            & $curl.Source -L --fail --retry 3 --silent --show-error -o $zip $DxcUrl
+            if ($LASTEXITCODE -ne 0) { throw "curl exited with $LASTEXITCODE" }
+        } else {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest -UseBasicParsing -Uri $DxcUrl -OutFile $zip
+        }
+        if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $DxcSha256) { throw 'its SHA-256 differs from the expected one' }
+        if (Test-Path $DxcDir) { Remove-Item -Recurse -Force $DxcDir }
+        Expand-Archive -Path $zip -DestinationPath $DxcDir -Force
+        Set-Content -Path $DxcStamp -Value $DxcRelease -Encoding ascii
+    } catch {
+        Write-Host "  WARNING  DXC could not be downloaded ($_): the game builds without the Direct3D 12 renderer." -ForegroundColor Yellow
+    } finally {
+        if (Test-Path $zip) { Remove-Item -Force $zip }
     }
 }
 
