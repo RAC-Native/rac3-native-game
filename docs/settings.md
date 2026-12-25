@@ -690,7 +690,7 @@ none of its own five sounds, the first five of class 6874's records, so their st
 of 36; one 128 x 128 texture each. No memory is added, in RAM or in the GS. A level that is not as measured keeps the released agents (a
 line in the log).
 
-**What stays as released.** Level 11, the round world, where the robot's code cannot walk; the multiplayer levels (no agents). From
+**What stays as released.** The online trials (`RAC3_NET`): the row does nothing there, some of its state is outside the game's memory. Level 11, the round world, where the robot's code cannot walk; the multiplayer levels (no agents). From
 the weapon's fourth version on, the released agents also make four guards around Ratchet, poses the robot does not have: with the row on
 their places read as taken, and the glove throws the egg each time, as the game itself does when they are. The robots cannot climb a
 raised platform: they walk against its edge.
@@ -704,6 +704,10 @@ Proofs (headless, the debug menu's level exits, one run at a time):
 | the same with the fourth version | robots made, enemies killed, no guard made |
 | A save made, overwritten and loaded in level 1, the weapon owned, on against off | every file of the card the same |
 | On, every story level loaded | the robot in place in the 33 levels but 11; thrown and seen in 1 to 8, 10, 13, 14, 16 to 18, 24 |
+| On against off, level 7, five throws in a row | the same: eight at most, the throws past eight use no ammo, all gone at their time, the lists empty |
+| On, level 2: thrown, Ratchet dies with four out, thrown again | the four gone as he comes back, the count and the list at zero; four new ones |
+| On, the pause menu's Weapons page | the glove whole, with its own texture |
+| On against off, level 18: thrown beside the parked Hovership, then he gets in and flies | on: the robots take the ship as a target and explode by it, its health stays 100 of 100, the lists empty. Off: the released agents leave it alone, and are gone when he leaves it |
 
 
 ### Corrected Texts
