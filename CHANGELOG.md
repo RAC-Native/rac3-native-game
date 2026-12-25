@@ -12,6 +12,8 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 - **Bug fixes**: Options > Gameplay has a first switch for a bug of the original game, off by default. **Fix: Comic Objects**: in
   Qwark's vid-comics the object he carries no longer disappears when he is far from the camera, as on the later discs
   ([Bug fixes](docs/bug-fixes.md)).
+- **The models in the vendor are no longer stretched in widescreen** (issue #52): Ratchet in the armour page, the ship, the skins, and
+  the pause menu's Trophy Room keep their shape and place at 16:9 and wider.
 
 ## 0.1.1
 

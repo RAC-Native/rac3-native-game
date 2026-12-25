@@ -500,6 +500,8 @@ RenderTarget& render_target(uint32_t fbp, int w, int h) {
     clear_whole(GL_COLOR_BUFFER_BIT);
     return r;
 }
+// a primitive in the game's 4:3 projection inside a widened view, cut at the 4:3 picture's sides (Viewport::vu_flat, flat_frame)
+bool vu_flat_cut(const Viewport& v, const Primitive& p) { return v.flat_frame || (v.vu_flat && p.vu); }
 // orig: (none) an untextured sprite (its six vertices) ending in the last half pixel of the frame or of its scissor's last row carried to
 // the edge, as the copies' strips are (draw_list, M9): the pause menu's darkening ends at x 511.5 and left the last half column bright,
 // 10 pixels of 5120. The screen and the frame-sized target only (the caller's test)
@@ -2899,7 +2901,7 @@ void prep_one(const PrepCtx& c, bool hud_marked, size_t pi, PrepRec& R, PrepChun
             y0 = std::min(y0, q.y);
             y1 = std::max(y1, q.y);
         }
-        full_span = !(v.vu_flat && p.type != 6) && ((x0 <= 0.0f && x1 >= FB_W) || (y0 <= 0.0f && y1 >= FB_H));
+        full_span = !(vu_flat_cut(v, p) && p.type != 6) && ((x0 <= 0.0f && x1 >= FB_W) || (y0 <= 0.0f && y1 >= FB_H));
         if (crop_on && !tme && (x0 <= 0.0f || x1 >= FB_W || y0 <= 0.0f || y1 >= FB_H)) edge_fill = true;
         if (full_span && sx < 1.0f) {
             to_left = x0 <= 0.0f;
@@ -2983,7 +2985,7 @@ void prep_one(const PrepCtx& c, bool hud_marked, size_t pi, PrepRec& R, PrepChun
         y1 = std::min(y1, ch - 1 - v.crop[3]);
         if (x1 < x0 || y1 < y0) { R.kind = 1; return; }
     }
-    if (v.vu_flat && rt_2d && p.type != 6) {  // (the flight's 3D ends at the 4:3 picture's sides, where the game's own cut begins; the sprites: clears, fades)
+    if (vu_flat_cut(v, p) && rt_2d && p.type != 6) {  // (the flight's 3D, a menu's models: end at the 4:3 picture's sides, where the game's own cut begins; the sprites: clears, fades)
         const float half = static_cast<float>(rw) * 0.5f;
         x0 = std::max(x0, static_cast<int>(std::ceil(half - half * v.xscale)));
         x1 = std::min(x1, static_cast<int>(std::floor(half + half * v.xscale)) - 1);
@@ -4826,7 +4828,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                     y0 = std::min(y0, q.y);
                     y1 = std::max(y1, q.y);
                 }
-                full_span = !(v.vu_flat && p.type != 6) && ((x0 <= 0.0f && x1 >= FB_W) || (y0 <= 0.0f && y1 >= FB_H));
+                full_span = !(vu_flat_cut(v, p) && p.type != 6) && ((x0 <= 0.0f && x1 >= FB_W) || (y0 <= 0.0f && y1 >= FB_H));
                 // a flat (untextured) fill reaching the frame's edge: a part of a fill covering the screen in pieces (a
                 // transition's wipe, Kerwan's talks), never cut by the crop (the band would show through)
                 if (crop_on && !tme && (x0 <= 0.0f || x1 >= FB_W || y0 <= 0.0f || y1 >= FB_H)) edge_fill = true;
@@ -4973,7 +4975,7 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
                 y1 = std::min(y1, ch - 1 - v.crop[3]);
                 if (x1 < x0 || y1 < y0) continue;
             }
-            if (v.vu_flat && rt_2d && p.type != 6) {  // (the flight's 3D ends at the 4:3 picture's sides, where the game's own cut begins; the sprites: clears, fades)
+            if (vu_flat_cut(v, p) && rt_2d && p.type != 6) {  // (the flight's 3D, a menu's models: end at the 4:3 picture's sides, where the game's own cut begins; the sprites: clears, fades)
                 const float half = static_cast<float>(rw) * 0.5f;
                 x0 = std::max(x0, static_cast<int>(std::ceil(half - half * v.xscale)));
                 x1 = std::min(x1, static_cast<int>(std::floor(half + half * v.xscale)) - 1);
