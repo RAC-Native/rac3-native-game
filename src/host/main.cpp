@@ -820,7 +820,8 @@ int main(int argc, char** argv) {
         const rac::ps2_card::TransferGame saves{"rac3-native",
                                                 {{"BASCUS-97353", "SCUS-97353", "ntsc-u", true}, {"BESCES-52456", "SCES-52456", "pal", false}},
                                                 mc_default_card_dir(),
-                                                {}};
+                                                {},
+                                                {".pc"}};
         return rac::ps2_card::transfer_run(saves, {argv + 1, argv + argc}, std::cout, std::cerr);
     }
     rac3::host::crash_report_install();  // (M32, testing: RAC3_CRASH_REPORT=1|gdb, src/host/crash_report.h; unset: nothing installed)
