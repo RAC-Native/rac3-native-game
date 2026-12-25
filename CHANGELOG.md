@@ -4,6 +4,11 @@ What changed in each release. Releases are source only: you build the game with 
 from your own disc (the North American `SCUS-97353`). Issue numbers refer to this repository's issues. The engine's own
 changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 
+## Unreleased
+
+- **The models in the vendor are no longer stretched in widescreen** (issue #52): Ratchet in the armour page, the ship, the skins, and
+  the pause menu's Trophy Room keep their shape and place at 16:9 and wider.
+
 ## 0.1.1
 
 - **The setup no longer deletes a disc image kept in the game's own folder.** In 0.1.0, a disc image saved as a real file at

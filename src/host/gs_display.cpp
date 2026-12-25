@@ -79,6 +79,7 @@ GLuint g_pic_prog = 0, g_pic_tex = 0, g_pic_vao = 0;
 Display g_drawn;  // (the display of the frame being drawn: its registers as the frame's update left them)
 void picture_scaled(const gs::TexImage& img, const gs::Viewport& vp, float sx, float sy);
 gs::Viewport frame_viewport(const Display& d, int win_w, int win_h);
+bool menu_models_shown();
 gs::Viewport picture_box(const gs::Viewport& vp, int win_w, int win_h);
 void picture(const gs::TexImage& img, const gs::Viewport& vp) {
     const Display d = g_drawn;
@@ -822,11 +823,12 @@ void gs_display_stop() {
 
 // orig: (none) Submit a separate display list. The game packet stays
 // immutable for the pause picture restore, GS accounting and redraws.
-static void draw_menu(const MenuFrame& menu, const std::vector<gs::Primitive>& source, int win_w, int win_h, const Display& d) {
+static void draw_menu(const MenuFrame& menu, const std::vector<gs::Primitive>& source, int win_w, int win_h, const Display& d, bool own_models) {
     if (win_w <= 0 || win_h <= 0) return;
     const uint64_t frame = d.fbp | (uint64_t(d.fbw) << 16) | (uint64_t(d.psm) << 24);
     {
-        const gs::Viewport gvp = frame_viewport(d, win_w, win_h);
+        gs::Viewport gvp = frame_viewport(d, win_w, win_h);
+        gvp.vu_flat = own_models && gvp.xscale < 1.0f;
         // Only the frame's own copy of the paused picture: the game's menu art goes into the picture's buffer (another page) and,
         // drawn there, would be copied out again next frame. Left undrawn, that buffer keeps the scene as the pause found it.
         std::vector<gs::Primitive> shown;
@@ -889,6 +891,8 @@ void gs_display_frame(int win_w, int win_h) {
     }
     // the frame's area in the window (4:3, or the view's shape: frame_viewport)
     gs::Viewport vp = win_w > 0 && win_h > 0 ? frame_viewport(d, win_w, win_h) : gs::Viewport{};
+    const bool own_models = menu_models_shown();
+    vp.vu_flat = own_models && vp.xscale < 1.0f;
     gs::vk_targets_original(!enhance::graphics().enhanced);  // (M58)
     if (mrpw::scene_installed()) {  // (the world renderer: the frame's scene, drawn at its places in the primitives)
         std::shared_ptr<mrpw::WorldFrame> wf = mrpw::scene_take();
@@ -907,7 +911,7 @@ void gs_display_frame(int win_w, int win_h) {
         std::memcpy(img.px.data(), movie->data(), img.px.size() * 4);
         picture_scaled(img, picture_box(vp, win_w, win_h), 1.0f, 1.0f);  // (a movie keeps its 4:3 box in a wider view)
     } else if (menu) {
-        draw_menu(*menu, gs.primitives(), win_w, win_h, d);
+        draw_menu(*menu, gs.primitives(), win_w, win_h, d, own_models);
     } else if (gs::g_mrp_dual) {
         dual_draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), vp);
     } else {
@@ -1014,6 +1018,20 @@ int travel_shown() {
     before = now;
     return r;
 }
+// orig: (none) whether the frame taken is a vendor's (mode 5, 0x4bcce0) or the pause menu's (mode 3, 0x401918) that no draw frame
+// 0x4010d0 was drawn for. Those put the paused picture back and draw their models over it (the armour and the skins at the vendor and
+// the ship's, 0x4bcce0; the Trophy Room, 0x497828) in a 4:3 projection they set up themselves (the x tangent 0.62, 0x3ffac8), which
+// nothing widens: drawn over the whole view they came out as much too wide as the view is over 4:3, off their place in the menu
+// (issue 52). Its packet was built in the frame before, as the flight's above
+bool menu_models_shown() {
+    static bool before = false;
+    static uint64_t drawn = 0;
+    const uint64_t n = mrpw::view_widened_frames();
+    const uint32_t mode = lv_here() ? ee_read<uint32_t>(LV(0x001d6694)) : 0;
+    const bool now = n == drawn && (mode == 3 || mode == 5);
+    drawn = n;
+    return std::exchange(before, now);
+}
 // orig: (none) that flight's backdrop (the galaxy) is as wide as the 4:3 picture needs, its border black: past it a wider view showed the
 // frame's clear, the colour of the level left behind (blue from level 1). The clear is black there (the picture only: the replica's
 // primitives): the first run of untextured opaque sprites, after the copies of the picture before to the screen
@@ -1103,6 +1121,7 @@ void gs_display_take(DisplayFrame& f) {
     const int travel = travel_shown();
     f.travel = travel != 0;
     f.travel_wide = travel == 2;
+    f.own_models = menu_models_shown();
     f.world = mrpw::scene_installed() ? mrpw::scene_take() : nullptr;  // (the world renderer's scene of the frame: its build under way)
     if (g_async == nullptr) {
         take_rest(f);
@@ -1241,7 +1260,8 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     // the view's pixels they were made again 0 x 0, which Vulkan has no image for: the clear of it closed the game)
     if (win_w <= 0 || win_h <= 0) return;
     gs::Viewport vp = frame_viewport(d, win_w, win_h);
-    vp.vu_flat = f.travel && !f.travel_wide && vp.xscale < 1.0f;  // (a picture wider than 4:3)
+    vp.flat_frame = f.travel && !f.travel_wide && vp.xscale < 1.0f;  // (a picture wider than 4:3)
+    vp.vu_flat = vp.flat_frame || (f.own_models && vp.xscale < 1.0f);
     if (f.travel && vp.xscale < 1.0f) travel_clear(f.prims);
     gs::vk_targets_original(!enhance::graphics().enhanced);  // (M58)
     if (mrpw::scene_installed()) {
@@ -1251,7 +1271,7 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     if (f.movie) {
         picture_scaled(f.movie_img, picture_box(vp, win_w, win_h), 1.0f, 1.0f);  // (a movie keeps its 4:3 box in a wider view)
     } else if (f.menu) {
-        draw_menu(*f.menu, f.prims, win_w, win_h, d);
+        draw_menu(*f.menu, f.prims, win_w, win_h, d, f.own_models);
     } else {
         if (zread_early_mode() != 0) gs::set_zread_early(&g_zre_hooks);  // (M42: the game's Z read of this frame served inside its drawing)
         gs::set_zread_copy(&g_zcp_hooks);  // (M52: its area copied where the frame's Z writes end)

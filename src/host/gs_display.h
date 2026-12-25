@@ -54,6 +54,7 @@ struct DisplayFrame {
     bool movie = false;    // a movie's picture instead (movie_img)
     bool travel = false;   // the flight between two planets in a widened view (travel_clear)
     bool travel_wide = false;  // that flight drawn in the widened view (view_widen.h view_widen_flight)
+    bool own_models = false;  // the vendor's or the pause menu's frame: its models in the game's own 4:3 projection (menu_models_shown)
     gs::TexImage movie_img;
     std::shared_ptr<mrpw::WorldFrame> world;  // the world renderer's scene of the frame (src/render/mrp_world_scene.h; null: none)
 };
