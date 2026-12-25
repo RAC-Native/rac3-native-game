@@ -736,7 +736,8 @@ Windows) for the RAC Native launcher: the planet played, the planets reached, th
 the engine's `rac::progress` ([engine/docs/progress.md](../engine/docs/progress.md)); RAC3's part is the table of its levels'
 planets. The museum and the vid-comics are no planet of the map: the planet before stays, the time counts.
 
-The game itself never reads it: deleting it loses only what the launcher shows. It starts again with a new game. A headless run
+The game itself never reads it: deleting it loses only what the launcher shows. It starts again with a new game. (from the title to
+Veldin without the Shock Blaster: a save made on Veldin later on is not one). A headless run
 writes none, unless `RAC3_PROGRESS=<file>` names one (testing); `RAC3_PROGRESS=0` writes none.
 
 ## Debug tools

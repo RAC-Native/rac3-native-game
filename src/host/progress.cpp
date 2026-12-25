@@ -19,6 +19,9 @@ namespace {
 constexpr uint32_t kLevel = 0x001d545c;      // the level played, -1 in the front end (docs/reversing/main_loop.md)
 constexpr uint32_t kLevelExit = 0x001d6674;  // level 1's address of the level exit flag the main loop tests (main_loop.md §4)
 constexpr int kVeldin = 1;                   // where a new game starts
+// The player owns the Shock Blaster, level 1's first weapon (docs/reversing/main_loop.md, the inventory: owned + its item). A new
+// game has it not; a save made on Veldin later on has it. One made there before it holds nothing but Veldin, and counts as new.
+constexpr uint32_t kBlasterOwned = 0x00142ca0 + 0x27;
 
 // By level number, the names from the US disc's own text. The ids are the launcher's (its games/rac3.json). {}: no planet of
 // its own: not on the disc, the museum, a vid-comic. The multiplayer's levels are past the table: not counted.
@@ -58,6 +61,7 @@ constexpr rac::progress::Planet kLevels[] = {
 };
 
 std::unique_ptr<rac::progress::Progress> g_progress;
+bool g_from_title = false;  // (the front end ran, and no other level since: a game on Veldin may be a new one)
 
 }  // namespace
 
@@ -71,7 +75,7 @@ void progress_start(bool headless) {
         if (headless || dir.empty()) return;
         file = dir / "progress.json";
     }
-    g_progress = std::make_unique<rac::progress::Progress>(rac::progress::Config{.path = file, .levels = kLevels, .first_level = kVeldin});
+    g_progress = std::make_unique<rac::progress::Progress>(rac::progress::Config{.path = file, .levels = kLevels, .first_level = -1});
 }
 
 void progress_frame() {
@@ -82,6 +86,17 @@ void progress_frame() {
         // (while a level is left its loading screen runs: none now. A level whose map lacks the flag: no telling, it counts)
         const uint32_t leaving = lv_here() ? LV(kLevelExit) : 0;
         if (leaving == 0 || ee_read<uint32_t>(leaving) == 0) level = ee_read<int32_t>(kLevel);
+    }
+    if (front) g_from_title = true;
+    // (asked at each frame on Veldin until it is so: whether a new game empties the last one's inventory before the level runs or in
+    // its first frames is not known)
+    if (level >= 0 && g_from_title) {
+        if (level != kVeldin) {
+            g_from_title = false;
+        } else if (ee_read<uint8_t>(kBlasterOwned) == 0) {
+            g_from_title = false;
+            g_progress->restart();
+        }
     }
     g_progress->frame(level, front);
 }
