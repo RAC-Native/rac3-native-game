@@ -3,6 +3,7 @@
 // runtime/kernel/mods.cpp reads it) by the engine's cookers (rac::content's ToolCooker, the engine's docs/modding.md, M8):
 //   textures        <mod>/textures/<path>/ (a folder the engine's tools/cook/textures.py exported) -> textures/<path>.mrpt
 //   rac3-gameplay   <mod>/gameplay/<level>.json (tools/cook/rac3_gameplay.py's documents) -> sectors/<lba>.bin and .orig
+//   look            <mod>/look/levelNN.txt (lines over the level's light file) -> look/levelNN.txt, copied
 // A step whose build is usable (its record names this step's version and the mod's inputs as they are) is not run again. A
 // build whose mod folder is gone is removed, so the game never reads a mod that is no longer there.
 //
@@ -94,6 +95,20 @@ int main(int argc, char** argv) {
                 continue;
             }
             ++cooked;
+        }
+        // (look/: lines over the levels' light files, read by the game as they are: copied)
+        fs::remove_all(build / "look", ec);
+        if (fs::is_directory(mod / "look", ec)) {
+            fs::create_directories(build / "look", ec);
+            for (const fs::directory_entry& e : fs::directory_iterator(mod / "look", ec)) {
+                if (!e.is_regular_file() || e.path().extension() != ".txt") continue;
+                std::error_code cec;
+                fs::copy_file(e.path(), build / "look" / e.path().filename(), fs::copy_options::overwrite_existing, cec);
+                if (cec) {
+                    ++bad;
+                    std::printf("[mods] %s: look/%s: not copied\n", n.c_str(), e.path().filename().string().c_str());
+                }
+            }
         }
         std::printf("[mods] %s: %d step(s) cooked, %d up to date\n", n.c_str(), cooked, kept);
     }

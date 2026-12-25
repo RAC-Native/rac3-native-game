@@ -13,6 +13,8 @@ texture tables of the worlds and the mobys. The engine does the work (`engine/do
 ```
 mods/<mod>/
   gameplay/<level>.json        a level's gameplay file as a document (engine/tools/cook/rac3_gameplay.py), edited
+  look/level<NN>.txt           lines over the level's light file, data/lights (lamps, the sun, interiors: docs/lighting.md):
+                               a line adds an entry, `was <x y z>` at its end replaces the lamp there, `remove ...` takes one away
   textures/<path>/             a texture table exported by engine/tools/cook/textures.py, its PNGs edited
                                (<path> as the game looks it up: mrp/world/level1/textures_tie)
 ```
