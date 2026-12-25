@@ -358,7 +358,8 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
             for (Note& r : g_fx_open.notes)
                 if (tag >= r.first && tag < r.end) fh = &r;
             if (fh != nullptr) {
-                if (o1 > o0) fx_piece(*g_fx_open.wf->cap, *fh, tag, o0, o1);
+                // (sent after the next level is in memory: the replica's, as the level-change frame below)
+                if (o1 > o0 && static_cast<int>(hw_dma_view_read32(kLevelId)) == g_fx_open.wf->cap->level) fx_piece(*g_fx_open.wf->cap, *fh, tag, o0, o1);
                 continue;
             }
         }
@@ -382,11 +383,12 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
         if (hit == nullptr || o1 <= o0) continue;
         // (the level-change frame: the packet kicked after the next level is in memory - its notes of the level before no longer
         // the chain's layout; the frame left whole to the replica, as the faithful path draws it)
-        if (!g_cap && hit != fx_hit && static_cast<int>(hw_dma_view_read32(kLevelId)) != g_pending_level.level) {
+        // (the effects' ranges too: the sky's comes first, and a capture begun by it let the world's through)
+        if (!g_cap && static_cast<int>(hw_dma_view_read32(kLevelId)) != g_pending_level.level) {
             if (!level_skip) ++g_level_change_skips;
             level_skip = true;
         }
-        if (level_skip && hit != fx_hit) continue;
+        if (level_skip) continue;
         if (!g_cap) {
             g_cap = std::make_shared<Capture>();
             g_cap->serial = ++g_serial;
