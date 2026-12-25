@@ -56,7 +56,7 @@ All of it is optional, and the original look and controls stay available:
 - the Modern control style, keyboard and mouse ([Input](docs/input.md));
 - mods ([Mods](docs/mods.md)).
 
-The settings are described in [Settings](docs/settings.md).
+The settings are described in [Settings](docs/settings.md), and so is [bringing your PS2 saves over](docs/settings.md#ps2-saves).
 
 ## Documentation
 

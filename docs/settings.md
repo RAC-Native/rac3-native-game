@@ -763,6 +763,21 @@ planets. The museum and the vid-comics are no planet of the map: the planet befo
 The game itself never reads it: deleting it loses only what the launcher shows. It starts again with a new game (from the title to
 Veldin without the Shock Blaster: a save made on Veldin later on is not one). A headless run
 writes none, unless `RAC3_PROGRESS=<file>` names one (testing); `RAC3_PROGRESS=0` writes none.
+## PS2 saves
+
+The saves of the PS2 game go to and from the port with three commands. `<card>` is a memory card image (`.ps2`), one of PCSX2's
+folder memory cards, or a plain folder with the save's folder in it. Close the game and the emulator first.
+
+```bash
+./build/rac3-native --save-list <card>      # what is on it
+./build/rac3-native --save-import <card>    # its saves to the port
+./build/rac3-native --save-export <card>    # the port's saves to it (a .ps2 file that does not exist is made)
+```
+
+The game's save folders move whole, with every slot in them (`--dir <name>`: one folder only). One already there is replaced
+only with `--force`, and the old one is kept (`memcard-backup` beside the port's `memcard`). Only the North American disc's saves are imported; the
+European disc's are listed. The commands are the engine's
+([engine/docs/ps2-card.md](../engine/docs/ps2-card.md)).
 
 ## Debug tools
 
