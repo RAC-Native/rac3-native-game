@@ -516,6 +516,21 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
             look_y = o.look_y;
         }
     }
+    // (testing) RAC3_PAD_SCRIPT's presses answer the HD menus' Yes / No too. The game reads the script's pad past menu_mouse::pad,
+    // which turns the d-pad and cross into the original's answer, so a script could only cancel there (triangle). The script's own
+    // d-pad and cross (what the game read last frame, less this pad's own share of it) go through it beside the host's.
+    static const bool scripted = std::getenv("RAC3_PAD_SCRIPT") != nullptr;
+    // A button the script already held as the question opened (the press that opened it) is left out until it is let go.
+    static uint16_t last_host = 0, held_at_open = 0;
+    static bool asked = false;
+    if (scripted && !idle) {
+        const bool ask = menu_mouse::question();
+        const uint16_t from_script = static_cast<uint16_t>(pad_host_seen().buttons & ~last_host & 0xf040);
+        if (ask && !asked) held_at_open = from_script;
+        held_at_open &= from_script;
+        asked = ask;
+        if (ask) s.buttons = static_cast<uint16_t>(s.buttons | (from_script & ~held_at_open));
+    }
     if (!idle) s.buttons = menu_mouse::pad(s.buttons);  // (the menus' pointer: its presses added)
     if (menu_exit.filter(s.buttons)) {
         std::fprintf(stderr, "[menu] Exit to Desktop chosen\n");
@@ -530,6 +545,7 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
     g_local_look[0] = look_x;
     g_local_look[1] = look_y;
     if (g_input_log) input_log(frame, s, next, prev);
+    last_host = s.buttons;
     pad_host_set(s);
     pad_host_frame(frame);
     vibration_frame(frame);
