@@ -69,6 +69,10 @@ void prepare_model(std::vector<uint8_t>& model, const std::vector<uint8_t>& data
     };
     model.reserve(kAgentSize);  // append also copies from within the same model
 
+    // Use the released texture streaming distance (LV 0x424418). The cut model
+    // drops its base image much earlier, while MRP's fallback still samples it.
+    model[0x2d] = data[agent + 0x2d];
+
     // Keep the five matching sound records and supply the released shot, flight and
     // animation sounds from this disc. The robot's sound table has no space after it.
     const uint32_t sounds = read_u32(model, 0x28);
