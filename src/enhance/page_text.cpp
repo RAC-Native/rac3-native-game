@@ -296,6 +296,9 @@ constexpr Text kTexts[] = {
     {{"Fades", "Fondus", "Blenden", "Fundidos", "Dissolvenze"}},  // (rac1)
     {{"First Agents", "Premiers agents", "Erste Agenten", "Primeros agentes", "Primi agenti"}},  // (the Agents of Doom)
     {{"Corrected Texts", "Textes corrigés", "Korrigierte Texte", "Textos corregidos", "Testi corretti"}},
+    {{"Fix: Comic Objects", "Corr. objets des BD", "Fix: Comic-Objekte", "Corr.: objetos cómic", "Corr.: oggetti fumetti"}},
+    {{"Qwark's carried objects stay visible.", "Les objets portés par Qwark restent visibles.", "Von Qwark getragene Objekte bleiben sichtbar.",
+      "Los objetos que lleva Qwark siguen visibles.", "Gli oggetti portati da Qwark restano visibili."}},
     {{"Skip", "Passer", "Überspringen", "Saltar", "Salta"}},
     {{"Fast", "Rapides", "Schnell", "Rápidos", "Rapide"}},  // (rac1)
     {{"Same as Text", "Comme le texte", "Wie der Text", "Como el texto", "Come il testo"}},  // (rac1)

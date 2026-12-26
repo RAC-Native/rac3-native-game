@@ -316,7 +316,7 @@ notes below describe earlier revisions.
 - Audio and Language combines music volume, effects volume, Mono/Stereo, mix, channels, text, voice and
   subtitles. Corrected Texts is available at the title with PAL data. Text changes in a level are kept
   in console.txt and take effect on return to the title. Gameplay includes focus, movies, fades,
-  Quick Select pause, help text and spoken help.
+  Quick Select pause, help text and spoken help, then a row for each of the [Bug fixes](bug-fixes.md).
 - Cross opens a section, toggles a switch, listens for a controller or assigns a button. Defaults asks for a second
   Cross. Triangle cancels the confirmation. Left and Right adjust values, including sliders, and do nothing on
   links and actions. Triangle restores the parent row, including when leaving Camera. Start closes pause.
@@ -582,6 +582,7 @@ rest are listed with estimates in [port-inventory.md](port-inventory.md).
 | the control style and its settings (`control_styles.txt`; the old keys `control_style`, `aim_view`, `aim_distance`, `aim_side`, `trigger_fire`, `aim_fixed_cameras`, `adaptive_triggers` still read) | on the Controls page, and the game's own Camera Mode row | Third Person | [input.md](input.md), "The Modern control style" |
 | **First Agents** (`first_agents`: 0, 1) | Off, On | Off | the Agents of Doom with the robot they had before the released one, still in level 7's data; from the next level loaded (below, "First Agents") |
 | **Corrected Texts** (`corrected_texts`: 0, 1; rac1's key) | Off, On | Off | the main menu's page only, shown only when the PAL disc is a data disc: the North American texts as the PAL disc corrects them (below, "Corrected Texts") |
+| **Fix: ...** (`bugfix_<name>`: 0, 1) | Off, On | Off | the original game's own bugs, a row each ([bug-fixes.md](bug-fixes.md)) |
 | the earlier games' saves (`earlier_saves`: 1, 0) | no row, the file only | 1 | 1: the saves of rac1-native and rac2-native are found when the game starts and shown on the memory card, read only, so the game rewards them as the original does for saves on the same card; 0: they are not looked for. `RAC3_RC1_SAVES` / `RAC3_RC2_SAVES` name a folder for one run (empty: none) |
 
 Proofs (`RAC3_RAMHASH`, every frame, headless, one run at a time; scratch/m17):

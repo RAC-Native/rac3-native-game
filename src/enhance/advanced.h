@@ -79,6 +79,8 @@ const Advanced& advanced();
 // every setting at its default), then RAC3_ADVANCED (testing: "key value,key value": the file's keys) applied
 void advanced_load(bool enhancements);
 void advanced_set(const Advanced& a);
+// The same file's Bug Fixes lines (src/enhance/bug_fixes.h) changed: written with the rest
+void advanced_changed();
 // The settings kept with each save: the player's card watched for the game's own saves (after advanced_load and the card put in,
 // before the game runs; nothing in a headless run, whose settings are its command's)
 void advanced_keep_with_saves();
