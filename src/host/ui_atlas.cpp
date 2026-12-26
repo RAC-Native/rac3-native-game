@@ -71,12 +71,39 @@ void panel(gs::Primitive& p, bool menu) {
 }
 } // namespace
 
+namespace {
+// A picture the game clipped to a window of its own (its scissor narrower than the screen: the map) and the translucent
+// panel it then lays over that window to tint it. The darker, more opaque remastered panel would hide the picture.
+struct Window {
+    float x0, y0, x1, y1;
+};
+bool clipped_picture(const gs::Primitive& p, Window& w) {
+    if (p.type != 6 || !p.tex) return false;
+    const uint64_t s = p.st.scissor;
+    w = {float(s & 2047), float(s >> 32 & 2047), float((s >> 16 & 2047) + 1), float((s >> 48 & 2047) + 1)};
+    return w.x0 > 0.f || w.y0 > 0.f || w.x1 < 512.f;
+}
+bool covers_window(const gs::Primitive& p, const std::vector<Window>& windows) {
+    if (windows.empty() || p.type != 3 || p.st.prim != 0x4c) return false;
+    float x0 = p.v[0].x, y0 = p.v[0].y, x1 = x0, y1 = y0;
+    for (const auto& v : p.v) x0 = std::min(x0, v.x), y0 = std::min(y0, v.y), x1 = std::max(x1, v.x), y1 = std::max(y1, v.y);
+    for (const Window& w : windows) {
+        const float iw = std::min(x1, w.x1) - std::max(x0, w.x0), ih = std::min(y1, w.y1) - std::max(y0, w.y0);
+        if (iw > 0.f && ih > 0.f && iw * ih >= 0.9f * (w.x1 - w.x0) * (w.y1 - w.y0)) return true;
+    }
+    return false;
+}
+} // namespace
+
 void remaster(std::vector<gs::Primitive>& packet, const MenuFont& font, int height, bool menu) {
     static Atlas large, compact; // render thread, one density per bank
     const int scale = std::clamp((height + 359) / 360, 2, 8);
+    std::vector<Window> windows;
     for (auto& p : packet) {
         if (p.vu || p.v.empty()) continue;
-        panel(p, menu);
+        Window w;
+        if (p.tex != font.image && clipped_picture(p, w)) windows.push_back(w);
+        if (!covers_window(p, windows)) panel(p, menu);
         const bool host = p.tex == font.image;
         if (!host && (p.st.prim != 0x154 || !p.tex || p.type != 3 || p.mip_n || p.hud == 5)) continue;
         const bool pad = p.tex->w == 64 && p.tex->h == 64;
