@@ -906,6 +906,9 @@ void gs_display_frame(int win_w, int win_h) {
         img.px.resize(static_cast<size_t>(mw) * static_cast<size_t>(mh));
         std::memcpy(img.px.data(), movie->data(), img.px.size() * 4);
         picture_scaled(img, picture_box(vp, win_w, win_h), 1.0f, 1.0f);  // (a movie keeps its 4:3 box in a wider view)
+        // the front end's layer over it, as the player's display handler sends it each vblank (libmovie.cpp movie_overlay: the
+        // title movie's "Press Start")
+        if (!gs.primitives().empty()) gs::draw(gs, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
     } else if (menu) {
         draw_menu(*menu, gs.primitives(), win_w, win_h, d);
     } else if (gs::g_mrp_dual) {
@@ -1250,6 +1253,10 @@ void gs_display_draw(DisplayFrame& f, int win_w, int win_h) {
     }
     if (f.movie) {
         picture_scaled(f.movie_img, picture_box(vp, win_w, win_h), 1.0f, 1.0f);  // (a movie keeps its 4:3 box in a wider view)
+        if (!f.prims.empty()) {  // (the front end's layer over it, as gs_display_frame)
+            if (f.ui_font) options::remaster(f.prims, *f.ui_font, vp.h, false);
+            gs::draw(gs::gs_global(), f.prims, f.fx_external, f.tex, win_w, win_h, static_cast<float>(d.w), static_cast<float>(d.h), nullptr, &vp);
+        }
     } else if (f.menu) {
         draw_menu(*f.menu, f.prims, win_w, win_h, d);
     } else {
