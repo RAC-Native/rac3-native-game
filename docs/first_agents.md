@@ -1,0 +1,108 @@
+# First Agents
+
+## Read in code and on the player's disc
+
+Addresses below use the North American level 1 overlay for the released weapon and level 7 for the cut robot.
+The level 1 class table at 0x2f6880 and the generated level1.cpp identify the glove (6226, 0x35c9f0),
+egg (6227, 0x35cec8), maker (0x3c0f78) and agent (6874, 0x3bd298). The corresponding level 7
+agent update is 0x3c08f0. Class 6228 starts at 0x35a4f8.
+
+### Movement and attacks
+
+Both updates switch on moby +0x20. P below is the private block at moby +0x68, allocated with
+0x380 bytes by the released maker. The updates share P+0x140 (target), +0x144 (lifetime),
++0x180 (steering point), +0x1d0 (object being followed) and moby +0x48 (animation rate).
+
+| Released, table 0x2bf070 | Cut, table 0x2c0290 | Observed control flow |
+| --- | --- | --- |
+| 0, 1 | 0, 1 | choose a stationary sequence, wait or return to movement |
+| 3 | 3 | follow the player, steer, test obstacles |
+| 5 | 5 | pursue a target, check for loss and proximity |
+| 9, 10 | 7, 8 | two obstacle / jump paths, selected by height, return to 3 |
+| 11 | — | approach P+0x320 vertically and switch to pursuit |
+| 12–15, 17 | — | alternate movement and idle branches, including the round-world path through 0x3bd258 |
+| 2, 4, 6–8, 16 | 2, 4, 6 | common tail in the ordinary switch |
+
+Guards bypass that ordinary switch. At weapon row byte +1 >= 3 (V4 onward), the maker checks four
+slots at 0x1e2280, sets P+0x13c, requests sequence 9, stores the slot at P+0x15c and starts in 16.
+0x3bf25c handles 16 (30-tick startup), 6 (approach), 7 (maintain formation and fire), 8 (leave
+formation). It indexes position vectors by slot and moves in 3D via 0x445208. The maker selects
+model parts via moby +0x7c. The same class is used throughout. 0x3c2068 releases the slot,
+removes the agent from targeting and the eight-agent list, adjusts the count and deletes it.
+
+The maker samples follow speed in [6.5, 8] at P+0x310 and chase speed in [5.5, 6.5] at +0x314.
+The released calls to 0x458a70 use these divided by 60 (0x3bd908, 0x3bec6c). The cut calls at
+0x35a5cc and 0x35b5b4 both pass 2.5/60. The 12 passed to the path helpers is common to both.
+The released acquisition calls include a range of 25 at spawn and 30 in 0x3c0128, versus 20
+at 0x35bae0. The released update also validates flags, class and state, tests contact, and
+checks distance below 2 in pursuit (0x3bf08c), versus 1.5 at 0x35b910. P+0x344 is a chase timer.
+
+The current row is 0x2c5640 + 0xf0 times the byte at 0x142617. Its +1 is zero based and +0x6c
+is the damage float. This is a live lookup, including later upgrades. Level 1 has eight consecutive versions at rows 0x57–0x5e.
+
+| Version | Released path |
+| --- | --- |
+| V1 | 0x3c2140 calls the effect at 0x32fe90 then radial damage at 0x443648 with radius 2 and row damage (0x3c22e4). |
+| V2–V4 | On attack, 0x395480 makes class 0x1893 using P+0x308. Its update 0x394068 uses row damage, including at 0x39460c. Ranged fire at 0x3c0918 uses 0.03 times row damage with individual or shared ammunition. |
+| V5 and above | 0x3914c0 makes class 0x188f. Its update 0x390ee0 reads row damage at 0x391270. State 7 can also fire from two joints through 0x3441d0 with 0.25 times row damage (0x3c0c88). |
+
+The robot's 0x35bbf0 branches on zero versus any upgrade. At zero it calls **only** the effect
+(0x32cc58 in level 7) before cleanup. It omits the radial hit entirely. Every upgrade takes the
+0x392060 path, equivalent to 0x3914c0, without the released owner transfer. There is no matching
+middle tier or ranged attack. The old kNeverSet load at 0x35bb1c participates in animation
+selection, outside this damage path.
+
+### Sequences, attachments and audio
+
+The model headers give 35 and 72 joints, respectively, and nine and ten sequences. The robot's
+sequence table starts at +0x48 and ends just before four bytes of padding at +0x6c.
+Its update requests 1, 4 and 5 in stationary choices, 2 in the transition to waiting, 3 while
+moving, 8 entering the jump, 7 during it and 6 on the return path. Sequence 0 is also the
+alternate choice after 0x35bb1c. There is no sequence 9 or separate contact attack animation.
+0x437698 follows the model's +0x1c path table. The robot has four paths. The released code
+uses 0, 2 and 3 for effects and 8 or 6 and 7 for firing. Those last three indices would run
+off the robot's table.
+
+The five robot sound records at model +0x28 (stride 0x20) match released slots 0–4.
+0x4a7200 checks the count at +0x0d. The maker plays 3, the basic end plays 0. The released
+update also plays 7 and 8 on shots and maintains 9 for flight. Sequence 2 has three events
+for 10, sequence 3 has events for 6 and 5. See 0x456320 for the event layout after the frame
+offsets. The cut sequences have no events. No direct equivalent for 1, 2 or 4 was found
+in the released maker or update. The cut update makes no sound calls.
+
+### Texture room
+
+Both texture records specify 128×128 T8. The 128 and 64 images occupy 20,480 bytes of
+core data. The 32 image occupies 1,024 bytes in GS data. The old replacement used that
+last space for its CT32 palette. The released palette is shared, including on levels 1, 4 and 8.
+Overwriting it would recolour unrelated textures.
+
+## Inferences and design choices
+
+The animation names above describe use, not names stored on disc. A looping airborne pose
+can stand in for the missing guard sequence. The paired effect paths are candidates for the
+two firing origins. Their visual alignment needs a play check. The missing V1 hit explains
+zero damage even at contact. How often other misses come from target selection, range or
+the different explosion needs gameplay evidence.
+
+Use the released maker, update, draw and cleanup intact to follow the live weapon at every
+version. Adapt the model before relocation. This avoids maintaining a second implementation
+of targeting, flight, damage or timing. Keep the disc checks on the cut code and model.
+
+## Implementation
+
+Level 7 supplies both source models. Their sizes and FNV-1a checksums are verified before using
+their offsets. The loader also verifies the cut code, base texture and palette. The agent table
+and glove dispatch entries stay unchanged. Level 11 and levels without class 6874 are skipped.
+
+Slot 9 gets a separate header for sequence 7 in the four bytes of table padding before the
+first sequence. The header itself goes after the robot model. Sharing a header would make
+0x424048 relocate the same frame offsets twice. Slots 2 and 3 get new headers with the
+released sound events scaled to their frame counts. Slots 0–4 retain the robot's own sounds.
+The remaining sound slots come from the released agent. The joint table reuses the robot's
+paired lights for the two shot origins. The model, spare headers and tables fit inside class
+6874's 173,696 bytes. Nothing is installed in the class dispatch table or saved on the card.
+
+The one-mip layout is still in use pending a palette choice. A three-mip alternative is to
+choose a resident palette at load by the smallest squared colour error over the robot's image,
+keeping alpha exact. That leaves the 32×32 upload available and other textures untouched.
