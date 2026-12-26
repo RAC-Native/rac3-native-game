@@ -6,6 +6,8 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 
 ## Unreleased
 
+- **The models in the vendor are no longer stretched in widescreen** (issue #52): Ratchet in the armour page, the ship, the skins, and
+  the pause menu's Trophy Room keep their shape and place at 16:9 and wider.
 - **The right speed on a second monitor.** With V-Sync on, the game was paced for the monitor of Options > Display (or the main
   one) even when the window had been moved to another: on a 60 Hz monitor beside a 120 Hz one it could run at half speed. It
   follows the monitor the window is on now, also when it is moved while playing. On Wayland a window's place is not known:

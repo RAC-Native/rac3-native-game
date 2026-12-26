@@ -1144,6 +1144,22 @@ In a flight that starts in a level the two packet buffers are 0x100000 apart, no
 (`hud_wide_frame_end`) is bounded by the other buffer's start (`packet_end`), or that frame's later parts (the particles, the planet)
 are taken for the HUD and narrowed. `tools/checks/flight_wide.py <shots>` checks the stars at both sides and the planet's roundness.
 
+## The models in the vendor and the pause menu (2026-12-25)
+
+At 16:9 Ratchet in the vendor's armour page came out a third too wide and off his box (issue 52). The vendor (mode 5, 0x4bcce0) goes
+through the draw frame 0x4010d0 only as it opens; then, at each frame, it puts the paused picture back and draws its model over it: the
+x tangent 0.62 at 0x1e7600 +0xb0, the set-up 0x3ffac8, the moby pass's parts 0x437f80, 0x438040, 0x4380c0. The Trophy Room, a page of
+the pause menu (mode 3), does the same in 0x497828. Nothing widens those projections, and the replica took their VU1 primitives for the
+widened world's: over the whole view, not in the 4:3 middle where the panel and the texts are.
+
+Now a frame of mode 3 or 5 that no draw frame was widened for (`gs_display.cpp` `menu_models_shown`; one frame later, as its packet is
+sent) has `Viewport::vu_flat`: its VU1 primitives are narrowed as the 2D and end at the 4:3 picture's sides. Unlike the flight's 4:3 frame
+(`Viewport::flat_frame`) its other primitives keep the 2D's rules: a darkening over the frame still reaches the view's sides. At 4:3
+nothing changes.
+
+By reading, not run yet: the vendor's armour, ship and skin pages (its types 3, 2 and 5; the weapons' page draws no such model) and the
+Trophy Room at 16:9 and 32:9. The first frame of the vendor's opening, drawn with the draw frame, may still show the model wide.
+
 ## The vid-comics' stages (2026-12-16)
 
 Levels 30 to 36 are side-scrollers: a stage ends where the 4:3 picture no longer looks, and a wide picture showed nothing there (black, or
