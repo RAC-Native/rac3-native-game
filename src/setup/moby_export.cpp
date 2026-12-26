@@ -342,7 +342,11 @@ int export_toc3(const formats::Disc& disc, const fs::path& out, Totals& tot, boo
 
 }  // namespace
 
+#if defined(RAC_ANDROID_EXPORTERS)
+extern "C" __attribute__((visibility("default"))) int rac_export_mobys(int argc, char** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     if (argc < 3) {
         std::fprintf(stderr, "usage: rac3-mobyexport <iso> <out_dir> [level ...] [--dump]\n");
         return 2;

@@ -10,6 +10,9 @@
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/vu/vu0.h>
 
+#if defined(__ANDROID__)
+#include <rac/control/android_touch.h>
+#endif
 #include <rac/control/shot.h>
 
 #include <algorithm>
@@ -396,7 +399,11 @@ void control_style_install() {
 
 uint16_t control_style_pad(uint16_t b) {
     if (!advanced_modern()) return b;
+#if defined(__ANDROID__)
+    g_want.store((b & L2) != 0 || rac::control::android_touch_dpad(b), std::memory_order_release);
+#else
     g_want.store((b & L2) != 0, std::memory_order_release);
+#endif
     const bool on = g_on.load(std::memory_order_acquire);
     if (!on && !g_ready.load(std::memory_order_acquire)) return b;
     const bool fire = advanced_trigger_fire() && (b & R2) != 0;

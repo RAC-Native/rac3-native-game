@@ -43,6 +43,14 @@ void movie_overlay(int64_t field) {
 
 // orig: (none) the player's loop (0x3afc70, level 1's 0x4cedb8) with its code's pad reader (0x3a3e30, level 1's 0x45e370)
 int32_t movie_loop(uint32_t pads_fn) {
+#if defined(__ANDROID__)
+    // Without a decoder the front end would repeat its playlist without
+    // yielding a frame. Follow its normal START skip path instead.
+    if (!g_open) {
+        movie_hw_show_clear();
+        return 1;
+    }
+#endif
     std::vector<uint8_t> rgba;
     const uint32_t mode0 = ee_read<uint32_t>(0x001d4d40u);
     const bool front = dispatch_front();

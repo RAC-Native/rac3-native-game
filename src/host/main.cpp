@@ -899,6 +899,9 @@ void prim_dump(const std::vector<gs::Primitive>& prims, uint64_t frame) {
 
 }  // namespace
 
+#if defined(__ANDROID__)
+#include <SDL3/SDL_main.h>
+#endif
 int main(int argc, char** argv) {
     // the player's saves to and from a PS2 memory card (--save-list, --save-import, --save-export: docs/settings.md "PS2 saves"):
     // no disc, no window. (Windows: the arguments are UTF-8, by the program's manifest)
@@ -989,6 +992,12 @@ int main(int argc, char** argv) {
     enhance::advanced_keep_with_saves();
     host::audio_out_start(headless, enhance::advanced().audio_channels, enhance::advanced().audio_hp);
 
+#if defined(__ANDROID__)
+    {
+        using namespace rac3::vk::shaders;
+        rac::vk::set_android_shaders({kPresentSwapVs, sizeof kPresentSwapVs, kPresentSwapFs, sizeof kPresentSwapFs, select_variant});
+    }
+#endif
     if (!glfwInit()) { std::fprintf(stderr, "rac3-native: GLFW init failed\n"); return 1; }
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);

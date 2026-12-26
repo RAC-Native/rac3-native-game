@@ -21,7 +21,11 @@
 namespace fs = std::filesystem;
 using namespace rac3;
 
+#if defined(RAC_ANDROID_EXPORTERS)
+extern "C" __attribute__((visibility("default"))) int rac_export_world(int argc, char** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     if (argc < 3) {
         std::fprintf(stderr, "usage: rac3-worldexport <iso> <out_dir> [level ...] [--dump]\n");
         return 2;

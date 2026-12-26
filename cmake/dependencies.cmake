@@ -56,7 +56,20 @@ FetchContent_Declare(stb
     URL_HASH SHA256=cfeab9f800961882d6d22ddf36e965523b33002f4f937de08321304c9ba72af3
     SOURCE_SUBDIR _no_cmake)
 
-FetchContent_MakeAvailable(glfw glm imgui miniaudio vulkan_headers volk stb)
+FetchContent_MakeAvailable(glm imgui miniaudio vulkan_headers volk stb)
+if(ANDROID)
+    # Use GLFW's input types and constants only. SDL owns the Android window.
+    FetchContent_GetProperties(glfw)
+    if(NOT glfw_POPULATED)
+        FetchContent_Populate(glfw)
+    endif()
+    add_library(glfw STATIC ports/android/window.cpp)
+    target_include_directories(glfw PUBLIC ${glfw_SOURCE_DIR}/include)
+    target_compile_definitions(glfw PUBLIC GLFW_INCLUDE_NONE)
+    target_link_libraries(glfw PRIVATE SDL3::SDL3 volk)
+else()
+    FetchContent_MakeAvailable(glfw)
+endif()
 
 # sse2neon 1.8.0 (MIT): the SSE intrinsics on AArch64 (rac2-native's pin; cmake/arm/immintrin.h includes it)
 if(RAC3_ARM64)
@@ -73,6 +86,9 @@ endif()
 add_library(volk STATIC ${volk_SOURCE_DIR}/volk.c)
 target_include_directories(volk SYSTEM PUBLIC ${volk_SOURCE_DIR} ${vulkan_headers_SOURCE_DIR}/include)
 target_compile_definitions(volk PUBLIC VK_NO_PROTOTYPES)
+if(ANDROID)
+    target_compile_definitions(volk PUBLIC VK_USE_PLATFORM_ANDROID_KHR)
+endif()
 if(NOT WIN32)
     target_link_libraries(volk PUBLIC ${CMAKE_DL_LIBS})
 endif()
@@ -93,8 +109,8 @@ add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui_tables.cpp
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
     ${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
+    $<$<NOT:$<BOOL:${ANDROID}>>:${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp>
+    $<$<NOT:$<BOOL:${ANDROID}>>:${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp>
     ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp
 )
 target_include_directories(imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)

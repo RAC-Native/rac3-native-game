@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
 #include <csignal>
 #include <ctime>
 
@@ -20,7 +20,7 @@ extern char** environ;
 
 namespace rac3::host {
 
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
 namespace {
 
 char g_pid[24] = {};  // (the process id, for gdb's -p, made at the start)
@@ -75,7 +75,7 @@ bool crash_report_start(bool message) {
     o.version = RAC3_VERSION;
     o.report_url = "https://github.com/RAC-Native/rac3-native-game/issues";
     o.message = message;
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)
     if (const char* e = std::getenv("RAC3_CRASH_REPORT"); e != nullptr && std::strcmp(e, "gdb") == 0) {
         std::snprintf(g_pid, sizeof g_pid, "%ld", static_cast<long>(getpid()));
         o.on_crash = run_gdb;
