@@ -37,7 +37,11 @@ if(WIN32)
     endif()
 endif()
 
-find_package(OpenGL REQUIRED)
+if(ANDROID)
+    find_package(SDL3 REQUIRED CONFIG)
+else()
+    find_package(OpenGL REQUIRED)
+endif()
 
 # ---- third-party libraries (THIRD_PARTY_NOTICES.md) ----
 # kept in third_party/: glad (a generated loader), 989snd (OpenGOAL's, adapted), gamecontrollerdb (data)
@@ -64,7 +68,7 @@ set(RAC_GAME_RENDERER_ROW "Options > Graphics > Renderer")  # (A2: the log's wor
 set(RAC_GAME_PROFILER_ZONES ${CMAKE_CURRENT_SOURCE_DIR}/src/rac_game/profiler_zones.def)
 # (the knobs, RAC3's behaviour where rac1-native-game's differs: the engine's src/rac/<module>/CMakeLists.txt)
 set(RAC_KNOB_COROUTINE 0)          # (the game's coroutine: ucontext; Windows: the fiber resumed from the thread that started it)
-if(APPLE)
+if(APPLE OR ANDROID)
     set(RAC_KNOB_COROUTINE 1)      # (macOS: the engine's hand-written switch; ucontext is deprecated there)
 endif()
 set(RAC_KNOB_WIN32_THREAD_LIST 0)  # (Windows: the profiler's thread list a system snapshot at each sample)
@@ -254,7 +258,7 @@ file(MAKE_DIRECTORY ${RAC3_VK_SHADERS_DIR})
 file(CONFIGURE OUTPUT ${RAC3_VK_COMPILER_STAMP} CONTENT "${_rac3_vk_compiler}\n")
 add_custom_command(
     OUTPUT ${RAC3_VK_SHADERS_CPP} ${RAC3_VK_SHADERS_DIR}/runtime/vk/vk_shaders.h
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders.py ${RAC3_VK_SHADERS_DIR} "${_rac3_vk_compiler}" "${_rac3_engine_src}"
+    COMMAND ${CMAKE_COMMAND} -E env RAC_ANDROID_SHADERS=$<BOOL:${ANDROID}> ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders.py ${RAC3_VK_SHADERS_DIR} "${_rac3_vk_compiler}" "${_rac3_engine_src}"
     DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders.py ${_rac3_vk_shader_parts} ${_rac3_vk_glsl_sources} ${RAC3_VK_COMPILER_STAMP}
     COMMENT "Vulkan shaders (tools/gen_vk_shaders.py)"
     VERBATIM)
@@ -301,7 +305,7 @@ add_library(rac3_runtime STATIC
     runtime/gs/gs_draw.cpp
 )
 target_include_directories(rac3_runtime PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(rac3_runtime PUBLIC rac3_platform glad glfw glm_headers OpenGL::GL opengoal_989snd)
+target_link_libraries(rac3_runtime PUBLIC rac3_platform glad glfw glm_headers $<$<NOT:$<BOOL:${ANDROID}>>:OpenGL::GL> opengoal_989snd)
 target_link_libraries(rac3_runtime PUBLIC rac::ps2)  # (A4: the PS2 runtime, rac/ps2: its headers for runtime/ and every unit that reaches them - the game, the levels, the tools - and its EE thread and timer)
 # (online play's game clock, src/host/session_clock.cpp: the engine's rac3 iop form calls iop_clock_net(), so every program
 # that links that form (rac3-native, ovl_oracle...) needs it; a library of its own linked by rac_ps2 (in rac3_runtime the
@@ -415,7 +419,16 @@ set(RAC3_HOST_SOURCES
 if(WIN32)
     list(APPEND RAC3_HOST_SOURCES src/platform/win32/rac3-native.rc)
 endif()
-add_executable(rac3-native ${RAC3_HOST_SOURCES})
+if(ANDROID)
+    add_library(rac3-native SHARED ${RAC3_HOST_SOURCES})
+    # Exporters depend on the player's translated VU programs. Invoke them from
+    # the locally linked library once the on-device build is complete.
+    target_sources(rac3-native PRIVATE src/setup/world_export_tool.cpp src/setup/moby_export.cpp src/setup/world_trace.cpp)
+    target_compile_definitions(rac3-native PRIVATE RAC_ANDROID_EXPORTERS=1)
+    target_link_libraries(rac3-native PRIVATE android log SDL3::SDL3)
+else()
+    add_executable(rac3-native ${RAC3_HOST_SOURCES})
+endif()
 if(APPLE)
     # (the Vulkan loader and MoltenVK are Homebrew's: volk and GLFW open them by name, which dyld looks up in the rpaths)
     set_target_properties(rac3-native PROPERTIES BUILD_RPATH "/opt/homebrew/lib;/usr/local/lib")

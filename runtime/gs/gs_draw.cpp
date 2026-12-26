@@ -1397,7 +1397,11 @@ void vk_blend_of(const DrawState& st, bool to_rt, HostState& o) {
     else if (ss < 0 && ds >= 0) op = VK_BLEND_OP_REVERSE_SUBTRACT;
     else if (ss >= 0) op = VK_BLEND_OP_SUBTRACT;
     else sf = df = VK_BLEND_FACTOR_ZERO;
+#if defined(__ANDROID__)
+    if (to_rt && vk::has_dual_src_blend()) {
+#else
     if (to_rt) {
+#endif
         auto as_gs = [](VkBlendFactor f) {
             if (f == VK_BLEND_FACTOR_SRC_ALPHA) return VK_BLEND_FACTOR_SRC1_ALPHA;
             if (f == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA) return VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
