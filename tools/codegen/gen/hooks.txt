@@ -77,3 +77,7 @@
 0x003fa2d8  # the upright capsule
 0x003fb1d0  # the mobys a sphere touches
 0x003fbaf8  # the hero's mesh
+# The moby colour word, shared with the other games.
+0x004388e8  # moby_set_color_packed
+0x00438908  # moby_set_color_hi
+0x00438938  # moby_get_color_hi

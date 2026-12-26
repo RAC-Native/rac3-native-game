@@ -1,6 +1,9 @@
 // See port_check.h.
 #include <host/port_check.h>
+#include <utility>
+#include <array>
 #include <game/ovl/crate.h>
+#include <game/ovl/colour_bridge.h>
 #include <game/level_map.h>
 
 #include <host/ee_run_state.h>
@@ -32,7 +35,7 @@ namespace rac3::host {
 
 namespace {
 
-constexpr int kMax = 13;
+constexpr int kMax = 13 + std::size(colour_bridge::kEntries);
 constexpr uint32_t kCursor = 0x001e10e8;  // the frame packet's cursor (level 1)
 
 struct Point {
@@ -44,7 +47,8 @@ struct Point {
     uint64_t calls = 0, outside = 0, bad = 0, bytes = 0, chain = 0, sink = 0, xr_caller_saved = 0;
 };
 Point g_pts[kMax];
-std::map<int, uint64_t> g_crate_calls;
+std::map<int, uint64_t> g_level_calls[kMax];
+int g_first_object = 0;
 int g_n = 0;
 bool g_on = false;
 int g_depth = 0;
@@ -201,13 +205,13 @@ eer::TrRet check_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     --g_depth;
 
     ++p.calls;
-    if (p.addr == kCrateUpdate) ++g_crate_calls[dispatch_overlay()];
+    if (I >= g_first_object) ++g_level_calls[I][dispatch_overlay()];
     p.bytes += run_bytes(ro);
     p.chain += cur_o - cur0;
     p.sink += sink_o + sink_p;
     const bool mem_same = same_runs(ro, rp);
     const std::string vd = vu0_diff(after_o.vu0, after_p.vu0), hd = hw_diff(after_o.hw, after_p.hw);
-    const uint32_t xm = dispatch_xmask(p.addr == kCrateUpdate ? lv_addr(p.addr) : p.addr);
+    const uint32_t xm = dispatch_xmask(I >= g_first_object ? lv_addr(p.addr) : p.addr);
     std::string xd;
     for (int r = 1; r < 32; ++r) {
         if ((xm >> r & 1u) == 0 || std::memcmp(&after_o.xr[r], &after_p.xr[r], 16) == 0) continue;
@@ -254,9 +258,10 @@ eer::TrRet check_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
     return q;
 }
 
-constexpr HookFn kHooks[kMax] = {&check_hook<0>, &check_hook<1>, &check_hook<2>, &check_hook<3>,
-                                 &check_hook<4>, &check_hook<5>, &check_hook<6>, &check_hook<7>,
-                                 &check_hook<8>, &check_hook<9>, &check_hook<10>, &check_hook<11>, &check_hook<12>};
+template <int... I> constexpr auto checks(std::integer_sequence<int, I...>) {
+    return std::array<HookFn, sizeof...(I)>{&check_hook<I>...};
+}
+constexpr auto kHooks = checks(std::make_integer_sequence<int, kMax>{});
 
 bool wanted(const char* list, const char* name) {
     if (std::strcmp(list, "all") == 0 || std::strcmp(list, "1") == 0) return true;
@@ -296,14 +301,18 @@ bool port_check_install() {
         p.checked = wanted(list, p.name);
         dispatch_set_hook(p.addr, kHooks[g_n]);
     }
-    if (g_n < kMax) {
-        Point& crate = g_pts[g_n];
-        crate.addr = kCrateUpdate;
-        crate.name = "crate_update";
-        crate.port = kCrateHook;
-        crate.checked = wanted(list, crate.name);
-        dispatch_set_hook(crate.addr, kHooks[g_n++]);
-    }
+    g_first_object = g_n;
+    auto object = [&](uint32_t addr, const char* name, HookFn port) {
+        if (g_n >= kMax) std::abort();
+        Point& p = g_pts[g_n];
+        p.addr = addr;
+        p.name = name;
+        p.port = port;
+        p.checked = wanted(list, name);
+        dispatch_set_hook(addr, kHooks[g_n++]);
+    };
+    object(kCrateUpdate, "crate_update", kCrateHook);
+    for (const auto& entry : colour_bridge::kEntries) object(entry.addr, entry.name, entry.hook);
     g_on = true;
     g_dma_sink_hash_on = true;  // (M24: the sink's hash made for the check only)
     std::fprintf(stderr, "[port check] on: frames %llu..%llu\n", static_cast<unsigned long long>(g_from), static_cast<unsigned long long>(g_to));
@@ -325,8 +334,9 @@ uint64_t port_check_report() {
                      static_cast<unsigned long long>(p.chain), static_cast<unsigned long long>(p.sink), static_cast<unsigned long long>(p.xr_caller_saved),
                      static_cast<unsigned long long>(p.outside));
     }
-    for (const auto& [level, count] : g_crate_calls)
-        std::fprintf(stderr, "[port check] crate_update level %d: %llu calls checked\n", level, static_cast<unsigned long long>(count));
+    for (int i = g_first_object; i < g_n; ++i)
+        for (const auto& [level, count] : g_level_calls[i])
+            std::fprintf(stderr, "[port check] %s level %d: %llu calls checked\n", g_pts[i].name, level, static_cast<unsigned long long>(count));
     return bad;
 }
 
