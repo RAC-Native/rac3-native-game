@@ -876,5 +876,5 @@ The debug menu's code is in `src/_devtools/` and can be left out of the build en
 profiler (the engine's `rac::profiler`) stays in the program, its zones one atomic load each while nothing records.
 
 **Environment variables a player may use** (always honoured: `PLAYER_ENV` in `src/host/main.cpp`): `RAC3_ISO` (the disc
-image's path), `RAC3_WINDOW`, `RAC3_FULLSCREEN`, `RAC3_VSYNC`, `RAC3_NO_AUDIO`, `RAC3_PIPELINE`,
+image's path), `RAC3_WINDOW`, `RAC3_FULLSCREEN`, `RAC3_VSYNC`, `RAC3_FRAME_QUEUE`, `RAC3_LATENCY` ([Status](status.md), the frame pacing), `RAC3_NO_AUDIO`, `RAC3_PIPELINE`,
 `RAC3_SINK_THREAD`, `RAC3_RENDERER`, `RAC3_GRAPHICS_FILE`, `RAC3_ADVANCED_FILE`, `RAC3_GPU` (the card, over the GPU row), `RAC3_MODS`, `RAC3_MODS_DIR` ([Mods](mods.md)). `RAC3_HEADLESS` runs without a visible window for automated tests, and also allows the testing variables.

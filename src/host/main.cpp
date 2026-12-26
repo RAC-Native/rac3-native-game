@@ -100,6 +100,7 @@
 #include <host/game_speed.h>
 #include <host/gs_display.h>
 #include <host/host_pad.h>
+#include <host/input_wait.h>
 #include <game/lib/libmc.h>
 #include <game/vu/vu_programs.h>
 #include <mrp/frame_hooks.h>
@@ -208,6 +209,7 @@ bool g_test_switches = false;  // the RAC3_* testing variables honoured (headles
 constexpr const char* PLAYER_ENV[] = {
     "RAC3_DEBUG_TOOLS", "RAC3_HEADLESS", "RAC3_ISO", "RAC3_WINDOW", "RAC3_FULLSCREEN", "RAC3_VSYNC", "RAC3_NO_AUDIO", "RAC3_PIPELINE", "RAC3_SINK_THREAD", "RAC3_RENDERER",
     "RAC3_GRAPHICS_FILE", "RAC3_ADVANCED_FILE", "RAC3_MODS", "RAC3_MODS_DIR", "RAC3_GPU", "RAC3_RC1_SAVES", "RAC3_RC2_SAVES",
+    "RAC3_FRAME_QUEUE", "RAC3_LATENCY",  // (input_wait.h)
     "RAC3_SKINS", "RAC3_SKIN", "RAC3_SKINS_DIR", "RAC3_SKIN_DUMP",  // (docs/skins.md)
     "RAC3_AUDIO_DEVICE", "RAC3_AUDIO_PERIOD_MS", "RAC3_AUDIO_PERIODS", "RAC3_MOVIE_VOLUME",  // (M18: rac1's player variables for the sound)
     // (rac::crash; the last two come from the process that crashed, for the one that shows the message)
@@ -1231,6 +1233,12 @@ int main(int argc, char** argv) {
         pacer.set_speed(s, headless);
         host::audio_out_set_slowed(s < 1.0);
     };
+    // V-Sync on: the display waited for before the pad is read, and the events taken again after (input_wait.h)
+    host::InputWait input_wait("RAC3_");
+    auto wait_for_display = [&] {
+        input_wait.before_input(!headless && enhance::graphics().vsync, pacer.hz, pacer.timed ? pacer.step() * 1000.0 : 0.0);
+        if (input_wait.queued() > 0) glfwPollEvents();
+    };
     // (M39) this thread's cores (RAC3_PERF_AFFINITY): after the renderer's and the sound's threads are made (they keep the CPUs they
     // started with), before the game's thread (it starts on this one's, then takes its own)
     platform::place_thread(platform::ThreadKind::Main);
@@ -1245,6 +1253,7 @@ int main(int argc, char** argv) {
         struct Job {
             uint64_t frame = 0;  // the host frames done after it
             int game_frames = 1;
+            double read_at = 0;  // when its pad was read (input_wait's clock)
             double update_ms = 0, drain_ms = 0, take_wait_ms = 0;
             int drains = 0;
             host::DisplayFrame df;
@@ -1461,12 +1470,15 @@ int main(int argc, char** argv) {
             }
             {
                 RAC3_PROF_ZONE(kPresent);
+                input_wait.before_present(j.read_at);
                 frame_present();
+                input_wait.after_present();
             }
             host::gs_display_release(j.df);
         };
         while (!stop && !glfwWindowShouldClose(window)) {
             prof::frame_mark();  // (the profiler: the frame before ends here)
+            wait_for_display();
             int ev_zone = prof::begin(prof::kEvents);
             int game_frames = 1;
 #ifdef RAC3_DEVTOOLS
@@ -1496,9 +1508,10 @@ int main(int argc, char** argv) {
                 pending = false;
             }
             if (ev_zone < 0) ev_zone = prof::begin(prof::kEvents);
+            Job& j = jobs[cur];
+            j.read_at = input_wait.now();
             host::host_pad_frame(window, frame, menu_input);
             prof::end(ev_zone);
-            Job& j = jobs[cur];
             j.frame = frame;
             j.game_frames = game_frames;
             host::game_thread_run([&update, &j] { update(j); });
@@ -1528,6 +1541,7 @@ int main(int argc, char** argv) {
     }
     while (!pipeline && !glfwWindowShouldClose(window)) {
         prof::frame_mark();  // (the profiler: the frame before ends here)
+        wait_for_display();
         const int ev_zone = prof::begin(prof::kEvents);
         int game_frames = 1;
 #ifdef RAC3_DEVTOOLS
@@ -1548,6 +1562,7 @@ int main(int argc, char** argv) {
 #ifdef RAC3_DEVTOOLS
         menu_input = devtools::dev_menu_owns_input();  // (the pad to the menu, or Ratchet moved by hand)
 #endif
+        const double read_at = input_wait.now();
         host::host_pad_frame(window, frame, menu_input);
 #ifdef RAC3_NET
         // (online, src/net/online.h: one game frame a host frame, none while held: the lobby, the transfer, the others' records)
@@ -1668,7 +1683,9 @@ int main(int argc, char** argv) {
         }
         {
             RAC3_PROF_ZONE(kPresent);
+            input_wait.before_present(read_at);
             frame_present();
+            input_wait.after_present();
         }
         RAC3_PROF_ZONE(kEvents);
         glfwPollEvents();
