@@ -81,3 +81,9 @@
 0x004388e8  # moby_set_color_packed
 0x00438908  # moby_set_color_hi
 0x00438938  # moby_get_color_hi
+
+# Object palette and animation services.
+0x00438968  # palette_blend
+0x00436350  # moby_anim_frames
+0x00437108  # moby_anim_rec_start
+0x00441ba0  # moby_set_anim
