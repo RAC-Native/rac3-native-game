@@ -101,8 +101,8 @@ void remaster(std::vector<gs::Primitive>& packet, const MenuFont& font, int heig
     std::vector<Window> windows;
     for (auto& p : packet) {
         if (p.vu || p.v.empty()) continue;
-        Window w;
-        if (p.tex != font.image && clipped_picture(p, w)) windows.push_back(w);
+        Window clip;
+        if (p.tex != font.image && clipped_picture(p, clip)) windows.push_back(clip);
         if (!covers_window(p, windows)) panel(p, menu);
         const bool host = p.tex == font.image;
         if (!host && (p.st.prim != 0x154 || !p.tex || p.type != 3 || p.mip_n || p.hud == 5)) continue;
