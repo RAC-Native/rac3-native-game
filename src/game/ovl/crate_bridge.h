@@ -1,5 +1,6 @@
 #pragma once
 #include "crate_types.h"
+#include "colour_bridge.h"
 #include "translated_calls.h"
 #include "crate.h"
 
@@ -417,7 +418,11 @@ struct Game::Calls : logic::CrateStack<Game>, TranslatedCalls {
         r.set(R_V1, 60);
         call(0x4a7200, 0x794, 0x1fe2, {1, 32, m.address()});
     }
-    void flash(Box m) { call(0x438908, 0x7cc, 0xe0, {m.address(), 200, 64, 64}); }
+    // A translated pointer caller reads back the shifted colour arguments.
+    void colour_written(Box m, moby::ColourParts parts) {
+        r.set(R_A0, m.address());
+        colour_bridge::publish_high(r, parts);
+    }
 
     void enter(Box m, Vars p) {
         r.set(R_S1, m.address());

@@ -16,12 +16,16 @@ inline void packed(OrigRegs& r) {
     r.set64(R_V0, parts.word());
 }
 
-inline void set_high(OrigRegs& r) {
-    const auto parts = moby::moby_set_color_hi(field(r), r.r[R_A1].lo, r.r[R_A2].lo, r.r[R_A3].lo);
+inline void publish_high(OrigRegs& r, moby::ColourParts parts) {
     r.set64(R_A1, parts.first);
     r.set64(R_A2, parts.second);
     r.set64(R_A3, parts.third);
     r.set64(R_V0, parts.word());
+}
+
+inline void set_high(OrigRegs& r) {
+    const auto parts = moby::moby_set_color_hi(field(r), r.r[R_A1].lo, r.r[R_A2].lo, r.r[R_A3].lo);
+    publish_high(r, parts);
 }
 
 inline void get_high(OrigRegs& r) {
