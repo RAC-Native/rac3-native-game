@@ -25,6 +25,7 @@ struct Graphics {
     bool fullscreen = false;
     std::string monitor;  // (M17) the monitor chosen, by its name (GLFW's order is not stable); empty: the primary
     int win_w = 960, win_h = 720;  // the size in window mode
+    bool win_known = false;  // (it is the player's: from the file or RAC3_WINDOW, or made for the first window; not kept)
     bool vsync = true;
     int fps_cap = 60;  // 30, 60, 120, 144, 240; 0 unlimited
     int game_speed = 100;  // Game Speed: percent, in play only (100 .. 50; src/host/game_speed.h)

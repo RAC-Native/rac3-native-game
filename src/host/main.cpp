@@ -289,6 +289,21 @@ GLFWmonitor* display_monitor() {
     GLFWmonitor** all = glfwGetMonitors(&n);
     return all != nullptr && i >= 0 && i < n ? all[i] : glfwGetPrimaryMonitor();
 }
+// orig: (none) no size kept yet: the first window's, the same rule in every game (the engine's rac/settings/graphics.h)
+void first_window() {
+    enhance::Graphics g = enhance::graphics();
+    if (g.win_known) return;
+    GLFWmonitor* m = display_monitor();
+    int x = 0, y = 0, w = 0, h = 0;
+    if (m != nullptr) glfwGetMonitorWorkarea(m, &x, &y, &w, &h);
+    if (float sx = 1.0f, sy = 1.0f; m != nullptr && glfwGetPlatform() == GLFW_PLATFORM_WAYLAND) {  // (pixels there, a window's size is not)
+        glfwGetMonitorContentScale(m, &sx, &sy);
+        if (sx > 1.0f && sy > 1.0f) w = static_cast<int>(static_cast<float>(w) / sx), h = static_cast<int>(static_cast<float>(h) / sy);
+    }
+    const rac::settings::Size s = rac::settings::first_window({w, h}, 4.0f / 3.0f);
+    g.win_w = s.w, g.win_h = s.h, g.win_known = true;
+    enhance::graphics_set(g);
+}
 // orig: (none) the monitor the window is on, whose refresh paces it: a fullscreen window's own, else the one most of the window lies
 // over (moved by the player, it can be another than the Monitor row's). Wayland does not tell a window's place: the row's then.
 GLFWmonitor* window_monitor(GLFWwindow* w) {
@@ -1008,6 +1023,7 @@ int main(int argc, char** argv) {
         if (m.active && !m.dir.empty()) skin_mods.push_back(m.dir);
     skins::load(!headless, &skin_mods);  // (what Ratchet wears: the mods' skins, skins.txt; docs/skins.md)
     enhance::language_start(!headless);  // (M17: the console's language, console.txt; before the game's boot reads it)
+    if (!headless) first_window();
     const enhance::Graphics g0 = enhance::graphics();
     vk::set_gpu_choice(g0.gpu, g0.gpu_uuid);  // (read by vk::init; RAC3_GPU over it)
     GLFWmonitor* fs_monitor = g0.fullscreen && !headless ? display_monitor() : nullptr;

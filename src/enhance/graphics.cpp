@@ -71,6 +71,7 @@ bool apply_key(Graphics& g, const char* key, const char* val, Seen* seen = nullp
             if (a >= 320 && b >= 240 && a <= 16384 && b <= 16384) {
                 g.win_w = a;
                 g.win_h = b;
+                g.win_known = true;
             }
         return true;
     }
