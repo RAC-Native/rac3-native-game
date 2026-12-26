@@ -5,13 +5,15 @@
 // M7's first step: the basic rows (Display, Window Size, V-Sync, Frame Rate Cap, Render Resolution, Aspect Ratio, Fit to Screen,
 // HUD, Field of View, Level of Detail, Texture Detail), set from the preferences file and the debug menu's Rendering tab; the
 // in-game Graphics page (built from the game's own menu widgets, as rac1's) is a later step (docs/settings.md "The in-game pages").
-// Every default is the original's picture ("Original"): with them the frame is drawn as before this module.
+// Every default is the original's picture ("Original") but the 3D's resolution, the window's.
 #ifndef RAC3_ENHANCE_GRAPHICS_H
 #define RAC3_ENHANCE_GRAPHICS_H
 
 #include <cstdint>
 #include <string>
 #include <vector>
+
+#include <rac/settings/graphics.h>
 
 namespace rac3::enhance {
 
@@ -23,12 +25,14 @@ struct Graphics {
     bool fullscreen = false;
     std::string monitor;  // (M17) the monitor chosen, by its name (GLFW's order is not stable); empty: the primary
     int win_w = 960, win_h = 720;  // the size in window mode
+    bool win_known = false;  // (it is the player's: from the file or RAC3_WINDOW, or made for the first window; not kept)
     bool vsync = true;
     int fps_cap = 60;  // 30, 60, 120, 144, 240; 0 unlimited
     int game_speed = 100;  // Game Speed: percent, in play only (100 .. 50; src/host/game_speed.h)
     // the picture's
-    int render_scale = 0;    // the 3D's resolution: 0 Original (the GS's, 512 x 448: the frame-sized render targets one pixel a GS pixel), else
-                             // percent of the window's (50..200, steps of 25); the 2D always at the window's
+    int render_scale = 100;  // the 3D's resolution: 0 Original (the GS's, 512 x 448: the frame-sized render targets one pixel a GS pixel), else
+                             // percent of the picture's on the window (50..200, steps of 25); the 2D always at the window's. x1.00 as
+                             // in every game (the engine's docs/options-menu.md, "The resolution"); a headless run starts at Original
     int aspect = kAspect43;  // 4:3 Original, 16:9, Fill Screen (the window's shape, 4:3 .. 32:9)
     bool stretch = false;    // Fit to Screen: black bars (false) or stretched
     int hud = kHud43;
@@ -85,7 +89,7 @@ RendererWhy graphics_renderer_why();
 void graphics_set_renderer_chosen_hook(void (*fn)());
 
 // The lists the rows step through (rac1's)
-inline constexpr int kScales[] = {0, 50, 75, 100, 125, 150, 175, 200};
+inline constexpr const auto& kScales = rac::settings::kRenderScales;  // (0, 50 .. 200: one list for every game)
 inline constexpr int kFovs[] = {75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 130, 140, 150};
 inline constexpr int kLods[] = {0, 25, 50, 75, 100};
 inline constexpr int kCaps[] = {30, 60, 120, 144, 240, 0};
@@ -157,6 +161,9 @@ const std::vector<Gpu>& graphics_gpus();
 int graphics_gpu_index(const Graphics& g);
 // The view's shape for a window w x h: 4:3, 16:9, or the window's own (Fill Screen, 4:3 .. 32:9)
 float graphics_view_aspect(int win_w, int win_h);
+// The picture's box on the window as last drawn, in pixels (the display's, for the Render Resolution row; 0 x 0 before the first)
+void graphics_set_picture_box(int w, int h);
+void graphics_picture_box(int& w, int& h);
 
 inline Enhancements graphics_enhancements() { return graphics_enhancements(graphics()); }
 

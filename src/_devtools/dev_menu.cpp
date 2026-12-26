@@ -757,7 +757,7 @@ void graphics_rows() {
     }
     {
         int i = 0;
-        for (int k = 0; k < 8; ++k)
+        for (int k = 0; k < static_cast<int>(std::size(enhance::kScales)); ++k)
             if (enhance::kScales[k] == g.render_scale) i = k;
         static const char* const kScaleNames[] = {"Original (the GS's)", "x0.50", "x0.75", "x1.00", "x1.25", "x1.50", "x1.75", "x2.00"};
         if (ImGui::Combo("Render Resolution", &i, kScaleNames, 8)) g.render_scale = enhance::kScales[i];
