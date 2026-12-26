@@ -1,6 +1,7 @@
 #pragma once
 #include <game/lib/orig_regs.h>
 #include <rac/moby/colour.h>
+#include <rac/moby/palette.h>
 
 namespace rac3::colour_bridge {
 
@@ -37,6 +38,17 @@ inline void get_high(OrigRegs& r) {
     r.set(R_V1, hi.third());
 }
 
+inline void palette(OrigRegs& r) {
+    const uint32_t table = LV(0x001f17c0);
+    const auto sample = moby::palette_blend(field(r), table, 16, vu0::global().st, [] {}, r.r[R_V1].hi);
+    eer::sqc2_(r.w(R_A1), 1);
+    r.set(R_AT, sample.first);
+    r.set(R_V0, sample.second);
+    r.set(R_V1, sample.weight);
+    r.set64(R_A0, sample.colour);
+    r.set(R_A2, table);
+}
+
 struct Entry {
     uint32_t addr;
     const char* name;
@@ -44,6 +56,7 @@ struct Entry {
 };
 // Level 1. The getter preserves the upper halves of at and v1.
 inline constexpr Entry kEntries[] = {
+    {0x438968, "palette_blend", &port_hook<palette, 1, (1u << R_AT) | (1u << R_V1)>},
     {0x4388e8, "moby_set_color_packed", &port_hook<packed, 1, 0>},
     {0x438908, "moby_set_color_hi", &port_hook<set_high, 1, 0>},
     {0x438938, "moby_get_color_hi", &port_hook<get_high, 1, (1u << R_AT) | (1u << R_V1)>},
