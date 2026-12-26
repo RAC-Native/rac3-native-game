@@ -13,6 +13,7 @@
 #include <render/mrp_moby_renderer.h>
 #include <render/mrp_scene.h>
 #include <render/mrp_world_renderer.h>
+#include <render/sun_casters.h>
 #include <mrp/frame_hooks.h>
 #include <mrp/tie_trace.h>
 #include <mrp/world_assets.h>
@@ -144,6 +145,7 @@ struct DrawnLevel {
 };
 DrawnLevel g_cur_level, g_pending_level;
 RenderView g_pending_view;  // (the draw frame's view, render_view.h)
+uint32_t g_pending_casters = 0;  // (its casters: sun_casters.h)
 // (M6) the effects' notes of the packet whose world capture is complete (its frame drawn) while its last transfer is still to come,
 // and the frame they go to
 struct FxOpen {
@@ -208,6 +210,7 @@ void scene_frame_drawn() {
     g_cur.clear();
     g_pending_level = g_cur_level;
     g_pending_view = render_view_snapshot();
+    g_pending_casters = sun_casters_put(g_pending_level.level, g_pending_view);
     mrpm::mrp_scene_frame_drawn();
     g_pending_mobys = mrpm::mrp_scene_pending();
 }
@@ -399,6 +402,7 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
             g_cap->tie_class_ee = g_pending_level.tie_class_ee;
             g_cap->shrub_class_ee = g_pending_level.shrub_class_ee;
             g_cap->view = g_pending_view;
+            g_cap->casters = g_pending_casters;
             g_cap->mobys = g_pending_mobys;
             g_cap->mobys_dry = decide_mobys(g_cap->level);
         }

@@ -8,6 +8,7 @@
 #include <runtime/vk/vk_shaders.h>
 #include <profiler/host_profiler.h>
 
+#include <rac/look/cascades.h>
 #include <rac/look/look.h>
 #include <runtime/ee/ps2_fpu.h>
 #include <runtime/kernel/mods.h>
@@ -112,6 +113,8 @@ struct Cascade {
     M4 vp, tex;
     float texel = 1, part = 1;
     int res = 0;
+    V3 middle;                 // the box's, in the sun's frame
+    float side = 1, back = 0;  // half its width; how far toward the sun from its middle it reaches
 };
 struct State {
     bool active = false;  // this frame lit
@@ -449,6 +452,7 @@ void fit_cascades(const RenderView& v) {
         C.tex = mul(bias, C.vp);
         C.part = static_cast<float>(cres) / static_cast<float>(g.res);
         C.res = cres;
+        C.middle = lc, C.side = R, C.back = back;
         C.texel = texel;
         near_d = far_d * 0.9f;
     }
@@ -667,9 +671,21 @@ bool lighting_active() { return g.active; }
 int lighting_cascades() { return g.active ? g.ncasc : 0; }
 int lighting_point_cubes() { return g.active ? g.ncubes : 0; }
 
-float lighting_moby_distance() {
+float lighting_moby_distance_of(int setting) {
     static const float d[4] = {40.0f, 80.0f, 140.0f, 0.0f};
-    return d[std::clamp(g.set.distance, 0, 3)];
+    return d[std::clamp(setting, 0, 3)];
+}
+float lighting_moby_distance() { return lighting_moby_distance_of(g.set.distance); }
+
+bool lighting_cascade_box(int k, rac::look::Cascade& out, uint32_t& format) {
+    if (!vk::is_active() || k < 0 || k >= lighting_cascades()) return false;
+    const Cascade& C = g.casc[k];
+    std::memcpy(out.clip.m, C.vp.m, sizeof out.clip.m);
+    std::memcpy(out.to_map.m, C.tex.m, sizeof out.to_map.m);
+    out.middle = {C.middle.x, C.middle.y, C.middle.z};
+    out.side = C.side, out.back = C.back, out.texel = C.texel, out.part = C.part, out.texels = C.res;
+    format = static_cast<uint32_t>(g_vk.map.format);
+    return true;
 }
 
 namespace {

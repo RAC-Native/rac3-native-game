@@ -21,6 +21,7 @@
 #include <render/mrp_tfrag_gpu.h>
 #include <render/mrp_world_scene.h>
 #include <render/skins.h>
+#include <render/sun_casters.h>
 #include <runtime/gs/gs_draw.h>
 #include <runtime/gs/gs_draw_vk.h>
 #include <runtime/vk/vk_context.h>
@@ -4618,8 +4619,10 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
         lighting_frame_off();
         materials_off();
         rac3::g_moby_no_shadows.store(0, std::memory_order_relaxed);
+        sun_casters_want(false);
         return;
     }
+    sun_casters_want(lighting_cascades() > 0);
     rac3::g_moby_no_shadows.store(lighting_cascades() > 0 ? rac3::kNoShadowsPasses : 0, std::memory_order_relaxed);
     ++g_cst.frames;
     ++g_lit_frames;
@@ -4695,10 +4698,13 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
             g_vkw.wpc_pos_serial = 0;
             cast_keep_begin(S);
         }
+        // (the world and the mobys out of the view from the engine's models, when they are there: the frame draws only what its view takes)
+        const bool world_casts = lighting_cascades() > 0 && sun_casters_begin(wf.cap->casters);
         for (int k = 0; k < lighting_cascades(); ++k) {
             const prof::Zone cz(static_cast<prof::Stage>(prof::kGpuShadowCasc0 + std::min(k, 2)));  // (M34: each cascade's GPU time)
             lighting_cascade_begin(k, vp);
-            draw_casters(S, regs0, hs, v, vp, nullptr);
+            draw_casters(S, regs0, hs, v, vp, nullptr, world_casts);
+            if (world_casts) sun_casters_draw(k);
             cast_keep_next();
         }
         if (lighting_point_cubes() > 0) {
