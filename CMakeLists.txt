@@ -400,6 +400,7 @@ set(RAC3_HOST_SOURCES
     src/enhance/advanced.cpp  # (M17: the Advanced page's global rows, advanced_options.txt; docs/settings.md)
     src/enhance/language.cpp  # (M17: the text language, console.txt, the five-language row; docs/settings.md)
     src/enhance/voice.cpp  # (M19: Voice apart from the text: the asset lookup's hook, the movies' track; docs/settings.md)
+    src/enhance/bug_fixes.cpp  # (Bug Fixes: the original's own bugs, a switch each; docs/bug-fixes.md)
     src/enhance/fades.cpp  # (M19: Fades Original / Fast: the screen fade's hook; docs/settings.md)
     src/enhance/mods_page.cpp  # (Options > Mods; docs/mods.md)
     src/enhance/page_text.cpp  # (M20: our pages' texts in the five languages; docs/settings.md)
@@ -474,6 +475,11 @@ if(WIN32)
     target_link_options(rac3-unpack PRIVATE -static)
     target_sources(rac3-unpack PRIVATE src/platform/win32/rac3-native.rc)  # (its manifest: paths in UTF-8, as the game)
 endif()
+
+# ---- the Bug Fixes' test (tests/bug_fixes/bug_fixes_test.cpp; no game data): only when asked for, --target rac3-bug-fixes-test ----
+add_executable(rac3-bug-fixes-test EXCLUDE_FROM_ALL tests/bug_fixes/bug_fixes_test.cpp src/enhance/bug_fixes.cpp)
+target_include_directories(rac3-bug-fixes-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(rac3-bug-fixes-test PRIVATE rac3_runtime)
 
 # ---- the setup's mod cooker: each mod in mods/ cooked by the engine's cookers into assets/generated/mods/ (src/setup/mod_cook.cpp) ----
 add_executable(rac3-modcook src/setup/mod_cook.cpp)
