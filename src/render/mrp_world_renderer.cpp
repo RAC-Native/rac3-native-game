@@ -8,6 +8,7 @@
 
 #include <formats/mrp_textures.h>
 #include <formats/generated_pack.h>
+#include <game/ovl/moby_pass.h>
 #include <mrp/frame_hooks.h>
 #include <mrp/mrp_batch.h>
 #include <mrp/world_assets.h>
@@ -4616,8 +4617,10 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
     if (g_mrp_world_projection != 0 || !lighting_frame_begin(v)) {
         lighting_frame_off();
         materials_off();
+        rac3::g_moby_no_shadows.store(0, std::memory_order_relaxed);
         return;
     }
+    rac3::g_moby_no_shadows.store(lighting_cascades() > 0 ? rac3::kNoShadowsPasses : 0, std::memory_order_relaxed);
     ++g_cst.frames;
     ++g_lit_frames;
     materials_frame(v);
