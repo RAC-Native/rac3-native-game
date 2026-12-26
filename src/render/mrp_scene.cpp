@@ -6,6 +6,7 @@
 #include <game/level_map.h>
 #include <game/ovl/moby_draw.h>
 #include <mrp/frame_hooks.h>
+#include <render/sun_casters.h>
 #include <runtime/kernel/ee_memory.h>
 
 #include <algorithm>
@@ -77,6 +78,7 @@ void on_draw(uint32_t moby, uint32_t chain_begin, uint32_t chain_end, uint32_t r
         }
     }
     f.mobys.push_back(m);
+    mrpw::sun_casters_drawn(moby);
 }
 
 // orig: (none) the pose observer (0x3f6ff0's a0, the record; a1 the work area): its moby, the skinning going through the ring in
@@ -97,10 +99,13 @@ void on_pose(uint32_t rec, uint32_t /*work*/) {
         return;
     }
     f.mobys[idx].posed = true;
+    mrpw::sun_casters_posed(rec, f.mobys[idx].moby, f.mobys[idx].class_ptr);
     g_next_pose = idx + 1;
 }
 
 }  // namespace
+
+int16_t mrp_model_class(uint32_t class_ptr, int16_t own) { return model_class(class_ptr, own); }
 
 int MrpFrame::moby_at(uint32_t tag) const {
     // (the chains in the packet's order: the draw loop appends them; a deferred moby's after the others)

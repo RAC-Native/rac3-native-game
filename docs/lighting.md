@@ -193,8 +193,16 @@ from the VU's output:
   (the scene's passes 0..3, the GS states as the ranges' writes make them; consecutive runs casting whole - their alpha test off or
   unable to fail - in one batch, the others by their state) drawn again into each cascade,
   depth only (`uShPass` 1: the same vertex into the light's clip space), the alpha test's cut-outs discarded, a state that writes no Z
-  or tests none left out, depth clamped toward the sun (rac1's cut plane), a polygon offset. No static cache and no casters outside the
-  view (rac1's `mrp_world_static` capsules and caches are not ported): what the frame draws casts, every frame.
+  or tests none left out, depth clamped toward the sun (rac1's cut plane), a polygon offset. No static cache (rac1's `mrp_world_static`):
+  the maps are drawn anew every frame.
+- **What casts** (`src/render/sun_casters.cpp`, on the engine's `rac/level/casters.h`): the game draws and poses only what its view takes, so
+  maps made from its draws alone lost shadows as the camera turned or an object left the view. In the sun's maps the level's own geometry
+  (terrain, ties, shrubs) is therefore the engine's, read from the level's tables and the extracted assets, wherever the view looks; what the
+  level hides or its zones leave out does not cast. The mobys in the view cast from their own draws, those the draw loop left out from their
+  model in the last pose they were drawn in, placed where they are now. The hero's armors cast while they are drawn. Vulkan only, and once
+  the level's files are read (a thread, some tens of ms): on OpenGL and Direct3D 12, or built without glslc, the frame's own draws cast, as
+  before. The point lights' cubes keep casting from the frame's draws. Testing: `RAC3_SUN_CASTERS=0` the frame's own draws alone, `2` every
+  moby from the models; `RAC3_SUN_STATS=N` prints every N frames what each map had (things, mobys, draws, triangles).
 - **The receivers** (rac1's `sh_prepare` / `sh_apply`, SH_POINTS): the face's normal from the world point's derivatives, the first
   cascade that holds the point (a normal-offset bias, a band blended with the next), 3 x 3 PCF; then the vertex colour, before the GS's
   texture function: `c + w (K(n, sun) v - K(n, key))`, K the key light's term (`128 / 255 colour max(n.l, k n.l)`), v the visibility
@@ -298,7 +306,7 @@ defaults):
 
 - rac1's GPU skinning and its "original lighting" in the vertex shader (the mobys' colour with and without the key light): RAC3's
   mobys are relit like the world, from their lit colours.
-- The static shadow cache and the casters outside the view; the covered views' probe; the level files (the level's own sun, lights
+- The static shadow cache; the covered views' probe; the level files (the level's own sun, lights
   placed by hand, emissive surfaces, materials); the interior boxes (only whole levels and light sets so far); the automatic emitters;
   the point lights' screen tiles (32 lights at most are walked per pixel).
 - The game's dynamic point lights per pixel and their cube shadows were never lit by the game in the runs made (M13's census: no slot

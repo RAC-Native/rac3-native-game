@@ -8,6 +8,8 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 
 - **One shadow, not two.** With Graphics: Enhanced and the sun's shadows, the original game's shadows under the characters were drawn as
   well. Now they are hidden while the new ones are there, and back where there are none (indoors, or with Lighting: Original).
+- **Shadows that stay.** With Graphics: Enhanced on Vulkan, the sun's shadows no longer come and go as the camera turns: buildings,
+  terrain and objects out of the picture cast theirs too ([Lighting](docs/lighting.md)).
 - **The right speed on a second monitor.** With V-Sync on, the game was paced for the monitor of Options > Display (or the main
   one) even when the window had been moved to another: on a 60 Hz monitor beside a 120 Hz one it could run at half speed. It
   follows the monitor the window is on now, also when it is moved while playing. On Wayland a window's place is not known:
