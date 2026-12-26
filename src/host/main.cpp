@@ -85,6 +85,7 @@
 #include <enhance/advanced.h>
 #include <enhance/language.h>
 #include <enhance/fades.h>
+#include <enhance/first_agents.h>
 #include <enhance/voice.h>
 #include <enhance/page_text.h>
 #include <enhance/pause_menu.h>
@@ -1189,6 +1190,12 @@ int main(int argc, char** argv) {
         fe_pages_install();  // (M10: the main menu's Options shows them too, src/game/front/fe_pages.h)
         enhance::corrected_texts_install();  // (Corrected Texts: the text lookup's hook chained over gui_pages.cpp's; src/enhance/corrected_texts.h)
     }
+    bool online_game = false;
+#ifdef RAC3_NET
+    online_game = online::online_wanted();
+#endif
+    // (never online: some of its state is outside the game's memory)
+    if (!online_game) enhance::first_agents_install();  // (First Agents: the level loads watched; src/enhance/first_agents.h)
     host::port_check_install();     // (testing, RAC3_PORT_CHECK: each call of a hand port checked against the original, src/host/port_check.h)
     // the world renderer (src/render/mrp_world_renderer.h: rac1's, RAC3_RENDERER=mrp1 or the debug menu): the frame hooks' pass
     // notes, the DMA's observer, the replica's world places

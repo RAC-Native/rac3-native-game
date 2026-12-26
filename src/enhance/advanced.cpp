@@ -35,6 +35,7 @@ std::atomic<bool> g_fast_fades{false};
 std::atomic<int> g_quick_tap{0};
 std::atomic<int> g_voice{-1};
 std::atomic<bool> g_corrected_texts{false};
+std::atomic<bool> g_first_agents{false};
 std::atomic<bool> g_modern{false}, g_aim_centred{false};
 std::atomic<float> g_aim_distance{3.5f}, g_aim_side{0.9f}, g_aim_height{0.0f};
 std::atomic<bool> g_trigger_fire{true}, g_aim_fixed{false}, g_adaptive{true};
@@ -105,6 +106,7 @@ bool apply_key(Advanced& a, const char* key, const char* val) {
     else if (std::strcmp(key, "audio_mix") == 0) a.audio_hp = v == 1;  // (M20, rac1's keys)
     else if (std::strcmp(key, "audio_channels") == 0) a.audio_channels = v == 6 || v == 8 ? v : 2;
     else if (std::strcmp(key, "corrected_texts") == 0) a.corrected_texts = v != 0;  // (rac1's key)
+    else if (std::strcmp(key, "first_agents") == 0) a.first_agents = v != 0;
     else if (std::strcmp(key, "control_style") == 0) a.control.style = v == 1 ? rac::control::Style::kModern : rac::control::Style::kThirdPerson;
     else if (std::strcmp(key, "aim_view") == 0) a.control.view = v == 1 ? rac::control::AimView::kCentred : rac::control::AimView::kShoulder;
     else if (std::strcmp(key, "trigger_fire") == 0) a.control.trigger_fire = v != 0;
@@ -134,9 +136,9 @@ void prefs_write(const Advanced& a) {
     std::error_code ec;
     if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
     char text[512];
-    std::snprintf(text, sizeof text, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\ncorrected_texts %d\nearlier_saves %d\nquick_tap %d\n",
+    std::snprintf(text, sizeof text, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\ncorrected_texts %d\nearlier_saves %d\nquick_tap %d\nfirst_agents %d\n",
                   a.focus_pause ? 1 : 0, a.skip_intro ? 1 : 0, a.fast_fades ? 0 : 1, voice_choice_name(a.voice), a.audio_hp ? 1 : 0,
-                  a.audio_channels, a.corrected_texts ? 1 : 0, a.earlier_saves ? 1 : 0, a.quick_tap);
+                  a.audio_channels, a.corrected_texts ? 1 : 0, a.earlier_saves ? 1 : 0, a.quick_tap, a.first_agents ? 1 : 0);
     if (!platform::write_file_replace(path, std::string(text) + bug_fixes().text())) std::fprintf(stderr, "[advanced] could not write %s\n", path.string().c_str());
     g_styles.set(1, a.control);
     const std::string styles = g_styles.save(), at = styles_path().string();
@@ -159,8 +161,8 @@ bool styles_read(Advanced& a) {
 
 // ---- the pages ----
 // (Corrected Texts: the main menu's page only, and only when a data disc gives them, src/enhance/corrected_texts.h)
-enum Row : int { kSubtitles, kVoice, kFocusPause, kSkipIntro, kFades, kTapRow, kCorrectedRow, kRows };
-constexpr const char* kNames[kRows] = {"Subtitles", "Voice", "Pause on Focus Loss", "Intro Movies", "Fades", "Tap Triangle", "Corrected Texts"};
+enum Row : int { kSubtitles, kVoice, kFocusPause, kSkipIntro, kFades, kTapRow, kFirstAgents, kCorrectedRow, kRows };
+constexpr const char* kNames[kRows] = {"Subtitles", "Voice", "Pause on Focus Loss", "Intro Movies", "Fades", "Tap Triangle", "First Agents", "Corrected Texts"};
 constexpr int kVoices = static_cast<int>(sizeof kVoiceChoices / sizeof kVoiceChoices[0]);
 
 // orig: (none) the Voice row's place of a choice
@@ -183,6 +185,7 @@ void row_value(int r, std::string& name, std::string& value) {
     case kVoice: value = voice_choice_text(a.voice); break;
     case kFades: value = a.fast_fades ? "Fast" : "Original"; break;
     case kTapRow: value = a.quick_tap == 0 ? "Off" : a.quick_tap == 1 ? "2" : "3"; break;
+    case kFirstAgents: value = a.first_agents ? "On" : "Off"; break;
     case kCorrectedRow: value = a.corrected_texts ? "On" : "Off"; break;
     default: break;
     }
@@ -203,6 +206,7 @@ void row_step(int r, int dir) {
     case kSkipIntro: a.skip_intro = dir == 0 ? !a.skip_intro : dir > 0; break;
     case kFades: a.fast_fades = dir == 0 ? !a.fast_fades : dir > 0; break;
     case kTapRow: a.quick_tap = dir == 0 ? (a.quick_tap + 1) % 3 : std::clamp(a.quick_tap + dir, 0, 2); break;
+    case kFirstAgents: a.first_agents = dir == 0 ? !a.first_agents : dir > 0; break;
     case kCorrectedRow: {
         const bool on = dir == 0 ? !a.corrected_texts : dir > 0;
         if (on == a.corrected_texts) return;
@@ -228,7 +232,7 @@ void row_step(int r, int dir) {
 void pause_row(int i, std::string& name, std::string& value) { row_value(i + 1, name, value); }
 void pause_step(int i, int dir) { row_step(i + 1, dir); }
 
-const GuiPage kPage{"ADVANCED", kTapRow, &pause_row, &pause_step, 1};  // (Voice .. Tap Triangle)
+const GuiPage kPage{"ADVANCED", kFirstAgents, &pause_row, &pause_step, 1};  // (Voice .. Tap Triangle, First Agents)
 
 // ---- (M20) the Sound pages ----
 enum SoundRow : int { kSoundMode, kMix, kSpeakers, kSoundRows };
@@ -344,6 +348,7 @@ void advanced_load(bool enhancements) {
     g_quick_tap.store(g_a.quick_tap, std::memory_order_release);
     g_voice.store(g_a.voice, std::memory_order_release);
     g_corrected_texts.store(g_a.corrected_texts, std::memory_order_release);
+    g_first_agents.store(g_a.first_agents, std::memory_order_release);
     style_publish();
     std::printf("[modern] %s\n", rac::control::to_text(g_a.control).c_str());
 }
@@ -358,6 +363,7 @@ void advanced_set(const Advanced& a) {
     g_quick_tap.store(g_a.quick_tap, std::memory_order_release);
     g_voice.store(g_a.voice, std::memory_order_release);
     g_corrected_texts.store(g_a.corrected_texts, std::memory_order_release);
+    g_first_agents.store(g_a.first_agents, std::memory_order_release);
     style_publish();
     if (g_keeping) g_kept.choose(kept_values(g_a));  // (the player's choice: general, and for the next save written)
 }
@@ -398,6 +404,7 @@ int advanced_quick_tap() {
 int advanced_voice() { return g_voice.load(std::memory_order_acquire); }
 
 bool advanced_corrected_texts() { return g_corrected_texts.load(std::memory_order_acquire); }
+bool advanced_first_agents() { return g_first_agents.load(std::memory_order_acquire); }
 
 bool advanced_modern() { return g_modern.load(std::memory_order_acquire); }
 

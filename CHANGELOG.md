@@ -16,6 +16,9 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 - **When the game crashes, it says so.** A window tells you that the game had to close and where the report is: a text file in
   the `crash-reports` folder beside your saves, with the game's version, your graphics card and driver and where in the game it
   happened. Attach it to an issue to help us fix it. Your user name is taken out, and nothing is ever sent.
+- **First Agents** (Options, Gameplay; off by default): the Agents of Doom with the first robot they had, never used in the released
+  game but still on the disc. Its model and code are read from your own disc. It takes effect from the next level; level 11
+  keeps the released agents ([Settings](docs/settings.md)).
 - **Closing the game while a level loads** waits for the files being read (a fraction of a second) instead of ending under
   them, which could crash on the way out.
 

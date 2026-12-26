@@ -580,6 +580,7 @@ rest are listed with estimates in [port-inventory.md](port-inventory.md).
 | **Ratchet's Skin** (`skins.txt`: `player1 <id>`, rac1's) | Original, the skins found | Original | the look Ratchet wears; the row only when there is a skin ([skins.md](skins.md)) |
 | **Tap Triangle** (`quick_tap`: 0 Off, 1 two items, 2 three; rac1's) | Off, 2, 3 | Off | a short press of Triangle takes the item used before, a hold opens the quick select ([input.md](input.md#the-wheel-and-the-weapon-actions)) |
 | the control style and its settings (`control_styles.txt`; the old keys `control_style`, `aim_view`, `aim_distance`, `aim_side`, `trigger_fire`, `aim_fixed_cameras`, `adaptive_triggers` still read) | on the Controls page, and the game's own Camera Mode row | Third Person | [input.md](input.md), "The Modern control style" |
+| **First Agents** (`first_agents`: 0, 1) | Off, On | Off | the Agents of Doom with the robot they had before the released one, still in level 7's data; from the next level loaded (below, "First Agents") |
 | **Corrected Texts** (`corrected_texts`: 0, 1; rac1's key) | Off, On | Off | the main menu's page only, shown only when the PAL disc is a data disc: the North American texts as the PAL disc corrects them (below, "Corrected Texts") |
 | **Fix: ...** (`bugfix_<name>`: 0, 1) | Off, On | Off | the original game's own bugs, a row each ([bug-fixes.md](bug-fixes.md)) |
 | the earlier games' saves (`earlier_saves`: 1, 0) | no row, the file only | 1 | 1: the saves of rac1-native and rac2-native are found when the game starts and shown on the memory card, read only, so the game rewards them as the original does for saves on the same card; 0: they are not looked for. `RAC3_RC1_SAVES` / `RAC3_RC2_SAVES` name a folder for one run (empty: none) |
@@ -740,6 +741,44 @@ Proofs (`RAC3_RAMHASH` every frame, headless, one run at a time; scratch/m20; th
 | Speakers 5.1, 7.1, High Precision with 7.1: the reference run; 7.1: the tour | the defaults | the same at every frame, the same pictures; the sound: audio.md |
 | the null device's mirror (`RAC3_AUDIO_DEVICE=null`), Stereo and High Precision 7.1 | the defaults | the same at every frame, the same pictures |
 | the pages (`scratch/m20/fe_pads.txt`, `pause_pads.txt`; `RAC3_LANGUAGE` en, fr, de, es, it) | - | every page in each language (the pictures `scratch/m20/ffe_<lang>_grid.png`, `fpause_<lang>_grid.png`); the Sound page's Mix Original -> High Precision, Speakers Stereo -> 5.1 -> 7.1 stepped |
+
+### First Agents
+
+Cut content, `src/enhance/first_agents.{h,cpp}` (`// orig: (none)`), off by default, never in a save. The disc still has the Agents
+of Doom's first robot whole, in level 7 only: class 6228's model, texture and code, which nothing makes any more. The released agents
+are class 6874; the glove (6226), its egg (6227) and the maker are shared, and the maker leaves every field and the state the first
+robot's code starts from. So nothing is invented: with the row on, the released maker makes them and the first robot's own code moves them.
+
+**How.** As a level loads (`src/game/level_load_notes.h`: its code just in memory, its data just unpacked), before the game relocates
+and uploads anything: class 6874's model and its texture's two larger mips are overwritten with the robot's, the texture's smallest mip
+(1 KB) becomes the robot's palette, and the robot's code goes in what is left of the model's room, its addresses made this level's. It
+is run by the engine's R5900 interpreter; what it calls is the level's generated code. The model, texture and code are read from level 7
+on the player's disc and checked by size and FNV-1a sum. The robots are heard as they come out (the maker's sound); their code plays
+none of its own five sounds, the first five of class 6874's records, so their steps are silent.
+
+**Room.** Measured in all the 34 story levels: class 6874's model takes 173,696 bytes, the robot's 127,936 and its code 8,152 with a table
+of 36; one 128 x 128 texture each. No memory is added, in RAM or in the GS. A level that is not as measured keeps the released agents (a
+line in the log).
+
+**What stays as released.** The online trials (`RAC3_NET`): the row does nothing there, some of its state is outside the game's memory. Level 11, the round world, where the robot's code cannot walk; the multiplayer levels (no agents). From
+the weapon's fourth version on, the released agents also make four guards around Ratchet, poses the robot does not have: with the row on
+their places read as taken, and the glove throws the egg each time, as the game itself does when they are. The robots cannot climb a
+raised platform: they walk against its edge.
+
+Proofs (headless, the debug menu's level exits, one run at a time):
+
+| Run | Result |
+|---|---|
+| Off against dev (f103ba9), 5,990 frames, level 7, three throws | EE memory the same at every frame, 82 pictures the same |
+| On, level 7, three throws, an enemy held in front | 12 robots made, 12 exploded, 3 enemies killed; the count and both lists back to zero |
+| the same with the fourth version | robots made, enemies killed, no guard made |
+| A save made, overwritten and loaded in level 1, the weapon owned, on against off | every file of the card the same |
+| On, every story level loaded | the robot in place in the 33 levels but 11; thrown and seen in 1 to 8, 10, 13, 14, 16 to 18, 24 |
+| On against off, level 7, five throws in a row | the same: eight at most, the throws past eight use no ammo, all gone at their time, the lists empty |
+| On, level 2: thrown, Ratchet dies with four out, thrown again | the four gone as he comes back, the count and the list at zero; four new ones |
+| On, the pause menu's Weapons page | the glove whole, with its own texture |
+| On against off, level 18: thrown beside the parked Hovership, then he gets in and flies | on: the robots take the ship as a target and explode by it, its health stays 100 of 100, the lists empty. Off: the released agents leave it alone, and are gone when he leaves it |
+
 
 ### Corrected Texts
 

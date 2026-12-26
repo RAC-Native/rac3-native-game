@@ -21,6 +21,8 @@
 //    Fast runs them inside one host frame (rac1's default; a removed compromise). src/enhance/fades.h.
 //  - Tap Triangle (`quick_tap`, rac1's key: 0 Off, 1 two items, 2 three): a short press of Triangle takes the item used before.
 //    src/enhance/controls.h.
+//  - First Agents (`first_agents`, ours: 0 Off, 1 On): the Agents of Doom with the robot level 7 still has from before the released
+//    one, from the next level loaded. Off (the default) is the original. src/enhance/first_agents.h.
 //  - (M20) The Sound page (rac1's Options > Sound rows the host keeps, in advanced_options.txt as rac1's): Mix (`audio_mix`: 0
 //    Original, the SPU2's 16-bit mix, the default; 1 High Precision, the voices summed in float, a limiter at the end) and Speakers
 //    (`audio_channels`: 2 Stereo, the default; 6 5.1; 8 7.1: the voices placed on the speakers). Only the sound heard changes,
@@ -67,6 +69,7 @@ struct Advanced {
     int audio_channels = 2;   // (M20) the Sound page's Speakers: 2 Stereo, 6 (5.1), 8 (7.1) (`audio_channels`)
     bool earlier_saves = true;     // (`earlier_saves 0`: no page row) the earlier games' saves shown on the card: src/host/earlier_saves.h
     bool corrected_texts = false;  // Corrected Texts (`corrected_texts`, rac1's key; src/enhance/corrected_texts.h)
+    bool first_agents = false;     // First Agents (`first_agents`; src/enhance/first_agents.h)
     rac::control::Settings control = control_defaults();  // (control_styles.txt) the control style: src/enhance/control_style.h
     bool operator==(const Advanced&) const = default;
 };
@@ -106,6 +109,8 @@ int advanced_quick_tap();
 int advanced_voice();
 // Corrected Texts: the row (read by src/enhance/corrected_texts.cpp, which applies RAC3_CORRECTED_TEXTS and the data disc)
 bool advanced_corrected_texts();
+// First Agents: the row (read by src/enhance/first_agents.cpp as a level loads)
+bool advanced_first_agents();
 
 // The control style (read by src/enhance/control_style.cpp, on the host's thread and the game's)
 bool advanced_modern();
