@@ -24,7 +24,7 @@ section, which writes the preferences as the page does).
 | Window Size (`window w h`) | 640x480 to 3840x2160, rac1's 16 sizes | 960x720 | done |
 | V-Sync (`vsync`) | Off, On | On | done (the swap interval; with Vulkan (M23) the present mode, a picture held for several refreshes paced by the clock; the game still paced to 60 Hz, `Pacer`) |
 | Frame Rate Cap (`fps_cap`) | 30, 60, 120, 144, 240, Unlimited | 60 | done: 30 shows every second game frame (two game frames a picture); above 60 nothing changes (the game makes 60 pictures a second) |
-| Game Speed (`game_speed`, percent; written only when not 100) | x0.50 to x1.00, steps of x0.10 | x1.00 | in play only, [below](#game-speed); rac1's and rac2's row, last on the Display page. **Not verified** with the game |
+| Game Speed (`game_speed`, percent; written only when not 100) | x0.50 to x1.20, steps of x0.10 | x1.00 | in play only, [below](#game-speed); rac1's and rac2's row, last on the Display page. **Not verified** with the game |
 | Render Resolution (`render_scale`) | Original (the GS's: 512 x 448), x0.50 to x2.00 of the window's | Original | done: the 3D's targets (below) |
 | Aspect Ratio (`aspect`) | 4:3 Original, 16:9, Fill Screen (the window's shape, 4:3 to 32:9) | 4:3 Original | done: the game's state the same as at 4:3 but the sun flare's occlusion (below) |
 | Fit to Screen (`fit`) | Black Bars, Stretch | Black Bars | done |
@@ -213,27 +213,33 @@ DirectX 12, Graphics Original and Enhanced; the HUD and the menus sharp; the pau
 
 ### Game Speed
 
-An accessibility option, as rac1's and rac2's: the game in play at x1.00 (the default) down to x0.50, for who wants more time. Last
-on the Display page, title and pause; kept as `game_speed <percent>` in `graphics_options.txt` (written only when it is not 100), in no
-save. A value between two steps becomes the nearest.
+An accessibility option, as rac1's and rac2's: the game in play at x1.00 (the default), down to x0.50 for who wants more time, or up
+to x1.20 for who wants a faster game. Last on the Display page, title and pause; kept as `game_speed <percent>` in
+`graphics_options.txt` (written only when it is not 100), in no save. A value between two steps becomes the nearest.
 
 - **How**: the host gives the game fewer of its frames a second (`Pacer`, src/host/main.cpp): 30 instead of 60 at x0.50, each on the
   clock's own step. The world, the hero and the timers slow together; nothing of the game's code or memory changes, and at the same
   input each game frame is the one it would have been. The EE's timer 1, by which the main loop decides to catch up, is an ideal
   PS2's (the engine's `rac/ps2/ee_timer.h`), so the game does not try to make up the time.
+- **Over x1.00** (rac1's x1.10 and x1.20): with a Frame Rate Cap over 60 and a display that shows them (or V-Sync off) the clock gives
+  66 or 72 pictures a second, a game frame each. Otherwise the pictures stay as they are and one of them holds one more game frame now
+  and then (`Pacer::frames`; every fifth at x1.20), a small unevenness in the movement.
 - **In play only** (`game_speed_now`, src/host/game_speed.h): a level in memory, its game mode 0
   ([main_loop.md](reversing/main_loop.md), 3.1) and its main loop going round. The pause menu and the map (3), the movies (1), the
   cutscenes (2), the ring while it holds the game (4), the travels (6), the other modes, the title, and the loads and fades that wait
   in a loop of their own run at full speed. Never in online play.
 - **The sound**: the device plays 60 vsyncs of sound a second and the slowed game gives fewer; the mirror ([audio.md](audio.md)) plays
   alone between them, up to the queue's target. The music and the voices keep their pitch and tempo, and each effect starts at the
-  game's moment.
-- **V-Sync and Frame Rate Cap** keep their meaning: while the game is slowed the clock paces it, then the swap interval does again.
+  game's moment. Over x1.00 the game gives more than 60: some are not queued for the mirror (the engine's `snd989_mirror_set_speed`),
+  and what the game sent in one goes with the next one's. A voice line in play then lasts longer than the game's own count of it: the
+  next may cut it or start over it.
+- **V-Sync and Frame Rate Cap** keep their meaning: while the clock paces the game's speed they still limit the pictures, then the swap interval does again.
 - `RAC3_SPEED_LOG=1` prints each change (`[speed] frame N: 50 %`).
 
 **Checked without the game**: the gate (`tests/game_speed/run.sh`) and the host's code compiled. **Not verified**: everything with
 the game. To look at: x0.50 in play, then the pause menu, the map, a vendor, a cutscene, a movie and a travel at full speed; the
 music's pitch, and no clicks; V-Sync on and off; `RAC3_RAMHASH` with `RAC3_GRAPHICS="game_speed 50"` equal to the run without it.
+At x1.10 and x1.20: the same list, with the caps 60 and 120, and the voice lines.
 
 ### Graphics: Original / Enhanced and the presets (M18)
 

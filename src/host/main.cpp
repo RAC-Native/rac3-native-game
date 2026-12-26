@@ -139,6 +139,7 @@
 #include <runtime/ee/ee_thread.h>
 #include <runtime/ee/ps2_fpu.h>
 #include <runtime/iop/iop_modules.h>
+#include <runtime/iop/snd989_iop.h>
 #ifdef RAC3_NET
 #include <net/online.h>
 #endif
@@ -365,9 +366,12 @@ struct Pacer {
 
     // the game frames a picture holds (Options > Graphics > Frame Rate Cap: 2 at 30, else 1: the game always runs at 60 Hz)
     int steps = 1;
-    double speed = 1.0;  // (Game Speed: under 1 the game's frames come less often, on the clock; src/host/game_speed.h)
+    double speed = 1.0;  // (Game Speed: under 1 the game's frames come less often, on the clock; over it more often; src/host/game_speed.h)
+    bool fast_clock = false;  // (over x1.00 with a cap over 60 and a display that shows them: the clock's too, else frames() adds some)
+    double owed = 0.0;        // (the part of a game frame frames() carries to the next picture)
     bool no_swap = false;  // (the swap interval found not to hold the frames, below: the clock's until the settings change)
-    double step() const { return kStep * steps / speed; }
+    bool on_clock() const { return speed < 1.0 || fast_clock; }
+    double step() const { return kStep * steps / (on_clock() ? speed : 1.0); }
 
     GLFWwindow* window = nullptr;
     int hz = 0;  // the refresh the pacing was chosen for: the window's monitor's
@@ -381,12 +385,24 @@ struct Pacer {
         }
         apply();
     }
-    // Game Speed's for the next frames: the clock's steps while the game is slowed, then what V-Sync and the cap gave
+    // Game Speed's for the next frames: the clock's steps while the game is slowed (or faster, fast_clock), then what V-Sync and the cap gave
     void set_speed(double s, bool headless) {
         if (s == speed) return;
         speed = s;
         if (headless) next = glfwGetTime();
         else apply(false);
+    }
+    // The game frames the next picture holds, `n` without Game Speed: over x1.00 one more now and then (at x1.20 every fifth picture),
+    // where the clock does not give more pictures. A turn that is not the plain one (the debug menu's pause) stays as it is
+    int frames(int n) {
+        if (speed <= 1.0 || fast_clock || n != steps) {
+            owed = 0.0;
+            return n;
+        }
+        owed += n * (speed - 1.0);
+        const int more = static_cast<int>(owed + 1e-6);
+        owed -= more;
+        return n + more;
     }
     // the Graphics settings' V-Sync and Frame Rate Cap applied (at the start, and when they change), and Game Speed's (`settings` false)
     void apply(bool settings = true) {
@@ -398,12 +414,12 @@ struct Pacer {
         const bool divides = mult >= 1 && std::abs(hz - 60 * mult) <= mult;
         // (M23: Vulkan presents at each refresh at most: a picture held for several refreshes is the clock's)
         if (settings) no_swap = false;
-        const bool slowed = speed < 1.0;
-        timed = slowed || no_swap || !vsync || !divides || (vulkan && mult * steps != 1);
+        fast_clock = speed > 1.0 && (g.fps_cap == 0 || g.fps_cap > 60) && (!vsync || hz >= 60.0 * speed);
+        timed = on_clock() || no_swap || !vsync || !divides || (vulkan && mult * steps != 1);
         watch = !timed;
         watch_n = 0;
         if (vulkan) vk::set_vsync(vsync);
-        else glfwSwapInterval(!vsync ? 0 : divides && !slowed ? mult * steps : 1);
+        else glfwSwapInterval(!vsync ? 0 : divides && !on_clock() ? mult * steps : 1);
         if (settings) std::printf("[host] display %d Hz, V-Sync %s, %d pictures a second at most: %s\n", hz, vsync ? "on" : "off", 60 / steps,
                     timed ? (vsync ? "the game paced to 60 Hz by the clock, the swap on the display's refresh" : "the game paced to 60 Hz by the clock, no vsync")
                           : mult * steps == 1 ? "a frame per refresh" : "a picture every few refreshes");
@@ -1226,10 +1242,13 @@ int main(int argc, char** argv) {
     uint64_t frame = 0;
     bool game_returned = false;
     // Options > Display > Game Speed: once a turn of the loop that runs a game frame, the game's thread between frames
-    auto speed_frame = [&](bool online_play) {
+    // (`game_frames`: the turn's without it; the turn's with it returned)
+    auto speed_frame = [&](bool online_play, int game_frames) {
         const double s = host::game_speed_now(frame, game_returned || online_play);
         pacer.set_speed(s, headless);
         host::audio_out_set_slowed(s < 1.0);
+        snd989_mirror_set_speed(s);
+        return pacer.frames(game_frames);
     };
     // (M39) this thread's cores (RAC3_PERF_AFFINITY): after the renderer's and the sound's threads are made (they keep the CPUs they
     // started with), before the game's thread (it starts on this one's, then takes its own)
@@ -1482,7 +1501,7 @@ int main(int argc, char** argv) {
                 continue;
             }
             if (game_frames == 1) game_frames = pacer.steps;  // (Frame Rate Cap 30: two game frames a picture)
-            speed_frame(false);
+            game_frames = speed_frame(false, game_frames);
             prof::frame_steps(game_frames);
             bool menu_input = false, in_a_row = false;
 #ifdef RAC3_DEVTOOLS
@@ -1556,10 +1575,11 @@ int main(int argc, char** argv) {
             game_frames = run ? std::min(game_frames, 1) : 0;
             if (!run) ++frames_held;
         }
-        speed_frame(online::online_wanted());
+        const int with_speed = speed_frame(online::online_wanted(), game_frames);
 #else
-        speed_frame(false);
+        const int with_speed = speed_frame(false, game_frames);
 #endif
+        if (with_speed != game_frames) prof::frame_steps(game_frames = with_speed);
         prof::end(ev_zone);
         mrp::prof_frame(frame);
         mrp::frame_hooks_frame(frame);

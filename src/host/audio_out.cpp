@@ -289,6 +289,8 @@ void iop_loop() {
     // (testing) RAC3_IOP_VERIFY: the mirror never alone, so that each of its vsyncs can be compared with the game's IOP's
     const bool verify = std::getenv("RAC3_IOP_VERIFY") != nullptr;
     double last_vsync = 0.0, gap_max = 0.0;
+    double left_out_ms = 0.0;  // (Game Speed over x1.00) the game's last vsync that is not queued: no stall, though nothing comes for it
+    uint64_t left_out = snd989_mirror_left_out();
     int run = 0;
     while (g_iop_run.load(std::memory_order_relaxed)) {
         bool did = false;
@@ -314,7 +316,9 @@ void iop_loop() {
         const double t = now_ms(), step_t0 = g_step_t0_ms.load(std::memory_order_relaxed);
         const int64_t fill = static_cast<int64_t>(g_w.load(std::memory_order_relaxed) - g_r.load(std::memory_order_acquire));
         const double gap_limit = std::clamp(gap_max * 1.25 + 4.0, kAloneGapMs, kAloneMaxGapMs);
-        const bool stalled = (step_t0 != 0.0 && t - step_t0 > kAloneGapMs && t - last_vsync > kAloneGapMs) || t - last_vsync > gap_limit;
+        if (const uint64_t n = snd989_mirror_left_out(); n != left_out) left_out = n, left_out_ms = t;
+        const double seen = std::max(last_vsync, left_out_ms);
+        const bool stalled = (step_t0 != 0.0 && t - step_t0 > kAloneGapMs && t - seen > kAloneGapMs) || t - seen > gap_limit;
         int alone_fill = std::max<int>(2 * kFrame, static_cast<int>(g_device.playback.internalPeriodSizeInFrames) + kFrame / 2);
         // slowed: not a stall but every gap filled, up to the queue's target
         const bool slowed = g_slowed.load(std::memory_order_relaxed);
