@@ -19,8 +19,8 @@ writes `renderer opengl` or `renderer vulkan` with `renderer_set 1`; a file with
 row (first on the Graphics page, in the five languages: Renderer, Moteur de rendu, Renderer, Renderizador, Renderer) shows the
 choice, and the renderer running beside it when it is the other one: `Vulkan (OpenGL)`.
 
-`RAC3_RENDERER` takes comma-separated words: `vulkan` (or `vk`), `d3d12` (`dx12`, [below](#directx-12-windows)), `opengl` (`gl`), `auto` (the auto path headless too, the safety net
-included) choose the API; `batch` / `mrp1` still choose the MRP (docs/rendering.md). A headless run with `RAC3_RENDERER=vulkan` makes
+`RAC3_RENDERER` takes comma-separated words: `vulkan` (or `vk`), `d3d12` (`dx12`, [below](#directx-12-windows)), `opengl` (`gl`), `auto` (the auto path headless
+too) choose the API; `batch` / `mrp1` still choose the MRP (docs/rendering.md). A headless run with `RAC3_RENDERER=vulkan` makes
 an invisible GLFW window without a GL context and no swapchain, and draws into the frame's own image, read back for the screenshots:
 the same test runs as OpenGL's.
 
@@ -30,18 +30,27 @@ blending, subgroup ballot, 128 bytes of push constants, the target formats); a d
 
 ## When Vulkan cannot start
 
-rac1's safety net (since stage A1 the engine's `engine/src/rac/vk/vk_safety.{h,cpp}`, `rac::vk_safety`, once `src/host/vk_safety.{h,cpp}`; `RAC3_VK_MARKERS` and `RAC3_VK_FAIL` keep their names), as rac1's docs/vulkan.md describes it: the shaders built (glslc), a Vulkan 1.3
-loader and driver, a device that passes the check, and the last Vulkan run's markers in the settings' folder (`vk_start_pending`,
-written before the start and removed after 600 frames or a normal close; `vk_failed`, written when the device is lost, which also ends
-the game with a message, docs/native.md "The crash report"): either sends
-every start to OpenGL until the player chooses the Renderer row again. The log's line:
+A start on Vulkan needs the shaders built (glslc), a Vulkan 1.3 loader and driver, and a device that passes the check. Without one of
+them the game opens with OpenGL, tried again at every start. The log's line:
 
 ```
 [renderer] OpenGL instead of Vulkan: <the reason>
 ```
 
-Each path can be tried headless with fake failures, rac1's: `RAC3_VK_FAIL=loader|check|first|crash|lost`, the markers with
-`RAC3_RENDERER=auto RAC3_VK_MARKERS=1` (or a preferences file with `renderer vulkan`, `XDG_CONFIG_HOME` / `RAC3_GRAPHICS_FILE`).
+Each path can be tried headless with fake failures, rac1's: `RAC3_VK_FAIL=loader|check|first|lost`, with `RAC3_RENDERER=auto` (or a
+preferences file with `renderer vulkan`, `XDG_CONFIG_HOME` / `RAC3_GRAPHICS_FILE`).
+
+## After a crash: safe mode
+
+A crash, or a lost graphics card, does not change the renderer. The next start asks, in a small window of its own before the game's:
+start normally, or in safe mode (the engine's [docs/crash-reports.md](../engine/docs/crash-reports.md), "The next start"). Closing the
+game with Alt+F4, the window's X or Exit to Desktop is no crash, also while a level loads.
+
+Safe mode (`graphics_set_safe_mode`, `src/enhance/graphics.h`) is OpenGL and every Graphics row at its default (4:3, Original), in a
+640 x 480 window, for that run only, whatever the preferences or `RAC3_RENDERER` say. The preferences file stays the player's: only the
+rows changed in that run are written, so choosing OpenGL there keeps it. `rac3-safe-mode-test` checks this without a disc.
+
+`RAC3_SAFE_MODE=0` never asks, `1` starts in safe mode, `ask` asks whatever happened. To try it: `RAC3_CRASH_TEST=5`, then start again.
 
 ## DirectX 12 (Windows)
 

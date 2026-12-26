@@ -18,6 +18,8 @@ namespace rac3::host {
 // The controller database and the bindings (a headless run uses neither: its pad is idle, or RAC3_PAD_SCRIPT's; testing:
 // RAC3_HOST_INPUT scripts the devices through the bindings, host_pad.cpp)
 void host_pad_init(GLFWwindow* win, bool headless);
+// The controller database alone, for a window before the game's (main.cpp: the question after a crash)
+void host_pad_mappings();
 // The gamepad's motors stilled and its device let go (the game's end)
 void host_pad_shutdown();
 // Once a host frame, before the game's frame: the devices read into the game's pad. `idle`: the game gets an idle pad

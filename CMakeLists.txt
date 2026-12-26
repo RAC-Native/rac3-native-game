@@ -188,6 +188,8 @@ set(RAC_GAME_OPT_IN
     progress   # the launcher's progress.json
     ps2_card   # the saves to and from PS2 memory cards
     crash      # a crash's report and message
+    safe_start # the question at the start after a crash
+    glyphs     # that question's letters and buttons
 )
 # ---- online play (docs/online-mp.md step A, testing): src/net/online.h over the engine's opt-in module net, taken only when ON ----
 option(RAC3_NET "testing: online play, step A (src/net/online.h; needs an engine with the module net)" OFF)
@@ -433,7 +435,7 @@ target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_formats ra
 target_link_libraries(rac3-native PRIVATE rac::control)  # (the Modern control style's settings, rows and shots; docs/input.md)
 target_link_libraries(rac3-native PRIVATE rac::kept)  # (the settings kept with each save; docs/settings.md)
 target_link_libraries(rac3-native PRIVATE rac::pad)  # (A0: the gamepad's rumble and a DualSense's report, M21's, in the engine; docs/input.md)
-target_link_libraries(rac3-native PRIVATE rac::platform rac::audio rac::vk)  # (A1: the OS, the mix's limiter, the Vulkan safety net; A2: the Vulkan device context)
+target_link_libraries(rac3-native PRIVATE rac::platform rac::audio rac::vk)  # (A1: the OS, the mix's limiter; A2: the Vulkan device context)
 target_link_libraries(rac3-native PRIVATE rac::skin stb_headers)  # (src/render/skins.cpp)
 target_link_libraries(rac3-native PRIVATE rac::look)  # (the levels' light files, the materials' table and GLSL: src/render/mrp_lighting.cpp, mrp_materials.cpp)
 target_link_libraries(rac3-native PRIVATE rac::collision rac::input rac::games)  # (src/host/earlier_saves.cpp; src/perf/collision.cpp; src/host/host_pad.cpp)
@@ -441,6 +443,7 @@ target_link_libraries(rac3-native PRIVATE rac::mods)  # (Options > Mods: src/enh
 target_link_libraries(rac3-native PRIVATE rac::progress)  # (src/host/progress.cpp)
 target_link_libraries(rac3-native PRIVATE rac::ps2_card)  # (--save-list, --save-import, --save-export: src/host/main.cpp)
 target_link_libraries(rac3-native PRIVATE rac::crash)  # (a crash's report and message: src/host/crash_report.cpp)
+target_link_libraries(rac3-native PRIVATE rac::safe_start)  # (the question at the start after a crash: src/host/main.cpp, src/enhance/graphics.cpp)
 target_compile_definitions(rac3-native PRIVATE RAC3_VERSION="${PROJECT_VERSION}")
 target_link_libraries(rac3-native PRIVATE rac::ui)  # (the mouse in the full-screen menus: src/host/menu_mouse.cpp)
 target_link_libraries(rac3-native PRIVATE rac::verify)  # (A3, testing: the behaviour trace's file, the bridge guard's core)
@@ -494,7 +497,12 @@ endif()
 # ---- the skins on made-up pictures, no disc needed: cmake --build build --target rac3-skins-test (tests/skins/skins_test.cpp) ----
 add_executable(rac3-skins-test EXCLUDE_FROM_ALL tests/skins/skins_test.cpp src/render/skins.cpp src/enhance/graphics.cpp)
 target_include_directories(rac3-skins-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(rac3-skins-test PRIVATE rac::platform rac::skin stb_headers)
+target_link_libraries(rac3-skins-test PRIVATE rac::platform rac::skin rac::safe_start stb_headers)
+
+# ---- safe mode's settings, no disc needed: cmake --build build --target rac3-safe-mode-test (tests/safe_mode/safe_mode_test.cpp) ----
+add_executable(rac3-safe-mode-test EXCLUDE_FROM_ALL tests/safe_mode/safe_mode_test.cpp src/enhance/graphics.cpp)
+target_include_directories(rac3-safe-mode-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(rac3-safe-mode-test PRIVATE rac::platform rac::safe_start)
 
 # ---- the mods and their page on made-up mods, no disc needed: cmake --build build --target rac3-mods-test (tests/mods/mods_test.cpp) ----
 add_executable(rac3-mods-test EXCLUDE_FROM_ALL tests/mods/mods_test.cpp src/enhance/mods_page.cpp src/enhance/page_text.cpp)

@@ -297,7 +297,7 @@ A crash writes a report in `<data folder>/crash-reports` and on stderr, and show
 - Then the signal's default action: the process ends with it. The game's thread has a signal stack too, so an overflow of the
   coroutine's stack is reported. No core is needed: the runs keep `ulimit -c` at 0. `scratch/m32/run.sh` and `hunt.sh` run with it.
 - In a window, a lost graphics card (`VK_ERROR_DEVICE_LOST`) ends the game with the same report and a message about the driver,
-  instead of leaving a frozen picture; the next start is on OpenGL as before (docs/vulkan.md).
+  instead of leaving a frozen picture; the next start asks about safe mode, as after any crash (docs/vulkan.md).
 
 ## Proving a wave
 

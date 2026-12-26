@@ -70,8 +70,8 @@ struct Graphics {
 };
 
 // (M23) Why the renderer running is OpenGL when Vulkan was asked for (rac1's RendererWhy: vk::InitFailure's kinds 1..6 in its order,
-// then the safety net's markers, then RAC3_RENDERER's choice)
-enum class RendererWhy { kNone, kNoShaders, kNoDriver, kNoVulkan13, kNoDevice, kMissing, kOther, kStartFailed, kDeviceLost, kEnv };
+// then safe mode, then RAC3_RENDERER's choice)
+enum class RendererWhy { kNone, kNoShaders, kNoDriver, kNoVulkan13, kNoDevice, kMissing, kOther, kSafeMode, kEnv };
 // The renderer the host runs, said once after making its window, and why it is not the one asked for
 void graphics_set_renderer_running(bool vulkan, RendererWhy why, bool d3d12 = false);  // (d3d12: with `vulkan`, its code on Direct3D 12)
 bool graphics_renderer_running_vulkan();
@@ -81,8 +81,6 @@ bool graphics_renderer_running_d3d12();
 void graphics_offer_d3d12(bool offered);
 bool graphics_d3d12_offered();
 RendererWhy graphics_renderer_why();
-// The host's function called when the player chooses the Renderer row (the safety net's markers removed: the engine's rac/vk/vk_safety.h)
-void graphics_set_renderer_chosen_hook(void (*fn)());
 
 // The lists the rows step through (rac1's)
 inline constexpr int kScales[] = {0, 50, 75, 100, 125, 150, 175, 200};
@@ -131,6 +129,11 @@ void graphics_preset_set(Graphics& g, int preset);
 // every setting at its default), then RAC3_GRAPHICS (testing: "key value,key value": the preferences file's keys) applied
 const Graphics& graphics();
 void graphics_load(bool enhancements);
+// Safe mode, chosen by the player after a crash (the engine's docs/crash-reports.md, "The next start"), after graphics_load: the defaults
+// in a 640 x 480 window for this run, the Renderer and GPU rows as they were (the host runs OpenGL). The preferences file then takes only
+// the rows the player changes
+void graphics_set_safe_mode();
+bool graphics_safe_mode();
 // A change (the debug menu): the settings replaced, the preferences written at the next graphics_frame; the serial bumped
 void graphics_set(const Graphics& g);
 uint32_t graphics_serial();
