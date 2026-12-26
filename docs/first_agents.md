@@ -103,6 +103,11 @@ The remaining sound slots come from the released agent. The joint table reuses t
 paired lights for the two shot origins. The model, spare headers and tables fit inside class
 6874's 173,696 bytes. Nothing is installed in the class dispatch table or saved on the card.
 
-The one-mip layout is still in use pending a palette choice. A three-mip alternative is to
-choose a resident palette at load by the smallest squared colour error over the robot's image,
-keeping alpha exact. That leaves the 32×32 upload available and other textures untouched.
+The loader chooses the resident CT32 palette with the least squared RGB error across the
+128×128 image. It decodes the CSM1 ordering first and requires an exact alpha match.
+The 64×64 and 32×32 mips use 2×2 and 4×4 colour averages of the original full-resolution
+image, quantized to that same palette. The only primary-file changes are the agent's palette
+reference and the contents of its 32×32 upload. No shared palette or upload descriptor changes.
+A disc survey of all 34 story levels found a matching upload and an opaque palette choice
+in each. The per-channel RMS error on the base image was under 8 on a 0–255 scale.
+Colours can vary a little between levels.

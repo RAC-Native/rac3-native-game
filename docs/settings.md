@@ -753,7 +753,8 @@ uses its airborne animation for the missing guard pose. It keeps its five sound 
 the additional sounds and animation cues supplied by the released model on the same disc.
 
 The loader checks the disc data and fits the replacement inside the existing model and texture
-allocations. The round world (level 11), multiplayer levels and online trials keep the released
+allocations. All three texture sizes are used. Colours can vary slightly because the robot uses
+the closest palette already loaded in each level. The round world (level 11), multiplayer levels and online trials keep the released
 behaviour. See [First Agents](first_agents.md) for the code paths and known limitations.
 
 ### Corrected Texts

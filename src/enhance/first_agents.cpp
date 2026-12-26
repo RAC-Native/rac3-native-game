@@ -10,9 +10,12 @@
 #include <runtime/kernel/ee_memory.h>
 
 #include <algorithm>
+#include <array>
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rac3::enhance {
@@ -77,7 +80,7 @@ void prepare_model(std::vector<uint8_t>& model, const std::vector<uint8_t>& data
     // Keep the robot's four joint paths. The two released shot origins use the paired
     // lights (also used by both draw routines), with one of the pair for single shots.
     const uint32_t paths = read_u32(model, 0x1c);
-    const uint32_t expanded = append(model.data() + paths, 4 * 5);
+    const uint32_t expanded = static_cast<uint32_t>(model.size());
     constexpr uint32_t source[] = {0, 1, 2, 3, 0, 1, 2, 3, 2, 3};
     model.resize(expanded + 4 + sizeof source);
     put(0x1c, expanded);
@@ -141,13 +144,14 @@ bool robot_read(Robot& r, std::string& error) {
         out.assign(from.begin() + at, from.begin() + at + n);
         return true;
     };
-    if (read_u32(index, tex + 4) != (kSide << 16 | kSide) || !cut(data, model, kModelSize, r.model) || !cut(data, texels, kPixels + kPixels / 4, r.texels) ||
+    if (read_u32(index, tex + 4) != (kSide << 16 | kSide) || !cut(data, model, kModelSize, r.model) || !cut(data, texels, kPixels, r.texels) ||
         !cut(gs_ram, palette, kPalette, r.palette))
         return error = "level 7's robot is not as expected", false;
     if (agent > data.size() || kAgentSize > data.size() - agent || fnv(data.data() + agent, kAgentSize) != kAgentSum ||
         fnv(r.model.data(), kModelSize) != kModelSum || fnv(r.texels.data(), kPixels) != kTextureSum || fnv(r.palette.data(), kPalette) != kPaletteSum)
         return error = "level 7's robot is not the one known", false;
     prepare_model(r.model, data, agent);
+    if (r.model.size() > kAgentSize) return error = "the adapted robot does not fit", false;
     return true;
 }
 
@@ -166,8 +170,107 @@ const Robot* robot() {
 struct Level {
     int level = 0;
     uint32_t core = 0, model = 0, texels = 0;
+    std::vector<uint8_t> texture;
 };
 Level g_level;
+
+// T8 indices address CT32 colours in CSM1 order (swap bits 3 and 4).
+struct Colour {
+    uint8_t r, g, b, a;
+};
+static_assert(sizeof(Colour) == 4);
+using Palette = std::array<Colour, 256>;
+
+Palette decode(const uint8_t* bytes) {
+    Palette colours;
+    for (unsigned i = 0; i < colours.size(); ++i) {
+        const unsigned slot = (i & ~24u) | ((i & 8) << 1) | ((i & 16) >> 1);
+        std::memcpy(&colours[i], bytes + 4 * slot, 4);
+    }
+    return colours;
+}
+
+// All used robot colours are opaque. Preserve alpha exactly, including on the mips.
+int nearest(const Palette& palette, Colour c, uint8_t& index) {
+    int best = INT_MAX;
+    for (unsigned i = 0; i < palette.size(); ++i) {
+        const Colour p = palette[i];
+        if (p.a != c.a) continue;
+        const int r = p.r - c.r, g = p.g - c.g, b = p.b - c.b;
+        const int error = r * r + g * g + b * b;
+        if (error < best) {
+            best = error;
+            index = static_cast<uint8_t>(i);
+            if (!error) break;
+        }
+    }
+    return best;
+}
+
+// Do not touch shared palettes. Find the resident palette with least squared
+// RGB error over the full image, then downsample from the original colours.
+bool texture(const Robot& r, uint32_t index, uint32_t gs, uint32_t size, uint32_t mip2, uint32_t tex, Level& l) {
+    const Palette source = decode(r.palette.data());
+    std::array<unsigned, 256> uses{};
+    for (uint8_t pixel : r.texels) ++uses[pixel];
+    Palette best{};
+    std::array<uint8_t, 256> remap{};
+    uint64_t score = UINT64_MAX;
+    const uint8_t alpha = source[r.texels.front()].a;
+    uint32_t page = 0;
+    bool upload = false;
+    for (uint32_t i = 0; i < lw(index); ++i) {
+        const uint32_t e = index + lw(index + 4) + 16 * i;
+        const uint32_t at = lw(e + 8);
+        if (at > size || size - at < kPalette || lw(e + 12) != at) continue;
+        if (at == mip2 && lw(e) == 0x13 && lhu(e + 4) == kSide / 4 && lhu(e + 6) == kSide / 4) upload = true;
+        if (lw(e) != 0 || lw(e + 4) != 0 || at % 256 != 0 || !score) continue;
+        const Palette candidate = decode(static_cast<const uint8_t*>(ee_ram_ptr_read(gs + at)));
+        std::array<uint8_t, 256> map{};
+        uint64_t error = 0;
+        for (unsigned j = 0; j < uses.size() && error < score; ++j) {
+            if (!uses[j]) continue;
+            const int d = nearest(candidate, source[j], map[j]);
+            if (d == INT_MAX) {
+                error = UINT64_MAX;
+                break;
+            }
+            error += static_cast<uint64_t>(d) * uses[j];
+        }
+        if (error < score) {
+            score = error;
+            page = at / 256;
+            best = candidate;
+            remap = map;
+        }
+    }
+    if (!upload || score == UINT64_MAX) return false;
+
+    l.texture.resize(kPixels + kPixels / 4);
+    std::transform(r.texels.begin(), r.texels.end(), l.texture.begin(), [&](uint8_t p) { return remap[p]; });
+    std::array<uint8_t, kPixels / 16> small{};
+    for (unsigned block : {2u, 4u}) {
+        uint8_t* out = block == 2 ? l.texture.data() + kPixels : small.data();
+        for (unsigned y = 0; y < kSide; y += block) {
+            for (unsigned x = 0; x < kSide; x += block) {
+                unsigned red = 0, green = 0, blue = 0;
+                for (unsigned dy = 0; dy < block; ++dy)
+                    for (unsigned dx = 0; dx < block; ++dx) {
+                        const Colour c = source[r.texels[(y + dy) * kSide + x + dx]];
+                        red += c.r;
+                        green += c.g;
+                        blue += c.b;
+                    }
+                const unsigned n = block * block;
+                auto mean = [n](unsigned v) { return static_cast<uint8_t>((v + n / 2) / n); };
+                nearest(best, {mean(red), mean(green), mean(blue), alpha}, *out++);
+            }
+        }
+    }
+    sh(tex + 10, static_cast<uint16_t>(page));
+    ee_copy_in(gs + mip2, small.data(), small.size());
+    return true;
+}
 
 void overlay_note(int level) {
     g_level = Level{};
@@ -194,35 +297,27 @@ void overlay_note(int level) {
     const uint32_t tex = index + lw(index + 0x3c) + 16u * lbu(index + rec + 0x10);
     const uint32_t mip2 = lhu(tex + 12) * 256u;
     l.texels = lw(index + 0x60) + lw(tex);
-    uint32_t upload = 0;
-    for (uint32_t i = 0; i < lw(index); ++i) {
-        const uint32_t e = index + lw(index + 4) + 16 * i;
-        if (lw(e) == 0x13 && lhu(e + 4) == kSide / 4 && lhu(e + 6) == kSide / 4 && lw(e + 8) == mip2) upload = e;
-    }
     const uint32_t size = lw(index + 0x8c);
-    if (!upload || !l.model || end <= l.model || end - l.model < kAgentSize || l.texels > size || size - l.texels < kPixels + kPixels / 4 ||
+    const uint32_t gs_size = lw(file + 8 * static_cast<uint32_t>(PrimaryRange::GsRam) + 4);
+    if (!l.model || end <= l.model || end - l.model < kAgentSize || l.texels > size || size - l.texels < kPixels + kPixels / 4 ||
         lhu(tex + 4) != kSide || lhu(tex + 6) != kSide || lhu(tex + 8) != 3) {
         std::fprintf(stderr, "[first agents] level %d: unexpected layout, the released agents stay\n", level);
         return;
     }
     const Robot* r = robot();
     if (!r) return;
-    // the texture: one mip in the released agents' format of it, its palette (16 x 16 CT32) in the smallest mip's kilobyte
-    sh(tex + 8, 1);
-    sh(tex + 10, mip2 / 256u);
-    sh(tex + 12, 0xffff);
-    sw(upload, 0);
-    sh(upload + 4, 16);
-    sh(upload + 6, 16);
-    ee_copy_in(gs_ram + mip2, r->palette.data(), kPalette);
-    g_level = l;
+    if (!texture(*r, index, gs_ram, gs_size, mip2, tex, l)) {
+        std::fprintf(stderr, "[first agents] level %d: no matching texture space, the released agents stay\n", level);
+        return;
+    }
+    g_level = std::move(l);
 }
 
 void unpacked_note(uint32_t src, uint32_t dst) {
     if (!g_level.core || src != g_level.core) return;
     const Robot& r = *robot();
     ee_copy_in(dst + g_level.model, r.model.data(), r.model.size());
-    ee_copy_in(dst + g_level.texels, r.texels.data(), r.texels.size());
+    ee_copy_in(dst + g_level.texels, g_level.texture.data(), g_level.texture.size());
     std::printf("[first agents] level %d: the robot is in (model 0x%08x)\n", g_level.level, dst + g_level.model);
     g_level = Level{};
 }
