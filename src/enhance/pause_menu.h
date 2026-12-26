@@ -1,5 +1,6 @@
 #pragma once
 #include <enhance/advanced.h>
+#include <enhance/bug_fixes.h>
 #include <enhance/graphics.h>
 #include <enhance/graphics_page.h>
 #include <enhance/language.h>
@@ -10,6 +11,8 @@
 #include <render/skins.h>
 #include <runtime/kernel/ee_memory.h>
 #include <algorithm>
+#include <cstdio>
+#include <iterator>
 
 namespace rac3::enhance {
 
@@ -50,12 +53,13 @@ inline PauseList pause_menu(Section section, int action, int direction) {
     case Section::Display:
     case Section::Graphics: {
         const auto& page = graphics_page();
-        constexpr int split = 14; // kGraphics, first picture setting
+        constexpr int split = 15; // kGraphics, first picture setting
         constexpr const char* hints[] = {"Restart to apply",         "Restart to apply",       "Window or full screen",  "Full-screen monitor",
                                          "Size in windowed mode",    "Sync to the monitor",    "Maximum frames per second",
                                          "3D resolution only",       "Width of the game view", "Black bars or stretch",
                                          "Counter placement",        "Camera viewing angle",   "Detail of distant objects",
-                                         "Texture resolution",       "Picture effects",        "Apply a group of settings",
+                                         "Texture resolution",       "Smooth edges, sharp HUD",
+                                         "Picture effects",          "Apply a group of settings",
                                          "Scene lighting quality",   "Darkness of shadows",    "Shadow range",
                                          "Moving shadows",           "Extra light sources",    "Shading in corners",
                                          "Depth of contact shadows", "Sunbeam quality",        "Airborne particles",
@@ -75,6 +79,20 @@ inline PauseList pause_menu(Section section, int action, int direction) {
         for (int i = display ? 0 : split; i < (display ? split : page.rows); ++i) {
             if (i > split && !graphics().enhanced) break;
             add(page, i, i < static_cast<int>(std::size(hints)) ? hints[i] : page.name);
+        }
+        if (display) {  // Game Speed, last: the graphics page's indices stay as they are
+            auto g = graphics();
+            const auto at = std::find(std::begin(kSpeeds), std::end(kSpeeds), g.game_speed);
+            int i = at != std::end(kSpeeds) ? static_cast<int>(at - std::begin(kSpeeds)) : static_cast<int>(std::size(kSpeeds)) - 1;
+            if (action == static_cast<int>(list.rows.size())) {
+                const int n = static_cast<int>(std::size(kSpeeds));
+                i = direction ? std::clamp(i + (direction > 0 ? 1 : -1), 0, n - 1) : (i + 1) % n;
+                g.game_speed = kSpeeds[i];
+                graphics_set(g);
+            }
+            char value[16];
+            std::snprintf(value, sizeof value, "x%d.%02d", kSpeeds[i] / 100, kSpeeds[i] % 100);
+            list.rows.push_back({page_text("Game Speed"), value, page_text("Slower in play, not in menus"), RowType::Choice});
         }
         break;
     }
@@ -118,6 +136,16 @@ inline PauseList pause_menu(Section section, int action, int direction) {
         list.rows.back().type = RowType::Choice;  // (Off, 2, 3)
         toggle(0x143955, "Help text", "Show gameplay tips.");
         toggle(0x143954, "Spoken help", "Play spoken tips.");
+        for (size_t i = 0; i < bug_fixes().count(); ++i) {
+            const auto& fix = bug_fixes()[i];
+            bool on = bug_fixes().row(fix.number);
+            if (action == static_cast<int>(list.rows.size())) {
+                on = direction ? direction > 0 : !on;
+                bug_fixes().set(fix.number, on);
+                advanced_changed();
+            }
+            list.rows.push_back({page_text(fix.name), page_text(on ? "On" : "Off"), page_text(fix.help), RowType::Toggle});
+        }
         break;
     case Section::Mods: return mods_page(action, direction);
     default: return host::pause_controls(section, action, direction);

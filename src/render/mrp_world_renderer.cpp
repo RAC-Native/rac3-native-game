@@ -12,6 +12,7 @@
 #include <mrp/mrp_batch.h>
 #include <mrp/world_assets.h>
 #include <profiler/host_profiler.h>
+#include <render/mrp_fxaa.h>
 #include <render/mrp_lighting.h>
 #include <render/mrp_materials.h>
 #include <render/mrp_moby_renderer.h>
@@ -846,6 +847,7 @@ LitLocs g_lit_loc[kProgSlots];
 bool g_lit_now = false;  // (M12) the mark being drawn is lit (the world and the mobys of a lit frame): the lit variants bound
 PostTarget g_post_target;  // (M12) the 3D's target as its last lit batch was drawn into it (the post pass's)
 bool g_part_now = false;
+bool g_fxaa_now = false;  // (Anti-Aliasing) the mark being drawn is the world or the mobys of a frame FXAA smooths: its target kept
 bool g_part_frame = false;  // (M14) this frame has ambient particles (particles_wanted at its first place)   // (M14) the mark being drawn is the world or the mobys of a frame with ambient particles: its target kept
 GLuint g_samplers[16] = {};
 GLuint g_vao = 0, g_tfrag_vao = 0;
@@ -2915,7 +2917,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     }
     ++g_st.batches;
     const gs::DrawState& st = k.st;
-    if ((g_lit_now || g_part_now) && hs.depth_mode == 2) {  // (M12: the post pass's target, a render target with its depth; M14 the particles')
+    if ((g_lit_now || g_part_now || g_fxaa_now) && hs.depth_mode == 2) {  // (M12: the post pass's target, a render target with its depth; M14 the particles')
         GLint fb = 0;
         if (vk::is_active()) {  // (M23: the render target's page; fbo != 0 its mark)
             g_post_target.vk_page = gs::vk_bound_page();
@@ -4817,6 +4819,7 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
     g_lit_now = lighting_active() && sp->pass <= kPassMobyRange;
     g_fx_now = fx_range(sp->pass);  // (M59)
     g_part_now = g_part_frame && sp->pass <= kPassMobyRange;
+    g_fxaa_now = enhance::graphics().fxaa && sp->pass <= kPassMobyRange;
     const bool vkon = vk::is_active();
     VkDrawState ds;
     if (vkon) {  // (M23) the frame's words (in this Vulkan frame's ring), set 0 and the index buffer
@@ -5002,9 +5005,18 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
             particles_draw(g_post_target, wf.cap->view, zab, focal, g_ndc);
         }
     }
+    if (g_fxaa_now && sp->pass == kPassMobyRange) {  // (Anti-Aliasing) the 3D done, the effects and the 2D still to come
+        bool last = true;
+        for (const ScenePass& x : S.passes) last = last && !(x.pass == kPassMobyRange && &x > sp);
+        if (last && g_post_target.fbo != 0) {
+            const prof::Zone fxaa_zone(prof::kGpuFxaa);
+            fxaa_pass(g_post_target);
+        }
+    }
     g_lit_now = false;
     g_fx_now = false;
     g_part_now = false;
+    g_fxaa_now = false;
     if (!vkon) {
     glBindVertexArray(0);
     glUseProgram(0);

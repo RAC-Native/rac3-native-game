@@ -31,6 +31,9 @@ void audio_out_set(int channels, bool hp);
 void audio_out_step(bool in_step);
 // The host holds the game (the debug menu's pause): the mirror does not play alone meanwhile.
 void audio_out_hold(bool held);
+// Game Speed slows the game (fewer vsyncs a second than the device plays): the mirror plays alone between its vsyncs, so the music
+// and the voices keep their pitch and tempo and each effect starts at the game's moment (rac1's and rac2's way).
+void audio_out_set_slowed(bool on);
 // Closes the device and finishes the WAV file (its header's sizes).
 void audio_out_stop();
 

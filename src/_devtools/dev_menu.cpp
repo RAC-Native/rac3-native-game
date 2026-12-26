@@ -783,6 +783,7 @@ void graphics_rows() {
     static const char* const kTex[] = {"Full", "Original (PS2)"};
     combo("Texture Detail", tex, kTex, 2);
     g.texture_full = tex == 0;
+    ImGui::Checkbox("Anti-Aliasing (FXAA over the 3D)", &g.fxaa);
     {  // (M18) rac1's switch and preset (the rows under them: the in-game page, or gfx:<key>=<value>)
         int enh = g.enhanced ? 1 : 0;
         static const char* const kEnh[] = {"Original (the PS2's picture)", "Enhanced"};

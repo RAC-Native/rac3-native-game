@@ -145,6 +145,7 @@ constexpr Text kTexts[] = {
     {{"Camera viewing angle", "Angle de la caméra", "Blickwinkel der Kamera", "Ángulo de visión", "Angolo di visuale"}},
     {{"Detail of distant objects", "Détail des objets éloignés", "Details entfernter Objekte", "Detalle de objetos lejanos", "Dettaglio oggetti lontani"}},
     {{"Texture resolution", "Résolution des textures", "Texturauflösung", "Resolución de texturas", "Risoluzione texture"}},
+    {{"Smooth edges, sharp HUD", "Bords lissés, HUD net", "Glatte Kanten, scharfes HUD", "Bordes suaves, HUD nítido", "Bordi morbidi, HUD nitido"}},
     {{"Apply a group of settings", "Appliquer un profil", "Grafikprofil anwenden", "Aplicar un perfil", "Applica un profilo grafico"}},
     {{"Scene lighting quality", "Qualité de l'éclairage", "Qualität der Beleuchtung", "Calidad de iluminación", "Qualità illuminazione"}},
     {{"Darkness of shadows", "Intensité des ombres", "Dunkelheit der Schatten", "Intensidad de sombras", "Intensità delle ombre"}},
@@ -175,6 +176,8 @@ constexpr Text kTexts[] = {
     {{"Monitor", "Moniteur", "Bildschirm", "Monitor", "Monitor"}},  // (rac1)
     {{"Window Size", "Taille de fenêtre", "Fenstergröße", "Tamaño de ventana", "Finestra"}},  // (rac1)
     {{"V-Sync", "V-Sync", "V-Sync", "V-Sync", "V-Sync"}},
+    {{"Game Speed", "Vitesse du jeu", "Spieltempo", "Velocidad del juego", "Velocità di gioco"}},  // (rac1)
+    {{"Slower in play, not in menus", "Ralentit le jeu, pas les menus", "Nur im Spiel, nicht in Menüs", "Más lento al jugar, no en menús", "Rallenta il gioco, non i menu"}},
     {{"Frame Rate Cap", "Limite FPS", "Bildratenlimit", "Límite de FPS", "Limite FPS"}},  // (rac1)
     {{"Render Resolution", "Résolution 3D", "Renderauflösung", "Resolución 3D", "Risoluzione 3D"}},  // (rac1)
     {{"Aspect Ratio", "Format d'image", "Seitenverhältnis", "Relación de aspecto", "Formato"}},  // (rac1)
@@ -183,6 +186,7 @@ constexpr Text kTexts[] = {
     {{"Field of View", "Champ de vision", "Sichtfeld", "Campo de visión", "Campo visivo"}},  // (rac1)
     {{"Level of Detail", "Niveau de détail", "Detailstufe", "Nivel de detalle", "Livello di dettaglio"}},  // (rac1)
     {{"Texture Detail", "Détail des textures", "Texturdetail", "Detalle de texturas", "Dettaglio texture"}},  // (rac1)
+    {{"Anti-Aliasing", "Anticrénelage", "Kantenglättung", "Antialiasing", "Antialiasing"}},  // (rac1)
     {{"Graphics", "Graphismes", "Grafik", "Gráficos", "Grafica"}},  // (rac1)
     {{"Preset", "Préréglage", "Voreinstellung", "Preajuste", "Preset"}},  // (rac1)
     {{"Lighting", "Éclairage", "Beleuchtung", "Iluminación", "Illuminazione"}},  // (rac1)
@@ -290,6 +294,9 @@ constexpr Text kTexts[] = {
     {{"Intro Movies", "Vidéos d'intro", "Intro-Filme", "Vídeos de intro", "Filmati iniziali"}},
     {{"Fades", "Fondus", "Blenden", "Fundidos", "Dissolvenze"}},  // (rac1)
     {{"Corrected Texts", "Textes corrigés", "Korrigierte Texte", "Textos corregidos", "Testi corretti"}},
+    {{"Fix: Comic Objects", "Corr. objets des BD", "Fix: Comic-Objekte", "Corr.: objetos cómic", "Corr.: oggetti fumetti"}},
+    {{"Qwark's carried objects stay visible.", "Les objets portés par Qwark restent visibles.", "Von Qwark getragene Objekte bleiben sichtbar.",
+      "Los objetos que lleva Qwark siguen visibles.", "Gli oggetti portati da Qwark restano visibili."}},
     {{"Skip", "Passer", "Überspringen", "Saltar", "Salta"}},
     {{"Fast", "Rapides", "Schnell", "Rápidos", "Rapide"}},  // (rac1)
     {{"Same as Text", "Comme le texte", "Wie der Text", "Como el texto", "Come il testo"}},  // (rac1)

@@ -65,6 +65,7 @@ bool g_f32 = false;
 int g_asked_ch = 2;  // the channels last asked for: g_ch is fewer when the device does not take them (audio_out_set compares these)
 std::atomic<uint64_t> g_w{0}, g_r{0};
 std::atomic<double> g_last_push_ms{0.0};
+std::atomic<int> g_target_now{kStartTarget};  // (the reader's target, for the IOP thread)
 std::atomic<uint64_t> g_underruns{0}, g_skips{0}, g_alone_frames{0};
 
 // The device side's state (its thread only).
@@ -97,6 +98,7 @@ void pull(ma_device*, void* out, const void*, ma_uint32 frames_u) {
     Reader& rd = g_rd;
     const double t = now_ms();
     g_last_pull_ms.store(t, std::memory_order_relaxed);
+    g_target_now.store(rd.target, std::memory_order_relaxed);
     const uint64_t w = g_w.load(std::memory_order_acquire);
     uint64_t r = g_r.load(std::memory_order_relaxed);
     int64_t fill = static_cast<int64_t>(w - r);
@@ -249,6 +251,7 @@ std::thread g_iop;
 std::atomic<bool> g_iop_run{false};
 std::atomic<double> g_step_t0_ms{0.0};  // the game frame the game's thread is in: its start (0 between frames)
 std::atomic<bool> g_held{false};        // the host holds the game: no frames alone
+std::atomic<bool> g_slowed{false};      // Game Speed: every gap between the game's vsyncs filled (audio_out_set_slowed)
 constexpr double kAloneGapMs = 20.0, kAloneMaxGapMs = 100.0;
 AudioLimiter g_iop_limiter;  // (M20: the high-precision mix's end on the IOP thread)
 bool g_mirror = false;       // (the mirror plays: the IOP thread runs while a device is open)
@@ -292,14 +295,16 @@ void iop_loop() {
         while (snd989_mirror_next(buf, mp, ch, fp, fmp)) {
             push();
             const double t = now_ms();
-            if (run == 0 && last_vsync != 0.0) gap_max = std::max(std::min(t - last_vsync, kAloneMaxGapMs), gap_max * 0.995);
+            if (run == 0 && last_vsync != 0.0 && !g_slowed.load(std::memory_order_relaxed))  // (the host's own rhythm)
+                gap_max = std::max(std::min(t - last_vsync, kAloneMaxGapMs), gap_max * 0.995);
             last_vsync = t;
             did = true;
         }
         if (did) {
             if (run != 0) {
                 static int logged = 0;
-                if (logged++ < 20) std::fprintf(stderr, "[audio] the game's thread stalled: %d frames (%.0f ms) played by the IOP alone\n", run, run * 1000.0 / 60.0);
+                if (!g_slowed.load(std::memory_order_relaxed) && logged++ < 20)
+                    std::fprintf(stderr, "[audio] the game's thread stalled: %d frames (%.0f ms) played by the IOP alone\n", run, run * 1000.0 / 60.0);
                 run = 0;
             }
             continue;
@@ -310,8 +315,11 @@ void iop_loop() {
         const int64_t fill = static_cast<int64_t>(g_w.load(std::memory_order_relaxed) - g_r.load(std::memory_order_acquire));
         const double gap_limit = std::clamp(gap_max * 1.25 + 4.0, kAloneGapMs, kAloneMaxGapMs);
         const bool stalled = (step_t0 != 0.0 && t - step_t0 > kAloneGapMs && t - last_vsync > kAloneGapMs) || t - last_vsync > gap_limit;
-        const int alone_fill = std::max<int>(2 * kFrame, static_cast<int>(g_device.playback.internalPeriodSizeInFrames) + kFrame / 2);
-        if (!verify && !g_held.load(std::memory_order_relaxed) && last_vsync != 0.0 && stalled && fill < alone_fill) {
+        int alone_fill = std::max<int>(2 * kFrame, static_cast<int>(g_device.playback.internalPeriodSizeInFrames) + kFrame / 2);
+        // slowed: not a stall but every gap filled, up to the queue's target
+        const bool slowed = g_slowed.load(std::memory_order_relaxed);
+        if (slowed) alone_fill = std::max(alone_fill, g_target_now.load(std::memory_order_relaxed));
+        if (!verify && !g_held.load(std::memory_order_relaxed) && last_vsync != 0.0 && (stalled || slowed) && fill < alone_fill) {
             snd989_mirror_alone(buf, mp, ch, fp, fmp);
             push();
             g_alone_frames.fetch_add(1, std::memory_order_relaxed);
@@ -506,6 +514,8 @@ void audio_out_set(int channels, bool hp) {
 void audio_out_step(bool in_step) { g_step_t0_ms.store(in_step ? now_ms() : 0.0, std::memory_order_relaxed); }
 
 void audio_out_hold(bool held) { g_held.store(held, std::memory_order_relaxed); }
+
+void audio_out_set_slowed(bool on) { g_slowed.store(on, std::memory_order_relaxed); }
 
 void audio_out_stop() {
     if (g_iop_run.exchange(false)) {
