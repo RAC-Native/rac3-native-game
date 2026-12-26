@@ -2,6 +2,7 @@
 // per line) and the pages' rows. Host code.
 #include <enhance/advanced.h>
 
+#include <enhance/bug_fixes.h>
 #include <enhance/corrected_texts.h>
 #include <enhance/voice.h>
 
@@ -80,6 +81,7 @@ std::atomic<bool> g_pressed_since_movie{false};  // (Intro Movies: a button pres
 
 // orig: (none) one key's value applied; false: not a key of ours
 bool apply_key(Advanced& a, const char* key, const char* val) {
+    if (bug_fixes().read(key, val)) return true;
     if (std::strcmp(key, "voice_language") == 0) {
         const int c = voice_choice_from_name(val);
         if (c == -2) return false;
@@ -135,7 +137,7 @@ void prefs_write(const Advanced& a) {
     std::snprintf(text, sizeof text, "focus_pause %d\nskip_intro %d\nfades %d\nvoice_language %s\naudio_mix %d\naudio_channels %d\ncorrected_texts %d\nearlier_saves %d\nquick_tap %d\n",
                   a.focus_pause ? 1 : 0, a.skip_intro ? 1 : 0, a.fast_fades ? 0 : 1, voice_choice_name(a.voice), a.audio_hp ? 1 : 0,
                   a.audio_channels, a.corrected_texts ? 1 : 0, a.earlier_saves ? 1 : 0, a.quick_tap);
-    if (!platform::write_file_replace(path, std::string(text))) std::fprintf(stderr, "[advanced] could not write %s\n", path.string().c_str());
+    if (!platform::write_file_replace(path, std::string(text) + bug_fixes().text())) std::fprintf(stderr, "[advanced] could not write %s\n", path.string().c_str());
     g_styles.set(1, a.control);
     const std::string styles = g_styles.save(), at = styles_path().string();
     if (!platform::write_file_replace(styles_path(), styles)) std::fprintf(stderr, "[advanced] could not write %s\n", at.c_str());
@@ -358,6 +360,11 @@ void advanced_set(const Advanced& a) {
     g_corrected_texts.store(g_a.corrected_texts, std::memory_order_release);
     style_publish();
     if (g_keeping) g_kept.choose(kept_values(g_a));  // (the player's choice: general, and for the next save written)
+}
+
+void advanced_changed() {
+    std::lock_guard<std::mutex> lk(g_m);
+    g_dirty = true;
 }
 
 void advanced_frame() {
