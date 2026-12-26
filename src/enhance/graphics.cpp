@@ -18,6 +18,7 @@ namespace {
 Graphics g_g;
 std::mutex g_m;
 std::atomic<uint32_t> g_serial{0};
+std::atomic<uint64_t> g_box{0};  // (graphics_set_picture_box: w | h << 32)
 bool g_enabled = false;  // (the preferences read and written: not in a headless run)
 bool g_dirty = false;
 bool g_rewrite = false;  // (M18: a file from before the switch, written again in the new form at the first frame, as rac1's)
@@ -198,6 +199,7 @@ std::string graphics_prefs_path() {
 void graphics_load(bool enhancements) {
     std::lock_guard<std::mutex> lk(g_m);
     g_enabled = enhancements;
+    if (!enhancements) g_g.render_scale = 0;  // (a headless run: the GS's own pixels, the ones the tests' pictures were made with)
     if (enhancements) {
         if (prefs_read(graphics_prefs_path(), g_g)) std::printf("[graphics] preferences: %s\n", graphics_prefs_path().c_str());
     }
@@ -362,6 +364,12 @@ Enhancements graphics_enhancements(const Graphics& g) {
     e.surface_detail = sun && g.surface_detail;  // (Lighting Original: the surfaces as painted)
     e.pixel_light = sun && g.pixel_light;
     return e;
+}
+
+void graphics_set_picture_box(int w, int h) { g_box.store(static_cast<uint64_t>(static_cast<uint32_t>(w)) | static_cast<uint64_t>(static_cast<uint32_t>(h)) << 32, std::memory_order_relaxed); }
+void graphics_picture_box(int& w, int& h) {
+    const uint64_t b = g_box.load(std::memory_order_relaxed);
+    w = static_cast<int>(static_cast<uint32_t>(b)), h = static_cast<int>(b >> 32);
 }
 
 float graphics_view_aspect(int win_w, int win_h) {

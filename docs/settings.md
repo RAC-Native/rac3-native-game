@@ -22,12 +22,12 @@ section, which writes the preferences as the page does).
 | Display (`display`) | Window, Fullscreen (the primary monitor at its mode) | Window | done |
 | Monitor (`monitor <name>`) | Primary, then the connected monitors by name (GLFW's; two of one name told apart by their place) | Primary | done (M17, rac1's row): fullscreen on it at its mode, a window centred on it (on Wayland the compositor places windows); its refresh for the pacing; kept by name, a monitor not connected at the start falls back to the primary. **Not verified** in a window (every run headless: no monitors listed, the row shows Primary) |
 | Window Size (`window w h`) | 640x480 to 3840x2160, rac1's 16 sizes | 960x720 | done |
+| Aspect Ratio (`aspect`) | 4:3 Original, 16:9, Fill Screen (the window's shape, 4:3 to 32:9) | 4:3 Original | done: the game's state the same as at 4:3 but the sun flare's occlusion (below) |
+| Fit to Screen (`fit`) | Black Bars, Stretch | Black Bars | done |
+| Render Resolution (`render_scale`, percent, 0 Original) | Original (the GS's: 512 x 448), x0.50 to x2.00 of the picture's on the window, the pixels it gives beside it: `x1.50 (2160x1620)` | x1.00 (Original until 0.1.1; a preferences file keeps its own); a headless run Original | done: the 3D's targets (below). The rows, their order and values are every game's: the engine's docs/options-menu.md, "The resolution" |
 | V-Sync (`vsync`) | Off, On | On | done (the swap interval; with Vulkan (M23) the present mode, a picture held for several refreshes paced by the clock; the game still paced to 60 Hz, `Pacer`) |
 | Frame Rate Cap (`fps_cap`) | 30, 60, 120, 144, 240, Unlimited | 60 | done: 30 shows every second game frame (two game frames a picture); above 60 nothing changes (the game makes 60 pictures a second) |
 | Game Speed (`game_speed`, percent; written only when not 100) | x0.50 to x1.00, steps of x0.10 | x1.00 | in play only, [below](#game-speed); rac1's and rac2's row, last on the Display page. **Not verified** with the game |
-| Render Resolution (`render_scale`) | Original (the GS's: 512 x 448), x0.50 to x2.00 of the window's | Original | done: the 3D's targets (below) |
-| Aspect Ratio (`aspect`) | 4:3 Original, 16:9, Fill Screen (the window's shape, 4:3 to 32:9) | 4:3 Original | done: the game's state the same as at 4:3 but the sun flare's occlusion (below) |
-| Fit to Screen (`fit`) | Black Bars, Stretch | Black Bars | done |
 | HUD (`hud`) | 4:3 Original, 16:9, 21:9, 32:9, Fit Screen | 4:3 Original | done (M8): the ammo and bolts panels to the HUD's box's corners in a widened view (below) |
 | Field of View (`fov`) | x0.75 to x1.50 of the original's, both angles | x1.00 | as Aspect Ratio (the widened view's) |
 | Level of Detail (`lod`) | Original, Low, Medium, High, Maximum | Original | done (M8): the passes' LOD distances x2 / x4 / x8 / x16 in the picture's run (below) |
@@ -71,7 +71,7 @@ section, which writes the preferences as the page does).
   headless run.
 - **Render Resolution**: RAC3 draws its 3D into a frame-sized render target (512 x 512, page 244 on level 1) that it copies to the
   screen in 32-pixel strips; the GS replica made that target at the GS's resolution, so the 3D was 512 x 448 scaled to the window
-  whatever the window's size (both renderers). Original keeps that (the default: the pictures as before). Another value makes the
+  whatever the window's size (both renderers). Original keeps that (the pictures as before). Another value makes the
   frame-sized targets that fraction of the view's pixels (`Viewport::rt_kx / rt_ky`, `gs_draw.cpp` `RenderTarget::kx / ky`: the
   targets' drawing, scissors, the strips' sampling, the lens flare's depth reads and the pause menu's stored picture in the GS's
   pixels as before); the 2D is drawn at the window's resolution as it always was. (rac2's c0e3e73a: the same split.)

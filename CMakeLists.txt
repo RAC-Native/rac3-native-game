@@ -184,6 +184,7 @@ set(RAC_GAME_OPT_IN
     skin       # what Ratchet wears: src/render/skins.cpp
     mods       # the mods' list, choices and page: src/enhance/mods_page.cpp
     games      # where the earlier games' saves are
+    settings   # Render Resolution (src/enhance/graphics_page.cpp), the Bug Fixes
     kept       # the settings kept with each save
     progress   # the launcher's progress.json
     ps2_card   # the saves to and from PS2 memory cards
@@ -431,6 +432,7 @@ set_property(SOURCE src/host/ui_atlas.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "$
 target_sources(rac3-native PRIVATE src/host/ui_atlas.cpp)
 target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_formats rac3_vk miniaudio_headers ${CMAKE_DL_LIBS})
 target_link_libraries(rac3-native PRIVATE rac::control)  # (the Modern control style's settings, rows and shots; docs/input.md)
+target_link_libraries(rac3-native PRIVATE rac::settings)  # (Render Resolution, the same in every game: src/enhance/graphics_page.cpp)
 target_link_libraries(rac3-native PRIVATE rac::kept)  # (the settings kept with each save; docs/settings.md)
 target_link_libraries(rac3-native PRIVATE rac::pad)  # (A0: the gamepad's rumble and a DualSense's report, M21's, in the engine; docs/input.md)
 target_link_libraries(rac3-native PRIVATE rac::platform rac::audio rac::vk)  # (A1: the OS, the mix's limiter, the Vulkan safety net; A2: the Vulkan device context)
@@ -494,7 +496,7 @@ endif()
 # ---- the skins on made-up pictures, no disc needed: cmake --build build --target rac3-skins-test (tests/skins/skins_test.cpp) ----
 add_executable(rac3-skins-test EXCLUDE_FROM_ALL tests/skins/skins_test.cpp src/render/skins.cpp src/enhance/graphics.cpp)
 target_include_directories(rac3-skins-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(rac3-skins-test PRIVATE rac::platform rac::skin stb_headers)
+target_link_libraries(rac3-skins-test PRIVATE rac::platform rac::settings rac::skin stb_headers)
 
 # ---- the mods and their page on made-up mods, no disc needed: cmake --build build --target rac3-mods-test (tests/mods/mods_test.cpp) ----
 add_executable(rac3-mods-test EXCLUDE_FROM_ALL tests/mods/mods_test.cpp src/enhance/mods_page.cpp src/enhance/page_text.cpp)

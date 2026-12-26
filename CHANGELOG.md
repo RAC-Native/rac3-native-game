@@ -6,6 +6,10 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 
 ## Unreleased
 
+- **Render Resolution, the same in every game** (Options > Display). A new installation draws the 3D at the window's resolution
+  (x1.00): before, it started at Original, the PS2's 512 x 448. The row shows the pixels each value gives, and comes after Window Size,
+  Aspect Ratio and Fit to Screen. **Who already plays keeps their value**, Original too if they never changed it: set it to x1.00 for the
+  sharper picture.
 - **One shadow, not two.** With Graphics: Enhanced and the sun's shadows, the original game's shadows under the characters were drawn as
   well. Now they are hidden while the new ones are there, and back where there are none (indoors, or with Lighting: Original).
 - **The right speed on a second monitor.** With V-Sync on, the game was paced for the monitor of Options > Display (or the main
