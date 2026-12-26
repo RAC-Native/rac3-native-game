@@ -41,8 +41,8 @@ engine/            rac-engine, the engine the native ports share: a git submodul
                    (the gamepad's rumble and a DualSense's report, once src/host/rumble.* and dualsense.*:
                    docs/input.md). Since stage A1 (2026-12-07): rac::platform (once src/platform/*.cpp; RAC3's
                    knobs RAC_KNOB_COROUTINE 0 = ucontext, RAC_KNOB_WIN32_THREAD_LIST 0), rac::io (src/io/),
-                   rac::audio (the mix's limiter, once src/host/audio_limiter.h: docs/audio.md) and rac::vk (the
-                   Vulkan safety net, once src/host/vk_safety.*: docs/vulkan.md). Since stage A2 (2026-12-07):
+                   rac::audio (the mix's limiter, once src/host/audio_limiter.h: docs/audio.md) and rac::vk (rac::safe_start's
+                   question after a crash took its safety net's place: docs/vulkan.md). Since stage A2 (2026-12-07):
                    rac::profiler (once src/profiler/), rac::jobs (the job pool, once src/jobs/: nothing calls it yet;
                    RAC_KNOB_JOBS_ONE_CALLER 0) and rac::vk's device context (once runtime/vk/vk_context.*;
                    RAC_KNOB_VK_RAY_TRACING 0). Since stage A3 (2026-12-08): rac::verify (the behaviour trace's file and the

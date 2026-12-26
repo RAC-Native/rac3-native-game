@@ -2,6 +2,7 @@
 #include <enhance/graphics.h>
 
 #include <platform/platform.h>
+#include <rac/safe_start/kept_file.h>
 #include <rac/vk/gpu_name.h>
 
 #include <algorithm>
@@ -10,6 +11,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 
 namespace rac3::enhance {
@@ -22,6 +25,8 @@ bool g_enabled = false;  // (the preferences read and written: not in a headless
 bool g_dirty = false;
 bool g_rewrite = false;  // (M18: a file from before the switch, written again in the new form at the first frame, as rac1's)
 std::vector<std::string> g_monitors;  // (the host's, at the start)
+bool g_safe = false;                  // (graphics_set_safe_mode; g_kept: which rows the player changed since)
+rac::safe_start::KeptFile g_kept;
 
 template <size_t N>
 int nearest(const int (&list)[N], int v) {
@@ -147,12 +152,9 @@ bool prefs_read(const std::filesystem::path& path, Graphics& g) {
     return true;
 }
 
-// orig: (none) the preferences written (rac1's keys and order, the rows RAC3 has; M18: `graphics` and `lighting_quality`, and the
+// orig: (none) the preferences' text (rac1's keys and order, the rows RAC3 has; M18: `graphics` and `lighting_quality`, and the
 // old `lighting` for the versions before the switch - 0 when Graphics or Lighting is Original, else the Lighting row + 1)
-void prefs_write(const Graphics& g) {
-    const std::filesystem::path path = graphics_prefs_path();
-    std::error_code ec;
-    if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
+std::string prefs_text(const Graphics& g) {
     char text[2048];  // (the monitor's name, the one free text, comes from a line of 512)
     const int lod_i = static_cast<int>(std::find(std::begin(kLods), std::end(kLods), g.lod) - std::begin(kLods));
     std::snprintf(text, sizeof text, "display %d\nwindow %d %d\nrender_scale %d\naspect %d\nfit %d\nlod %d\nfov %d\nvsync %d\nfps_cap %d\nlighting %d\ndynamic_shadows %d\n"
@@ -170,6 +172,21 @@ void prefs_write(const Graphics& g) {
     if (g.fxaa) all += "fxaa 1\n";
     if (g.surface_detail) all += "surface_detail 1\n";
     if (g.pixel_light) all += "pixel_lighting 1\n";
+    return all;
+}
+
+// orig: (none) the preferences written
+void prefs_write(const Graphics& g) {
+    const std::filesystem::path path = graphics_prefs_path();
+    std::string all = prefs_text(g);
+    if (g_safe) {  // (safe mode: the player's file, with the rows changed in this run alone)
+        std::string file;
+        if (std::ifstream in(path, std::ios::binary); in) file.assign(std::istreambuf_iterator<char>(in), {});
+        all = g_kept.merge(file, all);
+        if (all == file) return;
+    }
+    std::error_code ec;
+    if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
     if (!platform::write_file_replace(path, all)) std::fprintf(stderr, "[graphics] could not write %s\n", path.string().c_str());
 }
 }  // namespace
@@ -219,10 +236,23 @@ void graphics_load(bool enhancements) {
     g_serial.fetch_add(1, std::memory_order_release);
 }
 
+void graphics_set_safe_mode() {
+    std::lock_guard<std::mutex> lk(g_m);
+    if (g_safe) return;
+    Graphics s;
+    s.win_w = 640, s.win_h = 480;
+    s.vulkan = g_g.vulkan, s.d3d12 = g_g.d3d12, s.renderer_auto = g_g.renderer_auto, s.renderer_set = g_g.renderer_set;
+    s.gpu = g_g.gpu, s.gpu_uuid = g_g.gpu_uuid;
+    g_g = s;
+    g_safe = true;
+    g_kept.begin(prefs_text(g_g));
+    g_serial.fetch_add(1, std::memory_order_release);
+}
+bool graphics_safe_mode() { return g_safe; }
+
 namespace {
 bool g_run_known = false, g_run_vulkan = false, g_run_d3d12 = false;
 RendererWhy g_run_why = RendererWhy::kNone;
-void (*g_chosen_hook)() = nullptr;
 }  // namespace
 
 void graphics_set_renderer_running(bool vulkan, RendererWhy why, bool d3d12) {
@@ -234,12 +264,11 @@ void graphics_set_renderer_running(bool vulkan, RendererWhy why, bool d3d12) {
 bool graphics_renderer_running_vulkan() { return g_run_vulkan; }
 bool graphics_renderer_running_d3d12() { return g_run_d3d12; }
 RendererWhy graphics_renderer_why() { return g_run_why; }
-void graphics_set_renderer_chosen_hook(void (*fn)()) { g_chosen_hook = fn; }
 
 void graphics_set(const Graphics& g) {
-    std::unique_lock<std::mutex> lk(g_m);
+    std::lock_guard<std::mutex> lk(g_m);
     if (g == g_g) return;
-    // (M23) the Renderer row chosen: auto no more, written as chosen; the safety net's markers removed
+    // (M23) the Renderer row chosen: auto no more, written as chosen
     const bool chosen = g.vulkan != g_g.vulkan || g.d3d12 != g_g.d3d12 || g.renderer_auto != g_g.renderer_auto;
     g_g = g;
     if (chosen) {
@@ -248,8 +277,6 @@ void graphics_set(const Graphics& g) {
     }
     g_dirty = true;
     g_serial.fetch_add(1, std::memory_order_release);
-    lk.unlock();
-    if (chosen && g_chosen_hook != nullptr) g_chosen_hook();
 }
 
 void graphics_frame() {

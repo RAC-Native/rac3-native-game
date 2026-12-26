@@ -157,7 +157,6 @@ namespace rac3 {
 void register_d3d12_shaders();  // (made when the game is built: tools/gen_d3d12_shaders.py)
 }
 #endif
-#include <rac/vk/vk_safety.h>  // (A1: the Vulkan safety net, in the engine)
 #include <host/crash_report.h>
 #include <rac/crash/crash.h>
 #include <rac/crash/vulkan.h>
@@ -170,6 +169,7 @@ void register_d3d12_shaders();  // (made when the game is built: tools/gen_d3d12
 
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
+#include <rac/safe_start/ask_glfw.h>
 
 #include <algorithm>
 #include <chrono>
@@ -212,6 +212,7 @@ constexpr const char* PLAYER_ENV[] = {
     "RAC3_AUDIO_DEVICE", "RAC3_AUDIO_PERIOD_MS", "RAC3_AUDIO_PERIODS", "RAC3_MOVIE_VOLUME",  // (M18: rac1's player variables for the sound)
     // (rac::crash; the last two come from the process that crashed, for the one that shows the message)
     "RAC3_CRASH_MESSAGE", "RAC3_CRASH_DIR", "RAC3_CRASH_TEST", "RAC3_CRASH_FILE", "RAC3_CRASH_SHOWN",
+    "RAC3_SAFE_MODE",  // (0, 1 or ask: the question at the start after a crash, docs/vulkan.md)
 };
 
 // orig: (host) the gate, from the ELF's .init_array before the static initialisers (glibc passes argc / argv; on Windows
@@ -655,14 +656,13 @@ void testing_ram_hook(uint64_t frame) {
 }
 
 // orig: (none) (M23) the frame's start: the window's picture and depth cleared (OpenGL: the window's framebuffer; Vulkan: a frame begun,
-// its main images cleared) - and the frame shown: OpenGL's swap, Vulkan's present (a frame shown counted by the safety net)
+// its main images cleared) - and the frame shown: OpenGL's swap, Vulkan's present
 GLFWwindow* g_window = nullptr;
 
-// The driver stopped the graphics card: nothing more can be drawn. The next start is on OpenGL when the Renderer row chose Vulkan, and
-// the player is told instead of being left with a frozen picture (not headless: a test's run goes on).
-bool g_lost_marks = false, g_lost_ends = false;
+// The driver stopped the graphics card: nothing more can be drawn. The player is told instead of being left with a frozen picture (not
+// headless: a test's run goes on), and the next start asks whether to use safe mode.
+bool g_lost_ends = false;
 void device_lost(const char* where) {
-    if (g_lost_marks) rac::vk_safety::device_lost(where);
     if (g_lost_ends) rac::crash::device_lost(where);
 }
 void frame_begin(int fb_w, int fb_h) {
@@ -821,7 +821,6 @@ void redraw_check(host::DisplayFrame& df, uint64_t frame, int fb_w, int fb_h) {
 void frame_present() {
     if (vk::is_active()) {
         vk::end_frame();
-        rac::vk_safety::frame_shown();
         return;
     }
     glfwSwapBuffers(g_window);
@@ -920,6 +919,19 @@ int main(int argc, char** argv) {
                                : "your disc image was not found (assets/iso/rac3-ntsc-u.iso or rac3-pal.iso, or $RAC3_ISO).");
         return 1;
     }
+    // the last run crashed: started normally or in safe mode, as the player answers (the engine's docs/crash-reports.md, "The next start")
+    bool safe_mode = false;
+    if (std::getenv("RAC3_SAFE_MODE") != nullptr || (std::getenv("RAC3_HEADLESS") == nullptr && std::getenv("RAC3_FRAMES") == nullptr)) {
+        const rac::crash::LastRun last = std::getenv("RAC3_HEADLESS") == nullptr ? rac::crash::last_run() : rac::crash::LastRun::kClosed;
+        if (glfwInit()) {
+            const rac::safe_start::Answer how = rac::safe_start::start("Ratchet & Clank: Up Your Arsenal", "OpenGL", last, host::host_pad_mappings);
+            if (how == rac::safe_start::Answer::kLeft) {  // (the question closed: no game)
+                glfwTerminate();
+                return 0;
+            }
+            safe_mode = how == rac::safe_start::Answer::kSafe;
+        }
+    }
     mods_install();  // (the mods' sectors over the disc's, runtime/kernel/mods.h: before the first read; none built, or RAC3_MODS=0: the disc as it is)
     const bool headless = std::getenv("RAC3_HEADLESS") != nullptr;
 #if !defined(_WIN32)
@@ -1002,6 +1014,7 @@ int main(int argc, char** argv) {
     enhance::graphics_offer_d3d12(rac::d3d12::have_shaders());  // (the Renderer row's DirectX 12: only a build with its shaders)
 #endif
     enhance::graphics_load(!headless);
+    if (safe_mode) enhance::graphics_set_safe_mode();
     if (!headless) enhance::graphics_set_gpu_lister(gpu_list);  // (the GPU row's values; none headless)
     std::vector<std::filesystem::path> skin_mods;
     for (const rac::mods::Mod& m : mods_library().list())
@@ -1013,10 +1026,10 @@ int main(int argc, char** argv) {
     GLFWmonitor* fs_monitor = g0.fullscreen && !headless ? display_monitor() : nullptr;
     const GLFWvidmode* fs_mode = fs_monitor != nullptr ? glfwGetVideoMode(fs_monitor) : nullptr;
     // (M23) Options > Graphics > Renderer (docs/vulkan.md, rac1's): the Vulkan renderer, read once, here; OpenGL when Vulkan cannot
-    // start (no driver, no Vulkan 1.3, no device with what it needs, the build without its shaders) or when the last Vulkan run crashed
-    // in its start or lost its GPU (rac/vk/vk_safety.h: the row's choice or auto only). The row never chosen (`renderer auto`, the default):
+    // start (no driver, no Vulkan 1.3, no device with what it needs, the build without its shaders) and in safe mode (above),
+    // whatever else is asked for. The row never chosen (`renderer auto`, the default):
     // Vulkan in a window, OpenGL headless (the tests' renderer). RAC3_RENDERER=vulkan|opengl|auto for one run (auto: the auto path
-    // headless too, the safety net included); its other words (batch, mrp1) choose the MRP, not the renderer.
+    // headless too); its other words (batch, mrp1) choose the MRP, not the renderer.
     // The row's DirectX 12 (Windows, never by auto) or RAC3_RENDERER=d3d12: this same renderer's code on Direct3D 12 (the engine's
     // docs/d3d12.md); Vulkan when it cannot start
     bool env_vk = false, env_gl = false, env_auto = false, env_d3d12 = false;
@@ -1033,28 +1046,16 @@ int main(int argc, char** argv) {
         }
     }
     const bool vk_auto = env_auto || (!env_vk && !env_gl && g0.renderer_auto);
-    bool want_vk = env_vk || (!env_gl && (g0.vulkan || (vk_auto && (!headless || env_auto))));
-    const bool vk_by_row = want_vk && !env_vk;
-    const bool want_d3d12 = env_d3d12 || (vk_by_row && !vk_auto && g0.d3d12);
+    const bool want_vk = !safe_mode && (env_vk || (!env_gl && (g0.vulkan || (vk_auto && (!headless || env_auto)))));
+    const bool want_d3d12 = env_d3d12 || (want_vk && !env_vk && !vk_auto && g0.d3d12);
     bool d3d12 = false;  // (running on it)
     enhance::RendererWhy renderer_why = enhance::RendererWhy::kNone;
     std::string renderer_text;
-    rac::vk_safety::start(headless);
-    enhance::graphics_set_renderer_chosen_hook(rac::vk_safety::cleared);
-    if (vk_by_row) {
-        const rac::vk_safety::Marker m = rac::vk_safety::found(&renderer_text);
-        if (m != rac::vk_safety::Marker::kNone) {
-            want_vk = false;
-            renderer_why = m == rac::vk_safety::Marker::kDeviceLost ? enhance::RendererWhy::kDeviceLost : enhance::RendererWhy::kStartFailed;
-            renderer_text += ". Options > Graphics > Renderer: choose " + std::string(want_d3d12 ? "DirectX 12" : "Vulkan") + " again to try it";
-        }
-    }
     GLFWwindow* window = nullptr;
     if (want_vk) {
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
         window = glfwCreateWindow(fs_mode != nullptr ? fs_mode->width : g0.win_w, fs_mode != nullptr ? fs_mode->height : g0.win_h,
                                   "Ratchet & Clank: Up Your Arsenal", fs_mode != nullptr ? fs_monitor : nullptr, nullptr);
-        if (vk_by_row) rac::vk_safety::starting();
         if (want_d3d12 && window != nullptr) {
 #if defined(RAC3_HAVE_D3D12)
             vk::select_backend(vk::Backend::kD3D12);
@@ -1072,12 +1073,10 @@ int main(int argc, char** argv) {
         }
         // (A2: the shaders are RAC3's, built here: the engine's context is told when the build has none)
         if (window != nullptr && (d3d12 || (vk::shaders::kAvailable ? vk::init(window, !headless && g0.vsync, headless) : vk::init_no_shaders()))) {
-            g_lost_marks = vk_by_row;
             g_lost_ends = !headless;
             vk::set_device_lost_hook(device_lost);
             if (vk_auto) std::printf("[renderer] auto: Vulkan (Options > Graphics > Renderer to choose)\n");
         } else {
-            rac::vk_safety::start_over();  // (vk::init's own checks: they fall back at every start)
             static_assert(static_cast<int>(vk::InitFailure::kNoShaders) == static_cast<int>(enhance::RendererWhy::kNoShaders) &&
                               static_cast<int>(vk::InitFailure::kOther) == static_cast<int>(enhance::RendererWhy::kOther),
                           "RendererWhy follows vk::InitFailure");
@@ -1091,6 +1090,10 @@ int main(int argc, char** argv) {
     }
     if (renderer_why != enhance::RendererWhy::kNone)
         std::fprintf(stderr, "[renderer] OpenGL instead of Vulkan: %s\n", renderer_text.empty() ? "Vulkan could not start" : renderer_text.c_str());
+    if (safe_mode) {
+        renderer_why = enhance::RendererWhy::kSafeMode;
+        std::printf("[renderer] OpenGL: safe mode, for this start\n");
+    }
     const bool vulkan = window != nullptr;
     rac::crash::set(rac::crash::Field::kRenderer, d3d12 ? "DirectX 12" : vulkan ? "Vulkan" : "OpenGL");
     if (vulkan && !d3d12) rac::crash::set_vulkan_device(vk::physical_device());
@@ -1104,6 +1107,7 @@ int main(int argc, char** argv) {
     }
     if (!headless && fs_mode == nullptr && !g0.monitor.empty()) window_on_monitor(window, g0.win_w, g0.win_h);  // (M17: the Monitor row's)
     g_window = window;
+    glfwSetWindowCloseCallback(window, [](GLFWwindow*) { rac::crash::closing(); });  // (Alt+F4, the window's X: an end asked for, said at once)
     Pacer pacer;
     pacer.vulkan = vulkan;
     if (!headless) pacer.window = window;
@@ -1711,7 +1715,6 @@ int main(int argc, char** argv) {
     host::host_pad_shutdown();  // (M21: the gamepad's motors stilled)
     movie_hw_close();  // (a movie still playing: its file's loader stopped)
     if (vulkan) vk::shutdown();
-    rac::vk_safety::start_over();  // (M23: closed normally, not a crash of the start)
     glfwDestroyWindow(window);
     glfwTerminate();
     shutdown_memory();
