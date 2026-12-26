@@ -25,6 +25,7 @@ struct Graphics {
     int win_w = 960, win_h = 720;  // the size in window mode
     bool vsync = true;
     int fps_cap = 60;  // 30, 60, 120, 144, 240; 0 unlimited
+    int game_speed = 100;  // Game Speed: percent, in play only (100 .. 50; src/host/game_speed.h)
     // the picture's
     int render_scale = 0;    // the 3D's resolution: 0 Original (the GS's, 512 x 448: the frame-sized render targets one pixel a GS pixel), else
                              // percent of the window's (50..200, steps of 25); the 2D always at the window's
@@ -35,6 +36,7 @@ struct Graphics {
     int lod = 0;             // 0 Original, 25 Low, 50 Medium, 75 High, 100 Maximum
     bool hd_menus = true;  // Menus, HUD palette, type and prompts, independent of the 3D preset
     bool texture_full = false;  // Texture Detail: Full (the GPU's mip choice) or Original (PS2: the GS's), the default
+    bool fxaa = false;          // Anti-Aliasing: FXAA over the 3D, before the effects and the 2D (src/render/mrp_fxaa.h)
     // (M18) Graphics: Original (the PS2's picture: every row below ignored, kept) or Enhanced (rac1's switch, key `graphics`). The rows
     // below are the preset High's by default (rac1's: what Enhanced first shows); none of them acts while Graphics is Original
     bool enhanced = false;
@@ -87,6 +89,7 @@ inline constexpr int kScales[] = {0, 50, 75, 100, 125, 150, 175, 200};
 inline constexpr int kFovs[] = {75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 130, 140, 150};
 inline constexpr int kLods[] = {0, 25, 50, 75, 100};
 inline constexpr int kCaps[] = {30, 60, 120, 144, 240, 0};
+inline constexpr int kSpeeds[] = {50, 60, 70, 80, 90, 100};  // (Game Speed)
 inline constexpr int kShadowStrengths[] = {50, 60, 70, 80, 90, 100};
 inline constexpr int kAoIntensities[] = {25, 50, 75, 100, 125};  // (rac1's AO_STRS)
 inline constexpr int kAoModes = 11;  // (Ambient Occlusion's values, rac1's)

@@ -235,7 +235,7 @@ set(RAC3_VK_COMPILER_STAMP ${RAC3_VK_SHADERS_DIR}/compiler.txt)
 file(GLOB _rac3_vk_shader_parts CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders_*.py)
 # (and the C++ files whose OpenGL GLSL those parts read and put in Vulkan's form: tools/gen_vk_shaders_world.py)
 set(_rac3_vk_glsl_sources src/render/mrp_world_renderer.cpp src/render/mrp_tfrag_gpu.cpp src/render/mrp_moby_renderer.cpp
-    src/render/mrp_lighting.cpp src/render/mrp_materials.cpp src/render/mrp_particles.cpp src/mrp/mrp_batch.cpp)
+    src/render/mrp_lighting.cpp src/render/mrp_materials.cpp src/render/mrp_particles.cpp src/render/mrp_fxaa.cpp src/mrp/mrp_batch.cpp)
 list(TRANSFORM _rac3_vk_glsl_sources PREPEND ${CMAKE_SOURCE_DIR}/)
 # (and the engine's: the lights' and the materials' GLSL of rac::look)
 if(RAC_ENGINE_DIR)
@@ -244,6 +244,7 @@ else()
     set(_rac3_engine_src ${CMAKE_SOURCE_DIR}/engine/src)
 endif()
 list(APPEND _rac3_vk_glsl_sources ${_rac3_engine_src}/rac/look/look_glsl.py ${_rac3_engine_src}/rac/look/light_glsl.h ${_rac3_engine_src}/rac/look/material_glsl.h
+    ${_rac3_engine_src}/rac/look/glsl.h
     ${_rac3_engine_src}/rac/scene/shaders/model_light.glsl)
 # (and for OpenGL the engine's model_light.glsl as a string: mrp_world_renderer.cpp)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_rac3_engine_src}/rac/scene/shaders/model_light.glsl)
@@ -346,6 +347,7 @@ set(RAC3_HOST_SOURCES
     src/host/main.cpp
     src/host/gs_display.cpp
     src/host/frame_pipe.cpp
+    src/host/game_speed.cpp  # (Options > Display > Game Speed: where it applies)
     src/host/earlier_saves.cpp src/host/host_pad.cpp
     src/host/menu_mouse.cpp
     src/host/ee_run_state.cpp  # (what a stretch of code changes beside EE memory, saved and put back: port_check, the widened view)
@@ -392,11 +394,13 @@ set(RAC3_HOST_SOURCES
     src/render/mrp_materials.cpp  # (rac1's Surface Detail through the engine's rac::look, docs/materials.md)
     src/render/skins.cpp  # (what Ratchet wears, through the engine's rac::skin, docs/skins.md)
     src/render/mrp_particles.cpp  # (M14: rac1's ambient particles, docs/particles.md)
+    src/render/mrp_fxaa.cpp  # (Options > Display > Anti-Aliasing, docs/settings.md)
     src/enhance/graphics.cpp  # (M7: the Graphics settings, rac1's preferences; docs/settings.md)
     src/enhance/graphics_page.cpp  # (M7: the in-game Graphics page, src/game/ovl/gui_pages.h)
     src/enhance/advanced.cpp  # (M17: the Advanced page's global rows, advanced_options.txt; docs/settings.md)
     src/enhance/language.cpp  # (M17: the text language, console.txt, the five-language row; docs/settings.md)
     src/enhance/voice.cpp  # (M19: Voice apart from the text: the asset lookup's hook, the movies' track; docs/settings.md)
+    src/enhance/bug_fixes.cpp  # (Bug Fixes: the original's own bugs, a switch each; docs/bug-fixes.md)
     src/enhance/fades.cpp  # (M19: Fades Original / Fast: the screen fade's hook; docs/settings.md)
     src/enhance/mods_page.cpp  # (Options > Mods; docs/mods.md)
     src/enhance/page_text.cpp  # (M20: our pages' texts in the five languages; docs/settings.md)
@@ -416,6 +420,12 @@ if(APPLE)
     set_target_properties(rac3-native PROPERTIES BUILD_RPATH "/opt/homebrew/lib;/usr/local/lib")
 endif()
 include(cmake/UIAssets.cmake)
+
+# Check embedded font geometry without a window or disc.
+add_executable(rac3-font-test EXCLUDE_FROM_ALL tests/host/font_test.cpp)
+target_include_directories(rac3-font-test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src ${CMAKE_BINARY_DIR})
+target_link_libraries(rac3-font-test PRIVATE imgui)
+
 set_property(SOURCE src/host/ui_atlas.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
 target_sources(rac3-native PRIVATE src/host/ui_atlas.cpp)
 target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_formats rac3_vk miniaudio_headers ${CMAKE_DL_LIBS})
@@ -465,6 +475,11 @@ if(WIN32)
     target_link_options(rac3-unpack PRIVATE -static)
     target_sources(rac3-unpack PRIVATE src/platform/win32/rac3-native.rc)  # (its manifest: paths in UTF-8, as the game)
 endif()
+
+# ---- the Bug Fixes' test (tests/bug_fixes/bug_fixes_test.cpp; no game data): only when asked for, --target rac3-bug-fixes-test ----
+add_executable(rac3-bug-fixes-test EXCLUDE_FROM_ALL tests/bug_fixes/bug_fixes_test.cpp src/enhance/bug_fixes.cpp)
+target_include_directories(rac3-bug-fixes-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(rac3-bug-fixes-test PRIVATE rac3_runtime)
 
 # ---- the setup's mod cooker: each mod in mods/ cooked by the engine's cookers into assets/generated/mods/ (src/setup/mod_cook.cpp) ----
 add_executable(rac3-modcook src/setup/mod_cook.cpp)
