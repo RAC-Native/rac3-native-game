@@ -202,7 +202,8 @@ from the VU's output:
   model in the last pose they were drawn in, placed where they are now. The hero's armors cast while they are drawn. Vulkan only, and once
   the level's files are read (a thread, some tens of ms): on OpenGL and Direct3D 12, or built without glslc, the frame's own draws cast, as
   before. The point lights' cubes keep casting from the frame's draws. Testing: `RAC3_SUN_CASTERS=0` the frame's own draws alone, `2` every
-  moby from the models; `RAC3_SUN_STATS=N` prints every N frames what each map had (things, mobys, draws, triangles).
+  moby from the models; `RAC3_SUN_STATS=N` prints every N frames what each map had (things, mobys, draws, triangles);
+  `RAC3_SUN_KEPT=<a bit a cascade>` (7: all) begins those cascades' maps from one kept between frames, with what never moves of the level in it.
 - **The receivers** (rac1's `sh_prepare` / `sh_apply`, SH_POINTS): the face's normal from the world point's derivatives, the first
   cascade that holds the point (a normal-offset bias, a band blended with the next), 3 x 3 PCF; then the vertex colour, before the GS's
   texture function: `c + w (K(n, sun) v - K(n, key))`, K the key light's term (`128 / 255 colour max(n.l, k n.l)`), v the visibility

@@ -55,6 +55,11 @@ int mode() {
     static const int m = env_int("RAC3_SUN_CASTERS", 1);
     return m;
 }
+// Which cascades' maps begin from one kept between frames (a bit each: LevelCaster::keep)
+int kept_maps() {
+    static const int m = env_int("RAC3_SUN_KEPT", 0);
+    return m;
+}
 
 L::CastFrames& frames() {
     static auto* f = new L::CastFrames;
@@ -293,10 +298,18 @@ void report(Drawing& d) {
     for (size_t k = 0; k < d.costs.size(); ++k) {
         const auto& s = d.costs[k].sum;
         const uint64_t n = std::max(d.costs[k].maps, 1u);
-        std::fprintf(stderr, "[sun] map %zu, drawn in %u of %d frames, each time: %llu things of the level and %llu mobys, %llu draws, %llu triangles\n", k, d.costs[k].maps, d.frames,
-                     static_cast<unsigned long long>(s.things / n), static_cast<unsigned long long>(s.mobys / n), static_cast<unsigned long long>(s.draws / n), static_cast<unsigned long long>(s.triangles / n));
+        std::fprintf(stderr, "[sun] map %zu, drawn in %u of %d frames, each time: %llu things of the level and %llu mobys, %llu draws, %llu triangles; %u begun from a kept map, drawn %u times\n", k, d.costs[k].maps, d.frames,
+                     static_cast<unsigned long long>(s.things / n), static_cast<unsigned long long>(s.mobys / n), static_cast<unsigned long long>(s.draws / n), static_cast<unsigned long long>(s.triangles / n),
+                     s.kept, s.kept_drawn);
     }
     d.costs = {}, d.frames = 0;
+}
+
+void count(Drawing& d, int k) {
+    const auto s = d.caster->take_stats();
+    auto& cost = d.costs[static_cast<size_t>(k)];
+    cost.maps += s.maps, cost.sum.things += s.things, cost.sum.mobys += s.mobys, cost.sum.draws += s.draws, cost.sum.triangles += s.triangles;
+    cost.sum.kept += s.kept, cost.sum.kept_drawn += s.kept_drawn;
 }
 
 }  // namespace
@@ -315,6 +328,13 @@ bool sun_casters_begin(uint32_t id) {
     d.frame = now, d.id = id;
     if (!why.empty()) std::fprintf(stderr, "[sun] does not cast: %s\n", why.c_str());
     report(d);
+    rac::look::Cascade c;
+    uint32_t format = 0;
+    for (int k = 0; d.casts && k < static_cast<int>(d.costs.size()); ++k)
+        if ((kept_maps() >> k & 1) != 0 && lighting_cascade_box(k, c, format)) {
+            d.caster->keep(vk::cmd(), static_cast<int>(vk::frame_index()), k, c);
+            count(d, k);
+        }
     return d.casts;
 }
 
@@ -324,10 +344,8 @@ void sun_casters_draw(int k) {
     uint32_t format = 0;
     if (d.caster == nullptr || !lighting_cascade_box(k, c, format)) return;
     vk::ensure_rendering();
-    d.caster->draw(vk::cmd(), static_cast<int>(vk::frame_index()), format, c);
-    const auto s = d.caster->take_stats();
-    auto& cost = d.costs[static_cast<size_t>(k)];
-    ++cost.maps, cost.sum.things += s.things, cost.sum.mobys += s.mobys, cost.sum.draws += s.draws, cost.sum.triangles += s.triangles;
+    d.caster->draw(vk::cmd(), static_cast<int>(vk::frame_index()), format, c, k);
+    count(d, k);
 }
 
 }  // namespace rac3::mrpw

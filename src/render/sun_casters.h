@@ -6,7 +6,8 @@
 // with the frame (Capture::casters). The drawing's thread, inside lit_frame, draws them into each cascade. On Vulkan; elsewhere (OpenGL,
 // Direct3D 12), or while the level is not read yet, everything casts from the frame's own draws, as before. It only reads the game's memory.
 //
-// Testing: RAC3_SUN_CASTERS=0 the frame's own draws alone, 2 every moby from here too; RAC3_SUN_STATS=N every N frames what each map cost.
+// Testing: RAC3_SUN_CASTERS=0 the frame's own draws alone, 2 every moby from here too; RAC3_SUN_STATS=N every N frames what each map cost;
+// RAC3_SUN_KEPT=<a bit a cascade, 7 all> their maps begin from one kept between frames, with what never moves of the level in it.
 #ifndef RAC3_RENDER_SUN_CASTERS_H
 #define RAC3_RENDER_SUN_CASTERS_H
 
