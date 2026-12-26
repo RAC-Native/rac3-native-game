@@ -766,6 +766,7 @@ void main() {
             vec3 orig = uTfx == 1 ? t.rgb : t.rgb * c_game * (255.0 / 128.0) + (uTfx >= 2 ? c.a : 0.0);
             o.rgb = sh_emissive(o.rgb, orig, t.rgb, slot);
             o.rgb = sh_material(o.rgb, orig, t.rgb, uTfx == 1 ? vec3(1.0) : c.rgb * (255.0 / 128.0), slot);
+            o = sh_glass(o, slot);
         }
 #endif
     }
