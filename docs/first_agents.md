@@ -130,3 +130,25 @@ screenshots on level 1 showed the robot running and in formation. Four V5 guards
 state 7 using sequence 9. Audio state showed calls for spawn, movement, shots and flight.
 This checks playback requests only. Appearance beyond the released streaming distance
 and precise alignment of the two firing origins remain unverified.
+
+With a fixed clock, matching input and First Agents off, the RAM traces and all 12
+screenshots matched dev at 69e8799 byte for byte. The runs covered level 1 (3,720 frames),
+level 4 (4,600) and level 8 with the intro skipped (5,750). The same checks passed against
+that base with the help change from PR #78. Two fresh cards using the
+[slot script](../tools/checks/menu_slots.txt) through frame 4,100 produced identical files
+in all eight cases, including the occupied slot, with First Agents on and off.
+
+For combat, the level 1 run equipped the glove, selected each version, moved near class
+6306 at frame 4,040 and fired every 120 frames starting at 4,090. It sampled five enemies
+(classes 6306 and 5821) and the four guard slots every two frames through 4,650. Without
+firing, all five enemies kept their initial health. V1 and V5 also damaged 5821 on level 4
+and both 6503 and 6504 on level 8.
+
+The released and robot runs use the same weapon row, attack routines and damage factors.
+The health traces can diverge. In this encounter V1 hit at different times, V2 and V3
+landed different numbers of shots, and V4 damaged four of five watched enemies while the
+released weapon damaged all five. Both used the same damage per V4 shot. Different shot
+origins and animation timing could contribute. The tests do not isolate the cause.
+At V5–V8 both defeated all five, with some targets taking a guard shot in one run and
+explosion damage in the other. Occupied guard counts matched at every sample across all
+eight versions, reaching four at V4 and above.
