@@ -54,7 +54,7 @@ selection, outside this damage path.
 
 ### Sequences, attachments and audio
 
-The model headers give 35 and 72 joints, respectively, and nine and ten sequences. The robot's
+The cut model has 35 joints and nine sequences. The released model has 72 joints and ten sequences. The robot's
 sequence table starts at +0x48 and ends just before four bytes of padding at +0x6c.
 Its update requests 1, 4 and 5 in stationary choices, 2 in the transition to waiting, 3 while
 moving, 8 entering the jump, 7 during it and 6 on the return path. Sequence 0 is also the
@@ -79,9 +79,9 @@ Overwriting it would recolour unrelated textures.
 
 ## Inferences and design choices
 
-The animation names above describe use, not names stored on disc. A looping airborne pose
-can stand in for the missing guard sequence. The paired effect paths are candidates for the
-two firing origins. Their visual alignment needs a play check. The missing V1 hit explains
+The animation names above are inferred from the calls. The airborne loop is the closest
+match for the missing guard sequence. The paired effect paths are plausible firing origins.
+The cut model has no dedicated gun sockets for these shots. The missing V1 hit explains
 zero damage even at contact. How often other misses come from target selection, range or
 the different explosion needs gameplay evidence.
 
@@ -95,8 +95,8 @@ Level 7 supplies both source models. Their sizes and FNV-1a checksums are verifi
 their offsets. The loader also verifies the cut code, base texture and palette. The agent table
 and glove dispatch entries stay unchanged. Level 11 and levels without class 6874 are skipped.
 
-Slot 9 gets a separate header for sequence 7 in the four bytes of table padding before the
-first sequence. The header itself goes after the robot model. Sharing a header would make
+Slot 9 uses the four padding bytes before the first sequence to point at a separate copy
+of sequence 7's header appended to the robot model. Sharing a header would make
 0x424048 relocate the same frame offsets twice. Slots 2 and 3 get new headers with the
 released sound events scaled to their frame counts. Slots 0–4 retain the robot's own sounds.
 The remaining sound slots come from the released agent. The joint table reuses the robot's
@@ -111,3 +111,22 @@ reference and the contents of its 32×32 upload. No shared palette or upload des
 A disc survey of all 34 story levels found a matching upload and an opaque palette choice
 in each. The per-channel RMS error on the base image was under 8 on a 0–255 scale.
 Colours can vary a little between levels.
+
+The model also takes the released texture streaming distance at +0x2d (LV 0x424418).
+With only the mip changes, the robot still showed speckles when the cut model stopped
+requesting its base image. The MRP fallback for this draw samples the base image even
+then. Keeping it resident for the same distance as the released agent fixed the observed
+breakup. The renderer is unchanged.
+
+## Checks
+
+A local disc check exercised the two load callbacks on all 33 eligible story levels.
+The adapted model used 128,684 bytes. Only the intended model, image and palette reference
+ranges changed. The check verified the three mip sizes, alpha preservation, no writes with
+the option off and the exclusions for level 11 and multiplayer.
+
+In headless play, levels 1, 4 and 8 logged successful substitution. Near and distant
+screenshots on level 1 showed the robot running and in formation. Four V5 guards reached
+state 7 using sequence 9. Audio state showed calls for spawn, movement, shots and flight.
+This checks playback requests only. Appearance beyond the released streaming distance
+and precise alignment of the two firing origins remain unverified.
