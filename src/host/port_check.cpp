@@ -3,7 +3,7 @@
 #include <utility>
 #include <array>
 #include <game/ovl/crate.h>
-#include <game/ovl/colour_bridge.h>
+#include <game/ovl/object_bridge.h>
 #include <game/level_map.h>
 
 #include <host/ee_run_state.h>
@@ -35,7 +35,7 @@ namespace rac3::host {
 
 namespace {
 
-constexpr int kMax = 13 + std::size(colour_bridge::kEntries);
+constexpr int kMax = 13 + std::size(object_bridge::kEntries);
 constexpr uint32_t kCursor = 0x001e10e8;  // the frame packet's cursor (level 1)
 
 struct Point {
@@ -312,7 +312,7 @@ bool port_check_install() {
         dispatch_set_hook(addr, kHooks[g_n++]);
     };
     object(kCrateUpdate, "crate_update", kCrateHook);
-    for (const auto& entry : colour_bridge::kEntries) object(entry.addr, entry.name, entry.hook);
+    for (const auto& entry : object_bridge::kEntries) object(entry.addr, entry.name, entry.hook);
     g_on = true;
     g_dma_sink_hash_on = true;  // (M24: the sink's hash made for the check only)
     std::fprintf(stderr, "[port check] on: frames %llu..%llu\n", static_cast<unsigned long long>(g_from), static_cast<unsigned long long>(g_to));
