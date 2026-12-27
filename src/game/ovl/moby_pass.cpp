@@ -35,6 +35,14 @@ uint32_t kCursor() { return LV(0x001e10e8); }   // the frame packet's cursor
 uint32_t kRing() { return LV(0x001e0098); }     // the draw loop's ring position (`gp` + 0x37e8)
 uint32_t kSlot() { return LV(0x001e0090); }     // the start's chain slot (the jump to the textures' uploads)
 uint32_t kEndList() { return LV(0x0021f260); }  // the end's list (0x1e0130: its end)
+
+// orig: (none) one pass of those g_moby_no_shadows says; false: the game's shadows are drawn
+bool moby_shadows_hidden() {
+    int left = g_moby_no_shadows.load(std::memory_order_relaxed);
+    while (left > 0)
+        if (g_moby_no_shadows.compare_exchange_weak(left, left - 1, std::memory_order_relaxed)) return true;
+    return false;
+}
 using eer::Q128;
 using eer::set32;
 }  // namespace
@@ -123,6 +131,8 @@ void moby_draw_list(OrigRegs& r) {
     r.set(R_AT, LVHI(0x001e0098));
 }
 
+std::atomic<int> g_moby_no_shadows{0};
+
 // orig: 0x004380c0
 void moby_pass_end(OrigRegs& r) {
     const EeFrame frame(0x10);
@@ -135,7 +145,13 @@ void moby_pass_end(OrigRegs& r) {
     r.set(R_V0, lw(LV(0x001e00e4)));
     r.set(R_V1, lw(LV(0x001e0130)));
     if (r.w(R_V0) != 0) {
+        // (host: under the lighting's sun shadows the pass is as with none of the game's to draw, their count 0. It is still called: it
+        // closes the chain's word between the mobys drawn before the shadows and those drawn after)
+        const bool none = moby_shadows_hidden();
+        const uint32_t count = lw(LV(0x001e00e0));
+        if (none) sw(LV(0x001e00e0), 0);
         r.hook(0x00437b48, LV(0x004380f0), 0x00000ff0u);  // the moby shadows
+        if (none) sw(LV(0x001e00e0), count);
         r.set(R_V1, lw(LV(0x001e0130)));
     }
     r.set(R_V0, kEndList() < r.w(R_V1) ? 1u : 0u);

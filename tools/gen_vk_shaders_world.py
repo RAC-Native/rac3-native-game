@@ -239,7 +239,7 @@ def world_fs(early, lit, drop=0, mat=False, px=False):
     if mat:
         assert lit
         nl = src.index("\n") + 1
-        src = src[:nl] + "".join(f"#define {d} 1\n" for d in MAT_DEFINES) + src[nl:]
+        src = src[:nl] + "".join(f"#define {d} 1\n" for d in MAT_DEFINES + (("SH_MOBY", "SH_PIXEL") if px else ())) + src[nl:]
         at = src.index("void main() {")
         src = src[:at] + MAT_HEAD + src[at:]
         src = vk_form(src, [_WBLOCK, _LBLOCK], _WSAMP, _WLOC, _WPUSH_MAT)

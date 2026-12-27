@@ -473,9 +473,16 @@ static void kept_frame() {
 
 void advanced_game_frame() {
     kept_frame();
-    if (!dispatch_front()) return;  // (the front end)
+    static bool ready = false;  // (a frame of the front end with nothing pressed was seen: Quit's own press is no choice made there)
+    if (!dispatch_front()) {    // (a level: LOAD GAME's press, which no movie followed, is over when the title comes back)
+        ready = false;
+        g_pressed_since_movie.store(false);
+        return;
+    }
     const uint32_t pad = ee_read<uint32_t>(0x001d52fcu);  // (the menu's pad record: +0x1a4 the buttons pressed this frame)
-    if (pad != 0 && pad < 0x2000000u && ee_read<uint32_t>(pad + 0x1a4) != 0) g_pressed_since_movie.store(true);
+    const bool pressed = pad != 0 && pad < 0x2000000u && ee_read<uint32_t>(pad + 0x1a4) != 0;
+    if (!pressed) ready = true;
+    else if (ready) g_pressed_since_movie.store(true);
 }
 
 const GuiPage& advanced_page() { return kPage; }

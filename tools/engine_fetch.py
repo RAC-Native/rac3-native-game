@@ -36,6 +36,16 @@ def stamp(engine):
         return None
 
 
+def version_of(engine):
+    """"vX.Y.Z", what the engine in this folder says it is (its CMakeLists.txt's project()), or None."""
+    try:
+        with open(os.path.join(engine, "CMakeLists.txt"), encoding="utf-8", errors="replace") as f:
+            m = re.search(r"^\s*project\(rac-engine\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)", f.read(), re.M)
+    except OSError:
+        return None
+    return f"v{m.group(1)}" if m else None
+
+
 def git_problem(root):
     """Why git cannot bring engine/ to the pinned commit here, or None when it can."""
     if not os.path.exists(os.path.join(root, ".git")):
@@ -58,9 +68,11 @@ def check(root):
     if not os.path.isfile(os.path.join(engine, "CMakeLists.txt")):
         return False, "the engine (engine/) is not there yet"
     if git_problem(root) is not None:
-        have = stamp(engine)
-        if have is None:
+        if stamp(engine) is None:
             return False, "the engine (engine/) is not the setup's own download"
+        have = version_of(engine)  # (not the stamp: that says what was asked for)
+        if have is None:
+            return False, "the engine (engine/) does not say its version (its CMakeLists.txt)"
         if have != f"v{want}":
             return False, f"the engine (engine/) is rac-engine {have}, this version of the game pins v{want}"
         return True, f"engine/ is rac-engine {have}, the release this version of the game pins"
@@ -111,10 +123,10 @@ def _fetch_zip(root):
     if version is None:
         sys.exit("[setup] CMakeLists.txt names no release of the engine (RAC_GAME_ENGINE_VERSION)")
     tag, engine, build = f"v{version}", os.path.join(root, "engine"), os.path.join(root, "build")
-    if stamp(engine) == tag and os.path.isfile(os.path.join(engine, "CMakeLists.txt")):
+    if stamp(engine) == tag == version_of(engine):
         return
     previous = os.path.join(build, "engine-previous")
-    if stamp(previous) == tag:  # (an update that failed put the sources back: the engine they had goes back too)
+    if stamp(previous) == tag == version_of(previous):  # (an update that failed put the sources back: the engine they had goes back too)
         newer = os.path.join(build, "engine-newer.tmp")
         shutil.rmtree(newer, ignore_errors=True)
         if os.path.isdir(engine):
@@ -136,6 +148,11 @@ def _fetch_zip(root):
         tops = [os.path.join(unpack, d) for d in os.listdir(unpack)]
         if len(tops) != 1 or not os.path.isfile(os.path.join(tops[0], "CMakeLists.txt")):
             raise ValueError("it does not look like the engine")
+        have = version_of(tops[0])
+        if have != tag:  # (SystemExit: no Exception, so without the words about the internet)
+            sys.exit(f"[setup] this version of the game pins rac-engine {tag}, but the archive downloaded holds {have or 'no version'}: "
+                     f"{ARCHIVE.format(version)}\n[setup] engine/ was left as it was."
+                     + (" RAC_SETUP_ENGINE_ZIP gives that address: unset it, or correct it." if os.environ.get("RAC_SETUP_ENGINE_ZIP") else ""))
         with open(os.path.join(tops[0], STAMP), "w", encoding="ascii") as f:
             f.write(tag + "\n")
         old = _put_aside(root)

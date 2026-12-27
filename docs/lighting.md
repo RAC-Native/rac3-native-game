@@ -200,6 +200,9 @@ from the VU's output:
   texture function: `c + w (K(n, sun) v - K(n, key))`, K the key light's term (`128 / 255 colour max(n.l, k n.l)`), v the visibility
   with the strength applied, w the sun's weight. The mobys get the same: their colours are the EE skinning's, lit already (rac1's mobys
   are lit on its GPU and mix the colour with and without the key light, SH_SPLIT; RAC3's skinning stays the game's, M5).
+- **The game's own shadows** under the mobys (0x437b48 / 0x4a0830) are not drawn while the cascades are: the moby pass's end calls them with
+  their count at 0 (`moby_pass_end`, `g_moby_no_shadows`). Every frame drawn says it anew, so they are back within some frames wherever the
+  cascades are not drawn: an interior, Lighting Original, Graphics Original. Before, they were always drawn, under the new ones.
 - **Shadow Distance**: a moby whose origin's view depth (its record's T.w) is past the distance casts nothing (rac1: per part).
 - **Point lights** (Secondary Lights): the game's dynamic lights are already in the world's and the mobys' vertex colours (0x4aec50,
   0x4a3d80, the draw loop). rac1 holds the world's colours while one is lit (`mrp_lighting_points_freeze`); RAC3's colours come lit
@@ -298,8 +301,6 @@ defaults):
 - The static shadow cache and the casters outside the view; the covered views' probe; the level files (the level's own sun, lights
   placed by hand, emissive surfaces, materials); the interior boxes (only whole levels and light sets so far); the automatic emitters;
   the point lights' screen tiles (32 lights at most are walked per pixel).
-- The drop shadows: rac1 hides the game's with the lighting on; RAC3's (0x437b48 / 0x4a0830) are still drawn. None showed on level
-  1's reference frames.
 - The game's dynamic point lights per pixel and their cube shadows were never lit by the game in the runs made (M13's census: no slot
   in use in the tour; [Point lights](#point-lights-m13)): the per-pixel path and the cubes are seen working with the zone lights
   (Secondary Lights All), not with a dynamic light of the game.
