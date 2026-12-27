@@ -254,6 +254,9 @@ if(RAC_ENGINE_DIR)
 else()
     set(_rac3_engine_src ${CMAKE_SOURCE_DIR}/engine/src)
 endif()
+if(ANDROID)
+    target_include_directories(glfw PRIVATE "${_rac3_engine_src}")
+endif()
 list(APPEND _rac3_vk_glsl_sources ${_rac3_engine_src}/rac/look/look_glsl.py ${_rac3_engine_src}/rac/look/light_glsl.h ${_rac3_engine_src}/rac/look/material_glsl.h
     ${_rac3_engine_src}/rac/look/glsl.h
     ${_rac3_engine_src}/rac/scene/shaders/model_light.glsl)

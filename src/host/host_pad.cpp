@@ -38,6 +38,10 @@
 #include <string>
 #include <vector>
 
+#if defined(__ANDROID__)
+void android_pad_rumble(int slot, float low, float high);
+#endif
+
 namespace rac3::host {
 
 namespace {
@@ -126,6 +130,9 @@ double g_cursor_x = 0.0, g_cursor_y = 0.0;
 float g_mouse_dx = 0.0f, g_mouse_dy = 0.0f;
 hi::WheelPulse g_wheel;
 GLFWscrollfun g_prev_scroll = nullptr;  // (the callback before ours, chained)
+#if defined(__ANDROID__)
+int g_motor_slot = -1;
+#endif
 std::string g_pad_guid;                 // the gamepad read (its rumble: rumble.h), "" none
 std::atomic<bool> g_pad_dualsense{false};  // it is a DualSense (the Adaptive Triggers row)
 
@@ -205,6 +212,9 @@ hi::HostState host_state(GLFWwindow* win, bool raw) {
     g_wheel.frame(st);  // (a notch's press, or its release)
     GLFWgamepadstate s;
     g_pad_guid.clear();
+#if defined(__ANDROID__)
+    g_motor_slot = -1;
+#endif
 #if RAC3_PAD_CHOOSE
     std::vector<rac::pad::Present> present;
     for (int j = GLFW_JOYSTICK_1; j <= GLFW_JOYSTICK_LAST; ++j) {
@@ -227,6 +237,9 @@ hi::HostState host_state(GLFWwindow* win, bool raw) {
         if (p.handle == g_chooser.lead(1)) {
             g_style = hi::pad_style(p.name);
             g_pad_guid = p.guid;
+#if defined(__ANDROID__)
+            g_motor_slot = p.handle;
+#endif
         }
 #else
     for (int j = GLFW_JOYSTICK_1; j <= GLFW_JOYSTICK_LAST; ++j) {
@@ -235,6 +248,9 @@ hi::HostState host_state(GLFWwindow* win, bool raw) {
         st.pad_present = true;
         if (const char* n = glfwGetGamepadName(j)) g_style = hi::pad_style(n);
         if (const char* g = glfwGetJoystickGUID(j)) g_pad_guid = g;
+#if defined(__ANDROID__)
+        g_motor_slot = j;
+#endif
         for (int b = 0; b < static_cast<int>(st.pad_buttons.size()); ++b) st.pad_buttons[b] = s.buttons[b] == GLFW_PRESS;
         for (int a = 0; a < static_cast<int>(st.pad_axes.size()); ++a) st.pad_axes[a] = s.axes[a];
         break;
@@ -408,7 +424,11 @@ void vibration_frame(uint64_t frame) {
     static const bool fake_pad = g_headless && std::getenv("RAC3_DUALSENSE_OUT") != nullptr;
     g_pad_dualsense.store(fake_pad || (!g_pad_guid.empty() && rac::dualsense::is_dualsense(g_pad_guid)));
     if (fake_pad) rac::rumble::set("fake-dualsense", out);
+#if defined(__ANDROID__)
+    else if (g_ready) android_pad_rumble(g_motor_slot, out.low, out.high);
+#else
     else if (g_ready) rac::rumble::set(g_pad_guid, out);
+#endif
 }
 
 }  // namespace

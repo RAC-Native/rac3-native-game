@@ -25,6 +25,31 @@ static int api = GLFW_NO_API;
 static SDL_Gamepad* pads[GLFW_JOYSTICK_LAST + 1]{};
 static SDL_Gamepad* device(int id) { return id >= 0 && id <= GLFW_JOYSTICK_LAST ? pads[id] : nullptr; }
 
+// Keep the SDL instance, not a pointer to a controller that may have left
+// between polls. The virtual touch pad has no motors.
+void android_pad_rumble(int slot, float low, float high) {
+    static SDL_JoystickID last = 0;
+    static Uint16 left = 0, right = 0;
+    static Uint64 sent = 0;
+    auto* pad = device(slot);
+    const auto id = pad ? SDL_GetGamepadID(pad) : 0;
+    if (last && last != id) {
+        if (auto* old = SDL_GetGamepadFromID(last)) SDL_RumbleGamepad(old, 0, 0, 0);
+        last = 0;
+    }
+    if (!pad || SDL_IsJoystickVirtual(id)) return;
+    const auto l = static_cast<Uint16>(std::clamp(low, 0.f, 1.f) * 65535.f);
+    const auto r = static_cast<Uint16>(std::clamp(high, 0.f, 1.f) * 65535.f);
+    if (!last && !l && !r) return;
+    const auto now = SDL_GetTicks();
+    if (last == id && left == l && right == r && now - sent < 90) return;
+    SDL_RumbleGamepad(pad, l, r, (l || r) ? 180 : 0);
+    last = (l || r) ? id : 0;
+    left = l;
+    right = r;
+    sent = now;
+}
+
 static void connect(SDL_JoystickID id) {
     for (auto* p : pads) if (p && SDL_GetGamepadID(p) == id) return;
     for (auto& p : pads) if (!p) { p = SDL_OpenGamepad(id); break; }
