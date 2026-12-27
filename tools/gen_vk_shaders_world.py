@@ -214,10 +214,13 @@ def world_vs(kind, lit, cast=False, replay=False, world=False, merged=False, cme
     return vk_form(src, [_WBLOCK] + ([_LBLOCK] if lit else []), _WSAMP, _WLOC, _WPUSH_DECL, {"uByte": _BYTES})
 
 
-def world_fs(early, lit, drop=0, mat=False, px=False):
+def world_fs(early, lit, drop=0, mat=False, px=False, cast=False):
     """mat: a lit program's material form (mrp_materials.cpp material_fs), its slot the push constants' third word, its table in the lit set;
-    px: the lit mobys' per pixel (mrp_world_renderer.cpp pixel_fs)"""
+    px: the lit mobys' per pixel (mrp_world_renderer.cpp pixel_fs); cast: for the shadow maps, whose targets have no colour: none written"""
     src = WORLD_FS
+    if cast:
+        src, n = re.subn(r"^layout\(location = 0, index = [01]\) out (vec4 \w+;)", r"\1", src, flags=re.M)
+        assert n == 2, n
     if drop:  # (M59, RAC3_PERF_FX_DROP) a blended pixel that leaves its target as it is discarded: its alpha 0, with 2 its colour black
         at = "    if (uCheck != 0 && pass) discard;\n"
         assert src.count(at) == 1
@@ -270,6 +273,7 @@ SHADERS += [
     ("kMrpwEarlyFs", "frag", world_fs(True, False)),
     ("kMrpwLitFs", "frag", world_fs(False, True)),
     ("kMrpwLitEarlyFs", "frag", world_fs(True, True)),
+    ("kMrpwLitCastFs", "frag", world_fs(False, True, cast=True)),
     ("kMrpwDropFs", "frag", world_fs(False, False, drop=1)),
     ("kMrpwDropAddFs", "frag", world_fs(False, False, drop=2)),
     ("kMrpwMatFs", "frag", world_fs(False, True, mat=True)),

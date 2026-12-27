@@ -26,6 +26,7 @@
 #include <runtime/gs/gs_draw_vk.h>
 #include <runtime/vk/vk_context.h>
 #include <runtime/vk/vk_shaders.h>
+#include <rac/vk/vk_backend.h>
 #include <runtime/gs/gs_emu.h>
 #include <runtime/vu/vu_native.h>
 #include <runtime/kernel/mods.h>
@@ -1127,7 +1128,7 @@ struct CasterOptPlan {
 };
 struct VkWorld {
     bool tried = false, ok = false;
-    VkShaderModule vs[2][kProgs] = {}, fs[12] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early; (M59) plain with drop 1, 2; the materials' (mrp_materials.h) lit, lit early; the mobys' per pixel lit, lit early, the same with a material
+    VkShaderModule vs[2][kProgs] = {}, fs[13] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early; (M59) plain with drop 1, 2; the materials' (mrp_materials.h) lit, lit early; the mobys' per pixel lit, lit early, the same with a material; the lit one for a target of depth alone
     VkShaderModule cast_vs[kProgs] = {}, repl_vs[kProgs] = {}, wrepl_vs[kProgs] = {}, wreplm_vs[kProgs] = {}, replm_vs[kProgs] = {};  // (M34) the casters' first pass's / the others' / the world's (shrub, tie, moby)
     VkShaderModule ostore_vs[kProgs] = {}, owrepl_vs[kProgs] = {}, owreplm_vs[kProgs] = {};  // (M42) Original's store pass's, its world replays (shrub, tie, moby)
     VkShaderModule keep_cs[2][kProgs] = {};  // (M49) RAC3_PERF_KEEP_CS: compute vertex-keep [lit][kind] (shrub, tie, moby)
@@ -1271,6 +1272,7 @@ bool vk_world_init() {
     g_vkw.fs[9] = mod(sh::kMrpwPxEarlyFs, sizeof sh::kMrpwPxEarlyFs);
     g_vkw.fs[10] = mod(sh::kMrpwPxMatFs, sizeof sh::kMrpwPxMatFs);
     g_vkw.fs[11] = mod(sh::kMrpwPxMatEarlyFs, sizeof sh::kMrpwPxMatEarlyFs);
+    g_vkw.fs[12] = mod(sh::kMrpwLitCastFs, sizeof sh::kMrpwLitCastFs);
     g_vkw.cast_solid_vs = mod(sh::kMrpwCastSolidVs, sizeof sh::kMrpwCastSolidVs);
     const VkShaderStageFlags vs = VK_SHADER_STAGE_VERTEX_BIT, fs = VK_SHADER_STAGE_FRAGMENT_BIT;
     const VkDescriptorType sb = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, ub = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, ci = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1406,6 +1408,9 @@ VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d, bool dyn = f
     x.fs = var == 0 || var == 1 || var == 3 || var == 9 ? VK_NULL_HANDLE : var == 10 ? g_vkw.fs[2] : var >= 5 ? g_vkw.fs[early ? 3 : 2] : var >= 2 ? g_vkw.fs[2] : g_vkw.fs[(lit ? 2 : 0) + (early ? 1 : 0)];
     }
     if (mat && pi < kPxProgs) x.fs = g_vkw.fs[early ? 7 : 6];
+    // (the shadow maps' cut-outs: the same tests and no colour written, which a target without one does not take. Direct3D 12 keeps the
+    // whole program: its stages must agree on every input's register)
+    if (x.fs == g_vkw.fs[2] && t.color_view == VK_NULL_HANDLE && vk::backend() == vk::Backend::kVulkan) x.fs = g_vkw.fs[12];
     if (x.vs == VK_NULL_HANDLE) return VK_NULL_HANDLE;
     x.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     x.cull_mode = VK_CULL_MODE_NONE;
