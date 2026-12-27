@@ -1,5 +1,6 @@
 // See frame_hooks.h.
 #include <mrp/frame_hooks.h>
+#include <native/world_check.h>
 
 #include <game/level_map.h>
 #include <game/dispatch.h>
@@ -207,9 +208,12 @@ eer::TrRet on_call(size_t i, TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, u
         if (g_after_camera != nullptr) g_after_camera();
         return r;
     }
+    const bool check_world = kind == kPassFrame && native::checking();
+    if (check_world) native::check_begin();
     const uint32_t first = cursor();
     const eer::TrRet r = run();
     const uint32_t end = cursor();
+    if (check_world) native::check_end();
     const PassRange pr{kind, first, end};
     g_cur.push_back(pr);
     if (g_check) {

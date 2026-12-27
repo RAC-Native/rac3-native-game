@@ -180,6 +180,7 @@ set(RAC_GAME_OPT_IN
     control    # the Modern control style
     input      # keyboard, mouse and gamepads to the pad: src/host/game_input.h
     ui         # the mouse in the full-screen menus: src/host/menu_mouse.cpp
+    scene level  # src/native/level_adapter.cpp
     look       # the levels' light files, the materials: src/render/mrp_lighting.cpp, mrp_materials.cpp
     skin       # what Ratchet wears: src/render/skins.cpp
     mods       # the mods' list, choices and page: src/enhance/mods_page.cpp
@@ -376,6 +377,8 @@ set(RAC3_HOST_SOURCES
     src/mrp/mrp_prof.cpp
     src/mrp/mrp_switches.cpp
     src/mrp/frame_hooks.cpp
+    src/native/level_adapter.cpp
+    src/native/world_check.cpp
     # src/render/ : rac1-native-game's renderer (its src/game/render/), ported and adapted (docs/rendering.md, docs/renderer-port.md M4):
     # the world's scene walked on a private VU1, drawn from the setup's assets inside the GS replica's order
     src/render/mrp_world_scene.cpp
@@ -435,7 +438,7 @@ target_link_libraries(rac3-native PRIVATE rac::kept)  # (the settings kept with 
 target_link_libraries(rac3-native PRIVATE rac::pad)  # (A0: the gamepad's rumble and a DualSense's report, M21's, in the engine; docs/input.md)
 target_link_libraries(rac3-native PRIVATE rac::platform rac::audio rac::vk)  # (A1: the OS, the mix's limiter, the Vulkan safety net; A2: the Vulkan device context)
 target_link_libraries(rac3-native PRIVATE rac::skin stb_headers)  # (src/render/skins.cpp)
-target_link_libraries(rac3-native PRIVATE rac::look)  # (the levels' light files, the materials' table and GLSL: src/render/mrp_lighting.cpp, mrp_materials.cpp)
+target_link_libraries(rac3-native PRIVATE rac::level rac::look)  # (the levels' light files, the materials' table and GLSL: src/render/mrp_lighting.cpp, mrp_materials.cpp)
 target_link_libraries(rac3-native PRIVATE rac::collision rac::input rac::games)  # (src/host/earlier_saves.cpp; src/perf/collision.cpp; src/host/host_pad.cpp)
 target_link_libraries(rac3-native PRIVATE rac::mods)  # (Options > Mods: src/enhance/mods_page.cpp)
 target_link_libraries(rac3-native PRIVATE rac::progress)  # (src/host/progress.cpp)

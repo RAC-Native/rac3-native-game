@@ -25,6 +25,7 @@
 #include <game/level_map.h>
 #include <perf/vu0l_ops.h>
 #include <perf/vu0s.h>
+#include <native/world_check.h>
 #include <perf/world_hand.h>
 
 #include <cstdio>
@@ -635,6 +636,7 @@ void Cull::tfrags() {
                     }
                 }
             }
+            native::note(native::Pass::Ground, s3.w(), lod);
             if (lod == 0) {  // (0x4ae0a8) 4 quadwords: its LOD 0, the morph's
                 v0.lo = LHU(s4.w() + 0x16);
                 v1.lo = LBU(s4.w() + 0x20);
@@ -773,6 +775,7 @@ void Cull::finish() {
                 set32(s4, LW(s0.w() + 0x0));
                 if (c) break;
             }
+            native::note(native::Pass::Ground, s4.w(), 0);  // the clipping program
             set32(s0, s0.w() + 0x4);
             set32(t2, zero.w() + 0x2);
             set32(t3, LW(s4.w() + 0x10));
@@ -977,6 +980,7 @@ bool tfrag_pass(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in, 
         c.sp = g_xr[29];
         c.s8 = g_xr[30];
         c.ra = g_xr[31];
+        if (native::observing) native::observing[static_cast<int>(native::Pass::Ground)].ran = true;
         c.setup();
         c.tfrags();
         c.finish();

@@ -103,6 +103,7 @@
 #include <game/lib/libmc.h>
 #include <game/vu/vu_programs.h>
 #include <mrp/frame_hooks.h>
+#include <native/world_check.h>
 #include <host/port_check.h>
 #include <host/progress.h>
 #include <rac/ps2_card/transfer.h>
@@ -1200,7 +1201,7 @@ int main(int argc, char** argv) {
     // the world renderer (src/render/mrp_world_renderer.h: rac1's, RAC3_RENDERER=mrp1 or the debug menu): the frame hooks' pass
     // notes, the DMA's observer, the replica's world places
     const bool world_renderer = mrpw::mrp_world_install();
-    mrp::frame_hooks_install(world_renderer);  // (the draw frame's hook points observed, after the skinning's: the world renderer's notes; RAC3_FRAME_HOOKS / _CHECK testing)
+    mrp::frame_hooks_install(world_renderer || native::checking());  // (the draw frame's hook points observed, after the skinning's: the world renderer's notes; RAC3_FRAME_HOOKS / _CHECK testing)
     mrpw::view_flight_install();  // (the flight between two planets in the widened view: src/render/view_flight.cpp)
     mrpw::view_widen_install();  // (M7: the widened view's two draw frames, the outermost hook of 0x4010d0: src/render/view_widen.h)
     mrpw::hud_wide_install();  // (M8: a HUD wider than 4:3, its side elements noted where the game draws them: src/render/hud_wide.h)
@@ -1690,6 +1691,7 @@ int main(int argc, char** argv) {
     rac3::mrpm::moby_skin_report();
     rac3::mrpf::tfrag_mrp_report();
     rac3::mrp::prof_report();
+    rac3::native::check_report();
     rac3::mrp::frame_hooks_report();
     rac3::mrpw::view_widen_report();
     rac3::platform::placement_report();  // (M39, testing: RAC3_AFFINITY_REPORT, where the threads ran)

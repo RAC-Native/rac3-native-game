@@ -30,6 +30,7 @@
 #include <game/level_map.h>
 #include <perf/vu0l_ops.h>
 #include <perf/vu0s.h>
+#include <native/world_check.h>
 #include <perf/world_hand.h>
 
 #include <cstdio>
@@ -518,6 +519,7 @@ L_4aff80:;
         if (c) goto L_4b05d4;
     }
 L_4affc0:;
+    native::note(native::Pass::Tie, s6.w(), a2.w());
     set32(at, t8.w() << 12);
     set32(v0, zero.w() + 0x7f);
     t1.lo = t1.lo >> 32;
@@ -1320,6 +1322,7 @@ bool tie_pass(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in, ui
         c.sp = g_xr[29];
         c.s8 = g_xr[30];
         c.ra = g_xr[31];
+        if (native::observing) native::observing[static_cast<int>(native::Pass::Tie)].ran = true;
         c.setup();
         c.classes();
         S.out();
