@@ -1558,6 +1558,11 @@ bool host_bind(const HostDrawCtx& c, const DrawState& st, HostState& o) {
         o.vk_mask = ((m & 0xffu) != 0xffu ? 1u : 0u) | ((m & 0xff00u) != 0xff00u ? 2u : 0u) | ((m & 0xff0000u) != 0xff0000u ? 4u : 0u) |
                     ((m & 0xff000000u) != 0xff000000u ? 8u : 0u);
         vk_blend_of(st, o.to_rt, o);
+#if defined(__ANDROID__)
+        // uRt=2 keeps target coordinates but can use output alpha for the GS
+        // blend factor. Never replace raw alpha when the target stores it.
+        if (o.to_rt && o.vk_blend && !(o.vk_mask & VK_COLOR_COMPONENT_A_BIT) && !vk::has_dual_src_blend()) o.rt = 2;
+#endif
         o.vk_cmp = !o.ztest ? VK_COMPARE_OP_ALWAYS : ztst == 0 ? VK_COMPARE_OP_NEVER : ztst == 1 ? VK_COMPARE_OP_ALWAYS : ztst == 2 ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_LESS;
         return true;
     }
@@ -3607,6 +3612,9 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
             if (k.ztst >= 2) pk.cmp = VK_COMPARE_OP_LESS_OR_EQUAL;
         }
         if (rgb_only) pk.mask &= ~8u;
+#if defined(__ANDROID__)
+        if (cur_rtflag && pk.blend && !(pk.mask & VK_COLOR_COMPONENT_A_BIT) && !vk::has_dual_src_blend()) push.uRt = 2;
+#endif
         // a big fill of a state the fixed programs know (the Z pass, when there is one, keeps the program of every state)
         if ((perf_full_prog() & 1) != 0 && !split_z && !local_date && !k.lines && k.fge == 0 && k.scr == 0 && k.mip_n == 0 && !(k.dt != 0 && k.tme != 0) &&
             (k.ate == 0 || k.atst == 1 || (k.atst == 0 && (k.afail == 1 || k.afail == 3))) && batch.size() <= 600) {

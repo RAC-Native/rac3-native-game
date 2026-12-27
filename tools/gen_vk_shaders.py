@@ -301,7 +301,9 @@ def make_nodual_fs(src: str) -> str:
     out = src.replace("layout(location = 0, index = 0) out vec4 FragColor;", "layout(location = 0) out vec4 FragColor;")
     out = re.sub(r"^[ \t]*layout\(location = 0, index = 1\) out vec4 FragFactor;\n?", "", out, flags=re.MULTILINE)
     out = re.sub(r"^[ \t]*FragFactor\s*=[^;]*;\n?", "", out, flags=re.MULTILINE)
-    return out
+    # uRt 2 is still a render target for vertex orientation and DATE, but
+    # alpha writes are masked, so SRC_ALPHA can carry the full GS factor.
+    return out.replace("uRt != 0 ? o : vec4(o.rgb,", "uRt == 1 ? o : vec4(o.rgb,")
 
 
 def compile_shader(compiler: str, name: str, stage: str, src: str) -> bytes:
