@@ -4826,7 +4826,17 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
     if (wf.cap->native_world.id && sp->pass >= mrp::kPassTfrag && sp->pass <= mrp::kPassShrub) {
         if (!g_native_tried) {
             g_native_tried = true;
-            g_native_drawn = native::draw_world(wf.cap->native_world, c, state_of(wm->regs));
+            // The marker precedes the pass's own register writes. Bind the target of its first run.
+            auto state = state_of(wm->regs);
+            if (sp->run_count) {
+                uint64_t regs[0x80];
+                std::memcpy(regs, wm->regs, sizeof regs);
+                const uint32_t end = S.runs[sp->run_first].wend;
+                for (uint32_t w = sp->wfirst; w < end && w < S.writes.size(); ++w)
+                    regs[S.writes[w].reg & 0x7f] = S.writes[w].v;
+                state = state_of(regs);
+            }
+            g_native_drawn = native::draw_world(wf.cap->native_world, c, state);
         }
         if (g_native_drawn) return;
     }

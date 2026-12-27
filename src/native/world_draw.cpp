@@ -158,12 +158,18 @@ bool draw_world(const World& world, const gs::HostDrawCtx& ctx, const gs::DrawSt
     const auto now = vk::frame_number();
     const int slot = static_cast<int>(vk::frame_index());
     if (d.frame == now && d.prepared != world.id) return false;  // don't recycle buffers still being recorded
+    // A skipped frame must leave its colour changes and movements queued for the next one.
+    gs::HostState target;
+    if (!gs::host_bind(ctx, state, target) || target.depth_mode != 2) {
+        static bool warned = false;
+        if (!warned) std::fprintf(stderr, "[native-world] Classic: no GS depth target at first mark\n");
+        warned = true;
+        return false;
+    }
     const bool repeat = d.current && d.current->frame.id == world.id;
     if (!repeat) d.current = frames.take(world.id);
     if (!d.current) return false;
     const auto& f = d.current->frame;
-    gs::HostState target;
-    if (!gs::host_bind(ctx, state, target) || target.depth_mode != 2) return false;
     auto view = f.view;
     double a, b;
     mrpw::render_gs_depth(gs::field(state.zbuf, 24, 4), a, b);
