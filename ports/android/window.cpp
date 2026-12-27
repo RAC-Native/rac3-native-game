@@ -3,6 +3,7 @@
 #include <volk.h>
 #include <GLFW/glfw3.h>
 #include <SDL3/SDL.h>
+#include <rac/ui/sdl_touch.h>
 #include <SDL3/SDL_vulkan.h>
 #include <algorithm>
 #include <array>
@@ -88,10 +89,13 @@ void glfwGetWindowPos(GLFWwindow*, int* x, int* y) { if (x) *x = 0; if (y) *y = 
 void glfwGetMonitorPos(GLFWmonitor*, int* x, int* y) { glfwGetWindowPos(nullptr, x, y); }
 void glfwSetWindowMonitor(GLFWwindow*, GLFWmonitor*, int, int, int, int, int) {}
 double glfwGetTime() { return double(SDL_GetTicksNS()) / 1e9; }
+static rac::ui::SdlTouch touch;
 void glfwPollEvents() {
     if (headless) return;
     SDL_Event e;
+    touch.begin_frame();
     while (SDL_PollEvent(&e)) {
+        touch.event(e);
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) window.closed = true;
         if (e.type == SDL_EVENT_GAMEPAD_ADDED) connect(e.gdevice.which);
         if (e.type == SDL_EVENT_GAMEPAD_REMOVED)
@@ -103,14 +107,17 @@ void glfwWaitEventsTimeout(double t) { SDL_WaitEventTimeout(nullptr, int(t * 100
 GLFWscrollfun glfwSetScrollCallback(GLFWwindow* w, GLFWscrollfun f) { auto old = w->scroll; w->scroll = f; return old; }
 void glfwGetCursorPos(GLFWwindow*, double* x, double* y) {
     float a, b;
-    SDL_GetMouseState(&a, &b);
+    const auto buttons = SDL_GetMouseState(&a, &b);
+    touch.sample(buttons, a, b);
     if (x) *x = a;
     if (y) *y = b;
 }
 int glfwGetMouseButton(GLFWwindow*, int i) {
     if (i < 0 || i > GLFW_MOUSE_BUTTON_LAST) return 0;
     int button = i == 1 ? SDL_BUTTON_RIGHT : i == 2 ? SDL_BUTTON_MIDDLE : i + 1;
-    return !!(SDL_GetMouseState(nullptr, nullptr) & SDL_BUTTON_MASK(button));
+    float x, y;
+    const auto buttons = SDL_GetMouseState(&x, &y);
+    return !!(touch.sample(buttons, x, y) & SDL_BUTTON_MASK(button));
 }
 int glfwGetKey(GLFWwindow*, int key) {
     SDL_Scancode code = SDL_SCANCODE_UNKNOWN;
