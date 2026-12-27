@@ -29,6 +29,7 @@ L::GcTables tables_here() {
     t.tie_most = lv_addr(0x1e0f94);
     t.tie_cutout = 0x40 / 128.0f;    // TEST 0x5340b in world_tie_hand.cpp
     t.shrub_cutout = 0x20 / 128.0f;  // TEST 0x5320b at LV(0x1d9f20), opaque and clipped programs
+    t.tie_matrices = lv_addr(0x1daaf0);  // the UV matrices read by 0x4b2aa0 and 0x4b0990
     t.shrub_count = lv_addr(0x1e0e40);
     t.shrub_classes = lv_addr(0x2384f0);
     t.shrub_places = lv_addr(0x1e0e50);
