@@ -1,5 +1,7 @@
 #pragma once
+#include "translated_calls.h"
 #include <game/lib/orig_regs.h>
+#include <rac/moby/anim_record.h>
 #include <rac/moby/animation.h>
 #include <rac/moby/layout.h>
 
@@ -19,6 +21,25 @@ inline void frames(OrigRegs& r) {
         r.set(R_A2, p.first_offset);
         r.set(R_A3, p.first);
     }
+}
+
+// orig: L1 0x00437108, first step 0x00436d30.
+inline void start(OrigRegs& r) {
+    TranslatedCalls calls(r);
+    TranslatedCalls::Frame frame(calls, 16, 0, 0);
+    const auto publish = [&](moby::AnimationStart s) {
+        r.set(R_AT, 0x3f800000);
+        r.set(R_V0, s.sequence);
+        r.set(R_V1, s.key);
+        r.f0 = s.rate;
+    };
+    const bool step = r.r[R_T1].lo != 0;
+    const auto result = moby::moby_anim_rec_start(Object(r.w(R_A0)), moby::AnimationRecord(r.w(R_A1)),
+        r.w(R_A2), r.w(R_A3), int32_t(r.w(R_T0)), step, [&](auto, auto state) {
+            publish(state);
+            calls.translated(0x436d30, LV(0x437108) + 0x58, 0, false, TranslatedCalls::Exchange::PreserveArgs);
+        });
+    if (!step) publish(result);
 }
 
 }  // namespace rac3::animation_bridge
