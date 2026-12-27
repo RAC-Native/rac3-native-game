@@ -125,7 +125,7 @@ constexpr Text kTexts[] = {
     {{"Inactive window", "Pause en arrière-plan", "Pause im Hintergrund", "Pausa en segundo plano", "Pausa in secondo piano"}},
     {{"Opening movies", "Vidéos de démarrage", "Startvideos abspielen", "Vídeos de inicio", "Filmati di avvio"}},
     {{"Short press: a recent item", "Appui court : un objet récent", "Kurz drücken: letztes Objekt", "Toque corto: un objeto reciente", "Tocco breve: un oggetto recente"}},
-    {{"An unused robot, from the next level", "Robot inutilisé, dès le prochain niveau", "Ein ungenutzter Roboter, ab dem nächsten Level", "Un robot sin usar, desde el próximo nivel", "Un robot mai usato, dal prossimo livello"}},
+    {{"Prototype robot on next level load", "Robot prototype au prochain chargement", "Prototyp ab dem nächsten Level", "Prototipo al cargar el próximo nivel", "Prototipo dal prossimo livello"}},
     {{"Transition speed", "Vitesse des transitions", "Tempo der Übergänge", "Velocidad de transición", "Velocità delle transizioni"}},
 
     {{"Enable Enhanced for more", "Active Amélioré pour régler", "Mehr Optionen mit Verbessert", "Activa Mejorado para ajustar", "Attiva Migliorata per regolare"}},

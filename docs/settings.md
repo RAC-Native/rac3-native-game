@@ -744,41 +744,18 @@ Proofs (`RAC3_RAMHASH` every frame, headless, one run at a time; scratch/m20; th
 
 ### First Agents
 
-Cut content, `src/enhance/first_agents.{h,cpp}` (`// orig: (none)`), off by default, never in a save. The disc still has the Agents
-of Doom's first robot whole, in level 7 only: class 6228's model, texture and code, which nothing makes any more. The released agents
-are class 6874; the glove (6226), its egg (6227) and the maker are shared, and the maker leaves every field and the state the first
-robot's code starts from. So nothing is invented: with the row on, the released maker makes them and the first robot's own code moves them.
+Off by default. From the next level load, the Agents of Doom use the earlier robot found in
+level 7 on the player's disc. The option lives in the global preferences and stays out of saves.
 
-**How.** As a level loads (`src/game/level_load_notes.h`: its code just in memory, its data just unpacked), before the game relocates
-and uploads anything: class 6874's model and its texture's two larger mips are overwritten with the robot's, the texture's smallest mip
-(1 KB) becomes the robot's palette, and the robot's code goes in what is left of the model's room, its addresses made this level's. It
-is run by the engine's R5900 interpreter; what it calls is the level's generated code. The model, texture and code are read from level 7
-on the player's disc and checked by size and FNV-1a sum. The robots are heard as they come out (the maker's sound); their code plays
-none of its own five sounds, the first five of class 6874's records, so their steps are silent.
+The glove, egg and agents use the level's released code. This keeps targeting, speed, damage,
+upgrades and the four flying guard slots under the same rules as the released weapon. The robot
+uses its airborne animation for the missing guard pose. It keeps its five sound records, with
+the additional sounds and animation cues supplied by the released model on the same disc.
 
-**Room.** Measured in all the 34 story levels: class 6874's model takes 173,696 bytes, the robot's 127,936 and its code 8,152 with a table
-of 36; one 128 x 128 texture each. No memory is added, in RAM or in the GS. A level that is not as measured keeps the released agents (a
-line in the log).
-
-**What stays as released.** The online trials (`RAC3_NET`): the row does nothing there, some of its state is outside the game's memory. Level 11, the round world, where the robot's code cannot walk; the multiplayer levels (no agents). From
-the weapon's fourth version on, the released agents also make four guards around Ratchet, poses the robot does not have: with the row on
-their places read as taken, and the glove throws the egg each time, as the game itself does when they are. The robots cannot climb a
-raised platform: they walk against its edge.
-
-Proofs (headless, the debug menu's level exits, one run at a time):
-
-| Run | Result |
-|---|---|
-| Off against dev (f103ba9), 5,990 frames, level 7, three throws | EE memory the same at every frame, 82 pictures the same |
-| On, level 7, three throws, an enemy held in front | 12 robots made, 12 exploded, 3 enemies killed; the count and both lists back to zero |
-| the same with the fourth version | robots made, enemies killed, no guard made |
-| A save made, overwritten and loaded in level 1, the weapon owned, on against off | every file of the card the same |
-| On, every story level loaded | the robot in place in the 33 levels but 11; thrown and seen in 1 to 8, 10, 13, 14, 16 to 18, 24 |
-| On against off, level 7, five throws in a row | the same: eight at most, the throws past eight use no ammo, all gone at their time, the lists empty |
-| On, level 2: thrown, Ratchet dies with four out, thrown again | the four gone as he comes back, the count and the list at zero; four new ones |
-| On, the pause menu's Weapons page | the glove whole, with its own texture |
-| On against off, level 18: thrown beside the parked Hovership, then he gets in and flies | on: the robots take the ship as a target and explode by it, its health stays 100 of 100, the lists empty. Off: the released agents leave it alone, and are gone when he leaves it |
-
+The loader checks the disc data and fits the replacement inside the existing model and texture
+allocations. All three texture sizes are used. Colours can vary slightly because the robot uses
+the closest palette already loaded in each level. The round world (level 11), multiplayer levels and online trials keep the released
+behaviour. See [First Agents](first_agents.md) for the code paths and known limitations.
 
 ### Corrected Texts
 
