@@ -3,6 +3,7 @@
 #include <game/lib/orig_regs.h>
 #include <rac/moby/anim_record.h>
 #include <rac/moby/animation.h>
+#include <rac/moby/set_anim.h>
 #include <rac/moby/layout.h>
 
 namespace rac3::animation_bridge {
@@ -40,6 +41,21 @@ inline void start(OrigRegs& r) {
             calls.translated(0x436d30, LV(0x437108) + 0x58, 0, false, TranslatedCalls::Exchange::PreserveArgs);
         });
     if (!step) publish(result);
+}
+
+// orig: L1 0x00441ba0. This caller does not read the frame
+// selector's volatile registers back from the exchange.
+inline void select_animation(OrigRegs& r) {
+    TranslatedCalls calls(r);
+    TranslatedCalls::Frame frame(calls, 32, 0, 2);
+    const auto result = moby::moby_set_anim(Object(r.w(R_A0)), r.w(R_A1), int64_t(r.r[R_A2].lo), LV(0x001f4bc0));
+    r.move(R_A3, R_A1);
+    r.set(R_A2, result.sequence);
+    r.set(R_A1, result.slot);
+    r.set(R_A0, result.root);
+    r.set(R_V1, result.sequence);
+    r.set(R_V0, result.slot);
+    r.f0 = result.time;
 }
 
 }  // namespace rac3::animation_bridge
