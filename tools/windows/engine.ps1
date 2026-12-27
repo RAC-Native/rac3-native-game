@@ -32,6 +32,7 @@ $url = if ($env:RAC_SETUP_ENGINE_ZIP) { $env:RAC_SETUP_ENGINE_ZIP.Replace('{}', 
 $zip = Join-Path $Build 'engine-download.zip'
 $unpack = Join-Path $Build 'engine-unpack.tmp'
 Write-Host "  Downloading the engine (rac-engine v$version)"
+$wrong = $null  # (the archive holds another version: said without the words about the internet)
 try {
     [IO.Directory]::CreateDirectory($Build) | Out-Null
     if ([IO.Directory]::Exists($unpack)) { [IO.Directory]::Delete($unpack, $true) }
@@ -42,6 +43,13 @@ try {
     $top = @([IO.Directory]::GetDirectories($unpack))
     if ($top.Count -ne 1 -or -not [IO.File]::Exists((Join-Path $top[0] 'tools\rac_setup\windows\toolchain.ps1'))) {
         throw 'it does not look like the engine'
+    }
+    $have = [regex]::Match([IO.File]::ReadAllText((Join-Path $top[0] 'CMakeLists.txt')),
+                           '(?m)^\s*project\(rac-engine\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)').Groups[1].Value
+    if ($have -ne $version) {
+        $wrong = "This version of the game pins rac-engine v$version, but the archive downloaded holds $(if ($have) { "v$have" } else { 'no version' }): $url"
+        if ($env:RAC_SETUP_ENGINE_ZIP) { $wrong += ' (RAC_SETUP_ENGINE_ZIP gives that address: unset it, or correct it.)' }
+        throw $wrong
     }
     [IO.File]::WriteAllText((Join-Path $top[0] '.setup-engine-commit'), "v$version`n")
     if ([IO.Directory]::Exists($Engine)) {
@@ -54,6 +62,7 @@ try {
     }
     [IO.Directory]::Move($top[0], $Engine)
 } catch {
+    if ($wrong) { Fail $wrong }
     Fail "The engine could not be downloaded ($_). Check the internet connection, then run the setup again."
 } finally {
     if ([IO.File]::Exists($zip)) { [IO.File]::Delete($zip) }
