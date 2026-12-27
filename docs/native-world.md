@@ -17,3 +17,23 @@ bit 3 is the far shrub image. A fading shrub can set two bits. The first discrep
 frame, kind, instance and both masks. The summary on level change and at exit distinguishes omissions,
 additions, different masks and unmapped records. An unavailable pass ran without the hand port and has no
 reference decisions. It is excluded from the comparison. Disabled passes count toward neither total.
+
+## Drawing with rac/scene
+
+Build with glslc and the same engine revision as above. Run with
+`RAC3_RENDERER=vulkan RAC3_NATIVE_WORLD=draw ./build/rac3-native --debug-tools`
+and Graphics set to Original. OpenGL, Direct3D 12, Enhanced and missing level data use
+the previous path. Look for `[native-world]` in the log for the level, anisotropy,
+draw list size, unlit ties and fallback reason.
+
+The game still builds all three chains. The frame carries an ID for the matching
+camera, instance list, lighting changes and moving placements. At the first terrain,
+tie or shrub mark the renderer binds the GS target and uses its XYOFFSET, ZBUF format
+and scale. A successful draw consumes all three marks. Sky, mobys, effects and the
+HUD continue to use their existing paths. The old draws are available if the first
+mark cannot draw the new scene.
+
+For a three-way comparison keep the tour, asset directory and graphics settings the same.
+Use `RAC3_RENDERER=vulkan,batch` for the VU1 reference, `RAC3_RENDERER=vulkan`
+for Classic and add `RAC3_NATIVE_WORLD=draw` for the scene. The `check` and
+`draw` modes are mutually exclusive.
