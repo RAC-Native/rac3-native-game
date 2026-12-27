@@ -32,7 +32,7 @@ namespace {
 bool enabled() {
     static const char* mode = std::getenv("RAC3_NATIVE_WORLD");
     static const bool draw = mode && std::string_view(mode) == "draw";
-    return draw;
+    return mode ? draw : enhance::graphics().native_world;
 }
 
 #if RAC3_NATIVE_SHADERS
