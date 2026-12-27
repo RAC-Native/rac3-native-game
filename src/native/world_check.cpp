@@ -5,6 +5,7 @@
 #include <runtime/kernel/ee_memory.h>
 
 #include <mrp/frame_hooks.h>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -21,8 +22,31 @@ constexpr size_t index(WorldKind k) {
     return static_cast<size_t>(k == WorldKind::Terrain ? Pass::Ground : k == WorldKind::Tie ? Pass::Tie : Pass::Shrub);
 }
 
+// For game-only submissions, report whether any screen pixels could be lost.
+// Test the support of the box along each plane normal in double precision.
+// This is diagnostic only. Never feed these numbers into the visible set.
+bool off_screen(const WorldLevel& world, const WorldClass& k, unsigned j, const View& view) {
+    if (k.kind == WorldKind::Shrub) return false;
+    const bool terrain = k.kind == WorldKind::Terrain;
+    const Box& box = terrain ? world.boxes[k.first_box + (j - k.first_instance)] : k.box;
+    const Placement p = terrain ? Placement{} : world.placements[j];
+    std::array<double, 5> reach;
+    reach.fill(-1e30);
+    for (const Vec3& pt : box.corner) {
+        const auto dot = [](Vec3 a, Vec3 b) { return double(a.x) * b.x + double(a.y) * b.y + double(a.z) * b.z; };
+        const auto along = [&](Vec3 n) {
+            return dot(p.pos, n) - dot(view.eye, n) + pt.x * dot(p.ax, n) + pt.y * dot(p.ay, n) + pt.z * dot(p.az, n);
+        };
+        const double x = along(view.right), y = along(view.up), z = along(view.forward);
+        const double dx = z * view.tan_x, dy = z * view.tan_y;
+        const double d[] = {dx + x, dx - x, dy + y, dy - y, z - view.near_z};
+        for (size_t i = 0; i < reach.size(); ++i) reach[i] = std::max(reach[i], d[i]);
+    }
+    return *std::min_element(reach.begin(), reach.end()) < -1e-5;
+}
+
 struct Counts {
-    unsigned unobserved = 0, frames = 0, same = 0, missing = 0, extra = 0, detail = 0, unknown = 0;
+    unsigned unobserved = 0, frames = 0, same = 0, missing = 0, outside = 0, extra = 0, detail = 0, unknown = 0;
 };
 struct Check {
     Level level;
@@ -39,8 +63,8 @@ struct Check {
         std::fprintf(stderr, "[native-world] level %d: %u frames, %.3f ms/frame refresh and cull\n", level.number, frames, ms / frames);
         for (size_t i = 0; i < totals.size(); ++i) {
             const auto& c = totals[i];
-            std::fprintf(stderr, "[native-world] %s: %u frames observed, %u unavailable, %u same, %u game only, %u engine only, %u different detail, %u unknown records\n",
-                         names[i], c.frames, c.unobserved, c.same, c.missing, c.extra, c.detail, c.unknown);
+            std::fprintf(stderr, "[native-world] %s: %u frames observed, %u unavailable, %u same, %u game only, %u engine only, %u different detail, %u unknown records, %u game-only boxes outside the view\n",
+                         names[i], c.frames, c.unobserved, c.same, c.missing, c.extra, c.detail, c.unknown, c.outside);
         }
     }
 
@@ -111,8 +135,10 @@ struct Check {
                     if (want[j]) ++c.same;
                     continue;
                 }
-                if (!got[j]) ++c.missing;
-                else if (!want[j]) ++c.extra;
+                if (!got[j]) {
+                    ++c.missing;
+                    if (off_screen(gc.world(), k, j, view)) ++c.outside;
+                } else if (!want[j]) ++c.extra;
                 else ++c.detail;
                 if (notes++ < 12)
                     std::fprintf(stderr, "[native-world] level %d frame %u %s instance %u detail masks game=%x engine=%x\n",
