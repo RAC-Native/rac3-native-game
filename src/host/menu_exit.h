@@ -31,7 +31,12 @@ class MenuExit {
         cursor = m->selected;
         last = int(m->list.rows.size()) - 1;
         auto tr = [&](const char* text) { return enhance::page_text_in(text, m->language); };
-        PauseRow row{tr("Exit to Desktop"), {}, {}, RowType::Choice, link};
+        #if defined(__PROSPERO__)
+        const char* const kName = "Exit to Launcher";
+#else
+        const char* const kName = "Exit to Desktop";
+#endif
+        PauseRow row{tr(kName), {}, {}, RowType::Choice, link};
         if (focused) {
             m->selected = last + 1;
             if (asking || !m->front) row.help = tr("Unsaved progress will be lost.");

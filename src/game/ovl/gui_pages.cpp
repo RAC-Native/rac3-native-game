@@ -547,7 +547,11 @@ void menu_publish(PauseList list, Section section, int selected, int first, bool
             {"Save", "Save progress", "Save your progress.", 0},
             {"Load", "Open a save", "Continue from a saved game.", 1},
             {titles[0], "Pad, aim and buttons", "Set up your controller, aim and buttons.", 2},
+#if defined(__PROSPERO__)
+            {titles[1], "Image and resolution", "Image and resolution", 4},
+#else
             {titles[1], "Window and resolution", "Choose the window size, resolution and field of view.", 4},
+#endif
             {titles[2], "Quality and detail", "Adjust lighting, shadows and effects.", 5},
             {titles[3], "Sound and subtitles", "Adjust sound, languages and subtitles.", 6},
             {titles[4], "Game options", "Set up movies, fades and focus behaviour.", 8},

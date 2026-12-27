@@ -93,7 +93,9 @@ inline PauseList pause_menu(Section section, int action, int direction) {
         break;
     }
     case Section::Gameplay:
+#if !defined(__PROSPERO__)
         add(advanced_page(), 1, "Inactive window");
+#endif
         add(advanced_page(), 2, "Opening movies");
         add(advanced_page(), 3, "Transition speed");
         toggle(0x143a06, "Quick Select pause", "Pause while choosing a weapon.");

@@ -758,7 +758,9 @@ PauseList pause_controls(Section section, int action, int direction) {
         link(Section::Style, "Style", style_name(), "Style and aim");
         if (!front) link(Section::Camera, "CAMERA", "", "Axes and rotation speed");
         link(Section::Buttons, "Buttons", value_of(kRowDevice), "Change the buttons");
+#if !defined(__PROSPERO__)  // (the PS5: its pad alone)
         link(Section::Mouse, "Mouse", "", "Mouse settings");
+#endif
         link(Section::Feedback, "Feedback", ee_read<uint8_t>(0x1439fe) ? value_of(kRowVibration) : tr("Off"), "Pad effects");
         break;
     }
@@ -783,7 +785,9 @@ PauseList pause_controls(Section section, int action, int direction) {
         break;
     }
     case Section::Buttons:
+#if !defined(__PROSPERO__)
         add(kRowDevice, "Device to configure");
+#endif
         for (int i = kRowFirstRemap; i < kRowInvert; ++i) add(i, "Press X to assign", RowType::Action);
         add(kRowReset, "Reset device", RowType::Reset);
         break;

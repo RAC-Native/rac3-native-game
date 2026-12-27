@@ -138,7 +138,12 @@ void set(Graphics& g, int i, int v) {
 
 // (M18) a row under the switch shown and stepped only with Graphics Enhanced (rac1's: hidden, kept); the sun's rows not stepped with
 // Lighting Original (rac1's: greyed, kept)
-bool hidden(const Graphics& g, int i) { return i > kPreset && !g.enhanced; }
+bool hidden(const Graphics& g, int i) {
+#if defined(__PROSPERO__)
+    if (i <= kFpsCap) return true;  // (the PS5: one renderer, one display, filled at its own rate)
+#endif
+    return i > kPreset && !g.enhanced;
+}
 bool needs_sun(int i) { return i == kShadowStrength || i == kShadowDistance || i == kDynShadows || i == kSunRays; }
 
 void step(int i, int dir) {

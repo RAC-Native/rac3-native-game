@@ -43,6 +43,10 @@ constexpr Text kTexts[] = {
     {{"Load", "Charger", "Laden", "Cargar", "Carica"}},
     {{"Audio / Visual", "Audio / Vidéo", "Audio / Video", "Audio / Vídeo", "Audio / Video"}},
     {{"Quit Game", "Quitter le jeu", "Spiel beenden", "Salir del juego", "Abbandona"}},
+#if defined(__PROSPERO__)  // (the PS5: the game goes back to the launcher)
+    {{"Exit to Launcher", "Retour au launcher", "Zum Launcher", "Volver al launcher", "Torna al launcher"}},
+    {{"Image and resolution", "Image et résolution", "Bild und Auflösung", "Imagen y resolución", "Immagine e risoluzione"}},
+#endif
     {{"Exit to Desktop", "Retour au bureau", "Zum Desktop", "Salir al escritorio", "Esci al desktop"}},
     {{"Close the game?", "Fermer le jeu ?", "Spiel schließen?", "¿Cerrar el juego?", "Chiudere il gioco?"}},
     {{"Unsaved progress will be lost.", "La progression non sauvegardée sera perdue.", "Ungespeicherter Fortschritt geht verloren.", "Se perderá el progreso sin guardar.", "Perderai i progressi non salvati."}},
