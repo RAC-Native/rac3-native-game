@@ -55,8 +55,8 @@ inline PauseList pause_menu(Section section, int action, int direction) {
         const auto& page = graphics_page();
         constexpr int split = 15; // kGraphics, first picture setting
         constexpr const char* hints[] = {"Restart to apply",         "Restart to apply",       "Window or full screen",  "Full-screen monitor",
-                                         "Size in windowed mode",    "Sync to the monitor",    "Maximum frames per second",
-                                         "3D resolution only",       "Width of the game view", "Black bars or stretch",
+                                         "Size in windowed mode",    "Width of the game view", "Black bars or stretch",
+                                         "3D resolution only",       "Sync to the monitor",    "Maximum frames per second",
                                          "Counter placement",        "Camera viewing angle",   "Detail of distant objects",
                                          "Texture resolution",       "Smooth edges, sharp HUD",
                                          "Picture effects",          "Apply a group of settings",

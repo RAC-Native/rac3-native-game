@@ -971,6 +971,7 @@ gs::Viewport frame_viewport(const Display& d, int win_w, int win_h) {
     vp.y = (win_h - vh) / 2;
     vp.w = vw;
     vp.h = vh;
+    enhance::graphics_set_picture_box(vw, vh);
     vp.screen_fbp = static_cast<int>(d.fbp);
     vp.screen_psm = static_cast<int>(d.psm);
     vp.screen_fbw = static_cast<int>(d.fbw);

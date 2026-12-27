@@ -1,4 +1,6 @@
 // The in-game Graphics page (graphics_page.h): each row a list of values, the current one found in the settings.
+#include <rac/settings/graphics.h>
+
 #include <enhance/graphics_page.h>
 
 #include <enhance/graphics.h>
@@ -15,7 +17,9 @@ namespace {
 enum Row : int {
     kRenderer,  // (M23: rac1's, first on its Display page)
     kGpu,       // (rac1's, below it)
-    kDisplay, kMonitor, kWindow, kVsync, kFpsCap, kScale, kAspect, kFit, kHud, kFov, kLod, kTexture,
+    kDisplay, kMonitor,
+    kWindow, kAspect, kFit, kScale,  // (the resolution, how the picture fills it, the 3D's multiplier: in this order in every game, the engine's docs/options-menu.md)
+    kVsync, kFpsCap, kHud, kFov, kLod, kTexture,
     kFxaa,      // (rac1's Anti-Aliasing, the last of the Display page's)
     kGraphics, kPreset,  // (M18: rac1's switch and preset; the rows after them are the switch's)
     kLighting, kShadowStrength, kShadowDistance, kDynShadows, kSecondary, kAo, kAoIntensity, kSunRays,  // (M12: rac1's lighting rows; M17 AO Intensity)
@@ -24,8 +28,8 @@ enum Row : int {
     kPixel,      // (rac1's Per-Pixel Lighting: the models')
     kRows
 };
-constexpr const char* kNames[kRows] = {"Renderer", "GPU", "Display", "Monitor", "Window Size", "V-Sync", "Frame Rate Cap", "Render Resolution", "Aspect Ratio",
-                                       "Fit to Screen", "HUD", "Field of View", "Level of Detail", "Texture Detail", "Anti-Aliasing",
+constexpr const char* kNames[kRows] = {"Renderer", "GPU", "Display", "Monitor", "Window Size", "Aspect Ratio", "Fit to Screen", "Render Resolution",
+                                       "V-Sync", "Frame Rate Cap", "HUD", "Field of View", "Level of Detail", "Texture Detail", "Anti-Aliasing",
                                        "Graphics", "Preset", "Lighting", "Shadow Strength", "Shadow Distance", "Dynamic Shadows", "Secondary Lights",
                                        "Ambient Occlusion", "AO Intensity", "Sun Rays", "Ambient Particles", "Surface Detail",
                                        "Per-Pixel Lighting"};
@@ -225,7 +229,14 @@ void graphics_page_row(int i, std::string& name, std::string& value) {
         std::snprintf(t, sizeof t, "%d", g.fps_cap);
         value = g.fps_cap == 0 ? "Unlimited" : t;
         break;
-    case kScale: value = g.render_scale == 0 ? "Original" : scale_text(g.render_scale); break;
+    case kScale: {  // ("x1.50 (2160x1620)": the pixels the 3D is drawn at; Original the GS's own, whatever the view's shape)
+        rac::settings::Size box;
+        graphics_picture_box(box.w, box.h);
+        rac::settings::Size drawn = rac::settings::render_size(g.render_scale, box);
+        if (g.render_scale == 0 && drawn.w > 0) drawn = {512, rac::settings::kOriginalLines};
+        value = rac::settings::render_scale_text(g.render_scale, drawn);
+        break;
+    }
     case kAspect: value = g.aspect == kAspect169 ? "16:9" : g.aspect == kAspectFill ? "Fill Screen" : "4:3 Original"; break;
     case kFit: value = g.stretch ? "Stretch" : "Black Bars"; break;
     case kHud: value = kHudNames[g.hud >= 0 && g.hud < 5 ? g.hud : 0]; break;

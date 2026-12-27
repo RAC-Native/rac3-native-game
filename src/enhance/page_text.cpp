@@ -329,6 +329,7 @@ std::string page_text_in(const std::string& english, int lang) {
     if (c == 0) return english;
     for (const Text& t : kTexts)
         if (english == t.t[0]) return t.t[c];
+    if (english.starts_with("Original (")) return page_text_in("Original", lang) + english.substr(8);  // (Render Resolution's, with its pixels)
     return english;
 }
 
