@@ -8,6 +8,9 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 
 - **One shadow, not two.** With Graphics: Enhanced and the sun's shadows, the original game's shadows under the characters were drawn as
   well. Now they are hidden while the new ones are there, and back where there are none (indoors, or with Lighting: Original).
+- **Less delay between the pad and the screen with V-Sync on**, above all on a 60 Hz display: the game reads the pad after the wait for
+  the display and keeps one picture waiting to be shown, not all that fit. It starts with the engine's next release
+  (`RAC3_FRAME_QUEUE=0`: as before).
 - **The right speed on a second monitor.** With V-Sync on, the game was paced for the monitor of Options > Display (or the main
   one) even when the window had been moved to another: on a 60 Hz monitor beside a 120 Hz one it could run at half speed. It
   follows the monitor the window is on now, also when it is moved while playing. On Wayland a window's place is not known:

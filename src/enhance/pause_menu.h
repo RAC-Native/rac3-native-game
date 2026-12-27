@@ -136,7 +136,7 @@ inline PauseList pause_menu(Section section, int action, int direction) {
         list.rows.back().type = RowType::Choice;  // (Off, 2, 3)
         toggle(0x143955, "Help text", "Show gameplay tips.");
         toggle(0x143954, "Spoken help", "Play spoken tips.");
-        add(advanced_page(), 5, "Unfinished cut robot, not fully working");
+        add(advanced_page(), 5, "Prototype robot on next level load");
         for (size_t i = 0; i < bug_fixes().count(); ++i) {
             const auto& fix = bug_fixes()[i];
             bool on = bug_fixes().row(fix.number);
