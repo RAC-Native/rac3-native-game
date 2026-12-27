@@ -11,7 +11,7 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 - **Shadows that stay.** With Graphics: Enhanced on Vulkan, the sun's shadows no longer come and go as the camera turns: buildings,
   terrain and objects out of the picture cast theirs too ([Lighting](docs/lighting.md)).
 - **Less delay between the pad and the screen with V-Sync on**, above all on a 60 Hz display: the game reads the pad after the wait for
-  the display and keeps one picture waiting to be shown, not all that fit. It starts with the engine's next release
+  the display and keeps one picture waiting to be shown, not all that fit
   (`RAC3_FRAME_QUEUE=0`: as before).
 - **The right speed on a second monitor.** With V-Sync on, the game was paced for the monitor of Options > Display (or the main
   one) even when the window had been moved to another: on a 60 Hz monitor beside a 120 Hz one it could run at half speed. It
