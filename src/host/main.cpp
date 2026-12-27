@@ -1236,7 +1236,9 @@ int main(int argc, char** argv) {
     // V-Sync on: the display waited for before the pad is read, and the events taken again after (input_wait.h)
     host::InputWait input_wait("RAC3_");
     auto wait_for_display = [&] {
-        input_wait.before_input(!headless && enhance::graphics().vsync, pacer.hz, pacer.timed ? pacer.step() * 1000.0 : 0.0);
+        int w = 0, h = 0;
+        if (!headless) glfwGetFramebufferSize(window, &w, &h);
+        input_wait.before_input(!headless && enhance::graphics().vsync, pacer.hz, pacer.timed ? pacer.step() * 1000.0 : 0.0, w, h);
         if (input_wait.queued() > 0) glfwPollEvents();
     };
     // (M39) this thread's cores (RAC3_PERF_AFFINITY): after the renderer's and the sound's threads are made (they keep the CPUs they
