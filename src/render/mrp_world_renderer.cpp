@@ -4735,7 +4735,10 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
 
 }  // namespace
 
+// One decision for all world marks, reset even when a paused frame is presented again.
+static bool g_native_tried = false, g_native_drawn = false;
 void mrp_world_set_frame(std::shared_ptr<WorldFrame> wf) {
+    g_native_tried = g_native_drawn = false;
     g_wf = std::move(wf);
     gs_texture_frame();
     g_ndc[0] = g_ndc[1] = 1.0f;
@@ -4819,6 +4822,13 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         g_part_frame = g_mrp_world_projection == 0 && particles_wanted(wf.cap->view) &&
                        std::any_of(S.runs.begin(), S.runs.end(), [](const SceneRun& r) { return r.kind == RunKind::Tfrag && r.c != 0; });
         if (g_part_frame && !lighting_active()) scene_depth(S);
+    }
+    if (wf.cap->native_world.id && sp->pass >= mrp::kPassTfrag && sp->pass <= mrp::kPassShrub) {
+        if (!g_native_tried) {
+            g_native_tried = true;
+            g_native_drawn = native::draw_world(wf.cap->native_world, c, state_of(wm->regs));
+        }
+        if (g_native_drawn) return;
     }
     g_lit_now = lighting_active() && sp->pass <= kPassMobyRange;
     g_fx_now = fx_range(sp->pass);  // (M59)

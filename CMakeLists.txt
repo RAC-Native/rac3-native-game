@@ -71,6 +71,7 @@ set(RAC_KNOB_WIN32_THREAD_LIST 0)  # (Windows: the profiler's thread list a syst
 set(RAC_KNOB_JOBS_ONE_CALLER 0)    # (the job pool: no mutex for two callers at once)
 set(RAC_KNOB_VU_OPERAND_STALLS 1)  # (the VU's operand stalls count for Q, P and the flags, as in the generated ports: tools/codegen/vu_timing.py)
 set(RAC_KNOB_VK_GPU_CHOICE 1)      # (Options > Display > GPU, RAC3_GPU=<a number, a part of the name>: the GPU that draws)
+set(RAC_KNOB_VK_GPU_DEVICE 1)      # LevelDrawer on the existing Vulkan device
 set(RAC_KNOB_VK_RAY_TRACING 0)     # (the device's ray queries left off: RAC3 has no Water Reflections)
 # (Windows: the Direct3D 12 renderer beside Vulkan, Options > Graphics > Renderer or RAC3_RENDERER=d3d12, the engine's docs/d3d12.md.
 # RAC3_D3D12: AUTO, without dxc built without its shaders and never starting; REQUIRED, no dxc an error; OFF, left out)
@@ -268,6 +269,12 @@ if(NOT RAC3_GLSLC)
     message(STATUS "Vulkan renderer: no glslc / glslangValidator found - built without its shaders (OpenGL only)")
 endif()
 add_custom_target(rac3_vk_shaders DEPENDS ${RAC3_VK_SHADERS_CPP})
+if(RAC3_GLSLC)
+    get_filename_component(_rac3_glslc_name "${RAC3_GLSLC}" NAME_WE)
+    if(_rac3_glslc_name STREQUAL "glslc")
+        rac_engine_scene_shaders(${RAC3_GLSLC})
+    endif()
+endif()
 add_library(rac3_vk STATIC ${RAC3_VK_SHADERS_CPP})
 target_include_directories(rac3_vk PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src ${RAC3_VK_SHADERS_DIR})
 target_link_libraries(rac3_vk PUBLIC volk glfw imgui)
@@ -379,6 +386,7 @@ set(RAC3_HOST_SOURCES
     src/mrp/frame_hooks.cpp
     src/native/level_adapter.cpp
     src/native/world_check.cpp
+    src/native/world_draw.cpp
     # src/render/ : rac1-native-game's renderer (its src/game/render/), ported and adapted (docs/rendering.md, docs/renderer-port.md M4):
     # the world's scene walked on a private VU1, drawn from the setup's assets inside the GS replica's order
     src/render/mrp_world_scene.cpp
@@ -438,6 +446,10 @@ target_link_libraries(rac3-native PRIVATE rac::kept)  # (the settings kept with 
 target_link_libraries(rac3-native PRIVATE rac::pad)  # (A0: the gamepad's rumble and a DualSense's report, M21's, in the engine; docs/input.md)
 target_link_libraries(rac3-native PRIVATE rac::platform rac::audio rac::vk)  # (A1: the OS, the mix's limiter, the Vulkan safety net; A2: the Vulkan device context)
 target_link_libraries(rac3-native PRIVATE rac::skin stb_headers)  # (src/render/skins.cpp)
+if(TARGET rac::scene_shaders)
+    target_link_libraries(rac3-native PRIVATE rac::scene_shaders)
+    target_compile_definitions(rac3-native PRIVATE RAC3_NATIVE_SHADERS=1)
+endif()
 target_link_libraries(rac3-native PRIVATE rac::level rac::look)  # (the levels' light files, the materials' table and GLSL: src/render/mrp_lighting.cpp, mrp_materials.cpp)
 target_link_libraries(rac3-native PRIVATE rac::collision rac::input rac::games)  # (src/host/earlier_saves.cpp; src/perf/collision.cpp; src/host/host_pad.cpp)
 target_link_libraries(rac3-native PRIVATE rac::mods)  # (Options > Mods: src/enhance/mods_page.cpp)

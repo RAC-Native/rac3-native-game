@@ -27,6 +27,7 @@
 #include <formats/world_mrp.h>
 #include <mrp/mrp_batch.h>
 #include <render/mrp_tfrag_gpu.h>
+#include <native/world_draw.h>
 #include <render/render_view.h>
 
 #include <array>
@@ -126,6 +127,7 @@ struct CheckDraw {
     uint64_t stream = 0;
 };
 struct Capture {
+    native::World native_world;
     uint64_t serial = 0;  // the capture's number (its marks: serial << 3 | pass, see mark_of)
     std::vector<CaptureRange> ranges;
     int level = -1;

@@ -1,0 +1,203 @@
+#include <native/world_draw.h>
+
+#include <enhance/graphics.h>
+#include <game/dispatch.h>
+#include <game/level_map.h>
+#include <mrp/frame_hooks.h>
+#include <native/level_adapter.h>
+#include <render/mrp_world_scene.h>
+#include <render/render_view.h>
+#include <runtime/gs/gs_draw.h>
+#include <runtime/kernel/ee_memory.h>
+#include <runtime/vk/vk_context.h>
+
+#include <rac/level/level_drawer.h>
+#include <rac/level/world_frames.h>
+#include <rac/scene/shaders.h>
+#include <rac/vk/gpu_vk_device.h>
+#include <rac/vk/vk_backend.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <string_view>
+
+namespace rac3::native {
+namespace {
+bool enabled() {
+    static const char* mode = std::getenv("RAC3_NATIVE_WORLD");
+    static const bool draw = mode && std::string_view(mode) == "draw";
+    return draw;
+}
+
+#if RAC3_NATIVE_SHADERS
+rac::level::WorldFrames frames;
+using rac::scene::WorldKind;
+
+// Two wind vectors and the clock copied to the scratchpad by the shrub and tie culls.
+rac::scene::Wind wind() {
+    const auto a = LV(0x001da980), b = LV(0x001da990);
+    rac::scene::Wind w;
+    w.time = float(ee_read<uint32_t>(LV(0x001df9c8)) & 511);
+    w.lean = ee_read<float>(a);
+    w.flutter = -ee_read<float>(a + 4);
+    w.gust_x = ee_read<float>(a + 8);
+    w.gust_y = ee_read<float>(a + 12);
+    w.gusts = ee_read<float>(b);
+    w.reach = std::sqrt(std::max(0.0f, ee_read<float>(b + 4)));
+    w.stiff = ee_read<float>(b + 12);
+    return w;
+}
+
+struct Drawing {
+    std::mutex queue;
+    std::unique_ptr<rac::gpu::Device> device;
+    std::unique_ptr<rac::level::LevelDrawer> drawer;
+    std::optional<rac::level::WorldFrames::Taken> current;
+    uint64_t frame = ~uint64_t{0};
+    uint32_t prepared = 0;
+
+    void init() {
+        constexpr rac::gpu::ShaderId first = 1;
+        const auto context = rac::vk::gpu_context_from_rac_vk(&queue);
+        device = rac::vk::create_gpu_device(context);
+        const auto blobs = rac::scene::scene_shaders(first);
+        rac::gpu::ShaderTable table;
+        table.blobs = blobs.data();
+        table.count = static_cast<uint32_t>(blobs.size());
+        std::string error = "no Vulkan device";
+        if (!device || !device->init(table, vk::kFramesInFlight, error)) {
+            std::fprintf(stderr, "[native-world] Classic: %s\n", error.c_str());
+            return;
+        }
+        const auto ids = rac::scene::scene_shader_ids(first);
+        drawer = std::make_unique<rac::level::LevelDrawer>(*device, ids.world, vk::kFramesInFlight);
+        drawer->renderer().set_shine(ids.shine);
+        std::fprintf(stderr, "[native-world] Vulkan Original, anisotropy %s\n", context.anisotropy ? "on" : "off");
+    }
+};
+Drawing* drawing = nullptr;
+#endif
+}  // namespace
+
+World put_world(int number, const mrpw::RenderView& view, unsigned passes) {
+    if (!passes || !enabled()) return {};
+#if RAC3_NATIVE_SHADERS
+    const char* reason = nullptr;
+    if (!vk::is_active()) reason = "OpenGL";
+    else if (vk::backend() != vk::Backend::kVulkan) reason = "Direct3D 12";
+    else if (!mrpw::g_world_renderer.load()) reason = "batch renderer";
+    else if (enhance::graphics().enhanced) reason = "Graphics Enhanced";
+    else if (!view.ok || !lv_here() || number != dispatch_overlay()) reason = "no active level view";
+    static const char* last = nullptr;
+    if (reason && reason != last) std::fprintf(stderr, "[native-world] Classic: %s\n", reason);
+    last = reason;
+    if (reason) return {};
+
+    static Level level;
+    const auto* base = ee_get_ram_base();
+    if (!base) return {};
+    const std::span<const uint8_t> ram(base, 32u << 20);
+    const auto previous = level.gc.model;
+    if (!level.ready(ram)) return {};
+    auto& gc = level.gc;
+    if (previous != gc.model) frames.clear();
+    const auto& t = level.tables;
+    // The projection's Z and W columns and screen offset. The GS divides by W in
+    // 1024ths of a world unit. Its ZBUF format is known only at the mark.
+    const auto p = [&](uint32_t off) { return double(ee_read<float>(t.projection + off)); };
+    if (!(p(0x12c) > 0)) return {};
+    World result;
+    result.z = p(0x1a8) + p(0x128) / p(0x12c);
+    result.inverse = p(0x138) / (1024.0 * p(0x12c));
+    if (!std::isfinite(result.z) || !(result.inverse > 0) || !std::isfinite(result.inverse)) return {};
+    result.wind = wind();
+
+    gc.refresh(ram, t);
+    gc.read_lit(ram, t);  // includes ties lit before Native was enabled
+    gc.colours.update(ram);
+    rac::level::WorldFrame f;
+    f.model = gc.model;
+    f.view = rac::level::read_view(ram, t, gc);
+    f.view.tan_x = view.tx;
+    f.view.tan_y = view.ty;
+    for (auto& c : gc.classes) {
+        const auto pass = c.kind == WorldKind::Terrain ? mrp::kPassTfrag : c.kind == WorldKind::Tie ? mrp::kPassTie : mrp::kPassShrub;
+        if (!(passes & (1u << pass))) c.hidden = true;
+    }
+    rac::scene::cull_world(gc.world(), f.view, f.list);
+    const size_t unlit = gc.leave_unlit(f.list);
+    static uint32_t id = 0;
+    if (++id == 0) ++id;
+    result.id = f.id = id;
+    if (previous != gc.model || id % 600 == 0)
+        std::fprintf(stderr, "[native-world] level %d frame %u: %zu items, %zu unlit ties omitted\n", number, id, f.list.items.size(), unlit);
+    frames.put(std::move(f), gc);
+    return result;
+#else
+    (void)number;
+    (void)view;
+    static const bool told = [] { std::fprintf(stderr, "[native-world] Classic: built without scene shaders\n"); return true; }();
+    (void)told;
+    return {};
+#endif
+}
+
+#if RAC3_NATIVE_SHADERS
+bool draw_world(const World& world, const gs::HostDrawCtx& ctx, const gs::DrawState& state) {
+    if (!world.id || !gs::perf_original_on(1) || !vk::is_active() || vk::backend() != vk::Backend::kVulkan) return false;
+    if (!drawing) {
+        drawing = new Drawing;
+        vk::register_shutdown_callback([] { delete drawing; drawing = nullptr; });
+        drawing->init();
+    }
+    auto& d = *drawing;
+    if (!d.drawer) return false;
+    const auto now = vk::frame_number();
+    const int slot = static_cast<int>(vk::frame_index());
+    if (d.frame == now && d.prepared != world.id) return false;  // don't recycle buffers still being recorded
+    const bool repeat = d.current && d.current->frame.id == world.id;
+    if (!repeat) d.current = frames.take(world.id);
+    if (!d.current) return false;
+    const auto& f = d.current->frame;
+    gs::HostState target;
+    if (!gs::host_bind(ctx, state, target) || target.depth_mode != 2) return false;
+    auto view = f.view;
+    double a, b;
+    mrpw::render_gs_depth(gs::field(state.zbuf, 24, 4), a, b);
+    view.depth = {false, float(a + b * world.z), float(b * world.inverse)};
+    if (d.frame != now) {
+        vk::end_rendering();
+        d.frame = now;
+        d.prepared = 0;
+        d.device->begin_external(vk::cmd(), slot, true);
+        std::string error;
+        const bool ok = d.drawer->begin_frame(slot, f.model, d.current->relit(), world.wind, error, d.current->moved);
+        d.device->end_external();
+        if (!ok) {
+            if (!error.empty()) std::fprintf(stderr, "[native-world] Classic: %s\n", error.c_str());
+            return false;
+        }
+        d.prepared = world.id;
+    }
+    vk::ensure_rendering();
+    const auto& rt = vk::current_target();
+    d.device->begin_external(vk::cmd(), slot, false);
+    bool drawn = false;
+    if (d.device->join_rendering(rt.color_format, rt.depth_format, rt.stencil_view ? rt.depth_format : VK_FORMAT_UNDEFINED)) {
+        drawn = d.drawer->draw(view, f.list);
+        d.device->leave_rendering();
+    }
+    d.device->end_external();
+    vk::end_rendering();  // the GS must rebind its own pipeline and descriptors
+    if (drawn) gs::zread_copy_note_zwrite();
+    else std::fprintf(stderr, "[native-world] Classic: cannot draw the world into the GS target\n");
+    return drawn;
+}
+#else
+bool draw_world(const World&, const gs::HostDrawCtx&, const gs::DrawState&) { return false; }
+#endif
+
+}  // namespace rac3::native
