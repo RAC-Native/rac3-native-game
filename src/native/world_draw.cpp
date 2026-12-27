@@ -18,6 +18,7 @@
 #include <rac/vk/vk_backend.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +35,8 @@ bool enabled() {
 
 #if RAC3_NATIVE_SHADERS
 rac::level::WorldFrames frames;
+Level level;
+std::atomic<uint32_t> drawn_generation{0};
 using rac::scene::WorldKind;
 
 // Two wind vectors and the clock copied to the scratchpad by the shrub and tie culls.
@@ -82,6 +85,19 @@ Drawing* drawing = nullptr;
 #endif
 }  // namespace
 
+bool can_omit_chains() {
+#if RAC3_NATIVE_SHADERS
+    // Keep the complete packet until the drawing thread has actually drawn this load.
+    if (!enabled() || !vk::is_active() || vk::backend() != vk::Backend::kVulkan ||
+        !mrpw::g_world_renderer.load() || enhance::graphics().enhanced || !lv_here() || dispatch_front()) return false;
+    const auto* ram = ee_get_ram_base();
+    return ram && level.gc.model && level.number == dispatch_overlay() && level.generation == lv_generation() &&
+           drawn_generation.load() == level.generation && !level.gc.is_other({ram, 32u << 20}, level.tables);
+#else
+    return false;
+#endif
+}
+
 World put_world(int number, const mrpw::RenderView& view, unsigned passes) {
     if (!passes || !enabled()) return {};
 #if RAC3_NATIVE_SHADERS
@@ -96,7 +112,6 @@ World put_world(int number, const mrpw::RenderView& view, unsigned passes) {
     last = reason;
     if (reason) return {};
 
-    static Level level;
     const auto* base = ee_get_ram_base();
     if (!base) return {};
     const std::span<const uint8_t> ram(base, 32u << 20);
@@ -116,6 +131,8 @@ World put_world(int number, const mrpw::RenderView& view, unsigned passes) {
     result.centre_x = view.offx;
     result.centre_y = view.offy;
     result.wind = wind();
+    result.generation = level.generation;
+    result.marker_only = marker_only;
 
     gc.refresh(ram, t);
     gc.read_lit(ram, t);  // includes ties lit before Native was enabled
@@ -209,6 +226,7 @@ bool draw_world(const World& world, const gs::HostDrawCtx& ctx, const gs::DrawSt
     }
     d.device->end_external();
     vk::end_rendering();  // the GS must rebind its own pipeline and descriptors
+    drawn_generation.store(drawn ? world.generation : 0);
     if (drawn) gs::zread_copy_note_zwrite();
     else std::fprintf(stderr, "[native-world] Classic: cannot draw the world into the GS target\n");
     return drawn;

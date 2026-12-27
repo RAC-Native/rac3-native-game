@@ -424,6 +424,11 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
             first = true;
         }
         CaptureRange& cr = g_cap->ranges[static_cast<size_t>(hit->range)];
+        if (cr.pass != kPassMobyRange && g_cap->native_world.marker_only) {
+            spans.push_back(gs::Gs::DrySpan{o0, o1, first ? cr.mark : 0u});
+            span_cap.push_back(g_cap.get());
+            continue;
+        }
         {  // (a REF at the chain's own level: its data's EE address)
             // (M31: the tag as the walk read it - the widened picture's page where the part's walk reads one beside memory)
             const uint64_t t = static_cast<uint64_t>(hw_dma_view_read32(tag)) | static_cast<uint64_t>(hw_dma_view_read32(tag + 4)) << 32;
@@ -3132,7 +3137,7 @@ void build(WorldFrame& wf) {
     }
     const int mt = wscene_mt_mode();
     ++g_wsmt_frames;
-    bool can_parallel = mt != 0 && !g_check_on;
+    bool can_parallel = mt != 0 && !g_check_on && !wf.cap->native_world.marker_only;
     bool has_tfrag = false, has_tie = false, has_shrub = false;
     if (can_parallel) {
         int stage = 0;
@@ -3313,7 +3318,8 @@ void build(WorldFrame& wf) {
         b.MA = MA;
         for (CaptureRange& cr : wf.cap->ranges) {
             if (cr.pass == kPassMobyRange) continue;
-            walk_one(b, f, cr, true);
+            if (wf.cap->native_world.marker_only) f.passes.push_back({cr.pass, cr.mark});
+            else walk_one(b, f, cr, true);
         }
         if (plan) mrp_world_plan_passes(*wplan, f, 0, f.passes.size());
     }

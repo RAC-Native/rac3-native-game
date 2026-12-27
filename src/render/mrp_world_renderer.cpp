@@ -4828,7 +4828,11 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
             g_native_tried = true;
             // The marker precedes the pass's own register writes. Bind the target of its first run.
             auto state = state_of(wm->regs);
-            if (sp->run_count) {
+            if (wf.cap->native_world.marker_only) {
+                // The old first run installed ZTE and GEQUAL on the current GS target.
+                state.test = 0x53001;
+                state.zbuf &= ~(uint64_t{1} << 32);
+            } else if (sp->run_count) {
                 uint64_t regs[0x80];
                 std::memcpy(regs, wm->regs, sizeof regs);
                 const uint32_t end = S.runs[sp->run_first].wend;
