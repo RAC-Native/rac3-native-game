@@ -8,8 +8,11 @@
 #include <mrp/world_assets.h>
 #include <render/mrp_world_scene.h>
 #include <runtime/gs/gs_emu.h>
+#include <runtime/kernel/ee_memory.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <cstdio>
 #include <utility>
 
@@ -48,7 +51,43 @@ L::GcTables tables_here() {
     return t;
 }
 
-bool read_files(int number, L::GcSource& src, std::string& error) {
+// The exporter appends the other grounds to the core and deduplicates entries.
+// The loader numbers each active ground from zero again. Match by sphere and
+// packet layout, excluding the relocated data pointer and mutable zone bytes.
+bool terrain_names(const mrpw::World& world, std::span<const uint8_t> ram, const L::GcTables& t,
+                   L::GcSource& src, std::string& error) {
+    const size_t first = ee_read<uint32_t>(t.terrain);
+    const size_t count = ee_read<uint32_t>(t.terrain_count);
+    if (!count) return true;
+    if (first >= ram.size() || count > (ram.size() - first) / 64) {
+        error = "terrain table outside EE memory";
+        return false;
+    }
+    auto names = std::move(src.chunk_names);
+    src.chunk_names.resize(count);
+    size_t remapped = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto* record = ram.data() + first + 64 * i;
+        const auto matches = [&](const mrpw::TfragEntry& e) {
+            return std::memcmp(record, e.header.data(), 16) == 0 &&
+                   std::memcmp(record + 0x14, e.header.data() + 0x14, 0x16) == 0;
+        };
+        auto it = world.tfrags.begin();
+        if (i < world.tfrags.size() && matches(world.tfrags[i])) it += i;
+        else it = std::find_if(it, world.tfrags.end(), matches);
+        if (it == world.tfrags.end() || it->index >= names.size()) {
+            error = "world.mrpw lacks terrain entry " + std::to_string(i) + " of " + std::to_string(count);
+            return false;
+        }
+        src.chunk_names[i] = names[it->index];
+        remapped += it->index != i;
+    }
+    if (remapped)
+        std::fprintf(stderr, "[native-world] level %d: matched %zu of %zu terrain entries at other asset indices\n", world.level, remapped, count);
+    return true;
+}
+
+bool read_files(int number, std::span<const uint8_t> ram, const L::GcTables& tables, L::GcSource& src, std::string& error) {
     const std::string dir = mrpw::world_asset_dir() + "/" + mrpw::level_dir_name(number) + "/";
     std::vector<uint8_t> bytes;
     mrpw::World world;
@@ -58,6 +97,7 @@ bool read_files(int number, L::GcSource& src, std::string& error) {
     }
     // The game's upload has already replaced the names in RAM with GS addresses.
     L::names_of(world, src);
+    if (!terrain_names(world, ram, tables, src, error)) return false;
     src.textures = std::make_shared<L::OwnTextures>();
     const auto read = [&](L::Kind kind, const char* file) {
         const auto path = dir + file;
@@ -94,8 +134,9 @@ size_t model_bytes(const L::LevelModel& m) {
 bool Level::ready(std::span<const uint8_t> ram) {
     if (!lv_here() || dispatch_front() || ram.empty()) return false;
     if (number == dispatch_overlay() && generation == lv_generation()) {
-        if (!gc.model) return false;  // failed on this load
-        if (!gc.is_other(ram, tables)) return true;
+        if (gc.model && !gc.is_other(ram, tables)) return true;
+        if (!gc.model && failed_ground == ee_read<uint32_t>(tables.terrain) &&
+            failed_count == ee_read<uint32_t>(tables.terrain_count)) return false;
     }
     number = dispatch_overlay();
     generation = lv_generation();
@@ -104,7 +145,7 @@ bool Level::ready(std::span<const uint8_t> ram) {
     L::GcSource source;
     std::string error;
     const auto start = Clock::now();
-    if (read_files(number, source, error)) {
+    if (read_files(number, ram, tables, source, error)) {
         // The GIF worker may still be uploading the far shrubs' images.
         host::gs_display_sync();
         L::far_pictures(ram, {gs::gs_global().vram(), 4u << 20}, tables, source);
@@ -117,6 +158,8 @@ bool Level::ready(std::span<const uint8_t> ram) {
             return true;
         }
     }
+    failed_ground = ee_read<uint32_t>(tables.terrain);
+    failed_count = ee_read<uint32_t>(tables.terrain_count);
     std::fprintf(stderr, "[native-world] level %d unavailable: %s\n", number, error.c_str());
     return false;
 }

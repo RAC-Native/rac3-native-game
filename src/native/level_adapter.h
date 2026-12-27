@@ -8,6 +8,7 @@ namespace rac3::native {
 struct Level {
     int number = -1;
     uint32_t generation = 0;
+    uint32_t failed_ground = 0, failed_count = 0;
     rac::level::GcTables tables;
     rac::level::GcLevel gc;
 
