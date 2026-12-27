@@ -51,7 +51,7 @@ bool read_files(int number, L::GcSource& src, std::string& error) {
     const std::string dir = mrpw::world_asset_dir() + "/" + mrpw::level_dir_name(number) + "/";
     std::vector<uint8_t> bytes;
     mrpw::World world;
-    if (!generated::read(dir + "world.mrpw", bytes) || !mrpw::load_world(bytes, world)) {
+    if (!generated::read(dir + "world.mrpw", bytes) || !mrpw::read_world(bytes.data(), bytes.size(), world) || world.level != number) {
         error = "cannot read " + dir + "world.mrpw";
         return false;
     }

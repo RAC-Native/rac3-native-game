@@ -213,7 +213,6 @@ eer::TrRet on_call(size_t i, TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, u
     const uint32_t first = cursor();
     const eer::TrRet r = run();
     const uint32_t end = cursor();
-    if (check_world) native::check_end();
     const PassRange pr{kind, first, end};
     g_cur.push_back(pr);
     if (g_check) {
@@ -226,6 +225,7 @@ eer::TrRet on_call(size_t i, TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, u
         g_cur.clear();
         g_last_poses.swap(g_cur_poses);
         g_cur_poses.clear();
+        if (check_world) native::check_end();
         if (g_frame_observer != nullptr) g_frame_observer();
     } else if (g_cur.size() > 65536) {  // (a mode drawing without the draw frame: bounded)
         g_cur.clear();

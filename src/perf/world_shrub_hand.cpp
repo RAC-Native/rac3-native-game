@@ -1736,7 +1736,7 @@ bool shrub_pass(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in, 
         c.ra = ra;
         c.resume_records = LV(0x004a2820u);
         c.resume_clipped = LV(0x004a36e8u);
-        if (native::observing) native::observing[static_cast<int>(native::Pass::Shrub)].ran = true;
+        native::observed(native::Pass::Shrub);
         c.setup();
         c.classes();
         c.faded();

@@ -4,7 +4,7 @@
 #include <native/level_adapter.h>
 #include <runtime/kernel/ee_memory.h>
 
-#include <algorithm>
+#include <mrp/frame_hooks.h>
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -22,7 +22,7 @@ constexpr size_t index(WorldKind k) {
 }
 
 struct Counts {
-    unsigned frames = 0, same = 0, missing = 0, extra = 0, detail = 0, unknown = 0;
+    unsigned unobserved = 0, frames = 0, same = 0, missing = 0, extra = 0, detail = 0, unknown = 0;
 };
 struct Check {
     Level level;
@@ -39,8 +39,8 @@ struct Check {
         std::fprintf(stderr, "[native-world] level %d: %u frames, %.3f ms/frame refresh and cull\n", level.number, frames, ms / frames);
         for (size_t i = 0; i < totals.size(); ++i) {
             const auto& c = totals[i];
-            std::fprintf(stderr, "[native-world] %s: %u frames observed, %u same, %u game only, %u engine only, %u different detail, %u unknown records\n",
-                         names[i], c.frames, c.same, c.missing, c.extra, c.detail, c.unknown);
+            std::fprintf(stderr, "[native-world] %s: %u frames observed, %u unavailable, %u same, %u game only, %u engine only, %u different detail, %u unknown records\n",
+                         names[i], c.frames, c.unobserved, c.same, c.missing, c.extra, c.detail, c.unknown);
         }
     }
 
@@ -67,7 +67,7 @@ struct Check {
         }
     }
 
-    void compare_frame(std::span<const uint8_t> ram) {
+    void compare_frame(std::span<const uint8_t> ram, unsigned passes) {
         const auto& gc = level.gc;
         const bool changed = level.generation != lv_generation() || gc.is_other(ram, level.tables);
         if (changed) {
@@ -88,7 +88,10 @@ struct Check {
         want.assign(gc.instances.size(), 0);
         got.assign(gc.instances.size(), 0);
         for (size_t i = 0; i < game.size(); ++i) {
-            if (!game[i].ran) continue;
+            if (!game[i].ran) {
+                if (passes & (1u << i)) ++totals[i].unobserved;
+                continue;
+            }
             ++totals[i].frames;
             for (const auto& choice : game[i].choices) {
                 const auto it = instance.find(choice.record);
@@ -138,8 +141,10 @@ void check_begin() {
 void check_end() {
     observing = nullptr;
     const auto* ram = ee_get_ram_base();
-    if (ram && std::any_of(check.game.begin(), check.game.end(), [](const auto& pass) { return pass.ran; }))
-        check.compare_frame({ram, 32u << 20});
+    unsigned passes = 0;
+    for (const auto& range : mrp::frame_passes())
+        if (range.pass >= mrp::kPassTfrag && range.pass <= mrp::kPassShrub) passes |= 1u << range.pass;
+    if (ram && passes) check.compare_frame({ram, 32u << 20}, passes);
 }
 
 void check_report() { check.report(); }

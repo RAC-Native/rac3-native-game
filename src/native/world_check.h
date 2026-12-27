@@ -17,6 +17,9 @@ struct Observed {
     std::vector<Choice> choices;
 };
 inline Observed* observing = nullptr;
+inline void observed(Pass pass) {
+    if (observing) observing[static_cast<int>(pass)].ran = true;
+}
 inline void note(Pass pass, uint32_t record, unsigned detail) {
     if (observing) observing[static_cast<int>(pass)].choices.push_back({record, detail});
 }

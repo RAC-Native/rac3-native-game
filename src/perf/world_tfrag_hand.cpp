@@ -980,7 +980,7 @@ bool tfrag_pass(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in, 
         c.sp = g_xr[29];
         c.s8 = g_xr[30];
         c.ra = g_xr[31];
-        if (native::observing) native::observing[static_cast<int>(native::Pass::Ground)].ran = true;
+        native::observed(native::Pass::Ground);
         c.setup();
         c.tfrags();
         c.finish();

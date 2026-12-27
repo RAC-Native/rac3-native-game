@@ -1322,7 +1322,7 @@ bool tie_pass(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in, ui
         c.sp = g_xr[29];
         c.s8 = g_xr[30];
         c.ra = g_xr[31];
-        if (native::observing) native::observing[static_cast<int>(native::Pass::Tie)].ran = true;
+        native::observed(native::Pass::Tie);
         c.setup();
         c.classes();
         S.out();
