@@ -131,7 +131,10 @@ endif()
 # when pkg-config finds it (optional), the target ffmpeg_avcodec the engine links (RAC_KNOB_MOVIE_DECODER: 1 when it exists).
 # Without it the game's player finds a movie that cannot be opened.
 option(RAC3_MOVIES "Decode the game's movies with libavcodec when found" ON)
-if(RAC3_MOVIES)
+if(ANDROID AND RAC3_MOVIES)
+    # The engine decodes PSS video on ARM64 without a host FFmpeg installation.
+    set(RAC_KNOB_MOVIE_DECODER 2)
+elseif(RAC3_MOVIES)
     find_package(PkgConfig QUIET)
     # (Windows, an ' in the folder's path (C:/Users/O'Neil): pkg-config does not escape it, and its flags come out empty)
     if(PkgConfig_FOUND AND NOT (WIN32 AND "${CMAKE_SOURCE_DIR}${CMAKE_CXX_COMPILER}" MATCHES "'"))
