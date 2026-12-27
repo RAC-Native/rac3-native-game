@@ -16,6 +16,7 @@ namespace rac3::native {
 struct World {
     uint32_t id = 0;
     rac::scene::Wind wind;
+    float centre_x = 0, centre_y = 0;  // GS pixels before XYOFFSET
     double z = 0, inverse = 0;  // GS Z = z + inverse / view depth
 };
 World put_world(int level, const mrpw::RenderView& view, unsigned passes);

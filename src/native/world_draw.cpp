@@ -113,6 +113,8 @@ World put_world(int number, const mrpw::RenderView& view, unsigned passes) {
     result.z = p(0x1a8) + p(0x128) / p(0x12c);
     result.inverse = p(0x138) / (1024.0 * p(0x12c));
     if (!std::isfinite(result.z) || !(result.inverse > 0) || !std::isfinite(result.inverse)) return {};
+    result.centre_x = view.offx;
+    result.centre_y = view.offy;
     result.wind = wind();
 
     gc.refresh(ram, t);
@@ -193,6 +195,15 @@ bool draw_world(const World& world, const gs::HostDrawCtx& ctx, const gs::DrawSt
     d.device->begin_external(vk::cmd(), slot, false);
     bool drawn = false;
     if (d.device->join_rendering(rt.color_format, rt.depth_format, rt.stencil_view ? rt.depth_format : VK_FORMAT_UNDEFINED)) {
+        // The game projects into 512 x 416 GS pixels, even on a taller render target.
+        // Match the VU transform and the mark's XYOFFSET, including fractional offsets.
+        const float x = world.centre_x - float(gs::field(state.xyoffset, 0, 16)) / 16.0f;
+        const float y = world.centre_y - float(gs::field(state.xyoffset, 32, 16)) / 16.0f;
+        const float kx = float(rt.width) / target.fbw, ky = float(rt.height) / target.fbh;
+        const float half_x = std::max(256.0f, x), half_y = std::max(208.0f, y);
+        view.tan_x *= half_x / 256.0f;
+        view.tan_y *= half_y / 208.0f;
+        d.device->set_viewport((x - half_x) * kx, (y - half_y) * ky, 2 * half_x * kx, 2 * half_y * ky, 0, 1);
         drawn = d.drawer->draw(view, f.list);
         d.device->leave_rendering();
     }
