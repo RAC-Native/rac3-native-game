@@ -14,6 +14,7 @@
 #include <rac/level/level_drawer.h>
 #include <rac/level/world_frames.h>
 #include <rac/scene/shaders.h>
+#include <rac/scene/shadow_renderer.h>
 #include <rac/vk/gpu_vk_device.h>
 #include <rac/vk/vk_backend.h>
 
@@ -21,6 +22,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <string_view>
 
@@ -59,6 +61,25 @@ struct Drawing {
     uint64_t frame = ~uint64_t{0};
     uint32_t prepared = 0;
 
+    rac::gpu::ShaderId shadow = 0;
+
+    // RAC3 counts the faces of the drop-shadow volumes in destination alpha, starting
+    // at 0x80 (gs_draw.cpp, alpha_count). The scene leaves opacity there instead.
+    // Only reset pixels nearer than the clear depth, leaving colour and Z untouched.
+    bool shadow_alpha() {
+        rac::gpu::PipeKey key;
+        key.vs = shadow + rac::scene::kShadowCoverVert;
+        key.fs = shadow + rac::scene::kShadowFrag;
+        key.write_mask = VK_COLOR_COMPONENT_A_BIT;
+        key.depth_test = VK_COMPARE_OP_GREATER + 1;
+        float push[20]{};  // shadow.frag: matrix, then colour
+        push[19] = 128.0f / 255.0f;
+        rac::gpu::Bindings bindings;
+        bindings.push_size = sizeof push;
+        std::memcpy(bindings.push, push, sizeof push);
+        return device->draw(key, bindings, 0, 3);
+    }
+
     void init() {
         constexpr rac::gpu::ShaderId first = 1;
         const auto context = rac::vk::gpu_context_from_rac_vk(&queue);
@@ -74,6 +95,7 @@ struct Drawing {
         }
         const auto ids = rac::scene::scene_shader_ids(first);
         drawer = std::make_unique<rac::level::LevelDrawer>(*device, ids.world, vk::kFramesInFlight);
+        shadow = ids.shadow;
         drawer->renderer().set_shine(ids.shine);
         std::fprintf(stderr, "[native-world] Vulkan Original, anisotropy %s\n", context.anisotropy ? "on" : "off");
     }
@@ -205,6 +227,10 @@ bool draw_world(const World& world, const gs::HostDrawCtx& ctx, const gs::DrawSt
         view.tan_y *= half_y / 208.0f;
         d.device->set_viewport((x - half_x) * kx, (y - half_y) * ky, 2 * half_x * kx, 2 * half_y * ky, 0, 1);
         drawn = d.drawer->draw(view, f.list);
+        if (drawn) {
+            d.device->set_viewport(0, 0, float(rt.width), float(rt.height), 1, 1);
+            if (!d.shadow_alpha()) std::fprintf(stderr, "[native-world] failed to initialise drop shadow alpha\n");
+        }
         d.device->leave_rendering();
     }
     d.device->end_external();
