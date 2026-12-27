@@ -36,6 +36,7 @@
 #include <perf/vu0l_ops.h>
 #include <perf/vu0s.h>
 #include <native/world_check.h>
+#include <native/world_draw.h>
 #include <perf/world_hand.h>
 
 #include <cstdio>
@@ -222,6 +223,7 @@ struct Cull {
     void billboards();
     void clipped();
     void finish();
+    void restore();
 };
 
 // ---- 0x4a2200: the s registers saved, the scratchpad's tables, the view's registers, the opaque program's start ----
@@ -766,6 +768,7 @@ void Cull::records() {
             }
         }
         if (native::observing) native::note(native::Pass::Shrub, LW(BATCH_SRC) + (s4.w() & 0xfff), 0);
+        if (native::marker_only) continue;  // keep counts, nearest depth and relighting, omit the matrix
         // (0x4a27f0) the matrix: its rows scaled, the translation from the camera; swayed when the class asks
         r1 = lqv(s3.w() + 0x0);
         set32(a3, s3.w() + 0x0);
@@ -989,7 +992,7 @@ void Cull::classes() {
                 a0 = eer::pcpyud(s3, zero);
                 const bool c2 = a0.lo == s8.lo;
                 V(0x4b11897cu, s1);  // VFTOI0.x vf17, vf17
-                drawn = !c2;
+                drawn = native::marker_only ? s2.w() != 0 || LW(OPAQUE_END) != SPR + 0x2c00 : !c2;
             }
         }
         if (!drawn) {  // (0x4a2cd8) nothing of it in the packet: its tag given back
@@ -1035,6 +1038,7 @@ void Cull::classes() {
         set32(at, s2.w() + s6.w());
         SH(t8.w() + 0x36, s1.w());
         SH(t8.w() + 0x34, at.w());
+        if (native::marker_only) continue;
         {
             const bool c = s6.lo == zero.lo;
             s5.lo = LHU(t8.w() + 0x28);
@@ -1593,6 +1597,11 @@ void Cull::clipped() {
 // ---- 0x4a3958: the last part out (its transfer waited for), the relight list's end, the classes' tags and the three programs'
 // made NEXT tags (each to the next part), the packet's cursor; the registers back ----
 void Cull::finish() {
+    if (native::marker_only) {
+        SH(LW(RELIGHT_END), 0xffff);
+        restore();
+        return;
+    }
     at.lo = sp.lo & 0x7ff;
     set32(a0, D8);
     set32(v0, sp.w() - at.w());
@@ -1653,6 +1662,10 @@ void Cull::finish() {
     set32(a0, at.w() + 0x10);
     SW(v1.w() + 0x4, a0.w());
     SW(LV(0x001e10e8u), s8.w());
+    restore();
+}
+
+void Cull::restore() {
     set32(at, SPR);
     ra.lo = LD(SAVE + 0x50);
     s8.lo = LD(SAVE + 0x48);
@@ -1739,9 +1752,11 @@ bool shrub_pass(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in, 
         native::observed(native::Pass::Shrub);
         c.setup();
         c.classes();
-        c.faded();
-        c.billboards();
-        c.clipped();
+        if (!native::marker_only) {
+            c.faded();
+            c.billboards();
+            c.clipped();
+        }
         c.finish();
         S.out();
         g_xr[1] = c.at;

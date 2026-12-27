@@ -26,6 +26,7 @@
 #include <perf/vu0l_ops.h>
 #include <perf/vu0s.h>
 #include <native/world_check.h>
+#include <native/world_draw.h>
 #include <perf/world_hand.h>
 
 #include <cstdio>
@@ -636,6 +637,7 @@ void Cull::tfrags() {
                     }
                 }
             }
+            if (native::marker_only) continue;  // the morph and relight lists are complete for this chunk
             native::note(native::Pass::Ground, s3.w(), lod);
             if (lod == 0) {  // (0x4ae0a8) 4 quadwords: its LOD 0, the morph's
                 v0.lo = LHU(s4.w() + 0x16);
@@ -766,7 +768,7 @@ void Cull::finish() {
     wait_d8_slow();
     // (0x4ae640) the clipped tfrags
     set32(s0, CLIP_QUEUE);
-    if (s0.lo != s1.lo) {
+    if (!native::marker_only && s0.lo != s1.lo) {
         program(0x00107120u);
         setup_part();
         for (;;) {  // (0x4ae6b0)
