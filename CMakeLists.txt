@@ -394,6 +394,7 @@ set(RAC3_HOST_SOURCES
     src/native/level_adapter.cpp
     src/native/scene_device.cpp
     src/native/world_check.cpp
+    src/native/world_bindings.cpp
     src/native/world_draw.cpp
     # src/render/ : rac1-native-game's renderer (its src/game/render/), ported and adapted (docs/rendering.md, docs/renderer-port.md M4):
     # the world's scene walked on a private VU1, drawn from the setup's assets inside the GS replica's order

@@ -201,13 +201,8 @@ def native_receiver():
     with open(os.path.join(_ROOT, "src/native/receiver.frag"), encoding="utf-8") as f:
         src = f.read().replace("// RAC3_LIGHTING", lit + head)
     defines = "".join(f"#define {d} 1\n" for d in ("MRP_LIT", *MAT_DEFINES))
-    src = vk_form("#version 460\n" + defines + src, [(block, _LBLOCK[1])], {"uShMap": (0, 11), "uPtMap": (0, 9)}, {})
+    src = vk_form("#version 460\n" + defines + src, [(block, _LBLOCK[1])], {"uShMap": (0, 11), "uPtMap": (0, 9)}, _WLOC)
     return src.replace("void main() {", MAT_FS + "void main() {")
-
-
-_receiver = native_receiver()
-for _name, _variant in (("", ""), ("Cutout", "#define CUTOUT 1\n"), ("Fringe", "#define FRINGE 1\n")):
-    SHADERS.append((f"kNative{_name}Fs", "frag", _receiver.replace("#version 460\n", "#version 460\n" + _variant)))
 
 
 def world_vs(kind, lit, cast=False, replay=False, world=False, merged=False, cmerged=False, orig=None, px=False):
@@ -963,3 +958,7 @@ _FPUSH = ("layout(push_constant) uniform Push {\n    vec4 uBox;\n    vec2 uTexel
 SHADERS.append(("kFxaaVs", "vert", vk_form(cpp_glsl(_F, "kVs"), [], {}, {"vUv": 0})))
 SHADERS.append(("kFxaaFs", "frag", vk_form("#version 460 core\n" + cpp_glsl(_F, "kHead") + _LOOK["kFxaaBody"] + cpp_glsl(_F, "kMain"), [], {"uColor": (0, 0)},
                                            {"vUv": 0, "FragColor": 0}, push=_FPUSH)))
+
+_receiver = native_receiver()
+for _name, _variant in (("", ""), ("Cutout", "#define CUTOUT 1\n"), ("Fringe", "#define FRINGE 1\n")):
+    SHADERS.append((f"kNative{_name}Fs", "frag", _receiver.replace("#version 460\n", "#version 460\n" + _variant)))
