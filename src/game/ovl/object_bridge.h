@@ -2,6 +2,7 @@
 #include "animation_bridge.h"
 #include "colour_bridge.h"
 #include "chain_bridge.h"
+#include "world_bridge.h"
 #include "lifetime_bridge.h"
 
 namespace rac3::object_bridge {
@@ -18,6 +19,10 @@ inline constexpr Entry kEntries[] = {
     {0x435f98, "moby_init", &port_hook<lifetime_bridge::init, 1, 0xe>},
     {0x436220, "moby_retire", &port_hook<lifetime_bridge::retire, 1, 0x8300f00a>},
     {0x437108, "moby_anim_rec_start", &port_hook<animation_bridge::start, 1, 0x03f0f00a>},
+    {0x437600, "moby_chain_world_one", &port_hook<world_bridge::single<false>, 1, 0x03f0ffda>},
+    {0x437698, "moby_chain_point", &port_hook<world_bridge::single<true>, 1, 0x03f0ffda>},
+    {0x437780, "moby_joint_positions", &port_hook<world_bridge::list<true>, 1, 0x03f0fffa>},
+    {0x437818, "moby_chain_world", &port_hook<world_bridge::list<false>, 1, 0x03e0fffa>},
     {0x43ce28, "moby_chain_matrices", &port_hook<chain_bridge::pose<moby::ChainOutput::Matrix>, 1, chain_bridge::kLive>},
     {0x43ccd0, "moby_joint_positions_local", &port_hook<chain_bridge::pose<moby::ChainOutput::Position>, 1, chain_bridge::kLive>},
     {0x441ba0, "moby_set_anim", &port_hook<animation_bridge::select_animation, 1, 1u << R_V1>},

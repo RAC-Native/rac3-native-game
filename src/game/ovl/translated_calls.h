@@ -75,6 +75,18 @@ struct TranslatedCalls {
         return dispatch(addr, r.r[R_A0].lo, r.r[R_A1].lo, r.r[R_A2].lo, r.r[R_A3].lo, r.r[R_T0].lo, r.r[R_T1].lo, r.r[R_T2].lo,
                         r.r[R_T3].lo, r.f0, r.fa[0], r.fa[1], r.fa[2], r.fa[3], r.fa[4], r.fa[5], r.fa[6], r.fa[7]);
     }
+    // Some generated callers publish only the live inputs of a math
+    // helper. Keep the rest of the exchange intact across the call.
+    void selective(uint32_t fn, uint32_t ra, uint32_t inputs, uint32_t outputs, bool hook = false) {
+        std::array<eer::Q128, 32> saved;
+        for (int i = 1; i < 32; ++i)
+            if (!(inputs & (1u << i))) saved[i] = eer::g_xr[i];
+        r.call(ra, outputs, [&] {
+            for (int i = 1; i < 32; ++i)
+                if (!(inputs & (1u << i))) eer::g_xr[i] = saved[i];
+            return invoke(hook ? fn : lv_addr(fn), hook);
+        });
+    }
     enum class Exchange { Publish, PreserveArgs };
     uint32_t translated(uint32_t fn, uint32_t ra, uint32_t mask, bool hook, Exchange exchange) {
         if (exchange == Exchange::Publish) {

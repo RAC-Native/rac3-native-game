@@ -103,3 +103,9 @@
 0x00436220  # moby_retire
 0x00472c40  # path_advance
 0x00473340  # path_closest_point
+
+# World transforms for joint chains, level 1.
+0x00437600  # moby_chain_world_one
+0x00437698  # moby_chain_point
+0x00437780  # moby_joint_positions
+0x00437818  # moby_chain_world
