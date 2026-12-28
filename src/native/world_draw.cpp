@@ -68,6 +68,7 @@ struct Drawing {
     std::optional<rac::level::WorldFrames::Taken> current;
     uint64_t frame = ~uint64_t{0};
     uint32_t prepared = 0;
+    int last_lighting = -1;
 
     rac::gpu::ShaderId shadow = 0;
 
@@ -188,7 +189,7 @@ World put_world(int number, const mrpw::RenderView& view, unsigned passes) {
 
 #if RAC3_HAS_NATIVE_CASTERS
 bool prepare_world(const World& world, bool sun_started) {
-    if (!world.id || !gs::perf_original_on(1) || !vk::is_active() || vk::backend() != vk::Backend::kVulkan) return false;
+    if (!world.id || !vk::is_active() || vk::backend() != vk::Backend::kVulkan) return false;
     if (!drawing) {
         drawing = new Drawing;
         vk::register_shutdown_callback([] { delete drawing; drawing = nullptr; });
@@ -283,7 +284,12 @@ bool draw_world(const World& world, const mrpw::RenderView& camera, const gs::Ho
     double a, b;
     mrpw::render_gs_depth(gs::field(state.zbuf, 24, 4), a, b);
     view.depth = {false, float(a + b * world.z), float(b * world.inverse)};
-    if (mrpw::lighting_active()) {
+    const bool lit = mrpw::lighting_active();
+    if (d.last_lighting != int(lit)) {
+        d.last_lighting = int(lit);
+        std::fprintf(stderr, "[native-world] Vulkan world, %s\n", lit ? "Enhanced lighting" : "original colours");
+    }
+    if (lit) {
         const auto* sun = d.bindings->receivers(slot, camera);
         if (!sun) {
             std::fprintf(stderr, "[native-world] Classic: no lighting buffers\n");
