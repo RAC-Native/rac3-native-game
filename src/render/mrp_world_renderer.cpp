@@ -2994,7 +2994,22 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
                           (hs.ztst == 1 || hs.ztst == 2) && all_early && opq_blend;
     const bool do_split = hs.split && !no_split;
     const bool zpass = do_split && !fail_zpass_none(static_cast<int>(fld(st.test, 1, 3)), static_cast<int>(fld(st.test, 12, 2)));  // (M59)
-    const bool no_blend = no_split && perf_opaque_noblend() != 0 && fld(st.prim, 6, 1) != 0;
+    bool no_blend = no_split && perf_opaque_noblend() != 0 && fld(st.prim, 6, 1) != 0;
+#if defined(__ANDROID__)
+    // A GS alpha byte of 128 already means opaque. On single-source devices
+    // use the fragment's alpha as the RGB factor and store the original byte
+    // separately when a later DATE or feedback read can see it.
+    const auto source_alpha = [](int f) {
+        return f == VK_BLEND_FACTOR_SRC_ALPHA || f == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    };
+    const bool single = hs.to_rt && hs.vk_blend && !vk::has_dual_src_blend() &&
+        (source_alpha(hs.vk_sf) || source_alpha(hs.vk_df)) && (hs.vk_mask & 7u);
+    if (single && opq_blend) no_blend = true;
+    const bool scaled_rgb = single && !no_blend;
+    const bool split_alpha = single && !no_blend && !hs.rgb_only && (hs.vk_mask & VK_COLOR_COMPONENT_A_BIT);
+#else
+    constexpr bool scaled_rgb = false, split_alpha = false;
+#endif
     if (no_split) ++g_st.opq_nosplit_batches, g_st.opq_nosplit_runs += runs.size();
     if (no_blend) ++g_st.opq_noblend_batches, g_st.opq_noblend_runs += runs.size();
     if (vk::is_active()) {  // (M23) the same draws with Vulkan: the uniforms `use` sets in one block, the passes' GL state in pipelines
@@ -3005,7 +3020,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             w.i(U::kWorld_uDepthMode, hs.depth_mode);
             w.fv(U::kWorld_uDepthAB, hs.dab, 4);
             w.f(U::kWorld_uFb, hs.fbw), w.f(U::kWorld_uFb + 4, hs.fbh);
-            w.i(U::kWorld_uRt, hs.rt);
+            w.i(U::kWorld_uRt, scaled_rgb ? 2 : hs.rt);
             w.f(U::kWorld_uScaleX, hs.sx);
             w.i(U::kWorld_uFlat, fld(st.prim, 3, 1) == 0 ? 1 : 0);
             w.i(U::kWorld_uProj, g_mrp_world_projection);
@@ -3048,13 +3063,22 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             if (hs.ztst >= 2) cd.depth_compare = VK_COMPARE_OP_LESS_OR_EQUAL;
         }
         if (hs.rgb_only) cd.color_write_mask &= ~static_cast<VkColorComponentFlags>(VK_COLOR_COMPONENT_A_BIT);
+        vk::GraphicsPipelineDesc ad{};
+        if (split_alpha) {
+            ad = cd;
+            ad.color_write_mask = VK_COLOR_COMPONENT_A_BIT;
+            ad.blend_enable = false;
+            if (ad.depth_write && ad.depth_compare == VK_COMPARE_OP_LESS) ad.depth_compare = VK_COMPARE_OP_LESS_OR_EQUAL;
+            ad.depth_write = false;
+            cd.color_write_mask &= ~static_cast<VkColorComponentFlags>(VK_COLOR_COMPONENT_A_BIT);
+        }
         const int drop = g_fx_now && !g_lit_now && gs::perf_original_on(perf_fx_drop()) ? drop_of(cd) : 0;  // (M59)
         // the subranges (draw_all's) and their pipelines, made before the rendering begins
         struct Sub {
             size_t i, j;
             int pi;
             bool tfrag;
-            VkPipeline zp, cp;
+            VkPipeline zp, cp, ap = VK_NULL_HANDLE;
             uint32_t mv = 0, ms = 0;  // (M41) merged: the runs' vertices in all (0: drawn as their commands), the first run's slot
         };
         static thread_local std::vector<Sub> subs;
@@ -3099,6 +3123,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             sb.zp = zpass ? vk_world_pipe(sb.pi, zd, false, mat != 0) : VK_NULL_HANDLE;
             sb.cp = vk_world_pipe(sb.pi, cd, false, mat != 0);
             }
+            if (split_alpha) sb.ap = vk_world_pipe(sb.pi, ad, dyn, mat != 0);
             subs.push_back(sb);
             i = j;
         }
@@ -3111,9 +3136,9 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
                 const uint32_t first = runs[sb.i], last = runs[sb.j - 1];
                 const uint32_t n = last - first + 1;
                 g_st.segs += static_cast<uint64_t>(sb.j - sb.i), ++g_st.draw_calls;
-                vk_bind_pipe(cb, pass == 1 ? sb.zp : sb.cp, dyn, ds);
+                vk_bind_pipe(cb, pass == 1 ? sb.zp : pass == 2 ? sb.ap : sb.cp, dyn, ds);
                 if (dyn) {  // (M44: zd's or cd's states; set before every draw - a pipeline bound elsewhere with them static undoes them)
-                    const vk::GraphicsPipelineDesc& pd = pass == 1 ? zd : cd;
+                    const vk::GraphicsPipelineDesc& pd = pass == 1 ? zd : pass == 2 ? ad : cd;
                     vk_set_dyn_state(cb, pd.depth_write, pd.depth_compare, pass != 1, ds);
                 }
                 if (sb.pi >= kDropProgs) ++gs::fx_counts().drop;  // (M59)
@@ -3127,6 +3152,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
             draw_all_vk(1);
         }
         draw_all_vk(0);
+        if (split_alpha) draw_all_vk(2);
         return;
     }
     bool set[kProgSlots] = {};

@@ -3613,7 +3613,27 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         }
         if (rgb_only) pk.mask &= ~8u;
 #if defined(__ANDROID__)
-        if (cur_rtflag && pk.blend && !(pk.mask & VK_COLOR_COMPONENT_A_BIT) && !vk::has_dual_src_blend()) push.uRt = 2;
+        bool split_alpha = false;
+        const auto src_alpha = [](int f) { return f == VK_BLEND_FACTOR_SRC_ALPHA || f == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA; };
+        if (cur_rtflag && pk.blend && (pk.mask & 7u) && (src_alpha(pk.sf) || src_alpha(pk.df)) && !vk::has_dual_src_blend()) {
+            // Fixed-alpha sprites (including menu fades) only need one pass.
+            if ((!k.tme || !k.tcc) && std::all_of(batch.begin(), batch.end(), [&](const V& v) { return v.a == batch.front().a; })) {
+                hs.vk_fix = std::clamp(batch.front().a * (255.0f / 128.0f), 0.0f, 1.0f);
+                const auto fixed = [](int f) -> int {
+                    if (f == VK_BLEND_FACTOR_SRC_ALPHA) return VK_BLEND_FACTOR_CONSTANT_ALPHA;
+                    if (f == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA) return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+                    return f;
+                };
+                pk.sf = fixed(pk.sf);
+                pk.df = fixed(pk.df);
+            } else {
+                push.uRt = 2;
+                split_alpha = (pk.mask & VK_COLOR_COMPONENT_A_BIT) != 0;
+                pk.mask &= ~8u;
+            }
+        }
+#else
+        constexpr bool split_alpha = false;
 #endif
         // a big fill of a state the fixed programs know (the Z pass, when there is one, keeps the program of every state)
         if ((perf_full_prog() & 1) != 0 && !split_z && !local_date && !k.lines && k.fge == 0 && k.scr == 0 && k.mip_n == 0 && !(k.dt != 0 && k.tme != 0) &&
@@ -3626,6 +3646,15 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         VkPipeKey dk = pk;
         if (dyn) dk.dyn = true, dk.zw = false, dk.cmp = 0;
         const VkPipeline cpipe = vk_pipe(dk);
+        VkPipeline apipe = VK_NULL_HANDLE;
+        if (split_alpha) {
+            VkPipeKey alpha = pk;
+            alpha.mask = VK_COLOR_COMPONENT_A_BIT;
+            alpha.blend = false;
+            if (alpha.zw && alpha.cmp == VK_COMPARE_OP_LESS) alpha.cmp = VK_COMPARE_OP_LESS_OR_EQUAL;
+            alpha.zw = false;
+            apipe = vk_pipe(alpha);
+        }
         vk_ready(blend_const ? hs.vk_fix : -1.0f);
         if (local_date && vdate_lr_barrier) {
             if (active_before && vk::render_pass_id() == rpid_before) {
@@ -3642,8 +3671,9 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
         vkCmdBindVertexBuffers(cb, 0, 1, &ra.buffer, &ra.offset);
         auto pass = [&](VkPipeline pipe, int upass) {
-            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, dyn ? cpipe : pipe);
-            if (dyn) {  // (M44: set before every pass - a pipeline bound elsewhere with these static undoes them)
+            const bool dynamic = dyn && (!split_alpha || pipe != apipe);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, dynamic ? cpipe : pipe);
+            if (dynamic) {  // (M44: set before every pass - a pipeline bound elsewhere with these static undoes them)
                 const VkPipeKey& q = upass == 1 ? zk : pk;
                 const VkBool32 cw = upass == 1 ? VK_FALSE : VK_TRUE;
                 vkCmdSetDepthWriteEnable(cb, q.zw ? VK_TRUE : VK_FALSE);
@@ -3657,6 +3687,11 @@ void draw_list(const Gs& gs, const std::vector<Primitive>& prims, bool fx_extern
         };
         if (split_z) pass(zpipe, 1);
         pass(cpipe, 0);
+        if (split_alpha) {
+            // Repeat colour coverage, writing the raw GS byte only.
+            push.uRt = cur_rtflag;
+            pass(apipe, 0);
+        }
     };
     auto flush = [&] {
         if (items.empty()) return;

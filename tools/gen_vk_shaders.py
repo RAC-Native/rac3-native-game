@@ -301,8 +301,12 @@ def make_nodual_fs(src: str) -> str:
     out = src.replace("layout(location = 0, index = 0) out vec4 FragColor;", "layout(location = 0) out vec4 FragColor;")
     out = re.sub(r"^[ \t]*layout\(location = 0, index = 1\) out vec4 FragFactor;\n?", "", out, flags=re.MULTILINE)
     out = re.sub(r"^[ \t]*FragFactor\s*=[^;]*;\n?", "", out, flags=re.MULTILINE)
-    # uRt 2 is still a render target for vertex orientation and DATE, but
-    # alpha writes are masked, so SRC_ALPHA can carry the full GS factor.
+    # World pass 2 repeats the colour coverage with only raw GS alpha
+    # enabled. The ordinary RGB pass uses the normalized blend factor.
+    if "uCheck" in out and "uPass" in out:
+        out = out.replace("uPass == 0", "uPass != 1")
+        return out.replace("uRt != 0 ? o : vec4(o.rgb,", "(uRt == 1 || uPass == 2) ? o : vec4(o.rgb,")
+    # The replica uses uRt 2 for RGB-only draws.
     return out.replace("uRt != 0 ? o : vec4(o.rgb,", "uRt == 1 ? o : vec4(o.rgb,")
 
 
