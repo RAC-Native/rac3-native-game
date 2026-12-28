@@ -144,6 +144,7 @@ struct DrawnLevel {
     std::vector<uint32_t> tie_class_ee, shrub_class_ee;
 };
 DrawnLevel g_cur_level, g_pending_level;
+native::World g_pending_world;
 RenderView g_pending_view;  // (the draw frame's view, render_view.h)
 uint32_t g_pending_casters = 0;  // (its casters: sun_casters.h)
 // (M6) the effects' notes of the packet whose world capture is complete (its frame drawn) while its last transfer is still to come,
@@ -211,6 +212,10 @@ void scene_frame_drawn() {
     g_pending_level = g_cur_level;
     g_pending_view = render_view_snapshot();
     g_pending_casters = sun_casters_put(g_pending_level.level, g_pending_view);
+    unsigned passes = 0;
+    for (const auto& note : g_pending)
+        if (note.pass >= mrp::kPassTfrag && note.pass <= mrp::kPassShrub) passes |= 1u << note.pass;
+    g_pending_world = native::put_world(g_pending_level.level, g_pending_view, passes);
     mrpm::mrp_scene_frame_drawn();
     g_pending_mobys = mrpm::mrp_scene_pending();
 }
@@ -403,6 +408,7 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
             g_cap->shrub_class_ee = g_pending_level.shrub_class_ee;
             g_cap->view = g_pending_view;
             g_cap->casters = g_pending_casters;
+            g_cap->native_world = g_pending_world;
             g_cap->mobys = g_pending_mobys;
             g_cap->mobys_dry = decide_mobys(g_cap->level);
         }

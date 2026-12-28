@@ -1175,7 +1175,11 @@ struct VkWorld {
     uint64_t lit_frame = ~0ull;                // (the Vulkan frame it was made in: its pool's)
 } g_vkw;
 
+void release_world_images();
+
 void vk_world_shutdown() {
+    tpl_words().vk_shutdown();
+    release_world_images();
     const VkDevice d = vk::device();
     for (auto& [k, p] : g_vkw.pipes) vkDestroyPipeline(d, p, nullptr);
     for (auto& [k, p] : g_vkw.dpipes) vkDestroyPipeline(d, p, nullptr);  // (M44)
@@ -4225,6 +4229,15 @@ int perf_orig_replay() {
 std::vector<uint8_t> g_orig_kept;
 uint64_t g_orig_kept_serial = 0;  // (the scene whose runs g_orig_kept names)
 vk::GpuImage g_orig_target;       // (the store pass's 1 x 1 depth target: a render pass to draw in; nothing reaches it)
+// Level changes retire old textures. The last level and the recent GS pictures are still live at shutdown.
+void release_world_images() {
+    for (auto& b : g_level.buckets) vk::destroy_image_now(b.img);
+    g_level = Level{};
+    for (auto& [id, tex] : g_gs_tex_gl) vk::destroy_image_now(tex.img);
+    g_gs_tex_gl.clear();
+    vk::destroy_image_now(g_orig_target);
+}
+
 bool orig_replay(const SceneFrame& S, RunKind kind, uint32_t first, uint32_t last) {
     if (g_lit_now || !keepable(kind) || g_orig_kept_serial == 0) return false;
     bool ok = g_orig_kept_serial == S.serial && last < g_orig_kept.size();
@@ -4746,7 +4759,10 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
 
 }  // namespace
 
+// One decision for all world marks, reset even when a paused frame is presented again.
+static bool g_native_tried = false, g_native_drawn = false;
 void mrp_world_set_frame(std::shared_ptr<WorldFrame> wf) {
+    g_native_tried = g_native_drawn = false;
     g_wf = std::move(wf);
     gs_texture_frame();
     g_ndc[0] = g_ndc[1] = 1.0f;
@@ -4830,6 +4846,23 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         g_part_frame = g_mrp_world_projection == 0 && particles_wanted(wf.cap->view) &&
                        std::any_of(S.runs.begin(), S.runs.end(), [](const SceneRun& r) { return r.kind == RunKind::Tfrag && r.c != 0; });
         if (g_part_frame && !lighting_active()) scene_depth(S);
+    }
+    if (wf.cap->native_world.id && sp->pass >= mrp::kPassTfrag && sp->pass <= mrp::kPassShrub) {
+        if (!g_native_tried) {
+            g_native_tried = true;
+            // The marker precedes the pass's own register writes. Bind the target of its first run.
+            auto state = state_of(wm->regs);
+            if (sp->run_count) {
+                uint64_t regs[0x80];
+                std::memcpy(regs, wm->regs, sizeof regs);
+                const uint32_t end = S.runs[sp->run_first].wend;
+                for (uint32_t w = sp->wfirst; w < end && w < S.writes.size(); ++w)
+                    regs[S.writes[w].reg & 0x7f] = S.writes[w].v;
+                state = state_of(regs);
+            }
+            g_native_drawn = native::draw_world(wf.cap->native_world, c, state);
+        }
+        if (g_native_drawn) return;
     }
     g_lit_now = lighting_active() && sp->pass <= kPassMobyRange;
     g_fx_now = fx_range(sp->pass);  // (M59)

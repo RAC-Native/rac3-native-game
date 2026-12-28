@@ -391,6 +391,10 @@ set(RAC3_HOST_SOURCES
     src/mrp/mrp_prof.cpp
     src/mrp/mrp_switches.cpp
     src/mrp/frame_hooks.cpp
+    src/native/level_adapter.cpp
+    src/native/scene_device.cpp
+    src/native/world_check.cpp
+    src/native/world_draw.cpp
     # src/render/ : rac1-native-game's renderer (its src/game/render/), ported and adapted (docs/rendering.md, docs/renderer-port.md M4):
     # the world's scene walked on a private VU1, drawn from the setup's assets inside the GS replica's order
     src/render/mrp_world_scene.cpp
@@ -452,8 +456,9 @@ target_link_libraries(rac3-native PRIVATE rac::pad)  # (A0: the gamepad's rumble
 target_link_libraries(rac3-native PRIVATE rac::platform rac::audio rac::vk)  # (A1: the OS, the mix's limiter; A2: the Vulkan device context)
 target_link_libraries(rac3-native PRIVATE rac::skin stb_headers)  # (src/render/skins.cpp)
 target_link_libraries(rac3-native PRIVATE rac::look)  # (the levels' light files, the materials' table and GLSL: src/render/mrp_lighting.cpp, mrp_materials.cpp)
+target_link_libraries(rac3-native PRIVATE rac::level)  # visibility checks also work without glslc
 if(RAC3_NATIVE_CASTERS)
-    target_link_libraries(rac3-native PRIVATE rac::level rac::scene_shaders)
+    target_link_libraries(rac3-native PRIVATE rac::scene_shaders)
     target_compile_definitions(rac3-native PRIVATE RAC3_HAS_NATIVE_CASTERS=1)
 endif()
 target_link_libraries(rac3-native PRIVATE rac::collision rac::input rac::games)  # (src/host/earlier_saves.cpp; src/perf/collision.cpp; src/host/host_pad.cpp)

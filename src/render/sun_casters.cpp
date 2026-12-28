@@ -5,11 +5,10 @@
 
 #include <formats/generated_pack.h>
 #include <formats/moby_mrp.h>
-#include <formats/mrp_textures.h>
-#include <formats/world_mrp.h>
+#include <native/level_adapter.h>
+#include <native/scene_device.h>
 #include <game/level_map.h>
 #include <mrp/moby_assets.h>
-#include <mrp/world_assets.h>
 #include <render/mrp_lighting.h>
 #include <render/mrp_moby_renderer.h>
 #include <render/mrp_scene.h>
@@ -17,13 +16,11 @@
 #include <render/render_view.h>
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/vk/vk_context.h>
+#include <rac/vk/vk_backend.h>
 
 #include <rac/facade/gpu_device.h>
 #include <rac/level/casters.h>
 #include <rac/level/gc_casters.h>
-#include <rac/scene/shaders.h>
-#include <rac/vk/gpu_vk_device.h>
-#include <rac/vk/vk_backend.h>
 
 #include <algorithm>
 #include <array>
@@ -33,7 +30,6 @@
 #include <cstdlib>
 #include <future>
 #include <memory>
-#include <mutex>
 #include <span>
 #include <string>
 #include <utility>
@@ -44,7 +40,6 @@ namespace rac3::mrpw {
 namespace {
 
 namespace L = rac::level;
-constexpr rac::gpu::ShaderId kFirst = 1;
 constexpr float kReach = 400.0f;  // (mrp_lighting.cpp's kBack)
 
 int env_int(const char* name, int otherwise) {
@@ -76,18 +71,6 @@ std::span<const uint8_t> memory() {
     return {ram, size_t{32} << 20};
 }
 
-// Level 1's addresses, the level's through its map (the engine's docs/native-level.md, "Ratchet & Clank 3")
-L::GcTables tables_here() {
-    L::GcTables t;
-    t.tie_count = lv_addr(0x1e0f50), t.tie_classes = lv_addr(0x23c580), t.tie_places = lv_addr(0x1e0f5c), t.tie_most = lv_addr(0x1e0f94);
-    t.tie_instances = lv_addr(0x1e0f54), t.tie_colours = lv_addr(0x1e0f64);
-    t.shrub_count = lv_addr(0x1e0e40), t.shrub_classes = lv_addr(0x2384f0), t.shrub_places = lv_addr(0x1e0e50), t.shrub_colours = lv_addr(0x1e0e54);
-    t.shrub_most = lv_addr(0x1e0e58), t.shrub_corners = lv_addr(0x2eee60);
-    t.terrain = lv_addr(0x1e0f10), t.terrain_count = lv_addr(0x1e0f14), t.terrain_lods = lv_addr(0x1e0f30), t.terrain_most = lv_addr(0x1e0f40);
-    t.zones = lv_addr(0x1ea8c0), t.camera = lv_addr(0x1e2900), t.projection = lv_addr(0x1e7600);
-    t.fog_colour = lv_addr(0x1e7850), t.fog_step = 4, t.fog_range = lv_addr(0x1e7828), t.fog_clear = lv_addr(0x1e7838);
-    return t;
-}
 constexpr uint32_t kMobyList = 0x1e009c;  // -> the mobys
 
 // What the setup's assets give, read on a thread of its own: nothing of it is in the game's memory
@@ -98,35 +81,16 @@ struct Files {
     std::string error;  // (the level's: the frame's own draws cast)
     double ms = 0;
 };
-bool textures_at(const std::string& path, std::vector<rac::formats::Texture>& out, std::string& error) {
-    std::vector<uint8_t> bytes;
-    if (!generated::read(path, bytes)) return error = path + " is not there", false;
-    if (!rac::formats::read_textures(bytes.data(), bytes.size(), path, out, error)) return false;
-    for (size_t i = 0; i < out.size(); ++i) out[i].index = static_cast<uint32_t>(i);
-    return true;
-}
 std::shared_ptr<Files> read_files(int level) {
     const auto from = std::chrono::steady_clock::now();
     auto f = std::make_shared<Files>();
-    const std::string dir = world_asset_dir() + "/" + level_dir_name(level);
-    std::vector<uint8_t> bytes;
-    World world;
-    if (!generated::read(dir + "/world.mrpw", bytes) || !load_world(bytes, world)) {
-        f->error = dir + "/world.mrpw cannot be read";
-        return f;
-    }
-    L::names_of(world, f->source);
-    f->source.textures = std::make_shared<L::OwnTextures>();
-    auto& of = f->source.textures->of;
-    if (!textures_at(dir + "/textures_tfrag.mrpt", of[L::kTerrain], f->error) || !textures_at(dir + "/textures_tie.mrpt", of[L::kTies], f->error) ||
-        !textures_at(dir + "/textures_shrub.mrpt", of[L::kShrubs], f->error))
-        return f;
+    if (!native::read_world_files(level, f->source, f->error)) return f;
 
     // (the level's classes; the hero's armors are not among them: he casts while he is drawn)
     const std::filesystem::path mobys = std::filesystem::path(mrpm::moby_asset_dir()) / mrp::moby_level_dir(level);
     std::vector<rac::formats::Texture> textures;
     std::string why;
-    if (textures_at((mobys / "textures.mrpt").string(), textures, why)) {
+    if (native::textures_at((mobys / "textures.mrpt").string(), textures, why)) {
         std::vector<L::MobySource> sources;
         for (const auto& [number, path] : generated::numbered(mobys, ".mrpm")) {
             mrp::MobyClass c;
@@ -182,7 +146,7 @@ bool level_ready(Game& g, int level, std::span<const uint8_t> ram) {
     const auto from = std::chrono::steady_clock::now();
     g.loaded = false;
     frames().clear();
-    g.tables = tables_here(), g.moby_list = lv_addr(kMobyList);
+    g.tables = native::tables_here(), g.moby_list = lv_addr(kMobyList);
     std::string error = g.files->error;
     if (!error.empty() || !g.gc.load(ram, g.tables, g.files->source, error)) {
         g.bad = true;
@@ -245,8 +209,7 @@ uint32_t sun_casters_put(int level, const RenderView& v) {
 namespace {
 
 struct Drawing {
-    std::mutex queue;  // (the engine's device takes it to wait for the GPU at its end; nobody else submits then)
-    std::unique_ptr<rac::gpu::Device> device;
+    std::shared_ptr<rac::gpu::Device> device;
     std::unique_ptr<L::LevelCaster> caster;  // (goes before the device)
     bool tried = false, casts = false;
     uint64_t frame = ~uint64_t{0};
@@ -274,17 +237,9 @@ Drawing* drawing() {
     if (!d.tried) {
         d.tried = true;
         if (!vk::is_active() || vk::backend() != vk::Backend::kVulkan) return &d;
-        d.device = rac::vk::create_gpu_device(rac::vk::gpu_context_from_rac_vk(&d.queue));
-        const std::vector<rac::gpu::ShaderBlob> shaders = rac::scene::scene_shaders(kFirst);
-        rac::gpu::ShaderTable table;
-        table.blobs = shaders.data(), table.count = static_cast<uint32_t>(shaders.size());
-        std::string error = "no device";
-        if (d.device == nullptr || !d.device->init(table, static_cast<int>(vk::kFramesInFlight), error)) {
-            std::fprintf(stderr, "[sun] only what the game draws casts: %s\n", error.c_str());
-            d.device.reset();
-            return &d;
-        }
-        d.caster = std::make_unique<L::LevelCaster>(*d.device, kFirst, static_cast<int>(vk::kFramesInFlight), frames());
+        d.device = native::scene_device();
+        if (!d.device) return &d;
+        d.caster = std::make_unique<L::LevelCaster>(*d.device, native::kFirstShader, static_cast<int>(vk::kFramesInFlight), frames());
     }
     return &d;
 }

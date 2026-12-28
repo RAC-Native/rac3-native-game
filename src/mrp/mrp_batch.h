@@ -55,6 +55,7 @@ public:
     // (M23) Vulkan: frame slot `slot`'s copy (one per frame in flight: a slot's is written once its frame is done), its words up to
     // date; the VkBuffer's handle (called while drawing)
     uint64_t vk_buffer(uint32_t slot);
+    void vk_shutdown();  // after waiting for the device, before destroying it
 
 private:
     std::mutex lock_;
