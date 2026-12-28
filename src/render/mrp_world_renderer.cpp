@@ -1175,7 +1175,11 @@ struct VkWorld {
     uint64_t lit_frame = ~0ull;                // (the Vulkan frame it was made in: its pool's)
 } g_vkw;
 
+void release_world_images();
+
 void vk_world_shutdown() {
+    tpl_words().vk_shutdown();
+    release_world_images();
     const VkDevice d = vk::device();
     for (auto& [k, p] : g_vkw.pipes) vkDestroyPipeline(d, p, nullptr);
     for (auto& [k, p] : g_vkw.dpipes) vkDestroyPipeline(d, p, nullptr);  // (M44)
@@ -4225,6 +4229,15 @@ int perf_orig_replay() {
 std::vector<uint8_t> g_orig_kept;
 uint64_t g_orig_kept_serial = 0;  // (the scene whose runs g_orig_kept names)
 vk::GpuImage g_orig_target;       // (the store pass's 1 x 1 depth target: a render pass to draw in; nothing reaches it)
+// Level changes retire old textures. The last level and the recent GS pictures are still live at shutdown.
+void release_world_images() {
+    for (auto& b : g_level.buckets) vk::destroy_image_now(b.img);
+    g_level = Level{};
+    for (auto& [id, tex] : g_gs_tex_gl) vk::destroy_image_now(tex.img);
+    g_gs_tex_gl.clear();
+    vk::destroy_image_now(g_orig_target);
+}
+
 bool orig_replay(const SceneFrame& S, RunKind kind, uint32_t first, uint32_t last) {
     if (g_lit_now || !keepable(kind) || g_orig_kept_serial == 0) return false;
     bool ok = g_orig_kept_serial == S.serial && last < g_orig_kept.size();

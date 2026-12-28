@@ -35,6 +35,7 @@
 #include <game/level_map.h>
 #include <perf/vu0l_ops.h>
 #include <perf/vu0s.h>
+#include <native/world_check.h>
 #include <perf/world_hand.h>
 
 #include <cstdio>
@@ -655,6 +656,7 @@ void Cull::records() {
             set32(v1, v1.w() + a0.w());
             SW(at.w() + 0x0, v1.w());
             set32(at, at.w() + 0x4);
+            native::note(native::Pass::Shrub, v1.w(), 0);
             SW(CLIP_END, at.w());
             continue;
         }
@@ -703,6 +705,7 @@ void Cull::records() {
                         set32(v1, v1.w() >> 8);
                         SH(at.w() + 0x2, v1.w());
                         set32(at, at.w() + 0x4);
+                        if (native::observing) native::note(native::Pass::Shrub, LW(BATCH_SRC) + (s4.w() & 0xfff), 3);
                         SW(BB_END, at.w());
                         continue;
                     }
@@ -713,6 +716,7 @@ void Cull::records() {
                     set32(s0, s0.w() + 0x1);
                     SH(at.w() + 0x0, t2.w());
                     set32(at, at.w() + 0x4);
+                    if (native::observing) native::note(native::Pass::Shrub, LW(BATCH_SRC) + (s4.w() & 0xfff), 3);
                     SW(BB_END, at.w());
                 }
             }
@@ -761,6 +765,7 @@ void Cull::records() {
                 set32(s2, s2.w() + 0x1);
             }
         }
+        if (native::observing) native::note(native::Pass::Shrub, LW(BATCH_SRC) + (s4.w() & 0xfff), 0);
         // (0x4a27f0) the matrix: its rows scaled, the translation from the camera; swayed when the class asks
         r1 = lqv(s3.w() + 0x0);
         set32(a3, s3.w() + 0x0);
@@ -1731,6 +1736,7 @@ bool shrub_pass(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in, 
         c.ra = ra;
         c.resume_records = LV(0x004a2820u);
         c.resume_clipped = LV(0x004a36e8u);
+        native::observed(native::Pass::Shrub);
         c.setup();
         c.classes();
         c.faded();
