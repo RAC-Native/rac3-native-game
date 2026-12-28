@@ -1,6 +1,7 @@
 #pragma once
 #include "translated_calls.h"
 #include <rac/moby/init.h>
+#include <rac/moby/spawn.h>
 #include <rac/moby/layout.h>
 #include <rac/moby/lifetime.h>
 
@@ -88,6 +89,49 @@ inline void init(OrigRegs& r) {
     r.set(R_V1, ee_read<uint8_t>(m.address() + 0x7e));
     r.set(R_A0, ee_read<uint8_t>(model + 0x47));
     r.set(R_A1, model);
+}
+
+// L1 435e70. Unlike the fixed blocks, a nonzero request may fail
+// independently of the object list. Keep the two failure paths distinct.
+inline moby::SpawnPool pool() {
+    return {{LV(0x001e00a0), LV(0x001dfbc0)}, LV(0x001e00a4), LV(0x001dffc0), 0};
+}
+
+struct SpawnCalls : TranslatedCalls {
+    explicit SpawnCalls(OrigRegs& regs) : TranslatedCalls(regs) {}
+    uint32_t reserve(Object m, uint32_t bytes) {
+        r.set(R_V0, 0);
+        r.set(R_V1, moby::reuse_frame(m));
+        r.set(R_A0, bytes);
+        return translated(0x438ce8, LV(0x435e70) + 0x7c, 0x7ffa, false, Exchange::PreserveArgs);
+    }
+    void init(Object m, uint32_t kind) {
+        if (!r.w(R_S2)) r.set(R_V1, moby::reuse_frame(m));
+        r.set(R_V0, ee_read<uint8_t>(m.address() + 0x20));
+        args({m.address(), kind});
+        translated(0x435f98, LV(0x435e70) + 0xa8, 0x7f2, true, Exchange::PreserveArgs);
+    }
+    void clear(uint32_t p, uint32_t size) {
+        args({p, 0, size});
+        translated(0x40bba8, LV(0x435e70) + 0xc0, 0x50, false, Exchange::PreserveArgs);
+    }
+    void exhausted() {
+        if (ee_read<uint8_t>(LV(0x001d7b98)))
+            translated(0x4388a8, LV(0x435e70) + 0x100, 0, false, Exchange::PreserveArgs);
+    }
+};
+
+inline void spawn(OrigRegs& r) {
+    SpawnCalls calls(r);
+    TranslatedCalls::Frame frame(calls, 48, 0, 5);
+    const auto slots = pool();
+    const auto count = ee_read<uint32_t>(slots.available);
+    r.move(R_S3, R_A0);
+    r.move(R_S2, R_A1);
+    r.set(R_A0, ee_read<uint32_t>(slots.end));
+    const auto result = moby::moby_spawn<moby::Rac3>(r.w(R_S3), r.w(R_S2), slots, calls);
+    if (result && count) r.set(R_AT, LVHI(0x001dffc0));
+    r.set(R_V0, result);
 }
 
 }  // namespace rac3::lifetime_bridge
