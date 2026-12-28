@@ -134,4 +134,25 @@ inline void spawn(OrigRegs& r) {
     r.set(R_V0, result);
 }
 
+// The scan leaves the first address past the tail and the last counted
+// state in the caller's registers, even when no end marker was found.
+inline void count_slots(OrigRegs& r) {
+    const auto slots = pool();
+    const auto first = ee_read<uint32_t>(slots.slots.first_dynamic);
+    const auto scan = moby::moby_free_slots_count<moby::Rac3>(slots);
+    r.set(R_V0, 0);
+    r.set(R_V1, scan.end);
+    r.set(R_A0, scan.next);
+    r.set(R_A1, scan.past_end);
+    if (first < scan.end) {
+        r.set(R_A2, scan.end);
+        r.set(R_A3, scan.frame);
+        r.set(R_T0, 1);
+    }
+    if (scan.last_counted) {
+        r.set(R_AT, (slots.available + 0x8000) & 0xffff0000u);
+        r.set(R_V1, ee_read<uint8_t>(scan.last_counted + 0x20) ^ 0xff);
+    }
+}
+
 }  // namespace rac3::lifetime_bridge
