@@ -24,8 +24,8 @@ struct Game::Calls : logic::CrateStack<Game>, TranslatedCalls {
                   uint32_t base = kCrateUpdate) {
         args(words);
         const uint32_t ra = lv_addr(base) + off;
-        const bool query = fn == 0x3f8448 || fn == 0x3fb1d0;
-        return translated(fn, ra, mask, query, base == kCrateUpdate ? Exchange::Publish : Exchange::PreserveArgs);
+        const bool hooked = fn == 0x3f8448 || fn == 0x3fb1d0 || fn == 0x436220;
+        return translated(fn, ra, mask, hooked, base == kCrateUpdate ? Exchange::Publish : Exchange::PreserveArgs);
     }
     void init(Box m, Vars p) {
         r.set(R_A0, m.address());
