@@ -5,13 +5,16 @@ layout(push_constant) uniform Push {
     vec4 fog;
     vec4 fog_colour;
     vec4 bands;
-    uint first_layer;
+    uint first_layer, opaque;
 };
 layout(location = 0) in vec3 uvl;
 layout(location = 1) noperspective in vec4 colour_;
 layout(location = 2) noperspective in float clear_;
-layout(location = 3) in vec3 from_eye;
 layout(location = 0) out vec4 pixel;
+#ifdef ORIGINAL
+layout(std430, binding = 7) readonly buffer Opacity { uint layers[]; };
+#else
+layout(location = 3) in vec3 from_eye;
 
 vec4 vShW;
 int vShKind;
@@ -31,11 +34,15 @@ float cube_visibility(samplerCubeArray depths, vec4 p, float ref) {
 }
 
 // RAC3_LIGHTING
+#endif
 
 void main() {
     uint layer = layers[first_layer + uint(floor(uvl.z + 0.5))];
+#ifdef ORIGINAL
+    vec4 c = texture(tex, uvl) * colour_;
+#else
     uint slot = layer & 255u;
-    vShKind = int(layer >> 8);
+    vShKind = int((layer >> 8) & 255u);
     vShW = vec4(uShCam + from_eye, 1.0);
     sh_prepare();
     vec4 t = texture(tex, vec3(sh_mat_uv(uvl.xy, slot), uvl.z));
@@ -54,9 +61,15 @@ void main() {
 #elif defined(FRINGE)
     if (c.a >= fog_colour.w || c.a <= 0.0) discard;
 #endif
+#endif
     pixel = vec4(mix(fog_colour.rgb, min(c.rgb, 1.0), clear_), min(c.a, 1.0));
 #if !defined(CUTOUT) && !defined(FRINGE)
     if (fog_colour.w < 0.0) pixel = vec4(pixel.rgb * (fog_colour.w == -16.0 ? pixel.a : -fog_colour.w), 0.0);
+    // Blended draws need opacity for the blend factors. Only opaque
+    // surfaces write the GS alpha that selects the bright parts for bloom.
+    if (opaque != 0u && (layer >> 16) == 0u) pixel.a = 128.0 / 255.0;
 #endif
+#ifndef ORIGINAL
     if (sh_dbg.x >= 0.0) pixel = sh_dbg;
+#endif
 }

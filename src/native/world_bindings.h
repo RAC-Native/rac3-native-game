@@ -4,7 +4,7 @@
 #include <memory>
 
 namespace rac::level {
-class MeshBuilder;
+struct LevelModel;
 }
 namespace rac3::mrpw {
 struct RenderView;
@@ -19,8 +19,8 @@ public:
     explicit WorldBindings(rac::gpu::Device& device);
     ~WorldBindings();
     rac::gpu::Device& device();
-    void begin(const rac::level::MeshBuilder& mesh);
-    const rac::gpu::Image* receivers(int slot, const mrpw::RenderView& view);
+    void begin(const rac::level::LevelModel& model);
+    bool receivers(int slot, const mrpw::RenderView& view, bool lit, const rac::gpu::Image*& sun);
     void caster_matrix(const float* vp);
 
 private:

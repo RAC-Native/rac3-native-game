@@ -74,12 +74,15 @@ struct Drawing {
 
     // RAC3 counts the faces of the drop-shadow volumes in destination alpha, starting
     // at 0x80 (gs_draw.cpp, alpha_count). The scene leaves opacity there instead.
-    // Only reset pixels nearer than the clear depth, leaving colour and Z untouched.
+    // Raise it to at least 0x80 nearer than clear depth. Keep values above
+    // 0x80 for the bloom packet, leaving colour and Z untouched.
     bool shadow_alpha() {
         rac::gpu::PipeKey key;
         key.vs = shadow + rac::scene::kShadowCoverVert;
         key.fs = shadow + rac::scene::kShadowFrag;
         key.write_mask = VK_COLOR_COMPONENT_A_BIT;
+        key.blend = 1;
+        key.blend_op = VK_BLEND_OP_MAX;
         key.depth_test = VK_COMPARE_OP_GREATER + 1;
         float push[20]{};  // shadow.frag: matrix, then colour
         push[19] = 128.0f / 255.0f;
@@ -211,7 +214,7 @@ bool prepare_world(const World& world, bool sun_started) {
     // LevelCaster and LevelDrawer share a descriptor pool. Only the first
     // user of this slot may reset it, before recording any shadow draws.
     d.device->begin_external(vk::cmd(), slot, !sun_started);
-    d.bindings->begin(f.model->mesh);
+    d.bindings->begin(*f.model);
     std::string error;
     const bool ok = d.drawer->begin_frame(slot, f.model, d.current->relit(), world.wind, error, d.current->moved);
     d.device->end_external();
@@ -289,13 +292,13 @@ bool draw_world(const World& world, const mrpw::RenderView& camera, const gs::Ho
         d.last_lighting = int(lit);
         std::fprintf(stderr, "[native-world] Vulkan world, %s\n", lit ? "Enhanced lighting" : "original colours");
     }
+    const rac::gpu::Image* sun = nullptr;
+    if (!d.bindings->receivers(slot, camera, lit, sun)) {
+        std::fprintf(stderr, "[native-world] Classic: no receiver buffers\n");
+        drawn_generation.store(0);
+        return false;
+    }
     if (lit) {
-        const auto* sun = d.bindings->receivers(slot, camera);
-        if (!sun) {
-            std::fprintf(stderr, "[native-world] Classic: no lighting buffers\n");
-            drawn_generation.store(0);
-            return false;
-        }
         rac::scene::SunLight light;
         light.on = true;
         d.drawer->renderer().set_light(light, rac::scene::scene_shader_ids(kFirstShader).lit, sun);

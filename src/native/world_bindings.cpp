@@ -5,7 +5,7 @@
 #include <render/mrp_lighting.h>
 #include <render/mrp_materials.h>
 #include <runtime/vk/vk_shaders.h>
-#include <rac/level/mesh_builder.h>
+#include <rac/level/gc_level.h>
 #include <rac/scene/shaders.h>
 #include <rac/vk/gpu_vk_device.h>
 
@@ -41,30 +41,37 @@ struct Frame {
     Buffer* lit = nullptr;
     Buffer* materials = nullptr;
 
-    bool fill(Device& dev, const rac::level::MeshBuilder& mesh, uint32_t layers, const mrpw::RenderView& view) {
-        uint64_t map, cube;
-        mrpw::lighting_vk_maps(&map, &cube);
-        if (!sun.bind(dev, ImageKind::DepthLayers, map) || !cubes.bind(dev, ImageKind::Depth, cube)) return false;
-        if (!lit) lit = dev.make_buffer(BufferKind::Storage, vk::shaders::ubo::kLit_size);
+    bool fill(Device& dev, const rac::level::MeshBuilder& mesh, const std::vector<uint32_t>& flags,
+              const mrpw::RenderView& view, bool enhanced) {
         size_t bytes = 0;
-        const auto* table = mrpw::materials_table(&bytes);
-        const size_t size = bytes + sizeof(uint32_t) * layers;
+        const auto* table = enhanced ? mrpw::materials_table(&bytes) : nullptr;
+        const size_t size = bytes + sizeof(uint32_t) * flags.size();
         if (materials && materials->size < size) {
             dev.destroy(materials);
             materials = nullptr;
         }
-        if (!materials) materials = dev.make_buffer(BufferKind::Storage, size);
-        if (!lit || !materials) return false;
+        if (!materials) materials = dev.make_buffer(BufferKind::Storage, std::max<size_t>(4, size));
+        if (!materials) return false;
+        if (!enhanced) {
+            if (size) std::memcpy(materials->ptr, flags.data(), size);
+            return true;
+        }
+        uint64_t map, cube;
+        mrpw::lighting_vk_maps(&map, &cube);
+        if (!sun.bind(dev, ImageKind::DepthLayers, map) || !cubes.bind(dev, ImageKind::Depth, cube)) return false;
+        if (!lit) lit = dev.make_buffer(BufferKind::Storage, vk::shaders::ubo::kLit_size);
+        if (!lit) return false;
         std::memset(lit->ptr, 0, lit->size);
         mrpw::lighting_vk_block(lit->ptr, view, nullptr, nullptr);
         if (table) std::memcpy(materials->ptr, table, bytes);
         else std::memset(materials->ptr, 0, bytes);
         auto* out = reinterpret_cast<uint32_t*>(materials->ptr + bytes);
+        size_t layer = 0;
         for (const auto& a : mesh.arrays)
             for (const auto& l : a.layers) {
                 const auto kind = l.kind == rac::level::kTerrain ? 1u : l.kind == rac::level::kTies ? 3u : 2u;
                 const int slot = table && l.kind <= rac::level::kShrubs ? mrpw::materials_slot(int(l.kind), int(l.index)) : 0;
-                *out++ = (kind << 8) | uint32_t(slot);
+                *out++ = flags[layer++] | (kind << 8) | uint32_t(slot);
             }
         return true;
     }
@@ -75,9 +82,10 @@ struct WorldBindings::Impl final : Device {
     Device& dev;
     Frame frames[kMaxSlots];
     Frame* frame = nullptr;
-    const rac::level::MeshBuilder* mesh = nullptr;
     std::unordered_map<const Image*, uint32_t> first;
-    uint32_t layers = 0, uploaded = 0;
+    std::vector<uint32_t> flags;
+    const rac::level::LevelModel* model = nullptr;
+    size_t array = 0;
     const float* caster = nullptr;
 
     explicit Impl(Device& d) : dev(d) {}
@@ -95,11 +103,51 @@ struct WorldBindings::Impl final : Device {
     Image* make_image(ImageKind kind, uint32_t w, uint32_t h, uint32_t n, uint32_t mips) override {
         auto* image = dev.make_image(kind, w, h, n, mips);
         if (image && kind == ImageKind::Texture) {
-            first.emplace(image, uploaded);
-            uploaded += n;
+            if (array == 0) flags.clear();
+            first.emplace(image, static_cast<uint32_t>(flags.size()));
+            flags.resize(flags.size() + n);
+            ++array;
         }
         return image;
     }
+    // RAC3's bloom packet tests At * 64 / 128 > 64. The scene expands
+    // opacity to 0..255, saturating that whole range. For a fully opaque
+    // luminous tie keep the GS byte instead. This layer is never a cutout.
+    void upload_image(Image* im, uint32_t layer, uint32_t mip, const Buffer* src, uint64_t off) override {
+        const auto& a = model->mesh.arrays[array - 1];
+        const auto& l = a.layers[layer];
+        if (l.kind == rac::level::kTies) {
+            const auto& t = model->textures->of[l.kind][l.index];
+            auto& flag = flags[first.at(im) + layer];
+            if (mip == 0) {
+                unsigned lo = 255, hi = 0;
+                for (auto i : t.mips[0]) {
+                    unsigned alpha = rac::formats::palette_colour(t, i) >> 24;
+                    lo = std::min(lo, alpha);
+                    hi = std::max(hi, alpha);
+                }
+                if (lo >= 128 && hi > 128) flag = 1u << 16;
+            }
+            if (flag) {
+                const auto n = (a.w >> mip) * (a.h >> mip);
+                auto* alpha = src->ptr + off + 3;
+                // Mips without their own pixels follow mesh.texels' 2x2 filter.
+                if (mip < t.mips.size() && t.mips[mip].size() >= n) {
+                    for (uint32_t i = 0; i < n; ++i)
+                        alpha[i * 4] = static_cast<uint8_t>(rac::formats::palette_colour(t, t.mips[mip][i]) >> 24);
+                } else if (mip) {
+                    const auto* above = alpha - n * 16;
+                    const uint32_t w = a.w >> mip;
+                    for (uint32_t i = 0; i < n; ++i) {
+                        const auto* q = above + 8 * (i + i / w * w);
+                        alpha[i * 4] = static_cast<uint8_t>((q[0] + q[4] + q[8*w] + q[8*w+4] + 2) / 4);
+                    }
+                }
+            }
+        }
+        dev.upload_image(im, layer, mip, src, off);
+    }
+
     void destroy(Image* image) override {
         first.erase(image);
         dev.destroy(image);
@@ -117,13 +165,21 @@ struct WorldBindings::Impl final : Device {
             std::memcpy(use.push, clip, sizeof clip);
             return submit(use);
         }
-        if (!frame || k.fs < ids.lit + rac::scene::kLitWorldFrag || k.fs > ids.lit + rac::scene::kLitWorldFringeFrag) return submit(b);
+        const bool original = k.fs == ids.world + rac::scene::kAffineFrag && !k.blend;
+        const bool lit = k.fs >= ids.lit + rac::scene::kLitWorldFrag && k.fs <= ids.lit + rac::scene::kLitWorldFringeFrag;
+        if (!frame || (!lit && !original)) return submit(b);
         const auto it = first.find(b.texture);
         if (it == first.end()) return false;
         Bindings use = b;
-        std::memcpy(use.push + offsetof(rac::scene::ViewPush, glow), &it->second, sizeof(uint32_t));
-        use.buffers[6] = frame->lit;
+        const uint32_t layers[2] = {it->second, k.blend ? 0u : 1u};
+        std::memcpy(use.push + offsetof(rac::scene::ViewPush, glow), layers, sizeof layers);
         use.buffers[7] = frame->materials;
+        if (original) {
+            PipeKey opaque = k;
+            opaque.fs = ids.end;
+            return dev.draw_instanced(opaque, use, ib, start, count, base, instance, n);
+        }
+        use.buffers[6] = frame->lit;
         use.frame = frame->cubes.image;
         return submit(use);
     }
@@ -143,7 +199,7 @@ struct WorldBindings::Impl final : Device {
     void wait_idle() override { dev.wait_idle(); }
     void begin_external(const void* native_cmd, int slot, bool fresh) override { dev.begin_external(native_cmd, slot, fresh); }
     void end_external() override { dev.end_external(); }
-    void upload_image(Image* im, uint32_t layer, uint32_t mip, const Buffer* src, uint64_t off) override { dev.upload_image(im, layer, mip, src, off); }
+
     void upload_rect(Image* im, Rect r, const Buffer* src, uint64_t off) override { dev.upload_rect(im, r, src, off); }
     void clear_image(Image* im, const float rgba[4]) override { dev.clear_image(im, rgba); }
     void clear_depth(Image* depth, float value) override { dev.clear_depth(depth, value); }
@@ -165,17 +221,17 @@ struct WorldBindings::Impl final : Device {
 WorldBindings::WorldBindings(Device& d) : p(std::make_unique<Impl>(d)) {}
 WorldBindings::~WorldBindings() = default;
 Device& WorldBindings::device() { return *p; }
-void WorldBindings::begin(const rac::level::MeshBuilder& mesh) {
-    p->mesh = &mesh;
+void WorldBindings::begin(const rac::level::LevelModel& model) {
+    p->model = &model;
     p->frame = nullptr;
-    p->layers = p->uploaded = 0;
-    for (const auto& a : mesh.arrays) p->layers += static_cast<uint32_t>(a.layers.size());
+    p->array = 0;
 }
-const Image* WorldBindings::receivers(int slot, const mrpw::RenderView& view) {
+bool WorldBindings::receivers(int slot, const mrpw::RenderView& view, bool lit, const Image*& sun) {
     auto& frame = p->frames[slot];
-    if (!frame.fill(p->dev, *p->mesh, p->layers, view)) return nullptr;
+    if (!frame.fill(p->dev, p->model->mesh, p->flags, view, lit)) return false;
     p->frame = &frame;
-    return frame.sun.image;
+    sun = lit ? frame.sun.image : nullptr;
+    return true;
 }
 void WorldBindings::caster_matrix(const float* vp) { p->caster = vp; }
 

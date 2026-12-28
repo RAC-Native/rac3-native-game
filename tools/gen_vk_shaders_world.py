@@ -960,5 +960,5 @@ SHADERS.append(("kFxaaFs", "frag", vk_form("#version 460 core\n" + cpp_glsl(_F, 
                                            {"vUv": 0, "FragColor": 0}, push=_FPUSH)))
 
 _receiver = native_receiver()
-for _name, _variant in (("", ""), ("Cutout", "#define CUTOUT 1\n"), ("Fringe", "#define FRINGE 1\n")):
+for _name, _variant in (("", ""), ("Opaque", "#define ORIGINAL 1\n"), ("Cutout", "#define CUTOUT 1\n"), ("Fringe", "#define FRINGE 1\n")):
     SHADERS.append((f"kNative{_name}Fs", "frag", _receiver.replace("#version 460\n", "#version 460\n" + _variant)))

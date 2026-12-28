@@ -31,6 +31,8 @@ std::shared_ptr<rac::gpu::Device> scene_device() {
         if (s.id == lit + rac::scene::kLitWorldCutoutFrag) use(vk::shaders::kNativeCutoutFs);
         if (s.id == lit + rac::scene::kLitWorldFringeFrag) use(vk::shaders::kNativeFringeFs);
     }
+    shaders.push_back({rac::scene::scene_shader_ids(kFirstShader).end, rac::gpu::ShaderStage::Fragment,
+                       vk::shaders::kNativeOpaqueFs, sizeof vk::shaders::kNativeOpaqueFs});
     rac::gpu::ShaderTable table;
     table.blobs = shaders.data();
     table.count = static_cast<uint32_t>(shaders.size());
