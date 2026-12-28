@@ -1,6 +1,7 @@
 #pragma once
 #include "animation_bridge.h"
 #include "colour_bridge.h"
+#include "chain_bridge.h"
 
 namespace rac3::object_bridge {
 
@@ -12,6 +13,8 @@ struct Entry {
 // Level 1. The getter preserves the upper halves of at and v1.
 inline constexpr Entry kEntries[] = {
     {0x437108, "moby_anim_rec_start", &port_hook<animation_bridge::start, 1, 0x03f0f00a>},
+    {0x43ce28, "moby_chain_matrices", &port_hook<chain_bridge::pose<moby::ChainOutput::Matrix>, 1, chain_bridge::kLive>},
+    {0x43ccd0, "moby_joint_positions_local", &port_hook<chain_bridge::pose<moby::ChainOutput::Position>, 1, chain_bridge::kLive>},
     {0x441ba0, "moby_set_anim", &port_hook<animation_bridge::select_animation, 1, 1u << R_V1>},
     {0x436350, "moby_anim_frames", &port_hook<animation_bridge::frames, 1, 1u << R_V1>},
     {0x438968, "palette_blend", &port_hook<colour_bridge::palette, 1, (1u << R_AT) | (1u << R_V1)>},
