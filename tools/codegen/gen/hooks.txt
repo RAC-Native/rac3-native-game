@@ -95,3 +95,11 @@
 0x0043ccd0  # moby_joint_positions_local
 0x0043ce28  # moby_chain_matrices
 0x0043d9d8  # moby_pose_eval
+
+# Object lifetime and paths, level 1.
+0x00435de0  # moby_free_slots_count
+0x00435e70  # moby_spawn
+0x00435f98  # moby_init
+0x00436220  # moby_retire
+0x00472c40  # path_advance
+0x00473340  # path_closest_point
