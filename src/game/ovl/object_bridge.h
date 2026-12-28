@@ -3,6 +3,7 @@
 #include "colour_bridge.h"
 #include "chain_bridge.h"
 #include "world_bridge.h"
+#include "contact_bridge.h"
 #include "lifetime_bridge.h"
 
 namespace rac3::object_bridge {
@@ -14,6 +15,8 @@ struct Entry {
 };
 // Level 1. The getter preserves the upper halves of at and v1.
 inline constexpr Entry kEntries[] = {
+    {0x4435e8, "moby_coll_flag8", &port_hook<contact_bridge::collision_flag, 1, 0>},
+    {0x444358, "moby_take_hit", &port_hook<contact_bridge::take_hit, 1, 0x188>},
     {0x435de0, "moby_free_slots_count", &port_hook<lifetime_bridge::count_slots, 1, 0xa>},
     {0x435e70, "moby_spawn", &port_hook<lifetime_bridge::spawn, 1, 0x8000700a>},
     {0x435f98, "moby_init", &port_hook<lifetime_bridge::init, 1, 0xe>},
