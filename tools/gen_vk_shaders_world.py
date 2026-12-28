@@ -190,6 +190,21 @@ _WSAMP = {"uArr": (1, 1), "uShMap": (2, 1), "uPtMap": (2, 2)}
 _WLOC = {"vColor": 0, "vTex": 1, "vFog": 2, "vClamp": 3, "vShW": 4, "vShKind": 5, "vShNormalP": 6, "vShNormalG": 7}
 
 
+def native_receiver():
+    """The same light block as vk_lit_set, in a scene storage binding.
+    The two varyings reconstructed from GS coordinates in Classic come
+    directly from the scene vertex and the texture layer here."""
+    block = ubo_layout("Lit", _lu, 0, 6)[0].replace("uniform LitUbo", "readonly buffer LitUbo")
+    lit = LIT_FS.replace("noperspective in vec4 vShW;", "").replace("flat in int vShKind;", "")
+    lit = lit.replace("samplerCubeArrayShadow", "samplerCubeArray").replace("texture(uPtMap,", "cube_visibility(uPtMap,")
+    head = MAT_HEAD.replace("uniform int uMatSlot;", "").replace("vec4 uMat2[256];", "vec4 uMat2[256]; uint layers[];")
+    with open(os.path.join(_ROOT, "src/native/receiver.frag"), encoding="utf-8") as f:
+        src = f.read().replace("// RAC3_LIGHTING", lit + head)
+    defines = "".join(f"#define {d} 1\n" for d in ("MRP_LIT", *MAT_DEFINES))
+    src = vk_form("#version 460\n" + defines + src, [(block, _LBLOCK[1])], {"uShMap": (0, 11), "uPtMap": (0, 9)}, _WLOC)
+    return src.replace("// RAC3_MATERIALS", MAT_FS)
+
+
 def world_vs(kind, lit, cast=False, replay=False, world=False, merged=False, cmerged=False, orig=None, px=False):
     """(M34) cast: the casters' first pass, its vertices kept (MRP_CAST); replay: the passes after it (kVsReplay); world: the world's
     lit passes from them (kVsReplayW); (M41) merged: kVsReplayWM. (M42) orig: Original's (no lighting) - "store" the kind's own main
@@ -943,3 +958,7 @@ _FPUSH = ("layout(push_constant) uniform Push {\n    vec4 uBox;\n    vec2 uTexel
 SHADERS.append(("kFxaaVs", "vert", vk_form(cpp_glsl(_F, "kVs"), [], {}, {"vUv": 0})))
 SHADERS.append(("kFxaaFs", "frag", vk_form("#version 460 core\n" + cpp_glsl(_F, "kHead") + _LOOK["kFxaaBody"] + cpp_glsl(_F, "kMain"), [], {"uColor": (0, 0)},
                                            {"vUv": 0, "FragColor": 0}, push=_FPUSH)))
+
+_receiver = native_receiver()
+for _name, _variant in (("", ""), ("Opaque", "#define ORIGINAL 1\n"), ("Cutout", "#define CUTOUT 1\n"), ("Fringe", "#define FRINGE 1\n")):
+    SHADERS.append((f"kNative{_name}Fs", "frag", _receiver.replace("#version 460\n", "#version 460\n" + _variant)))

@@ -99,6 +99,8 @@ void lighting_vk_maps(uint64_t* map, uint64_t* cube);
 // buffer) from a moby record (mrp_world_scene.h kMobyRecHead's: the rows, the offset, the numerator), whose w is the view's; the
 // lit programs take the depth of a GS stream's, shrub A's and tie A's vertices from their Z (their w is in their own scale)
 void lighting_set_depth(const float* rec24);
+// The scene camera already has the GS projection in world units.
+void lighting_world_depth(double z, double inverse);
 // orig: (none) the texture units the maps are bound to (the replica's are 0..7)
 constexpr int kShadowUnit = 9, kCubeUnit = 10, kPostUnit = 11;
 

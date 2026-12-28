@@ -239,7 +239,7 @@ set(RAC3_VK_COMPILER_STAMP ${RAC3_VK_SHADERS_DIR}/compiler.txt)
 # (the modules' shader files beside it: tools/gen_vk_shaders_<module>.py)
 file(GLOB _rac3_vk_shader_parts CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_vk_shaders_*.py)
 # (and the C++ files whose OpenGL GLSL those parts read and put in Vulkan's form: tools/gen_vk_shaders_world.py)
-set(_rac3_vk_glsl_sources src/render/mrp_world_renderer.cpp src/render/mrp_tfrag_gpu.cpp src/render/mrp_moby_renderer.cpp
+set(_rac3_vk_glsl_sources src/native/receiver.frag src/render/mrp_world_renderer.cpp src/render/mrp_tfrag_gpu.cpp src/render/mrp_moby_renderer.cpp
     src/render/mrp_lighting.cpp src/render/mrp_materials.cpp src/render/mrp_particles.cpp src/render/mrp_fxaa.cpp src/mrp/mrp_batch.cpp)
 list(TRANSFORM _rac3_vk_glsl_sources PREPEND ${CMAKE_SOURCE_DIR}/)
 # (and the engine's: the lights' and the materials' GLSL of rac::look)
@@ -394,6 +394,7 @@ set(RAC3_HOST_SOURCES
     src/native/level_adapter.cpp
     src/native/scene_device.cpp
     src/native/world_check.cpp
+    src/native/world_bindings.cpp
     src/native/world_draw.cpp
     # src/render/ : rac1-native-game's renderer (its src/game/render/), ported and adapted (docs/rendering.md, docs/renderer-port.md M4):
     # the world's scene walked on a private VU1, drawn from the setup's assets inside the GS replica's order

@@ -32,7 +32,7 @@ section, which writes the preferences as the page does).
 | Field of View (`fov`) | x0.75 to x1.50 of the original's, both angles | x1.00 | as Aspect Ratio (the widened view's) |
 | Level of Detail (`lod`) | Original, Low, Medium, High, Maximum | Original | done (M8): the passes' LOD distances x2 / x4 / x8 / x16 in the picture's run (below) |
 | Texture Detail (`texture_detail`) | Full (the GPU's mip choice over every level), Original (PS2: the GS's level from Q) | Original | done in rac1's renderer (`RAC3_RENDERER=mrp1`); the batch MRP always Original |
-| World Renderer (`world_renderer`) | Classic, Native | Classic | Options > Display. Native draws terrain, ties and shrubs on Vulkan with Graphics Original. Other combinations use Classic. |
+| World Renderer (`world_renderer`) | Classic, Native | Classic | Options > Display. Native draws terrain, ties and shrubs on Vulkan with Original or Enhanced. Other backends use Classic. |
 | Anti-Aliasing (`fxaa`; written only when on) | Off, FXAA | Off | written: the 3D's jagged edges smoothed, the HUD and the text sharp ([below](#anti-aliasing)); rac1's row. **Not verified** with the game |
 | **Graphics** (`graphics`) | Original, Enhanced | Original | done (M18, rac1's switch): Original the PS2's picture, every row below ignored (kept, hidden); [below](#graphics-original--enhanced-and-the-presets-m18) |
 | **Preset** (none: what the rows below match) | Low, Medium, High (Custom when they match none) | High | done (M18, rac1's presets) |
@@ -884,7 +884,7 @@ image's path), `RAC3_WINDOW`, `RAC3_FULLSCREEN`, `RAC3_VSYNC`, `RAC3_FRAME_QUEUE
 
 In Options > Display, choose Classic or Native after Texture Detail. Resume play to see the change.
 The choice applies to terrain, ties and shrubs. The game keeps drawing characters, the sky, effects
-and the interface. Native needs Vulkan, Graphics Original, scene shaders and readable level files.
+and the interface. Native needs Vulkan, scene shaders and readable level files. It works with both Graphics settings.
 When it falls back to Classic, the log gives the reason. The choice is kept for the next supported level.
 
 The preferences file records Native as `world_renderer 1`. The default file omits this key.

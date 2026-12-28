@@ -2911,6 +2911,23 @@ int perf_merge_draws() {
     return m;
 }
 GLuint g_wpc_buf_gl();
+void remember_target(const gs::DrawState& st, const gs::HostState& hs) {
+    GLint fb = 0;
+    if (vk::is_active()) {  // (M23: the render target's page; fbo != 0 its mark)
+        g_post_target.vk_page = gs::vk_bound_page();
+        fb = g_post_target.vk_page + 1;
+    } else {
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
+    }
+    g_post_target.fbo = static_cast<unsigned>(fb);
+    g_post_target.lw = hs.fbw;
+    g_post_target.lh = hs.fbh;
+    g_post_target.xyoff[0] = static_cast<float>(fld(st.xyoffset, 0, 16)) / 16.0f;
+    g_post_target.xyoff[1] = static_cast<float>(fld(st.xyoffset, 32, 16)) / 16.0f;
+    g_post_target.zscale = hs.dab[0];
+    g_post_target.sx = hs.sx;
+}
+
 void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uint32_t>& runs, const std::vector<uint8_t>& early, const SceneFrame& S,
                 VkDrawState* ds = nullptr) {
     if (runs.empty()) return;
@@ -2930,20 +2947,7 @@ void draw_batch(const gs::HostDrawCtx& c, const RunKey& k, const std::vector<uin
     ++g_st.batches;
     const gs::DrawState& st = k.st;
     if ((g_lit_now || g_part_now || g_fxaa_now) && hs.depth_mode == 2) {  // (M12: the post pass's target, a render target with its depth; M14 the particles')
-        GLint fb = 0;
-        if (vk::is_active()) {  // (M23: the render target's page; fbo != 0 its mark)
-            g_post_target.vk_page = gs::vk_bound_page();
-            fb = g_post_target.vk_page + 1;
-        } else {
-        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
-        }
-        g_post_target.fbo = static_cast<unsigned>(fb);
-        g_post_target.lw = hs.fbw;
-        g_post_target.lh = hs.fbh;
-        g_post_target.xyoff[0] = static_cast<float>(fld(st.xyoffset, 0, 16)) / 16.0f;
-        g_post_target.xyoff[1] = static_cast<float>(fld(st.xyoffset, 32, 16)) / 16.0f;
-        g_post_target.zscale = hs.dab[0];
-        g_post_target.sx = hs.sx;
+        remember_target(st, hs);
     }
     const bool tme = fld(st.prim, 4, 1) != 0;
     int white = 0;
@@ -4646,7 +4650,8 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
     ++g_lit_frames;
     materials_frame(v);
     if (!vk::is_active()) materials_upload_gl();
-    scene_depth(S);
+    if (wf.cap->native_world.id) lighting_world_depth(wf.cap->native_world.z, wf.cap->native_world.inverse * wf.cap->native_world.light_scale);
+    scene_depth(S);  // preserve the exact moby projection when available
     if (inhash_on()) std::fprintf(stderr, "[inhash] lit %016llx\n", static_cast<unsigned long long>(lighting_debug_hash()));
     if (std::getenv("RAC3_LIT_PROBE") != nullptr && (g_cst.frames == 600)) {  // (testing: the streams' Z and Q, a moby's record)
         const RenderView& vv = v;
@@ -4668,7 +4673,12 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
     // the frame's 3D target's size (the casters' vertices are its pixels): host_bind of the first world state
     gs::HostState hs;
     bool hs_ok = false;
-    {
+    if (wf.cap->native_world.marker_only) {
+        auto state = state_of(regs0);
+        state.test = 0x53001;
+        state.zbuf &= ~(uint64_t{1} << 32);
+        hs_ok = gs::host_bind(c, state, hs);
+    } else {
         uint64_t regs[0x80];
         std::memcpy(regs, regs0, sizeof regs);
         for (const ScenePass& sp : S.passes) {
@@ -4718,11 +4728,13 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
         }
         // (the world and the mobys out of the view from the engine's models, when they are there: the frame draws only what its view takes)
         const bool world_casts = lighting_cascades() > 0 && sun_casters_begin(wf.cap->casters);
+        const bool picture = wf.cap->native_world.id && native::prepare_world(wf.cap->native_world, world_casts);
         for (int k = 0; k < lighting_cascades(); ++k) {
             const prof::Zone cz(static_cast<prof::Stage>(prof::kGpuShadowCasc0 + std::min(k, 2)));  // (M34: each cascade's GPU time)
             lighting_cascade_begin(k, vp);
-            draw_casters(S, regs0, hs, v, vp, nullptr, world_casts);
+            draw_casters(S, regs0, hs, v, vp, nullptr, world_casts || picture);
             if (world_casts) sun_casters_draw(k);
+            else if (picture) native::cast_world(vp);
             cast_keep_next();
         }
         if (lighting_point_cubes() > 0) {
@@ -4730,7 +4742,8 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
             for (int i = 0; i < lighting_point_cubes(); ++i)
                 for (int f = 0; f < 6; ++f) {
                     const bool mo = lighting_cube_begin(i, f, vp, sph);
-                    draw_casters(S, regs0, hs, v, vp, sph, mo);
+                    draw_casters(S, regs0, hs, v, vp, sph, mo || picture);
+                    if (!mo && picture) native::cast_world(vp);
                     cast_keep_next();
                 }
         }
@@ -4844,7 +4857,8 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
         // (M14) the ambient particles: the frame's depth mapping (the lit frame's already) and its target kept
         // (none in a frame without the level's terrain: a flight through space, a scene of mobys alone)
         g_part_frame = g_mrp_world_projection == 0 && particles_wanted(wf.cap->view) &&
-                       std::any_of(S.runs.begin(), S.runs.end(), [](const SceneRun& r) { return r.kind == RunKind::Tfrag && r.c != 0; });
+                       (wf.cap->native_world.terrain ||
+                        std::any_of(S.runs.begin(), S.runs.end(), [](const SceneRun& r) { return r.kind == RunKind::Tfrag && r.c != 0; }));
         if (g_part_frame && !lighting_active()) scene_depth(S);
     }
     if (wf.cap->native_world.id && sp->pass >= mrp::kPassTfrag && sp->pass <= mrp::kPassShrub) {
@@ -4864,7 +4878,9 @@ void mrp_world_draw_mark(const gs::Primitive& p, const gs::HostDrawCtx& c) {
                     regs[S.writes[w].reg & 0x7f] = S.writes[w].v;
                 state = state_of(regs);
             }
-            g_native_drawn = native::draw_world(wf.cap->native_world, c, state);
+            gs::HostState target;
+            g_native_drawn = native::draw_world(wf.cap->native_world, wf.cap->view, c, state, target);
+            if (g_native_drawn && (lighting_active() || g_part_frame || enhance::graphics().fxaa)) remember_target(state, target);
         }
         if (g_native_drawn) return;
     }
