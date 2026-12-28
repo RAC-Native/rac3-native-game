@@ -87,3 +87,11 @@
 0x00436350  # moby_anim_frames
 0x00437108  # moby_anim_rec_start
 0x00441ba0  # moby_set_anim
+
+# Object joint chains and poses, level 1.
+0x0043aaf8  # moby_pose_capture
+0x0043b7d0  # moby_pose_blend
+0x0043c028  # moby_pose_matrices
+0x0043ccd0  # moby_joint_positions_local
+0x0043ce28  # moby_chain_matrices
+0x0043d9d8  # moby_pose_eval
