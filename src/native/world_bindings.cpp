@@ -82,6 +82,7 @@ struct WorldBindings::Impl final : Device {
     Device& dev;
     Frame frames[kMaxSlots];
     Frame* frame = nullptr;
+    float light_scale = 1;
     std::unordered_map<const Image*, uint32_t> first;
     std::vector<uint32_t> flags;
     const rac::level::LevelModel* model = nullptr;
@@ -179,6 +180,7 @@ struct WorldBindings::Impl final : Device {
             opaque.fs = ids.end;
             return dev.draw_instanced(opaque, use, ib, start, count, base, instance, n);
         }
+        std::memcpy(use.push + offsetof(rac::scene::ViewPush, glow) + sizeof layers, &light_scale, sizeof light_scale);
         use.buffers[6] = frame->lit;
         use.frame = frame->cubes.image;
         return submit(use);
@@ -226,10 +228,11 @@ void WorldBindings::begin(const rac::level::LevelModel& model) {
     p->frame = nullptr;
     p->array = 0;
 }
-bool WorldBindings::receivers(int slot, const mrpw::RenderView& view, bool lit, const Image*& sun) {
+bool WorldBindings::receivers(int slot, const mrpw::RenderView& view, bool lit, float light_scale, const Image*& sun) {
     auto& frame = p->frames[slot];
     if (!frame.fill(p->dev, p->model->mesh, p->flags, view, lit)) return false;
     p->frame = &frame;
+    p->light_scale = light_scale;
     sun = lit ? frame.sun.image : nullptr;
     return true;
 }

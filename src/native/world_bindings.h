@@ -20,7 +20,7 @@ public:
     ~WorldBindings();
     rac::gpu::Device& device();
     void begin(const rac::level::LevelModel& model);
-    bool receivers(int slot, const mrpw::RenderView& view, bool lit, const rac::gpu::Image*& sun);
+    bool receivers(int slot, const mrpw::RenderView& view, bool lit, float light_scale, const rac::gpu::Image*& sun);
     void caster_matrix(const float* vp);
 
 private:

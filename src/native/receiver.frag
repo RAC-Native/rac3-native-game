@@ -6,6 +6,7 @@ layout(push_constant) uniform Push {
     vec4 fog_colour;
     vec4 bands;
     uint first_layer, opaque;
+    float light_scale;
 };
 layout(location = 0) in vec3 uvl;
 layout(location = 1) noperspective in vec4 colour_;
@@ -44,7 +45,7 @@ void main() {
 #else
     uint slot = layer & 255u;
     vShKind = int((layer >> 8) & 255u);
-    vShW = vec4(uShCam + from_eye, 1.0);
+    vShW = vec4(uShCam + light_scale * from_eye, 1.0);
     sh_prepare();
     vec4 t = texture(tex, vec3(sh_mat_uv(uvl.xy, slot), uvl.z));
     // The scene vertices include the GS modulation factor. sh_apply takes

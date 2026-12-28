@@ -66,8 +66,15 @@ off-camera casters as before. While those load, the visible world casts instead.
 For a local light that needs the world, each cube face uses the visible scene
 meshes inside that face. The game continues to handle moby shadows.
 
-The scene vertex programs provide world positions relative to the camera. The
-three receiver variants use the game's light block, shadow views and material
+The scene vertex programs provide world positions relative to the camera.
+Classic reconstructs them using the VU's absolute W. Its depth numerator is
+the projection's Z translation times the absolute VU numerator. Dividing by
+the scene's depth numerator gives the scale for lighting, 0.765 in the
+level 1 reference view. Apply it about the eye for receivers and visible
+casters only. The GS still needs the original scene depth. Use
+`RAC3_SHADOW_DEBUG=4` to check the coordinate grid at the player's feet.
+
+The three receiver variants use the game's light block, shadow views and material
 functions. The material lookup follows each layer back to its original texture
 bank and index. The device's comparison sampler filters the sun. For a cube,
 a depth gather and four comparisons reproduce the bilinear filter. The post

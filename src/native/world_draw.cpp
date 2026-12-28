@@ -68,6 +68,7 @@ struct Drawing {
     std::optional<rac::level::WorldFrames::Taken> current;
     uint64_t frame = ~uint64_t{0};
     uint32_t prepared = 0;
+    float light_scale = 1;
     int last_lighting = -1;
 
     rac::gpu::ShaderId shadow = 0;
@@ -149,6 +150,11 @@ World put_world(int number, const mrpw::RenderView& view, unsigned passes) {
     result.z = p(0x1a8) + p(0x128) / p(0x12c);
     result.inverse = p(0x138) / (1024.0 * p(0x12c));
     if (!std::isfinite(result.z) || !(result.inverse > 0) || !std::isfinite(result.inverse)) return {};
+    // sh_vertex reconstructs a point using the VU's |W|. Relative to the
+    // scene's Z numerator above, its numerator is |num| * projection[3].z
+    // (the same num as the moby records, from view_widen.cpp).
+    result.light_scale = float(std::abs(p(0x1bc)) * 1024.0 * p(0x12c));
+    if (!(result.light_scale > 0) || !std::isfinite(result.light_scale)) return {};
     result.centre_x = view.offx;
     result.centre_y = view.offy;
     result.wind = wind();
@@ -222,6 +228,7 @@ bool prepare_world(const World& world, bool sun_started) {
         if (!error.empty()) std::fprintf(stderr, "[native-world] Classic: %s\n", error.c_str());
         return false;
     }
+    d.light_scale = world.light_scale;
     d.prepared = world.id;
     if (d.loaded != f.model.get()) {
         d.loaded = f.model.get();
@@ -234,9 +241,18 @@ bool prepare_world(const World& world, bool sun_started) {
 
 // The same visible geometry that supplied the game's fallback sun maps
 // and local shadows. A distant shrub picture never casts a second shadow.
-void cast_world(const float* vp) {
+void cast_world(const float* light) {
     auto& d = *drawing;
     const auto& f = d.current->frame;
+    // Match the visible VU casters and receivers, including on cube faces.
+    // Compose the scale about the camera before extracting the cull planes.
+    const auto& eye = f.view.eye;
+    const float s = d.light_scale;
+    float vp[16];
+    for (int i = 0; i < 4; ++i) {
+        for (int j = i; j < 12; j += 4) vp[j] = light[j] * s;
+        vp[i+12] = light[i+12] + (1-s) * (light[i]*eye.x + light[i+4]*eye.y + light[i+8]*eye.z);
+    }
     // Cull each face separately. A lamp can have six faces, each covering
     // only a few of the chunks in the view. vp has GL's -W .. W depth.
     struct Plane { float x, y, z, w, length; };
@@ -293,7 +309,7 @@ bool draw_world(const World& world, const mrpw::RenderView& camera, const gs::Ho
         std::fprintf(stderr, "[native-world] Vulkan world, %s\n", lit ? "Enhanced lighting" : "original colours");
     }
     const rac::gpu::Image* sun = nullptr;
-    if (!d.bindings->receivers(slot, camera, lit, sun)) {
+    if (!d.bindings->receivers(slot, camera, lit, world.light_scale, sun)) {
         std::fprintf(stderr, "[native-world] Classic: no receiver buffers\n");
         drawn_generation.store(0);
         return false;

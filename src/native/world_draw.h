@@ -19,6 +19,7 @@ struct World {
     bool marker_only = false, terrain = false;
     rac::scene::Wind wind;
     float centre_x = 0, centre_y = 0;  // GS pixels before XYOFFSET
+    float light_scale = 1;  // VU W per world unit for the lighting passes
     double z = 0, inverse = 0;  // GS Z = z + inverse / view depth
 };
 // Only the observed frame on the game thread. The hidden, narrow view keeps its own passes.

@@ -4650,7 +4650,7 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
     ++g_lit_frames;
     materials_frame(v);
     if (!vk::is_active()) materials_upload_gl();
-    if (wf.cap->native_world.id) lighting_world_depth(wf.cap->native_world.z, wf.cap->native_world.inverse);
+    if (wf.cap->native_world.id) lighting_world_depth(wf.cap->native_world.z, wf.cap->native_world.inverse * wf.cap->native_world.light_scale);
     scene_depth(S);  // preserve the exact moby projection when available
     if (inhash_on()) std::fprintf(stderr, "[inhash] lit %016llx\n", static_cast<unsigned long long>(lighting_debug_hash()));
     if (std::getenv("RAC3_LIT_PROBE") != nullptr && (g_cst.frames == 600)) {  // (testing: the streams' Z and Q, a moby's record)
