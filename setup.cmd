@@ -1,10 +1,10 @@
 @echo off
-rem rac3-native's guided setup on Windows: checks your system, checks your disc image, translates the game's code
-rem from it and builds the game. The work is done by tools\setup.py; the tools it needs (Python, clang, CMake, Ninja,
-rem SDL3, the Vulkan loader, glslc, FFmpeg) come from a private MSYS2 that tools\windows\toolchain.ps1 downloads into
-rem .toolchain\ on the first run. From an MSYS2 CLANG64 shell, that shell's own tools are used instead
-rem (the packages: tools\windows\toolchain.ps1).
-rem Usage: setup.cmd [--iso <path-to-your-iso>] [--force] [-j N] 
+rem The game's guided setup on Windows: checks your system, checks your disc image, translates the game's code from it and
+rem builds the game. The work is done by tools\setup.py; the tools it needs (Python, clang, CMake, ...: tools\setup.json,
+rem windows_packages) come from a private MSYS2 that engine\tools\rac_setup\windows\toolchain.ps1 downloads into .toolchain\ on
+rem the first run. From an MSYS2 CLANG64 shell, that shell's own tools are used instead.
+rem The same file in every game: its original is rac-engine's tools/rac_setup/game_files/setup.cmd.
+rem Usage: setup.cmd [--iso <path-to-your-iso>] [--force] [-j N]
 rem Double-clicking it works too (it asks for the disc image), and so does dropping the disc image on it.
 setlocal
 set "DIR=%~dp0"
@@ -21,7 +21,13 @@ if not "%~1"=="" if exist "%~1" (
 if /i "%MSYSTEM%"=="CLANG64" goto own_tools
 if /i "%MSYSTEM%"=="UCRT64" goto own_tools
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%DIR%tools\windows\toolchain.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%DIR%tools\windows\engine.ps1"
+if errorlevel 1 (
+    set "RESULT=1"
+    goto done
+)
+rem (the folder with a dot after its last \, which would take the closing quote for a letter)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%DIR%engine\tools\rac_setup\windows\toolchain.ps1" -Root "%DIR%."
 if errorlevel 1 (
     set "RESULT=1"
     goto done

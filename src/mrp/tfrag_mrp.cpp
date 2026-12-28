@@ -30,6 +30,7 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace rac3::mrpf {
@@ -130,13 +131,17 @@ struct Template {
     uint32_t tail = 0;  // the vertices the stream leaves in the queue (its last strip's)
     uint32_t g_plan = 0;
     uint32_t triangles = 0;
+    uint64_t used = 0;      // (g_clock's frame it was last drawn in)
+    mrp::OwnedWords words;  // its words in g_words
 };
 
-mrp::GpuWords g_words;
-std::unordered_map<uint64_t, std::vector<std::unique_ptr<Template>>> g_templates;
+mrp::GpuWords& g_words = *new mrp::GpuWords;  // (never destroyed: the batches of the last frame give their words back at the exit)
+std::unordered_map<uint64_t, std::vector<std::shared_ptr<Template>>> g_templates;
+mrp::TemplateClock g_clock;
 
 struct Stats {
     std::map<uint32_t, uint64_t> starts;  // (micro address)
+    uint64_t dropped = 0;
     uint64_t draws = 0, batched = 0, merged = 0, segments = 0, multi_run = 0, svs = 0, triangles = 0;
     uint64_t templates = 0, traced_fail = 0, lookups_missed = 0, serial_steps = 0, steps = 0;
     uint32_t max_ext = 0, max_verts = 0;
@@ -419,7 +424,7 @@ bool plan_of(Template& t) {
     t.tail = static_cast<uint32_t>(queue.size());
     for (Template::Run& r : t.runs) {
         r.n = static_cast<uint32_t>(r.corners.size());
-        r.first = g_words.append(r.corners.data(), r.corners.size());
+        r.first = t.words.append(g_words, r.corners.data(), r.corners.size());
     }
     if (t.runs.empty()) {
         t.why = "no triangles";
@@ -623,7 +628,7 @@ std::unique_ptr<Template> trace(const VUState& st, uint32_t start, vu1::ProgramF
         w.push_back(s.n);
     }
     for (const EV& e : t->ev) w.push_back(e.via | static_cast<uint32_t>(e.pos) << 16 | (e.counts ? 1u << 18 : 0u));
-    t->g_plan = g_words.append(w.data(), w.size());
+    t->g_plan = t->words.append(g_words, w.data(), w.size());
     g_st.max_ext = std::max(g_st.max_ext, t->ext);
     g_st.max_verts = std::max(g_st.max_verts, static_cast<uint32_t>(t->ev.size()));
     t->ok = true;
@@ -631,7 +636,7 @@ std::unique_ptr<Template> trace(const VUState& st, uint32_t start, vu1::ProgramF
 }
 
 // orig: (none) the template of the draw (interned by its structure; traced when none is)
-const Template* template_for(const VUState& st, uint32_t start, vu1::ProgramFn fn) {
+std::shared_ptr<const Template> template_for(const VUState& st, uint32_t start, vu1::ProgramFn fn) {
     const uint8_t* m = st.mem.data();
     const uint32_t base = st.xtop & 0x3ffu;
     uint64_t h = mix(0x2545f4914f6cdd1dull, start);
@@ -643,7 +648,10 @@ const Template* template_for(const VUState& st, uint32_t start, vu1::ProgramFn f
         if (t->start != start || q4(m, 0x292) != t->c292 || q4(m, 0x294) != t->c294) continue;
         bool same = true;
         for (size_t k = 0; same && k < t->keyq.size(); ++k) same = std::memcmp(m + (((base + t->keyq[k]) & 0x3ff) << 4), t->keyw[k].data(), 16) == 0;
-        if (same) return t.get();
+        if (same) {
+            t->used = g_clock.now();
+            return t;
+        }
     }
     ++g_st.lookups_missed;
     if (bucket.size() >= 256) return nullptr;
@@ -659,8 +667,9 @@ const Template* template_for(const VUState& st, uint32_t start, vu1::ProgramFn f
         t->c292 = q4(m, 0x292);
         t->c294 = q4(m, 0x294);
     }
+    t->used = g_clock.now();
     bucket.push_back(std::move(t));
-    return bucket.back().get();
+    return bucket.back();
 }
 
 // ---- a draw's batch ----
@@ -673,6 +682,7 @@ struct FrameDraws {
     uint32_t nout = 0;  // sent vertices
     bool dispatched = false;
     std::vector<uint32_t> want;  // (mode 3) per sent vertex kOutWords words, 0xffffffff: no reference
+    std::unordered_set<std::shared_ptr<const Template>> held;  // the draws' templates: their words stay while a batch has the frame's draws
 };
 std::shared_ptr<FrameDraws> g_fd;
 
@@ -730,13 +740,15 @@ bool add_segments(gs::Gs& gs, const Template& T, uint32_t out, TfragBatch& b, co
 }
 
 // orig: (none) the draw's record: the image's qwords from the buffer base, the pass's constants; its compute entry
-void add_draw(const VUState& st, const Template& T, TfragBatch& b, uint32_t& out) {
+void add_draw(const VUState& st, const std::shared_ptr<const Template>& t, TfragBatch& b, uint32_t& out) {
+    const Template& T = *t;
     b.rec = mrp::frame_words();
     if (!g_fd || g_fd->rec != b.rec.get()) {
         g_fd = std::make_shared<FrameDraws>();
         g_fd->rec = b.rec.get();
     }
     b.fd = g_fd;
+    b.fd->held.insert(t);
     std::vector<uint32_t>& w = b.rec->words;
     const uint32_t at = static_cast<uint32_t>(w.size());
     w.resize(at + 4 * (T.ext + kNConsts));
@@ -1014,8 +1026,8 @@ bool check_draw(vu1::Vu1& vu, uint32_t start, vu1::ProgramFn fn, const std::func
     if (g_prop.on) {
         prop_merge(vu.st);
         if (batch_ok) {
-            const Template* at = template_for(*g_prop.alt, start, fn);
-            if (at != T) {
+            const std::shared_ptr<const Template> at = template_for(*g_prop.alt, start, fn);
+            if (at.get() != T) {
                 ++g_st.prop_batch_differ;
                 note("a draw start's batch, from the state the batches leave, is another");
                 Kicks ak;
@@ -1561,7 +1573,8 @@ std::shared_ptr<TfragBatch> g_last;  // the batch the last draw made, while the 
 
 // orig: (none) a draw (mode 1 / 3 / 4): drawn as a batch, the program not run; false: left to the program. A draw right after the
 // last batch (nothing kicked since) joins it: its segments added.
-bool draw_start(vu1::Vu1& vu, uint32_t start, const Template& T, bool twin) {
+bool draw_start(vu1::Vu1& vu, uint32_t start, const std::shared_ptr<const Template>& t, bool twin) {
+    const Template& T = *t;
     gs::Gs& gs = gs::gs_global();
     const auto& prims = gs.primitives();
     const bool join = !twin && g_last && !prims.empty() && prims.back().type == 9 && prims.back().batch.get() == g_last.get() && !g_last->rec->sealed &&
@@ -1577,7 +1590,7 @@ bool draw_start(vu1::Vu1& vu, uint32_t start, const Template& T, bool twin) {
         ++g_st.fallback[why];
         return false;
     }
-    add_draw(vu.st, T, *b, out);
+    add_draw(vu.st, t, *b, out);
     for (size_t k = seg0; k < b->segs.size(); ++k) b->segs[k].a = out;
     ++g_st.batched;
     g_st.segments += b->segs.size() - seg0;
@@ -1613,6 +1626,7 @@ bool draw_start(vu1::Vu1& vu, uint32_t start, const Template& T, bool twin) {
 
 // orig: (none) the start hook (vu1::g_start_hook)
 bool on_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, const std::function<void(uint32_t)>& kick) {
+    if (g_clock.tick()) g_st.dropped += mrp::drop_unused(g_templates, g_clock.oldest());
     if (g_mode == 1 && !mrp::layer_batches(mrp::kLayerTfrag)) return g_prev ? g_prev(vu, start, hash, fn, kick) : false;  // (the debug menu: the program's own path)
     if (hash == g_hash_b && start == 0x002) mrpa::check_tfrag(vu.st.mem.data(), vu.st.xtop & 0x3ffu, start, true);  // (testing: RAC3_MRP_ASSET_CHECK)
     if (hash == g_hash_a) {
@@ -1620,15 +1634,15 @@ bool on_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, co
         if (mrpw::tfrag_lod_of(false, start) >= 0) {
             ++g_st.draws;
             mrpa::check_tfrag(vu.st.mem.data(), vu.st.xtop & 0x3ffu, start);  // (testing: RAC3_MRP_ASSET_CHECK)
-            const Template* T = template_for(vu.st, start, fn);
+            const std::shared_ptr<const Template> T = template_for(vu.st, start, fn);
             const char* why = "";
             if (T == nullptr) why = "too many templates of one key";
             else if (!T->ok) why = T->why.c_str();
             const bool ok = T != nullptr && T->ok;
             if (!ok) ++g_st.fallback[why];
-            if (g_mode == 2) return check_draw(vu, start, fn, kick, ok ? T : nullptr);
+            if (g_mode == 2) return check_draw(vu, start, fn, kick, ok ? T.get() : nullptr);
             if (g_mode == 4) {
-                if (ok && draw_start(vu, start, *T, true)) {
+                if (ok && draw_start(vu, start, T, true)) {
                     gs::gs_global().set_twin_kicks(true);
                     fn(vu.st, start, kick);
                     gs::gs_global().set_twin_kicks(false);
@@ -1636,7 +1650,7 @@ bool on_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, co
                 }
                 return g_prev ? g_prev(vu, start, hash, fn, kick) : false;
             }
-            if (ok && draw_start(vu, start, *T, false)) return true;
+            if (ok && draw_start(vu, start, T, false)) return true;
             return g_prev ? g_prev(vu, start, hash, fn, kick) : false;
         }
     }
@@ -1667,9 +1681,9 @@ void report() {
     std::fprintf(stderr, "[mrp tfrag] mode %d: tfrag A's starts (by micro address):%s\n", g_mode, st.c_str());
     std::fprintf(stderr,
                  "[mrp tfrag] %llu draws: %llu batched (%llu into the batch before; %llu segments, %llu with runs of several states; %llu sent vertices, %llu "
-                 "triangles), %llu templates (%llu not traced, %llu lookups missed; %llu steps, %llu run in order; images up to %u qwords, %u vertices); left "
+                 "triangles), %llu templates (%llu not traced, %llu lookups missed, %llu dropped unused; %llu steps, %llu run in order; images up to %u qwords, %u vertices); left "
                  "to the program:%s\n",
-                 u(s.draws), u(s.batched), u(s.merged), u(s.segments), u(s.multi_run), u(s.svs), u(s.triangles), u(s.templates), u(s.traced_fail), u(s.lookups_missed),
+                 u(s.draws), u(s.batched), u(s.merged), u(s.segments), u(s.multi_run), u(s.svs), u(s.triangles), u(s.templates), u(s.traced_fail), u(s.lookups_missed), u(s.dropped),
                  u(s.steps), u(s.serial_steps), s.max_ext, s.max_verts, fb.empty() ? " none" : fb.c_str());
     if (g_mode == 2) {
         std::fprintf(stderr,
@@ -1718,6 +1732,10 @@ void tfrag_mrp_install() {
         if (std::strcmp(progs[i].name, "tfrag A") == 0) g_hash_a = progs[i].hash;
         else if (std::strcmp(progs[i].name, "tfrag B") == 0 && mrpa::asset_check_on()) g_hash_b = progs[i].hash;
     if (g_hash_a == 0) {
+        g_mode = 0;
+        return;
+    }
+    if (g_mode != 2 && !mrp::batch_drawers_available()) {
         g_mode = 0;
         return;
     }

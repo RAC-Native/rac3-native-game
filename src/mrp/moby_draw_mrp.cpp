@@ -64,15 +64,18 @@ struct Template : MobyTrace {
     std::vector<uint16_t> tail;
     bool tail_full = false;
     uint32_t g_kv = 0, g_uv = 0;
+    uint64_t used = 0;      // (g_clock's frame it was last drawn in)
+    mrp::OwnedWords words;  // its words in g_words
 };
 
-mrp::GpuWords g_words;
-std::unordered_map<uint64_t, std::vector<std::unique_ptr<Template>>> g_templates;
+mrp::GpuWords& g_words = *new mrp::GpuWords;  // (never destroyed: the batches of the last frame give their words back at the exit)
+std::unordered_map<uint64_t, std::vector<std::shared_ptr<Template>>> g_templates;
+mrp::TemplateClock g_clock;
 
 struct Stats {
     uint64_t starts[16] = {};
     uint64_t draws = 0, batched = 0, segments = 0, multi_run = 0, kvs = 0, triangles = 0;
-    uint64_t templates = 0, traced_fail = 0, lookups_missed = 0;
+    uint64_t templates = 0, traced_fail = 0, lookups_missed = 0, dropped = 0;
     std::map<std::string, uint64_t> fallback;
     // mode 3
     uint64_t checked = 0, kicks = 0, kick_qwords = 0, kick_differ = 0, kick_count_differ = 0, vertex_lanes_differ = 0;
@@ -183,7 +186,7 @@ bool plan_of(Template& t) {
     t.tail_full = qops.empty() || qops.back() != last_vertex_op;
     for (Template::Run& r : t.runs) {
         r.n = static_cast<uint32_t>(r.corners.size());
-        r.first = g_words.append(r.corners.data(), r.corners.size());
+        r.first = t.words.append(g_words, r.corners.data(), r.corners.size());
     }
     if (t.runs.empty()) {
         t.why = "no triangles";
@@ -198,17 +201,17 @@ std::unique_ptr<Template> trace(const VUState& st, uint32_t start, uint32_t b, v
     if (!moby_trace(st, start, b, fn, *t)) return t;
     std::vector<uint32_t> w;
     for (const KV& v : t->kv) w.insert(w.end(), {v.w0(), v.w1()});
-    t->g_kv = g_words.append(w.data(), w.size());
+    t->g_kv = t->words.append(g_words, w.data(), w.size());
     w.clear();
     for (const auto& u : t->uvf) w.insert(w.end(), u.begin(), u.end());
     if (w.empty()) w.push_back(0);
-    t->g_uv = g_words.append(w.data(), w.size());
+    t->g_uv = t->words.append(g_words, w.data(), w.size());
     t->ok = plan_of(*t);
     return t;
 }
 
 // orig: (none) the template of the draw start (interned by the words it read; traced when none is)
-const Template* template_for(const VUState& st, uint32_t start, uint32_t b, vu1::ProgramFn fn) {
+std::shared_ptr<const Template> template_for(const VUState& st, uint32_t start, uint32_t b, vu1::ProgramFn fn) {
     const uint8_t* m = st.mem.data();
     uint64_t h = mix(0x2545f4914f6cdd1dull, start);
     for (uint32_t q = kHeader; q < kList + 3; ++q)
@@ -223,7 +226,10 @@ const Template* template_for(const VUState& st, uint32_t start, uint32_t b, vu1:
                 if ((d.mask >> l) & 1) same = std::memcmp(p + 4 * l, &d.w[static_cast<size_t>(l)], 4) == 0;
             if (!same) break;
         }
-        if (same) return t.get();
+        if (same) {
+            t->used = g_clock.now();
+            return t;
+        }
     }
     ++g_st.lookups_missed;
     if (bucket.size() >= 256) return nullptr;
@@ -234,15 +240,16 @@ const Template* template_for(const VUState& st, uint32_t start, uint32_t b, vu1:
         ++g_st.traced_fail;
         note("a template not traced: " + t->why);
     }
+    t->used = g_clock.now();
     bucket.push_back(std::move(t));
-    return bucket.back().get();
+    return bucket.back();
 }
 
 // ---- a draw start's inputs, its batch ----
 
 struct Inputs {
     uint32_t start = 0, b = 0;
-    const Template* t = nullptr;
+    std::shared_ptr<const Template> t;
     Consts k;
     std::vector<uint32_t> pos;  // 3 per slot
     std::vector<Q4> col;
@@ -274,7 +281,7 @@ bool read_inputs(const VUState& st, uint32_t start, vu1::ProgramFn fn, Inputs& i
 }
 
 struct MobyBatch : gs::HostBatch {
-    const Template* t = nullptr;
+    std::shared_ptr<const Template> t;
     std::shared_ptr<mrp::FrameWords> rec;
     uint32_t rec_off = 0;
     uint32_t verify_base = ~0u;  // (mode 4) its first vertex's slot in the check buffer
@@ -1013,6 +1020,7 @@ bool draw_start(vu1::Vu1& vu, const Inputs& in) {
 
 // orig: (none) the start hook (vu1::g_start_hook)
 bool on_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, const std::function<void(uint32_t)>& kick) {
+    if (g_clock.tick()) g_st.dropped += mrp::drop_unused(g_templates, g_clock.oldest());
     if (g_mode == 1 && !mrp::layer_batches(mrp::kLayerMoby)) return g_prev ? g_prev(vu, start, hash, fn, kick) : false;  // (the debug menu: the program's own path)
     if (hash == g_hash) {
         ++g_st.starts[start < 0x10 ? start : 0xf];
@@ -1067,8 +1075,8 @@ void report() {
     std::fprintf(stderr, "[mrp moby] mode %d: the moby program's starts (by micro address):%s\n", g_mode, st.c_str());
     std::fprintf(stderr,
                  "[mrp moby] %llu plain draw starts: %llu batched (%llu segments, %llu with runs of several states; %llu kicked vertices), %llu templates (%llu "
-                 "not traced, %llu lookups missed); left to the program:%s\n",
-                 u(s.draws), u(s.batched), u(s.segments), u(s.multi_run), u(s.kvs), u(s.templates), u(s.traced_fail), u(s.lookups_missed), fb.empty() ? " none" : fb.c_str());
+                 "not traced, %llu lookups missed, %llu dropped unused); left to the program:%s\n",
+                 u(s.draws), u(s.batched), u(s.segments), u(s.multi_run), u(s.kvs), u(s.templates), u(s.traced_fail), u(s.lookups_missed), u(s.dropped), fb.empty() ? " none" : fb.c_str());
     if (g_mode == 3) {
         std::fprintf(stderr, "[mrp moby] check: %llu draw starts; kicks %llu (%llu qwords): %llu differ, %llu starts with another count; triangles %llu: %llu differ, %llu starts with another count\n",
                      u(s.checked), u(s.kicks), u(s.kick_qwords), u(s.kick_differ), u(s.kick_count_differ), u(s.prims), u(s.prim_differ), u(s.prim_count_differ));
@@ -1107,6 +1115,10 @@ void moby_draw_install() {
     for (int i = 0; i < n; ++i)
         if (std::strcmp(progs[i].name, "mobys") == 0) g_hash = progs[i].hash;
     if (g_hash == 0) {
+        g_mode = 0;
+        return;
+    }
+    if (g_mode != 3 && !mrp::batch_drawers_available()) {
         g_mode = 0;
         return;
     }

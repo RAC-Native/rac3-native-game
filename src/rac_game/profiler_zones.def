@@ -72,6 +72,8 @@ RAC_PROF_STAGE(kGpuPost, "GPU: post (copies, rays, composite)", false, true, fal
 RAC_PROF_STAGE(kGpuPostAo, "GPU: post: AO (+ its blurs)", false, true, false, 160, 70, 180)
 // the ambient particles after it
 RAC_PROF_STAGE(kGpuParticles, "GPU: ambient particles", false, true, false, 230, 230, 120)
+// Options > Display > Anti-Aliasing: FXAA over the 3D, after them
+RAC_PROF_STAGE(kGpuFxaa, "GPU: FXAA", false, true, false, 110, 170, 220)
 
 // ---- (M41) finer GPU stages, inside the ones above: the uploads and copies only with RAC3_PROF_DETAIL=1 (two timestamps each; off,
 // their time stays in the stage around them); the split's idle always (the profiler's own account, nothing drawn differently) ----

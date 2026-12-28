@@ -5957,7 +5957,7 @@ sink's queue, the picture's merges), the world passes ~12 %, the update 0x4b5368
 | `RAC3_SAMPLE_STACKS=<thread>` | (testing) the sampler's call stacks of that thread (M32: a sample inside swapcontext / setcontext keeps its pc only) |
 | `RAC3_SAMPLE_US=<n>` | (M32, testing) the sampler's interval in microseconds of CPU time (1000) |
 | `RAC3_SAMPLE_GUARD=0` | (M32, testing) the sampler's stacks walked inside the context switches too, as before (its crash) |
-| `RAC3_CRASH_REPORT=1\|gdb` | (M32, testing) a crash's signal, registers, maps and stack on stderr (gdb: every thread's first; docs/native.md) |
+| `RAC3_CRASH_REPORT=gdb` | (M32, testing) a crash has gdb print every thread's stack on stderr first; the report itself is always written (docs/native.md) |
 | `RAC3_PERF_MOBY_INDEX=0` | (M28c) the moby packets' lookup scans every packet of a class (`=2`: both, compared) |
 | `RAC3_PERF_TIE_MATCH=0` | (M28c) tie A's match works its per-draw facts out at every candidate (`=2`: both, compared) |
 | `RAC3_PERF_PLAN_THREAD=0` | (M28c) the places' batches, the draw commands and the tfrag frame made on the main thread (`=2`: both, compared) |

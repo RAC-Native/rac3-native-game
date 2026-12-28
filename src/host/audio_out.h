@@ -25,12 +25,15 @@ namespace rac3::host {
 // limiter at its end, the device in f32). The WAV file keeps the form chosen at the start (6 / 8 channels; f32 with `hp`).
 void audio_out_start(bool headless, int channels = 2, bool hp = false);
 // (M20) The Sound page's Speakers / Mix changed: the device opened again in that form (a moment of silence); the host's thread,
-// between game frames. Nothing without a device.
+// between game frames, every frame: it also opens the device again when it stopped (unplugged) and when one is there at last.
 void audio_out_set(int channels, bool hp);
 // The game's thread enters (true) / leaves (false) a game frame: a stall is a frame that lasts.
 void audio_out_step(bool in_step);
 // The host holds the game (the debug menu's pause): the mirror does not play alone meanwhile.
 void audio_out_hold(bool held);
+// Game Speed slows the game (fewer vsyncs a second than the device plays): the mirror plays alone between its vsyncs, so the music
+// and the voices keep their pitch and tempo and each effect starts at the game's moment (rac1's and rac2's way).
+void audio_out_set_slowed(bool on);
 // Closes the device and finishes the WAV file (its header's sizes).
 void audio_out_stop();
 

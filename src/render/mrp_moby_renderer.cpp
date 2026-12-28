@@ -9,6 +9,7 @@
 #include <formats/generated_pack.h>
 #include <mrp/moby_assets.h>
 #include <mrp/moby_trace.h>
+#include <render/level_assets.h>
 #include <runtime/kernel/mods.h>
 
 #include <algorithm>
@@ -25,10 +26,7 @@ namespace rac3::mrpm {
 
 namespace {
 
-std::mutex g_mu;
-std::map<int, std::unique_ptr<MobyAssets>> g_assets;
-std::map<int, const MobyAssets*> g_loaded;  // (moby_assets_ready: read under g_ready_mu, set once a level's are complete)
-std::mutex g_ready_mu;
+LevelAssets<MobyAssets>& g_assets = *new LevelAssets<MobyAssets>("moby assets");
 
 struct Stats {
     uint64_t lookups = 0, cached = 0, scanned = 0, scanned_all = 0, missed = 0, verify_failed = 0;
@@ -198,17 +196,11 @@ const mrp::Packet* moby_find_packet(const MobyAssets& A, const uint8_t* mem, uin
     return found;
 }
 
-const MobyAssets* moby_assets_ready(int level) {
-    std::lock_guard<std::mutex> lk(g_ready_mu);
-    const auto it = g_loaded.find(level);
-    return it != g_loaded.end() ? it->second : nullptr;
-}
+std::shared_ptr<const MobyAssets> moby_assets_ready(int level) { return g_assets.ready(level); }
 
-const MobyAssets* moby_assets_for(int level) {
-    std::lock_guard<std::mutex> lk(g_mu);
-    auto& slot = g_assets[level];
-    if (slot) return slot->ok ? slot.get() : nullptr;
-    slot = std::make_unique<MobyAssets>();
+namespace {
+std::shared_ptr<const MobyAssets> load_assets(int level) {
+    const auto slot = std::make_shared<MobyAssets>();
     MobyAssets& A = *slot;
     A.level = level;
     namespace fs = std::filesystem;
@@ -328,12 +320,11 @@ const MobyAssets* moby_assets_for(int level) {
     if (std::getenv("RAC3_MRPW_DEBUG") != nullptr)
         for (const auto& ca : A.classes)
             if (!ca->drawable) std::fprintf(stderr, "[mrpm] class %d%s not drawable: %s\n", ca->c.o_class, ca->armor >= 0 ? " (an armor)" : "", ca->why.c_str());
-    {
-        std::lock_guard<std::mutex> lk2(g_ready_mu);
-        g_loaded[level] = &A;
-    }
-    return &A;
+    return slot;
 }
+}  // namespace
+
+std::shared_ptr<const MobyAssets> moby_assets_for(int level) { return g_assets.get(level, load_assets); }
 
 // The moby draw's vertex (moby_draw_mrp.cpp's kVsMain, on the world renderer's descriptors and emit): the record at uRec (the rows R0
 // R1 R2 T, the offset, the numerator, F, F with ADC, the Q found, the colours' word offset; the slots' ITOF0'd positions, colours), the
@@ -362,6 +353,21 @@ uint mqof(uint s, uint ord) {
     mxform(s, ord, P);
     return floatBitsToUint(vu_div(rw[uRec + 19], P[3]));
 }
+#ifdef MRP_PX
+// (Per-Pixel Lighting) slot s's normal (mrp_moby_normals.h: after the colours) into the world: by the rows as its position (P3 the
+// position's w), then as sh_vertex takes the screen point back to the view; 0: none
+void px_normal(uint s, uint P3) {
+    int col = int(rw[uRec + 23]), ns = (col - 24) / 3;
+    vec3 n = vec3((ivec3(int(rw[uRec + col + ns + int(s - 1u)])) << ivec3(22, 12, 2)) >> 22) / 511.0;
+    vec3 v = vec3(0.0);
+    for (int a = 0; a < 3; ++a) v += n[a] * vec3(uintBitsToFloat(rw[uRec + 4 * a]), uintBitsToFloat(rw[uRec + 4 * a + 1]), uintBitsToFloat(rw[uRec + 4 * a + 3]));
+    v.xy *= uintBitsToFloat(rw[uRec + 19]) / uShScr.zw;
+    vec3 w = uShRot * (uintBitsToFloat(P3) < 0.0 ? -v : v);
+    w = dot(w, w) > 0.0 ? normalize(w) : vec3(0.0);
+    vShNormalG = w;
+    vShNormalP = w * vShW.w;
+}
+#endif
 void main() {
     load_desc();
     uint kv = tw[gl_VertexID];
@@ -389,6 +395,9 @@ void main() {
     uint cs = uFlat != 0 ? (tw[uKv + int(tw[c0 + 2]) * 2] >> 16) & 0xffu : (d0 >> 16) & 0xffu;
     uint c = rw[uRec + int(rw[uRec + 23]) + int(cs - 1u)];
     emit(X, Y, (Z >> 4) & 0xffffffu, (f >> 4) & 0xffu, c, uintBitsToFloat(s), uintBitsToFloat(t), uintBitsToFloat(h));
+#ifdef MRP_PX
+    px_normal(pos, P[3]);
+#endif
 #ifdef MRP_LIT
     // (M12, a caster: Shadow Distance - the moby's origin's view depth, its rows' T.w, past it no shadow of the sun)
     if (uShPass == 1 && uShMobyDist > 0.0 && abs(uintBitsToFloat(rw[uRec + 15])) > uShMobyDist) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);

@@ -7,9 +7,13 @@
 
 #include <host/gs_display.h>
 #include <mrp/moby_trace.h>
+#include <render/level_assets.h>
+#include <render/mrp_lighting.h>
+#include <render/mrp_moby_normals.h>
 #include <render/mrp_moby_renderer.h>
 #include <render/mrp_scene.h>
 #include <render/mrp_world_renderer.h>
+#include <render/sun_casters.h>
 #include <mrp/frame_hooks.h>
 #include <mrp/tie_trace.h>
 #include <mrp/world_assets.h>
@@ -42,6 +46,7 @@
 #include <initializer_list>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -139,7 +144,9 @@ struct DrawnLevel {
     std::vector<uint32_t> tie_class_ee, shrub_class_ee;
 };
 DrawnLevel g_cur_level, g_pending_level;
+native::World g_pending_world;
 RenderView g_pending_view;  // (the draw frame's view, render_view.h)
+uint32_t g_pending_casters = 0;  // (its casters: sun_casters.h)
 // (M6) the effects' notes of the packet whose world capture is complete (its frame drawn) while its last transfer is still to come,
 // and the frame they go to
 struct FxOpen {
@@ -204,6 +211,11 @@ void scene_frame_drawn() {
     g_cur.clear();
     g_pending_level = g_cur_level;
     g_pending_view = render_view_snapshot();
+    g_pending_casters = sun_casters_put(g_pending_level.level, g_pending_view);
+    unsigned passes = 0;
+    for (const auto& note : g_pending)
+        if (note.pass >= mrp::kPassTfrag && note.pass <= mrp::kPassShrub) passes |= 1u << note.pass;
+    g_pending_world = native::put_world(g_pending_level.level, g_pending_view, passes);
     mrpm::mrp_scene_frame_drawn();
     g_pending_mobys = mrpm::mrp_scene_pending();
 }
@@ -217,7 +229,7 @@ bool decide_mobys(int level) {
         ++g_mcs.wet_off;
         return false;
     }
-    const mrpm::MobyAssets* MA = mrpm::moby_assets_ready(level);
+    const std::shared_ptr<const mrpm::MobyAssets> MA = mrpm::moby_assets_ready(level);
     if (MA == nullptr || !g_pending_mobys) {
         ++g_mcs.wet_assets;
         return false;
@@ -357,7 +369,8 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
             for (Note& r : g_fx_open.notes)
                 if (tag >= r.first && tag < r.end) fh = &r;
             if (fh != nullptr) {
-                if (o1 > o0) fx_piece(*g_fx_open.wf->cap, *fh, tag, o0, o1);
+                // (sent after the next level is in memory: the replica's, as the level-change frame below)
+                if (o1 > o0 && static_cast<int>(hw_dma_view_read32(kLevelId)) == g_fx_open.wf->cap->level) fx_piece(*g_fx_open.wf->cap, *fh, tag, o0, o1);
                 continue;
             }
         }
@@ -381,11 +394,12 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
         if (hit == nullptr || o1 <= o0) continue;
         // (the level-change frame: the packet kicked after the next level is in memory - its notes of the level before no longer
         // the chain's layout; the frame left whole to the replica, as the faithful path draws it)
-        if (!g_cap && hit != fx_hit && static_cast<int>(hw_dma_view_read32(kLevelId)) != g_pending_level.level) {
+        // (the effects' ranges too: the sky's comes first, and a capture begun by it let the world's through)
+        if (!g_cap && static_cast<int>(hw_dma_view_read32(kLevelId)) != g_pending_level.level) {
             if (!level_skip) ++g_level_change_skips;
             level_skip = true;
         }
-        if (level_skip && hit != fx_hit) continue;
+        if (level_skip) continue;
         if (!g_cap) {
             g_cap = std::make_shared<Capture>();
             g_cap->serial = ++g_serial;
@@ -393,6 +407,8 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
             g_cap->tie_class_ee = g_pending_level.tie_class_ee;
             g_cap->shrub_class_ee = g_pending_level.shrub_class_ee;
             g_cap->view = g_pending_view;
+            g_cap->casters = g_pending_casters;
+            g_cap->native_world = g_pending_world;
             g_cap->mobys = g_pending_mobys;
             g_cap->mobys_dry = decide_mobys(g_cap->level);
         }
@@ -412,6 +428,11 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
             first = true;
         }
         CaptureRange& cr = g_cap->ranges[static_cast<size_t>(hit->range)];
+        if (cr.pass != kPassMobyRange && g_cap->native_world.marker_only) {
+            spans.push_back(gs::Gs::DrySpan{o0, o1, first ? cr.mark : 0u});
+            span_cap.push_back(g_cap.get());
+            continue;
+        }
         {  // (a REF at the chain's own level: its data's EE address)
             // (M31: the tag as the walk read it - the widened picture's page where the part's walk reads one beside memory)
             const uint64_t t = static_cast<uint64_t>(hw_dma_view_read32(tag)) | static_cast<uint64_t>(hw_dma_view_read32(tag + 4)) << 32;
@@ -471,7 +492,9 @@ void scene_vif1_stream(const uint8_t* bytes, size_t n, const DmaSource* pieces, 
             g_check_target = g_cap;
         }
     }
-    if (level_skip && past) g_pending.clear();  // (the level change's packet: its notes dropped, nothing captured)
+    // (the level change's packet: its notes dropped at once, nothing captured. The loading screen draws without a frame drawn here, in the
+    // same buffers: notes kept until a packet as long as the old one went on matching its packets, each counted as another frame)
+    if (level_skip) g_pending.clear();
     if (past && g_cap) finish_capture();  // (the stream went past the last world range: the frame's world is complete)
     if (fx_past && !g_check_mode) fx_close();  // (and past the effects of the frame drawn before; the check's: at the take, its starts recorded)
 }
@@ -530,6 +553,7 @@ struct WorldAssets {
     std::unordered_map<const ShrubPacket*, std::unique_ptr<GpuTpl>> shrub_tpl;  // (pass=2: rac3-wscene2)
     std::unordered_map<const TieDraw*, std::unique_ptr<GpuTpl>> tie_tpl;        // (pass=1: rac3-wscene)
     std::unordered_map<const void*, std::unique_ptr<GpuTpl>> moby_tpl;  // (the mobys': their walk's own, on its thread)
+    std::shared_ptr<const mrpm::MobyAssets> mobys;                     // the level's moby assets, whose packets moby_tpl is of: held as long
     std::unordered_map<const ShrubPacket*, std::vector<uint8_t>> shrub_wr;  // the qwords each shrub packet's VIF list writes
     std::unordered_map<const ShrubPacket*, int> shrub_class_of;              // its class's position in the core's table
     struct CmpSpan {
@@ -538,12 +562,11 @@ struct WorldAssets {
     std::vector<std::array<std::vector<CmpSpan>, 3>> tfrag_spans;  // (M48) contiguous compare spans per (tfrag, lod)
 };
 
-const TfragLevel& world_assets_tfrag(const WorldAssets* a) { return a->tl; }
+const TfragLevel& world_assets_tfrag(const WorldAssets& a) { return a.tl; }
 
 namespace {
 
-std::mutex g_assets_mu;
-std::map<int, std::unique_ptr<WorldAssets>> g_assets;
+LevelAssets<WorldAssets>& g_assets = *new LevelAssets<WorldAssets>("world asset");
 
 uint64_t tfrag_key(const uint8_t* q5, int lod) {
     uint64_t h = 0x9e3779b97f4a7c15ull;
@@ -568,11 +591,9 @@ uint64_t shrub_key(const uint8_t* img, size_t bytes) {
 
 }  // namespace
 
-const WorldAssets* world_assets_for(int level) {
-    std::lock_guard<std::mutex> lk(g_assets_mu);
-    auto& slot = g_assets[level];
-    if (slot) return slot->ok ? slot.get() : nullptr;
-    slot = std::make_unique<WorldAssets>();
+namespace {
+std::shared_ptr<const WorldAssets> load_assets(int level) {
+    const auto slot = std::make_shared<WorldAssets>();
     WorldAssets& A = *slot;
     A.level = level;
     const auto t0 = std::chrono::steady_clock::now();
@@ -651,14 +672,18 @@ const WorldAssets* world_assets_for(int level) {
     A.ok = true;
     std::fprintf(stderr, "[mrpw] level %d's world asset: %zu tfrags, %zu shrub classes, %zu tie classes (%zu draws) in %.0f ms\n", level, A.w.tfrags.size(), A.w.shrubs.size(),
                  A.w.ties.size(), A.tie_views.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-    return &A;
+    return slot;
 }
+}  // namespace
+
+std::shared_ptr<const WorldAssets> world_assets_for(int level) { return g_assets.get(level, load_assets); }
 
 namespace {
 
 // ---- the GPU templates (shrub A, tie A: the asset's kick programs, as the GS reads their kicks) ----
 
-mrp::GpuWords g_tw;  // their words (the renderer binds them)
+// their words (the renderer binds them), a template's its own (GpuTpl::words); never destroyed: the templates give them back to the end
+mrp::GpuWords& g_tw = *new mrp::GpuWords;
 
 // orig: (none) the template's runs: the kick program's stream read as the replica reads the kicks (PRIM of the tags with PRE, the
 // A+D writes, the vertex queue of triangles, strips and fans), a run per stretch of triangles with no register write between
@@ -704,7 +729,7 @@ struct PlanBuild {
         for (auto& c : corners) {
             GpuTpl::Run r;
             r.n = static_cast<uint32_t>(c.size());
-            r.first = c.empty() ? 0 : g_tw.append(c.data(), c.size());
+            r.first = c.empty() ? 0 : t.words.append(g_tw, c.data(), c.size());
             t.runs.push_back(r);
         }
         t.ok = !fail && !t.runs.empty();
@@ -719,20 +744,20 @@ std::unique_ptr<GpuTpl> make_shrub_tpl(const ShrubPacket& p, const ShrubClass& c
     std::vector<uint32_t> words;
     for (uint32_t k = 0; k < n; ++k)
         for (int l = 0; l < 4; ++l) words.push_back(vun::u_of(static_cast<float>(p.pos[k][static_cast<size_t>(l)])));
-    t->pos = g_tw.append(words.data(), words.size());
+    t->pos = t->words.append(g_tw, words.data(), words.size());
     words.clear();
     for (uint32_t k = 0; k < n; ++k) {
         for (int l = 0; l < 3; ++l) words.push_back(vun::u_of(static_cast<float>(p.uv[k][static_cast<size_t>(l)]) * (1.0f / 4096.0f)));
         words.push_back(static_cast<uint32_t>(static_cast<int32_t>(p.uv[k][3])));
     }
-    t->uv = g_tw.append(words.data(), words.size());
+    t->uv = t->words.append(g_tw, words.data(), words.size());
     words.clear();
     for (const ShrubKickVertex& v : p.verts) {
         if (v.colour >= 24 || v.pos >= n || v.q >= n || v.uv >= n) return t;  // (not ok)
         words.push_back(v.pos | (static_cast<uint32_t>(v.q) << 8) | (static_cast<uint32_t>(v.uv) << 16) | (static_cast<uint32_t>(v.colour) << 24));
     }
     if (words.empty()) words.push_back(0);
-    t->kv = g_tw.append(words.data(), words.size());
+    t->kv = t->words.append(g_tw, words.data(), words.size());
     t->nad = 4 * static_cast<uint32_t>(p.textures.size());
     for (size_t k = 0; k < p.textures.size(); ++k)
         for (int j = 0; j < 4; ++j) {
@@ -790,13 +815,13 @@ std::unique_ptr<GpuTpl> make_tie_tpl(const TieDraw& d, const TieClass& c, const 
                                    v.cull_a | static_cast<uint32_t>(v.cull_b) << 16});
     }
     if (words.empty()) words.push_back(0);
-    t->kv = g_tw.append(words.data(), words.size());
+    t->kv = t->words.append(g_tw, words.data(), words.size());
     words.clear();
     const uint32_t ext = static_cast<uint32_t>(d.list.size() / 16);
     for (uint32_t q = 0; q < ext; ++q)
         for (int l = 0; l < 3; ++l) words.push_back(r32(d.list.data() + 16 * q + 4 * static_cast<uint32_t>(l)));
     if (words.empty()) words.push_back(0);
-    t->lw = g_tw.append(words.data(), words.size());
+    t->lw = t->words.append(g_tw, words.data(), words.size());
     t->ext = ext;
     // the A+D slots: each A+D qword the kick sends from the buffer; a TEX0's texture by its prim (VU1 1 + 5 k, k the packet's texture)
     uint32_t at = 0;
@@ -850,6 +875,9 @@ struct MobyTplX {
     std::vector<std::array<uint32_t, 2>> ad_hi;  // per A+D slot its register lanes as kicked (z w)
     uint32_t ns = 0, kicks = 0;
     uint8_t endq = 0, endq_ord = 0;
+    std::vector<std::array<uint8_t, 3>> corners;  // its triangles' slots, 0 based
+    // (Per-Pixel Lighting, mrp_moby_normals.h) made at the first draw with the option on, by the mobys' walk, the only one to read it
+    mutable std::optional<MobyTris> tris;
 };
 }  // namespace rac3::mrpm
 
@@ -904,11 +932,11 @@ std::unique_ptr<GpuTpl> make_moby_tpl(const mrp::Packet& p, const mrpm::MobyClas
     std::vector<uint32_t> words;
     for (const mrpm::KV& v : X->kv) words.insert(words.end(), {v.w0(), v.w1()});
     if (words.empty()) words.push_back(0);
-    t->kv = g_tw.append(words.data(), words.size());
+    t->kv = t->words.append(g_tw, words.data(), words.size());
     words.clear();
     for (const auto& u : X->uvf) words.insert(words.end(), u.begin(), u.end());
     if (words.empty()) words.push_back(0);
-    t->uv = g_tw.append(words.data(), words.size());
+    t->uv = t->words.append(g_tw, words.data(), words.size());
     // the A+D qwords: each the next qword of the prims region the image holds it at (the prims in the order the switches take them)
     const uint32_t pa = mrpm::moby_prims_at(p);
     const uint32_t nq = static_cast<uint32_t>(p.image.size() / 16);
@@ -974,6 +1002,12 @@ std::unique_ptr<GpuTpl> make_moby_tpl(const mrp::Packet& p, const mrpm::MobyClas
         X->op_slot.push_back(slot);
     }
     t->nad = static_cast<uint32_t>(t->ad_off.size());
+    for (const auto& run : pb.corners)
+        for (size_t i = 0; i + 2 < run.size(); i += 3) {
+            std::array<uint8_t, 3> s{};
+            for (size_t k = 0; k < 3; ++k) s[k] = static_cast<uint8_t>(X->kv[run[i + k]].pos - 1);
+            X->corners.push_back(s);
+        }
     pb.finish();
     t->mx = std::move(X);
     if (!t->ok) return fail(t, "the plan");
@@ -989,6 +1023,7 @@ struct Walker {
     Program prog = Program::None;
     vu1::ProgramFn fn = nullptr;
     int level = -1;
+    std::shared_ptr<const WorldAssets> assets;  // its level's, which the pointers below are into (held: the level's while this walker is)
     std::map<uint32_t, const ShrubPacket*> shrub_at;  // the packet the last shrub set-up start found at a buffer base
     std::unordered_map<uint64_t, int32_t> tie_tex;     // the tie A draws' TEX0s (TBP .. TH) -> their level textures
     std::array<uint32_t, 0x400> unpack_src{};          // per VU1 qword the EE address its last UNPACK read (0: not known), as rac1's walker
@@ -1138,6 +1173,15 @@ std::atomic<uint64_t> g_tie_fast_checked{0}, g_tie_fast_bad{0};
 // (testing, RAC3_MRPW_RUN=1: every world draw start run on its program, its kicks the scene's: the walker's own reference)
 const bool g_run_all = std::getenv("RAC3_MRPW_RUN") != nullptr && std::atoi(std::getenv("RAC3_MRPW_RUN")) != 0;
 
+// (RAC3_MRPW_LINES=1) the lines of the ranges this renderer draws: off until a run shows which they are (docs/rendering.md)
+bool lines_on() {
+    static const bool on = std::getenv("RAC3_MRPW_LINES") != nullptr && std::atoi(std::getenv("RAC3_MRPW_LINES")) != 0;
+    return on;
+}
+
+// (a count's PRIM, FxLines: none written before the vertex)
+constexpr uint32_t kNoPrim = 0x800;
+
 // The GS side of the kicks the walker's programs send (and of the ranges' DIRECT packets: their register writes): the replica's
 // gs_emu.cpp Gs::gif / packed / write_reg / vertex_kick, its register writes into the scene's writes, its triangles into stream runs
 struct GsSide {
@@ -1161,6 +1205,8 @@ struct GsSide {
     uint32_t left = 0, flg = 0, nreg = 1, reg = 0;
     uint64_t regs = 0;
     bool draw = true;  // (a DIRECT's: its register writes only; the replica draws its vertices)
+    bool prim_set = false;  // (a PRIM written since this side began: without one the vertices are taken for points, whatever they were)
+    int range = -1;    // (the effects: 0 the sky, 1 the particles, 2 set 8; the report's lines and points)
 
     explicit GsSide(SceneFrame& fr) : f(fr) {}
     int32_t tex_default = -1;  // (a TEX0 the draw's prims do not name: a moby's, the GS's picture: mrpm::kSpecialTexture)
@@ -1181,7 +1227,7 @@ struct GsSide {
         f.writes.push_back(w);
         open = false;
         switch (r) {
-        case 0x00: prim = v; queue.clear(); break;
+        case 0x00: prim = v; prim_set = true; queue.clear(); break;
         case 0x01: crgba = static_cast<uint32_t>(v); cq = vun::f_of(static_cast<uint32_t>(v >> 32)); break;
         case 0x02: cs = vun::f_of(static_cast<uint32_t>(v)); ct = vun::f_of(static_cast<uint32_t>(v >> 32)); break;
         case 0x03: cu = static_cast<float>(bits(v, 0, 14)) / 16.0f; cv = static_cast<float>(bits(v, 16, 14)) / 16.0f; break;
@@ -1193,6 +1239,44 @@ struct GsSide {
         case 0x05: case 0x0d: vertex(bits(v, 0, 16), bits(v, 16, 16), bits(v, 32, 32), cfog, r == 0x05); break;
         default: break;
         }
+    }
+    void stream_run() {  // the stream run taking triangles, begun when none is open
+        if (open) return;
+        SceneRun r;
+        r.kind = RunKind::Stream;
+        r.wend = static_cast<uint32_t>(f.writes.size());
+        r.a = static_cast<uint32_t>(f.sverts.size());
+        r.b = 0;
+        f.runs.push_back(r);
+        open = true;
+    }
+    // (RAC3_MRPW_LINES=1) a line as two triangles, one GS pixel thick across its longer axis (the pixels the GS lights: one for
+    // each step of that axis)
+    void line(const V& a, const V& b, bool flat) {
+        const int32_t dx = static_cast<int32_t>(b.x) - static_cast<int32_t>(a.x), dy = static_cast<int32_t>(b.y) - static_cast<int32_t>(a.y);
+        if (dx == 0 && dy == 0) return;
+        const bool wide = std::abs(dx) >= std::abs(dy);
+        stream_run();
+        auto put = [&](const V& v, int32_t o) {
+            StreamVertex sv;
+            sv.x = static_cast<uint32_t>(std::clamp(static_cast<int32_t>(v.x) + (wide ? 0 : o), 0, 0xffff));
+            sv.y = static_cast<uint32_t>(std::clamp(static_cast<int32_t>(v.y) + (wide ? o : 0), 0, 0xffff));
+            sv.z = v.z;
+            sv.f = v.f;
+            sv.s = v.s;
+            sv.t = v.t;
+            sv.q = v.q;
+            sv.rgba = flat ? b.rgba : v.rgba;
+            f.sverts.push_back(sv);
+        };
+        put(a, -8);
+        put(b, -8);
+        put(a, 8);
+        put(b, -8);
+        put(b, 8);
+        put(a, 8);
+        f.runs.back().b += 6;
+        ++f.fx_lines_drawn;
     }
     void vertex(uint32_t x, uint32_t y, uint32_t z, uint32_t fog, bool kick) {
         if (!draw) return;
@@ -1215,15 +1299,7 @@ struct GsSide {
         }
         if (queue.size() < need) return;
         if (kick && type == 6) {  // a sprite: two triangles as the replica draws it (gs_draw.cpp: the second vertex's colour, Z, F, Q)
-            if (!open) {
-                SceneRun r;
-                r.kind = RunKind::Stream;
-                r.wend = static_cast<uint32_t>(f.writes.size());
-                r.a = static_cast<uint32_t>(f.sverts.size());
-                r.b = 0;
-                f.runs.push_back(r);
-                open = true;
-            }
+            stream_run();
             const V& a = queue[queue.size() - 2];
             const V& b = queue.back();
             auto sv_of = [&](uint32_t x, uint32_t y, float s, float t) {
@@ -1245,15 +1321,7 @@ struct GsSide {
             f.runs.back().b += 6;
             ++f.fx_sprites;
         } else if (kick && need == 3) {
-            if (!open) {
-                SceneRun r;
-                r.kind = RunKind::Stream;
-                r.wend = static_cast<uint32_t>(f.writes.size());
-                r.a = static_cast<uint32_t>(f.sverts.size());
-                r.b = 0;
-                f.runs.push_back(r);
-                open = true;
-            }
+            stream_run();
             const uint64_t p = bits(prmodecont, 0, 1) ? prim : ((prmode & ~7ull) | (prim & 7));
             const bool flat = bits(p, 3, 1) == 0;
             for (size_t k = queue.size() - 3; k < queue.size(); ++k) {
@@ -1273,6 +1341,15 @@ struct GsSide {
         } else if (kick) {
             ++f.stream_other;  // (points, lines: none seen in a world range; the effects' counted)
             ++f.fx_lines;
+            const uint64_t p = bits(prmodecont, 0, 1) ? prim : ((prmode & ~7ull) | (prim & 7));
+            if (range >= 0) {
+                FxLines& n = f.fx_line_kinds[{range, static_cast<uint32_t>(p & 0x7ff) | (prim_set ? 0u : kNoPrim)}];
+                if (n.count++ == 0) {
+                    const V &a = queue[queue.size() - need], &b = queue.back();
+                    n.first = {a.x, a.y, b.x, b.y, b.z, b.rgba};
+                }
+            }
+            if (need == 2 && lines_on()) line(queue[queue.size() - 2], queue.back(), bits(p, 3, 1) == 0);
         }
         switch (type) {
         case 2: queue.erase(queue.begin(), queue.end() - 1); break;
@@ -2119,6 +2196,9 @@ struct Build {
     }
 
     // ---- the mobys (M5) ----
+    mrpm::MobyNormals normals;  // (SceneFrame::moby_normals) the moby being drawn, and its rows
+    std::vector<uint32_t> normals_rows;
+    bool normals_asked = false;
     // orig: (none) the asset's packet the moby program's buffer at `b` holds: in the class of the scene's moby whose chain the start is
     // in, else in any class (each candidate checked word for word against what the program reads)
     const mrp::Packet* moby_packet(uint32_t b, const mrpm::MobyClassAsset** cls) {
@@ -2173,7 +2253,7 @@ struct Build {
         GpuDraw g;
         g.tpl = t;
         g.rec = static_cast<uint32_t>(f.recs.size());
-        g.nrec = kMobyRecHead + 4 * ns;
+        g.nrec = kMobyRecHead + (f.moby_normals ? 5 : 4) * ns;
         f.recs.resize(f.recs.size() + g.nrec, 0);
         uint32_t* r = &f.recs[g.rec];
         std::memcpy(r, k.rows, 64);
@@ -2188,6 +2268,12 @@ struct Build {
             r[kMobyRecHead + 3 * ns + s2 - 1] = (c[0] & 0xff) | ((c[1] & 0xff) << 8) | ((c[2] & 0xff) << 16) | ((c[3] & 0xff) << 24);
         }
         std::memcpy(r + kMobyRecHead, pos.data(), 12 * static_cast<size_t>(ns));
+        if (f.moby_normals) {  // (the draws of one moby follow each other, its rows theirs all)
+            if (!normals_rows.empty() && std::memcmp(normals_rows.data(), r, 64) != 0) normals.finish(f.recs.data());
+            normals_rows.assign(r, r + 16);
+            if (!X.tris) X.tris = mrpm::moby_tris(ca->c, static_cast<size_t>(p - ca->c.packets.data()), X.corners, ns);
+            normals.add(*X.tris, ns, g.rec + kMobyRecHead, g.rec + kMobyRecHead + 4 * ns);
+        }
         g.ad = static_cast<uint32_t>(f.ad.size());
         g.nad = t->nad;
         for (uint32_t q = 0; q < t->nad; ++q) {
@@ -2585,9 +2671,14 @@ struct Build {
         const uint8_t* p = cr.bytes.data();
         const uint32_t n = static_cast<uint32_t>(cr.bytes.size());
         GsSide direct(f);  // (the DIRECT packets: their register writes; their vertices the replica's)
+        direct.range = gs.range;
         size_t sp = 0;     // (the piece the code is in: cr.src)
         // (the mobys' range: a scene pass per dry stretch, at its mark; the pieces the replica runs walked for the state alone)
         const bool moby = cr.pass == kPassMobyRange;
+        if (moby && !normals_asked) {
+            normals_asked = true;  // (once a scene: its records are all of one form)
+            f.moby_normals = lighting_settings().pixel_light != 0;
+        }
         size_t pc = 0;
         bool open = false;
         ScenePass cur;
@@ -2671,6 +2762,10 @@ struct Build {
             i += nb;
         }
         if (moby) close();
+        if (moby && f.moby_normals) {
+            normals.finish(f.recs.data());
+            normals_rows.clear();
+        }
         piece = nullptr;
     }
 };
@@ -2691,7 +2786,8 @@ std::condition_variable g_done_cv;
 struct Totals {
     uint64_t frames = 0, draws[kPrograms] = {}, unknown[kPrograms] = {}, programs_run[kPrograms] = {}, setups = 0, unknown_program = 0, runs = 0, writes = 0, svert = 0, other = 0;
     uint64_t moby_left = 0, moby_other_class = 0, moby_passes = 0, moby_clip = 0, moby_lacking = 0, moby_tpl_bad = 0;
-    uint64_t fx_sprites = 0, fx_lines = 0, fx_passes[3] = {}, fx_verts = 0;
+    uint64_t fx_sprites = 0, fx_lines = 0, fx_lines_drawn = 0, fx_passes[3] = {}, fx_verts = 0;
+    std::map<std::pair<int, uint32_t>, FxLines> fx_line_kinds;
     double moby_ms = 0;
     double ms = 0, ms_max = 0;
 };
@@ -2831,6 +2927,7 @@ void merge_scene(SceneFrame& f, SceneFrame& m) {
     f.moby_left += m.moby_left;
     f.moby_other_class += m.moby_other_class;
     f.moby_clip += m.moby_clip;
+    f.moby_normals |= m.moby_normals;
     f.moby_lacking += m.moby_lacking;
     f.moby_tpl_bad += m.moby_tpl_bad;
 }
@@ -2980,7 +3077,8 @@ void build(WorldFrame& wf) {
     double wst[kWsN] = {};
     SceneFrame& f = wf.scene;
     f.serial = wf.cap->serial;
-    const WorldAssets* A = world_assets_for(wf.cap->level);
+    wf.assets = world_assets_for(wf.cap->level);
+    const WorldAssets* A = wf.assets.get();
     if (A == nullptr) return;
     auto fresh = [&](Walker*& w) {
         if (w == nullptr || w->level != wf.cap->level) {
@@ -2988,11 +3086,14 @@ void build(WorldFrame& wf) {
             w = new Walker();
             w->vu.st.vf[0].f[3] = 1.0f;  // (vf0 = (0, 0, 0, 1), as the hardware's)
             w->level = wf.cap->level;
+            w->assets = wf.assets;
         }
     };
     fresh(g_walker);
     static const bool parallel = std::getenv("RAC3_MRPM_PARALLEL") == nullptr || std::atoi(std::getenv("RAC3_MRPM_PARALLEL")) != 0;
-    const mrpm::MobyAssets* MA = wf.cap->mobys ? mrpm::moby_assets_for(wf.cap->level) : nullptr;
+    const std::shared_ptr<const mrpm::MobyAssets> mobys = wf.cap->mobys ? mrpm::moby_assets_for(wf.cap->level) : nullptr;
+    if (mobys != nullptr) const_cast<WorldAssets&>(*A).mobys = mobys;  // (this thread's to write)
+    const mrpm::MobyAssets* MA = mobys.get();
     // the mobys' range, apart
     SceneFrame mf;
     mf.serial = wf.cap->serial;
@@ -3040,7 +3141,7 @@ void build(WorldFrame& wf) {
     }
     const int mt = wscene_mt_mode();
     ++g_wsmt_frames;
-    bool can_parallel = mt != 0 && !g_check_on;
+    bool can_parallel = mt != 0 && !g_check_on && !wf.cap->native_world.marker_only;
     bool has_tfrag = false, has_tie = false, has_shrub = false;
     if (can_parallel) {
         int stage = 0;
@@ -3221,7 +3322,8 @@ void build(WorldFrame& wf) {
         b.MA = MA;
         for (CaptureRange& cr : wf.cap->ranges) {
             if (cr.pass == kPassMobyRange) continue;
-            walk_one(b, f, cr, true);
+            if (wf.cap->native_world.marker_only) f.passes.push_back({cr.pass, cr.mark});
+            else walk_one(b, f, cr, true);
         }
         if (plan) mrp_world_plan_passes(*wplan, f, 0, f.passes.size());
     }
@@ -3401,14 +3503,16 @@ void fx_build(WorldFrame& wf) {
     const auto t0 = std::chrono::steady_clock::now();
     SceneFrame& f = wf.fx;
     f.serial = wf.cap->serial;
+    wf.fx_assets = world_assets_for(wf.cap->level);
     if (g_fx_walker == nullptr || g_fx_walker->level != wf.cap->level) {
         delete g_fx_walker;
         g_fx_walker = new Walker();
         g_fx_walker->vu.st.vf[0].f[3] = 1.0f;
         g_fx_walker->level = wf.cap->level;
+        g_fx_walker->assets = wf.fx_assets;
     }
     Build b(f, *g_fx_walker);
-    b.A = world_assets_for(wf.cap->level);
+    b.A = wf.fx_assets.get();
     b.cap = wf.cap.get();
     for (CaptureRange& cr : wf.cap->fx) {
         capture_bytes(cr, true);  // (M31: the slices copied out, here)
@@ -3418,6 +3522,7 @@ void fx_build(WorldFrame& wf) {
         sp.run_first = static_cast<uint32_t>(f.runs.size());
         sp.wfirst = static_cast<uint32_t>(f.writes.size());
         b.pass = cr.pass;
+        b.gs.range = cr.pass - kPassSkyRange;
         b.gs.open = false;
         b.walk(cr);
         sp.run_count = static_cast<uint32_t>(f.runs.size()) - sp.run_first;
@@ -3434,6 +3539,12 @@ void fx_build(WorldFrame& wf) {
     }
     g_tot.fx_sprites += f.fx_sprites;
     g_tot.fx_lines += f.fx_lines;
+    g_tot.fx_lines_drawn += f.fx_lines_drawn;
+    for (const auto& [k, n] : f.fx_line_kinds) {
+        FxLines& t = g_tot.fx_line_kinds[k];
+        if (t.count == 0) t = {0, f.serial, wf.cap->level, n.first};
+        t.count += n.count;
+    }
     for (const ScenePass& sp : f.passes) {
         ++g_tot.fx_passes[sp.pass - kPassSkyRange];
         for (uint32_t r = sp.run_first; r < sp.run_first + sp.run_count; ++r)
@@ -3523,6 +3634,8 @@ namespace {
 std::mutex g_pre_mu;
 std::shared_ptr<PreloadedTextures> g_pre_tex;
 int g_pre_level = -1;
+int g_pre_running = 0;  // (g_pre_mu) the read-ahead threads not done: scene_sync waits for them, the game closed during a level's load
+std::condition_variable& g_pre_cv = *new std::condition_variable;
 }  // namespace
 
 void scene_preload_level() {
@@ -3534,6 +3647,10 @@ void scene_preload_level() {
         if (!generated::is_dir(world_asset_dir() + "/" + level_dir_name(static_cast<int>(level)))) return;
     }
     // (on a thread of its own: the world's asset, the mobys', the textures' files; the GL's part at the first frame drawn)
+    {
+        std::lock_guard<std::mutex> lk(g_pre_mu);
+        ++g_pre_running;
+    }
     std::thread([lv = static_cast<int>(level)] {
         platform::set_thread_name("rac3-preload");
         platform::place_thread(platform::ThreadKind::Other);  // (M39: its cores, RAC3_PERF_AFFINITY)
@@ -3547,6 +3664,12 @@ void scene_preload_level() {
         }
         std::fprintf(stderr, "[mrpw] level %d's assets read ahead at its load in %.0f ms (world %s, mobys %s, textures %.0f ms)\n", lv,
                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), w ? "yes" : "no", m ? "yes" : "no", pt->ms);
+        pt.reset();
+        {
+            std::lock_guard<std::mutex> lk(g_pre_mu);
+            --g_pre_running;
+        }
+        g_pre_cv.notify_all();
     }).detach();
 }
 
@@ -3559,6 +3682,10 @@ std::shared_ptr<PreloadedTextures> scene_preloaded_textures(int level) {
 }
 
 void scene_sync() {
+    {
+        std::unique_lock<std::mutex> lk(g_pre_mu);
+        g_pre_cv.wait(lk, [] { return g_pre_running == 0; });
+    }
     if (g_fx_thread != nullptr) {
         std::unique_lock<std::mutex> lk(g_fx_thread->m);
         g_fx_thread->cv.wait(lk, [] { return g_fx_thread->q.empty() && !g_fx_thread->busy; });
@@ -3946,12 +4073,20 @@ void scene_report() {
         std::fprintf(stderr, "[mrpw] scene: effects (M6): %llu frames' effects walked apart, %.3f ms a frame\n", static_cast<unsigned long long>(g_fx_tot.frames),
                      g_fx_tot.ms / static_cast<double>(g_fx_tot.frames));
     std::fprintf(stderr, "[mrpw] scene: effects (M6): ranges walked: the sky %llu, the particles %llu, set 8's setup %llu; starts: particles %llu, set 8 %llu; %llu "
-                         "stream vertices (%llu sprites as two triangles), %llu lines / points not drawn; the replica's DIRECT kicks left to this renderer %llu, a "
+                         "stream vertices (%llu sprites as two triangles), %llu lines / points, %llu of them drawn (RAC3_MRPW_LINES); the replica's DIRECT kicks left to this renderer %llu, a "
                          "TEX0's picture changed within a frame %llu\n",
                  static_cast<unsigned long long>(t.fx_passes[0]), static_cast<unsigned long long>(t.fx_passes[1]), static_cast<unsigned long long>(t.fx_passes[2]),
                  static_cast<unsigned long long>(t.programs_run[7]), static_cast<unsigned long long>(t.programs_run[8]), static_cast<unsigned long long>(t.fx_verts),
                  static_cast<unsigned long long>(t.fx_sprites), static_cast<unsigned long long>(t.fx_lines),
+                 static_cast<unsigned long long>(t.fx_lines_drawn),
                  static_cast<unsigned long long>(gs::gs_global().dry_gif_kicks()), static_cast<unsigned long long>(gs::gs_global().dry_tex_changed()));
+    static const char* const kRange[3] = {"the sky", "the particles", "set 8's setup"};
+    static const char* const kPrim[3] = {"points", "lines", "line strips"};
+    for (const auto& [k, n] : t.fx_line_kinds)
+        std::fprintf(stderr, "[mrpw] scene: effects (M6): %s in %s: %llu (PRIM 0x%03x%s); the first on level %d, frame %llu: %.1f %.1f to %.1f %.1f, Z 0x%x, RGBA 0x%08x\n",
+                     kPrim[std::min(k.second & 7u, 2u)], kRange[std::clamp(k.first, 0, 2)], static_cast<unsigned long long>(n.count), k.second & 0x7ff,
+                     (k.second & kNoPrim) != 0 ? ", none written: not known to be points" : "", n.level,
+                     static_cast<unsigned long long>(n.serial), n.first[0] / 16.0, n.first[1] / 16.0, n.first[2] / 16.0, n.first[3] / 16.0, n.first[4], n.first[5]);
     {
         std::lock_guard<std::mutex> lk(g_other_m);
         if (!g_other.empty()) {

@@ -12,6 +12,11 @@ if not exist "assets\setup-state.json" (
     call "%~dp0setup.cmd"
     exit /b
 )
+rem (a setup closed before its last step: the program is there, its assets are not)
+if not exist "assets\generated\mrp.pack" (
+    call "%~dp0setup.cmd"
+    exit /b
+)
 "build\rac3-native.exe" %*
 set "RESULT=%errorlevel%"
 rem (the window stays open on a failure: it says why)

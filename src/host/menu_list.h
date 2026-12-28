@@ -57,7 +57,7 @@ inline void Screen::list(const std::vector<gs::Primitive>& source) {
     if (!menu.path.empty()) {
         text(left + 93, 34, menu.path, 10, ivory, 116, .5f);
     } else if (menu.page == MenuPage::Options && !menu.root) {
-        const bool sub = menu.section >= Section::Controller;
+        const bool sub = controls_page(menu.section);
         text(left + 93, sub ? 27 : 34, tr("OPTIONS"), 10, ivory, 115, .5f);
         if (sub) text(left + 93, 40, "> " + tr("CONTROLS"), 10, ivory, 118, .5f);
     }
@@ -321,9 +321,11 @@ inline void Screen::list_rows() {
 }
 
 inline void Screen::list_hint() {
+    static HintLine mods_hint;
     const auto& row = menu.list.rows[menu.selected];
     const auto help = menu.confirming ? tr("Confirm reset")
                     : menu.section == Section::Display && menu.selected == 0 ? tr("Use longer lists in the game menus.")
+                    : menu.section == Section::Mods ? mods_hint.line(row.help, 110)  // (a mod's own words, of any length)
                     : row.help;
     const float mid = width / 2;
     rect(left + 61, 366, 514, 1.5f, copper);

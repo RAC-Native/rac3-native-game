@@ -82,10 +82,15 @@ the boot ELF's loader, which unpacks the game.
     code goes on; the frame is taken there at a mark the game's frame end leaves in the queue. The game's thread waits for
     it only where it reads what the sink makes: a GS -> EE transfer, CSR (FINISH). Off in the same testing modes and with
     `RAC3_MRP_PROF`.
-  - the frame pacing (`Pacer`, `src/host/main.cpp`): the game runs at 60 Hz whatever the display's refresh: a refresh
+  - the frame pacing (`Pacer`, `src/host/main.cpp`): the game runs at 60 Hz whatever the display's refresh -- the monitor
+    the window is on, followed when it is moved (on Wayland, which hides a window's place, the Monitor row's) --: a refresh
     that divides into 60 Hz sets the swap interval (60 Hz: 1, 120 Hz: 2 ...); any other (75, 144, 165 Hz ...), or
     `RAC3_VSYNC=0`, presents each picture at the next 1/60 s step of a clock. `RAC3_PACE=1` paces a headless run so
     (`RAC3_FRAME_PROF` counts the pictures late).
+  - the wait for the display before the pad is read (`src/host/input_wait.h`, the engine's `rac::platform::FrameWait`, its
+    docs/input-delay.md): with V-Sync on at 60 Hz nothing but the full swapchain held the loop
+    back, so each picture was shown several refreshes after its pad was read. `RAC3_FRAME_QUEUE=0`: no wait, as before; `=<n>`: n pictures in
+    the queue; `RAC3_LATENCY=1`: the delay measured, a line every 10 s. Vulkan and Direct3D 12; OpenGL as before.
   - the renderer's port from rac1-native-game ([`docs/renderer-port.md`](renderer-port.md)): the draw frame's hook points
     and the passes' ranges (M0, M1); level 1's draw frame 0x4010d0, its moby pass group (0x438120 and its mode-2 form
     0x4009b8 among them) and the moby draw loop 0x43ea78 ported by hand from rac1's (M2, `src/game/render/`,

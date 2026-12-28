@@ -340,7 +340,7 @@ relit from their lit colours as the world is.
 
 ## M13 (2026-11-06)
 
-The interiors (`src/render/mrp_interiors.inc`, the sun off there, rac1's `interior` / `interior_set` as a table in our source) and the
+The interiors (the sun off there, rac1's `interior` / `interior_set`; a table in our source then, `data/lights/levelNN.txt` now) and the
 point lights' reversing (the zone lights' layout and their radius 0, `light_add` 0x421f08 and its manager 0x422048); Secondary Lights
 All with the zone lights: [lighting.md](lighting.md#interiors-m13). Nothing of the game's code changed; the level units are not rebuilt.
 

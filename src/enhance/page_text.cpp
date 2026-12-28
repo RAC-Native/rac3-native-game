@@ -83,6 +83,11 @@ constexpr Text kTexts[] = {
     {{"DISPLAY", "AFFICHAGE", "ANZEIGE", "PANTALLA", "SCHERMO"}},
     {{"GAMEPLAY", "JEU", "SPIEL", "JUEGO", "GIOCO"}},
     {{"LANGUAGE", "LANGUE", "SPRACHE", "IDIOMA", "LINGUA"}},
+    {{"Mods", "Mods", "Mods", "Mods", "Mod"}},
+    {{"Turn on or off", "Activer ou non", "An oder aus", "Activar o no", "Attive o no"}},
+    {{"Choose the mods to play with.", "Choisis les mods de ta partie.", "Wähle die Mods, mit denen du spielst.", "Elige los mods de tu partida.", "Scegli le mod con cui giocare."}},
+    {{"More mods", "Autres mods", "Weitere Mods", "Más mods", "Altre mod"}},
+    {{"Show the next mods.", "Affiche les mods suivants.", "Zeigt die nächsten Mods.", "Muestra los mods siguientes.", "Mostra le mod successive."}},
     {{"Style", "Style", "Stil", "Estilo", "Stile"}},
     {{"Buttons", "Touches", "Tasten", "Botones", "Tasti"}},
     {{"Feedback", "Vibrations", "Vibration", "Vibración", "Vibrazione"}},
@@ -107,6 +112,7 @@ constexpr Text kTexts[] = {
     {{"Mouse settings", "Régler la vue à la souris", "Kamera mit der Maus steuern", "Ajustar vista con ratón", "Regola la visuale col mouse"}},
     {{"Use the mouse in the menus", "Utiliser la souris dans les menus", "Menüs mit der Maus bedienen", "Usar el ratón en los menús", "Usa il mouse nei menu"}},
     {{"Mouse input", "Direct ou via le joystick", "Direkt oder Stick simulieren", "Directo o con joystick", "Diretto o tramite levetta"}},
+    {{"Mouse speed while aiming in Modern", "Vitesse de la souris en visée (Moderne)", "Maustempo beim Zielen (Modern)", "Velocidad del ratón al apuntar (Moderno)", "Velocità del mouse mentre miri (Moderna)"}},
     {{"Mouse speed", "Vitesse de la souris", "Mausgeschwindigkeit", "Velocidad del ratón", "Velocità del mouse"}},
     {{"Vertical axis", "Axe vertical", "Vertikale Achse", "Eje vertical", "Asse verticale"}},
     {{"Pad effects", "Vibration de la manette", "Controller-Vibration", "Vibración del mando", "Vibrazione del controller"}},
@@ -118,6 +124,8 @@ constexpr Text kTexts[] = {
     {{"Voice language", "Langue des voix", "Sprachausgabe", "Idioma de las voces", "Lingua del doppiaggio"}},
     {{"Inactive window", "Pause en arrière-plan", "Pause im Hintergrund", "Pausa en segundo plano", "Pausa in secondo piano"}},
     {{"Opening movies", "Vidéos de démarrage", "Startvideos abspielen", "Vídeos de inicio", "Filmati di avvio"}},
+    {{"Short press: a recent item", "Appui court : un objet récent", "Kurz drücken: letztes Objekt", "Toque corto: un objeto reciente", "Tocco breve: un oggetto recente"}},
+    {{"Prototype robot on next level load", "Robot prototype au prochain chargement", "Prototyp ab dem nächsten Level", "Prototipo al cargar el próximo nivel", "Prototipo dal prossimo livello"}},
     {{"Transition speed", "Vitesse des transitions", "Tempo der Übergänge", "Velocidad de transición", "Velocità delle transizioni"}},
 
     {{"Enable Enhanced for more", "Active Amélioré pour régler", "Mehr Optionen mit Verbessert", "Activa Mejorado para ajustar", "Attiva Migliorata per regolare"}},
@@ -138,6 +146,7 @@ constexpr Text kTexts[] = {
     {{"Camera viewing angle", "Angle de la caméra", "Blickwinkel der Kamera", "Ángulo de visión", "Angolo di visuale"}},
     {{"Detail of distant objects", "Détail des objets éloignés", "Details entfernter Objekte", "Detalle de objetos lejanos", "Dettaglio oggetti lontani"}},
     {{"Texture resolution", "Résolution des textures", "Texturauflösung", "Resolución de texturas", "Risoluzione texture"}},
+    {{"Smooth edges, sharp HUD", "Bords lissés, HUD net", "Glatte Kanten, scharfes HUD", "Bordes suaves, HUD nítido", "Bordi morbidi, HUD nitido"}},
     {{"Apply a group of settings", "Appliquer un profil", "Grafikprofil anwenden", "Aplicar un perfil", "Applica un profilo grafico"}},
     {{"Scene lighting quality", "Qualité de l'éclairage", "Qualität der Beleuchtung", "Calidad de iluminación", "Qualità illuminazione"}},
     {{"Darkness of shadows", "Intensité des ombres", "Dunkelheit der Schatten", "Intensidad de sombras", "Intensità delle ombre"}},
@@ -148,6 +157,8 @@ constexpr Text kTexts[] = {
     {{"Depth of contact shadows", "Densité des ombres de contact", "Stärke der Kontaktschatten", "Sombras de contacto", "Intensità ombre di contatto"}},
     {{"Sunbeam quality", "Qualité des rayons", "Qualität der Sonnenstrahlen", "Calidad de rayos solares", "Qualità raggi solari"}},
     {{"Airborne particles", "Particules en suspension", "Partikel in der Luft", "Partículas en el aire", "Particelle in sospensione"}},
+    {{"Metal, wet floors, lava", "Métal, sols mouillés, lave", "Metall, nasse Böden, Lava", "Metal, suelos mojados, lava", "Metallo, suoli bagnati, lava"}},
+    {{"Smooth light on models", "Lumière douce sur les modèles", "Weiches Licht auf Modellen", "Luz suave en los modelos", "Luce morbida sui modelli"}},
     // the pages (their Options entries and titles)
     {{"GRAPHICS", "GRAPHISMES", "GRAFIK", "GRÁFICOS", "GRAFICA"}},  // (rac1)
     {{"Confirm reset", "Confirmer la réinitialisation", "Zurücksetzen bestätigen", "Confirmar reinicio", "Conferma ripristino"}},
@@ -159,12 +170,21 @@ constexpr Text kTexts[] = {
     {{"ADVANCED", "AVANCÉ", "ERWEITERT", "AVANZADO", "AVANZATE"}},  // (rac1)
     {{"SOUND", "SON", "AUDIO", "SONIDO", "AUDIO"}},  // (game: 0x146)
 
+    // Options > Display, as in RAC2
+    {{"World Renderer", "Rendu du décor", "Weltdarstellung", "Dibujo del mundo", "Disegno del mondo"}},
+    {{"Classic", "Classique", "Klassisch", "Clásico", "Classico"}},
+    {{"Native", "Natif", "Nativ", "Nativo", "Nativo"}},
+    {{"Choose how the levels are drawn.", "Choisit le rendu des niveaux.", "Wie die Level gezeichnet werden.",
+      "Cómo se dibujan los niveles.", "Come vengono disegnati i livelli."}},
     // Graphics: the rows
     {{"Renderer", "Moteur de rendu", "Renderer", "Renderizador", "Renderer"}},  // (M23: rac1's; French ours)
+    {{"GPU", "GPU", "GPU", "GPU", "GPU"}},  // (rac1)
     {{"Display", "Affichage", "Anzeigemodus", "Modo de pantalla", "Modalità schermo"}},  // (rac1's Display Mode)
     {{"Monitor", "Moniteur", "Bildschirm", "Monitor", "Monitor"}},  // (rac1)
     {{"Window Size", "Taille de fenêtre", "Fenstergröße", "Tamaño de ventana", "Finestra"}},  // (rac1)
     {{"V-Sync", "V-Sync", "V-Sync", "V-Sync", "V-Sync"}},
+    {{"Game Speed", "Vitesse du jeu", "Spieltempo", "Velocidad del juego", "Velocità di gioco"}},  // (rac1)
+    {{"Slower in play, not in menus", "Ralentit le jeu, pas les menus", "Nur im Spiel, nicht in Menüs", "Más lento al jugar, no en menús", "Rallenta il gioco, non i menu"}},
     {{"Frame Rate Cap", "Limite FPS", "Bildratenlimit", "Límite de FPS", "Limite FPS"}},  // (rac1)
     {{"Render Resolution", "Résolution 3D", "Renderauflösung", "Resolución 3D", "Risoluzione 3D"}},  // (rac1)
     {{"Aspect Ratio", "Format d'image", "Seitenverhältnis", "Relación de aspecto", "Formato"}},  // (rac1)
@@ -173,6 +193,7 @@ constexpr Text kTexts[] = {
     {{"Field of View", "Champ de vision", "Sichtfeld", "Campo de visión", "Campo visivo"}},  // (rac1)
     {{"Level of Detail", "Niveau de détail", "Detailstufe", "Nivel de detalle", "Livello di dettaglio"}},  // (rac1)
     {{"Texture Detail", "Détail des textures", "Texturdetail", "Detalle de texturas", "Dettaglio texture"}},  // (rac1)
+    {{"Anti-Aliasing", "Anticrénelage", "Kantenglättung", "Antialiasing", "Antialiasing"}},  // (rac1)
     {{"Graphics", "Graphismes", "Grafik", "Gráficos", "Grafica"}},  // (rac1)
     {{"Preset", "Préréglage", "Voreinstellung", "Preajuste", "Preset"}},  // (rac1)
     {{"Lighting", "Éclairage", "Beleuchtung", "Iluminación", "Illuminazione"}},  // (rac1)
@@ -184,6 +205,8 @@ constexpr Text kTexts[] = {
     {{"AO Intensity", "Intensité occlusion", "Verdeckungsstärke", "Intensidad de oclusión", "Intensità occlusione"}},  // (rac1)
     {{"Sun Rays", "Rayons du soleil", "Sonnenstrahlen", "Rayos de sol", "Raggi di sole"}},  // (rac1)
     {{"Ambient Particles", "Particules ambiantes", "Umgebungspartikel", "Partículas ambientales", "Particelle ambientali"}},  // (rac1)
+    {{"Surface Detail", "Détail des surfaces", "Oberflächendetail", "Detalle de superficies", "Dettaglio superfici"}},  // (rac1)
+    {{"Per-Pixel Lighting", "Lumière par pixel", "Licht pro Pixel", "Luz por píxel", "Luce per pixel"}},  // (rac1)
     // Graphics: the values
     {{"Window", "Fenêtre", "Fenster", "Ventana", "Finestra"}},  // (rac1)
     {{"Fullscreen", "Plein écran", "Vollbild", "Completa", "Intero"}},  // (rac1)
@@ -204,6 +227,8 @@ constexpr Text kTexts[] = {
     {{"Custom", "Personnalisé", "Eigene", "Personal", "Personale"}},  // (rac1)
     {{"Game's", "Du jeu", "Des Spiels", "Del juego", "Del gioco"}},  // (rac1)
     {{"All", "Toutes", "Alle", "Todas", "Tutte"}},  // (rac1)
+    {{"Automatic", "Automatique", "Automatisch", "Automática", "Automatica"}},  // (rac1)
+    {{"Not with OpenGL", "Pas avec OpenGL", "Nicht mit OpenGL", "No con OpenGL", "Non con OpenGL"}},
     {{"No Sun", "Sans soleil", "Ohne Sonne", "Sin sol", "Senza sole"}},
     {{"On", "Oui", "Ein", "Sí", "Sì"}},   // (game: 0x175)
     {{"Off", "Non", "Aus", "No", "No"}},  // (game: 0x176)
@@ -247,6 +272,7 @@ constexpr Text kTexts[] = {
     {{"Direct", "Direct", "Direkt", "Directo", "Diretto"}},  // (rac1)
     {{"Stick", "Joystick", "Stick", "Stick", "Levetta"}},  // (rac1; French as the Right Stick row's)
     {{"Mouse Sensitivity", "Sensibilité souris", "Mausempfindlichkeit", "Sensibilidad del ratón", "Sensibilità mouse"}},  // (rac1)
+    {{"Aim Sensitivity", "Sensibilité de visée", "Zielempfindlichkeit", "Sensibilidad al apuntar", "Sensibilità mira"}},
     {{"Vibration Strength", "Force des vibrations", "Vibrationsstärke", "Intensidad de vibración", "Intensità vibrazione"}},
     // (the Modern control style; "Modern" and the triggers' name rac1's)
     {{"Control Style", "Style de commandes", "Steuerungsstil", "Estilo de control", "Stile di controllo"}},
@@ -270,10 +296,15 @@ constexpr Text kTexts[] = {
     // Advanced
     {{"Subtitles", "Sous-titres", "Untertitel", "Subtítulos", "Sottotitoli"}},  // (game: 0x148)
     {{"Voice", "Voix", "Stimme", "Voz", "Voce"}},  // (game: 0x18d)
+    {{"Tap Triangle", "Appui Triangle", "Dreieck kurz", "Toque Triángulo", "Tocco Triangolo"}},  // (rac1)
     {{"Pause on Focus Loss", "Pause si inactif", "Pause ohne Fokus", "Pausa sin foco", "Pausa senza focus"}},
     {{"Intro Movies", "Vidéos d'intro", "Intro-Filme", "Vídeos de intro", "Filmati iniziali"}},
     {{"Fades", "Fondus", "Blenden", "Fundidos", "Dissolvenze"}},  // (rac1)
+    {{"First Agents", "Premiers agents", "Erste Agenten", "Primeros agentes", "Primi agenti"}},  // (the Agents of Doom)
     {{"Corrected Texts", "Textes corrigés", "Korrigierte Texte", "Textos corregidos", "Testi corretti"}},
+    {{"Fix: Comic Objects", "Corr. objets des BD", "Fix: Comic-Objekte", "Corr.: objetos cómic", "Corr.: oggetti fumetti"}},
+    {{"Qwark's carried objects stay visible.", "Les objets portés par Qwark restent visibles.", "Von Qwark getragene Objekte bleiben sichtbar.",
+      "Los objetos que lleva Qwark siguen visibles.", "Gli oggetti portati da Qwark restano visibili."}},
     {{"Skip", "Passer", "Überspringen", "Saltar", "Salta"}},
     {{"Fast", "Rapides", "Schnell", "Rápidos", "Rapide"}},  // (rac1)
     {{"Same as Text", "Comme le texte", "Wie der Text", "Como el texto", "Come il testo"}},  // (rac1)
@@ -289,6 +320,9 @@ constexpr Text kTexts[] = {
     {{"Stereo", "Stéréo", "Stereo", "Estéreo", "Stereo"}},  // (game: 0x237)
     {{"Mix", "Mixage", "Mischung", "Mezcla", "Mix"}},  // (rac1)
     {{"High Precision", "Haute précision", "Hohe Präzision", "Alta precisión", "Alta precisione"}},  // (rac1)
+    // Skins (docs/skins.md)
+    {{"Ratchet's Skin", "Apparence de Ratchet", "Ratchets Skin", "Aspecto de Ratchet", "Aspetto di Ratchet"}},
+    {{"The look Ratchet wears.", "L'apparence que porte Ratchet.", "Das Aussehen von Ratchet.", "El aspecto que lleva Ratchet.", "L'aspetto che indossa Ratchet."}},
     {{"Speakers", "Enceintes", "Lautsprecher", "Altavoces", "Altoparlanti"}},
 };
 

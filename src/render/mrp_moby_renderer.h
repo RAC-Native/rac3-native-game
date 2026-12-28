@@ -77,10 +77,11 @@ struct MobyAssets {
     size_t special_prims = 0;  // (the prims whose textures are the GS's: kSpecialTexture)
 };
 std::string moby_asset_dir();
-// orig: (none) the level's moby assets, read at their first use (any thread; null: none)
-const MobyAssets* moby_assets_for(int level);
+// orig: (none) the level's moby assets, read at their first use (any thread; null: none; level_assets.h: hold it for as long as
+// a pointer into it is used)
+std::shared_ptr<const MobyAssets> moby_assets_for(int level);
 // orig: (none) the same if already read (the game's thread: the capture decides on the moby ranges with what is loaded; null: not yet)
-const MobyAssets* moby_assets_ready(int level);
+std::shared_ptr<const MobyAssets> moby_assets_ready(int level);
 // A texture prim whose stored TEX0 names no texture of the class (its low word -1, -2, -3): one the load points at the GS's resident
 // textures (the world renderer takes its picture from the GS replica's memory: mrp_world_renderer.cpp)
 constexpr int32_t kSpecialTexture = -2;

@@ -4,6 +4,8 @@ Options → Display → HD Menus also switches the HUD palette, type and PlaySta
 
 During frame handoff the game thread takes an immutable copy of the large and small font metrics once both banks are resident. The draw thread identifies a character by the font sheet dimensions and its exact GS clamp rectangle. This works even when the game relocates the sheet. Unrecognised sprites retain the original texture. Only host atlases use physical pixel dimensions independent of TEX0. The output height selects a density from 2× to 8×, independent of the 3D setting. The Vulkan and OpenGL upload paths share that snapshot.
 
+Each font bank has its own HD atlas. The small face has different accent bearings and an extra row for descenders. Its signed quarter-unit top bearings place each outline on a shared baseline. Capitals and digits share a scale within a bank. A narrow I keeps the stroke weight of an H. Build and run `rac3-font-test` to check both banks at five densities without launching the game.
+
 The Veldin face retains the wide capitals, pointed A, squared bowls and short Q tail. Edit the quadratic outlines in `fonts/veldin.py`, run it with fontTools installed and keep the TTF alongside the generator. The controller strip is built from the PlayStation SVGs with CairoSVG. Run `python3 icons/pack.py --check` to verify it. Ordinary builds embed both resources without Python font tools.
 
 ## Replay

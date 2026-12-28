@@ -2,11 +2,14 @@
 // level's through its map: src/game/level_map.h); the decompiled code it follows is quoted in docs/input.md.
 #include <enhance/controls.h>
 
+#include <enhance/advanced.h>
 #include <game/dispatch.h>
 #include <game/level_map.h>
 #include <game/lib/ee_regs.h>
 #include <runtime/kernel/ee_memory.h>
 #include <runtime/vu/vu0.h>
+
+#include <rac/control/quick_tap.h>
 
 #include <algorithm>
 #include <array>
@@ -30,6 +33,7 @@ constexpr uint32_t HERO_KIND = 0x001a71c4;      // (byte) which quick select ope
 constexpr uint32_t HEALTH = 0x001a7430;
 constexpr uint32_t RINGS = 0x001d4c60;          // the quick select's two rings of 8 items (0x1d4c60, 0x1d4c80)
 constexpr uint32_t VERSION = 0x001425c0;        // each item's version: its row in the items' table
+constexpr uint32_t OWNED = 0x00142ca0;          // a byte an item: owned
 constexpr uint32_t AMMO = 0x001427f0;           // each item's ammo (a word)
 constexpr uint32_t BUSY = 0x001ccfd4;           // the quick select's release does nothing while it is set
 constexpr uint32_t SWITCHES = 0x001a7d00;       // the switch counters the release keeps (0x1a7d00, 0x1a7d04, 0x1a7d08)
@@ -158,6 +162,31 @@ void item_cycle(int dir) {
     }
 }
 
+// ---- Tap Triangle (rac1's; the engine's rac/control/quick_tap.h; controls.h) ----
+std::atomic<bool> g_triangle{false};  // held (the host's thread writes)
+rac::control::RingTap g_tap;          // (the game's thread)
+
+constexpr uint32_t WRENCH = 9;  // (a swing puts it in hand: no choice of the player's)
+bool can_take(uint32_t item) {
+    return item > 0 && item < static_cast<uint32_t>(ITEMS) && item != WRENCH && !(item >= 0x24 && item <= 0x26) && r8(OWNED + item) != 0;
+}
+
+void tap_frame(int slots) {
+    if (slots == 0) return g_tap.reset();
+    const uint32_t hud = HUD(), e = hud + 3 * 0x90, hand = ru(IN_HAND);
+    const uint32_t update = hud != 0 ? ru(e + 0x34) : 0;
+    const bool open = update != 0 && update == QS_UPDATE();
+    if (!open && can_take(hand) && could_open()) g_tap.items.observe(hand);
+    if (!g_tap.step(g_triangle.load(std::memory_order_relaxed), open, open && r32(e + 0x74) >= 0, ru(ASKED))) return;
+    const uint32_t item = g_tap.items.choose(slots, can_take);
+    if (g_log) std::printf("[items] tap: item 0x%x after 0x%x\n", item, hand);
+    if (item == 0 || item == hand || g_pending != 0) return;
+    if (!equip(static_cast<int>(item))) {
+        g_pending = static_cast<int>(item);
+        g_pending_frames = 0;
+    }
+}
+
 // ---- (M22) the Direct mouse: the follow camera (rac1's advanced_mouse_camera on RAC3's cam0_turn; controls.h) ----
 constexpr uint32_t kCamTurn = 0x003e7668;       // cam0_turn: the hook's key (level 1's; every level's copy)
 uint32_t FN_ROTATE() { return LV(0x0040cca0); } // (a0 out, a1 vector, a2 axis, f12 angle): a vector turned about an axis
@@ -248,7 +277,9 @@ void controls_host_items(bool next, bool prev) {
     g_held[1].store(prev, std::memory_order_relaxed);
 }
 
-void controls_game_frame() {
+void controls_host_triangle(bool held) { g_triangle.store(held, std::memory_order_relaxed); }
+
+void controls_game_frame(bool tap) {
     static const bool log = [] {
         g_log = std::getenv("RAC3_HOST_INPUT_LOG") != nullptr;
         return g_log;
@@ -259,6 +290,7 @@ void controls_game_frame() {
         g_was[0] = held[0];
         g_was[1] = held[1];
         g_pending = 0;
+        if (dispatch_front()) g_tap.reset();  // (the next game's items are its own)
         return;
     }
     if (g_pending != 0) {  // (an item whose model was loading: put in hand once loaded, while the hand could still change)
@@ -272,6 +304,7 @@ void controls_game_frame() {
         if (held[i] && !g_was[i]) item_cycle(i == 0 ? 1 : -1);
         g_was[i] = held[i];
     }
+    tap_frame(tap ? advanced_quick_tap() : 0);
 }
 
 }  // namespace rac3::enhance

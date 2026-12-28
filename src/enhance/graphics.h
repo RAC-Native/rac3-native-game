@@ -25,6 +25,7 @@ struct Graphics {
     int win_w = 960, win_h = 720;  // the size in window mode
     bool vsync = true;
     int fps_cap = 60;  // 30, 60, 120, 144, 240; 0 unlimited
+    int game_speed = 100;  // Game Speed: percent, in play only (100 .. 50; src/host/game_speed.h)
     // the picture's
     int render_scale = 0;    // the 3D's resolution: 0 Original (the GS's, 512 x 448: the frame-sized render targets one pixel a GS pixel), else
                              // percent of the window's (50..200, steps of 25); the 2D always at the window's
@@ -34,7 +35,9 @@ struct Graphics {
     int fov = 100;           // percent of the original's (75..150)
     int lod = 0;             // 0 Original, 25 Low, 50 Medium, 75 High, 100 Maximum
     bool hd_menus = true;  // Menus, HUD palette, type and prompts, independent of the 3D preset
+    bool native_world = false;  // World Renderer: Classic unless the player selects Native
     bool texture_full = false;  // Texture Detail: Full (the GPU's mip choice) or Original (PS2: the GS's), the default
+    bool fxaa = false;          // Anti-Aliasing: FXAA over the 3D, before the effects and the 2D (src/render/mrp_fxaa.h)
     // (M18) Graphics: Original (the PS2's picture: every row below ignored, kept) or Enhanced (rac1's switch, key `graphics`). The rows
     // below are the preset High's by default (rac1's: what Enhanced first shows); none of them acts while Graphics is Original
     bool enhanced = false;
@@ -51,30 +54,41 @@ struct Graphics {
     int sun_rays = 1;           // 0 Off, 1 Low, 2 Medium, 3 High
     // (M14) rac1's ambient particles (src/render/mrp_particles.h, docs/particles.md)
     int ambient_particles = 2;  // 0 Off, 1 Low, 2 High
+    bool surface_detail = false;  // Surface Detail (rac1's key): the surfaces' materials (src/render/mrp_materials.h, docs/materials.md); not in the presets
+    bool pixel_light = false;     // Per-Pixel Lighting (rac1's key pixel_lighting): the sun and the lamps on the models' smooth normals (docs/lighting.md); not in the presets
     // (M23) the Renderer row (rac1's keys `renderer` opengl / vulkan / auto and `renderer_set`; docs/vulkan.md): read once, when the
     // host makes its window (a change takes effect at the next start). Never chosen (`renderer auto`, the default): Vulkan in a window
     // (OpenGL when it cannot start), OpenGL in a headless run; chosen by the player: `vulkan` 1 / 0, renderer_set
     bool vulkan = false;
     bool renderer_auto = true;
     bool renderer_set = false;
+    // `renderer d3d12` (Windows): the Vulkan renderer's code on Direct3D 12, so `vulkan` is 1 too; never by auto (docs/vulkan.md)
+    bool d3d12 = false;
+    // the GPU row (rac1's keys `gpu`, its full name, and `gpu_uuid`; both empty: Automatic): the Vulkan device, read once as the Renderer
+    // row is. A GPU not there at the start: the automatic choice (the engine's set_gpu_choice), this one kept
+    std::string gpu, gpu_uuid;
     bool operator==(const Graphics&) const = default;
 };
 
 // (M23) Why the renderer running is OpenGL when Vulkan was asked for (rac1's RendererWhy: vk::InitFailure's kinds 1..6 in its order,
-// then the safety net's markers, then RAC3_RENDERER's choice)
-enum class RendererWhy { kNone, kNoShaders, kNoDriver, kNoVulkan13, kNoDevice, kMissing, kOther, kStartFailed, kDeviceLost, kEnv };
+// then safe mode, then RAC3_RENDERER's choice)
+enum class RendererWhy { kNone, kNoShaders, kNoDriver, kNoVulkan13, kNoDevice, kMissing, kOther, kSafeMode, kEnv };
 // The renderer the host runs, said once after making its window, and why it is not the one asked for
-void graphics_set_renderer_running(bool vulkan, RendererWhy why);
+void graphics_set_renderer_running(bool vulkan, RendererWhy why, bool d3d12 = false);  // (d3d12: with `vulkan`, its code on Direct3D 12)
 bool graphics_renderer_running_vulkan();
+bool graphics_renderer_running_d3d12();
+// The Renderer row's third value, DirectX 12: offered when the build has its shaders (Windows; the host says so before graphics_load).
+// Not offered: `renderer d3d12` in a preferences file is Vulkan
+void graphics_offer_d3d12(bool offered);
+bool graphics_d3d12_offered();
 RendererWhy graphics_renderer_why();
-// The host's function called when the player chooses the Renderer row (the safety net's markers removed: the engine's rac/vk/vk_safety.h)
-void graphics_set_renderer_chosen_hook(void (*fn)());
 
 // The lists the rows step through (rac1's)
 inline constexpr int kScales[] = {0, 50, 75, 100, 125, 150, 175, 200};
 inline constexpr int kFovs[] = {75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 130, 140, 150};
 inline constexpr int kLods[] = {0, 25, 50, 75, 100};
 inline constexpr int kCaps[] = {30, 60, 120, 144, 240, 0};
+inline constexpr int kSpeeds[] = {50, 60, 70, 80, 90, 100};  // (Game Speed)
 inline constexpr int kShadowStrengths[] = {50, 60, 70, 80, 90, 100};
 inline constexpr int kAoIntensities[] = {25, 50, 75, 100, 125};  // (rac1's AO_STRS)
 inline constexpr int kAoModes = 11;  // (Ambient Occlusion's values, rac1's)
@@ -96,6 +110,7 @@ struct Enhancements {
     int shadow_strength = 70, shadow_distance = 3;
     bool dynamic_shadows = false;
     int secondary_lights = 0, ao = 0, ao_intensity = 75, sun_rays = 0, ambient_particles = 0;
+    bool surface_detail = false, pixel_light = false;
 };
 struct Size {
     int w, h;
@@ -115,6 +130,11 @@ void graphics_preset_set(Graphics& g, int preset);
 // every setting at its default), then RAC3_GRAPHICS (testing: "key value,key value": the preferences file's keys) applied
 const Graphics& graphics();
 void graphics_load(bool enhancements);
+// Safe mode, chosen by the player after a crash (the engine's docs/crash-reports.md, "The next start"), after graphics_load: the defaults
+// in a 640 x 480 window for this run, the Renderer and GPU rows as they were (the host runs OpenGL). The preferences file then takes only
+// the rows the player changes
+void graphics_set_safe_mode();
+bool graphics_safe_mode();
 // A change (the debug menu): the settings replaced, the preferences written at the next graphics_frame; the serial bumped
 void graphics_set(const Graphics& g);
 uint32_t graphics_serial();
@@ -129,6 +149,16 @@ void graphics_set_monitors(std::vector<std::string> names);
 std::vector<std::string> graphics_monitors();
 // The chosen monitor's index in that list, -1 the primary (none chosen, or not connected now: rac1's fallback)
 int graphics_monitor_index(const Graphics& g);
+// The GPU row's values after Automatic: the machine's Vulkan devices, asked of the host's function at the row's first use (none in a
+// headless run) and kept; `label` the row's text (the engine's rac/vk/gpu_name.h)
+struct Gpu {
+    std::string name, uuid;
+    std::string label;
+};
+void graphics_set_gpu_lister(std::vector<Gpu> (*fn)());
+const std::vector<Gpu>& graphics_gpus();
+// The chosen GPU's index in that list by its UUID, then by its name; -1 Automatic or not there now
+int graphics_gpu_index(const Graphics& g);
 // The view's shape for a window w x h: 4:3, 16:9, or the window's own (Fill Screen, 4:3 .. 32:9)
 float graphics_view_aspect(int win_w, int win_h);
 

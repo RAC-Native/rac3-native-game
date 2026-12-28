@@ -328,6 +328,38 @@ def address_taken(img, lst, lo, hi):
     return out
 
 
+class Progress:
+    """The progress of a long unit, on Windows' console (an outer capture of stderr does not swallow it there); elsewhere several
+    units run at once, their output in generate_all.py's log: none. It is only for the eyes: with no console, or one that goes
+    away meanwhile (its window closed: WinError 233), the unit goes on without it."""
+
+    def __init__(self):
+        self.stream = None
+        if os.name == 'nt':
+            try:
+                self.stream = open('CONOUT$', 'w', encoding='utf-8', buffering=1)
+            except OSError:
+                pass
+
+    def write(self, text):
+        if self.stream is None:
+            return
+        try:
+            self.stream.write(text)
+            self.stream.flush()
+        except (OSError, ValueError):
+            self.close()
+
+    def close(self):
+        stream, self.stream = self.stream, None
+        if stream is None:
+            return
+        try:
+            stream.close()  # (it writes what is left: it fails too when the console is gone)
+        except (OSError, ValueError):
+            pass
+
+
 def run(spec, tmp):
     """(the functions' C++ in the run's order, the helpers' declarations, the log lines)."""
     img = image.image(spec['image'])
@@ -548,24 +580,15 @@ def run(spec, tmp):
             export[ad] = set(export[ad]) | {2}
     gen = []
     hdecls = []
-    # The progress of a long unit, on Windows' console (an outer capture of stderr does not swallow it there); elsewhere
-    # several units run at once, their output in generate_all.py's log: none
-    progress_stream = None
-    if os.name == 'nt':
-        try:
-            progress_stream = open('CONOUT$', 'w', encoding='utf-8', buffering=1)
-        except OSError:
-            pass
+    progress = Progress()
     total_parts = len(order)
     translator = InProcess()
     for part_index, ad in enumerate(order, 1):
         nm = names[ad]
-        if progress_stream is not None:
-            bar_width = 10
-            filled = int(bar_width * (part_index - 1) / total_parts)
-            bar = '■' * filled + '□' * (bar_width - filled)
-            progress_stream.write('\r%s [%d/%d] %s part %r' % (bar, part_index, total_parts, spec['image'], nm))
-            progress_stream.flush()
+        bar_width = 10
+        filled = int(bar_width * (part_index - 1) / total_parts)
+        bar = '■' * filled + '□' * (bar_width - filled)
+        progress.write('\r%s [%d/%d] %s part %r' % (bar, part_index, total_parts, spec['image'], nm))
         xf = os.path.join(tmp, '%08x.x.json' % ad)
         with open(xf, 'w') as f:
             json.dump({'xin': sorted(xin[ad]), 'export': sorted(export[ad]), 'spdata': fns[ad].spdata,
@@ -604,9 +627,8 @@ def run(spec, tmp):
         log.append('%08x %-28s %5d lines, %d errors' % (ad, nm, code.count('\n') + 1, len(errs)))
         log += ['    ' + e for e in errs[:6]]
         gen.append(code)
-    if progress_stream is not None:
-        progress_stream.write('\n')
-        progress_stream.close()
+    progress.write('\n')
+    progress.close()
     return gen, hdecls, log, registration(spec, order, names, entry_names, decls, export), sorted(headers)
 
 

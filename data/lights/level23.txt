@@ -1,0 +1,3 @@
+# rac3-native: level 23's light file (docs/lighting.md, "The level's light file"); our choice, nothing from the disc
+# an interior, the whole level: the Phoenix's bar
+interior -100000 -100000 -100000 100000 100000 100000

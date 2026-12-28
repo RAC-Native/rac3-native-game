@@ -8,6 +8,7 @@
 #ifndef RAC3_GAME_OVL_MOBY_PASS_H
 #define RAC3_GAME_OVL_MOBY_PASS_H
 
+#include <atomic>
 #include <cstdint>
 
 namespace rac3 {
@@ -24,6 +25,12 @@ void sub_00437c88();
 // (0x439e00, rac1 moby_joints_pose(job, work): not an entry, a helper of the unit: hand-written VU0 code, it keeps the
 // caller's s0..s2 in VU0's vf29..vf31 while it runs, so only the uniform ABI, which hands it the caller's registers through
 // the exchange, leaves VU0 as the game does. A hand port calls it as dispatch_tr(0x439e00, job, work, ...).)
+
+// (host) for how many moby passes yet the game's own shadows under the mobys are not drawn: set by each frame drawn with the sun's shadow
+// maps, 0 by one without (mrp_world_renderer.cpp lit_frame), a pass takes one. When such frames stop, whatever stopped them, the game's
+// shadows are back after these: more than the drawing can be behind (a widened view's frame makes three passes)
+inline constexpr int kNoShadowsPasses = 12;
+extern std::atomic<int> g_moby_no_shadows;
 
 }  // namespace rac3
 

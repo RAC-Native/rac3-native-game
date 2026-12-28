@@ -1,6 +1,7 @@
 // The levels' address maps (level_map.h).
 #include <game/common.h>
 #include <game/dispatch.h>
+#include <game/level_load_notes.h>
 #include <game/level_map.h>
 
 #include <algorithm>
@@ -157,6 +158,8 @@ int lv_missing() { return g_missing.load(std::memory_order_relaxed); }
 void fold_select(int level);  // (the generated level/fold/fold.h: that level's table for the functions the levels share)
 #endif
 
+void (*g_note_overlay)(int overlay) = nullptr;  // (level_load_notes.h)
+
 // orig: (none) what the engine's dispatcher asks (rac/ps2/dispatch.h)
 const DispatchGame kDispatchGame{
     0, GP,
@@ -166,6 +169,7 @@ const DispatchGame kDispatchGame{
         fold_select(o);
 #endif
         lv_overlay_changed(o);  // (the host's level 1 addresses map to this level's)
+        if (g_note_overlay != nullptr) g_note_overlay(o);
     },
     [](uint32_t a) { return dispatch_overlay() > 1 ? lv_addr(a) : a; },
     [](int o) { return o > 1 && lv_here(); }};

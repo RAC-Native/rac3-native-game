@@ -2,6 +2,8 @@
 #include <enhance/graphics.h>
 
 #include <platform/platform.h>
+#include <rac/safe_start/kept_file.h>
+#include <rac/vk/gpu_name.h>
 
 #include <algorithm>
 #include <atomic>
@@ -9,6 +11,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 
 namespace rac3::enhance {
@@ -21,6 +25,8 @@ bool g_enabled = false;  // (the preferences read and written: not in a headless
 bool g_dirty = false;
 bool g_rewrite = false;  // (M18: a file from before the switch, written again in the new form at the first frame, as rac1's)
 std::vector<std::string> g_monitors;  // (the host's, at the start)
+bool g_safe = false;                  // (graphics_set_safe_mode; g_kept: which rows the player changed since)
+rac::safe_start::KeptFile g_kept;
 
 template <size_t N>
 int nearest(const int (&list)[N], int v) {
@@ -29,6 +35,8 @@ int nearest(const int (&list)[N], int v) {
         if (std::abs(list[i] - v) < std::abs(list[best] - v)) best = static_cast<int>(i);
     return list[best];
 }
+
+bool g_d3d12_offered = false;  // (graphics_offer_d3d12)
 
 // (M18) the keys of the switch seen in a preferences file, and the old Lighting key's value (read only without them)
 struct Seen {
@@ -44,10 +52,20 @@ bool apply_key(Graphics& g, const char* key, const char* val, Seen* seen = nullp
         g.monitor = val;
         return true;
     }
+    if (std::strcmp(key, "gpu") == 0) {  // (the name, the rest of the line, rac1's; its UUID the next key)
+        g.gpu = val;
+        g.gpu_uuid.clear();
+        return true;
+    }
+    if (std::strcmp(key, "gpu_uuid") == 0) {
+        g.gpu_uuid = val;
+        return true;
+    }
     if (std::strcmp(key, "renderer") == 0) {  // (M23: a name, rac1's: opengl / vulkan / auto)
         char name[32] = {};
         if (std::sscanf(val, "%31s", name) == 1) {
-            g.vulkan = std::strcmp(name, "vulkan") == 0;
+            g.d3d12 = std::strcmp(name, "d3d12") == 0 && graphics_d3d12_offered();
+            g.vulkan = std::strcmp(name, "vulkan") == 0 || std::strcmp(name, "d3d12") == 0;
             g.renderer_auto = std::strcmp(name, "auto") == 0;
         }
         return true;
@@ -65,6 +83,7 @@ bool apply_key(Graphics& g, const char* key, const char* val, Seen* seen = nullp
     else if (std::strcmp(key, "renderer_set") == 0) g.renderer_set = a != 0;  // (M23)
     else if (std::strcmp(key, "vsync") == 0) g.vsync = a != 0;
     else if (std::strcmp(key, "fps_cap") == 0) g.fps_cap = nearest(kCaps, a);
+    else if (std::strcmp(key, "game_speed") == 0) g.game_speed = nearest(kSpeeds, a);  // (rac1's and rac2's key: percent)
     else if (std::strcmp(key, "render_scale") == 0) g.render_scale = nearest(kScales, a);
     else if (std::strcmp(key, "aspect") == 0 && a >= 0 && a < 3) g.aspect = a;
     else if (std::strcmp(key, "fit") == 0) g.stretch = a != 0;
@@ -73,6 +92,8 @@ bool apply_key(Graphics& g, const char* key, const char* val, Seen* seen = nullp
     else if (std::strcmp(key, "lod") == 0 && a >= 0 && a < 5) g.lod = kLods[a];
     else if (std::strcmp(key, "hd_menus") == 0) g.hd_menus = a != 0;
     else if (std::strcmp(key, "texture_detail") == 0) g.texture_full = a == 0;  // (rac1's: 0 full, 1 original)
+    else if (std::strcmp(key, "world_renderer") == 0) g.native_world = a == 1;
+    else if (std::strcmp(key, "fxaa") == 0) g.fxaa = a != 0;
     else if (std::strcmp(key, "lighting") == 0 && a >= 0 && a < 4) {  // (the key before the switch, rac1's: 0 Original, 1..3 Low..High)
         if (seen != nullptr) seen->old_lighting = a;
         else {
@@ -94,6 +115,8 @@ bool apply_key(Graphics& g, const char* key, const char* val, Seen* seen = nullp
     else if (std::strcmp(key, "ao_intensity") == 0) g.ao_intensity = nearest(kAoIntensities, a);
     else if (std::strcmp(key, "sun_rays_quality") == 0 && a >= 0 && a < 4) g.sun_rays = a;
     else if (std::strcmp(key, "ambient_particles") == 0 && a >= 0 && a < 3) g.ambient_particles = a;  // (rac1's: 0 Off, 1 Low, 2 High)
+    else if (std::strcmp(key, "surface_detail") == 0) g.surface_detail = a != 0;  // (rac1's 0 Off, 1 Low, 2 High: On)
+    else if (std::strcmp(key, "pixel_lighting") == 0) g.pixel_light = a != 0;
     else return false;
     return true;
 }
@@ -126,35 +149,53 @@ bool prefs_read(const std::filesystem::path& path, Graphics& g) {
     }
     // (M23) the Renderer row, rac1's: `vulkan` kept; `auto`, or a file whose row the player never chose (no `renderer_set`), auto
     if (!g.renderer_set && !g.vulkan) g.renderer_auto = true;
-    if (g.renderer_auto) g.vulkan = false;
+    if (g.renderer_auto) g.vulkan = g.d3d12 = false;
     return true;
 }
 
-// orig: (none) the preferences written (rac1's keys and order, the rows RAC3 has; M18: `graphics` and `lighting_quality`, and the
+// orig: (none) the preferences' text (rac1's keys and order, the rows RAC3 has; M18: `graphics` and `lighting_quality`, and the
 // old `lighting` for the versions before the switch - 0 when Graphics or Lighting is Original, else the Lighting row + 1)
-void prefs_write(const Graphics& g) {
-    const std::filesystem::path path = graphics_prefs_path();
-    std::error_code ec;
-    if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
-    std::FILE* f = platform::open_file(path, "w");
-    if (f == nullptr) {
-        std::fprintf(stderr, "[graphics] could not write %s\n", path.string().c_str());
-        return;
-    }
+std::string prefs_text(const Graphics& g) {
+    char text[2048];  // (the monitor's name, the one free text, comes from a line of 512)
     const int lod_i = static_cast<int>(std::find(std::begin(kLods), std::end(kLods), g.lod) - std::begin(kLods));
-    std::fprintf(f, "display %d\nwindow %d %d\nrender_scale %d\naspect %d\nfit %d\nlod %d\nfov %d\nvsync %d\nfps_cap %d\nlighting %d\ndynamic_shadows %d\n"
+    std::snprintf(text, sizeof text, "display %d\nwindow %d %d\nrender_scale %d\naspect %d\nfit %d\nlod %d\nfov %d\nvsync %d\nfps_cap %d\nlighting %d\ndynamic_shadows %d\n"
                     "secondary_lights %d\nshadow_distance %d\nambient_occlusion %d\ntexture_detail %d\nshadow_strength %d\nsun_rays_quality %d\nambient_particles %d\n"
                     "hud %d\nao_intensity %d\nmonitor %s\ngraphics %d\nlighting_quality %d\nrenderer %s\nrenderer_set %d\n",
                  g.fullscreen ? 1 : 0, g.win_w, g.win_h, g.render_scale, g.aspect, g.stretch ? 1 : 0, lod_i < 5 ? lod_i : 0, g.fov, g.vsync ? 1 : 0, g.fps_cap,
                  (!g.enhanced || g.lighting == 3) ? 0 : g.lighting + 1, g.dynamic_shadows ? 1 : 0, g.secondary_lights, g.shadow_distance, g.ao, g.texture_full ? 0 : 1, g.shadow_strength, g.sun_rays, g.ambient_particles,
-                 g.hud, g.ao_intensity, g.monitor.c_str(), g.enhanced ? 1 : 0, g.lighting, g.renderer_auto ? "auto" : g.vulkan ? "vulkan" : "opengl",
+                 g.hud, g.ao_intensity, g.monitor.c_str(), g.enhanced ? 1 : 0, g.lighting, g.renderer_auto ? "auto" : g.d3d12 ? "d3d12" : g.vulkan ? "vulkan" : "opengl",
                  g.renderer_set ? 1 : 0);
-    if (!g.hd_menus) std::fputs("hd_menus 0\n", f);  // default files stay unchanged
-    std::fclose(f);
+    std::string all = text;
+    if (g.game_speed != 100) all += "game_speed " + std::to_string(g.game_speed) + "\n";  // (written only when chosen, as the next)
+    if (!g.hd_menus) all += "hd_menus 0\n";  // default files stay unchanged
+    if (!g.gpu.empty()) all += "gpu " + g.gpu + "\n";
+    if (!g.gpu_uuid.empty()) all += "gpu_uuid " + g.gpu_uuid + "\n";
+    if (g.native_world) all += "world_renderer 1\n";
+    if (g.fxaa) all += "fxaa 1\n";
+    if (g.surface_detail) all += "surface_detail 1\n";
+    if (g.pixel_light) all += "pixel_lighting 1\n";
+    return all;
+}
+
+// orig: (none) the preferences written
+void prefs_write(const Graphics& g) {
+    const std::filesystem::path path = graphics_prefs_path();
+    std::string all = prefs_text(g);
+    if (g_safe) {  // (safe mode: the player's file, with the rows changed in this run alone)
+        std::string file;
+        if (std::ifstream in(path, std::ios::binary); in) file.assign(std::istreambuf_iterator<char>(in), {});
+        all = g_kept.merge(file, all);
+        if (all == file) return;
+    }
+    std::error_code ec;
+    if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
+    if (!platform::write_file_replace(path, all)) std::fprintf(stderr, "[graphics] could not write %s\n", path.string().c_str());
 }
 }  // namespace
 
 const Graphics& graphics() { return g_g; }
+void graphics_offer_d3d12(bool offered) { g_d3d12_offered = offered; }
+bool graphics_d3d12_offered() { return g_d3d12_offered; }
 
 bool graphics_apply(Graphics& g, const std::string& item) {
     const size_t sp = item.find_first_of(" =");
@@ -197,26 +238,40 @@ void graphics_load(bool enhancements) {
     g_serial.fetch_add(1, std::memory_order_release);
 }
 
+void graphics_set_safe_mode() {
+    std::lock_guard<std::mutex> lk(g_m);
+    if (g_safe) return;
+    Graphics s;
+    s.win_w = 640, s.win_h = 480;
+    s.vulkan = g_g.vulkan, s.d3d12 = g_g.d3d12, s.renderer_auto = g_g.renderer_auto, s.renderer_set = g_g.renderer_set;
+    s.gpu = g_g.gpu, s.gpu_uuid = g_g.gpu_uuid;
+    g_g = s;
+    g_safe = true;
+    g_kept.begin(prefs_text(g_g));
+    g_serial.fetch_add(1, std::memory_order_release);
+}
+bool graphics_safe_mode() { return g_safe; }
+
 namespace {
-bool g_run_known = false, g_run_vulkan = false;
+bool g_run_known = false, g_run_vulkan = false, g_run_d3d12 = false;
 RendererWhy g_run_why = RendererWhy::kNone;
-void (*g_chosen_hook)() = nullptr;
 }  // namespace
 
-void graphics_set_renderer_running(bool vulkan, RendererWhy why) {
+void graphics_set_renderer_running(bool vulkan, RendererWhy why, bool d3d12) {
     g_run_known = true;
     g_run_vulkan = vulkan;
+    g_run_d3d12 = vulkan && d3d12;
     g_run_why = why;
 }
 bool graphics_renderer_running_vulkan() { return g_run_vulkan; }
+bool graphics_renderer_running_d3d12() { return g_run_d3d12; }
 RendererWhy graphics_renderer_why() { return g_run_why; }
-void graphics_set_renderer_chosen_hook(void (*fn)()) { g_chosen_hook = fn; }
 
 void graphics_set(const Graphics& g) {
-    std::unique_lock<std::mutex> lk(g_m);
+    std::lock_guard<std::mutex> lk(g_m);
     if (g == g_g) return;
-    // (M23) the Renderer row chosen: auto no more, written as chosen; the safety net's markers removed
-    const bool chosen = g.vulkan != g_g.vulkan || g.renderer_auto != g_g.renderer_auto;
+    // (M23) the Renderer row chosen: auto no more, written as chosen
+    const bool chosen = g.vulkan != g_g.vulkan || g.d3d12 != g_g.d3d12 || g.renderer_auto != g_g.renderer_auto;
     g_g = g;
     if (chosen) {
         g_g.renderer_auto = false;
@@ -224,8 +279,6 @@ void graphics_set(const Graphics& g) {
     }
     g_dirty = true;
     g_serial.fetch_add(1, std::memory_order_release);
-    lk.unlock();
-    if (chosen && g_chosen_hook != nullptr) g_chosen_hook();
 }
 
 void graphics_frame() {
@@ -249,6 +302,35 @@ int graphics_monitor_index(const Graphics& g) {
     const std::vector<std::string> m = graphics_monitors();
     for (size_t i = 0; i < m.size(); ++i)
         if (m[i] == g.monitor) return static_cast<int>(i);
+    return -1;
+}
+
+namespace {
+constexpr size_t kGpuLabel = 18;  // (the row's value in characters, rac1's)
+std::vector<Gpu> (*g_gpu_lister)() = nullptr;
+}  // namespace
+
+void graphics_set_gpu_lister(std::vector<Gpu> (*fn)()) { g_gpu_lister = fn; }
+const std::vector<Gpu>& graphics_gpus() {
+    static const std::vector<Gpu> list = [] {
+        std::vector<Gpu> l;
+        if (g_gpu_lister != nullptr) l = g_gpu_lister();
+        std::vector<std::string> names;
+        for (const Gpu& d : l) names.push_back(d.name);
+        const std::vector<std::string> labels = rac::vk::gpu_labels(names, kGpuLabel);
+        for (size_t i = 0; i < l.size(); ++i) l[i].label = labels[i];
+        return l;
+    }();
+    return list;
+}
+int graphics_gpu_index(const Graphics& g) {
+    const std::vector<Gpu>& l = graphics_gpus();
+    if (!g.gpu_uuid.empty())
+        for (size_t i = 0; i < l.size(); ++i)
+            if (l[i].uuid == g.gpu_uuid) return static_cast<int>(i);
+    if (!g.gpu.empty())
+        for (size_t i = 0; i < l.size(); ++i)
+            if (l[i].name == g.gpu) return static_cast<int>(i);
     return -1;
 }
 
@@ -306,6 +388,8 @@ Enhancements graphics_enhancements(const Graphics& g) {
     e.ao_intensity = g.ao_intensity;
     e.sun_rays = sun ? g.sun_rays : 0;
     e.ambient_particles = g.ambient_particles;
+    e.surface_detail = sun && g.surface_detail;  // (Lighting Original: the surfaces as painted)
+    e.pixel_light = sun && g.pixel_light;
     return e;
 }
 

@@ -50,7 +50,23 @@ FetchContent_Declare(volk
     URL_HASH SHA256=8ffd0e81e29688f4abaa39e598937160b098228f37503903b10d481d4862ab85
     SOURCE_SUBDIR _no_cmake)
 
-FetchContent_MakeAvailable(glfw glm imgui miniaudio vulkan_headers volk)
+# stb, 2024-09 (public domain / MIT): stb_image 2.30 and stb_image_write 1.16, the skins' PNGs (src/render/skins.cpp)
+FetchContent_Declare(stb
+    URL      https://github.com/nothings/stb/archive/5c205738c191bcb0abc65c4febfa9bd25ff35234.tar.gz
+    URL_HASH SHA256=cfeab9f800961882d6d22ddf36e965523b33002f4f937de08321304c9ba72af3
+    SOURCE_SUBDIR _no_cmake)
+
+FetchContent_MakeAvailable(glfw glm imgui miniaudio vulkan_headers volk stb)
+
+# sse2neon 1.8.0 (MIT): the SSE intrinsics on AArch64 (rac2-native's pin; cmake/arm/immintrin.h includes it)
+if(RAC3_ARM64)
+    FetchContent_Declare(sse2neon
+        URL      https://github.com/DLTcollab/sse2neon/archive/refs/tags/v1.8.0.tar.gz
+        URL_HASH SHA256=e251746e3b761f3f0de1ad462b1efe53532341b6b0498d394765fceb85ce8a46
+        SOURCE_SUBDIR _no_cmake)
+    FetchContent_MakeAvailable(sse2neon)
+    include_directories(SYSTEM ${sse2neon_SOURCE_DIR})
+endif()
 
 # (the Vulkan renderer's loader: linked by the program's host code and runtime/'s drawing only, PRIVATE - its definitions never
 # reach the game's generated units, whose flags must not change)
@@ -63,6 +79,9 @@ endif()
 
 add_library(glm_headers INTERFACE)
 target_include_directories(glm_headers SYSTEM INTERFACE ${glm_SOURCE_DIR})
+
+add_library(stb_headers INTERFACE)
+target_include_directories(stb_headers SYSTEM INTERFACE ${stb_SOURCE_DIR})
 
 add_library(miniaudio_headers INTERFACE)
 target_include_directories(miniaudio_headers SYSTEM INTERFACE ${miniaudio_SOURCE_DIR})

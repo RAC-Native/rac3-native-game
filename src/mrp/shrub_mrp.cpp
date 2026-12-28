@@ -86,10 +86,16 @@ uint32_t divq(uint32_t fs, uint32_t ft) {
 
 // ---- templates, plans ----
 
+// A packet's kick program as traced at its set-up start.
+struct Trace : ShrubPacket {
+    uint64_t used = 0;  // (g_clock's frame it was last set up or drawn in; so the template's and the plan's)
+};
 // A shrub packet as the draw start reads it: its vertex arrays after the set-up (positions x y z, the slot in w; s t h, the
 // colour index | end flag in w) and its kick program (traced at the set-up start).
 struct Template {
-    const ShrubPacket* trace = nullptr;
+    std::shared_ptr<const Trace> trace;  // (held: the templates are keyed by its address)
+    uint64_t used = 0;
+    mrp::OwnedWords words;  // its words in g_words
     uint32_t n = 0, ntags = 0, ntex = 0;
     std::vector<Q4> pos, uv;
     std::vector<uint32_t> kv;  // per kicked vertex: its position's vertex | Q's << 8 | UV's << 16 | colour << 24
@@ -97,7 +103,9 @@ struct Template {
 };
 // The kick program read as the GS replica reads the kicks, for a template and its texture prims' A+D values.
 struct Plan {
-    const Template* t = nullptr;
+    std::shared_ptr<const Template> t;  // (held: the plans are keyed by its address)
+    uint64_t used = 0;
+    mrp::OwnedWords words;  // its words in g_words
     std::vector<Q4> ad;
     struct Run {
         std::vector<std::pair<uint32_t, uint64_t>> writes;  // the register writes of an instance up to the run's triangles
@@ -110,17 +118,19 @@ struct Plan {
     std::string why;
 };
 
-mrp::GpuWords g_words;  // templates and plans (GL: uploaded while drawing)
-std::unordered_map<uint64_t, std::vector<std::unique_ptr<Template>>> g_templates;
-std::unordered_map<uint64_t, std::vector<std::unique_ptr<Plan>>> g_plans;
-std::unordered_map<uint64_t, std::unique_ptr<ShrubPacket>> g_traces;  // by the packet's content before its set-up, and the set-up start
-std::map<uint32_t, const ShrubPacket*> g_trace_at;                    // the packet the last set-up start found at a buffer base
+// templates and plans (GL: uploaded while drawing); never destroyed: the batches of the last frame give their words back at the exit
+mrp::GpuWords& g_words = *new mrp::GpuWords;
+std::unordered_map<uint64_t, std::vector<std::shared_ptr<Template>>> g_templates;
+std::unordered_map<uint64_t, std::vector<std::shared_ptr<Plan>>> g_plans;
+std::unordered_map<uint64_t, std::shared_ptr<Trace>> g_traces;  // by the packet's content before its set-up, and the set-up start
+std::map<uint32_t, std::shared_ptr<Trace>> g_trace_at;          // the packet the last set-up start found at a buffer base
+mrp::TemplateClock g_clock;
 
 struct Stats {
     uint64_t setups = 0, traces = 0, trace_fail = 0;
     uint64_t draws = 0, batched = 0, instances = 0, segments = 0, multi_run = 0, inst0_differs = 0;
     std::map<std::string, uint64_t> fallback;
-    uint64_t templates = 0, plans = 0;
+    uint64_t templates = 0, plans = 0, dropped = 0;
     // mode 2
     uint64_t checked = 0, kicks = 0, kick_qwords = 0, kick_differ = 0, kick_count_differ = 0;
     uint64_t prims = 0, prim_differ = 0, prim_count_differ = 0;
@@ -170,16 +180,19 @@ void on_setup(const VUState& st, uint32_t start) {
             ++g_st.trace_fail;
             note("a packet's trace failed: " + p.kick_note);
         }
-        it = g_traces.emplace(key, std::make_unique<ShrubPacket>(std::move(p))).first;
+        auto t = std::make_shared<Trace>();
+        static_cast<ShrubPacket&>(*t) = std::move(p);
+        it = g_traces.emplace(key, std::move(t)).first;
         mrpa::check_shrub(st.mem.data(), base, start, *it->second);  // (testing: RAC3_MRP_ASSET_CHECK)
     }
-    g_trace_at[base] = it->second.get();
+    it->second->used = g_clock.now();
+    g_trace_at[base] = it->second;
 }
 
 // orig: (none) the template of the packet at `base` the draw start reads (nullptr, `why` set: none)
-const Template* template_at(const uint8_t* mem, uint32_t base, const ShrubPacket* tr, const char*& why) {
+std::shared_ptr<const Template> template_at(const uint8_t* mem, uint32_t base, const std::shared_ptr<const Trace>& tr, const char*& why) {
     const uint32_t n = static_cast<uint32_t>(tr->header[2]), voff = static_cast<uint32_t>(tr->header[3]);
-    uint64_t h = mix(0x84222325cbf29ce4ull, reinterpret_cast<uintptr_t>(tr));
+    uint64_t h = mix(0x84222325cbf29ce4ull, reinterpret_cast<uintptr_t>(tr.get()));
     std::vector<Q4> pos(n), uv(n);
     for (uint32_t k = 0; k < n; ++k) {
         pos[k] = q4(mem, base + voff + k);
@@ -188,7 +201,10 @@ const Template* template_at(const uint8_t* mem, uint32_t base, const ShrubPacket
     }
     auto& bucket = g_templates[h];
     for (const auto& t : bucket)
-        if (t->trace == tr && t->pos == pos && t->uv == uv) return t.get();
+        if (t->trace == tr && t->pos == pos && t->uv == uv) {
+            t->used = g_clock.now();
+            return t;
+        }
     auto t = std::make_unique<Template>();
     t->trace = tr;
     t->n = n;
@@ -205,26 +221,30 @@ const Template* template_at(const uint8_t* mem, uint32_t base, const ShrubPacket
     }
     std::vector<uint32_t> w;
     for (const Q4& q : t->pos) w.insert(w.end(), q.begin(), q.end());
-    t->g_pos = g_words.append(w.data(), w.size());
+    t->g_pos = t->words.append(g_words, w.data(), w.size());
     w.clear();
     for (const Q4& q : t->uv) w.insert(w.end(), q.begin(), q.end());
-    t->g_uv = g_words.append(w.data(), w.size());
-    t->g_kv = g_words.append(t->kv.data(), t->kv.size());
+    t->g_uv = t->words.append(g_words, w.data(), w.size());
+    t->g_kv = t->words.append(g_words, t->kv.data(), t->kv.size());
     ++g_st.templates;
+    t->used = g_clock.now();
     bucket.push_back(std::move(t));
-    return bucket.back().get();
+    return bucket.back();
 }
 
 // orig: (none) the plan: the kick program read as Gs::gif / packed / vertex_kick would read the kicks (the PRIM of the tags
 // with PRE, the A+D writes, the vertex queue of triangles, strips and fans), the triangles in runs of one register state
-const Plan* plan_for(const Template* t, const std::vector<Q4>& ad) {
-    uint64_t h = mix(0x1234567ull, reinterpret_cast<uintptr_t>(t));
+std::shared_ptr<const Plan> plan_for(const std::shared_ptr<const Template>& t, const std::vector<Q4>& ad) {
+    uint64_t h = mix(0x1234567ull, reinterpret_cast<uintptr_t>(t.get()));
     for (const Q4& q : ad)
         for (uint32_t w : q) h = mix(h, w);
     auto& bucket = g_plans[h];
     for (const auto& p : bucket)
-        if (p->t == t && p->ad == ad) return p.get();
-    auto pl = std::make_unique<Plan>();
+        if (p->t == t && p->ad == ad) {
+            p->used = g_clock.now();
+            return p;
+        }
+    auto pl = std::make_shared<Plan>();
     Plan& P = *pl;
     P.t = t;
     P.ad = ad;
@@ -310,18 +330,20 @@ const Plan* plan_for(const Template* t, const std::vector<Q4>& ad) {
     P.all_writes = writes;
     for (Plan::Run& r : P.runs) {
         r.n = static_cast<uint32_t>(r.corners.size());
-        r.first = g_words.append(r.corners.data(), r.corners.size());
+        r.first = P.words.append(g_words, r.corners.data(), r.corners.size());
     }
     if (P.runs.empty()) fail("no triangles");
     ++g_st.plans;
+    pl->used = g_clock.now();
     bucket.push_back(std::move(pl));
-    return bucket.back().get();
+    return bucket.back();
 }
 
 // ---- the batch ----
 
 struct ShrubBatch : gs::HostBatch {
-    const Template* t = nullptr;
+    std::shared_ptr<const Template> t;
+    std::shared_ptr<const Plan> plan;  // (its segments' corners are the plan's words)
     std::shared_ptr<mrp::FrameWords> rec;
     uint32_t rec_off = 0;
     uint32_t verify_base = ~0u;  // (mode 3) its first vertex's slot in the check buffer
@@ -359,9 +381,9 @@ void kick_vertex(const Template& t, uint32_t kv, const uint32_t* rec, KickV& o) 
 // colours as bytes with the alpha, the fog's F; and per instance the fog's XYZF2 w and the colours as the kick holds them.
 struct Inputs {
     uint32_t base = 0, block = 0, count = 0;
-    const ShrubPacket* trace = nullptr;
-    const Template* t = nullptr;
-    const Plan* plan = nullptr;
+    std::shared_ptr<Trace> trace;
+    std::shared_ptr<const Template> t;
+    std::shared_ptr<const Plan> plan;
     std::vector<uint32_t> rec;  // count x kRecWords
     std::vector<uint32_t> fogw;  // per instance
     std::vector<std::array<Q4, 24>> col;  // per instance (the kick's RGBAQ: x y z the colour, w the alpha)
@@ -376,6 +398,7 @@ bool read_inputs(const VUState& st, Inputs& in, const char*& why) {
         why = "no traced packet at the base";
         return false;
     }
+    in.trace->used = g_clock.now();
     for (int l = 0; l < 4; ++l)
         if (static_cast<int32_t>(w32(mem, in.base, l)) != in.trace->header[l]) {
             why = "the packet's header changed since its set-up";
@@ -495,11 +518,22 @@ bool same_group(const gs::HostBatch::Group& a, const gs::HostBatch::Group& b) {
     return true;
 }
 
+// orig: (none) (the drawer's clock, at every start) the plans, templates and traces no draw used for a while dropped. Each holds the one it
+// was made of, and a batch its plan: nothing dropped is still read. A draw that needs one again makes it again of the same content
+void sweep() {
+    if (!g_clock.tick()) return;
+    const uint64_t oldest = g_clock.oldest();
+    g_st.dropped += mrp::drop_unused(g_plans, oldest);
+    g_st.dropped += mrp::drop_unused(g_templates, oldest);
+    std::erase_if(g_traces, [oldest](const auto& t) { return t.second->used < oldest; });
+}
+
 // orig: (none) the batch of a draw start: its groups (the drawing state of each run, instance 0's and the others'), its
 // segments in the kicks' order; false (`why`): a state the batch does not draw
 bool make_batch(gs::Gs& gs, const Inputs& in, ShrubBatch& b, const char*& why, bool records = true) {
     b.kind = kKind;
     b.t = in.t;
+    b.plan = in.plan;
     const Plan& P = *in.plan;
     const size_t R = P.runs.size();
     uint64_t regs0[0x80], regs1[0x80];
@@ -1243,6 +1277,7 @@ bool draw_start(vu1::Vu1& vu, const Inputs& in) {
 
 // orig: (none) the start hook (vu1::g_start_hook)
 bool on_start(vu1::Vu1& vu, uint32_t start, uint64_t hash, vu1::ProgramFn fn, const std::function<void(uint32_t)>& kick) {
+    sweep();
     if (g_mode == 1 && !mrp::layer_batches(mrp::kLayerShrub)) return g_prev ? g_prev(vu, start, hash, fn, kick) : false;  // (the debug menu: the program's own path)
     const bool shrub_a = hash == g_hash_a;
     if (shrub_a && start == 0x063) {
@@ -1294,11 +1329,11 @@ void report() {
     for (const auto& [k, n] : s.fallback) fb += " " + k + " x" + std::to_string(n) + ";";
     std::fprintf(stderr,
                  "[mrp shrub] mode %d: %llu set-up starts (%llu packets traced, %llu failed), %llu draw starts: %llu batched (%llu instances, %llu segments; %llu with "
-                 "runs of several states, %llu with instance 0's state another), %llu templates, %llu plans; left to the program:%s\n",
+                 "runs of several states, %llu with instance 0's state another), %llu templates, %llu plans, %llu of them dropped unused; left to the program:%s\n",
                  g_mode, static_cast<unsigned long long>(s.setups), static_cast<unsigned long long>(s.traces), static_cast<unsigned long long>(s.trace_fail),
                  static_cast<unsigned long long>(s.draws), static_cast<unsigned long long>(s.batched), static_cast<unsigned long long>(s.instances),
                  static_cast<unsigned long long>(s.segments), static_cast<unsigned long long>(s.multi_run), static_cast<unsigned long long>(s.inst0_differs),
-                 static_cast<unsigned long long>(s.templates), static_cast<unsigned long long>(s.plans), fb.empty() ? " none" : fb.c_str());
+                 static_cast<unsigned long long>(s.templates), static_cast<unsigned long long>(s.plans), static_cast<unsigned long long>(s.dropped), fb.empty() ? " none" : fb.c_str());
     if (g_mode == 2) {
         std::fprintf(stderr,
                      "[mrp shrub] check: %llu draw starts; kicks %llu (%llu qwords): %llu differ, %llu starts with another count; triangles %llu: %llu differ, %llu starts "
@@ -1342,6 +1377,10 @@ void shrub_mrp_install() {
         } else if (std::string(progs[i].name) == "shrub B" && mrpa::asset_check_on())
             g_hash_b = progs[i].hash;
     if (g_hash_a == 0) return;
+    if (g_mode != 2 && !mrp::batch_drawers_available()) {
+        g_mode = 0;
+        return;
+    }
     gs::g_mrp_dual = g_mode == 4;
     if (g_mode != 2 && !gl_init()) {
         std::fprintf(stderr, "[mrp shrub] the vertex shader did not build: off\n");

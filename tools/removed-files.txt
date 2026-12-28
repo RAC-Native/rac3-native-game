@@ -63,3 +63,8 @@ tools/codegen/vu2cpp.py
 tools/codegen/vu2cpp_fast.py
 tools/codegen/vu_micro.py
 tools/codegen/vu_timing.py
+tools/setup_system.py
+tools/setup_update.py
+tools/win_dlls.py
+tools/windows/keyring.sh
+tools/windows/toolchain.ps1

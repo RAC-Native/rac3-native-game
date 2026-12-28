@@ -8,8 +8,10 @@ namespace rac3 {
 // orig: (none) The host model of the grouped Options pages: the pause menu's
 // (gui_pages.cpp) and the main menu's (front/fe_pages.cpp). Only the list
 // widget and its cells live in EE memory.
-enum class Section { Controls, Display, Graphics, Sound, Gameplay, Controller, Style, Camera, Buttons, Mouse, Feedback };
+enum class Section { Controls, Display, Graphics, Sound, Gameplay, Controller, Style, Camera, Buttons, Mouse, Feedback, Mods };
 constexpr int kSections = static_cast<int>(Section::Controller); // those the Options list itself shows
+// A page of Controls (Mods is the main menu's own, shown when there are mods).
+constexpr bool controls_page(Section s) { return s >= Section::Controller && s <= Section::Feedback; }
 enum class RowType { Choice, Toggle, Slider, Action, Reset, Controller, Tab };
 struct PauseRow {
     std::string name, value, help;

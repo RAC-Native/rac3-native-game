@@ -297,7 +297,7 @@ def write_if_changed(path: str, text: str) -> None:
 
 
 def main():
-    # Usage: gen_vk_shaders.py <out_dir> [<glslc or glslangValidator>]
+    # Usage: gen_vk_shaders.py <out_dir> [<glslc or glslangValidator> [<the engine's src/>]]
     # Writes <out_dir>/runtime/vk/vk_shaders.h (the arrays' declarations, with their sizes) and <out_dir>/vk_shaders.cpp
     # (their SPIR-V). Without a compiler the arrays are one word each and kAvailable is false: the renderer then does not
     # start (main.cpp calls vk::init_no_shaders, the game stays on OpenGL).

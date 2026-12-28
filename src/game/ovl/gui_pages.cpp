@@ -47,7 +47,7 @@ int g_n = 0;
 constexpr uint32_t kL1 = 0x4, kR1 = 0x8, kBack = 0x10;
 constexpr int kWindow = 6, kCapacity = 24;
 constexpr const char* titles[] = {"CONTROLS", "DISPLAY", "GRAPHICS", "Audio and Language", "GAMEPLAY",
-                                  "Controller", "Style", "CAMERA", "Buttons", "Mouse", "Feedback"};
+                                  "Controller", "Style", "CAMERA", "Buttons", "Mouse", "Feedback", "Mods"};
 constexpr uint32_t kPauseText = 0x7e20;
 constexpr uint32_t kPauseBlock = 0xf0200; // 0xf0800 starts the front end
 constexpr uint32_t kTitleSlot = kPauseBlock + 7 * kSlot;
@@ -65,7 +65,7 @@ struct PauseState {
     unsigned wide = 0;
     HintLine hint;
     int mode = -1;
-    bool child() const { return section >= Section::Controller; }
+    bool child() const { return controls_page(section); }
 };
 PauseState ui;
 // Grouped lists keep Save and Load, then replace both Camera and A/V.
@@ -554,11 +554,13 @@ void menu_publish(PauseList list, Section section, int selected, int first, bool
             {"Quit Game", "Return to title", "Leave the game and return to the title screen.", 9},
         };
         static_assert(std::size(links) == kSections + 3);
+        const bool mods = front && static_cast<int>(list.rows.size()) > kSections;  // (fe_pages.cpp's rows: Mods is there)
         list = {};
         for (int i = front ? 2 : 0; i < (front ? 2 + kSections : 3 + kSections); ++i) {
             const auto& e = links[i];
             list.rows.push_back({gui_text(e.name), gui_text(e.note), gui_text(e.help), RowType::Choice, e.icon});
         }
+        if (mods) list.rows.push_back({gui_text(section_title(Section::Mods)), gui_text("Turn on or off"), gui_text("Choose the mods to play with."), RowType::Choice, 7});
         first = 0;
     }
     if (selected < 0 || selected >= static_cast<int>(list.rows.size())) return;
@@ -583,7 +585,7 @@ std::string row_prompt(const PauseRow& row) {
 
 std::string menu_title(Section section) {
     std::string title = gui_text("OPTIONS") + " > ";
-    if (section >= Section::Controller) title += gui_text("CONTROLS") + " > ";
+    if (controls_page(section)) title += gui_text("CONTROLS") + " > ";
     return title + gui_text(section_title(section));
 }
 std::string HintLine::line(const std::string& help, size_t limit) {

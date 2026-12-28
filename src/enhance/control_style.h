@@ -33,6 +33,8 @@ uint16_t control_style_pad(uint16_t buttons);
 // After each host frame's game frames, on the game's thread: the aim started, held or ended.
 // `allowed` false (an online game: its machines must keep the same memory): as Original
 void control_style_game_frame(bool allowed);
+// The Modern aim is on (any thread)
+bool control_style_aiming();
 // A DualSense's trigger effects now (Adaptive Triggers), 0 none: a kind (rac::rumble::Trigger's) << 24 | a << 16 | b << 8 | c each.
 // Returns the count of the game frames that set them: the same count for long is a game that stands still
 uint64_t control_style_triggers(uint32_t& l2, uint32_t& r2);

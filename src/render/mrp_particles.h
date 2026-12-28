@@ -12,7 +12,7 @@
 //  - the light: the zone's (the hero's light sets, as rac1's), so the particles are dim where the game's light is;
 //  - the air's colour: the level's fog colour (its block's, 0x1dfa64) tints the dust and the ash by the line's share, and the
 //    particles fade into the fog as the scene does;
-//  - indoors: what falls from the sky (rain, snow, ash) is not drawn in the interiors' table's places (mrp_interiors.inc, the lighting's).
+//  - indoors: what falls from the sky (rain, snow, ash) is not drawn in the interiors (the level's light file, the lighting's).
 // rac1's sky grid (the collision seen from above: no rain under a roof), its lava sources and its rain splashes are not ported
 // (RAC3's collision is not read yet; docs/particles.md).
 //
