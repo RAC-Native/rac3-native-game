@@ -26,12 +26,22 @@ and Graphics set to Original. OpenGL, Direct3D 12, Enhanced and missing level da
 the previous path. Look for `[native-world]` in the log for the level, anisotropy,
 draw list size, unlit ties and fallback reason.
 
-The game still builds all three chains. The frame carries an ID for the matching
+The first frame of a level keeps all three chains. Its ID selects the matching
 camera, instance list, lighting changes and moving placements. At the first terrain,
 tie or shrub mark the renderer binds the GS target and uses its XYOFFSET, ZBUF format
 and scale. A successful draw consumes all three marks. Sky, mobys, effects and the
-HUD continue to use their existing paths. The old draws are available if the first
-mark cannot draw the new scene.
+HUD continue to use their existing paths.
+
+Once the draw thread confirms that it drew this load, each world pass in the picture
+run leaves a 32-byte DMA marker in place of its geometry. The game still selects
+detail, updates morph and relight lists, allocates tie colour slots and records material
+flags. The scene worker skips the corresponding captures and VU1 walks. The hidden
+narrow run keeps its packets. A marker alone cannot replay a Classic pass.
+
+When comparing memory use `RAC3_RAMHASH_MASK=packets` on both runs. This masks
+the current packet buffers. It still reports saved packet pointers, scratch lists,
+old buffer contents after a level change and the GS readback used by the pause menu.
+Compare the behaviour traces separately and inspect any remaining RAM changes.
 
 For a three-way comparison keep the tour, asset directory and graphics settings the same.
 Use `RAC3_RENDERER=vulkan,batch` for the VU1 reference, `RAC3_RENDERER=vulkan`
