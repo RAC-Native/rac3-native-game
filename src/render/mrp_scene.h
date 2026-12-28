@@ -55,6 +55,8 @@ void mrp_scene_install();
 void mrp_scene_frame_drawn();
 // orig: (none) the scene of the packet the next kick sends (the draw frame before; null: none)
 std::shared_ptr<const MrpFrame> mrp_scene_pending();
+// orig: (none) (the game's thread) the class whose model a moby of class number `own` wears, its class pointer (+0x24) being `class_ptr`
+int16_t mrp_model_class(uint32_t class_ptr, int16_t own);
 // orig: (none) the counts (the host, at exit)
 void mrp_scene_report();
 

@@ -21,10 +21,12 @@
 #include <render/mrp_tfrag_gpu.h>
 #include <render/mrp_world_scene.h>
 #include <render/skins.h>
+#include <render/sun_casters.h>
 #include <runtime/gs/gs_draw.h>
 #include <runtime/gs/gs_draw_vk.h>
 #include <runtime/vk/vk_context.h>
 #include <runtime/vk/vk_shaders.h>
+#include <rac/vk/vk_backend.h>
 #include <runtime/gs/gs_emu.h>
 #include <runtime/vu/vu_native.h>
 #include <runtime/kernel/mods.h>
@@ -1126,7 +1128,7 @@ struct CasterOptPlan {
 };
 struct VkWorld {
     bool tried = false, ok = false;
-    VkShaderModule vs[2][kProgs] = {}, fs[12] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early; (M59) plain with drop 1, 2; the materials' (mrp_materials.h) lit, lit early; the mobys' per pixel lit, lit early, the same with a material
+    VkShaderModule vs[2][kProgs] = {}, fs[13] = {};  // vs [lit][kind]; fs: plain, early, lit, lit early; (M59) plain with drop 1, 2; the materials' (mrp_materials.h) lit, lit early; the mobys' per pixel lit, lit early, the same with a material; the lit one for a target of depth alone
     VkShaderModule cast_vs[kProgs] = {}, repl_vs[kProgs] = {}, wrepl_vs[kProgs] = {}, wreplm_vs[kProgs] = {}, replm_vs[kProgs] = {};  // (M34) the casters' first pass's / the others' / the world's (shrub, tie, moby)
     VkShaderModule ostore_vs[kProgs] = {}, owrepl_vs[kProgs] = {}, owreplm_vs[kProgs] = {};  // (M42) Original's store pass's, its world replays (shrub, tie, moby)
     VkShaderModule keep_cs[2][kProgs] = {};  // (M49) RAC3_PERF_KEEP_CS: compute vertex-keep [lit][kind] (shrub, tie, moby)
@@ -1270,6 +1272,7 @@ bool vk_world_init() {
     g_vkw.fs[9] = mod(sh::kMrpwPxEarlyFs, sizeof sh::kMrpwPxEarlyFs);
     g_vkw.fs[10] = mod(sh::kMrpwPxMatFs, sizeof sh::kMrpwPxMatFs);
     g_vkw.fs[11] = mod(sh::kMrpwPxMatEarlyFs, sizeof sh::kMrpwPxMatEarlyFs);
+    g_vkw.fs[12] = mod(sh::kMrpwLitCastFs, sizeof sh::kMrpwLitCastFs);
     g_vkw.cast_solid_vs = mod(sh::kMrpwCastSolidVs, sizeof sh::kMrpwCastSolidVs);
     const VkShaderStageFlags vs = VK_SHADER_STAGE_VERTEX_BIT, fs = VK_SHADER_STAGE_FRAGMENT_BIT;
     const VkDescriptorType sb = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, ub = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, ci = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1405,6 +1408,9 @@ VkPipeline vk_world_pipe(int pi, const vk::GraphicsPipelineDesc& d, bool dyn = f
     x.fs = var == 0 || var == 1 || var == 3 || var == 9 ? VK_NULL_HANDLE : var == 10 ? g_vkw.fs[2] : var >= 5 ? g_vkw.fs[early ? 3 : 2] : var >= 2 ? g_vkw.fs[2] : g_vkw.fs[(lit ? 2 : 0) + (early ? 1 : 0)];
     }
     if (mat && pi < kPxProgs) x.fs = g_vkw.fs[early ? 7 : 6];
+    // (the shadow maps' cut-outs: the same tests and no colour written, which a target without one does not take. Direct3D 12 keeps the
+    // whole program: its stages must agree on every input's register)
+    if (x.fs == g_vkw.fs[2] && t.color_view == VK_NULL_HANDLE && vk::backend() == vk::Backend::kVulkan) x.fs = g_vkw.fs[12];
     if (x.vs == VK_NULL_HANDLE) return VK_NULL_HANDLE;
     x.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     x.cull_mode = VK_CULL_MODE_NONE;
@@ -4618,8 +4624,10 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
         lighting_frame_off();
         materials_off();
         rac3::g_moby_no_shadows.store(0, std::memory_order_relaxed);
+        sun_casters_want(false);
         return;
     }
+    sun_casters_want(lighting_cascades() > 0);
     rac3::g_moby_no_shadows.store(lighting_cascades() > 0 ? rac3::kNoShadowsPasses : 0, std::memory_order_relaxed);
     ++g_cst.frames;
     ++g_lit_frames;
@@ -4695,10 +4703,13 @@ void lit_frame(const gs::HostDrawCtx& c, const WorldFrame& wf, const uint64_t* r
             g_vkw.wpc_pos_serial = 0;
             cast_keep_begin(S);
         }
+        // (the world and the mobys out of the view from the engine's models, when they are there: the frame draws only what its view takes)
+        const bool world_casts = lighting_cascades() > 0 && sun_casters_begin(wf.cap->casters);
         for (int k = 0; k < lighting_cascades(); ++k) {
             const prof::Zone cz(static_cast<prof::Stage>(prof::kGpuShadowCasc0 + std::min(k, 2)));  // (M34: each cascade's GPU time)
             lighting_cascade_begin(k, vp);
-            draw_casters(S, regs0, hs, v, vp, nullptr);
+            draw_casters(S, regs0, hs, v, vp, nullptr, world_casts);
+            if (world_casts) sun_casters_draw(k);
             cast_keep_next();
         }
         if (lighting_point_cubes() > 0) {

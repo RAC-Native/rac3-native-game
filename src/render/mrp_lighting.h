@@ -16,10 +16,10 @@
 //  - the fragment shader takes the sun's term off the vertex colour where the shadow maps hide the sun (rac1's sh_apply, SH_POINTS),
 //    before the GS's texture function, and adds the point lights (sh_points);
 //  - the shadow pass runs at the frame's first world place (mrp_world_draw_mark), before anything is drawn: every world and moby
-//    draw of the frame's scene, depth only, into each cascade.
+//    draw of the frame's scene, depth only, into each cascade; on Vulkan the world and the mobys out of the view from the engine's
+//    models in their place (sun_casters.h).
 //
-// What RAC3 lacks against rac1 (docs/lighting.md "RAC3"): no off-view casters (rac1's mrp_world_static capsules: only what the frame
-// draws casts), no static cache (every caster drawn each frame), no automatic emitters, no lights on objects (of the level files,
+// What RAC3 lacks against rac1 (docs/lighting.md "RAC3"): no static cache (every caster drawn each frame), no automatic emitters, no lights on objects (of the level files,
 // data/lights/levelNN.txt, the engine's rac::look: the lights placed by hand, the sun, its rays, the interiors, and with mrp_materials.h
 // the materials and the glow), the mobys relit as the world is (their colours are the EE skinning's, lit already: rac1's SH_SPLIT needs
 // its GPU skinning's two colours, not ported).
@@ -31,6 +31,7 @@
 namespace rac::look {
 class Look;
 struct Surface;
+struct Cascade;
 }
 
 namespace rac3::mrpw {
@@ -66,12 +67,15 @@ int lighting_cascades();
 // (column-major); lighting_casters_end puts the GL state back for the replica (the framebuffer is bound again by host_bind)
 void lighting_cascade_begin(int k, float light_vp[16]);
 void lighting_casters_end();
+// orig: (none) (Vulkan) cascade k as the engine's casters take it (sun_casters.h) and its map's format; false: there is none this frame
+bool lighting_cascade_box(int k, rac::look::Cascade& out, uint32_t& format);
 // orig: (none) the point lights' cube shadows: how many cubes to draw, cube i's face f's target and view-projection
 int lighting_point_cubes();
 // (true: the mobys alone cast into it)
 bool lighting_cube_begin(int i, int face, float light_vp[16], float sphere[4]);
 // orig: (none) how far (the moby's origin's view depth) the mobys cast into the sun's shadows (0: no limit; Shadow Distance)
 float lighting_moby_distance();
+float lighting_moby_distance_of(int setting);  // (Shadow Distance's row: LightingSettings::distance)
 
 // The lit programs' uniforms (the snippets below)
 struct LitLocs {
