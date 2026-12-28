@@ -1,5 +1,6 @@
 #pragma once
 #include "translated_calls.h"
+#include <rac/moby/init.h>
 #include <rac/moby/layout.h>
 #include <rac/moby/lifetime.h>
 
@@ -41,6 +42,52 @@ inline void retire(OrigRegs& r) {
     TranslatedCalls::Frame frame(calls, 16, 0, 1);
     r.move(R_S0, R_A0);
     moby::moby_retire(Object(r.w(R_A0)), {LV(0x001e00a0), LV(0x001dfbc0)}, calls);
+}
+
+// 435f98 publishes at, v1 and the argument registers up through t2.
+// The call to the frame selector only returns v0 and f0 to this caller.
+struct InitCalls : TranslatedCalls {
+    explicit InitCalls(OrigRegs& regs) : TranslatedCalls(regs) {}
+    void clear(uint32_t p, uint32_t size) {
+        args({p, 0, size});
+        translated(0x40bba8, LV(0x00435f98) + 0x24, 0, false, Exchange::PreserveArgs);
+    }
+    void frames(Object m) {
+        r.set(R_A0, m.address());
+        r.set(R_V1, ee_read<uint32_t>(m.class_record() + 0x48));
+        r.f0 = ee_read<float>(m.address() + 0x2c);
+        translated(0x436350, LV(0x00435f98) + 0x1f4, 0, true, Exchange::PreserveArgs);
+    }
+};
+
+inline void init(OrigRegs& r) {
+    InitCalls calls(r);
+    TranslatedCalls::Frame frame(calls, 32, 0, 2);
+    const Object m(r.w(R_A0));
+    const moby::ClassTables tables{LV(0x001e009c), LV(0x001fdc50), LV(0x001fd200),
+                                   LV(0x001fd5c0), LV(0x001fda70), LV(0x001ffc50)};
+    moby::moby_init(m, r.w(R_A1), tables, calls);
+    const auto slot = ee_read<uint8_t>(m.address() + 0x22);
+    r.set(R_T0, 0x7f80);
+    r.set(R_T1, 0x7f);
+    r.set(R_T2, slot);
+    r.set(R_A2, 0x80);
+    r.set64(R_A3, 0x0040404000000000ull);
+    const auto model = m.class_record();
+    if (!model) {
+        const auto update = ee_read<uint32_t>(m.address() + 0x64);
+        r.set(R_V0, update ? tables.fallback + 4 * slot : 7);
+        r.set(R_V1, update);
+        r.set(R_A0, tables.fallback);
+        r.set(R_A1, 5);
+        return;
+    }
+    r.set(R_AT, 0x3f800000);
+    r.f0 = ee_read<float>(m.address() + 0x2c);
+    r.set(R_V0, model);
+    r.set(R_V1, ee_read<uint8_t>(m.address() + 0x7e));
+    r.set(R_A0, ee_read<uint8_t>(model + 0x47));
+    r.set(R_A1, model);
 }
 
 }  // namespace rac3::lifetime_bridge

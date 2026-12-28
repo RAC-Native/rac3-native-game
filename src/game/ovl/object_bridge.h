@@ -13,6 +13,7 @@ struct Entry {
 };
 // Level 1. The getter preserves the upper halves of at and v1.
 inline constexpr Entry kEntries[] = {
+    {0x435f98, "moby_init", &port_hook<lifetime_bridge::init, 1, 0xe>},
     {0x436220, "moby_retire", &port_hook<lifetime_bridge::retire, 1, 0x8300f00a>},
     {0x437108, "moby_anim_rec_start", &port_hook<animation_bridge::start, 1, 0x03f0f00a>},
     {0x43ce28, "moby_chain_matrices", &port_hook<chain_bridge::pose<moby::ChainOutput::Matrix>, 1, chain_bridge::kLive>},
