@@ -63,6 +63,8 @@ struct Drawing {
     std::unique_ptr<WorldBindings> bindings;
     std::unique_ptr<rac::level::LevelDrawer> drawer;
     rac::scene::DrawList casters;
+    std::vector<rac::scene::Sphere> bounds;
+    const rac::level::LevelModel* loaded = nullptr;
     std::optional<rac::level::WorldFrames::Taken> current;
     uint64_t frame = ~uint64_t{0};
     uint32_t prepared = 0;
@@ -217,7 +219,12 @@ bool prepare_world(const World& world, bool sun_started) {
         return false;
     }
     d.prepared = world.id;
-    d.casters.items.clear();
+    if (d.loaded != f.model.get()) {
+        d.loaded = f.model.get();
+        d.bounds.clear();
+        for (const auto& item : f.model->instances) d.bounds.push_back(item.bounds);
+    }
+    for (const auto& move : d.current->moved) d.bounds[move.instance] = move.bounds;
     return true;
 }
 
@@ -226,10 +233,26 @@ bool prepare_world(const World& world, bool sun_started) {
 void cast_world(const float* vp) {
     auto& d = *drawing;
     const auto& f = d.current->frame;
-    if (d.casters.items.empty()) {
-        d.casters = f.list;
-        rac::scene::keep_items(d.casters, [](const auto&, const auto& g) { return g.part != rac::scene::Part::Far; });
+    // Cull each face separately. A lamp can have six faces, each covering
+    // only a few of the chunks in the view. vp has GL's -W .. W depth.
+    struct Plane { float x, y, z, w, length; };
+    Plane planes[6];
+    for (int i = 0; i < 6; ++i) {
+        const auto row = [&](int j) { return vp[j + 3] + (i & 1 ? -vp[j + i / 2] : vp[j + i / 2]); };
+        auto& p = planes[i];
+        p = {row(0), row(4), row(8), row(12), 0};
+        p.length = std::sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
     }
+    d.casters = f.list;
+    rac::scene::keep_items(d.casters, [&](const auto& item, const auto& group) {
+        if (group.part == rac::scene::Part::Far) return false;
+        const auto& b = d.bounds[item.instance];
+        const auto& c = b.centre;
+        for (const auto& p : planes)
+            if (p.x * c.x + p.y * c.y + p.z * c.z + p.w < -p.length * b.radius) return false;
+        return true;
+    });
+    if (d.casters.items.empty()) return;
     vk::ensure_rendering();
     d.device->begin_external(vk::cmd(), static_cast<int>(vk::frame_index()), false);
     bool ok = d.device->join_rendering(0, vk::current_target().depth_format, 0);
