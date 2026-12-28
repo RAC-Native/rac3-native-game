@@ -202,7 +202,7 @@ def native_receiver():
         src = f.read().replace("// RAC3_LIGHTING", lit + head)
     defines = "".join(f"#define {d} 1\n" for d in ("MRP_LIT", *MAT_DEFINES))
     src = vk_form("#version 460\n" + defines + src, [(block, _LBLOCK[1])], {"uShMap": (0, 11), "uPtMap": (0, 9)}, _WLOC)
-    return src.replace("void main() {", MAT_FS + "void main() {")
+    return src.replace("// RAC3_MATERIALS", MAT_FS)
 
 
 def world_vs(kind, lit, cast=False, replay=False, world=False, merged=False, cmerged=False, orig=None, px=False):

@@ -34,6 +34,7 @@ float cube_visibility(samplerCubeArray depths, vec4 p, float ref) {
 }
 
 // RAC3_LIGHTING
+// RAC3_MATERIALS
 #endif
 
 void main() {
