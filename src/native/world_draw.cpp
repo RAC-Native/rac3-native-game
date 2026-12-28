@@ -5,6 +5,9 @@
 #include <game/level_map.h>
 #include <mrp/frame_hooks.h>
 #include <native/level_adapter.h>
+#include <native/world_bindings.h>
+#include <render/mrp_lighting.h>
+#include <rac/scene/keep_casters.h>
 #include <render/mrp_world_scene.h>
 #include <render/render_view.h>
 #include <runtime/gs/gs_draw.h>
@@ -57,7 +60,9 @@ rac::scene::Wind wind() {
 
 struct Drawing {
     std::shared_ptr<rac::gpu::Device> device;
+    std::unique_ptr<WorldBindings> bindings;
     std::unique_ptr<rac::level::LevelDrawer> drawer;
+    rac::scene::DrawList casters;
     std::optional<rac::level::WorldFrames::Taken> current;
     uint64_t frame = ~uint64_t{0};
     uint32_t prepared = 0;
@@ -85,10 +90,11 @@ struct Drawing {
         device = scene_device();
         if (!device) return;
         const auto ids = rac::scene::scene_shader_ids(kFirstShader);
-        drawer = std::make_unique<rac::level::LevelDrawer>(*device, ids.world, vk::kFramesInFlight);
+        bindings = std::make_unique<WorldBindings>(*device);
+        drawer = std::make_unique<rac::level::LevelDrawer>(bindings->device(), ids.world, vk::kFramesInFlight);
         shadow = ids.shadow;
         drawer->renderer().set_shine(ids.shine);
-        std::fprintf(stderr, "[native-world] Vulkan Original, anisotropy %s\n", vk::has_anisotropy() ? "on" : "off");
+        std::fprintf(stderr, "[native-world] Vulkan, anisotropy %s\n", vk::has_anisotropy() ? "on" : "off");
     }
 };
 Drawing* drawing = nullptr;
@@ -99,7 +105,7 @@ bool can_omit_chains() {
 #if RAC3_HAS_NATIVE_CASTERS
     // Keep the complete packet until the drawing thread has actually drawn this load.
     if (!enabled() || !vk::is_active() || vk::backend() != vk::Backend::kVulkan ||
-        !mrpw::g_world_renderer.load() || enhance::graphics().enhanced || !lv_here() || dispatch_front()) return false;
+        !mrpw::g_world_renderer.load() || !lv_here() || dispatch_front()) return false;
     const auto* ram = ee_get_ram_base();
     return ram && level.gc.model && level.number == dispatch_overlay() && level.generation == lv_generation() &&
            drawn_generation.load() == level.generation && !level.gc.is_other({ram, 32u << 20}, level.tables);
@@ -115,7 +121,6 @@ World put_world(int number, const mrpw::RenderView& view, unsigned passes) {
     if (!vk::is_active()) reason = "OpenGL";
     else if (vk::backend() != vk::Backend::kVulkan) reason = "Direct3D 12";
     else if (!mrpw::g_world_renderer.load()) reason = "batch renderer";
-    else if (enhance::graphics().enhanced) reason = "Graphics Enhanced";
     else if (!view.ok || !lv_here() || number != dispatch_overlay()) reason = "no active level view";
     static const char* last = nullptr;
     if (reason && reason != last) std::fprintf(stderr, "[native-world] Classic: %s\n", reason);
@@ -158,6 +163,11 @@ World put_world(int number, const mrpw::RenderView& view, unsigned passes) {
     }
     rac::scene::cull_world(gc.world(), f.view, f.list);
     const size_t unlit = gc.leave_unlit(f.list);
+    for (const auto& group : f.list.groups)
+        if (gc.classes[group.cls].kind == WorldKind::Terrain) {
+            result.terrain = true;
+            break;
+        }
     static uint32_t id = 0;
     if (++id == 0) ++id;
     result.id = f.id = id;
@@ -175,7 +185,7 @@ World put_world(int number, const mrpw::RenderView& view, unsigned passes) {
 }
 
 #if RAC3_HAS_NATIVE_CASTERS
-bool draw_world(const World& world, const gs::HostDrawCtx& ctx, const gs::DrawState& state) {
+bool prepare_world(const World& world, bool sun_started) {
     if (!world.id || !gs::perf_original_on(1) || !vk::is_active() || vk::backend() != vk::Backend::kVulkan) return false;
     if (!drawing) {
         drawing = new Drawing;
@@ -187,35 +197,79 @@ bool draw_world(const World& world, const gs::HostDrawCtx& ctx, const gs::DrawSt
     const auto now = vk::frame_number();
     const int slot = static_cast<int>(vk::frame_index());
     if (d.frame == now && d.prepared != world.id) return false;  // don't recycle buffers still being recorded
-    // A skipped frame must leave its colour changes and movements queued for the next one.
-    gs::HostState target;
+    if (d.frame == now) return true;
+    const bool repeat = d.current && d.current->frame.id == world.id;
+    if (!repeat) d.current = frames.take(world.id);
+    if (!d.current) return false;
+    const auto& f = d.current->frame;
+    vk::end_rendering();
+    d.frame = now;
+    d.prepared = 0;
+    // LevelCaster and LevelDrawer share a descriptor pool. Only the first
+    // user of this slot may reset it, before recording any shadow draws.
+    d.device->begin_external(vk::cmd(), slot, !sun_started);
+    d.bindings->begin(f.model->mesh);
+    std::string error;
+    const bool ok = d.drawer->begin_frame(slot, f.model, d.current->relit(), world.wind, error, d.current->moved);
+    d.device->end_external();
+    if (!ok) {
+        if (!error.empty()) std::fprintf(stderr, "[native-world] Classic: %s\n", error.c_str());
+        return false;
+    }
+    d.prepared = world.id;
+    d.casters.items.clear();
+    return true;
+}
+
+// The same visible geometry that supplied the game's fallback sun maps
+// and local shadows. A distant shrub picture never casts a second shadow.
+void cast_world(const float* vp) {
+    auto& d = *drawing;
+    const auto& f = d.current->frame;
+    if (d.casters.items.empty()) {
+        d.casters = f.list;
+        rac::scene::keep_items(d.casters, [](const auto&, const auto& g) { return g.part != rac::scene::Part::Far; });
+    }
+    vk::ensure_rendering();
+    d.device->begin_external(vk::cmd(), static_cast<int>(vk::frame_index()), false);
+    bool ok = d.device->join_rendering(0, vk::current_target().depth_format, 0);
+    if (ok) {
+        rac::scene::CastView map;
+        map.towards = 1;
+        d.bindings->caster_matrix(vp);
+        ok = d.drawer->renderer().cast(map, f.view, d.casters, rac::scene::scene_shader_ids(kFirstShader).cast);
+        d.bindings->caster_matrix(nullptr);
+        d.device->leave_rendering();
+    }
+    d.device->end_external();
+    if (!ok) std::fprintf(stderr, "[native-world] could not cast world shadows\n");
+}
+
+bool draw_world(const World& world, const mrpw::RenderView& camera, const gs::HostDrawCtx& ctx, const gs::DrawState& state, gs::HostState& target) {
     if (!gs::host_bind(ctx, state, target) || target.depth_mode != 2) {
         static bool warned = false;
         if (!warned) std::fprintf(stderr, "[native-world] Classic: no GS depth target at first mark\n");
         warned = true;
         return false;
     }
-    const bool repeat = d.current && d.current->frame.id == world.id;
-    if (!repeat) d.current = frames.take(world.id);
-    if (!d.current) return false;
+    if (!prepare_world(world, false)) return false;
+    auto& d = *drawing;
     const auto& f = d.current->frame;
+    const int slot = static_cast<int>(vk::frame_index());
     auto view = f.view;
     double a, b;
     mrpw::render_gs_depth(gs::field(state.zbuf, 24, 4), a, b);
     view.depth = {false, float(a + b * world.z), float(b * world.inverse)};
-    if (d.frame != now) {
-        vk::end_rendering();
-        d.frame = now;
-        d.prepared = 0;
-        d.device->begin_external(vk::cmd(), slot, true);
-        std::string error;
-        const bool ok = d.drawer->begin_frame(slot, f.model, d.current->relit(), world.wind, error, d.current->moved);
-        d.device->end_external();
-        if (!ok) {
-            if (!error.empty()) std::fprintf(stderr, "[native-world] Classic: %s\n", error.c_str());
+    if (mrpw::lighting_active()) {
+        const auto* sun = d.bindings->receivers(slot, camera);
+        if (!sun) {
+            std::fprintf(stderr, "[native-world] Classic: no lighting buffers\n");
+            drawn_generation.store(0);
             return false;
         }
-        d.prepared = world.id;
+        rac::scene::SunLight light;
+        light.on = true;
+        d.drawer->renderer().set_light(light, rac::scene::scene_shader_ids(kFirstShader).lit, sun);
     }
     vk::ensure_rendering();
     const auto& rt = vk::current_target();
@@ -246,7 +300,9 @@ bool draw_world(const World& world, const gs::HostDrawCtx& ctx, const gs::DrawSt
     return drawn;
 }
 #else
-bool draw_world(const World&, const gs::HostDrawCtx&, const gs::DrawState&) { return false; }
+bool prepare_world(const World&, bool) { return false; }
+void cast_world(const float*) {}
+bool draw_world(const World&, const mrpw::RenderView&, const gs::HostDrawCtx&, const gs::DrawState&, gs::HostState&) { return false; }
 #endif
 
 }  // namespace rac3::native

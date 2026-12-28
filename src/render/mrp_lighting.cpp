@@ -988,6 +988,12 @@ void lighting_vk_maps(uint64_t* map, uint64_t* cube) {
     *cube = reinterpret_cast<uint64_t>(g_vk.cube.image != VK_NULL_HANDLE ? g_vk.cube.view : vk::dummy_depth_cube_array().view);
 }
 
+void lighting_world_depth(double z, double inverse) {
+    g_zab[0] = static_cast<float>(z);
+    g_zab[1] = static_cast<float>(inverse);
+    g_focal[0] = g_focal[1] = 0;  // use the frame's view tangents
+}
+
 void lighting_set_depth(const float* f) {
     // the record's rows R0 R1 R2 T (each x y z w: the moby's axes and origin in the projection's frame; w the view depth), the offset
     // (x y z), the numerator: P2 = alpha w + beta (the projection's z row), Z = off_z + num P2 / w = (off_z + num alpha) + num beta / w

@@ -5,6 +5,7 @@
 namespace rac3::gs {
 struct DrawState;
 struct HostDrawCtx;
+struct HostState;
 }
 namespace rac3::mrpw {
 struct RenderView;
@@ -15,7 +16,7 @@ namespace rac3::native {
 // Carried with the packet whose marks will be drawn, including across a pause.
 struct World {
     uint32_t id = 0, generation = 0;
-    bool marker_only = false;
+    bool marker_only = false, terrain = false;
     rac::scene::Wind wind;
     float centre_x = 0, centre_y = 0;  // GS pixels before XYOFFSET
     double z = 0, inverse = 0;  // GS Z = z + inverse / view depth
@@ -24,6 +25,9 @@ struct World {
 inline bool marker_only = false;
 bool can_omit_chains();
 World put_world(int level, const mrpw::RenderView& view, unsigned passes);
-bool draw_world(const World& world, const gs::HostDrawCtx& ctx, const gs::DrawState& state);
+// Shared between the shadow and colour passes on the rendering thread.
+bool prepare_world(const World& world, bool sun_started);
+void cast_world(const float* vp);
+bool draw_world(const World& world, const mrpw::RenderView& view, const gs::HostDrawCtx& ctx, const gs::DrawState& state, gs::HostState& target);
 
 }  // namespace rac3::native
