@@ -170,6 +170,12 @@ constexpr Text kTexts[] = {
     {{"ADVANCED", "AVANCÉ", "ERWEITERT", "AVANZADO", "AVANZATE"}},  // (rac1)
     {{"SOUND", "SON", "AUDIO", "SONIDO", "AUDIO"}},  // (game: 0x146)
 
+    // Options > Display, as in RAC2
+    {{"World Renderer", "Rendu du décor", "Weltdarstellung", "Dibujo del mundo", "Disegno del mondo"}},
+    {{"Classic", "Classique", "Klassisch", "Clásico", "Classico"}},
+    {{"Native", "Natif", "Nativ", "Nativo", "Nativo"}},
+    {{"Choose how the levels are drawn.", "Choisit le rendu des niveaux.", "Wie die Level gezeichnet werden.",
+      "Cómo se dibujan los niveles.", "Come vengono disegnati i livelli."}},
     // Graphics: the rows
     {{"Renderer", "Moteur de rendu", "Renderer", "Renderizador", "Renderer"}},  // (M23: rac1's; French ours)
     {{"GPU", "GPU", "GPU", "GPU", "GPU"}},  // (rac1)

@@ -30,6 +30,8 @@
 #include <game/level_map.h>
 #include <perf/vu0l_ops.h>
 #include <perf/vu0s.h>
+#include <native/world_check.h>
+#include <native/world_draw.h>
 #include <perf/world_hand.h>
 
 #include <cstdio>
@@ -518,6 +520,21 @@ L_4aff80:;
         if (c) goto L_4b05d4;
     }
 L_4affc0:;
+    // Both chain builders also request the two effect packets at 0x4013xx.
+    // Reproduce their material test (0x4b0d88 and 0x4b2154) while the chosen
+    // detail is known. The flag is shared with the mobys later in the frame.
+    if (native::marker_only && !(LW(LV(0x001dbce0u)) & 2)) {
+        const uint32_t base = LW(s0.w() + 4 * a2.w());
+        const uint32_t n = LBU(s0.w() + 0xc + a2.w());
+        for (uint32_t j = 0; j < n; ++j) {
+            const uint32_t packet = base + j * 16;
+            if ((LBU(packet + 0xe) & 8) + LBU(packet + 0xb) == 8) {
+                SW(LV(0x001dbce0u), LW(LV(0x001dbce0u)) | 2);
+                break;
+            }
+        }
+    }
+    native::note(native::Pass::Tie, s6.w(), a2.w());
     set32(at, t8.w() << 12);
     set32(v0, zero.w() + 0x7f);
     t1.lo = t1.lo >> 32;
@@ -538,6 +555,13 @@ L_4affc0:;
         if (c) goto L_4b035c;
     }
 L_4b0000:;
+    if (native::marker_only) {
+        // Preserve the offsets in the class lists, including each lighting form,
+        // but do not build, light or transfer matrices for the VU1 chain.
+        const uint32_t flags = LHU(s0.w() + 0x3c);
+        set32(t8, t8.w() + 6 + ((flags & 0x40) ? 1 : (flags & 0x20) ? 4 : 0));
+        goto L_4afce0;
+    }
     LQC(9, t7.w() + 0x0);
     set32(at, zero.w() + 0x80);
     LQC(10, t7.w() + 0x10);
@@ -1320,6 +1344,7 @@ bool tie_pass(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in, ui
         c.sp = g_xr[29];
         c.s8 = g_xr[30];
         c.ra = g_xr[31];
+        native::observed(native::Pass::Tie);
         c.setup();
         c.classes();
         S.out();
@@ -1445,6 +1470,8 @@ bool tie_pass(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in, ui
     t8 = g_xr[24];
     t9 = g_xr[25];
     s8 = g_xr[30];
+    // 0x4b2aa0 above allocated the slots and prepared the relight lists.
+    if (native::marker_only) goto restore_pass;
     // VU0's microcode; 0x4b0990 (VU0 micro programs); 0x4b1d60
     set32(a0, 0x001159b0u);
     set32(ra, LV(0x004af728u));
@@ -1501,6 +1528,7 @@ bool tie_pass(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in, ui
     set32(v0, v0.w() + 0x20);
     set32(at, (LV(0x001e10e8u) + 0x8000u) & 0xffff0000u);  // (the lui of the store's address: the level's)
     SW(LV(0x001e10e8u), v0.w());
+restore_pass:
     set32(sp, sp.w() + 0x10);
     g_xr[1] = at;
     g_xr[3] = v1;

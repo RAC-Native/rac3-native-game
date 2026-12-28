@@ -25,6 +25,8 @@
 #include <game/level_map.h>
 #include <perf/vu0l_ops.h>
 #include <perf/vu0s.h>
+#include <native/world_check.h>
+#include <native/world_draw.h>
 #include <perf/world_hand.h>
 
 #include <cstdio>
@@ -635,6 +637,8 @@ void Cull::tfrags() {
                     }
                 }
             }
+            if (native::marker_only) continue;  // the morph and relight lists are complete for this chunk
+            native::note(native::Pass::Ground, s3.w(), lod);
             if (lod == 0) {  // (0x4ae0a8) 4 quadwords: its LOD 0, the morph's
                 v0.lo = LHU(s4.w() + 0x16);
                 v1.lo = LBU(s4.w() + 0x20);
@@ -764,7 +768,7 @@ void Cull::finish() {
     wait_d8_slow();
     // (0x4ae640) the clipped tfrags
     set32(s0, CLIP_QUEUE);
-    if (s0.lo != s1.lo) {
+    if (!native::marker_only && s0.lo != s1.lo) {
         program(0x00107120u);
         setup_part();
         for (;;) {  // (0x4ae6b0)
@@ -773,6 +777,7 @@ void Cull::finish() {
                 set32(s4, LW(s0.w() + 0x0));
                 if (c) break;
             }
+            native::note(native::Pass::Ground, s4.w(), 0);  // the clipping program
             set32(s0, s0.w() + 0x4);
             set32(t2, zero.w() + 0x2);
             set32(t3, LW(s4.w() + 0x10));
@@ -977,6 +982,7 @@ bool tfrag_pass(uint64_t a0_in, uint64_t a1_in, uint64_t a2_in, uint64_t a3_in, 
         c.sp = g_xr[29];
         c.s8 = g_xr[30];
         c.ra = g_xr[31];
+        native::observed(native::Pass::Ground);
         c.setup();
         c.tfrags();
         c.finish();

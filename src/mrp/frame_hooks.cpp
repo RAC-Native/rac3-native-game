@@ -1,5 +1,7 @@
 // See frame_hooks.h.
 #include <mrp/frame_hooks.h>
+#include <native/world_check.h>
+#include <native/world_draw.h>
 
 #include <game/level_map.h>
 #include <game/dispatch.h>
@@ -207,8 +209,20 @@ eer::TrRet on_call(size_t i, TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, u
         if (g_after_camera != nullptr) g_after_camera();
         return r;
     }
+    const bool check_world = kind == kPassFrame && native::checking();
+    if (kind == kPassFrame) native::marker_only = native::can_omit_chains();
+    if (check_world) native::check_begin();
     const uint32_t first = cursor();
     const eer::TrRet r = run();
+    if (native::marker_only && kind >= kPassTfrag && kind <= kPassShrub && cursor() > first) {
+        // A CNT with one quadword of VIF NOPs keeps the pass in the game's DMA
+        // stream. No geometry, REF or VU1 start crosses the render-thread boundary.
+        ee_write<uint64_t>(first, 0x10000001u);
+        ee_write<uint64_t>(first + 8, 0);
+        ee_write<uint64_t>(first + 16, 0);
+        ee_write<uint64_t>(first + 24, 0);
+        ee_write<uint32_t>(LV(kCursor), first + 32);
+    }
     const uint32_t end = cursor();
     const PassRange pr{kind, first, end};
     g_cur.push_back(pr);
@@ -222,7 +236,9 @@ eer::TrRet on_call(size_t i, TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, u
         g_cur.clear();
         g_last_poses.swap(g_cur_poses);
         g_cur_poses.clear();
+        if (check_world) native::check_end();
         if (g_frame_observer != nullptr) g_frame_observer();
+        native::marker_only = false;
     } else if (g_cur.size() > 65536) {  // (a mode drawing without the draw frame: bounded)
         g_cur.clear();
         g_cur_poses.clear();

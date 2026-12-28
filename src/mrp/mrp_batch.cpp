@@ -239,6 +239,20 @@ uint64_t GpuWords::vk_buffer(uint32_t slot) {
     return reinterpret_cast<uint64_t>(b.buffer);
 }
 
+// The CPU templates outlive the last frame. Their two GPU copies belong to this device.
+void GpuWords::vk_shutdown() {
+    const std::lock_guard<std::mutex> hold(lock_);
+    for (unsigned k = 0; k < 2; ++k) {
+        auto* b = static_cast<vk::GpuBuffer*>(vk_buf_[k]);
+        if (!b) continue;
+        vk::destroy_buffer_now(*b);
+        delete b;
+        vk_buf_[k] = nullptr;
+        vk_uploaded_[k] = 0;
+        vk_dirty_[k].clear();
+    }
+}
+
 namespace {
 std::shared_ptr<FrameWords> g_frame;
 const FrameWords* g_on_gpu = nullptr;  // (the records the buffer holds: identity only)
