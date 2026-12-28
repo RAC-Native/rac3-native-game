@@ -1183,7 +1183,7 @@ ground's vertices; levels 31 to 34 have a backdrop behind everything and need no
 - `RAC3_PERF_OPAQUE=0|1|2`, `RAC3_PERF_PKT_MEMO=0|1|2` (M9: rac1's held opaque runs and the instances' memo; 2 their checks),
   `RAC3_PERF_COPIES=0`, `RAC3_PERF_XGKICK=0` (M8's) - each on by default, `=0` as before.
 - `RAC3_RENDERER=vulkan|opengl|auto` (M23: the graphics API for one run, [vulkan.md](vulkan.md); comma-separated with the words below),
-  `RAC3_VK_FAIL=loader|check|first|crash|lost`, `RAC3_VK_MARKERS=1`, `RAC3_VK_VALIDATION=1`, `RAC3_VK_PIPELINE_CACHE=0|1` (rac1's).
+  `RAC3_VK_FAIL=loader|check|first|lost`, `RAC3_VK_VALIDATION=1`, `RAC3_VK_PIPELINE_CACHE=0|1` (rac1's).
 - `RAC3_RENDERER=mrp1|batch` (a player's switch; the debug menu's Rendering tab, `RAC3_DEVMENU_DO=<frame>:renderer:mrp1`):
   rac1's renderer (the default when the setup exported its assets) or the batch MRP (the default for the batch MRP's checks).
 - `RAC3_GRAPHICS="key value,.."` (testing) the Graphics settings for a run (settings.md); `RAC3_VIEW_PROJ_CHECK=1` the projection

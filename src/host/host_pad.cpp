@@ -10,6 +10,7 @@
 #include <game/lib/libpad.h>
 #include <host/game_input.h>
 #include <rac/control/menu.h>
+#include <rac/crash/crash.h>
 #include <rac/pad/dualsense.h>
 #include <rac/pad/rumble.h>
 #include <runtime/kernel/ee_memory.h>
@@ -413,6 +414,8 @@ void vibration_frame(uint64_t frame) {
 
 }  // namespace
 
+void host_pad_mappings() { load_controller_db(); }
+
 void host_pad_init(GLFWwindow* win, bool headless) {
     g_headless = headless;
     g_input_log = std::getenv("RAC3_HOST_INPUT_LOG") != nullptr;
@@ -534,6 +537,7 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
     if (!idle) s.buttons = menu_mouse::pad(s.buttons);  // (the menus' pointer: its presses added)
     if (menu_exit.filter(s.buttons)) {
         std::fprintf(stderr, "[menu] Exit to Desktop chosen\n");
+        rac::crash::closing();  // (an end asked for: a crash on the way out is none)
         glfwSetWindowShouldClose(win, GLFW_TRUE);
     }
     s.buttons = enhance::control_style_pad(s.buttons);  // (Modern: L2 the aim's, R2 the fire button while it is on)
