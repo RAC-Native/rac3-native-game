@@ -75,3 +75,14 @@ pass uses the same GS target and the projection saved with the world frame.
 
 For comparisons use Classic Enhanced for the effect of lighting. The batch
 reference shows the original geometry and colours without Enhanced effects.
+
+### Frame alpha in both graphics modes
+
+The bloom packet tests whether the stored alpha times 64/128 exceeds 64.
+A scene texture normally stores twice the GS alpha, capped at 255. That
+loses the distinction between ordinary opaque surfaces (128) and the ties
+that should light up (above 128). When every texel of a tie layer is
+opaque and some exceed 128, the device adapter keeps the GS alpha bytes in
+that layer. The opaque receivers use the layer flag to write those values
+to the frame. The drop-shadow pass raises lower values to 128, preserving
+the brighter ones. The game's own effect still produces the halos.
