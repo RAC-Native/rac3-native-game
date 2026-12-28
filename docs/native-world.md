@@ -22,7 +22,7 @@ reference decisions. It is excluded from the comparison. Disabled passes count t
 
 Build with glslc and the same engine revision as above. Run with
 `RAC3_RENDERER=vulkan RAC3_NATIVE_WORLD=draw ./build/rac3-native --debug-tools`
-and Graphics set to Original. OpenGL, Direct3D 12, Enhanced and missing level data use
+with Graphics set to Original or Enhanced. OpenGL, Direct3D 12 and missing level data use
 the previous path. Look for `[native-world]` in the log for the level, anisotropy,
 draw list size, unlit ties and fallback reason.
 
@@ -54,5 +54,24 @@ Both readers use the address map and file decoder in `src/native/level_adapter.c
 The caster worker only reads files. The game thread matches the active terrain against
 the live records and supplies the UV matrices and alpha thresholds for drawing.
 The two renderers share a Vulkan device and shader table on the render thread.
-Each keeps its own level model and frame data. Switching Graphics to Enhanced still
-uses Classic for the picture.
+Each keeps its own level model and frame data. The first user of a Vulkan frame
+resets the shared descriptor pool. The picture continues recording into that pool.
+
+## Graphics Enhanced
+
+Select Native in Display and Enhanced in Graphics. Changing either while paused
+takes effect on resuming. See [the lighting interfaces](native-enhanced.md) for
+what is shared. The game still computes the lighting frame once. The sun uses its
+off-camera casters as before. While those load, the visible world casts instead.
+For a local light that needs the world, each cube face uses the visible scene
+meshes inside that face. The game continues to handle moby shadows.
+
+The scene vertex programs provide world positions relative to the camera. The
+three receiver variants use the game's light block, shadow views and material
+functions. The material lookup follows each layer back to its original texture
+bank and index. The device's comparison sampler filters the sun. For a cube,
+a depth gather and four comparisons reproduce the bilinear filter. The post
+pass uses the same GS target and the projection saved with the world frame.
+
+For comparisons use Classic Enhanced for the effect of lighting. The batch
+reference shows the original geometry and colours without Enhanced effects.
