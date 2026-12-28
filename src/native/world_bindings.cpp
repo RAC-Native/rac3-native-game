@@ -145,7 +145,7 @@ struct WorldBindings::Impl final : Device {
     void end_external() override { dev.end_external(); }
     void upload_image(Image* im, uint32_t layer, uint32_t mip, const Buffer* src, uint64_t off) override { dev.upload_image(im, layer, mip, src, off); }
     void upload_rect(Image* im, Rect r, const Buffer* src, uint64_t off) override { dev.upload_rect(im, r, src, off); }
-    void clear_image(Image* im, const float rgba[4]) override { dev.clear_image(im); }
+    void clear_image(Image* im, const float rgba[4]) override { dev.clear_image(im, rgba); }
     void clear_depth(Image* depth, float value) override { dev.clear_depth(depth, value); }
     void copy_regions(Image* src, Image* dst, const CopyRegion* r, uint32_t n) override { dev.copy_regions(src, dst, r, n); }
     void blit_image(Image* src, Rect s, Image* dst, Rect d, bool linear) override { dev.blit_image(src, s, dst, d, linear); }
