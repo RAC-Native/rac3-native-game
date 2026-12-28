@@ -138,6 +138,7 @@ struct Capture {
     // ranges drawn by this renderer (every moby's class in the assets) or left to the replica
     std::shared_ptr<const mrpm::MrpFrame> mobys;
     bool mobys_dry = false;
+    uint32_t casters = 0;  // what casts into the sun's maps besides what it draws (sun_casters.h); 0: nothing
     std::vector<CheckDraw> real_bstates;  // (testing, RAC3_MRPW_TFBDBG) the real tfrag B starts' VU1 states, in order
     std::vector<CheckDraw> real;  // (RAC3_MRPW_SCENE_CHECK) the real passes' draw starts in the ranges, with their kicks
     // (RAC3_MRPW_SCENE_CHECK, for the report) the spans of the streams this capture took: stream number, [first, end) offsets, its range's pass

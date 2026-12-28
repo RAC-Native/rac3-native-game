@@ -60,7 +60,11 @@ set(RAC_GAME_ENV_PREFIX RAC3_)  # (every variable the engine reads keeps its RAC
 set(RAC_GAME_NAMESPACE rac3)
 set(RAC_GAME_ENGINE_API 0)
 # the engine release engine/ is pinned to (its tag, engine/CHANGELOG.md): the configure stops when they differ
-set(RAC_GAME_ENGINE_VERSION 0.1.32)
+set(RAC_GAME_ENGINE_VERSION 0.1.33)
+if(ANDROID AND RAC_ENGINE_DIR)
+    # The Android kits share the external engine checkout.
+    set(RAC_GAME_ENGINE_VERSION 0.1.34)
+endif()
 set(RAC_GAME_TRACE_ID 3)  # (A3: the behaviour trace's header word)
 set(RAC_GAME_REQUIRED_OPTIONS -frounding-math -ffp-contract=off -fno-strict-aliasing)  # (checked by the engine)
 set(RAC_GAME_RENDERER_ROW "Options > Graphics > Renderer")  # (A2: the log's words when the GPU is lost)
@@ -80,6 +84,7 @@ if(ANDROID)
     # Mali-G720 stops updating the first world during indirect draws without buffer bounds checks.
     set(RAC_KNOB_VK_ROBUST_BUFFER_ACCESS 1)
 endif()
+set(RAC_KNOB_VK_GPU_DEVICE 1)      # (the engine's renderers on rac::vk's device: what casts into the sun's maps, src/render/sun_casters.cpp)
 # (Windows: the Direct3D 12 renderer beside Vulkan, Options > Graphics > Renderer or RAC3_RENDERER=d3d12, the engine's docs/d3d12.md.
 # RAC3_D3D12: AUTO, without dxc built without its shaders and never starting; REQUIRED, no dxc an error; OFF, left out)
 if(WIN32)
@@ -192,6 +197,8 @@ set(RAC_GAME_OPT_IN
     input      # keyboard, mouse and gamepads to the pad: src/host/game_input.h
     ui         # the mouse in the full-screen menus: src/host/menu_mouse.cpp
     look       # the levels' light files, the materials: src/render/mrp_lighting.cpp, mrp_materials.cpp
+    scene      # what casts into the sun's maps, with level: src/render/sun_casters.cpp
+    level
     skin       # what Ratchet wears: src/render/skins.cpp
     mods       # the mods' list, choices and page: src/enhance/mods_page.cpp
     games      # where the earlier games' saves are
@@ -199,6 +206,8 @@ set(RAC_GAME_OPT_IN
     progress   # the launcher's progress.json
     ps2_card   # the saves to and from PS2 memory cards
     crash      # a crash's report and message
+    safe_start # the question at the start after a crash
+    glyphs     # that question's letters and buttons
 )
 # ---- online play (docs/online-mp.md step A, testing): src/net/online.h over the engine's opt-in module net, taken only when ON ----
 option(RAC3_NET "testing: online play, step A (src/net/online.h; needs an engine with the module net)" OFF)
@@ -281,6 +290,16 @@ if(NOT RAC3_GLSLC)
     message(STATUS "Vulkan renderer: no glslc / glslangValidator found - built without its shaders (OpenGL only)")
 endif()
 add_custom_target(rac3_vk_shaders DEPENDS ${RAC3_VK_SHADERS_CPP})
+# (the engine's own renderers' shaders, for what casts into the sun's maps: src/render/sun_casters.cpp. glslc alone makes them; without
+# it only what the frame draws casts)
+set(RAC3_NATIVE_CASTERS OFF)
+if(RAC3_GLSLC)
+    get_filename_component(_rac3_glslc_name ${RAC3_GLSLC} NAME_WE)
+    if(_rac3_glslc_name STREQUAL "glslc")
+        rac_engine_scene_shaders(${RAC3_GLSLC})
+        set(RAC3_NATIVE_CASTERS ON)
+    endif()
+endif()
 add_library(rac3_vk STATIC ${RAC3_VK_SHADERS_CPP})
 target_include_directories(rac3_vk PUBLIC ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src ${RAC3_VK_SHADERS_DIR})
 target_link_libraries(rac3_vk PUBLIC volk glfw imgui)
@@ -405,6 +424,7 @@ set(RAC3_HOST_SOURCES
     src/render/hud_wide.cpp
     src/render/view_lod.cpp
     src/render/mrp_lighting.cpp  # (M12: rac1's modern lighting, docs/lighting.md)
+    src/render/sun_casters.cpp  # (what casts into the sun's maps out of the view, the engine's rac::level; docs/lighting.md)
     src/render/mrp_materials.cpp  # (rac1's Surface Detail through the engine's rac::look, docs/materials.md)
     src/render/skins.cpp  # (what Ratchet wears, through the engine's rac::skin, docs/skins.md)
     src/render/mrp_particles.cpp  # (M14: rac1's ambient particles, docs/particles.md)
@@ -456,14 +476,19 @@ target_link_libraries(rac3-native PRIVATE rac3_runtime rac3_game rac3_formats ra
 target_link_libraries(rac3-native PRIVATE rac::control)  # (the Modern control style's settings, rows and shots; docs/input.md)
 target_link_libraries(rac3-native PRIVATE rac::kept)  # (the settings kept with each save; docs/settings.md)
 target_link_libraries(rac3-native PRIVATE rac::pad)  # (A0: the gamepad's rumble and a DualSense's report, M21's, in the engine; docs/input.md)
-target_link_libraries(rac3-native PRIVATE rac::platform rac::audio rac::vk)  # (A1: the OS, the mix's limiter, the Vulkan safety net; A2: the Vulkan device context)
+target_link_libraries(rac3-native PRIVATE rac::platform rac::audio rac::vk)  # (A1: the OS, the mix's limiter; A2: the Vulkan device context)
 target_link_libraries(rac3-native PRIVATE rac::skin stb_headers)  # (src/render/skins.cpp)
 target_link_libraries(rac3-native PRIVATE rac::look)  # (the levels' light files, the materials' table and GLSL: src/render/mrp_lighting.cpp, mrp_materials.cpp)
+if(RAC3_NATIVE_CASTERS)
+    target_link_libraries(rac3-native PRIVATE rac::level rac::scene_shaders)
+    target_compile_definitions(rac3-native PRIVATE RAC3_HAS_NATIVE_CASTERS=1)
+endif()
 target_link_libraries(rac3-native PRIVATE rac::collision rac::input rac::games)  # (src/host/earlier_saves.cpp; src/perf/collision.cpp; src/host/host_pad.cpp)
 target_link_libraries(rac3-native PRIVATE rac::mods)  # (Options > Mods: src/enhance/mods_page.cpp)
 target_link_libraries(rac3-native PRIVATE rac::progress)  # (src/host/progress.cpp)
 target_link_libraries(rac3-native PRIVATE rac::ps2_card)  # (--save-list, --save-import, --save-export: src/host/main.cpp)
 target_link_libraries(rac3-native PRIVATE rac::crash)  # (a crash's report and message: src/host/crash_report.cpp)
+target_link_libraries(rac3-native PRIVATE rac::safe_start)  # (the question at the start after a crash: src/host/main.cpp, src/enhance/graphics.cpp)
 target_compile_definitions(rac3-native PRIVATE RAC3_VERSION="${PROJECT_VERSION}")
 target_link_libraries(rac3-native PRIVATE rac::ui)  # (the mouse in the full-screen menus: src/host/menu_mouse.cpp)
 target_link_libraries(rac3-native PRIVATE rac::verify)  # (A3, testing: the behaviour trace's file, the bridge guard's core)
@@ -517,7 +542,12 @@ endif()
 # ---- the skins on made-up pictures, no disc needed: cmake --build build --target rac3-skins-test (tests/skins/skins_test.cpp) ----
 add_executable(rac3-skins-test EXCLUDE_FROM_ALL tests/skins/skins_test.cpp src/render/skins.cpp src/enhance/graphics.cpp)
 target_include_directories(rac3-skins-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(rac3-skins-test PRIVATE rac::platform rac::skin stb_headers)
+target_link_libraries(rac3-skins-test PRIVATE rac::platform rac::skin rac::safe_start stb_headers)
+
+# ---- safe mode's settings, no disc needed: cmake --build build --target rac3-safe-mode-test (tests/safe_mode/safe_mode_test.cpp) ----
+add_executable(rac3-safe-mode-test EXCLUDE_FROM_ALL tests/safe_mode/safe_mode_test.cpp src/enhance/graphics.cpp)
+target_include_directories(rac3-safe-mode-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(rac3-safe-mode-test PRIVATE rac::platform rac::safe_start)
 
 # ---- the mods and their page on made-up mods, no disc needed: cmake --build build --target rac3-mods-test (tests/mods/mods_test.cpp) ----
 add_executable(rac3-mods-test EXCLUDE_FROM_ALL tests/mods/mods_test.cpp src/enhance/mods_page.cpp src/enhance/page_text.cpp)

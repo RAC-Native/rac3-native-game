@@ -8,8 +8,10 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 
 - **One shadow, not two.** With Graphics: Enhanced and the sun's shadows, the original game's shadows under the characters were drawn as
   well. Now they are hidden while the new ones are there, and back where there are none (indoors, or with Lighting: Original).
+- **Shadows that stay.** With Graphics: Enhanced on Vulkan, the sun's shadows no longer come and go as the camera turns: buildings,
+  terrain and objects out of the picture cast theirs too ([Lighting](docs/lighting.md)).
 - **Less delay between the pad and the screen with V-Sync on**, above all on a 60 Hz display: the game reads the pad after the wait for
-  the display and keeps one picture waiting to be shown, not all that fit. It starts with the engine's next release
+  the display and keeps one picture waiting to be shown, not all that fit
   (`RAC3_FRAME_QUEUE=0`: as before).
 - **The right speed on a second monitor.** With V-Sync on, the game was paced for the monitor of Options > Display (or the main
   one) even when the window had been moved to another: on a 60 Hz monitor beside a 120 Hz one it could run at half speed. It
@@ -21,6 +23,10 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 - **When the game crashes, it says so.** A window tells you that the game had to close and where the report is: a text file in
   the `crash-reports` folder beside your saves, with the game's version, your graphics card and driver and where in the game it
   happened. Attach it to an issue to help us fix it. Your user name is taken out, and nothing is ever sent.
+- **After a crash the game asks how to start.** Before, a crash with Vulkan or DirectX 12 sent every later start to OpenGL without a
+  word, until you chose the renderer again. Now your renderer stays, and the next start asks: normally, or in safe mode (OpenGL, 4:3,
+  low resolution, no added effect) for that time only, with your settings left as they are. Closing the game with Alt+F4 is not a
+  crash ([Vulkan](docs/vulkan.md)).
 - **First Agents** (Options, Gameplay; off by default): the Agents of Doom with the first robot they had, never used in the released
   game but still on the disc. Its model and code are read from your own disc. It takes effect from the next level; level 11
   keeps the released agents ([Settings](docs/settings.md)).
