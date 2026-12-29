@@ -521,7 +521,7 @@ void moby_pass_mode2(OrigRegs& r) {
             r.set(R_A2, 0xe);
             r.set(R_A3, 0);
             r.set(R_T0, 0);
-            r.tr(0x004388e8, LV(0x00400a68), 0x00000180u);
+            r.hook(0x004388e8, LV(0x00400a68), 0x00000180u);
             r.set(R_S6, r.w(R_S6) + 1);
             r.set(R_V0, lhu(r.w(R_S0) + 0x34) | 1);
             sh(r.w(R_S0) + 0x34, r.w(R_V0));

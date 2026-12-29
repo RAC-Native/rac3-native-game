@@ -77,3 +77,46 @@
 0x003fa2d8  # the upright capsule
 0x003fb1d0  # the mobys a sphere touches
 0x003fbaf8  # the hero's mesh
+# The moby colour word, shared with the other games.
+0x004388e8  # moby_set_color_packed
+0x00438908  # moby_set_color_hi
+0x00438938  # moby_get_color_hi
+
+# Object palette and animation services.
+0x00438968  # palette_blend
+0x00436350  # moby_anim_frames
+0x00437108  # moby_anim_rec_start
+0x00441ba0  # moby_set_anim
+
+# Object joint chains and poses, level 1.
+0x0043aaf8  # moby_pose_capture
+0x0043b7d0  # moby_pose_blend
+0x0043c028  # moby_pose_matrices
+0x0043ccd0  # moby_joint_positions_local
+0x0043ce28  # moby_chain_matrices
+0x0043d9d8  # moby_pose_eval
+
+# Object lifetime and paths, level 1.
+0x00435de0  # moby_free_slots_count
+0x00435e70  # moby_spawn
+0x00435f98  # moby_init
+0x00436220  # moby_retire
+0x00472c40  # path_advance
+0x00473340  # path_closest_point
+
+# World transforms for joint chains, level 1.
+0x00437600  # moby_chain_world_one
+0x00437698  # moby_chain_point
+0x00437780  # moby_joint_positions
+0x00437818  # moby_chain_world
+
+# Animation step, collision records and their consumers, level 1.
+0x004389d8  # moby_anim_advance
+0x004435e8  # moby_coll_flag8
+0x00443610  # hit_rec_init
+0x00443628  # hit_rec_direction
+0x00443840  # moby_hit_record
+0x00443938  # moby_hit_event
+0x00444358  # moby_take_hit
+0x004445e0  # moby_list_hit
+0x0044b5c8  # joint_node_spring
