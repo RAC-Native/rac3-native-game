@@ -13,6 +13,8 @@ add_library(rac3_game STATIC
     # level 1's renderer code ported by hand (docs/renderer-port.md, M2), installed at its hook points
     render/render_frame.cpp
     ovl/moby_pass.cpp
+    ovl/crate.cpp
+    ovl/crate_bridge.cpp
     ovl/moby_draw.cpp
     ovl/moby_skin_shadow.cpp
     ovl/options_page.cpp
@@ -142,7 +144,7 @@ else()
     target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/pose.cpp")
     # the mobys' lists and places, which the folded levels call (src/perf/mobys.h)
     target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/mobys.cpp")
-    target_link_libraries(rac3_game PUBLIC rac::math rac::moby rac::anim)
+    target_link_libraries(rac3_game PUBLIC rac::math rac::moby rac::anim rac::logic)
     # (M29a) the world passes' culls by hand on every level (src/perf/world_cull.h)
     target_sources(rac3_game PRIVATE "${CMAKE_SOURCE_DIR}/src/perf/world_cull.cpp" "${CMAKE_SOURCE_DIR}/src/perf/world_shrub_hand.cpp"
                                      "${CMAKE_SOURCE_DIR}/src/perf/world_tfrag_hand.cpp"

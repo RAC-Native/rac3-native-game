@@ -1,6 +1,6 @@
 # Checking world visibility
 
-With the engine pinned by dev (0.1.33), run a headless tour with `RAC3_NATIVE_WORLD=check`. For a window use
+With the engine pinned by dev (0.1.36), run a headless tour with `RAC3_NATIVE_WORLD=check`. For a window use
 `RAC3_NATIVE_WORLD=check ./build/rac3-native --debug-tools` from the directory with the installed assets.
 Leave the variable unset to use [World Renderer](settings.md#world-renderer) in Options > Display. The check never submits a draw.
 
