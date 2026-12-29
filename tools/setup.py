@@ -339,7 +339,26 @@ def setup_due():
     return due
 
 
+def ps5_setup(argv):
+    """setup.py --ps5: what the PS5 needs of this game (docs/ps5.md); the console reads the disc's files from its own image."""
+    from pathlib import Path
+    sys.path.insert(0, os.path.join(ROOT, "engine", "tools", "ps5"))
+    try:
+        import ps5_setup as ps5
+    except ImportError:
+        sys.exit("engine/ has no tools for the PS5: run the setup once, or `git submodule update --init`.")
+    assets = Path(ASSETS)
+    pack = assets / "generated" / "mrp.pack"
+    boot = [("assets/dumps/" + n, assets / "dumps" / n) for n in ("SCUS_973.53", "SCES_524.56") if (assets / "dumps" / n).is_file()]
+    current = pack.is_file() and bool(boot) and (assets / "dumps" / "rac3_main.bin").is_file() and generated_current()
+    return ps5.main(argv, Path(ROOT), "rac3", assets / "generated" / "src", current, [*boot, ("assets/generated/mrp.pack", pack)],
+                    ["-DRAC3_LEVELS_FOLDED=ON", "-DRAC3_NET=OFF", "-DRAC3_DEVTOOLS=OFF"])
+
+
 def main():
+    if "--ps5" in sys.argv[1:]:  # the PS5's program and files, after this setup (engine/tools/ps5/ps5_setup.py)
+        os.chdir(ROOT)
+        sys.exit(ps5_setup([a for a in sys.argv[1:] if a != "--ps5"]))
     if "--check" in sys.argv[1:]:  # (exit 10 when a setup is due: what it would redo, one per line)
         os.chdir(ROOT)
         due = setup_due()
