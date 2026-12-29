@@ -4,7 +4,15 @@ What changed in each release. Releases are source only: you build the game with 
 from your own disc (the North American `SCUS-97353`). Issue numbers refer to this repository's issues. The engine's own
 changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 
-## 0.1.0 (not released yet)
+## 0.1.1
+
+- **The setup no longer deletes a disc image kept in the game's own folder.** In 0.1.0, a disc image saved as a real file at
+  `assets/iso/rac3-ntsc-u.iso` or `assets/iso/rac3-pal.iso` could be deleted by the setup, which makes a link with that name
+  to the image you give it. Now that file is used as it is when it is the image you give, and kept beside the link under
+  another name (`rac3-ntsc-u-1.iso`) when it is a different one. Images kept anywhere else were never touched.
+- Nothing else changes: the same engine (v0.1.25) and the same game.
+
+## 0.1.0
 
 The first public release. The whole story has been played from the start to the credits, and on into Challenge Mode, on
 Windows with keyboard and mouse (issue #3, Test 8).

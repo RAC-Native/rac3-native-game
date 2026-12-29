@@ -102,6 +102,14 @@ def identify(path):
 def link(src, dst):
     """A symbolic link to the image; where links cannot be made, its path in assets/iso/disc-path.txt."""
     target = os.path.realpath(src)  # (the image itself: given the link it replaces, the link must not point at itself)
+    if os.path.isfile(dst) and not os.path.islink(dst):  # (an image the player put there: never deleted)
+        if os.path.samefile(src, dst):
+            return True
+        n, (stem, ext) = 1, os.path.splitext(dst)
+        while os.path.lexists(f"{stem}-{n}{ext}"):
+            n += 1
+        os.rename(dst, f"{stem}-{n}{ext}")
+        print(f"[setup] {dst} is another disc image: kept as {stem}-{n}{ext}")
     if os.path.lexists(dst):
         os.remove(dst)
     try:
