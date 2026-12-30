@@ -33,6 +33,7 @@ struct Entry {
 inline constexpr Entry kEntries[] = {
     {0x4ea1d8, "moby_is_class_0x47", &port_hook<class_test, 1, 0>},
     {0x4475d0, "moby_copy_hero_color", &port_hook<copy_hero_color, 1, 0>},
+    {0x423db8, "moby_seq_relocate", &port_hook<animation_bridge::relocate, 1, 0>},
     {0x4435e8, "moby_coll_flag8", &port_hook<contact_bridge::collision_flag, 1, 0>},
     {0x443610, "hit_rec_init", &port_hook<contact_bridge::init_record, 1, 1u << R_V0>},
     {0x443628, "hit_rec_direction", &port_hook<contact_bridge::directed_record, 1, 1u << R_V1>},
