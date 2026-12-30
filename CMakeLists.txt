@@ -56,7 +56,7 @@ set(RAC_GAME_ENV_PREFIX RAC3_)  # (every variable the engine reads keeps its RAC
 set(RAC_GAME_NAMESPACE rac3)
 set(RAC_GAME_ENGINE_API 0)
 # the engine release engine/ is pinned to (its tag, engine/CHANGELOG.md): the configure stops when they differ
-set(RAC_GAME_ENGINE_VERSION 0.1.36)
+set(RAC_GAME_ENGINE_VERSION 0.1.37)
 set(RAC_GAME_TRACE_ID 3)  # (A3: the behaviour trace's header word)
 set(RAC_GAME_REQUIRED_OPTIONS -frounding-math -ffp-contract=off -fno-strict-aliasing)  # (checked by the engine)
 set(RAC_GAME_RENDERER_ROW "Options > Graphics > Renderer")  # (A2: the log's words when the GPU is lost)
@@ -172,6 +172,7 @@ endif()
 set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3 iop=rac3 movie=rac3 gs_emu=rac3 disc=rac3 world memcard padlib dispatch boot_loader)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
 # The engine's opt-in modules RAC3 takes, one a line with what it is for (branches that add one each then merge easily)
 set(RAC_GAME_OPT_IN
+    texture_packs
     logic      # the crate update and settle
     content    # the mods: runtime/kernel/mods.cpp, M8 of its docs/modding.md
     formats    # the levels' decoders

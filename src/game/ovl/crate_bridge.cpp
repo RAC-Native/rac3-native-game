@@ -1,4 +1,5 @@
 #include "crate_bridge.h"
+#include <game/hand_ports.h>
 
 namespace rac3 {
 
@@ -10,6 +11,8 @@ void crate_update(OrigRegs& regs) {
     behaviour.update(crate::Box(regs.w(R_A0)), calls);
 }
 
-void crate_install() { OverlayPort<kCrateUpdate>::install(kCrateHook); }
+void crate_install() {
+    if (!hand_ports::generated(kCrateName)) OverlayPort<kCrateUpdate>::install(kCrateHook);
+}
 
 } // namespace rac3

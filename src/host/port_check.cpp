@@ -4,6 +4,7 @@
 #include <array>
 #include <game/ovl/crate.h>
 #include <game/ovl/object_bridge.h>
+#include <game/hand_ports.h>
 #include <game/level_map.h>
 
 #include <host/ee_run_state.h>
@@ -42,7 +43,6 @@ struct Point {
     uint32_t addr = 0;
     const char* name = "";
     HookFn port = nullptr;
-    bool checked = false;
     bool query = false;  // (a collision query, src/perf/collision.h: its work is on the host, what it leaves is compared)
     uint64_t calls = 0, outside = 0, bad = 0, bytes = 0, chain = 0, sink = 0, xr_caller_saved = 0;
 };
@@ -169,7 +169,7 @@ eer::TrRet check_hook(TrFn orig, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
                       float f0, float f12, float f13, float f14, float f15, float f16, float f17, float f18, float f19) {
     Point& p = g_pts[I];
     auto port = [&] { return p.port(orig, a0, a1, a2, a3, t0, t1, t2, t3, f0, f12, f13, f14, f15, f16, f17, f18, f19); };
-    if (!p.checked || g_depth > 0 || !lv_here() || ee_journal_active()) return port();
+    if (g_depth > 0 || !lv_here() || ee_journal_active()) return port();
     if (g_frame < g_from || g_frame > g_to) {
         ++p.outside;
         return port();
@@ -263,19 +263,6 @@ template <int... I> constexpr auto checks(std::integer_sequence<int, I...>) {
 }
 constexpr auto kHooks = checks(std::make_integer_sequence<int, kMax>{});
 
-bool wanted(const char* list, const char* name) {
-    if (std::strcmp(list, "all") == 0 || std::strcmp(list, "1") == 0) return true;
-    const size_t n = std::strlen(name);
-    for (const char* s = list; *s != 0;) {
-        const char* e = std::strchr(s, ',');
-        const size_t k = e != nullptr ? static_cast<size_t>(e - s) : std::strlen(s);
-        if (k == n && std::strncmp(s, name, n) == 0) return true;
-        if (e == nullptr) break;
-        s = e + 1;
-    }
-    return false;
-}
-
 }  // namespace
 
 bool port_check_install() {
@@ -284,35 +271,22 @@ bool port_check_install() {
     if (const char* e = std::getenv("RAC3_PORT_CHECK_FROM")) g_from = std::strtoull(e, nullptr, 10);
     if (const char* e = std::getenv("RAC3_PORT_CHECK_TO")) g_to = std::strtoull(e, nullptr, 10);
     if (const char* e = std::getenv("RAC3_PORT_CHECK_DIFFS")) g_describe = std::strtoull(e, nullptr, 10);
-    int n = 0;
-    const PortPoint* pts = render_port_points(&n);
-    for (int i = 0; i < n && i < kMax; ++i) {
-        g_pts[i].addr = pts[i].addr;
-        g_pts[i].name = pts[i].name;
-        g_pts[i].port = pts[i].hook;
-        g_pts[i].checked = wanted(list, pts[i].name);
-        dispatch_set_hook(pts[i].addr, kHooks[i]);
-    }
-    g_n = n < kMax ? n : kMax;
-    const perf::collision::Query* queries = perf::collision::queries(&n);
-    for (int i = 0; i < n && g_n < kMax; ++i, ++g_n) {
-        Point& p = g_pts[g_n];
-        p.addr = queries[i].addr, p.name = queries[i].name, p.port = queries[i].hook, p.query = true;
-        p.checked = wanted(list, p.name);
-        dispatch_set_hook(p.addr, kHooks[g_n]);
-    }
-    g_first_object = g_n;
-    auto object = [&](uint32_t addr, const char* name, HookFn port) {
+    // Never install a disabled port as a side effect of asking to check it.
+    auto add = [&](uint32_t addr, const char* name, HookFn port, bool query = false) {
+        if (dispatch_hook_of(addr) != port || !hand_ports::listed(list, name)) return;
         if (g_n >= kMax) std::abort();
-        Point& p = g_pts[g_n];
-        p.addr = addr;
-        p.name = name;
-        p.port = port;
-        p.checked = wanted(list, name);
+        g_pts[g_n] = {addr, name, port, query};
         dispatch_set_hook(addr, kHooks[g_n++]);
     };
-    object(kCrateUpdate, "crate_update", kCrateHook);
-    for (const auto& entry : object_bridge::kEntries) object(entry.addr, entry.name, entry.hook);
+    int n = 0;
+    const PortPoint* pts = render_port_points(&n);
+    for (int i = 0; i < n; ++i) add(pts[i].addr, pts[i].name, pts[i].hook);
+    const perf::collision::Query* queries = perf::collision::queries(&n);
+    for (int i = 0; i < n; ++i) add(queries[i].addr, queries[i].name, queries[i].hook, true);
+    g_first_object = g_n;
+    add(kCrateUpdate, kCrateName, kCrateHook);
+    for (const auto& entry : object_bridge::kEntries) add(entry.addr, entry.name, entry.hook);
+    if (!g_n) return false;
     g_on = true;
     g_dma_sink_hash_on = true;  // (M24: the sink's hash made for the check only)
     std::fprintf(stderr, "[port check] on: frames %llu..%llu\n", static_cast<unsigned long long>(g_from), static_cast<unsigned long long>(g_to));
@@ -326,7 +300,6 @@ uint64_t port_check_report() {
     uint64_t bad = 0;
     for (int i = 0; i < g_n; ++i) {
         const Point& p = g_pts[i];
-        if (!p.checked) continue;
         bad += p.bad;
         std::fprintf(stderr, "[port check] %-16s %llu calls checked, %llu differ; %llu bytes changed, %llu bytes of chain; %llu sink transfers; %llu "
                              "caller-saved registers handed back differently; %llu calls outside the frames\n",

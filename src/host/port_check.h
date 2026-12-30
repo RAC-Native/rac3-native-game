@@ -9,6 +9,9 @@
 // registers, the result (v0, f0) and every register handed back. The port's results stay (the game goes on
 // with them). Nested points run their ports (a call checked runs the original and the port on the same callees).
 //
+//   RAC3_GENERATED=all | <name>[,<name>..]   keep the original even when also listed for a check
+//                                            (e.g. crate_update,moby_set_color_hi,sphere). Object names in
+//                                            game/ovl/object_bridge.h. Only installed ports are checked.
 //   RAC3_PORT_CHECK=all | <name>[,<name>..]   the points checked (render_frame, moby_pass, moby_pass_mode2, moby_draw_loop,
 //                                              options_page_start; the collision queries: segment, sphere, capsule, mobys,
 //                                              hero_mesh, compared by what they leave for the game, src/perf/collision.h)

@@ -2,6 +2,7 @@
 // for its projection 1 (the VU's onto the game's frame) inside the GS replica's order: the level's textures in arrays, the frame's
 // GPU data uploaded at its first world place, each world pass drawn at its WorldMark in runs of one GS state (rac1's batches with its
 // AFAIL second pass by GS state), the GS's GL state the replica's (gs_draw.h host_bind).
+#include <rac/texture_packs/packs.h>
 #include <render/mrp_world_renderer.h>
 
 #include <enhance/graphics.h>
@@ -146,7 +147,8 @@ namespace {
 
 // orig: (none) (M23) a bucket's texels (load_textures's: palette[CSM1 index] per layer and level) into its Vulkan array image, by one
 // copy from the frame's ring
-void vk_upload_bucket(const Level& L, Bucket& b, uint32_t layers) {
+using PackLayers = std::map<std::pair<int, int>, rac::packs::Picture>;
+void vk_upload_bucket(const Level& L, Bucket& b, uint32_t layers, const PackLayers& packs) {
     vk::create_image(b.w, b.h, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, b.img,
                      std::max(1u, layers), 0, VK_IMAGE_VIEW_TYPE_2D_ARRAY, b.levels);
     if (b.img.image == VK_NULL_HANDLE) return;
@@ -164,7 +166,9 @@ void vk_upload_bucket(const Level& L, Bucket& b, uint32_t layers) {
             const uint32_t w = std::max(1u, b.w >> l), h = std::max(1u, b.h >> l);
             uint32_t* px = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(ra.ptr) + at);
             const size_t n = static_cast<size_t>(w) * h;
-            if (l < t.mips.size() && t.mips[l].size() >= n)
+            if (auto it = packs.find(b.textures[layer]); it != packs.end())
+                rac::packs::copy(*it->second, l, w, h, px, false);
+            else if (l < t.mips.size() && t.mips[l].size() >= n)
                 for (size_t q = 0; q < n; ++q) px[q] = pal[t.mips[l][q]];
             else
                 std::memset(px, 0, n * 4);
@@ -210,17 +214,25 @@ void load_textures(Level& L) {
     L.tex = std::move(pt->tables);
     if (L.tex.size() < 3) L.tex.resize(3);
     materials_sheet(L.id, L.tex);
+    PackLayers packs;
+    rac::packs::Batch batch("scene", L.id, 96u << 20, 100);
+    if (batch)
+        for (const auto& table : L.tex)
+            for (const auto& t : table) batch.add(t);
     L.ref.assign(L.tex.size(), {});
     for (size_t k = 0; k < L.tex.size(); ++k) {
         L.ref[k].assign(L.tex[k].size(), TexRef{});
         for (size_t i = 0; i < L.tex[k].size(); ++i) {
             const formats::Texture& t = L.tex[k][i];
             if (t.width == 0 || t.height == 0 || t.mips.empty() || t.mips[0].size() < static_cast<size_t>(t.width) * t.height) continue;
-            auto [it, fresh] = by_size.insert({{t.width, t.height}, static_cast<int>(L.buckets.size())});
+            auto rep = batch.get(t);
+            if (rep) packs[{static_cast<int>(k), static_cast<int>(i)}] = rep;
+            const auto width = rep ? rep->w : t.width, height = rep ? rep->h : t.height;
+            auto [it, fresh] = by_size.insert({{width, height}, static_cast<int>(L.buckets.size())});
             if (fresh) {
                 Bucket b;
-                b.w = t.width;
-                b.h = t.height;
+                b.w = width;
+                b.h = height;
                 L.buckets.push_back(b);
             }
             Bucket& b = L.buckets[static_cast<size_t>(it->second)];
@@ -243,6 +255,10 @@ void load_textures(Level& L) {
                 }
                 L.ref[k][i].opaque = opq;
             }
+            if (rep) {
+                L.ref[k][i].opaque = rep->opaque;
+                L.ref[k][i].mips = static_cast<uint32_t>(std::min<size_t>(rep->mips.size(), 4));
+            }
             b.textures.push_back({static_cast<int>(k), static_cast<int>(i)});
             b.levels = std::max<uint32_t>(b.levels, L.ref[k][i].mips);
         }
@@ -255,7 +271,7 @@ void load_textures(Level& L) {
         b.levels = std::max(1u, std::min(b.levels, maxl));
         const uint32_t layers = static_cast<uint32_t>(b.textures.size());
         if (vk::is_active()) {  // (M23) the same texels into an array image
-            vk_upload_bucket(L, b, layers);
+            vk_upload_bucket(L, b, layers, packs);
             continue;
         }
         glGenTextures(1, &b.tex);
@@ -272,7 +288,9 @@ void load_textures(Level& L) {
             for (uint32_t l = 0; l < b.levels; ++l) {
                 const uint32_t w = std::max(1u, b.w >> l), h = std::max(1u, b.h >> l);
                 px.assign(static_cast<size_t>(w) * h, 0u);
-                if (l < t.mips.size() && t.mips[l].size() >= static_cast<size_t>(w) * h)
+                if (auto it = packs.find(b.textures[layer]); it != packs.end())
+                    rac::packs::copy(*it->second, l, w, h, px.data(), false);
+                else if (l < t.mips.size() && t.mips[l].size() >= static_cast<size_t>(w) * h)
                     for (size_t q = 0; q < px.size(); ++q) px[q] = pal[t.mips[l][q]];
                 glTexSubImage3D(GL_TEXTURE_2D_ARRAY, static_cast<GLint>(l), 0, 0, static_cast<GLint>(layer), static_cast<GLsizei>(w), static_cast<GLsizei>(h), 1, GL_RGBA,
                                 GL_UNSIGNED_BYTE, px.data());
