@@ -37,7 +37,8 @@
 //   RAC3_MRP_PROF=1  the VU1 starts' time per program and micro start, from frame RAC3_MRP_PROF_FROM (src/mrp/mrp_prof.h)
 //   RAC3_FRAME_HOOKS=1  the draw frame's hook points observed (each pass's range of the chain, the poses: src/mrp/frame_hooks.h);
 //                     RAC3_FRAME_HOOKS_CHECK=1 the VU1 starts placed in those ranges, frames RAC3_FRAME_HOOKS_FROM..RAC3_FRAME_HOOKS_TO
-//   RAC3_HAND_PORTS=0  level 1's draw frame, moby pass group and moby draw loop run as generated instead of their hand ports
+//   RAC3_HAND_PORTS=0  keep generated drawing, options, object and crate code
+//   RAC3_GENERATED=name[,name...]  use generated code for the named hand ports (including collision queries), or all
 //                     (src/game/render/render_frame_port.h; docs/renderer-port.md, M2)
 //   RAC3_PORT_CHECK=all|<name>,..  each call of those hand ports checked against the original in place, frames
 //                     RAC3_PORT_CHECK_FROM..RAC3_PORT_CHECK_TO (2900..4500; src/host/port_check.h; with RAC3_SINK_THREAD=0);

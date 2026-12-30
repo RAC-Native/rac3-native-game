@@ -11,6 +11,7 @@
 // rac1's HUD, the per-camera fade of 0x1df9d8; the PAL branches are gone (one tie pass), the frame's time divides T1 by
 // 9600 or 11520 by 0x143950.
 #include <game/render/render_frame_port.h>
+#include <game/hand_ports.h>
 
 #include <game/common.h>
 #include <game/lib/libkernel.h>
@@ -349,7 +350,8 @@ const PortPoint* render_port_points(int* count) {
 bool render_ports_install() {
     const char* e = std::getenv("RAC3_HAND_PORTS");
     if (e != nullptr && e[0] == '0') return false;
-    for (const PortPoint& p : kPoints) dispatch_set_hook(p.addr, p.hook);
+    for (const PortPoint& p : kPoints)
+        if (!hand_ports::generated(p.name)) dispatch_set_hook(p.addr, p.hook);
     g_ports_on = true;
     return true;
 }
