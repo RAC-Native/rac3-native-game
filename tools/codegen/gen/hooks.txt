@@ -104,6 +104,8 @@
 0x00437780  # moby_joint_positions
 0x00437818  # moby_chain_world
 
-# Collision flag and hit lookup, level 1.
+# Collision flag, hit records and lookup, level 1.
 0x004435e8  # moby_coll_flag8
+0x00443610  # hit_rec_init
+0x00443628  # hit_rec_direction
 0x00444358  # moby_take_hit

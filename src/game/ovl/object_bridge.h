@@ -17,6 +17,8 @@ struct Entry {
 // Level 1. The getter preserves the upper halves of at and v1.
 inline constexpr Entry kEntries[] = {
     {0x4435e8, "moby_coll_flag8", &port_hook<contact_bridge::collision_flag, 1, 0>},
+    {0x443610, "hit_rec_init", &port_hook<contact_bridge::init_record, 1, 1u << R_V0>},
+    {0x443628, "hit_rec_direction", &port_hook<contact_bridge::directed_record, 1, 1u << R_V1>},
     {0x444358, "moby_take_hit", &port_hook<contact_bridge::take_hit, 1, 0x188>},
     {0x435de0, "moby_free_slots_count", &port_hook<lifetime_bridge::count_slots, 1, 0xa>},
     {0x435e70, "moby_spawn", &port_hook<lifetime_bridge::spawn, 1, 0x8000700a>},
