@@ -215,14 +215,17 @@ void load_textures(Level& L) {
     if (L.tex.size() < 3) L.tex.resize(3);
     materials_sheet(L.id, L.tex);
     PackLayers packs;
-    size_t pack_budget = 96u << 20;
+    rac::packs::Batch batch("scene", L.id, 96u << 20, 100);
+    if (batch)
+        for (const auto& table : L.tex)
+            for (const auto& t : table) batch.add(t);
     L.ref.assign(L.tex.size(), {});
     for (size_t k = 0; k < L.tex.size(); ++k) {
         L.ref[k].assign(L.tex[k].size(), TexRef{});
         for (size_t i = 0; i < L.tex[k].size(); ++i) {
             const formats::Texture& t = L.tex[k][i];
             if (t.width == 0 || t.height == 0 || t.mips.empty() || t.mips[0].size() < static_cast<size_t>(t.width) * t.height) continue;
-            auto rep = rac::packs::fit(rac::packs::lookup(t), pack_budget);
+            auto rep = batch.get(t);
             if (rep) packs[{static_cast<int>(k), static_cast<int>(i)}] = rep;
             const auto width = rep ? rep->w : t.width, height = rep ? rep->h : t.height;
             auto [it, fresh] = by_size.insert({{width, height}, static_cast<int>(L.buckets.size())});
