@@ -1,5 +1,6 @@
 // See collision.h.
 #include <perf/collision.h>
+#include <game/hand_ports.h>
 
 #include <game/common.h>
 #include <game/dispatch.h>
@@ -116,7 +117,8 @@ const Query* queries(int* count) {
 void install() {
     const char* e = std::getenv("RAC3_PERF_COLLISION");
     if (e != nullptr && e[0] == '0') return;
-    for (const Query& q : kQueries) dispatch_set_hook(q.addr, q.hook);
+    for (const Query& q : kQueries)
+        if (!hand_ports::generated(q.name)) dispatch_set_hook(q.addr, q.hook);
 }
 
 }  // namespace rac3::perf::collision

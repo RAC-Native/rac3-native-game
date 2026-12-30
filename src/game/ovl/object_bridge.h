@@ -1,5 +1,6 @@
 #pragma once
 #include "animation_bridge.h"
+#include <game/hand_ports.h>
 #include "colour_bridge.h"
 #include "chain_bridge.h"
 #include "world_bridge.h"
@@ -37,7 +38,8 @@ inline constexpr Entry kEntries[] = {
 };
 
 inline void install() {
-    for (const auto& entry : kEntries) dispatch_set_hook(entry.addr, entry.hook);
+    for (const auto& entry : kEntries)
+        if (!hand_ports::generated(entry.name)) dispatch_set_hook(entry.addr, entry.hook);
 }
 
 }  // namespace rac3::object_bridge
