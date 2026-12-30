@@ -109,3 +109,7 @@
 0x00443610  # hit_rec_init
 0x00443628  # hit_rec_direction
 0x00444358  # moby_take_hit
+
+# Object fields and sequence loading, level 1.
+0x004ea1d8  # moby_is_class_0x47
+0x004475d0  # moby_copy_hero_color
