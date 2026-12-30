@@ -173,6 +173,7 @@ void register_d3d12_shaders();  // (made when the game is built: tools/gen_d3d12
 
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
+#include <rac/texture_packs/gl_memory.h>
 #include <rac/safe_start/ask_glfw.h>
 
 #include <algorithm>
@@ -1146,6 +1147,7 @@ int main(int argc, char** argv) {
     };
     if (!vulkan && !gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) { std::fprintf(stderr, "rac3-native: GL load failed\n"); return 1; }
     if (!vulkan) {  // (M45) the OpenGL device named in every run's log, as Vulkan's is (not only with the profiler on)
+        rac::packs::use_gl_memory();
         const GLubyte* r = glGetString(GL_RENDERER);
         const GLubyte* ve = glGetString(GL_VENDOR);
         const GLubyte* vs = glGetString(GL_VERSION);
