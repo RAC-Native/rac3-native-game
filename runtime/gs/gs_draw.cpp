@@ -1079,7 +1079,7 @@ void scaled_picture(const TexImage& t, int lw, int lh, float kx, float ky, int p
         for (int y = 0; y < ph; ++y)
             for (int x = 0; x < pw; ++x) {
                 const int sx2 = std::min(lw - 1, static_cast<int>(static_cast<float>(x) / kx)), sy2 = std::min(lh - 1, static_cast<int>(static_cast<float>(y) / ky));
-                std::memcpy(&o[static_cast<size_t>(y) * static_cast<size_t>(pw) + static_cast<size_t>(x)], &t.px[static_cast<size_t>(sy2) * static_cast<size_t>(t.w) + static_cast<size_t>(sx2)], 4);
+                std::memcpy(&o[static_cast<size_t>(y) * static_cast<size_t>(pw) + static_cast<size_t>(x)], &t.display()[static_cast<size_t>(sy2) * static_cast<size_t>(t.w) + static_cast<size_t>(sx2)], 4);
             }
     };
     if (mode == 0) {
@@ -1097,7 +1097,7 @@ void scaled_picture(const TexImage& t, int lw, int lh, float kx, float ky, int p
             std::memcpy(o, o - pw, static_cast<size_t>(pw) * 4);
             continue;
         }
-        const uint32_t* src = t.px.data() + static_cast<size_t>(sy2) * static_cast<size_t>(t.w);
+        const uint32_t* src = t.display().data() + static_cast<size_t>(sy2) * static_cast<size_t>(t.w);
         for (int x = 0; x < pw; ++x) o[x] = src[cols[static_cast<size_t>(x)]];
         last = sy2;
     }
@@ -1157,16 +1157,16 @@ uint32_t texture_for(const Gs& gs, uint64_t tex0, uint64_t texa, const TexImage*
             vk::create_image(static_cast<uint32_t>(tw), static_cast<uint32_t>(th), VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                              VK_IMAGE_ASPECT_COLOR_BIT, e.img);
         }
-        vk::upload_image_2d(e.img, img != nullptr ? static_cast<const void*>(img->px.data()) : static_cast<const void*>(px.data()), static_cast<size_t>(tw) * static_cast<size_t>(th) * 4, 0, 0, tw, th);
+        vk::upload_image_2d(e.img, img != nullptr ? static_cast<const void*>(img->display().data()) : static_cast<const void*>(px.data()), static_cast<size_t>(tw) * static_cast<size_t>(th) * 4, 0, 0, tw, th);
     } else {
         if (e.id == 0) glGenTextures(1, &e.id);
         glBindTexture(GL_TEXTURE_2D, e.id);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, img != nullptr ? img->px.data() : px.data());
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, img != nullptr ? img->display().data() : px.data());
     }
     ++g_stat_gl_up;
     static FILE* s_hash = [] { const char* f = std::getenv("RAC3_TEX_HASH"); return f != nullptr ? std::fopen(f, "w") : nullptr; }();
     if (s_hash != nullptr) {  // testing: a hash of each upload's texels, with the draw() it was made in
-        const uint32_t* q = img != nullptr ? img->px.data() : px.data();
+        const uint32_t* q = img != nullptr ? img->display().data() : px.data();
         uint64_t h = 1469598103934665603ull;
         for (size_t i = 0; i < static_cast<size_t>(tw) * th; ++i) h = (h ^ q[i]) * 1099511628211ull;
         std::fprintf(s_hash, "%llu %016llx %016llx %d %d %016llx\n", static_cast<unsigned long long>(g_draw_calls), static_cast<unsigned long long>(key0), static_cast<unsigned long long>(texa), tw, th, static_cast<unsigned long long>(h));

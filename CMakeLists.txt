@@ -172,6 +172,7 @@ endif()
 set(RAC_GAME_PS2_GROUPS xgkick ee_memory ee_interp vu_interp vu0 sif gs_state=rac3 ee_hw=rac3 ee_kernel=rac3 vu1=rac3 iop=rac3 movie=rac3 gs_emu=rac3 disc=rac3 world memcard padlib dispatch boot_loader)  # (A5: the engine's PS2 definitions RAC3 takes, engine docs/a5.md "Groups")
 # The engine's opt-in modules RAC3 takes, one a line with what it is for (branches that add one each then merge easily)
 set(RAC_GAME_OPT_IN
+    texture_packs
     logic      # the crate update and settle
     content    # the mods: runtime/kernel/mods.cpp, M8 of its docs/modding.md
     formats    # the levels' decoders

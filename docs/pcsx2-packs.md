@@ -1,6 +1,24 @@
-# PCSX2 pack feasibility in RAC3
+# PCSX2 texture packs in RAC3
 
-Source map at 1d936ee. This is a proposal for a renderer change. No pack support is enabled.
+## Playing with a PCSX2 pack
+
+Keep the pack's original names. For example, put the folder at
+`mods/textures/SCES-52456/replacements/` or drop `SCES-52456.zip` in `mods/`.
+Use the serial on your own pack. The game recognizes its supported regions separately.
+A named folder above `textures` lets you install several packs for one serial.
+Upper and lower case both work. No setup or conversion is required.
+
+Open **Options > Mods** from the title, switch on the PCSX2 row and restart. New packs start off.
+For each key the first enabled pack in folder order with a readable file wins. Broken or unmatched
+entries leave the original in place when no other entry matches. PNG and DDS work. Keep the
+game's HD fonts and icons selected to use them. Different disc regions, mip choices and animated
+palettes can leave some surfaces unchanged. Large packs use smaller mip levels to limit memory.
+See the [engine report](../engine/docs/pcsx2-packs.md) for limits and diagnostic results.
+
+## Original investigation
+
+
+Source map at 1d936ee. These observations predate the integration.
 
 ## Original data
 
