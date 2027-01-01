@@ -36,8 +36,25 @@ int main(int argc, char** argv) {
         "display 1\nwindow 2560 1440\nrender_scale 150\naspect 2\nfit 1\nlod 4\nfov 110\nvsync 0\nfps_cap 144\nlighting 3\ndynamic_shadows 1\n"
         "ambient_occlusion 9\nhud 2\nmonitor DELL U2720Q\ngraphics 1\nlighting_quality 2\nrenderer vulkan\nrenderer_set 1\ngame_speed 80\n"
         "gpu NVIDIA GeForce RTX 4070 Ti\ngpu_uuid 0123\nfxaa 1\nsurface_detail 1\nof_a_later_version 7\n";
-    std::ofstream(path, std::ios::binary) << mine;
     platform::set_environment("RAC3_GRAPHICS_FILE", path);
+
+    // the World Renderer row: Native for a file without the key, and Classic kept once chosen
+    std::ofstream(path, std::ios::binary) << "graphics 0\nfov 110\n";
+    enhance::graphics_load(true);
+    enhance::Graphics w = enhance::graphics();
+    check(w.native_world, "a file without the key: Native");
+    w.native_world = false;
+    enhance::graphics_set(w);
+    enhance::graphics_frame();
+    check(read(path).find("world_renderer 0\n") != std::string::npos, "Classic written");
+    w.native_world = true;
+    enhance::graphics_set(w);
+    enhance::graphics_load(true);  // (the next start: the file again)
+    check(!enhance::graphics().native_world, "Classic read back");
+    enhance::graphics_set(enhance::Graphics{});
+    enhance::graphics_frame();
+
+    std::ofstream(path, std::ios::binary) << mine;
     enhance::graphics_load(true);
     check(enhance::graphics().fullscreen && enhance::graphics().vulkan, "the player's settings read");
     enhance::graphics_set_safe_mode();
@@ -46,6 +63,7 @@ int main(int argc, char** argv) {
     check(enhance::graphics_safe_mode() && !g.fullscreen && g.win_w == 640 && g.win_h == 480 && g.monitor.empty(), "a small window");
     check(g.aspect == enhance::kAspect43 && !g.stretch && g.fov == 100 && g.hud == enhance::kHud43, "4:3");
     check(!g.enhanced && !g.fxaa && !g.surface_detail && g.render_scale == 0 && g.game_speed == 100 && g.vsync && g.fps_cap == 60, "no added effect");
+    check(!g.native_world, "the Classic world renderer");
     check(g.vulkan && !g.renderer_auto && g.gpu == "NVIDIA GeForce RTX 4070 Ti", "the Renderer and GPU rows still show the player's");
     enhance::graphics_frame();
     check(read(path) == mine, "nothing changed: the file as it was");
