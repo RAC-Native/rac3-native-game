@@ -999,6 +999,9 @@ int main(int argc, char** argv) {
     // a headless run's in memory only, empty (deterministic), unless RAC3_MEMCARD_DIR names one
     if (const char* md = std::getenv("RAC3_MEMCARD_DIR"); md != nullptr || !headless) mc_card_insert(mc_default_card_dir());
     else mc_card_insert("");
+    // (save0.bin gone, empty or cut short: the game finds no save data and offers to make it, and a yes wrote a new game over every slot.
+    // It makes them with mode 0x203 and saves with 2, so the slots that hold a save can stay)
+    mc_card_keep_saves(true);
     // the sound: the device (not headless) and the WAV dump (RAC3_AUDIO_WAV), before the game's first sound command; (M20) in the form the
     // Sound page's Speakers and Mix keep (advanced_options.txt, read first)
     enhance::advanced_load(!headless);  // (M17: the Advanced page's global rows, advanced_options.txt)
