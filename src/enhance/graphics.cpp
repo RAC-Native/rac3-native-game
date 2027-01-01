@@ -92,7 +92,7 @@ bool apply_key(Graphics& g, const char* key, const char* val, Seen* seen = nullp
     else if (std::strcmp(key, "lod") == 0 && a >= 0 && a < 5) g.lod = kLods[a];
     else if (std::strcmp(key, "hd_menus") == 0) g.hd_menus = a != 0;
     else if (std::strcmp(key, "texture_detail") == 0) g.texture_full = a == 0;  // (rac1's: 0 full, 1 original)
-    else if (std::strcmp(key, "world_renderer") == 0) g.native_world = a == 1;
+    else if (std::strcmp(key, "world_renderer") == 0) g.native_world = a != 0;  // (a file without the key: Native)
     else if (std::strcmp(key, "fxaa") == 0) g.fxaa = a != 0;
     else if (std::strcmp(key, "lighting") == 0 && a >= 0 && a < 4) {  // (the key before the switch, rac1's: 0 Original, 1..3 Low..High)
         if (seen != nullptr) seen->old_lighting = a;
@@ -170,7 +170,7 @@ std::string prefs_text(const Graphics& g) {
     if (!g.hd_menus) all += "hd_menus 0\n";  // default files stay unchanged
     if (!g.gpu.empty()) all += "gpu " + g.gpu + "\n";
     if (!g.gpu_uuid.empty()) all += "gpu_uuid " + g.gpu_uuid + "\n";
-    if (g.native_world) all += "world_renderer 1\n";
+    all += g.native_world ? "world_renderer 1\n" : "world_renderer 0\n";
     if (g.fxaa) all += "fxaa 1\n";
     if (g.surface_detail) all += "surface_detail 1\n";
     if (g.pixel_light) all += "pixel_lighting 1\n";
@@ -243,6 +243,7 @@ void graphics_set_safe_mode() {
     if (g_safe) return;
     Graphics s;
     s.win_w = 640, s.win_h = 480;
+    s.native_world = false;
     s.vulkan = g_g.vulkan, s.d3d12 = g_g.d3d12, s.renderer_auto = g_g.renderer_auto, s.renderer_set = g_g.renderer_set;
     s.gpu = g_g.gpu, s.gpu_uuid = g_g.gpu_uuid;
     g_g = s;

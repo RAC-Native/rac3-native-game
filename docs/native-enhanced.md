@@ -36,8 +36,8 @@ rac/look also supplies the lighting and material functions used by RAC3.
 
 Keep the game-specific receiver and resource bindings in RAC3. Reuse the
 existing lighting frame, shadow images and material table on the same device.
-Keep the scene geometry, cutouts, fog and reflections. Classic remains the
-default. Exercise a live graphics switch, level changes and missing data.
+Keep the scene geometry, cutouts, fog and reflections. Native is the
+default since January 2027. Exercise a live graphics switch, level changes and missing data.
 Compare Enhanced against Classic Enhanced for lighting and against the PS2
 reference for geometry. Check masked RAM and behaviour, Vulkan validation,
 off-mode identity and alternating CPU/GPU timings separately.

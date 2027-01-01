@@ -6,6 +6,10 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 
 ## Unreleased
 
+- **The world is drawn by the shared engine.** On Vulkan, Options > Display > World Renderer is now Native unless you choose
+  otherwise: terrain, buildings and plants are drawn by the renderer Ratchet & Clank 2 also uses, which takes less work from the
+  processor and the graphics card. Classic is still there, and is what OpenGL and DirectX 12 use. Mods that change the world's
+  textures work with both ([Settings](docs/settings.md#world-renderer)).
 - **One shadow, not two.** With Graphics: Enhanced and the sun's shadows, the original game's shadows under the characters were drawn as
   well. Now they are hidden while the new ones are there, and back where there are none (indoors, or with Lighting: Original).
 - **Shadows that stay.** With Graphics: Enhanced on Vulkan, the sun's shadows no longer come and go as the camera turns: buildings,

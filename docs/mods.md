@@ -10,7 +10,7 @@ setup cooks them into the files the game reads; the game reads them in place of 
 `RAC3_MODS=0`, the game reads exactly what it read before.
 
 What a mod can change today: a level's gameplay file (where its mobys, ties and shrubs are: an edited level) and the
-texture tables of the worlds and the mobys. The engine does the work (`engine/docs/modding.md`, step M8): its
+texture tables of the worlds and the mobys, with either World Renderer. The engine does the work (`engine/docs/modding.md`, step M8): its
 `rac::content` cooks the sources and looks the files up; this game says where they are.
 
 ## A mod's folder
