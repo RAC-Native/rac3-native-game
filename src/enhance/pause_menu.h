@@ -82,8 +82,9 @@ inline PauseList pause_menu(Section section, int action, int direction) {
         }
         if (display) {  // Game Speed, last: the graphics page's indices stay as they are
             auto g = graphics();
-            const auto at = std::find(std::begin(kSpeeds), std::end(kSpeeds), g.game_speed);
-            int i = at != std::end(kSpeeds) ? static_cast<int>(at - std::begin(kSpeeds)) : static_cast<int>(std::size(kSpeeds)) - 1;
+            auto at = std::find(std::begin(kSpeeds), std::end(kSpeeds), g.game_speed);
+            if (at == std::end(kSpeeds)) at = std::find(std::begin(kSpeeds), std::end(kSpeeds), 100);
+            int i = static_cast<int>(at - std::begin(kSpeeds));
             if (action == static_cast<int>(list.rows.size())) {
                 const int n = static_cast<int>(std::size(kSpeeds));
                 i = direction ? std::clamp(i + (direction > 0 ? 1 : -1), 0, n - 1) : (i + 1) % n;
@@ -92,7 +93,7 @@ inline PauseList pause_menu(Section section, int action, int direction) {
             }
             char value[16];
             std::snprintf(value, sizeof value, "x%d.%02d", kSpeeds[i] / 100, kSpeeds[i] % 100);
-            list.rows.push_back({page_text("Game Speed"), value, page_text("Slower in play, not in menus"), RowType::Choice});
+            list.rows.push_back({page_text("Game Speed"), value, page_text("Slower or faster, not in menus"), RowType::Choice});
         }
         break;
     }

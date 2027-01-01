@@ -1,5 +1,5 @@
-// Options > Display > Game Speed (accessibility; rac1's and rac2's row): the game in play at x1.00 (the default) down to x0.50.
-// Fewer of the game's vsyncs a second: nothing of the game's code or state changes, the host only gives it its frames less often
+// Options > Display > Game Speed (rac1's and rac2's row): the game in play at x1.00 (the default), down to x0.50 or up to x1.20.
+// Fewer or more of the game's vsyncs a second: nothing of the game's code or state changes, the host only gives it its frames less or more often
 // (src/host/main.cpp Pacer). The menus, the map, the vendor, the cutscenes, the movies, the travels and the loads stay at full speed.
 // docs/settings.md "Game Speed". Host code.
 #ifndef RAC3_HOST_GAME_SPEED_H
@@ -34,7 +34,7 @@ private:
     bool seen_ = false;
 };
 
-// The game's speed for the next host frame, 1 .. 0.5: once a turn of the host's loop, the game's thread between frames. `off`: not
+// The game's speed for the next host frame, 0.5 .. 1.2: once a turn of the host's loop, the game's thread between frames. `off`: not
 // now, whatever the row says (the game ended, online play: the machines keep one pace). RAC3_SPEED_LOG=1: each change printed.
 double game_speed_now(uint64_t frame, bool off);
 
