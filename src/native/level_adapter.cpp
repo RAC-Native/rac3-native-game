@@ -9,6 +9,7 @@
 #include <render/mrp_world_scene.h>
 #include <runtime/gs/gs_emu.h>
 #include <runtime/kernel/ee_memory.h>
+#include <runtime/kernel/mods.h>
 
 #include <algorithm>
 #include <chrono>
@@ -113,9 +114,11 @@ bool read_world_files(int number, L::GcSource& src, std::string& error, std::spa
     if (tables && !terrain_names(world, ram, *tables, src, error)) return false;
     src.textures = std::make_shared<L::OwnTextures>();
     auto& of = src.textures->of;
-    return textures_at(dir + "textures_tfrag.mrpt", of[L::kTerrain], error) &&
-           textures_at(dir + "textures_tie.mrpt", of[L::kTies], error) &&
-           textures_at(dir + "textures_shrub.mrpt", of[L::kShrubs], error);
+    const auto table = [&](const char* name, std::vector<rac::formats::Texture>& out) {  // (a mod's first, as Classic's level_texture_files)
+        const std::string file = std::string("textures_") + name + ".mrpt";
+        return textures_at(mods_file("textures", "mrp/world/" + mrpw::level_dir_name(number) + "/" + file, dir + file), out, error);
+    };
+    return table("tfrag", of[L::kTerrain]) && table("tie", of[L::kTies]) && table("shrub", of[L::kShrubs]);
 }
 
 namespace {

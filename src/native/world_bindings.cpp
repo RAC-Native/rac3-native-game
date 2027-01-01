@@ -127,13 +127,25 @@ struct WorldBindings::Impl final : Device {
                     lo = std::min(lo, alpha);
                     hi = std::max(hi, alpha);
                 }
-                if (lo >= 128 && hi > 128) flag = 1u << 16;
+                // (a texture pack's picture may have holes the original has not: its own opacity then)
+                const auto* alpha = src->ptr + off + 3;
+                unsigned least = 255;
+                for (uint32_t i = 0, n = a.w * a.h; i < n; ++i) least = std::min<unsigned>(least, alpha[i * 4]);
+                if (lo >= 128 && hi > 128 && least >= 0xf0) flag = 1u << 16;
             }
             if (flag) {
                 const auto n = (a.w >> mip) * (a.h >> mip);
                 auto* alpha = src->ptr + off + 3;
+                if (a.w != t.width || a.h != t.height) {
+                    // A texture pack's picture of another size: the original's light, at the same places.
+                    const uint32_t w = a.w >> mip, h = a.h >> mip;
+                    for (uint32_t y = 0; y < h; ++y)
+                        for (uint32_t x = 0; x < w; ++x) {
+                            const auto at = size_t{y * t.height / h} * t.width + x * t.width / w;
+                            alpha[(size_t{y} * w + x) * 4] = static_cast<uint8_t>(rac::formats::palette_colour(t, t.mips[0][at]) >> 24);
+                        }
                 // Mips without their own pixels follow mesh.texels' 2x2 filter.
-                if (mip < t.mips.size() && t.mips[mip].size() >= n) {
+                } else if (mip < t.mips.size() && t.mips[mip].size() >= n) {
                     for (uint32_t i = 0; i < n; ++i)
                         alpha[i * 4] = static_cast<uint8_t>(rac::formats::palette_colour(t, t.mips[mip][i]) >> 24);
                 } else if (mip) {

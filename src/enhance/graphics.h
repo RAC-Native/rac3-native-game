@@ -35,7 +35,7 @@ struct Graphics {
     int fov = 100;           // percent of the original's (75..150)
     int lod = 0;             // 0 Original, 25 Low, 50 Medium, 75 High, 100 Maximum
     bool hd_menus = true;  // Menus, HUD palette, type and prompts, independent of the 3D preset
-    bool native_world = false;  // World Renderer: Classic unless the player selects Native
+    bool native_world = true;  // World Renderer: Native (the engine's, on Vulkan; elsewhere Classic draws) unless the player selects Classic
     bool texture_full = false;  // Texture Detail: Full (the GPU's mip choice) or Original (PS2: the GS's), the default
     bool fxaa = false;          // Anti-Aliasing: FXAA over the 3D, before the effects and the 2D (src/render/mrp_fxaa.h)
     // (M18) Graphics: Original (the PS2's picture: every row below ignored, kept) or Enhanced (rac1's switch, key `graphics`). The rows
