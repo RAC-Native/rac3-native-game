@@ -34,6 +34,8 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 - **First Agents** (Options, Gameplay; off by default): the Agents of Doom with the first robot they had, never used in the released
   game but still on the disc. Its model and code are read from your own disc. It takes effect from the next level; level 11
   keeps the released agents ([Settings](docs/settings.md)).
+- **Making the save data again no longer erases your saves.** With the first save file missing, empty or cut short, the game said that
+  there was no save data and offered to make it, and a yes put a new game over all four slots. Now the slots that hold a save stay.
 - **Closing the game while a level loads** waits for the files being read (a fraction of a second) instead of ending under
   them, which could crash on the way out.
 

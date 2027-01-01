@@ -4,11 +4,18 @@
 #include <rac/moby/anim_record.h>
 #include <rac/moby/animation.h>
 #include <rac/moby/set_anim.h>
+#include <rac/moby/relocate.h>
 #include <rac/moby/layout.h>
 
 namespace rac3::animation_bridge {
 
 using Object = moby::Moby<moby::Rac3>;
+
+// L1 423db8. No general registers exchanged beyond the return value.
+inline void relocate(OrigRegs& r) {
+    moby::moby_seq_relocate(r.w(R_A0), r.w(R_A1));
+    r.set(R_V0, 0);
+}
 
 // orig: L1 0x00436350
 inline void frames(OrigRegs& r) {
