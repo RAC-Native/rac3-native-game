@@ -446,6 +446,10 @@ endif()
 include(cmake/UIAssets.cmake)
 
 # Check embedded font geometry without a window or disc.
+add_executable(rac3-options-test EXCLUDE_FROM_ALL tests/host/options_test.cpp)
+target_include_directories(rac3-options-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(rac3-options-test PRIVATE rac::input)
+
 add_executable(rac3-font-test EXCLUDE_FROM_ALL tests/host/font_test.cpp)
 target_include_directories(rac3-font-test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src ${CMAKE_BINARY_DIR})
 target_link_libraries(rac3-font-test PRIVATE imgui)

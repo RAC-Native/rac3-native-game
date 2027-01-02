@@ -6,6 +6,10 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 
 ## Unreleased
 
+- Buttons briefly shows which control gave up a key or button when you reassign it.
+
+- Display marks a missing GPU and keeps the selected card for its return.
+
 - **One shadow, not two.** With Graphics: Enhanced and the sun's shadows, the original game's shadows under the characters were drawn as
   well. Now they are hidden while the new ones are there, and back where there are none (indoors, or with Lighting: Original).
 - **Shadows that stay.** With Graphics: Enhanced on Vulkan, the sun's shadows no longer come and go as the camera turns: buildings,

@@ -3,7 +3,8 @@
 
 #include <enhance/graphics.h>
 
-#include <rac/vk/gpu_name.h>
+#include <enhance/gpu_value.h>
+#include <enhance/page_text.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -211,9 +212,7 @@ void graphics_page_row(int i, std::string& name, std::string& value) {
         break;
     }
     case kGpu: {  // (a GPU not there now: its name)
-        const int k = graphics_gpu_index(g);
-        if (g.gpu.empty() && g.gpu_uuid.empty()) value = "Automatic";
-        else value = k >= 0 ? graphics_gpus()[static_cast<size_t>(k)].label : rac::vk::gpu_short_name(g.gpu);
+        value = gpu_value(g, graphics_gpus(), page_text("Missing"));
         break;
     }
     case kDisplay: value = g.fullscreen ? "Fullscreen" : "Window"; break;
