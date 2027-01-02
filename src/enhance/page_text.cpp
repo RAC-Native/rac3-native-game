@@ -240,6 +240,7 @@ constexpr Text kTexts[] = {
     {{"Controller", "Manette", "Controller", "Mando", "Controller"}},  // (2026-12-15: which gamepad, rac-engine pad-choose.md)
     {{"Missing", "Absente", "Fehlt", "Ausente", "Assente"}},
     {{"not connected", "non connectée", "nicht verbunden", "no conectado", "non collegato"}},
+    {{"From", "De", "Von", "De", "Da"}},
     {{"Cross", "Croix", "Kreuz", "Equis", "Croce"}},  // (rac1)
     {{"Circle", "Rond", "Kreis", "Círculo", "Cerchio"}},  // (rac1)
     {{"Square", "Carré", "Quadrat", "Cuadrado", "Quadrato"}},  // (rac1)

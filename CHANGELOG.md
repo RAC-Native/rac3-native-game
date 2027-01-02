@@ -6,6 +6,8 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
 
 ## Unreleased
 
+- Buttons briefly shows which control gave up a key or button when you reassign it.
+
 - Display marks a missing GPU and keeps the selected card for its return.
 
 - **One shadow, not two.** With Graphics: Enhanced and the sun's shadows, the original game's shadows under the characters were drawn as

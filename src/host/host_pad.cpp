@@ -1,4 +1,5 @@
 #include <host/host_pad.h>
+#include <host/swap_notice.h>
 #include <host/menu_mouse.h>
 #include <host/menu_exit.h>
 
@@ -51,6 +52,7 @@ bool g_headless = false;
 // the Controls page's (controls_page): guarded by g_m, the game's thread reading and stepping, the host's feeding the rebinding
 std::mutex g_m;
 hi::Remapper g_remap;
+SwapNotice g_swap;
 hi::Device g_device = hi::Device::kPad;
 hi::PadStyle g_style = hi::PadStyle::kPlayStation;
 bool g_dirty = false;
@@ -471,9 +473,9 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
         if (g_ready) mouse_poll(win, idle, frame);
         hi::HostState st = g_ready ? host_state(win, g_remap.active()) : sim_state(frame);
         if (g_remap.active()) {  // (the Controls page's rebinding: the game's pad idle until it ends and everything is let go)
+            const int target = g_remap.row();
             idle |= g_remap.frame(g_bindings, st);
-            std::vector<int> swapped;
-            if (g_remap.take_result(&swapped) == hi::Remapper::Result::kDone) g_dirty = true;
+            if (g_swap.take(g_remap, target)) g_dirty = true;
         }
 #if RAC3_PAD_CHOOSE
         if (g_ready && g_chooser.revision() != g_chooser_saved) {
@@ -535,6 +537,11 @@ void host_pad_frame(GLFWwindow* win, uint64_t frame, bool idle) {
         if (ask) s.buttons = static_cast<uint16_t>(s.buttons | (from_script & ~held_at_open));
     }
     if (!idle) s.buttons = menu_mouse::pad(s.buttons);  // (the menus' pointer: its presses added)
+    if (g_ready || g_sim_on) {
+        std::lock_guard<std::mutex> lk(g_m);
+        g_swap.tick();
+        if (s.buttons || s.ly < 64 || s.ly > 192) g_swap.clear();
+    }
     if (menu_exit.filter(s.buttons)) {
         std::fprintf(stderr, "[menu] Exit to Desktop chosen\n");
         rac::crash::closing();  // (an end asked for: a crash on the way out is none)
@@ -633,6 +640,8 @@ void controls_row(int i, std::string& name, std::string& value) {
         name = hi::remap_row(r).name;
         if (g_remap.waiting() && g_remap.row() == r)
             value = hi::remap_row(r).count == 4 && !pad ? std::string("Press ") + kDirs[g_remap.step() & 3] : pad ? "Press a button" : "Press a key";
+        else if (const char* previous = g_swap.displaced(r))
+            value = gui_text("From") + " " + gui_text(previous);
         else value = hi::row_label(g_bindings, r, g_device, g_style);
     } else if (i == kRowInvert) {
         name = "Invert Look (Y)";
@@ -664,6 +673,7 @@ void controls_row(int i, std::string& name, std::string& value) {
 void controls_step(int i, int dir) {
     std::unique_lock<std::mutex> lk(g_m);
     if (g_remap.active()) return;
+    g_swap.clear();
     if (i >= kRowStyle && i <= kRowAdaptive) {
         lk.unlock();
         style_step(i, dir);
