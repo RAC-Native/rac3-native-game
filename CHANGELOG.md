@@ -34,6 +34,7 @@ changes are in [engine/CHANGELOG.md](engine/CHANGELOG.md).
   there was no save data and offered to make it, and a yes put a new game over all four slots. Now the slots that hold a save stay.
 - **Closing the game while a level loads** waits for the files being read (a fraction of a second) instead of ending under
   them, which could crash on the way out.
+- **Memory**: the characters' model data of the levels already left is freed, about 1 MB a level. It stayed until the game was closed.
 
 ## 0.1.1
 

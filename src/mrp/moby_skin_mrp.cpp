@@ -103,17 +103,37 @@ uint32_t mul_zero(uint32_t w) {
     return vun::u_of(f) & 0x80000000u;
 }
 
+// the parts' data decoded (decoded), by address and size
+struct Decoded {
+    std::vector<uint8_t> bytes;
+    std::shared_ptr<const SkinPacket> pk;
+};
+std::unordered_map<uint64_t, Decoded> g_decoded;
+int g_decoded_level = -1;             // (the level they are of)
+constexpr size_t kDecodedMost = 16384;
+uint64_t g_freed_times = 0, g_freed_parts = 0, g_freed_bytes = 0;  // (the report's)
+void infos_clear();  // (the records' analysis, kept by the decoded parts: below)
+
+// orig: (none) the parts decoded on another level freed, or all of them when too many (the jobs in flight hold theirs)
+void decoded_trim() {
+    const int level = rd<int32_t>(ram(0x1685e8), 0);  // (the LEVEL header's)
+    if (level == g_decoded_level && g_decoded.size() <= kDecodedMost) return;
+    g_decoded_level = level;
+    if (!g_decoded.empty()) ++g_freed_times, g_freed_parts += g_decoded.size();
+    for (const auto& [k, d] : g_decoded) {
+        g_freed_bytes += sizeof k + sizeof d + d.bytes.capacity();
+        if (d.pk != nullptr) g_freed_bytes += sizeof *d.pk + d.pk->matrix_transfers.capacity() * 2 + d.pk->vertices.capacity() * sizeof(SkinVertex) + d.pk->duplicates.capacity() * 2;
+    }
+    std::unordered_map<uint64_t, Decoded>().swap(g_decoded);
+    infos_clear();
+}
+
 // orig: (none) (M25) a part's vertex data decoded (skin_decode), kept by its address and size with its bytes: decoded again only
 // when those bytes changed (nullptr: not one skin_decode decodes)
 std::shared_ptr<const SkinPacket> decoded(uint32_t vd, uint32_t qwc) {
-    struct Entry {
-        std::vector<uint8_t> bytes;
-        std::shared_ptr<const SkinPacket> pk;
-    };
-    static std::unordered_map<uint64_t, Entry> cache;
     const uint8_t* p = ram(vd);
     const size_t n = 16 * static_cast<size_t>(qwc);
-    Entry& e = cache[(static_cast<uint64_t>(vd) << 8) | qwc];
+    Decoded& e = g_decoded[(static_cast<uint64_t>(vd) << 8) | qwc];
     if (e.pk != nullptr && e.bytes.size() == n && std::memcmp(e.bytes.data(), p, n) == 0) return e.pk;
     auto pk = std::make_shared<SkinPacket>();
     if (!skin_decode(p, qwc, *pk)) {
@@ -138,6 +158,7 @@ bool plan(uint32_t rec, uint32_t work, Record& r) {
     }
     r.next = rec + 0x40 + 16 * ((r.count >> 1) + 9);
     r.parts.clear();
+    decoded_trim();
     for (uint32_t k = 0; k < 64; ++k) {
         Part pt;
         pt.w0 = rd<uint32_t>(p, 0xc0 + 8 * k);
@@ -589,7 +610,7 @@ void replace(Record& r, const eer::Q128& ra) {
         // the part's vertex data in its input buffer, its output in its output buffer and at its chain address
         std::memcpy(s + (0x2000 ^ (0x800 * (k & 1))), ram(pt.vd), 16 * static_cast<size_t>(pt.qwc));
         uint8_t* ob = s + (0x3000 ^ (0x400 * (k & 1)));
-        std::memcpy(ob, pt.out.data(), pt.out.size());
+        std::memcpy(ob, pt.out.data(), std::min<size_t>(pt.out.size(), static_cast<size_t>(s + 0x4000 - ob)));
         {  // (the last slot's 8-byte position store: its w past the block when the positions end on a quadword)
             const size_t n = pt.pos.size(), cb = (n * 4 + 15) & ~size_t{15}, at = cb + 6 * (n - 1);
             const bool wide = n - 1 >= pt.pk->vertices.size() || ((6 * (n - 1) + 6) & 7) != 0;
@@ -994,6 +1015,7 @@ std::array<uint64_t, 4> g_pend_rows{};
 std::array<uint64_t, 8> g_pend_cache{};
 std::shared_ptr<const Normals> g_normals;
 std::unordered_map<uint64_t, std::vector<std::pair<std::vector<std::shared_ptr<const SkinPacket>>, std::shared_ptr<const RecInfo>>>> g_infos;
+void infos_clear() { g_infos.clear(); }
 std::vector<std::array<std::unique_ptr<JMemo>, 4>> g_jmemo;
 uint64_t g_jmemo_clock = 0;
 struct JStats {
@@ -1884,6 +1906,8 @@ void moby_skin_report() {
     auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
     std::fprintf(stderr, "[mrp skin] %llu calls: %llu replaced; the routine ran for %llu with a shadow mesh, %llu not decoded, %llu with VU0 running, %llu in another overlay\n",
                  u(s.calls), u(s.replaced), u(s.shadow), u(s.undecoded), u(s.vu0_running), u(s.other_overlay));
+    if (g_freed_times != 0)
+        std::fprintf(stderr, "[mrp skin] the decoded parts of the levels before: freed %llu times, %llu parts, %llu KB\n", u(g_freed_times), u(g_freed_parts), u(g_freed_bytes / 1024));
     if (g_simd_checked != 0) std::fprintf(stderr, "[mrp skin] the SSE reference: %llu parts checked, %llu differ\n", u(g_simd_checked), u(g_simd_differ));
     if (g_memo_hits + g_memo_misses != 0)
         std::fprintf(stderr, "[mrp skin] the parts' memo: %llu hits, %llu misses; checked %llu, %llu differ\n", u(g_memo_hits), u(g_memo_misses), u(g_memo_checked),
